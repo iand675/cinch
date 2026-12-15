@@ -1,0 +1,16 @@
+
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+g: forall a. a -> (a -> Int) -> Int
+g x k = k x
+
+run-bg: (Unit -> Unit) -> Int
+run-bg cb = let _ = cb () in 0
+
+f: ((Unit -> Unit) -> Int) -> Int
+f = g (\() -> spin ())
+
+main: [IO r] Int
+main = with-background (let _ = f run-bg in ()) 0

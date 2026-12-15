@@ -1,0 +1,6 @@
+
+f: I64 -> NonZero I64
+f x = NonZero (1: I64) (decide (NonZero (1: I64)))
+
+#[trust-contract]
+foreign export ccall "fix_f" f: I64 -> NonZero I64

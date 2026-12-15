@@ -1,0 +1,5 @@
+{{common}}
+main: [IO r] Int
+main = with-background (
+  let (h, _) = parBoth (\() -> \() -> spin ()) (\() -> ()) in
+  h ()) 0

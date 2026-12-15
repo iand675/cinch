@@ -1,0 +1,11 @@
+
+step: (seq: OptionSequencing) => Option Int -> Option Int
+step o = do
+  x <- o
+  pure (x + 1)
+
+main: Int
+main = case (step (Some 4), step None) of
+  (Some n, None) -> n
+  (Some n, Some m) -> n + m
+  _ -> 0

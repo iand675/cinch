@@ -1,0 +1,18 @@
+  data Pair
+    | Pair: I128 -> Nat -> Pair
+  data Box a
+    | Box: a -> Box a
+  first: Pair -> I128
+  first p = case p of Pair w n -> w
+  second: Pair -> Nat
+  second p = case p of Pair w n -> n
+  unbox: forall a. Box a -> a
+  unbox b = case b of Box v -> v
+  swap: (I128, Nat) -> (Nat, I128)
+  swap t = case t of (w, n) -> (n, w)
+  main: Int
+  main = let p = Pair 18446744073709551617 100000000000000000000 in
+    let boxed = Box (minus 0 1) in
+    if equal (first p) 18446744073709551617 && second p == 100000000000000000000
+      && equal (unbox boxed) (-1) && unbox (Box 7) == 7
+      && (case swap (36893488147419103233, 200000000000000000000) of (n, w) -> n == 200000000000000000000 && equal w 36893488147419103233) then 204 else 1

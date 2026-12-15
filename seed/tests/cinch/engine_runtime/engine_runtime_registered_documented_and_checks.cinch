@@ -1,0 +1,7 @@
+
+import engine/runtime
+
+main: Int
+main =
+  let cfg = worker-config-single-core () in
+  if eq-u32 cfg.cfg-worker-count 1 then 0 else 1

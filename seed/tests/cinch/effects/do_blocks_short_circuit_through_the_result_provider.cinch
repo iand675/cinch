@@ -1,0 +1,11 @@
+
+step: forall e. (seq: ResultSequencing e) => Result e Int -> Result e Int
+step r = do
+  x <- r
+  pure (x + 1)
+
+main: Int
+main = case (step (Ok 41), step (Err 3)) of
+  (Ok n, Err m) -> n + m
+  (Ok n, Ok m) -> n + m
+  _ -> 0

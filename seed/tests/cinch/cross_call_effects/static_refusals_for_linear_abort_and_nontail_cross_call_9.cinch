@@ -1,0 +1,15 @@
+effect Yield
+  yield: U64 -> [Yield] Unit
+
+data Step
+  | Done: Step
+  | Paused: U64 -> (Unit -> Step) -> Step
+
+bad: U64 -> Step
+bad x = withLocal x (\m ->
+  handle (let _ = yield (copyOut m) in copyOut m) with (handler Yield
+    return _ -> Done
+    yield v resume k -> Paused v k))
+
+main: Int
+main = 0

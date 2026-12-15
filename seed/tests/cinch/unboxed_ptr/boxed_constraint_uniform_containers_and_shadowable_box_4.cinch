@@ -1,0 +1,22 @@
+
+import effect/stm
+
+#[repr(value)]
+data Pair = {
+  a: U64,
+  b: U64,
+
+}
+needBoxed: forall a. (b: Boxed a) => a -> Int
+needBoxed _ = 1
+
+#[diverges]
+main: [STM] Int
+main =
+  let a = needBoxed (42: Int) in
+  let b = needBoxed "hi" in
+  let c = needBoxed (Box (Pair 10 20)) in
+  let d = needBoxed (Some (Pair 1 2)) in
+  let tv = atomically (tvar-new (Box (Pair 3 4))) in
+  let v = unbox (atomically (tvar-read tv)) in
+  if a + b + c + d == 4 && wrapping-add-u64 v.a v.b == 7 then 0 else 1

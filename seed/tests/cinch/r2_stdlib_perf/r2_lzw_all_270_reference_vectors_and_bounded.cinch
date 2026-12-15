@@ -1,0 +1,56 @@
+import data/bytes
+import data/list
+import data/machine
+import data/nat
+import data/result
+import data/string
+import text/hex
+import text/lzw
+
+input: String -> Bytes
+input text = case hex-decode text of Ok b -> b; Err e -> bytes-new 0
+
+pow: Nat -> Nat
+pow n = if n == 0 then 1 else 2 * pow (n - 1)
+
+corpus: Nat -> Nat -> Nat -> Bytes
+corpus kind width size = let out = bytes-new size in let filled = fill out kind width 0 12345 in out
+
+fill: Bytes -> Nat -> Nat -> Nat -> U32 -> Unit
+fill out kind width i state =
+  if i < bytes-len out then
+    let next = wrapping-add-u32 (wrapping-mul-u32 state 1103515245) 12345 in
+    let value = value-of kind width i next in
+    let written = if value < 256 then bytes-set out i value else () in
+    fill out kind width (i + 1) (if kind == 2 then next else state)
+  else ()
+
+value-of: Nat -> Nat -> Nat -> U32 -> Nat
+value-of kind width i next = reduce (if kind == 0 then i * 37 + 11 else if kind == 1 then nat-rem i 3 else u8-to-nat (wrapping-u32-to-u8 (wrapping-shr-u32 next 16))) (pow width)
+
+reduce: Nat -> Nat -> Nat
+reduce value bound = if bound > 0 then nat-rem value bound else 0
+
+order: Nat -> LzwOrder
+order code = if code == 0 then LzwLsb else LzwMsb
+
+decodes: LzwOrder -> Nat -> Bytes -> Bytes -> Bool
+decodes o width encoded expected = case lzw-decompress o width encoded of
+  Ok out -> eq-i64 (bytes-compare out expected) 0
+  Err e -> False
+
+lzw-case: Nat -> Nat -> Nat -> Nat -> String -> String -> Nat -> Bool
+lzw-case code width kind size encoded digest length =
+  let plain = corpus kind width size in
+  case lzw-compress (order code) width plain of
+    Err e -> False
+    Ok ours ->
+      bytes-len ours == length && hex-encode (sha256-bytes ours) == digest
+        && (if bytes-len (input encoded) > 0 then hex-encode ours == encoded && decodes (order code) width (input encoded) plain else True)
+        && decodes (order code) width ours plain
+
+all-ok: List Bool -> Bool
+all-ok xs = case xs of Nil -> True; Cons x rest -> if x then all-ok rest else False
+
+main: Int
+main = if all-ok [{{_p0}}] then 0 else 1

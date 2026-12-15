@@ -1,0 +1,8 @@
+
+import engine/ring/disruptor
+
+bad-callback: Disruptor -> [MVar] Option Unit
+bad-callback d = disruptor-with-claim d (\tok -> ())
+
+main: Int
+main = 0

@@ -1,0 +1,5 @@
+
+import data/time/duration
+
+main: Int
+main = if duration-is-zero (MkDuration 0) then 0 else 1

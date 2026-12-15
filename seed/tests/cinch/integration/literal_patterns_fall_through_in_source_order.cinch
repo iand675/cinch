@@ -1,0 +1,24 @@
+
+classify: Int -> Int
+classify n = case n of
+  0 -> 10
+  0 -> 20
+  1 -> 30
+  n -> n
+
+negateIf: Int -> Int
+negateIf n = case n of
+  -3 -> 30
+  3 -> 31
+  n -> n
+
+inEquations: Int -> Int
+inEquations 0 = 7
+inEquations 0 = 8
+inEquations n = n
+
+main: Int
+main = if classify 0 == 10 && classify 1 == 30 && classify 5 == 5
+          && negateIf (-3) == 30 && negateIf 3 == 31 && negateIf 0 == 0
+          && inEquations 0 == 7 && inEquations 4 == 4
+       then 0 else 1

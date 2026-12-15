@@ -1,0 +1,25 @@
+
+import effect/stm
+import data/machine
+
+#[decreases(n)]
+bump: forall r. TVar Nat -> I64 -> [STM, Cancel r] Result LoadError Nat
+bump t n = if n < 1 then Ok 0 else case atomically-or-cancel (tvar-modify t (\x -> x + 1)) of
+  Some _ -> bump t (wrapping-sub-i64 n 1)
+  None -> Ok 0
+
+#[diverges]
+work: forall r. TVar Nat -> [Async r, IO r, Cancel r, STM] Result LoadError (Nat, Nat, Nat, Nat)
+work t = withScope $ \s -> do
+  a <- spawn s (\() -> bump t 20000)
+  b <- spawn s (\() -> bump t 20000)
+  c <- spawn s (\() -> bump t 20000)
+  d <- spawn s (\() -> bump t 20000)
+  joinAllOrCancel s a b c d
+
+#[diverges]
+main: [Async r, IO r, Cancel r, STM] Int
+main = let t = tvar-new-io (0: Nat) in
+  case work t of
+    Ok _ -> if tvar-read-io t == 80000 then 0 else 1
+    Err _ -> 2

@@ -1,0 +1,12 @@
+
+idU8: U8 -> U8
+idU8 x = x
+
+idBool: Bool -> Bool
+idBool x = x
+
+idInt: Int -> Int
+idInt x = x
+
+main: Int
+main = if idU8 3 == 3 then if idBool True then if idInt 5 == 5 then 0 else 1 else 3 else 2

@@ -1,0 +1,8 @@
+
+  import data/machine
+
+  need-u64-gt: (x: U64) -> (y: U64) -> (h: y > x) -> Int
+  need-u64-gt x y h = 0
+
+  bad-u64-wrap-rt: (x: U64) -> Int
+  bad-u64-wrap-rt x = let y = wrapping-add-u64 x 1 in need-u64-gt x y (by omega)

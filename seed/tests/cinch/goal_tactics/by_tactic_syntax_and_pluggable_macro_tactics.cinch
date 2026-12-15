@@ -1,0 +1,49 @@
+
+  macro tactic: forall a. Syntax -> Code a
+  macro tactic source = Syntax.capture source
+
+  macro my-bound: forall a. Code a
+  macro my-bound = tactic!(by assumption <|> omega)
+
+  macro only-refl: forall a. Code a
+  macro only-refl = tactic!(by refl)
+
+  macro exact: forall a. Syntax -> Code a
+  macro exact witness = Syntax.capture witness
+
+  proof ground-bound: 16384 + 22 <= 16645
+  ground-bound = by decide
+
+  proof arith-refl: Eq (2 + 3) 5
+  arith-refl = by refl
+
+  proof frame-bound: (n: Nat) -> (h: n <= 16384) -> n + 22 <= 16406
+  frame-bound n h = by omega
+
+  proof eq-chain: (a: Nat) -> (b: Nat) -> (c: Nat) -> (hab: Eq a b) -> (hbc: Eq b c) -> Eq c a
+  eq-chain a b c hab hbc = by exact (sym (trans hab hbc))
+
+  proof pluggable-fallback: (n: Nat) -> (h: n <= 100) -> n + 1 <= 101
+  pluggable-fallback n h = by only-refl <|> omega
+
+  safe-alt: (i: Nat) -> (j: Nat) -> (n: Nat) -> Option (Fin n)
+  safe-alt i j n = if i <= j then
+    if j + 1 <= n then Some (Fin i (by assumption <|> linear)) else None
+    else None
+
+  safe-block: (i: Nat) -> (j: Nat) -> (n: Nat) -> Option (Fin n)
+  safe-block i j n = if i <= j then
+    if j + 1 <= n then Some (Fin i (by { only-refl; assumption; linear })) else None
+    else None
+
+  safe-pluggable: (i: Nat) -> (j: Nat) -> (n: Nat) -> Option (Fin n)
+  safe-pluggable i j n = if i <= j then
+    if j + 1 <= n then Some (Fin i (by my-bound)) else None
+    else None
+
+  -- Contextual `by`: ordinary variable named `by` still works everywhere.
+  scale-by: Int -> Int -> Int
+  scale-by by x = if by == 0 then 0 else by * x
+
+  pass-by: Int -> Int
+  pass-by by = scale-by by by

@@ -1,0 +1,10 @@
+
+export Point, Shape, Circle, Rect
+
+data Point = { coord-x: Int, coord-y: Int }
+  deriving (Generic, Eq, Show)
+
+data Shape
+  | Circle: Int -> Shape
+  | Rect: Point -> Point -> Shape
+  deriving (Generic, Eq, Show)

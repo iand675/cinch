@@ -1,0 +1,13 @@
+
+import data/machine
+
+broken-align32: U32 -> U32
+broken-align32 n = bit-and-u32 (wrapping-add-u32 n 31) 4294967265
+
+rewrite broken-align32-low-bits-zero forall (x: U32). where
+  match bit-and-u32 (broken-align32 x) 31
+  replace 0
+  justify verify
+
+main: Int
+main = 0

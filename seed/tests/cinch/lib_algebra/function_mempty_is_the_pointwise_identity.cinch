@@ -1,0 +1,36 @@
+
+  f1: Nat -> List Nat
+  f1 n = Cons n Nil
+
+  f0: Nat -> List Nat
+  f0 n = Cons 0 Nil
+
+  f2: Nat -> List Nat
+  f2 n = Cons n (Cons n Nil)
+
+  fByTag: Nat -> Nat -> List Nat
+  fByTag t n = if t == 0 then f1 n else if t == 1 then f0 n else f2 n
+
+  fEq: (Nat -> List Nat) -> (Nat -> List Nat) -> Bool
+  fEq f g =
+    if eqListNat (f 0) (g 0) then
+      if eqListNat (f 7) (g 7) then eqListNat (f 3) (g 3) else False
+    else False
+
+  units: Nat -> Bool
+  units n =
+    if n == 0 then True
+    else
+      let x = fByTag (n - 1) in
+      if fEq (mempty <> x) x then
+        if fEq (x <> mempty) x then units (n - 1) else False
+      else False
+
+  fId: Nat -> List Nat
+  fId = mempty
+
+  main: Int
+  main =
+    let c1 = units 3 in
+    let c2 = eqListNat (fId 9) Nil in
+    if c1 then (if c2 then 0 else 2) else 1

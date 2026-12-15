@@ -1,0 +1,2 @@
+duplicate: forall a. (copier: Copy a) => a -> (a, a)
+duplicate x = (x, x)

@@ -1,0 +1,14 @@
+
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+data Wrap = {
+  f: (Unit -> Unit) -> Int,
+}
+
+run-bg: (Unit -> Unit) -> Int
+run-bg g = let _ = g () in 0
+
+main: [IO r] Int
+main = with-background (let w = Wrap { f = run-bg } in let _ = w.f (\() -> spin ()) in ()) 0

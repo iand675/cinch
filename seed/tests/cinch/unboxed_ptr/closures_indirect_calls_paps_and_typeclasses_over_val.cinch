@@ -1,0 +1,71 @@
+
+#[repr(value)]
+data Vec3 = {
+  x: U64,
+  y: U64,
+  z: U64,
+
+}
+#[repr(value, align(64))]
+data CacheLine = {
+  v: U64,
+
+}
+addVec3: Vec3 -> Vec3 -> Vec3
+addVec3 a b = Vec3 (wrapping-add-u64 a.x b.x) (wrapping-add-u64 a.y b.y) (wrapping-add-u64 a.z b.z)
+
+#[inline(never)]
+applyTwice: forall a. (a -> a) -> a -> a
+applyTwice f x = f (f x)
+
+#[inline(never)]
+applyBinary: forall a. (a -> a -> a) -> a -> a -> a
+applyBinary f x y = f x y
+
+#[inline(never)]
+makeAdder: Vec3 -> (Vec3 -> Vec3)
+makeAdder base = \delta -> addVec3 base delta
+
+#[inline(never)]
+makeTaggedAdder: String -> Vec3 -> (Vec3 -> Vec3)
+makeTaggedAdder _ base = \delta -> addVec3 base delta
+
+#[inline(never)]
+bumpCl: CacheLine -> CacheLine
+bumpCl c = CacheLine (wrapping-add-u64 c.v 5)
+
+instance Eq_Vec3: Eq Vec3
+  (==) a b = a.x == b.x && a.y == b.y && a.z == b.z
+  (/=) a b = not (a == b)
+
+#[inline(never)]
+sameViaEq: forall a. (eq: Eq a) => a -> a -> Bool
+sameViaEq x y = x == y
+
+main: Unit -> Int
+main _ =
+  -- Closure capturing Vec3 + nested indirect f (f x)
+  let f = makeAdder (Vec3 1 2 3) in
+  let r1 = applyTwice f (Vec3 10 20 30) in
+  -- Mixed Obj + Val closure capture
+  let g = makeTaggedAdder "hello" (Vec3 5 5 5) in
+  let r2 = g (Vec3 1 2 3) in
+  -- Partial application (PAP) of a Val-taking, Val-returning function
+  let pap = addVec3 (Vec3 100 200 300) in
+  let r3 = applyTwice pap (Vec3 1 1 1) in
+  -- Indirect 2-arg call (over-application / multi-word argv + trailing sret)
+  let r4 = applyBinary addVec3 (Vec3 2 3 4) (Vec3 8 7 6) in
+  -- Curried indirect over-application (mk returns closure returning Vec3)
+  let r5 = applyBinary makeAdder (Vec3 3 4 5) (Vec3 7 6 5) in
+  -- Over-aligned align(64) through indirect applyTwice
+  let c = applyTwice bumpCl (CacheLine 10) in
+  -- Typeclass Eq dictionary method over Vec3
+  let eqOk = sameViaEq r4 r5 && not (sameViaEq r1 r2) in
+  if r1.x == 12 && r1.y == 24 && r1.z == 36
+    && r2.x == 6 && r2.y == 7 && r2.z == 8
+    && r3.x == 201 && r3.y == 401 && r3.z == 601
+    && r4.x == 10 && r4.y == 10 && r4.z == 10
+    && r5.x == 10 && r5.y == 10 && r5.z == 10
+    && c.v == 20
+    && eqOk
+  then 0 else 1

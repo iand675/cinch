@@ -1,0 +1,3 @@
+
+  unsafe: Fin 5
+  unsafe = Fin 5 (Proof.search "linear")

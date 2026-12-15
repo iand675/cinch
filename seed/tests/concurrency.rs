@@ -77,39 +77,13 @@ fn spawned_task_results_join_correctly() {
     // body's `Ok` payload beside its handle.
     expect_ok(
         "join-pair",
-        r#"
-#[diverges]
-work: forall r. [Async r, Cancel r] Result LoadError (Nat, Nat)
-work = withScope $ \s -> do
-  h <- spawn s (\() -> Ok 20)
-  h2 <- spawn s (\() -> Ok 2)
-  joinAllOrCancel s h h2
-
-#[diverges]
-main: [Async r, Cancel r] Int
-main = case work () of
-  Ok p -> case p of
-    (a, b) -> if a * 10 + b == 202 then 0 else 1
-  Err e -> 2
-"#,
+        common::cinch_corpus::source("concurrency", "spawned_task_results_join_correctly"),
         0,
     );
     // The single-handle shape joins one task's payload.
     expect_ok(
         "join-one",
-        r#"
-#[diverges]
-work: forall r. [Async r, Cancel r] Result LoadError Nat
-work = withScope $ \s -> do
-  h <- spawn s (\() -> Ok 7)
-  joinAllOrCancel s h
-
-#[diverges]
-main: [Async r, Cancel r] Int
-main = case work () of
-  Ok n -> if n == 7 then 0 else 1
-  Err e -> 2
-"#,
+        common::cinch_corpus::source("concurrency", "spawned_task_results_join_correctly_2"),
         0,
     );
 }
@@ -119,26 +93,14 @@ fn dropping_a_handle_is_rejected() {
     // The handle reaches a sink that could drop it: refused at the call.
     expect_err(
         "handle-to-sink",
-        r#"
-ignore: forall a. a -> Unit
-ignore x = ()
-
-#[diverges]
-bad: forall r. [Async r] Unit
-bad = withScope $ \s -> ignore (spawn s (\() -> Ok 1))
-"#,
+        common::cinch_corpus::source("concurrency", "dropping_a_handle_is_rejected"),
         "consumed exactly once",
     );
     // A bound handle that is never joined: refused by its usage
     // obligation (dropping would silently detach execution).
     expect_err(
         "handle-never-joined",
-        r#"
-#[diverges]
-bad: forall r. [Async r] Unit
-bad = withScope $ \s -> case spawn s (\() -> Ok 1) of
-  h -> ()
-"#,
+        common::cinch_corpus::source("concurrency", "dropping_a_handle_is_rejected_2"),
         "task handle",
     );
 }
@@ -147,11 +109,7 @@ bad = withScope $ \s -> case spawn s (\() -> Ok 1) of
 fn task_handles_cannot_escape_their_scope() {
     expect_err(
         "handle-escapes",
-        r#"
-#[diverges]
-bad: forall r. [Async r] Nat
-bad = withScope $ \s -> spawn s (\() -> Ok 1)
-"#,
+        common::cinch_corpus::source("concurrency", "task_handles_cannot_escape_their_scope"),
         "leaves its `withScope`",
     );
 }
@@ -167,39 +125,7 @@ fn join_all_or_cancel_cancels_siblings_on_failure() {
     // the first failure.
     expect_io(
         "cancel-sibling",
-        r#"
--- One-byte buffer: binding `bytes-new 1` gives `bytes-len b == 1`,
--- which proves index 0; the value is typed as a byte.
-fill: InRange 0 255 Nat -> Bytes
-fill v = let b = bytes-new 1 in case bytes-set b 0 v of
-  _ -> b
-
-putByte: forall r. InRange 0 255 Nat -> [IO r] Unit
-putByte v = ioWrite (fill v)
-
--- A long-running task: cancellation is observed at a defined point
--- (the `pollCancel` suspension), then cleanup completes.
-spin: forall r. [IO r, Cancel r] Result LoadError Nat
-spin = case pollCancel () of
-  True -> case putByte 67 of
-    _ -> Ok 0
-  False -> case ioSleep 5 of
-    _ -> spin
-
-#[diverges]
-work: forall r. [Async r, IO r, Cancel r] Result LoadError (Nat, Nat)
-work = withScope $ \s -> do
-  h <- spawn s (\() -> Err (LoadError 2))
-  h2 <- spawn s (\() -> spin)
-  joinAllOrCancel s h h2
-
-#[diverges]
-main: [Async r, IO r, Cancel r] Int
-main = case work () of
-  Ok p -> 1
-  Err e -> case e of
-    LoadError c -> if c == 2 then 0 else 3
-"#,
+        common::cinch_corpus::source("concurrency", "join_all_or_cancel_cancels_siblings_on_failure"),
         b"",
         0,
         "C",
@@ -214,22 +140,7 @@ fn a_linear_capture_transfers_into_a_task_exactly_once() {
     // transfer is visible to the usage checker at the capture.
     expect_ok(
         "linear-transfer",
-        r#"
-consume: forall r. Bytes %1 -> [IO r] Nat
-consume b = bytes-len b
-
-#[diverges]
-work: forall r. Bytes %1 -> [Async r, IO r, Cancel r] Result LoadError Nat
-work x = withScope $ \s -> do
-  h <- spawn s (\() -> Ok (consume x))
-  joinAllOrCancel s h
-
-#[diverges]
-main: [Async r, IO r, Cancel r] Int
-main = case work (bytes-new 3) of
-  Ok n -> if n == 3 then 0 else 1
-  Err e -> 2
-"#,
+        common::cinch_corpus::source("concurrency", "a_linear_capture_transfers_into_a_task_exactly_once"),
         0,
     );
 }
@@ -239,17 +150,7 @@ fn double_capture_of_a_linear_value_is_rejected() {
     // Two tasks capture the same `%1` value: it would be consumed twice.
     expect_err(
         "double-capture",
-        r#"
-consume: forall r. Bytes %1 -> [IO r] Nat
-consume b = bytes-len b
-
-#[diverges]
-work: forall r. Bytes %1 -> [Async r, IO r, Cancel r] Result LoadError (Nat, Nat)
-work x = withScope $ \s -> do
-  h <- spawn s (\() -> Ok (consume x))
-  h2 <- spawn s (\() -> Ok (consume x))
-  joinAllOrCancel s h h2
-"#,
+        common::cinch_corpus::source("concurrency", "double_capture_of_a_linear_value_is_rejected"),
         "used 2 time(s)",
     );
 }
@@ -260,19 +161,7 @@ fn an_affine_thunk_moves_into_a_task_by_transfer() {
     // thunk moves across the task boundary by ownership transfer.
     expect_ok(
         "thunk-transfer",
-        r#"
-#[diverges]
-work: forall r. [Async r, Cancel r] Result LoadError Nat
-work = let t = delay (\() -> 21) in withScope $ \s -> do
-  h <- spawn s (\() -> Ok (force t))
-  joinAllOrCancel s h
-
-#[diverges]
-main: [Async r, Cancel r] Int
-main = case work () of
-  Ok n -> if n == 21 then 0 else 1
-  Err e -> 2
-"#,
+        common::cinch_corpus::source("concurrency", "an_affine_thunk_moves_into_a_task_by_transfer"),
         0,
     );
 }
@@ -282,16 +171,7 @@ fn a_mut_borrow_capture_is_rejected() {
     // An exclusive borrow cannot cross a task boundary (section 3).
     expect_err(
         "mut-capture",
-        r#"
-readMut: forall g. Mut g Nat -> Nat
-readMut m = copyOut m
-
-#[diverges]
-bad: forall r g. Mut g Nat -> [Async r, Cancel r] Result LoadError Nat
-bad m = withScope $ \s -> do
-  h <- spawn s (\() -> Ok (readMut m))
-  joinAllOrCancel s h
-"#,
+        common::cinch_corpus::source("concurrency", "a_mut_borrow_capture_is_rejected"),
         "exclusive `Mut` borrow cannot cross a task boundary",
     );
 }
@@ -302,55 +182,20 @@ fn ref_and_copy_captures_are_accepted() {
     // cross into the task.
     expect_ok(
         "ref-capture",
-        r#"
-#[diverges]
-work: forall r g. Ref g Nat -> [Async r, Cancel r] Result LoadError Nat
-work b = withScope $ \s -> do
-  h <- spawn s (\() -> Ok (copyOut b))
-  joinAllOrCancel s h
-
-#[diverges]
-main: [Async r, Cancel r] Int
-main = case work (borrow 41) of
-  Ok n -> if n == 41 then 0 else 1
-  Err e -> 2
-"#,
+        common::cinch_corpus::source("concurrency", "ref_and_copy_captures_are_accepted"),
         0,
     );
     // A `Copy` value is shareable evidence by structure.
     expect_ok(
         "copy-capture",
-        r#"
-#[diverges]
-work: forall r. Nat -> [Async r, Cancel r] Result LoadError Nat
-work n = withScope $ \s -> do
-  h <- spawn s (\() -> Ok (n + 1))
-  joinAllOrCancel s h
-
-#[diverges]
-main: [Async r, Cancel r] Int
-main = case work 41 of
-  Ok n -> if n == 42 then 0 else 1
-  Err e -> 2
-"#,
+        common::cinch_corpus::source("concurrency", "ref_and_copy_captures_are_accepted_2"),
         0,
     );
 }
 
 #[test]
 fn task_shared_ref_requires_a_shareable_referent() {
-    let source = r#"
-touch: forall g. Ref g Bytes -> Nat
-touch b = 42
-
-#[diverges]
-bad: forall r g. Ref g Bytes -> [Async r, Cancel r] Result LoadError Nat
-bad b = withScope $ \s -> do
-  h <- spawn s (\() -> Ok (touch b))
-  joinAllOrCancel s h
-main: Int
-main = 0
-"#;
+    let source = common::cinch_corpus::source("concurrency", "task_shared_ref_requires_a_shareable_referent");
     let aggregate = source.replace("Ref g Bytes", "Option (Ref g Bytes)");
     let transferred = source.replace("=> Ref g Bytes ->", "=> Ref g Bytes %1 ->");
     for (name, fixture) in [
@@ -362,19 +207,7 @@ main = 0
     }
     // The wrapper's type has no reference-shaped argument. The actual
     // constructor field still contains a borrow after the move.
-    let nominal = r#"
-data Parcel
-  | Pack: forall g. Ref g Bytes -> Parcel
-touch: Parcel -> Nat
-touch parcel = 42
-#[diverges]
-inspect: forall r. Parcel %1 -> [Async r, Cancel r] Result LoadError Nat
-inspect parcel = withScope $ \s -> do
-  h <- spawn s (\() -> Ok (touch parcel))
-  joinAllOrCancel s h
-main: Int
-main = 0
-"#;
+    let nominal = common::cinch_corpus::source("concurrency", "task_shared_ref_requires_a_shareable_referent_2");
     expect_err("transferred-nominal-ref-bytes", nominal, "without shareable evidence");
     let safe = nominal.replace("Ref g Bytes", "Ref g Nat");
     check_sources(&safe, "<transferred-nominal-ref-nat>")
@@ -387,13 +220,7 @@ fn an_unshared_mutable_capture_is_rejected() {
     // transfer would race (section 3).
     expect_err(
         "bytes-capture",
-        r#"
-#[diverges]
-bad: forall r. Bytes -> [Async r, Cancel r] Result LoadError Nat
-bad b = withScope $ \s -> do
-  h <- spawn s (\() -> Ok (bytes-len b))
-  joinAllOrCancel s h
-"#,
+        common::cinch_corpus::source("concurrency", "an_unshared_mutable_capture_is_rejected"),
         "without shareable evidence",
     );
 }
@@ -451,13 +278,7 @@ fn a_thread_shared_memo_cell_is_rejected() {
     // structure, not this mechanism.
     expect_err(
         "memo-capture",
-        r#"
-#[diverges]
-bad: forall r. [Async r, Cancel r] Result LoadError Nat
-bad = let ~y = bytes-len (bytes-new 2) in withScope $ \s -> do
-  h <- spawn s (\() -> Ok (copyOut (demand y)))
-  joinAllOrCancel s h
-"#,
+        common::cinch_corpus::source("concurrency", "a_thread_shared_memo_cell_is_rejected"),
         "thread-shared memo",
     );
 }
@@ -504,17 +325,7 @@ fn run_bounded(exe: &Path, env: &[(&str, &str)]) -> Output {
 /// and cannot hang: the budget is read when the first task is queued,
 /// after every constructor has run.
 fn pinned(threads: u32) -> String {
-    format!(
-        r#"
-#include <pthread.h>
-#include <stdlib.h>
-#include <unistd.h>
-__attribute__((constructor)) static void pin_budget(void) {{
-    setenv("CINCH_THREADS", "{threads}", 1);
-    alarm(120);
-}}
-"#
-    )
+    common::cinch_corpus::fill(&common::cinch_corpus::source("concurrency", "pinned"), &[("threads", &(threads).to_string())])
 }
 
 #[test]
@@ -528,45 +339,9 @@ fn one_thread_suspends_a_task_mid_body_and_resumes_it() {
     // to completion on one stack it cannot finish at all.
     let o = c_fixture(
         "onethread",
-        &format!(
-            r#"{}
-static long long noted = 0;
-long long fix_note(long long digit) {{ noted = noted * 10 + digit; return noted; }}
-long long fix_noted(long long unused) {{ return noted; }}
-"#,
-            pinned(1)
-        ),
+        &common::cinch_corpus::fill(&common::cinch_corpus::source("concurrency", "one_thread_suspends_a_task_mid_body_and_resumes_it"), &[("_p0", &(pinned(1)).to_string())]),
     );
-    let src = r#"
-foreign import ccall "fix_note" note: I64 -> [IO] I64
-foreign import ccall "fix_noted" noted: I64 -> [IO] I64
-foreign import ccall "cinch_stm_wait_begin" waitBegin: I64 -> [IO] I64
-foreign import ccall "cinch_stm_wait_park" waitPark: I64 -> [IO] I64
-foreign import ccall "cinch_stm_wake" wake: I64 -> [IO] I64
-
-waiter: [IO] Result LoadError I64
-waiter = case note 1 of
-  _ -> case waitBegin 4 of
-    _ -> case waitPark 0 of
-      _ -> Ok (note 3)
-
-waker: [IO] Result LoadError I64
-waker = case note 2 of
-  _ -> Ok (wake 4)
-
-#[diverges]
-work: forall r. [Async r, IO, Cancel r] Result LoadError (I64, I64)
-work = withScope $ \s -> do
-  a <- spawn s (\() -> waiter)
-  b <- spawn s (\() -> waker)
-  joinAllOrCancel s a b
-
-#[diverges]
-main: [Async r, IO, Cancel r] Int
-main = case work () of
-  Ok p -> if noted 0 == 123 then 0 else 1
-  Err e -> 2
-"#;
+    let src = common::cinch_corpus::source("concurrency", "one_thread_suspends_a_task_mid_body_and_resumes_it_2");
     match run_source_objects(src, &[&o]) {
         Ok(code) => assert_eq!(code, 0, "one-thread: expected exit 0, got {code}"),
         Err(e) => panic!("one-thread: compilation failed: {e}"),
@@ -579,33 +354,7 @@ fn ten_thousand_tasks_in_one_scope_join_and_leak_nothing() {
     // are alive at once in one scope, on at most four threads. (The
     // spawn sits in a function of its own because a handle bound inside
     // one branch of an `if` is not accepted as joined on every path.)
-    let src = r#"
-#[diverges]
-fan: forall r s. Scope r s -> Int -> [Async r, Cancel r] Result LoadError Int
-fan s n = if n == 0 then Ok 0 else more s n
-
-#[diverges]
-more: forall r s. Scope r s -> Int -> [Async r, Cancel r] Result LoadError Int
-more s n = do
-  h <- spawn s (\() -> Ok n)
-  case fan s (n - 1) of
-    Ok sum -> case joinAllOrCancel s h of
-      Ok mine -> Ok (sum + mine)
-      Err e -> Err e
-    Err e -> case joinAllOrCancel s h of
-      Ok mine -> Err e
-      Err late -> Err e
-
-#[diverges]
-work: forall r. [Async r, Cancel r] Result LoadError Int
-work = withScope (\s -> fan s 10000)
-
-#[diverges]
-main: [Async r, Cancel r] Int
-main = case work () of
-  Ok total -> if total == 50005000 then 0 else 1
-  Err e -> 2
-"#;
+    let src = common::cinch_corpus::source("concurrency", "ten_thousand_tasks_in_one_scope_join_and_leak_nothing");
     let (dir, exe) = built("green_many", src, true);
     for threads in ["4", "1"] {
         let out = run_bounded(&exe, &[("CINCH_THREADS", threads), ("CINCH_LEAK_CHECK", "1")]);
@@ -621,41 +370,12 @@ main = case work () of
 
 #[test]
 fn the_failure_policy_and_sleeps_hold_on_one_thread() {
-    let prelude = r#"
-fill: InRange 0 255 Nat -> Bytes
-fill v = let b = bytes-new 1 in case bytes-set b 0 v of
-  _ -> b
-
-putByte: forall r. InRange 0 255 Nat -> [IO r] Unit
-putByte v = ioWrite (fill v)
-"#;
+    let prelude = common::cinch_corpus::source("concurrency", "the_failure_policy_and_sleeps_hold_on_one_thread");
     // The sibling polls for cancellation in a loop with no sleep, and is
     // spawned first. On one thread the failing task behind it only runs
     // because the poll point yields, and the sibling only stops because
     // the request that follows is observed at that same point.
-    let polling = format!(
-        r#"{prelude}
-  spin: forall r. [IO r, Cancel r] Result LoadError Nat
-  spin = case pollCancel () of
-    True -> case putByte 67 of
-      _ -> Ok 0
-    False -> spin
-
-  #[diverges]
-  work: forall r. [Async r, IO r, Cancel r] Result LoadError (Nat, Nat)
-  work = withScope $ \s -> do
-    h <- spawn s (\() -> spin)
-    h2 <- spawn s (\() -> Err (LoadError 2))
-    joinAllOrCancel s h h2
-
-  #[diverges]
-  main: [Async r, IO r, Cancel r] Int
-  main = case work () of
-    Ok p -> 1
-    Err e -> case e of
-      LoadError c -> if c == 2 then 0 else 3
-"#
-    );
+    let polling = common::cinch_corpus::fill(&common::cinch_corpus::source("concurrency", "the_failure_policy_and_sleeps_hold_on_one_thread_2"), &[("prelude", &(prelude).to_string())]);
     let (dir, exe) = built("green_poll", &polling, false);
     for threads in ["1", "2"] {
         let out = run_bounded(&exe, &[("CINCH_THREADS", threads)]);
@@ -666,32 +386,7 @@ putByte v = ioWrite (fill v)
     // A sleeping task holds no thread: on one thread the task spawned
     // after the sleeper writes first, and the sleeper writes when its
     // time has passed.
-    let sleeping = format!(
-        r#"{prelude}
-  sleeper: forall r. [IO r, Cancel r] Result LoadError Nat
-  sleeper = case ioSleep 30 of
-    _ -> case putByte 83 of
-      _ -> Ok 1
-
-  quick: forall r. [IO r, Cancel r] Result LoadError Nat
-  quick = case putByte 81 of
-    _ -> Ok 2
-
-  #[diverges]
-  work: forall r. [Async r, IO r, Cancel r] Result LoadError (Nat, Nat)
-  work = withScope $ \s -> do
-    h <- spawn s (\() -> sleeper)
-    h2 <- spawn s (\() -> quick)
-    joinAllOrCancel s h h2
-
-  #[diverges]
-  main: [Async r, IO r, Cancel r] Int
-  main = case work () of
-    Ok p -> case p of
-      (a, b) -> if a + b == 3 then 0 else 1
-    Err e -> 2
-"#
-    );
+    let sleeping = common::cinch_corpus::fill(&common::cinch_corpus::source("concurrency", "the_failure_policy_and_sleeps_hold_on_one_thread_3"), &[("prelude", &(prelude).to_string())]);
     let (dir, exe) = built("green_sleep", &sleeping, false);
     let begun = Instant::now();
     let out = run_bounded(&exe, &[("CINCH_THREADS", "1")]);
@@ -709,51 +404,9 @@ fn a_blocking_foreign_call_does_not_hold_up_the_other_tasks() {
     // which then starts a thread beyond the budget for it.
     let o = c_fixture(
         "gate",
-        &format!(
-            r#"{}
-static pthread_mutex_t gate = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t moved = PTHREAD_COND_INITIALIZER;
-static int waiting = 0;
-static int open = 0;
-long long fix_wait_at_gate(long long x) {{
-    pthread_mutex_lock(&gate);
-    waiting++;
-    pthread_cond_broadcast(&moved);
-    while (!open) pthread_cond_wait(&moved, &gate);
-    pthread_mutex_unlock(&gate);
-    return x + 1;
-}}
-long long fix_open_gate(long long x) {{
-    pthread_mutex_lock(&gate);
-    while (waiting < 2) pthread_cond_wait(&moved, &gate);
-    open = 1;
-    pthread_cond_broadcast(&moved);
-    pthread_mutex_unlock(&gate);
-    return x;
-}}
-"#,
-            pinned(2)
-        ),
+        &common::cinch_corpus::fill(&common::cinch_corpus::source("concurrency", "a_blocking_foreign_call_does_not_hold_up_the_other_tasks"), &[("_p0", &(pinned(2)).to_string())]),
     );
-    let src = r#"
-foreign import ccall "fix_wait_at_gate" waitAtGate: I64 -> [IO, Blocking] I64
-foreign import ccall "fix_open_gate" openGate: I64 -> [IO, Blocking] I64
-
-#[diverges]
-work: forall r. [Async r, IO, Blocking, Cancel r] Result LoadError (I64, I64, I64)
-work = withScope $ \s -> do
-  a <- spawn s (\() -> Ok (waitAtGate 10))
-  b <- spawn s (\() -> Ok (waitAtGate 20))
-  c <- spawn s (\() -> Ok (openGate 30))
-  joinAllOrCancel s a b c
-
-#[diverges]
-main: [Async r, IO, Blocking, Cancel r] Int
-main = case work () of
-  Ok r -> case r of
-    (x, y, z) -> if x == 11 then (if y == 21 then (if z == 30 then 0 else 1) else 1) else 1
-  Err e -> 2
-"#;
+    let src = common::cinch_corpus::source("concurrency", "a_blocking_foreign_call_does_not_hold_up_the_other_tasks_2");
     match run_source_objects(src, &[&o]) {
         Ok(code) => assert_eq!(code, 0, "blocking-gate: expected exit 0, got {code}"),
         Err(e) => panic!("blocking-gate: compilation failed: {e}"),
@@ -774,21 +427,7 @@ long long fix_block_inc(long long x) { return x + 1; }
     // a blocking region of the scheduler, the offload contract) and its
     // label is accounted in the task body's row, which `spawn` folds
     // into the spawning scope's row and the program's declared row.
-    let src = r#"
-foreign import ccall "fix_block_inc" blockingInc: I64 -> [IO, Blocking] I64
-
-#[diverges]
-work: forall r. [Async r, IO, Blocking, Cancel r] Result LoadError I64
-work = withScope $ \s -> do
-  h <- spawn s (\() -> Ok (blockingInc 41))
-  joinAllOrCancel s h
-
-#[diverges]
-main: [Async r, IO, Blocking, Cancel r] Int
-main = case work () of
-  Ok n -> if n == 42 then 0 else 1
-  Err e -> 2
-"#;
+    let src = common::cinch_corpus::source("concurrency", "blocking_foreign_call_is_accounted_in_the_task_row");
     match run_source_objects(src, &[&o]) {
         Ok(code) => assert_eq!(code, 0, "blocking-task: expected exit 0, got {code}"),
         Err(e) => panic!("blocking-task: compilation failed: {e}"),
@@ -797,15 +436,7 @@ main = case work () of
     // `Blocking` is refused by effect honesty.
     expect_err(
         "blocking-unaccounted",
-        r#"
-foreign import ccall "fix_block_inc" blockingInc: I64 -> [IO, Blocking] I64
-
-#[diverges]
-work: forall r. [Async r, IO, Cancel r] Result LoadError I64
-work = withScope $ \s -> do
-  h <- spawn s (\() -> Ok (blockingInc 41))
-  joinAllOrCancel s h
-"#,
+        common::cinch_corpus::source("concurrency", "blocking_foreign_call_is_accounted_in_the_task_row_2"),
         "Blocking",
     );
 }
@@ -819,14 +450,7 @@ fn io_read_and_write_round_trip() {
     // through `ioWrite`, and the test observes the output.
     expect_io(
         "fetch-round-trip",
-        r#"
-#[diverges]
-main: [IO r] Int
-main = case fetch (Request 8) of
-  Ok b -> case ioWrite b of
-    _ -> if bytes-len b == 5 then 0 else 1
-  Err e -> 2
-"#,
+        common::cinch_corpus::source("concurrency", "io_read_and_write_round_trip"),
         b"hello",
         0,
         "hello",
@@ -834,14 +458,7 @@ main = case fetch (Request 8) of
     // A short read is the `LoadError` outcome of the sketch.
     expect_io(
         "fetch-short-read",
-        r#"
-#[diverges]
-main: [IO r] Int
-main = case fetch (Request 8) of
-  Ok b -> 1
-  Err e -> case e of
-    LoadError c -> if c == 1 then 0 else 3
-"#,
+        common::cinch_corpus::source("concurrency", "io_read_and_write_round_trip_2"),
         b"",
         0,
         "",
@@ -864,13 +481,7 @@ fn example_11_structured_tasks_accepts() {
 
 #[test]
 fn partial_application_cannot_hide_a_scoped_token_in_an_escaping_closure() {
-    let helper = r#"
-#[diverges]
-hide: forall r s. Scope r s -> [Async r, Cancel r] Result Int Nat
-hide s = do
-  h <- spawn s (\() -> Ok 7)
-  joinAllOrCancel s h
-"#;
+    let helper = common::cinch_corpus::source("concurrency", "partial_application_cannot_hide_a_scoped_token_in_an_escaping_closure");
     for (body, result) in [
         (r"withScope (\s -> hide s)", " [Async r, Cancel r, Diverge] Result Int Nat"),
         (r"withScope (\s -> let escaped = hide s in escaped)", " [Async r, Cancel r, Diverge] Result Int Nat"),
@@ -880,84 +491,19 @@ hide s = do
     }
     // Saturating the same helper consumes the scoped token before exit;
     // only its ordinary Result returns, with no retained scope handle.
-    expect_ok("saturated-scope-helper", &format!(r#"{helper}
-  #[diverges]
-  work: forall r. [Async r, Cancel r] Result Int Nat
-  work = withScope (\s -> hide s ())
-  #[diverges]
-  main: [Async r, Cancel r] Int
-  main = case work () of
-    Ok n -> if n == 7 then 0 else 1
-    Err e -> 2
-"#), 0);
+    expect_ok("saturated-scope-helper", &common::cinch_corpus::fill(&common::cinch_corpus::source("concurrency", "partial_application_cannot_hide_a_scoped_token_in_an_escaping_closure_2"), &[("helper", &(helper).to_string())]), 0);
 }
 
 #[test]
 fn aggregate_results_cannot_hide_scoped_closure_captures() {
-    expect_err("helper-hidden-in-tuple", r#"
-#[diverges]
-hide: forall r s. Scope r s -> [Async r, Cancel r] Result Int Nat
-hide s = do
-  h <- spawn s (\() -> Ok 7)
-  joinAllOrCancel s h
-#[diverges]
-pack: forall r s. Scope r s -> ( [Async r, Cancel r] Result Int Nat, Int)
-pack s = (hide s, 0)
-#[diverges]
-bad: forall r. ( [Async r, Cancel r] Result Int Nat, Int)
-bad u = withScope (\s -> pack s)
-"#, "region escape");
-    expect_err("helper-hidden-in-data", r#"
-data Holder
-  | Holder: (Unit -> Int) -> Holder
-pack: forall r s. Scope r s -> Holder
-pack s = Holder (\u -> case s of _ -> 7)
-#[diverges]
-bad: forall r. Holder
-bad u = withScope (\s -> pack s)
-"#, "region escape");
-    expect_ok("scope-helper-returns-ordinary-data", r#"
-data NumberBox
-  | NumberBox: Int -> NumberBox
-wrap: forall r s. Scope r s -> NumberBox
-wrap s = NumberBox 7
-#[diverges]
-main: Int
-main u = case withScope (\s -> wrap s) of
-  NumberBox n -> if n == 7 then 0 else 1
-"#, 0);
+    expect_err("helper-hidden-in-tuple", common::cinch_corpus::source("concurrency", "aggregate_results_cannot_hide_scoped_closure_captures"), "region escape");
+    expect_err("helper-hidden-in-data", common::cinch_corpus::source("concurrency", "aggregate_results_cannot_hide_scoped_closure_captures_2"), "region escape");
+    expect_ok("scope-helper-returns-ordinary-data", common::cinch_corpus::source("concurrency", "aggregate_results_cannot_hide_scoped_closure_captures_3"), 0);
 }
 
 
 #[test]
 fn checked_private_and_recursive_data_results_do_not_capture_scope_regions() {
-    expect_ok("private-plain-data-not-caller-shadow", r#"
-module Boxes
-  export wrap, unbox
-  data NumberBox
-    | NumberBox: Int -> NumberBox
-  wrap: forall r s. Scope r s -> NumberBox
-  wrap s = NumberBox 7
-  unbox: NumberBox -> Int
-  unbox (NumberBox n) = n
-module main
-  import Boxes (wrap, unbox)
-  data NumberBox
-    | NumberBox: (Unit -> Int) -> NumberBox
-  #[diverges]
-  main: Int
-  main u = if unbox (withScope (\s -> wrap s)) == 7 then 0 else 1
-"#, 0);
-    expect_ok("recursive-plain-data-result", r#"
-data Tree
-  | Leaf: Int -> Tree
-  | Branch: Tree -> Tree -> Tree
-wrap: forall r s. Scope r s -> Tree
-wrap s = Branch (Leaf 3) (Leaf 4)
-sum: Tree -> Int
-sum tree = case tree of Leaf n -> n; Branch left right -> sum left + sum right
-#[diverges]
-main: Int
-main u = if sum (withScope (\s -> wrap s)) == 7 then 0 else 1
-"#, 0);
+    expect_ok("private-plain-data-not-caller-shadow", common::cinch_corpus::source("concurrency", "checked_private_and_recursive_data_results_do_not_capture_scope_regions"), 0);
+    expect_ok("recursive-plain-data-result", common::cinch_corpus::source("concurrency", "checked_private_and_recursive_data_results_do_not_capture_scope_regions_2"), 0);
 }

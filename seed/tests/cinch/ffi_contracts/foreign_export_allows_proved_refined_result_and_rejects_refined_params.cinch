@@ -1,0 +1,7 @@
+
+export-nz: I64 -> NonZero I64
+export-nz x = case decide (NonZero x) of
+  Yes w -> NonZero x w
+  No _ -> NonZero (1: I64) (decide (NonZero (1: I64)))
+
+foreign export ccall "fix_export_nz" export-nz: I64 -> NonZero I64

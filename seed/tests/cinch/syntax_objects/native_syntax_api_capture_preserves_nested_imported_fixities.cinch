@@ -1,0 +1,20 @@
+module Operators
+  infixr 6 <#>
+  (<#>): Int -> Int -> Int
+  (<#>) a b = a * 10 + b
+module Library
+  export outer
+  infixl 6 <#>
+  (<#>): Int -> Int -> Int
+  (<#>) a b = 0
+  macro inner: Syntax -> Code Int
+  macro inner ignored = [| 0 |]
+  macro outer: Syntax -> Code Int
+  macro outer arg = Syntax.capture arg
+module main
+  import Operators
+  import Library (outer)
+  macro inner: Syntax -> Code Int
+  macro inner arg = [| $(arg) |]
+  main: Int
+  main = outer!(inner!(1 <#> 2 <#> 3))

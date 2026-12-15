@@ -1,0 +1,9 @@
+-- expect: refuse "bounded(4)" "allocating closure"
+#[alloc("bounded(4)")]
+mkClo: Int -> Int
+mkClo x =
+  let f = \y -> Cons y Nil in
+  0
+
+main: Int
+main = 0

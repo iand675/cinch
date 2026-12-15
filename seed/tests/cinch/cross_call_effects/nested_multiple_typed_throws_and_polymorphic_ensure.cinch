@@ -1,0 +1,46 @@
+import algebra/semigroup
+import data/result
+import data/string (String, string-length)
+import data/nat (nat-to-int)
+import effect/throw
+
+data ParseErr
+  | BadSyntax: String -> ParseErr
+
+data IoErr
+  | Disconnected: Int -> IoErr
+
+ensure: forall e. Bool -> e -> [Throw e] Unit
+ensure ok err = if ok then () else throw err
+
+work: Bool -> Bool -> [Throw ParseErr, Throw IoErr] Int
+work ok-parse ok-io =
+  let _ = ensure ok-parse (BadSyntax ("bad" <> "!")) in
+  let _ = ensure ok-io (Disconnected 9) in
+  100
+
+run-both: Bool -> Bool -> Result IoErr (Result ParseErr Int)
+run-both ok-parse ok-io =
+  catch (\() -> catch (\() -> work ok-parse ok-io))
+
+decode-parse: Result IoErr (Result ParseErr Int) -> Int
+decode-parse r = case r of
+  Ok (Err (BadSyntax s)) -> nat-to-int (string-length s)
+  _ -> 0
+
+decode-io: Result IoErr (Result ParseErr Int) -> Int
+decode-io r = case r of
+  Err (Disconnected code) -> code
+  _ -> 0
+
+decode-ok: Result IoErr (Result ParseErr Int) -> Int
+decode-ok r = case r of
+  Ok (Ok v) -> v
+  _ -> 0
+
+main: Int
+main =
+  let a = decode-parse (run-both False True) in
+  let b = decode-io (run-both True False) in
+  let c = decode-ok (run-both True True) in
+  if a == 4 && b == 9 && c == 100 then 42 else 1

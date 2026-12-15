@@ -1,0 +1,43 @@
+
+#[repr(C)]
+data Pair = {
+  a: I64,
+  b: I64,
+
+}
+#[repr(C)]
+data F3 = {
+  a: F32,
+  b: F32,
+  c: F32,
+
+}
+#[repr(C)]
+data D3 = {
+  a: F64,
+  b: F64,
+  c: F64,
+
+}
+#[byval]
+#[diverges]
+foreign import ccall "sum_pair" sumPair: Pair -> [Foreign Fix] I64
+#[sret]
+#[diverges]
+foreign import ccall "mk_pair" mkPair: I64 -> [Foreign Fix] Pair
+#[byval]
+#[diverges]
+foreign import ccall "read_f3" readF3: F3 -> [Foreign Fix] I64
+#[byval]
+#[diverges]
+foreign import ccall "read_d3" readD3: D3 -> [Foreign Fix] I64
+#[sret]
+#[diverges]
+foreign import ccall "mk_d3" mkD3: I64 -> [Foreign Fix] D3
+#[sret]
+#[diverges]
+foreign import ccall "mk_f3" mkF3: I64 -> [Foreign Fix] F3
+
+#[diverges]
+main: [Foreign Fix] Int
+main = if sumPair (mkPair 1) == readF3 (mkF3 1) then 0 else if readD3 (mkD3 1) == 0 then 1 else 2

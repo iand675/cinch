@@ -1,0 +1,12 @@
+module Library
+  export wrap
+  secret: Int
+  secret = 2
+  macro wrap: Syntax -> Code Int
+  macro wrap arg = [| $(arg) + secret |]
+module main
+  import stage Library
+  secret: Int
+  secret = 40
+  main: Int
+  main = wrap!(secret)

@@ -1,0 +1,11 @@
+generate do
+  let context = quoteDecls where { data Destination where { Destination: Int -> Destination } }
+  let template = quoteDecls where {
+    data Placeholder
+      | MkPlaceholder: Int -> Placeholder
+    make: Int -> Placeholder;
+    make value = MkPlaceholder value }
+  emit (Syntax.appendDeclarations context
+    (Syntax.linkDeclarations (sym-to-name 'Placeholder) (sym-to-name 'Destination) context template))
+main: Int
+main = 42

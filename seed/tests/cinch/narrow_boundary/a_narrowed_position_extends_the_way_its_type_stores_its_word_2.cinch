@@ -1,0 +1,5 @@
+
+f: {{ty}} -> Nat -> Nat
+f x n = if n == 0 then 0 else 1 + f x (n - 1)
+main: Int
+main = if f 1 3 == 3 then 0 else 1

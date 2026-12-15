@@ -7,22 +7,7 @@ use cinch::total::{CheckedGraph, Definition, Expr, Sort};
 
 #[test]
 fn exported_bodies_are_closed_versioned_contracts_for_the_defining_value() {
-    let source = r#"module A
-  import algebra/arithmetic (InRange)
-  export width, loop
-  width: Nat -> InRange 1 4 Nat
-  width cp = if cp < 128 then 1 else 4
-  #[diverges]
-  loop: Nat -> Nat
-  loop cp = loop cp
-module Facade
-  import A (width as measure)
-  export measure
-module main
-  import Facade
-  main: Int
-  main = 0
-"#;
+    let source = common::cinch_corpus::source("interface_total_bodies", "exported_bodies_are_closed_versioned_contracts_for_the_defining_value");
     let unmarked = source.replace("  #[diverges]\n", "");
     let refusal = check_source_interfaces(&unmarked, "body-interfaces.cinch")
         .err().expect("unchecked recursion must not supply totality authority");

@@ -1,0 +1,9 @@
+
+need: Finite F64 -> F64
+need x = unrefine x
+
+bad: F64 -> F64
+bad x = need x
+
+main: Int
+main = 0

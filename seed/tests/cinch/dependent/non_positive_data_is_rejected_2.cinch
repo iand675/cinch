@@ -1,0 +1,6 @@
+
+data Bush
+  | B: List Bush -> Bush
+
+main: Int
+main = 0

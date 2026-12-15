@@ -1,0 +1,226 @@
+
+import data/bool
+import data/machine
+import engine/types
+import net/quic/types
+import net/quic/varint
+import net/quic/frame
+import net/quic/packet
+import prim/atomic
+
+fill-seq: I64 -> U32 -> U32 -> U8 -> [MVar] Unit
+fill-seq addr i n seed =
+  if ge-u32 i n then ()
+  else
+    let _ = raw-store-u8 (wrapping-add-i64 addr (u32-to-i64 i)) (wrapping-add-u8 (wrapping-u32-to-u8 i) seed) in
+    fill-seq addr (wrapping-add-u32 i 1) n seed
+
+eq-raw: I64 -> I64 -> U32 -> U32 -> [MVar] Bool
+eq-raw a b i n =
+  if ge-u32 i n then True
+  else if eq-u8 (raw-load-u8 (wrapping-add-i64 a (u32-to-i64 i))) (raw-load-u8 (wrapping-add-i64 b (u32-to-i64 i))) then
+    eq-raw a b (wrapping-add-u32 i 1) n
+  else False
+
+test-types-and-cid: I64 -> [MVar] Int
+test-types-and-cid buf =
+  -- Versions & v1/v2 long-header packet-type bits
+  if not (quic-version-is-v1 (quic-version-v1 ())) || not (quic-version-is-v2 (quic-version-v2 ())) then 1
+  else if ne-u8 (packet-type-to-long-bits (quic-version-v1 ()) (packet-type-initial ())) 0 then 2
+  else if ne-u8 (packet-type-to-long-bits (quic-version-v2 ()) (packet-type-initial ())) 1 then 3
+  else if not (packet-type-eq (packet-type-from-long-bits (quic-version-v2 ()) 0) (packet-type-retry ())) then 4
+  -- StreamId client/server bidi/uni helpers (RFC 9000 §2.1)
+  else
+    let s-cb = stream-id-make 5 False False in
+    let s-sb = stream-id-make 5 True False in
+    let s-cu = stream-id-make 5 False True in
+    let s-su = stream-id-make 5 True True in
+    if ne-u64 (stream-id-value s-cb) 20 || not (stream-id-is-client s-cb) || not (stream-id-is-bidi s-cb) then 5
+    else if ne-u64 (stream-id-value s-sb) 21 || not (stream-id-is-server s-sb) || not (stream-id-is-bidi s-sb) then 6
+    else if ne-u64 (stream-id-value s-cu) 22 || not (stream-id-is-client s-cu) || not (stream-id-is-uni s-cu) then 7
+    else if ne-u64 (stream-id-value s-su) 23 || not (stream-id-is-server s-su) || not (stream-id-is-uni s-su) then 8
+    else if ne-u64 (stream-id-seq s-su) 5 then 9
+    -- Crypto transport error code (0x0100 | alert)
+    else
+      let ce = quic-transport-error-crypto 42 in
+      if not (quic-transport-error-is-crypto ce) || ne-u8 (quic-transport-error-alert ce) 42 then 10
+      else
+        -- Core-routable CID:
+        -- (a) Cleartext BPF steering mode (mask-key == 0): packet[1..2] == be16(core_id)
+        let cid-bpf = quic-cid-encode-core (core-id 0x1234) 987654321 0 12 in
+        let hlen = quic-encode-short-header buf 64 cid-bpf 0 0 1 1 in
+        let b1 = raw-load-u8 (wrapping-add-i64 buf 1) in
+        let b2 = raw-load-u8 (wrapping-add-i64 buf 2) in
+        let dec-bpf = quic-cid-decode-core cid-bpf 0 in
+        -- (b) Obfuscated mode (mask-key != 0): recovers exact core_id AND hides core_id across nonces
+        let mkey = (0xdeadbeefcafebabe: U64) in
+        let cid-obf1 = quic-cid-encode-core (core-id 42) 111111 mkey 16 in
+        let cid-obf2 = quic-cid-encode-core (core-id 42) 222222 mkey 16 in
+        let dec-obf1 = quic-cid-decode-core cid-obf1 mkey in
+        let dec-obf2 = quic-cid-decode-core cid-obf2 mkey in
+        let same-prefix = (eq-u8 (conn-id-get-byte cid-obf1 0) (conn-id-get-byte cid-obf2 0) && eq-u8 (conn-id-get-byte cid-obf1 1) (conn-id-get-byte cid-obf2 1)) in
+        if ne-u32 hlen 14 then 11
+        else if ne-u8 b1 0x12 || ne-u8 b2 0x34 then 12
+        else if not (core-id-eq dec-bpf (core-id 0x1234)) then 13
+        else if ne-u8 (conn-id-len cid-obf1) 16 then 14
+        else if not (core-id-eq dec-obf1 (core-id 42)) || not (core-id-eq dec-obf2 (core-id 42)) then 15
+        else if same-prefix then 16
+        else 0
+
+test-pn-window: Unit -> Int
+test-pn-window _ =
+  -- RFC 9000 Appendix A.3 exact example
+  if ne-u64 (quic-pn-decode 0xa82f30ea 0x9b32 16) 0xa82f9b32 then 21
+  -- Wrap-up across 16-bit boundary
+  else if ne-u64 (quic-pn-decode 0x00fffe 0x0002 16) 0x010002 then 22
+  -- Wrap-down across 16-bit boundary (reordered packet)
+  else if ne-u64 (quic-pn-decode 0x010001 0xfffe 16) 0x00fffe then 23
+  -- First packet (largest-pn = quic-pn-none)
+  else if ne-u64 (quic-pn-decode quic-pn-none 0x0000 8) 0 then 24
+  else if ne-u64 (quic-pn-decode quic-pn-none 0x0002 32) 2 then 25
+  -- RFC 9000 Appendix A.2 encode-len examples
+  else if ne-u32 (quic-pn-encode-len 0xac5c02 0xabe8b3) 2 then 26
+  else if ne-u32 (quic-pn-encode-len 0xace8fe 0xabe8bc) 3 then 27
+  else if ne-u32 (quic-pn-encode-len 5 quic-pn-none) 1 then 28
+  else 0
+
+test-all-frames: I64 -> [MVar] Int
+test-all-frames buf =
+  let src = wrapping-add-i64 buf 2048 in
+  let _ = fill-seq src 0 64 0x41 in
+  let cap = (1024: U32) in
+  -- 1. PADDING (0x00) & PING (0x01)
+  let w-pad = quic-frame-encode-padding buf 0 cap 4 in
+  let w-ping = quic-frame-encode-ping buf 4 cap in
+  let f-pad = quic-frame-decode-raw buf 0 5 in
+  let skip-p = quic-frame-skip-padding-raw buf 0 5 in
+  let f-ping = quic-frame-decode-raw buf 4 5 in
+  if ne-u32 w-pad 4 || ne-u32 w-ping 1 || not (quic-frame-ok f-pad) || ne-u64 f-pad.qf-type frame-type-padding || ne-u32 skip-p 4 then 31
+  else if not (quic-frame-ok f-ping) || ne-u64 f-ping.qf-type frame-type-ping || ne-u32 f-ping.qf-consumed 1 then 32
+  else
+    -- 2. ACK (0x02) with 2 additional ranges
+    let a0 = quic-frame-encode-ack-header buf 0 cap False 100 15 2 3 in
+    let a1 = quic-ack-range-encode-raw buf a0 cap 4 2 in
+    let a2 = quic-ack-range-encode-raw buf (wrapping-add-u32 a0 a1) cap 1 5 in
+    let atot = wrapping-add-u32 (wrapping-add-u32 a0 a1) a2 in
+    let f-ack = quic-frame-decode-raw buf 0 atot in
+    let ar1 = quic-ack-range-decode-raw buf f-ack.qf-data-off atot in
+    let ar2 = quic-ack-range-decode-raw buf (wrapping-add-u32 f-ack.qf-data-off ar1.ack-consumed) atot in
+    if not (quic-frame-ok f-ack) || ne-u64 f-ack.qf-type frame-type-ack || ne-u64 f-ack.qf-f0 100 || ne-u64 f-ack.qf-f1 15 || ne-u64 f-ack.qf-f2 2 || ne-u64 f-ack.qf-f3 3 || ne-u32 f-ack.qf-consumed atot then 33
+    else if not (quic-ack-range-ok ar1) || ne-u64 ar1.ack-gap 4 || ne-u64 ar1.ack-range-len 2 then 34
+    else if not (quic-ack-range-ok ar2) || ne-u64 ar2.ack-gap 1 || ne-u64 ar2.ack-range-len 5 then 35
+    else
+      -- 3. ACK_ECN (0x03) with 1 additional range + ECN counts
+      let e0 = quic-frame-encode-ack-header buf 0 cap True 500 20 1 10 in
+      let e1 = quic-ack-range-encode-raw buf e0 cap 2 7 in
+      let e2 = quic-frame-encode-ack-ecn-tail buf (wrapping-add-u32 e0 e1) cap 11 22 33 in
+      let etot = wrapping-add-u32 (wrapping-add-u32 e0 e1) e2 in
+      let f-ecn = quic-frame-decode-raw buf 0 etot in
+      if not (quic-frame-ok f-ecn) || ne-u64 f-ecn.qf-type frame-type-ack-ecn || ne-u64 f-ecn.qf-f4 11 || ne-u64 f-ecn.qf-f5 22 || ne-u64 f-ecn.qf-f6 33 || ne-u32 f-ecn.qf-consumed etot then 36
+      else
+        -- 4. RESET_STREAM (0x04) & 5. STOP_SENDING (0x05)
+        let w-rs = quic-frame-encode-reset-stream buf 0 cap (stream-id-of 4) 0x100 8192 in
+        let f-rs = quic-frame-decode-raw buf 0 w-rs in
+        let w-ss = quic-frame-encode-stop-sending buf 0 cap (stream-id-of 8) 0x200 in
+        let f-ss = quic-frame-decode-raw buf 0 w-ss in
+        if not (quic-frame-ok f-rs) || ne-u64 f-rs.qf-type frame-type-reset-stream || ne-u64 f-rs.qf-f0 4 || ne-u64 f-rs.qf-f1 0x100 || ne-u64 f-rs.qf-f2 8192 then 37
+        else if not (quic-frame-ok f-ss) || ne-u64 f-ss.qf-type frame-type-stop-sending || ne-u64 f-ss.qf-f0 8 || ne-u64 f-ss.qf-f1 0x200 then 38
+        else
+          -- 6. CRYPTO (0x06) & 7. NEW_TOKEN (0x07)
+          let w-cr = quic-frame-encode-crypto buf 0 cap 128 src 24 in
+          let f-cr = quic-frame-decode-raw buf 0 w-cr in
+          if not (quic-frame-ok f-cr) || ne-u64 f-cr.qf-type frame-type-crypto || ne-u64 f-cr.qf-f0 128 || ne-u32 f-cr.qf-data-len 24 || not (eq-raw (wrapping-add-i64 buf (u32-to-i64 f-cr.qf-data-off)) src 0 24) then 39
+          else
+            let w-nt = quic-frame-encode-new-token buf 0 cap src 16 in
+            let f-nt = quic-frame-decode-raw buf 0 w-nt in
+            if not (quic-frame-ok f-nt) || ne-u64 f-nt.qf-type frame-type-new-token || ne-u32 f-nt.qf-data-len 16 || not (eq-raw (wrapping-add-i64 buf (u32-to-i64 f-nt.qf-data-off)) src 0 16) then 40
+            else
+              -- 8. STREAM (0x08..0x0f): OFF+LEN+FIN (0x0f) AND no-OFF no-LEN no-FIN (0x08)
+              let w-s1 = quic-frame-encode-stream buf 0 cap (stream-id-of 12) 4096 True True src 32 in
+              let f-s1 = quic-frame-decode-raw buf 0 w-s1 in
+              if not (quic-frame-ok f-s1) || ne-u64 f-s1.qf-type 0x0f || ne-u64 f-s1.qf-f0 12 || ne-u64 f-s1.qf-f1 4096 || ne-u32 f-s1.qf-data-len 32 || ne-u8 f-s1.qf-flags 7 || not (eq-raw (wrapping-add-i64 buf (u32-to-i64 f-s1.qf-data-off)) src 0 32) then 41
+              else
+                let w-s2 = quic-frame-encode-stream buf 0 cap (stream-id-of 16) 0 False False src 19 in
+                let f-s2 = quic-frame-decode-raw buf 0 w-s2 in
+                if not (quic-frame-ok f-s2) || ne-u64 f-s2.qf-type 0x08 || ne-u64 f-s2.qf-f0 16 || ne-u64 f-s2.qf-f1 0 || ne-u32 f-s2.qf-data-len 19 || ne-u8 f-s2.qf-flags 0 then 42
+                else
+                  -- 9..16 Flow-control & blocked frames (0x10..0x17)
+                  let w10 = quic-frame-encode-max-data buf 0 cap 1048576 in
+                  let f10 = quic-frame-decode-raw buf 0 w10 in
+                  let w11 = quic-frame-encode-max-stream-data buf 0 cap (stream-id-of 4) 65536 in
+                  let f11 = quic-frame-decode-raw buf 0 w11 in
+                  let w12 = quic-frame-encode-max-streams buf 0 cap False 128 in
+                  let f12 = quic-frame-decode-raw buf 0 w12 in
+                  let w13 = quic-frame-encode-max-streams buf 0 cap True 64 in
+                  let f13 = quic-frame-decode-raw buf 0 w13 in
+                  let w14 = quic-frame-encode-data-blocked buf 0 cap 99999 in
+                  let f14 = quic-frame-decode-raw buf 0 w14 in
+                  let w15 = quic-frame-encode-stream-data-blocked buf 0 cap (stream-id-of 8) 32768 in
+                  let f15 = quic-frame-decode-raw buf 0 w15 in
+                  let w16 = quic-frame-encode-streams-blocked buf 0 cap False 50 in
+                  let f16 = quic-frame-decode-raw buf 0 w16 in
+                  let w17 = quic-frame-encode-streams-blocked buf 0 cap True 25 in
+                  let f17 = quic-frame-decode-raw buf 0 w17 in
+                  if not (quic-frame-ok f10) || ne-u64 f10.qf-f0 1048576 then 43
+                  else if not (quic-frame-ok f11) || ne-u64 f11.qf-f0 4 || ne-u64 f11.qf-f1 65536 then 44
+                  else if not (quic-frame-ok f12) || ne-u64 f12.qf-type 0x12 || ne-u64 f12.qf-f0 128 || ne-u8 f12.qf-flags 0 then 45
+                  else if not (quic-frame-ok f13) || ne-u64 f13.qf-type 0x13 || ne-u64 f13.qf-f0 64 || ne-u8 f13.qf-flags 1 then 46
+                  else if not (quic-frame-ok f14) || ne-u64 f14.qf-f0 99999 then 47
+                  else if not (quic-frame-ok f15) || ne-u64 f15.qf-f0 8 || ne-u64 f15.qf-f1 32768 then 48
+                  else if not (quic-frame-ok f16) || ne-u64 f16.qf-type 0x16 || ne-u64 f16.qf-f0 50 then 49
+                  else if not (quic-frame-ok f17) || ne-u64 f17.qf-type 0x17 || ne-u64 f17.qf-f0 25 then 50
+                  else
+                    -- 17. NEW_CONNECTION_ID (0x18) & 18. RETIRE_CONNECTION_ID (0x19)
+                    let ncid = quic-cid-encode-core (core-id 3) 55555 0 8 in
+                    let w18 = quic-frame-encode-new-connection-id buf 0 cap 7 2 ncid src in
+                    let f18 = quic-frame-decode-raw buf 0 w18 in
+                    let dec-cid = conn-id-read-raw (wrapping-add-i64 buf (u32-to-i64 f18.qf-data-off)) (wrapping-u32-to-u8 f18.qf-data-len) in
+                    let tok-ok = eq-raw (wrapping-add-i64 buf (u32-to-i64 f18.qf-aux-off)) src 0 16 in
+                    if not (quic-frame-ok f18) || ne-u64 f18.qf-f0 7 || ne-u64 f18.qf-f1 2 || not (conn-id-eq dec-cid ncid) || not tok-ok then 51
+                    else
+                      let w19 = quic-frame-encode-retire-connection-id buf 0 cap 6 in
+                      let f19 = quic-frame-decode-raw buf 0 w19 in
+                      if not (quic-frame-ok f19) || ne-u64 f19.qf-f0 6 then 52
+                      else
+                        -- 19. PATH_CHALLENGE (0x1a) & 20. PATH_RESPONSE (0x1b)
+                        let w1a = quic-frame-encode-path-challenge buf 0 cap 0x0102030405060708 in
+                        let f1a = quic-frame-decode-raw buf 0 w1a in
+                        let w1b = quic-frame-encode-path-response buf 0 cap 0xfedcba9876543210 in
+                        let f1b = quic-frame-decode-raw buf 0 w1b in
+                        if not (quic-frame-ok f1a) || ne-u64 f1a.qf-f0 0x0102030405060708 || ne-u32 f1a.qf-consumed 9 then 53
+                        else if not (quic-frame-ok f1b) || ne-u64 f1b.qf-f0 0xfedcba9876543210 || ne-u32 f1b.qf-consumed 9 then 54
+                        else
+                          -- 21. CONNECTION_CLOSE transport (0x1c) & app (0x1d) & 22. HANDSHAKE_DONE (0x1e)
+                          let w1c = quic-frame-encode-connection-close-transport buf 0 cap (quic-transport-error-of quic-err-protocol-violation) frame-type-ack src 10 in
+                          let f1c = quic-frame-decode-raw buf 0 w1c in
+                          if not (quic-frame-ok f1c) || ne-u64 f1c.qf-f0 quic-err-protocol-violation || ne-u64 f1c.qf-f1 frame-type-ack || ne-u32 f1c.qf-data-len 10 || ne-u8 f1c.qf-flags 0 || not (eq-raw (wrapping-add-i64 buf (u32-to-i64 f1c.qf-data-off)) src 0 10) then 55
+                          else
+                            let w1d = quic-frame-encode-connection-close-app buf 0 cap 0x0100 src 12 in
+                            let f1d = quic-frame-decode-raw buf 0 w1d in
+                            if not (quic-frame-ok f1d) || ne-u64 f1d.qf-f0 0x0100 || ne-u32 f1d.qf-data-len 12 || ne-u8 f1d.qf-flags 1 || not (eq-raw (wrapping-add-i64 buf (u32-to-i64 f1d.qf-data-off)) src 0 12) then 56
+                            else
+                              let w1e = quic-frame-encode-handshake-done buf 0 cap in
+                              let f1e = quic-frame-decode-raw buf 0 w1e in
+                              if not (quic-frame-ok f1e) || ne-u64 f1e.qf-type frame-type-handshake-done || ne-u32 f1e.qf-consumed 1 then 57
+                              else
+                                -- 23. RFC 9221 DATAGRAM without length (0x30) & with length (0x31)
+                                let w30 = quic-frame-encode-datagram buf 0 cap False src 27 in
+                                let f30 = quic-frame-decode-raw buf 0 w30 in
+                                if not (quic-frame-ok f30) || ne-u64 f30.qf-type frame-type-datagram || ne-u32 f30.qf-data-len 27 || ne-u8 f30.qf-flags 0 || not (eq-raw (wrapping-add-i64 buf (u32-to-i64 f30.qf-data-off)) src 0 27) then 58
+                                else
+                                  let w31 = quic-frame-encode-datagram buf 0 cap True src 33 in
+                                  let f31 = quic-frame-decode-raw buf 0 w31 in
+                                  if not (quic-frame-ok f31) || ne-u64 f31.qf-type frame-type-datagram-len || ne-u32 f31.qf-data-len 33 || ne-u8 f31.qf-flags 1 || not (eq-raw (wrapping-add-i64 buf (u32-to-i64 f31.qf-data-off)) src 0 33) then 59
+                                  else 0
+
+main: [IO, MVar] Int
+main =
+  let dma = engine-dma-alloc 8192 4096 in
+  if eq-u64 dma 0 then 99
+  else
+    let buf = wrapping-u64-to-i64 dma in
+    let r1 = test-types-and-cid buf in
+    let r2 = if r1 == 0 then test-pn-window () else r1 in
+    let r3 = if r2 == 0 then test-all-frames buf else r2 in
+    let _ = engine-dma-free dma 8192 in
+    r3

@@ -1,0 +1,6 @@
+
+f: forall e. Int -> [IO, ..e] Int
+f x = x
+
+main: Int
+main = 0

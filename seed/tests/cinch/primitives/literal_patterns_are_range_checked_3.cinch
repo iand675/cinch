@@ -1,0 +1,14 @@
+
+f: U8 -> Int
+f x = case x of
+  255 -> 1
+  0 -> 2
+  n -> 3
+
+main: Int
+main =
+  if f 255 == 1 then
+    if f 0 == 2 then
+      if f 7 == 3 then 0 else 4
+    else 3
+  else 2

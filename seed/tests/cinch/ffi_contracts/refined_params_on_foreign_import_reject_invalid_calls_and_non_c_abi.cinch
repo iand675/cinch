@@ -1,0 +1,7 @@
+
+#[diverges]
+foreign import ccall "fix_div_i64" c-div: I64 -> NonZero I64 -> [Foreign Fix] I64
+
+#[diverges]
+main: [Foreign Fix] Int
+main = if c-div 10 (NonZero (0: I64) (decide (NonZero (0: I64)))) == 0 then 0 else 1

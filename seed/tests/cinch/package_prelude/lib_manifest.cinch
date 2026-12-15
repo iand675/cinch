@@ -1,0 +1,12 @@
+schema = 2
+name = "acme/lib"
+version = "0.1.0"
+
+[[modules]]
+name = "Api"
+path = "Api.cinch"
+
+[[modules]]
+name = "Internal"
+path = "Internal.cinch"
+exposed = false

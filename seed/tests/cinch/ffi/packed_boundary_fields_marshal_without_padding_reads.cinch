@@ -1,0 +1,7 @@
+
+#pragma pack(push, 2)
+struct P { unsigned char a; unsigned int b; unsigned short c; };
+#pragma pack(pop)
+long long fix_take_p(const struct P* p) {
+  return (long long)p->a * 1000000 + (long long)p->b * 100 + (long long)p->c;
+}

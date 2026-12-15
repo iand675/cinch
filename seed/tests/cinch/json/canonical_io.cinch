@@ -1,0 +1,47 @@
+import text/json (parse-json, canonical-json)
+import text/parse (ParseOutcome, Parsed, Failed, render-bundle)
+import data/bytes
+import data/list
+import data/nat
+
+#[diverges]
+main: [IO r] Int
+main = case read-all-chunks 4096 Nil of
+  Nil -> case run-doc (bytes-new 0) of
+    n -> n
+  Cons c rest -> case run-doc (concat-bytes (Cons c rest)) of
+    n -> n
+
+#[diverges]
+run-doc: forall r. Bytes -> [IO r] Int
+run-doc src = case parse-json "<stdin>" src of
+  Failed b -> case ioWrite (string-to-bytes (render-bundle b)) of
+    w -> 1
+  Parsed v soft -> case ioWrite (string-to-bytes (canonical-json v)) of
+    w -> 0
+
+#[diverges]
+read-all-chunks: forall r. Nat -> List Bytes -> [IO r] List Bytes
+read-all-chunks n acc = case ioRead n of
+  None -> rev-bytes acc
+  Some b -> read-all-chunks n (Cons b acc)
+
+rev-bytes: List Bytes -> List Bytes
+rev-bytes xs = rev-bytes-acc xs Nil
+
+rev-bytes-acc: List Bytes -> List Bytes -> List Bytes
+rev-bytes-acc xs acc = case xs of
+  Nil -> acc
+  Cons y ys -> rev-bytes-acc ys (Cons y acc)
+
+concat-bytes: List Bytes -> Bytes
+concat-bytes cs = case cs of
+  Nil -> bytes-new 0
+  Cons c rest -> cat-bytes c (concat-bytes rest)
+
+cat-bytes: Bytes -> Bytes -> Bytes
+cat-bytes a b =
+  let out = bytes-new (bytes-len a + bytes-len b) in
+  let u = copy-bytes-into out a 0 0 (bytes-len a) in
+  let v = copy-bytes-into out b (bytes-len a) 0 (bytes-len b) in
+  out

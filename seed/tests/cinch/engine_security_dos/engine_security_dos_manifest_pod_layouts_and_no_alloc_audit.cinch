@@ -1,0 +1,66 @@
+
+import data/bool
+import data/machine
+import engine/security/dos
+import engine/types
+
+#[no-alloc]
+audit-dos-all-hot: DosGuard -> I64 -> I64 -> U64 -> [MVar] U32
+audit-dos-all-hot g cds tx now-ns =
+  let p0 = dos-policy-default () in
+  let p1 = dos-policy-strict () in
+  let p2 = dos-policy-permissive () in
+  let p3 = (dos-with-header-timeout 5000000000 1000000000
+    (dos-with-min-header-rate 512 8192 32 4096
+      (dos-with-body-timeout 10000000000 2097152
+        (dos-with-min-body-rate 2048
+          (dos-with-write-timeout 5000000000 2000000000
+            (dos-with-min-write-rate 2048
+              (dos-with-idle-timeout 30000000000 500
+                (dos-with-max-conns 4096 64
+                  (dos-with-per-ip-limits 64 50 100 500 1000
+                    (dos-with-h2-budgets 20 40 8 100 4 64 16384
+                      (dos-with-h3-quic-limits 30 256
+                        (dos-with-ws-limits 32768 524288 32
+                          (dos-with-overload-shed 85
+                            (dos-with-hash-seed 12345 67890 p0)))))))))))))) in
+  let _sp = dos-guard-set-policy g p3 in
+  let _gp = dos-guard-policy g in
+  let ip4 = dos-ip-v4 0x0A000001 in
+  let ip6 = dos-ip-v6-slash64 0x20010DB800000001 in
+  let kh = dos-keyed-hash-u64 p1.pol-hash-seed-lo p2.pol-hash-seed-hi ip6.ip-hi ip6.ip-lo in
+  let _bi = dos-ip-bucket-index p3 ip4 1023 in
+  let _ci = conn-dos-init-dma cds p3 ip4 now-ns in
+  let v0 = dos-on-accept g ip4 now-ns in
+  let v1 = dos-on-header-bytes g cds 64 4 24 now-ns in
+  let v2 = dos-check-tick g cds now-ns in
+  let v3 = dos-on-request-start g cds now-ns in
+  let v4 = dos-on-body-bytes g cds 256 now-ns in
+  let v5 = dos-on-write-progress g cds 512 now-ns in
+  let v6 = dos-on-zero-window g cds now-ns in
+  let v7 = dos-on-h2-reset g cds now-ns in
+  let v8 = dos-on-h2-ctrl g cds now-ns in
+  let v9 = dos-on-h2-continuation g cds (eq-u32 0 0) in
+  let v10 = dos-on-h2-empty-frame g cds (eq-u32 0 1) in
+  let v11 = dos-on-decompressed-headers g cds 128 (eq-u32 0 0) in
+  let v12 = dos-check-h2-concurrent-streams g 8 in
+  let v13 = dos-on-quic-initial g ip6 now-ns (eq-u32 0 1) in
+  let _qr = dos-should-require-quic-retry g in
+  let _qd = dos-on-quic-handshake-done g in
+  let v14 = dos-on-ws-fragment g cds 64 (eq-u32 0 0) in
+  let _cl = dos-on-close g ip4 in
+  let w = dos-write-rejection-http1-dma (dos-reject429 ()) tx 0 256 in
+  let tel = dos-telemetry-snapshot g in
+  let sum0 = wrapping-add-u32 (u8-to-u32 v0.dos-verdict-code) (u8-to-u32 v1.dos-verdict-code) in
+  let sum1 = wrapping-add-u32 (u8-to-u32 v2.dos-verdict-code) (u8-to-u32 v3.dos-verdict-code) in
+  let sum2 = wrapping-add-u32 (u8-to-u32 v4.dos-verdict-code) (u8-to-u32 v5.dos-verdict-code) in
+  let sum3 = wrapping-add-u32 (u8-to-u32 v6.dos-verdict-code) (u8-to-u32 v7.dos-verdict-code) in
+  let sum4 = wrapping-add-u32 (u8-to-u32 v8.dos-verdict-code) (u8-to-u32 v9.dos-verdict-code) in
+  let sum5 = wrapping-add-u32 (u8-to-u32 v10.dos-verdict-code) (u8-to-u32 v11.dos-verdict-code) in
+  let sum6 = wrapping-add-u32 (u8-to-u32 v12.dos-verdict-code) (u8-to-u32 v13.dos-verdict-code) in
+  let sum7 = wrapping-add-u32 (u8-to-u32 v14.dos-verdict-code) (wrapping-add-u32 w (wrapping-u64-to-u32 (wrapping-add-u64 kh tel.tel-slowloris))) in
+  wrapping-add-u32 (wrapping-add-u32 (wrapping-add-u32 sum0 sum1) (wrapping-add-u32 sum2 sum3))
+    (wrapping-add-u32 (wrapping-add-u32 sum4 sum5) (wrapping-add-u32 sum6 sum7))
+
+main: Int
+main = 0

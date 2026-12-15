@@ -1,0 +1,14 @@
+
+import effect/channel
+
+#[diverges]
+relay: Channel Nat -> Nat -> [Channel] Result RecvError Nat
+relay ch x = case channel-send ch x of
+  Ok () -> channel-recv ch
+  Err _ -> Err RecvClosed
+
+contract liveness channelFair for relay where
+  eventually = (fair_handoff)
+
+main: Int
+main = 0

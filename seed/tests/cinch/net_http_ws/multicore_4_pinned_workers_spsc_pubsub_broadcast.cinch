@@ -1,0 +1,250 @@
+
+import data/bool
+import data/machine
+import data/option
+import engine/ring/spsc
+import engine/types
+import net/http/web-socket/frame
+import net/http/web-socket/hub
+import prim/atomic
+
+foreign import ccall "ws_get_worker_closure" getWorkerClo: [IO] I64
+foreign import ccall "ws_mono_ns" monoNs: [IO] U64
+foreign import ccall "ws_print_pubsub_summary" printSummary: U64 -> U64 -> U64 -> U64 -> [IO] I64
+
+-- Shared 4 KiB DMA control slab layout:
+--   +0   : mesh-base   :: I64
+--   +8   : mesh-cap    :: I64
+--   +16  : mesh-stride :: I64
+--   +24  : payload-addr:: U64  (shared read-only pre-framed WebSocket payload)
+--   +32  : payload-len :: U32
+--   +128 : atomic ready-count   :: I64  (barrier: all 4 workers initialized 1024 subs)
+--   +256 : atomic go-flag       :: I64  (coordinator releases all 4 cores simultaneously)
+--   +384 : atomic done-count    :: I64
+--   +512 : WorkerOut[4], each 128B:
+--            +0  : local-deliveries  :: U64
+--            +8  : remote-deliveries :: U64
+--            +16 : remote-envelopes  :: U64
+--            +24 : verified-conns    :: U64
+--            +32 : max-latency-ns    :: U64
+--            +40 : hot-allocs        :: U64
+--            +48 : hot-atomic-rcs    :: U64
+--            +56 : error-code        :: I64
+--   +1024: shared payload bytes (64B)
+
+-- Topology:
+--   4 pinned OS worker cores
+--   1,024 virtual WebSocket subscribers per core = 4,096 total subscribers
+--   16 topics (64 subscribers per topic per core = 256 subscribers per topic cluster-wide)
+--   Each core publishes 16 broadcasts (1 per topic) = 64 broadcasts cluster-wide
+--   Expected per core: 16 local broadcasts * 64 + 48 remote broadcasts * 64 = 4,096 deliveries/core
+--   Expected cluster-wide: 16,384 deliveries across 4,096 subscribers, 0 drops!
+
+conns-per-core: U32
+conns-per-core = 1024
+
+topic-count: U32
+topic-count = 16
+
+pubs-per-core: U32
+pubs-per-core = 16
+
+register-subs-loop: WsHub -> I64 -> U32 -> U32 -> [MVar] Bool
+register-subs-loop hub handles-buf i n =
+  if ge-u32 i n then True
+  else
+    let c = ws-hub-connect hub (fd-of (wrapping-u32-to-i32 (wrapping-add-u32 i 100))) (u32-to-u64 i) in
+    if gen-handle-is-null c then False
+    else
+      let topic = bit-and-u32 i 15 in
+      let s = ws-hub-subscribe hub c topic in
+      if gen-handle-is-null s then False
+      else
+        let _st = raw-store-u64 (wrapping-add-i64 handles-buf (wrapping-shl-i64 (u32-to-i64 i) 3)) c.gen-handle-raw in
+        register-subs-loop hub handles-buf (wrapping-add-u32 i 1) n
+
+verify-conns-loop: WsHub -> I64 -> U32 -> U32 -> U64 -> U32 -> U64 -> [MVar] U64
+verify-conns-loop hub handles-buf i n expect-frames expect-bytes acc =
+  if ge-u32 i n then acc
+  else
+    let h = GenHandle (raw-load-u64 (wrapping-add-i64 handles-buf (wrapping-shl-i64 (u32-to-i64 i) 3))) in
+    let st = ws-hub-conn-stats hub h in
+    let ok = eq-u64 st.cs-frames-sent expect-frames && eq-u64 st.cs-bytes-sent (wrapping-mul-u64 expect-frames (u32-to-u64 expect-bytes)) in
+    let acc1 = if ok then wrapping-add-u64 acc 1 else acc in
+    verify-conns-loop hub handles-buf (wrapping-add-u32 i 1) n expect-frames expect-bytes acc1
+
+wait-go: I64 -> [MVar] Unit
+wait-go ctrl =
+  if ne-i64 (atomic-load-acquire-i64 (wrapping-add-i64 ctrl 256)) 0 then ()
+  else
+    let _p = cpu-pause () in
+    wait-go ctrl
+
+publish-all-topics: WsHub -> I64 -> U32 -> U32 -> U64 -> U32 -> U64 -> U64 -> U64 -> [MVar] Unit
+publish-all-topics hub out-slot t total payload-addr payload-len ts-ns acc-loc acc-drop =
+  if ge-u32 t total then
+    let _0 = raw-store-u64 out-slot acc-loc in
+    raw-store-u64 (wrapping-add-i64 out-slot 64) acc-drop
+  else
+    let ps = ws-hub-publish hub t ws-op-text payload-addr payload-len (u32-to-u64 t) ts-ns in
+    publish-all-topics hub out-slot (wrapping-add-u32 t 1) total payload-addr payload-len ts-ns
+      (wrapping-add-u64 acc-loc (u32-to-u64 ps.pub-local-delivered))
+      (wrapping-add-u64 acc-drop (u32-to-u64 ps.pub-remote-dropped))
+
+drain-until-target: WsHub -> I64 -> U32 -> U32 -> U64 -> U64 -> U64 -> [IO, MVar] Unit
+drain-until-target hub out-slot target-envs spins got-envs got-del max-lat =
+  if ge-u64 got-envs (u32-to-u64 target-envs) || eq-u32 spins 0 then
+    let _0 = raw-store-u64 (wrapping-add-i64 out-slot 8) got-del in
+    let _1 = raw-store-u64 (wrapping-add-i64 out-slot 16) got-envs in
+    raw-store-u64 (wrapping-add-i64 out-slot 32) max-lat
+  else
+    let now = monoNs () in
+    let ds = ws-hub-drain-remote hub 64 now in
+    if gt-u32 ds.drain-envelopes 0 then
+      let mlat = if gt-u64 ds.drain-max-latency-ns max-lat then ds.drain-max-latency-ns else max-lat in
+      drain-until-target hub out-slot target-envs spins
+        (wrapping-add-u64 got-envs (u32-to-u64 ds.drain-envelopes))
+        (wrapping-add-u64 got-del (u32-to-u64 ds.drain-delivered))
+        mlat
+    else
+      let _p = cpu-pause () in
+      drain-until-target hub out-slot target-envs (wrapping-sub-u32 spins 1) got-envs got-del max-lat
+
+worker-entry: I64 -> [IO, MVar] I64
+worker-entry arg-slot =
+  let ctrl = raw-load-i64 arg-slot in
+  let cid-u32 = raw-load-u32 (wrapping-add-i64 arg-slot 8) in
+  let cid = core-id (wrapping-u32-to-u16 cid-u32) in
+  let out-slot = wrapping-add-i64 (wrapping-add-i64 ctrl 512) (wrapping-shl-i64 (u32-to-i64 cid-u32) 7) in
+  let mesh-base = raw-load-i64 ctrl in
+  let mesh-cap = raw-load-i64 (wrapping-add-i64 ctrl 8) in
+  let mesh-stride = raw-load-i64 (wrapping-add-i64 ctrl 16) in
+  let payload-addr = raw-load-u64 (wrapping-add-i64 ctrl 24) in
+  let payload-len = raw-load-u32 (wrapping-add-i64 ctrl 32) in
+  case ws-hub-new-from-mesh-raw cid 4 mesh-base mesh-cap mesh-stride conns-per-core topic-count conns-per-core of
+    None ->
+      let _ = raw-store-i64 (wrapping-add-i64 out-slot 56) (-1) in
+      let _ = atomic-fetch-add-acqrel-i64 (wrapping-add-i64 ctrl 384) 1 in
+      -1
+    Some hub ->
+      let hbuf-u = engine-dma-alloc 16384 4096 in
+      if eq-u64 hbuf-u 0 then
+        let _ = ws-hub-destroy hub in
+        let _ = raw-store-i64 (wrapping-add-i64 out-slot 56) (-2) in
+        let _ = atomic-fetch-add-acqrel-i64 (wrapping-add-i64 ctrl 384) 1 in
+        -2
+      else
+        let hbuf = wrapping-u64-to-i64 hbuf-u in
+        let reg-ok = register-subs-loop hub hbuf 0 conns-per-core in
+        let _rdy = atomic-fetch-add-acqrel-i64 (wrapping-add-i64 ctrl 128) 1 in
+        let _go = wait-go ctrl in
+        let _rst = engine-thread-counters-reset () in
+        let t-pub = monoNs () in
+        let _pub = publish-all-topics hub out-slot 0 pubs-per-core payload-addr payload-len t-pub 0 0 in
+        let _dr = drain-until-target hub out-slot 48 50000000 0 0 0 in
+        let hot-allocs = engine-thread-alloc-count () in
+        let hot-arcs = engine-thread-atomic-rc-count () in
+        let drops = raw-load-u64 (wrapping-add-i64 out-slot 64) in
+        let verified = verify-conns-loop hub hbuf 0 conns-per-core 4 payload-len 0 in
+        let _3 = raw-store-u64 (wrapping-add-i64 out-slot 24) verified in
+        let _5 = raw-store-u64 (wrapping-add-i64 out-slot 40) hot-allocs in
+        let _6 = raw-store-u64 (wrapping-add-i64 out-slot 48) hot-arcs in
+        let err = if not reg-ok then (-3) else if ne-u64 drops 0 then (-4) else if ne-u64 hot-allocs 0 then (-5) else if ne-u64 hot-arcs 0 then (-6) else 0 in
+        let _7 = raw-store-i64 (wrapping-add-i64 out-slot 56) err in
+        let _fh = engine-dma-free hbuf-u 16384 in
+        let _dh = ws-hub-destroy hub in
+        let _dn = atomic-fetch-add-acqrel-i64 (wrapping-add-i64 ctrl 384) 1 in
+        err
+
+foreign export ccall "ws_pubsub_worker_entry" worker-entry: I64 -> [IO, MVar] I64
+
+wait-counter: I64 -> I64 -> U32 -> [MVar] Bool
+wait-counter addr want spins =
+  if ge-i64 (atomic-load-acquire-i64 addr) want then True
+  else if eq-u32 spins 0 then False
+  else
+    let _p = cpu-pause () in
+    wait-counter addr want (wrapping-sub-u32 spins 1)
+
+main: [IO, MVar] Int
+main =
+  case core-mesh-new 4 256 of
+    None -> 1
+    Some mesh ->
+      let ctrl-u = engine-dma-alloc 4096 4096 in
+      if eq-u64 ctrl-u 0 then
+        let _ = core-mesh-destroy mesh in 2
+      else
+        let ctrl = wrapping-u64-to-i64 ctrl-u in
+        let p-addr = wrapping-add-i64 ctrl 1024 in
+        -- Pre-fill 32-byte broadcast payload
+        let _p0 = raw-store-u64 p-addr 0x57535F42524F4144 in
+        let _p1 = raw-store-u64 (wrapping-add-i64 p-addr 8) 0x434153545F4D5347 in
+        let _p2 = raw-store-u64 (wrapping-add-i64 p-addr 16) 0x3031323334353637 in
+        let _p3 = raw-store-u64 (wrapping-add-i64 p-addr 24) 0x3839414243444546 in
+        let _c0 = raw-store-i64 ctrl mesh.mesh-base in
+        let _c1 = raw-store-i64 (wrapping-add-i64 ctrl 8) mesh.mesh-cap in
+        let _c2 = raw-store-i64 (wrapping-add-i64 ctrl 16) mesh.mesh-ring-stride in
+        let _c3 = raw-store-u64 (wrapping-add-i64 ctrl 24) (wrapping-i64-to-u64 p-addr) in
+        let _c4 = raw-store-u32 (wrapping-add-i64 ctrl 32) 32 in
+
+        -- Prepare 4 worker arg slots at ctrl + 2048 + i*16
+        let a0 = wrapping-add-i64 ctrl 2048 in
+        let a1 = wrapping-add-i64 ctrl 2064 in
+        let a2 = wrapping-add-i64 ctrl 2080 in
+        let a3 = wrapping-add-i64 ctrl 2096 in
+        let _ = raw-store-i64 a0 ctrl in let _ = raw-store-u32 (wrapping-add-i64 a0 8) 0 in
+        let _ = raw-store-i64 a1 ctrl in let _ = raw-store-u32 (wrapping-add-i64 a1 8) 1 in
+        let _ = raw-store-i64 a2 ctrl in let _ = raw-store-u32 (wrapping-add-i64 a2 8) 2 in
+        let _ = raw-store-i64 a3 ctrl in let _ = raw-store-u32 (wrapping-add-i64 a3 8) 3 in
+
+        let clo = wrapping-i64-to-u64 (getWorkerClo ()) in
+        let w0 = engine-spawn-pinned (core-id 0) clo a0 in
+        let w1 = engine-spawn-pinned (core-id 1) clo a1 in
+        let w2 = engine-spawn-pinned (core-id 2) clo a2 in
+        let w3 = engine-spawn-pinned (core-id 3) clo a3 in
+        if lt-i64 w0 0 || lt-i64 w1 0 || lt-i64 w2 0 || lt-i64 w3 0 then
+          let _ = engine-dma-free ctrl-u 4096 in
+          let _ = core-mesh-destroy mesh in 3
+        else
+          let rdy = wait-counter (wrapping-add-i64 ctrl 128) 4 50000000 in
+          let t0 = monoNs () in
+          let _go = atomic-store-release-i64 (wrapping-add-i64 ctrl 256) 1 in
+          let done-ok = wait-counter (wrapping-add-i64 ctrl 384) 4 50000000 in
+          let t1 = monoNs () in
+          let elapsed-ns = saturating-sub-u64 t1 t0 in
+          let r0 = engine-join w0 in
+          let r1 = engine-join w1 in
+          let r2 = engine-join w2 in
+          let r3 = engine-join w3 in
+
+          -- Inspect per-core delivery, verification, and latency stats
+          let o0 = wrapping-add-i64 ctrl 512 in
+          let o1 = wrapping-add-i64 ctrl 640 in
+          let o2 = wrapping-add-i64 ctrl 768 in
+          let o3 = wrapping-add-i64 ctrl 896 in
+          let tot-loc = wrapping-add-u64 (wrapping-add-u64 (raw-load-u64 o0) (raw-load-u64 o1))
+                                         (wrapping-add-u64 (raw-load-u64 o2) (raw-load-u64 o3)) in
+          let tot-rem = wrapping-add-u64 (wrapping-add-u64 (raw-load-u64 (wrapping-add-i64 o0 8)) (raw-load-u64 (wrapping-add-i64 o1 8)))
+                                         (wrapping-add-u64 (raw-load-u64 (wrapping-add-i64 o2 8)) (raw-load-u64 (wrapping-add-i64 o3 8))) in
+          let tot-env = wrapping-add-u64 (wrapping-add-u64 (raw-load-u64 (wrapping-add-i64 o0 16)) (raw-load-u64 (wrapping-add-i64 o1 16)))
+                                         (wrapping-add-u64 (raw-load-u64 (wrapping-add-i64 o2 16)) (raw-load-u64 (wrapping-add-i64 o3 16))) in
+          let tot-ver = wrapping-add-u64 (wrapping-add-u64 (raw-load-u64 (wrapping-add-i64 o0 24)) (raw-load-u64 (wrapping-add-i64 o1 24)))
+                                         (wrapping-add-u64 (raw-load-u64 (wrapping-add-i64 o2 24)) (raw-load-u64 (wrapping-add-i64 o3 24))) in
+          let tot-del = wrapping-add-u64 tot-loc tot-rem in
+          let err0 = raw-load-i64 (wrapping-add-i64 o0 56) in
+          let err1 = raw-load-i64 (wrapping-add-i64 o1 56) in
+          let err2 = raw-load-i64 (wrapping-add-i64 o2 56) in
+          let err3 = raw-load-i64 (wrapping-add-i64 o3 56) in
+          let elapsed-us = div-u64 elapsed-ns 1000 in
+          let _pr = printSummary tot-del tot-ver tot-env elapsed-us in
+          let _fc = engine-dma-free ctrl-u 4096 in
+          let _fm = core-mesh-destroy mesh in
+          if not (rdy && done-ok) then 10
+          else if ne-i64 r0 0 || ne-i64 r1 0 || ne-i64 r2 0 || ne-i64 r3 0 then 11
+          else if ne-i64 err0 0 || ne-i64 err1 0 || ne-i64 err2 0 || ne-i64 err3 0 then 12
+          -- 4 cores * 16 local broadcasts * 64 subs = 4,096 local + 12,288 remote = 16,384 total deliveries
+          else if ne-u64 tot-loc 4096 || ne-u64 tot-rem 12288 || ne-u64 tot-env 192 || ne-u64 tot-ver 4096 then 13
+          -- Broadcast latency must be sub-5ms (< 5,000,000 ns)
+          else if gt-u64 elapsed-ns 5000000 then 14
+          else 0

@@ -1,0 +1,7 @@
+import data/array/nd
+bad: ShapeWitness (Shape1 3) -> Nat
+bad w = case w of
+  SWZ -> 0
+  SWDim d _ -> d
+main: Int
+main = 0

@@ -1,0 +1,78 @@
+
+data Pair
+  | MkPair: Int -> Int -> Pair
+
+data Tree
+  | Leaf: Int -> Tree
+  | Node: Tree -> Int -> Tree -> Tree
+
+#[repr(value)]
+data Point = {
+  px: I64,
+  py: I64,
+
+}
+#[repr(niche)]
+data SmallOpt
+  | SNone: SmallOpt
+  | SSome: U8 -> SmallOpt
+
+#[no-alloc]
+inc: Int -> Int
+inc x = x + 1
+
+#[alloc("in-place")]
+swapPair: Pair -> Pair
+swapPair (MkPair a b) = MkPair b a
+
+#[alloc("in-place")]
+incList: List Int -> List Int
+incList xs = case xs of
+  Nil -> Nil
+  Cons x rest -> Cons (inc x) (incList rest)
+
+#[alloc("in-place")]
+revAcc: List Int -> List Int -> List Int
+revAcc xs acc = case xs of
+  Nil -> acc
+  Cons x rest -> revAcc rest (Cons x acc)
+
+#[alloc("in-place")]
+mirror: Tree -> Tree
+mirror t = case t of
+  Leaf x -> Leaf (inc x)
+  Node l x r -> Node (mirror r) x (mirror l)
+
+#[alloc("in-place")]
+addPoints: Point -> Point -> Point
+addPoints a b = Point { px = wrapping-add-i64 a.px b.px, py = wrapping-add-i64 a.py b.py }
+
+#[alloc("in-place")]
+wrapSmall: U8 -> SmallOpt
+wrapSmall x = SSome x
+
+#[alloc("in-place")]
+doubleIncList: List Int -> List Int
+doubleIncList xs = incList (incList xs)
+
+sumList: List Int -> Int
+sumList xs = case xs of
+  Nil -> 0
+  Cons x rest -> x + sumList rest
+
+treeSum: Tree -> Int
+treeSum t = case t of
+  Leaf x -> x
+  Node l x r -> treeSum l + x + treeSum r
+
+main: Int
+main =
+  let p = swapPair (MkPair 10 20) in
+  let pOk = case p of MkPair a b -> a == 20 && b == 10 in
+  let xs = revAcc (doubleIncList (Cons 1 (Cons 2 (Cons 3 Nil)))) Nil in
+  let t = mirror (Node (Leaf 1) 10 (Leaf 2)) in
+  let pt = addPoints (Point { px = 3, py = 4 }) (Point { px = 5, py = 6 }) in
+  let opt = wrapSmall 9 in
+  let optOk = case opt of SNone -> False; SSome v -> v == 9 in
+  if pOk && sumList xs == 12 && treeSum t == 15 && pt.px == 8 && pt.py == 10 && optOk then 0
+  else 1

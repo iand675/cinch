@@ -1,0 +1,6 @@
+
+main: Int
+main =
+  if eq-i64 (int-cmp 3 3) 0 then
+    if eq-i64 (nat-cmp 3 4) 0 then 2 else 0
+  else 1

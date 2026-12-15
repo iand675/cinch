@@ -5,25 +5,7 @@ use cinch::interface::{Iface, ResolvedScheme};
 
 #[test]
 fn resolved_record_contracts_keep_defining_fields_and_erasure() {
-    let dir = common::project("record_nominals", &[("Records.cinch", r#"
-export Packet, keep, secret-api
-
-data Packet = {
-  count: Nat,
-  erased witness: count == count,
-  marker: Int,
-
-}
-data Secret = {
-  payload: Int,
-
-}
-keep: Packet -> Packet
-keep x = x
-
-secret-api: Secret -> Secret
-secret-api x = x
-"#)]);
+    let dir = common::project("record_nominals", &[("Records.cinch", common::cinch_corpus::source("interface_nominals", "resolved_record_contracts_keep_defining_fields_and_erasure"))]);
     common::check(&dir, "Records.cinch").expect("check record fixture");
     let interface = common::project_interface(&dir, "Records.cinch", "Records");
     let packet = interface.exports.types.iter().find(|row| row.name == "Packet").unwrap();

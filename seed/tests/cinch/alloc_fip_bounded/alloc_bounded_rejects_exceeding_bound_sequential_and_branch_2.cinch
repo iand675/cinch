@@ -1,0 +1,9 @@
+-- expect: refuse "bounded(1)" "2" "above the bound of 1"
+#[alloc("bounded(1)")]
+branchTooBig: Bool -> Int -> List Int
+branchTooBig b x =
+  if b then Cons x (Cons x Nil)
+  else Cons x Nil
+
+main: Int
+main = 0

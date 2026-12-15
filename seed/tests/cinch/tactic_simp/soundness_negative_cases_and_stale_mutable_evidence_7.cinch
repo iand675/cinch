@@ -1,0 +1,3 @@
+
+  proof bad: NonZero 0
+  bad = by simp

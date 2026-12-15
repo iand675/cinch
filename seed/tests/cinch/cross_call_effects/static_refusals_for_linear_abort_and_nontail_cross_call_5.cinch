@@ -1,0 +1,14 @@
+effect Amb
+  #[multishot]
+  choose: [Amb] Bool
+
+use-aff: Int %aff -> Int
+use-aff x = x
+
+bad: Int %aff -> [Amb] Int
+bad a =
+  let b = choose in
+  if b then use-aff a else 0
+
+main: Int
+main = 0

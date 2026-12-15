@@ -1,0 +1,33 @@
+
+import data/concurrent/interner
+import effect/concurrent
+import data/result
+import data/option
+
+#[diverges]
+intern-many: ConcurrentInterner String -> [MVar] (Nat, Nat)
+intern-many it =
+  let id1 = interner-intern it "Cinch.Core.Syntax" in
+  let id2 = interner-intern it "Cinch.Infer.Expr" in
+  (id1, id2)
+
+#[diverges]
+run-all: forall r. ConcurrentInterner String -> [Async r, Cancel r, MVar] Result LoadError ((Nat, Nat), (Nat, Nat), (Nat, Nat), (Nat, Nat))
+run-all it = withScope $ \s -> do
+  a <- spawn s (\() -> Ok (intern-many it))
+  b <- spawn s (\() -> Ok (intern-many it))
+  c <- spawn s (\() -> Ok (intern-many it))
+  d <- spawn s (\() -> Ok (intern-many it))
+  joinAllOrCancel s a b c d
+
+#[diverges]
+main: [Async r, Cancel r, MVar] Int
+main = let it = interner-new () in
+  case run-all it of
+    Err _ -> 1
+    Ok ((a1, a2), (b1, b2), (c1, c2), (d1, d2)) ->
+      if a1 == b1 && b1 == c1 && c1 == d1 && a2 == b2 && b2 == c2 && c2 == d2 && a1 /= a2 && interner-len it == 2 then
+        case (interner-resolve it a1, interner-resolve it a2) of
+          (Some s1, Some s2) -> if s1 == "Cinch.Core.Syntax" && s2 == "Cinch.Infer.Expr" then 0 else 3
+          _ -> 4
+      else 2

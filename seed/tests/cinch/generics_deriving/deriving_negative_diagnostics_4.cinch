@@ -1,0 +1,6 @@
+
+#[derive(Generic)]
+f: Int -> Int
+f x = x
+main: Int
+main = f 0

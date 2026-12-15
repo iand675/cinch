@@ -1,0 +1,41 @@
+
+  -- Rational solution in (4/3, 3/2), no integer solution.
+  proof gap-no-int: (x: Int) -> (h1: 2 * x <= 3) -> (h2: 3 * x >= 4) -> False
+  gap-no-int x h1 h2 = by omega
+
+  -- 4-row diamond around (1/2, 1/2): every input constraint has gcd == 1,
+  -- requiring Fourier-Motzkin elimination followed by GCD cuts.
+  proof diamond-unsat: (x: Int) -> (y: Int) -> (h1: x + y >= 1) -> (h2: x + y <= 1) -> (h3: x - y <= 0) -> (h4: y - x <= 0) -> False
+  diamond-unsat x y h1 h2 h3 h4 = by omega
+
+  -- 4-corner-cut unit square: rational solutions exist at (0, 1/2), (1, 1/2),
+  -- (1/2, 0), (1/2, 1), so both x and y project onto [0, 1] with exact integer
+  -- endpoints; requires IntSplit + GcdCut.
+  proof unit-square-corners: (x: Int) -> (y: Int)
+    -> (h1: 3 * x + 2 * y >= 1)
+    -> (h2: 2 * x + 3 * y <= 4)
+    -> (h3: 3 * x - 2 * y <= 2)
+    -> (h4: 2 * y - 3 * x <= 1)
+    -> (hx0: 0 <= x) -> (hx1: x <= 1)
+    -> (hy0: 0 <= y) -> (hy1: y <= 1)
+    -> False
+  unit-square-corners x y h1 h2 h3 h4 hx0 hx1 hy0 hy1 = by omega
+
+  -- Shifted unbounded gray shadow: x, y, z are all individually unbounded,
+  -- while (x - z) and (y - z) span [0, 1].
+  proof shifted-gray-shadow: (x: Int) -> (y: Int) -> (z: Int)
+    -> (h1: 3 * (x - z) + 2 * (y - z) >= 1)
+    -> (h2: 2 * (x - z) + 3 * (y - z) <= 4)
+    -> (h3: 3 * (x - z) - 2 * (y - z) <= 2)
+    -> (h4: 2 * (y - z) - 3 * (x - z) <= 1)
+    -> (hx0: 0 <= x - z) -> (hx1: x - z <= 1)
+    -> (hy0: 0 <= y - z) -> (hy1: y - z <= 1)
+    -> False
+  shifted-gray-shadow x y z h1 h2 h3 h4 hx0 hx1 hy0 hy1 = by omega
+
+  -- Frobenius coin problems over Nat (using Nat non-negativity + IntSplit + GcdCut).
+  proof frobenius-two-three: (x: Nat) -> (y: Nat) -> 2 * x + 3 * y /= 1
+  frobenius-two-three x y = by omega
+
+  proof frobenius-three-five: (x: Nat) -> (y: Nat) -> 3 * x + 5 * y /= 7
+  frobenius-three-five x y = by omega

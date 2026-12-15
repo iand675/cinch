@@ -204,27 +204,7 @@ fn a_failed_check_is_named_by_its_bit() {
     // annotation is not a zoned date-time.
     expect_exit(
         "bit-names-the-failed-check",
-        r#"
-import data/result
-import text/time/rfc9557
-
-parses: String -> Bool
-parses s = case parse-zoned-text s of
-  Err _ -> False
-  Ok _ -> True
-
-check-named: Int
-check-named = if parses "2026-11-12T15:36:00-05:00[America/New_York]" then 0 else 1
-
-check-fixed: Int
-check-fixed = if parses "2026-11-12T15:36:00+05:30[+05:30]" then 0 else 2
-
-check-deliberately-wrong: Int
-check-deliberately-wrong = if parses "2026-11-12T15:36:00-05:00" then 0 else 4
-
-main: Int
-main = check-named + check-fixed + check-deliberately-wrong
-"#,
+        common::cinch_corpus::source("lib_time_g", "a_failed_check_is_named_by_its_bit"),
         4,
     );
 }

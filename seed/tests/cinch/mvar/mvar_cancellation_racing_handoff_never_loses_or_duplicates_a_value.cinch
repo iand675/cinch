@@ -1,0 +1,41 @@
+
+import effect/concurrent/mvar
+import data/machine
+
+#[diverges]
+work: forall r. MVar Nat -> MVar (Option Nat) -> MVar Bool -> [Async r, Cancel r, MVar] Result LoadError (Nat, Nat, Nat)
+work m received sent = withScope $ \s -> do
+  a <- spawn s (\() -> case mvar-take-or-cancel m of
+    value -> case mvar-put received value of
+      _ -> Ok 0)
+  b <- spawn s (\() -> case mvar-put-or-cancel m 42 of
+    success -> case mvar-put sent success of
+      _ -> Ok 0)
+  c <- spawn s (\() -> Err (LoadError 1))
+  joinAllOrCancel s a b c
+
+#[diverges]
+race: forall r. [Async r, Cancel r, MVar] Bool
+race = do
+  m <- mvar-new-empty ()
+  received <- mvar-new-empty ()
+  sent <- mvar-new-empty ()
+  outcome <- work m received sent
+  got <- mvar-take received
+  put <- mvar-take sent
+  left <- mvar-try-take m
+  pure (case outcome of
+    Ok _ -> False
+    Err _ -> case (put, got, left) of
+      (True, Some 42, None) -> True
+      (True, None, Some 42) -> True
+      (False, None, None) -> True
+      _ -> False)
+
+#[diverges]
+repeat: forall r. I64 -> [Async r, Cancel r, MVar] Bool
+repeat n = if n == 0 then True else if race () then repeat (wrapping-sub-i64 n 1) else False
+
+#[diverges]
+main: [Async r, Cancel r, MVar] Int
+main = if repeat 200 then 0 else 1

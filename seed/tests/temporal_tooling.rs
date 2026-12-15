@@ -3,71 +3,20 @@
 //! - REPL: `:machines`, `:machine`, `:explore`, `:trace`, `:dot`, and tab completion
 //! - LSP / Analysis: rich Markdown hover on `machine` and `contract` symbols (including failing models), go-to-definition from `contract`/`refines`/`actions`
 
+mod common;
+
 use cinch::analysis::Analysis;
 use cinch::model_cli;
 use cinch::repl::{Repl, ReplOutcome};
 use std::path::PathBuf;
 
-const SAMPLE_OK: &str = r#"data Node
-  | N0: Node
-  | N1: Node
-
-data Sys = {
-  owner: Option Node,
-  left: Nat,
-  right: Nat,
-
+fn sample_ok_src() -> &'static str {
+    common::cinch_corpus::source("temporal_tooling", "sample_ok")
 }
-acquire: Node -> Sys -> Option Sys
-acquire n s = case s.owner of
-  None -> Some (Sys { owner = Some n, left = s.left, right = s.right })
-  Some _ -> None
 
-release: Sys -> Option Sys
-release s = case s.owner of
-  Some _ -> Some (Sys { owner = None, left = s.left, right = s.right })
-  None -> None
-
-bumpLeft: Sys -> Option Sys
-bumpLeft s = if s.left == 0 then Some (Sys { owner = s.owner, left = 1, right = s.right }) else None
-
-bumpRight: Sys -> Option Sys
-bumpRight s = if s.right == 0 then Some (Sys { owner = s.owner, left = s.left, right = 1 }) else None
-
-machine LockSys
-  state = Sys
-  init = Sys { owner = None, left = 0, right = 0 }
-  actions = [acquire, release, bumpLeft, bumpRight]
-  symmetry = [Node]
-
-contract safety bounds for LockSys where
-  always = (\s -> s.left <= 1 && s.right <= 1)
-
-main: Int
-main = 0
-"#;
-
-const SAMPLE_BUGGY: &str = r#"data Limiter = {
-  n: Nat,
-
+fn sample_buggy_src() -> &'static str {
+    common::cinch_corpus::source("temporal_tooling", "sample_buggy")
 }
-inc: Limiter -> Option Limiter
-inc s = if s.n < 2 then Some (Limiter { n = s.n + 1 }) else None
-
-machine Stuck
-  state = Limiter
-  init = Limiter { n = 0 }
-  actions = [inc]
-
-contract safety capOne for Stuck where
-  always = (\s -> s.n <= 1)
-
-contract safety noDeadlock for Stuck where
-  deadlock_free = (True)
-
-main: Int
-main = 0
-"#;
 
 fn write_temp_file(tag: &str, src: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("cinch_model_tool_{}_{tag}", std::process::id()));
@@ -80,7 +29,7 @@ fn write_temp_file(tag: &str, src: &str) -> PathBuf {
 
 #[test]
 fn cli_model_inspect_trace_and_dot_work_on_passing_and_buggy_models() {
-    let ok_file = write_temp_file("ok", SAMPLE_OK);
+    let ok_file = write_temp_file("ok", sample_ok_src());
     let ok_str = ok_file.to_string_lossy().to_string();
 
     assert_eq!(
@@ -120,7 +69,7 @@ fn cli_model_inspect_trace_and_dot_work_on_passing_and_buggy_models() {
     assert!(dot_text.contains("digraph \"LockSys\""), "got: {dot_text}");
     assert!(dot_text.contains("acquire(N0)"), "got: {dot_text}");
 
-    let bad_file = write_temp_file("bad", SAMPLE_BUGGY);
+    let bad_file = write_temp_file("bad", sample_buggy_src());
     let bad_str = bad_file.to_string_lossy().to_string();
     // Inspect returns exit 1 when any contract fails, while still reporting all machines/contracts!
     assert_eq!(model_cli::cli(&["inspect".into(), bad_str.clone()]), 1);
@@ -132,7 +81,7 @@ fn cli_model_inspect_trace_and_dot_work_on_passing_and_buggy_models() {
 
 #[test]
 fn repl_machine_debugging_commands_explore_trace_and_dot() {
-    let file = write_temp_file("repl", SAMPLE_OK);
+    let file = write_temp_file("repl", sample_ok_src());
     let mut repl = Repl::with_root(file.parent().unwrap());
 
     let loaded = repl.eval(&format!(":load {}", file.display()));
@@ -169,7 +118,7 @@ fn lsp_analysis_provides_machine_hover_and_goto_def_even_when_contract_fails() {
 
     // 1. Passing model: rich Markdown hover on `LockSys` and `bounds`, go-to-def from contract & actions.
     let mut analysis = Analysis::new(&dir);
-    analysis.set_document("Main.cinch", SAMPLE_OK);
+    analysis.set_document("Main.cinch", sample_ok_src());
     let report = analysis.update();
     assert!(report.diagnostics.is_empty(), "diags: {:?}", report.diagnostics);
 
@@ -186,7 +135,7 @@ fn lsp_analysis_provides_machine_hover_and_goto_def_even_when_contract_fails() {
     };
 
     // Machine definition hover on `LockSys`
-    let (mach_line, mach_col) = find_pos(SAMPLE_OK, "machine LockSys where", "LockSys");
+    let (mach_line, mach_col) = find_pos(sample_ok_src(), "machine LockSys where", "LockSys");
     let hover_machine = analysis
         .hover("Main.cinch", mach_line, mach_col)
         .expect("hover on machine LockSys");
@@ -195,7 +144,7 @@ fn lsp_analysis_provides_machine_hover_and_goto_def_even_when_contract_fails() {
     assert!(hover_machine.contains("✓ `bounds`"), "got: {hover_machine}");
 
     // Contract reference to `LockSys`: hover AND go-to-definition back to `machine LockSys`
-    let (c_line, lock_col) = find_pos(SAMPLE_OK, "contract safety bounds for LockSys", "LockSys");
+    let (c_line, lock_col) = find_pos(sample_ok_src(), "contract safety bounds for LockSys", "LockSys");
     let hover_ref = analysis
         .hover("Main.cinch", c_line, lock_col)
         .expect("hover on LockSys ref");
@@ -206,7 +155,7 @@ fn lsp_analysis_provides_machine_hover_and_goto_def_even_when_contract_fails() {
     assert_eq!(def_loc.1, mach_line, "should jump to machine LockSys definition line");
 
     // Hover on contract name `bounds`:
-    let (_, bounds_col) = find_pos(SAMPLE_OK, "contract safety bounds for LockSys", "bounds");
+    let (_, bounds_col) = find_pos(sample_ok_src(), "contract safety bounds for LockSys", "bounds");
     let hover_contract = analysis
         .hover("Main.cinch", c_line, bounds_col)
         .expect("hover on contract bounds");
@@ -214,10 +163,10 @@ fn lsp_analysis_provides_machine_hover_and_goto_def_even_when_contract_fails() {
 
     // 2. Failing model: hover STILL reports explored states, deadlocks, and failing contracts!
     let mut bad_analysis = Analysis::new(&dir);
-    bad_analysis.set_document("Main.cinch", SAMPLE_BUGGY);
+    bad_analysis.set_document("Main.cinch", sample_buggy_src());
     let bad_report = bad_analysis.update();
     assert!(!bad_report.diagnostics.is_empty(), "expected temporal violation diagnostic");
-    let (stuck_line, stuck_col) = find_pos(SAMPLE_BUGGY, "machine Stuck where", "Stuck");
+    let (stuck_line, stuck_col) = find_pos(sample_buggy_src(), "machine Stuck where", "Stuck");
     let bad_hover = bad_analysis
         .hover("Main.cinch", stuck_line, stuck_col)
         .expect("hover on buggy machine Stuck");

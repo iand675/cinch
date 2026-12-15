@@ -1,0 +1,5 @@
+
+  need: (0 <= offset, offset <= limit) => (n: Nat) -> (limit: { value: I64 | value == n }) -> (offset: I64) -> Unit
+  need n limit offset = ()
+  wrong: (0 <= offset, offset <= limit) => (n: Nat) -> (m: Nat) -> (limit: { value: I64 | value == m }) -> (offset: I64) -> Unit
+  wrong n m limit offset = need n limit offset

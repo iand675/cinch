@@ -1,0 +1,45 @@
+
+import effect/stm
+import data/machine
+import data/list
+
+renew: (seq: StmSequencing) => TVar (TVar (List Nat)) -> I64 -> STM Unit
+renew outer k = do
+  inner <- tvar-new [1]
+  _ <- tvar-write outer inner
+  tvar-write inner (if bit-and-i64 k 1 == 0 then [50, 50] else [25, 25, 50])
+
+peek: (seq: StmSequencing) => TVar (TVar (List Nat)) -> STM Nat
+peek outer = do
+  inner <- tvar-read outer
+  xs <- tvar-read inner
+  pure (sum-list 0 xs)
+
+#[decreases(n)]
+writer: forall r. TVar (TVar (List Nat)) -> I64 -> [STM, Cancel r] Result LoadError Nat
+writer outer n = if n < 1 then Ok 0 else case atomically-or-cancel (renew outer n) of
+  Some _ -> writer outer (wrapping-sub-i64 n 1)
+  None -> Ok 0
+
+#[decreases(n)]
+reader: forall r. TVar (TVar (List Nat)) -> I64 -> Nat -> [STM, Cancel r] Result LoadError Nat
+reader outer n bad = if n < 1 then Ok bad else
+  case atomically-or-cancel (peek outer) of
+    Some s -> reader outer (wrapping-sub-i64 n 1) (if s == 100 then bad else bad + 1)
+    None -> Ok bad
+
+#[diverges]
+work: forall r. TVar (TVar (List Nat)) -> [Async r, IO r, Cancel r, STM] Result LoadError (Nat, Nat, Nat)
+work outer = withScope $ \s -> do
+  a <- spawn s (\() -> writer outer 10000)
+  b <- spawn s (\() -> reader outer 10000 0)
+  c <- spawn s (\() -> reader outer 10000 0)
+  joinAllOrCancel s a b c
+
+#[diverges]
+main: [Async r, IO r, Cancel r, STM] Int
+main = let outer = tvar-new-io (tvar-new-io [100]) in
+  case work outer of
+    Ok p -> (case p of
+      (_, bad1, bad2) -> if bad1 + bad2 == 0 then 0 else 1)
+    Err _ -> 2

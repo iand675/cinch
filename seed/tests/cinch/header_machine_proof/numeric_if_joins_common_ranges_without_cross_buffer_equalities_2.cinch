@@ -1,0 +1,10 @@
+
+import data/bytes
+import data/machine
+bad: Bool -> Bytes -> I64
+bad pick a =
+  let la = bytes-len-i64 a in
+  let value = if pick then la else (0: U64) in
+  value
+main: Int
+main = 0

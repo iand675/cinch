@@ -1,0 +1,124 @@
+
+import data/bool
+import data/bytes
+import data/int
+import data/machine
+import data/nat
+import data/string
+import engine/types
+import net/http/v2/frame
+import net/http/v2/conn
+import prim/atomic
+
+foreign import ccall "open" c-open: I64 -> I32 -> [IO] I32
+foreign import ccall "read" c-read: I32 -> I64 -> U64 -> [IO] I64
+foreign import ccall "close" c-close: I32 -> [IO] I32
+
+read-u32-le: I64 -> U32 -> [MVar] U32
+read-u32-le base off = raw-load-u32 (wrapping-add-i64 base (u32-to-i64 off))
+
+dma-copy-raw: I64 -> I64 -> U32 -> [MVar] Unit
+dma-copy-raw dst src rem =
+  if eq-u32 rem 0 then ()
+  else
+    let _ = raw-store-u8 dst (raw-load-u8 src) in
+    dma-copy-raw (wrapping-add-i64 dst 1) (wrapping-add-i64 src 1) (wrapping-sub-u32 rem 1)
+
+copy-path-dma: Bytes -> I64 -> Nat -> Nat -> [MVar] Unit
+copy-path-dma src dst i n =
+  if i >= n then ()
+  else if i < bytes-len src then
+    let _ = raw-store-u8 (wrapping-add-i64 dst (nat-to-i64 i)) (bytes-get-u8 src i) in
+    copy-path-dma src dst (i + 1) n
+  else ()
+
+load-blob: String -> I64 -> U64 -> [IO, MVar] I64
+load-blob path dst cap =
+  let pb = string-to-bytes path in
+  let n = bytes-len pb in
+  let _c = copy-path-dma pb dst 0 n in
+  let _z = raw-store-u8 (wrapping-add-i64 dst (nat-to-i64 n)) 0 in
+  let fd = c-open dst 0 in
+  if lt-i32 fd 0 then -1
+  else
+    let got = read-all fd dst 0 cap in
+    let _cl = c-close fd in
+    got
+
+read-all: I32 -> I64 -> I64 -> U64 -> [IO] I64
+read-all fd dst pos cap =
+  if ge-u64 (wrapping-i64-to-u64 pos) cap then pos
+  else
+    let rem = wrapping-sub-u64 cap (wrapping-i64-to-u64 pos) in
+    let n = c-read fd (wrapping-add-i64 dst pos) rem in
+    if le-i64 n 0 then pos
+    else read-all fd dst (wrapping-add-i64 pos n) cap
+
+-- Feed `n-frames` frames from blob starting at `pos` into `conn`.
+-- Returns `(next-pos, got-goaway-flag, goaway-err)`.
+run-frames: H2Conn -> I64 -> U32 -> U32 -> I64 -> I64 -> Bool -> U32 -> [MVar] (U32, Bool, U32)
+run-frames conn blob pos rem rx tx hit-ga ga-err =
+  if eq-u32 rem 0 then (pos, hit-ga, ga-err)
+  else
+    let flen = read-u32-le blob pos in
+    let fdata = wrapping-add-u32 pos 4 in
+    let next-pos = wrapping-add-u32 fdata flen in
+    if hit-ga then
+      run-frames conn blob next-pos (wrapping-sub-u32 rem 1) rx tx True ga-err
+    else
+      let _cp = dma-copy-raw rx (wrapping-add-i64 blob (u32-to-i64 fdata)) flen in
+      let fr = h2-conn-feed conn rx 0 flen tx 0 4096 in
+      if eq-u32 fr.fr-status h2-feed-goaway then
+        run-frames conn blob next-pos (wrapping-sub-u32 rem 1) rx tx True fr.fr-error
+      else
+        run-frames conn blob next-pos (wrapping-sub-u32 rem 1) rx tx False 0
+
+run-cases: I64 -> U32 -> U32 -> U32 -> I64 -> I64 -> [IO, MVar] Int
+run-cases blob pos idx total rx tx =
+  if ge-u32 idx total then 0
+  else
+    let need-pref = read-u32-le blob pos in
+    let rst-bud = read-u32-le blob (wrapping-add-u32 pos 4) in
+    let ctrl-bud = read-u32-le blob (wrapping-add-u32 pos 8) in
+    let exp-err = read-u32-le blob (wrapping-add-u32 pos 12) in
+    let n-frames = read-u32-le blob (wrapping-add-u32 pos 16) in
+    let fpos = wrapping-add-u32 pos 20 in
+    let conn = h2-conn-new h2-role-server 32 in
+    if not (h2-conn-valid conn) then 900
+    else
+      let _fl = h2-conn-set-flood-limits conn rst-bud ctrl-bud in
+      let pref-ok = (
+        if ne-u32 need-pref 0 then
+          let pn = h2-preface-write-dma rx 0 256 in
+          let fp = h2-conn-feed conn rx 0 pn tx 0 4096 in
+          eq-u32 fp.fr-status h2-feed-ok
+        else True) in
+      case run-frames conn blob fpos n-frames rx tx False 0 of
+        (next-pos, hit-ga, got-err) ->
+          let state-ga = eq-u8 (h2-conn-state conn) h2-conn-goaway in
+          let _d = h2-conn-destroy conn in
+          if not pref-ok then 800
+          else if not hit-ga then wrapping-i32-to-int (wrapping-u32-to-i32 (wrapping-add-u32 idx 1))
+          else if not state-ga then wrapping-i32-to-int (wrapping-u32-to-i32 (wrapping-add-u32 idx 101))
+          else if ne-u32 got-err exp-err then wrapping-i32-to-int (wrapping-u32-to-i32 (wrapping-add-u32 idx 201))
+          else run-cases blob next-pos (wrapping-add-u32 idx 1) total rx tx
+
+wrapping-i32-to-int: I32 -> Int
+wrapping-i32-to-int x = int-from-i64 (i32-to-i64 x)
+
+main: [IO, MVar] Int
+main =
+  let dma = engine-dma-alloc 262144 4096 in
+  if eq-u64 dma 0 then 999
+  else
+    let blob = wrapping-u64-to-i64 dma in
+    let rx = wrapping-add-i64 blob 196608 in
+    let tx = wrapping-add-i64 rx 32768 in
+    let got = load-blob "__CORPUS_PATH__" blob 196608 in
+    if le-i64 got 4 then
+      let _ = engine-dma-free dma 262144 in 998
+    else
+      let total = read-u32-le blob 0 in
+      let rc = run-cases blob 4 0 total rx tx in
+      let _ = engine-dma-free dma 262144 in
+      rc

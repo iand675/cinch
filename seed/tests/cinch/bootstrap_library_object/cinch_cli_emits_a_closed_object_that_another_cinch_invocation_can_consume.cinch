@@ -1,0 +1,34 @@
+module Library
+  import data/array
+  import data/tensor
+  import data/columnar
+  export make, peek, column, Box, wrap, unwrap, discard-word, mixed, successor
+  prim successor: U32 -> U32
+    llvm {
+      %next = add i32 %0, 1
+      ret i32 %next
+    }
+  make: Int -> Array Int
+  make x = array-from-list [x]
+  peek: Tensor Int -> Array Nat -> Option Int
+  peek tensor indices = tensor-get tensor indices
+  column: Array Int -> Columnar Int
+  column values = columnar-column values
+  data Box
+    | Box: Int -> Box
+  wrap: Int -> Box
+  wrap n = Box n
+  unwrap: Box -> Int
+  unwrap value = case value of Box n -> n
+  discard-word: I64 %0 -> Int
+  discard-word _ = 7
+  mixed: Int -> I64 %0 -> Int -> Int
+  mixed first _ last = first + last
+  hidden: Int -> Int
+  hidden n = n
+module GuardedNumbers
+  signature Choose a
+    choose: a -> a -> a
+  instance ChooseNat: Choose Nat
+    choose: (y <= x) => (x: Nat) -> (y: Nat) -> Nat
+    choose x y = x

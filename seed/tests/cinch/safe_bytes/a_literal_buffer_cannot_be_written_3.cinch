@@ -1,0 +1,10 @@
+-- expect: run 0
+main: Int
+main =
+  let s = "abc" in
+  let b = string-to-bytes s in
+  if bytes-len b == 3 then
+    let u = bytes-set b 0 120 in
+    let c = string-to-bytes s in
+    if bytes-len c == 3 && bytes-get c 0 == 97 && bytes-get b 0 == 120 then 0 else 2
+  else 1

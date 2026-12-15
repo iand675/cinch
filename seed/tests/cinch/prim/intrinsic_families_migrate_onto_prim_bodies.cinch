@@ -1,0 +1,11 @@
+
+prim addWrap: I64 -> I64 -> I64
+  llvm {
+    %o = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %0, i64 %1)
+    %v = extractvalue { i64, i1 } %o, 0
+    ret i64 %v
+  }
+
+main: Int
+main =
+  if addWrap 40 2 == 42 then 0 else 1

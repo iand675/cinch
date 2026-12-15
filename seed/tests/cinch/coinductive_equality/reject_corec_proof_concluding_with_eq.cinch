@@ -1,0 +1,6 @@
+
+corec proof bad: (x: Nat) -> Eq x x
+corec proof bad x = refl
+
+main: Int
+main = 0

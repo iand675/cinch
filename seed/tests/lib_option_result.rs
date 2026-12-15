@@ -41,50 +41,14 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 /// deliberately not shipped with their types (D119), so a test that
 /// needs one states it, and a helper keeps the comparison in the
 /// program where the exit code can see it.
-const HELPERS: &str = r#"  same-list: forall a. (ea: Eq a) => List a -> List a -> Bool
-  same-list a b = case a of
-    Nil -> case b of
-      Nil -> True
-      Cons y ys -> False
-    Cons x xs -> case b of
-      Nil -> False
-      Cons y ys -> if x == y then same-list xs ys else False
-
-  same-option: forall a. (ea: Eq a) => Option a -> Option a -> Bool
-  same-option a b = case a of
-    None -> case b of
-      None -> True
-      Some y -> False
-    Some x -> case b of
-      None -> False
-      Some y -> x == y
-
-  same-result: forall e a. (ee: Eq e, ea: Eq a) => Result e a -> Result e a -> Bool
-  same-result a b = case a of
-    Err p -> case b of
-      Err q -> p == q
-      Ok v -> False
-    Ok x -> case b of
-      Err q -> False
-      Ok y -> x == y
-
-  small-list: List Int
-  small-list = Cons 1 (Cons 2 Nil)
-
-  all-ok: List (Result Int Int)
-  all-ok = Cons (Ok 1) (Cons (Ok 2) Nil)
-
-  all-err: List (Result Int Int)
-  all-err = Cons (Err 10) (Cons (Err 20) Nil)
-
-  mixed: List (Result Int Int)
-  mixed = Cons (Ok 1) (Cons (Err 10) (Cons (Ok 2) Nil))
-"#;
+fn helpers_src() -> &'static str {
+    common::cinch_corpus::source("lib_option_result", "helpers")
+}
 
 /// One program: the module header, its imports when it needs any, the
 /// shared helpers, then the checks and `main`.
 fn program(imports: &str, body: &str) -> String {
-    format!("{imports}{HELPERS}\n{body}\n")
+    format!("{imports}{HELPERS}\n{body}\n", HELPERS = helpers_src())
 }
 
 fn run_main(name: &str, src: &str) -> i32 {

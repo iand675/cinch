@@ -1,0 +1,23 @@
+import data/mutable/var
+export identity-io, write, implicit-region, callback, row-polymorphic, signal, read-cell, mixed-cell, open-cell
+effect Notice
+  signal: Nat -> [Notice] Nat
+identity-io: forall r. Io r -> Io r
+identity-io value = value
+write: forall r. Bytes -> [IO r] Unit
+write bytes = ioWrite bytes
+implicit-region: [IO r] Unit
+implicit-region = ioWrite []
+callback: forall r. ( [IO r] Unit) -> [IO r] Unit
+callback f = f ()
+row-polymorphic: forall e. ( [..e] Unit) -> [..e] Unit
+row-polymorphic f = f ()
+-- | Preserve the real mutable cell owner in a closed mutation contract.
+read-cell: forall r. Var r Nat -> [Mut r] Nat
+read-cell cell = var-read cell
+-- | Mutation and I/O can refer to the same explicit runtime identity.
+mixed-cell: forall r. Var r Nat -> [IO r, Mut r] Nat
+mixed-cell cell = var-read cell
+-- | An open callback row remains outside the closed transport protocol.
+open-cell: forall r e. Var r Nat -> (Nat -> [..e] Nat) -> [Mut r, ..e] Nat
+open-cell cell callback = callback (var-read cell)

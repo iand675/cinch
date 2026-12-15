@@ -1,0 +1,18 @@
+    let m = evoNew 0 in
+    let g = evoVer m 0 0 in
+    let s = evoVer m 0 0 in
+    let b = evoBeg m g in
+    let z1 = evoAdd b 0 g in
+    let z2 = evoCmp b 1 0 in
+    let z3 = evoAct b in
+    let v = evoVInst m g s 7 in
+    let f = evoVEnt v in
+    let z4 = evoVRet v in
+    let retd = evoVRetd v in
+    let res = evoVRes v in
+    let d = evoDeopt f 1 in
+    let fv = evoFVer f in
+    if retd == 1 then
+      (if res == 1 then
+        (if d == 0 then
+          (if fv == g then 0 else 4) else 3) else 2) else 1

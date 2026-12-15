@@ -1,0 +1,9 @@
+-- expect: refuse "no-raw-ptr" "RawPtr" "pointer"
+#[thread_local]
+static t: U64
+
+#[no-raw-ptr]
+bad: [ThreadAffine] Int
+bad =
+  let _ = t () in
+  0

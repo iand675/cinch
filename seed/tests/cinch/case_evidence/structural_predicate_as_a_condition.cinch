@@ -1,0 +1,3 @@
+
+  by: Int -> Int -> Int
+  by n d = if NonZero d then scaled n d else 0

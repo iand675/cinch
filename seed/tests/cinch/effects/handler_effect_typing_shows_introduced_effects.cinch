@@ -1,0 +1,14 @@
+
+effect Poke
+  poke: [Poke] Int
+
+effect Other
+  outside: [Other] Int
+
+f: Int -> Int
+f n = handle poke with Poke
+  return x -> x
+  poke resume k -> outside
+
+main: Int
+main = 0

@@ -1,0 +1,20 @@
+
+data Tree
+  | Leaf: Tree
+  | Node: Tree -> Int -> Tree -> Tree
+
+insert: Int -> Tree -> Tree
+insert x t = case t of
+  Leaf -> Node Leaf x Leaf
+  Node l v r -> if x < v then Node (insert x l) v r else Node l v (insert x r)
+
+total: Tree -> Int
+total t = case t of
+  Leaf -> 0
+  Node l v r -> total l + v + total r
+
+fill: Int -> Tree -> Tree
+fill n t = if n == 0 then t else fill (n - 1) (insert ((n * 37) - (n / 7) * 7) t)
+
+main: Int
+main = if total (fill 200 Leaf) > 0 then 0 else 1

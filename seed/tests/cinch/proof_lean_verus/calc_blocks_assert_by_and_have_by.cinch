@@ -1,0 +1,26 @@
+
+  -- Structured `calc` block proving AM-GM in 2 readable steps!
+  proof am-gm-calc: (a: Int) -> (b: Int) -> 2 * a * b <= a * a + b * b
+  am-gm-calc a b = calc {
+    2 * a * b <= 2 * a * b + (a - b) * (a - b) by positivity;
+    _         == a * a + b * b                 by ring
+  }
+
+  -- `calc` chain over inequalities and equalities.
+  proof chain-calc: (x: Nat) -> (y: Nat) -> (h: x <= y) -> x + 1 <= y + 3
+  chain-calc x y h = calc {
+    x + 1 <= y + 1 by omega;
+    _     <= y + 3 by omega
+  }
+
+  -- Lean-style `have` local lemma inside a proof.
+  proof use-have: (x: Int) -> (y: Int) -> (h: x <= y) -> 2 * x + 1 <= 2 * y + 2
+  use-have x y h =
+    have step1: 2 * x <= 2 * y by omega;
+    by omega
+
+  -- Verus-style inline erased `assert ... by ...;` inside executable code!
+  safe-bump: (n: Nat) -> (i: Nat) -> (h: i + 2 <= n) -> Fin n
+  safe-bump n i h =
+    assert i + 1 < n by omega;
+    Fin (i + 1) (by assumption)

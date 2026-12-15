@@ -1,0 +1,24 @@
+
+  by: Int -> Int -> Int
+  by n d = case d of
+    0 -> 0
+    _ -> scaled n d
+
+  named: Int -> Int -> Int
+  named n d = case d of
+    0 -> 0
+    e -> quotient n e
+
+  eqn: Int -> Int -> Int
+  eqn n 0 = 0
+  eqn n d = scaled n d
+
+  index: Nat -> Nat
+  index x = case x of
+    3 -> slot x
+    _ -> 0
+
+  average: Nat -> Nat -> Nat
+  average total count = case count of
+    0 -> 0
+    _ -> nat-div total count

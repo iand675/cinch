@@ -1,0 +1,5 @@
+import data/mutable/array
+main: [Mut r] Int
+main =
+  let a = mut-array-new 9223372036854775808 (0: Int) in
+  0

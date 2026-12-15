@@ -50,12 +50,9 @@ const RUN: &str = include_str!("../../compiler/programs/Run.Lex.cinch");
 const ATTRS: &str = "#[inline]\nf: Nat -> Nat\n#[weight(3)]\ng: Nat -> Nat\n#[repr(C)]\nh: Nat -> Nat\n#[flag=true]\ni: Nat -> Nat\n#[trim=on ]\nj: Nat -> Nat\nf = 1\ng = 2\nh = 3\ni = 4\nj = 5\n";
 
 /// Quoted delimiters cannot terminate the outer attribute or swallow the declaration.
-const QUOTED_ATTRS: &str = r#"#[tag="déjà ] vu"]
-#[ignore="quote: \" then ] and slash: \\" ]
-#[test(tag="still inside ) ]")]
-sample: Unit -> Int
-sample _ = 0
-"#;
+fn quoted_attrs_src() -> &'static str {
+    common::cinch_corpus::source("bootstrap_lexer", "quoted_attrs")
+}
 
 /// A synthetic source exercising the tick lexeme's name forms beside the
 /// `Char` literal form.
@@ -341,7 +338,7 @@ fn lexer_reads_the_corpus_and_agrees_with_the_compiler() {
 
 #[test]
 fn quoted_attribute_delimiters_agree_with_the_seed() {
-    let source = [("quoted-attributes.cinch".to_string(), QUOTED_ATTRS.to_string())];
+    let source = [("quoted-attributes.cinch".to_string(), quoted_attrs_src().to_string())];
     assert_eq!(lex_and_compare("lexer-quoted-attrs", &source, 1), 1);
 }
 

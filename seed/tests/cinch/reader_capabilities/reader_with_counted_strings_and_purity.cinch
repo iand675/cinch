@@ -1,0 +1,16 @@
+import algebra/semigroup
+import data/string (String, string-length)
+import data/nat (nat-to-int)
+import effect/reader
+
+greet-len: (prefix: Read String) => String -> Int
+greet-len name = nat-to-int (string-length (ask <> name))
+
+main: Int
+main =
+  run-reader "hello-" (\() ->
+    let a = greet-len "world" in
+    let b = local (\p -> p <> "extra-") (\() -> greet-len "cinch") in
+    let c = greet-len "world" in
+    -- a=11, b=17, c=11 => 39 + 3 = 42
+    a + b + c + 3)

@@ -1,0 +1,35 @@
+-- | PNG vector consumers.
+import image/png
+import image/raster
+import text/hex
+-- | Parse recorded bytes.
+input: String -> Bytes
+input t = case hex-decode t of Ok b -> b; Err e -> bytes-new 0
+-- | The fixture's format code.
+code: PixelFormat -> Nat
+code f = case f of
+  Gray8 -> 0
+  Gray16 -> 1
+  GrayAlpha8 -> 2
+  GrayAlpha16 -> 3
+  Rgb8 -> 4
+  Rgb16 -> 5
+  Rgba8 -> 6
+  Rgba16 -> 7
+  Indexed -> 8
+-- | Decoding yields the expected raster, and encoding it decodes back to the same pixels and palette.
+png-case: String -> Nat -> Nat -> Nat -> String -> String -> Bool
+png-case png format width height pixels palette = case png-decode (input png) of
+  Err e -> False
+  Ok r -> code (raster-format r) == format && raster-width r == width && raster-height r == height
+    && (case png-config (input png) of Ok (w, h, f) -> w == width && h == height && code f == format; Err e -> False)
+    && hex-encode (raster-pixels r) == pixels && hex-encode (raster-palette r) == palette
+    && (case png-decode (png-encode r) of
+      Ok back -> code (raster-format back) == format && hex-encode (raster-pixels back) == pixels && hex-encode (raster-palette back) == palette
+      Err e -> False)
+-- | A malformed file fails.
+rejected: String -> Bool
+rejected png = case png-decode (input png) of Ok r -> False; Err e -> True
+-- | Index of the first failing check, or 200 when all pass.
+first: List Bool -> Int -> Int
+first values i = case values of Nil -> 200; Cons x rest -> if x then first rest (i + 1) else i

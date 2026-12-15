@@ -1,0 +1,22 @@
+module Library
+  export build
+  data Local
+    | Here: Local
+  private: Local
+  private = Here
+  macro build: Syntax -> Declarations
+  macro build arg = quoteDecls where
+    picked: Local
+    picked = private
+    value: Int
+    value = case picked of { Here -> $(arg) }
+module main
+  import stage Library (build)
+  data Local
+    | Elsewhere: Local
+  amount: Int
+  amount = 42
+  generate do
+    emit (build!(amount))
+  main: Int
+  main = value

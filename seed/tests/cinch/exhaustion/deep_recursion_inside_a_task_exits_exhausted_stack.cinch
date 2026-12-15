@@ -1,0 +1,13 @@
+
+{{DEEP}}
+  #[diverges]
+  work: forall r. [Async r, Cancel r] Result LoadError Int
+  work = withScope $ \s -> do
+    h <- spawn s (\() -> Ok (deep 1000000000000))
+    joinAllOrCancel s h
+
+  #[diverges]
+  main: [Async r, Cancel r] Int
+  main = case work () of
+    Ok n -> 0
+    Err e -> 2

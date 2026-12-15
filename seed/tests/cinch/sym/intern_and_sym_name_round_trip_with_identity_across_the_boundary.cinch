@@ -1,0 +1,17 @@
+
+name-of: List (InRange 0 255 Nat) -> String
+name-of xs = case string-from-bytes (bytes-from-list xs) of
+  Some s -> s
+  None -> empty-string
+
+foo-name: String
+foo-name = name-of (Cons 102 (Cons 111 (Cons 111 Nil)))
+
+main: Int
+main =
+  let s = intern foo-name in
+  if s == 'foo then
+    (if intern (sym-name s) == 'foo then
+      (if sym-name s == foo-name then 0 else 3)
+    else 2)
+  else 1

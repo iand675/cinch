@@ -1,0 +1,17 @@
+
+import data/list
+
+len: List Int -> Int
+len xs = case xs of
+  Nil -> 0
+  Cons h t -> 1 + len t
+
+step: Option (List Int) -> Option (List Int)
+step w = case w of
+  None -> None
+  Some x -> if len x == 1 then Some (Cons 9 x) else Some (Cons 8 x)
+
+main: Int
+main = case step (Some (Cons 1 Nil)) of
+  Some v -> if len v == 2 then 0 else 1
+  None -> 2

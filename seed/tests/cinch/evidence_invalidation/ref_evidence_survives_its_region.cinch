@@ -1,0 +1,17 @@
+-- expect: check
+prog: forall region. Ref region Nat -> Option (Fin 5)
+prog m =
+  case decide (copyOut m < 5) of
+    Yes bound -> Some (Fin (copyOut m) bound)
+    No _ -> None
+
+useTwice: forall region. Ref region Nat -> Option (Fin 5)
+useTwice m =
+  case decide (copyOut m < 5) of
+    Yes bound ->
+      let one = Fin (copyOut m) bound in
+      Some (Fin (copyOut m) bound)
+    No _ -> None
+
+main: Int
+main = 0

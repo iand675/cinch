@@ -1,0 +1,10 @@
+
+prim safe-shift: U8 -> U8
+  llvm {
+    %x = and i8 %0, 63
+    %l = shl nuw nsw i8 %x, 1
+    %r = lshr exact i8 %l, 1
+    ret i8 %r
+  } justify verify
+main: Int
+main = if safe-shift 255 == 63 then 0 else 1

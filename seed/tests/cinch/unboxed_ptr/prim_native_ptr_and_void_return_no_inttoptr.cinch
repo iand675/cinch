@@ -1,0 +1,35 @@
+
+prim ptrOffset: forall a. RawPtr a -> Isize -> RawPtr a
+  unsafe llvm {
+    %p = getelementptr i8, ptr %0, i64 %1
+    ret ptr %p
+  }
+
+prim storeU64: RawPtr U64 -> U64 -> [IO] Unit
+  unsafe llvm {
+    store i64 %1, ptr %0, align 8
+    ret void
+  }
+
+prim loadU64: Borrowed U64 -> [IO] U64
+  unsafe llvm {
+    %v = load i64, ptr %0, align 8
+    ret i64 %v
+  }
+
+#[no-alloc]
+roundTrip: [IO] U64
+roundTrip =
+  withLocal (fixedArrayRepeat 4 (0: U64)) (\buf ->
+    let p0 = mutAsPtr buf in
+    let p2 = ptrOffset p0 16 in
+    let _ = storeU64 p2 99 in
+    let _ = storeU64 p0 11 in
+    let r0 = loadU64 (refAsPtr buf) in
+    let r2 = fixedArrayGet buf 2 in
+    wrapping-add-u64 r0 r2
+  )
+
+main: [IO] Int
+main =
+  if roundTrip () == 110 then 0 else 1

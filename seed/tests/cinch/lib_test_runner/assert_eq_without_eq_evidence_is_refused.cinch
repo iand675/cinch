@@ -1,0 +1,7 @@
+import effect/test
+
+identity-check: Check
+identity-check = assert-eq "identity" (\n -> n) (\n -> n)
+
+main: Int
+main = 0

@@ -1,0 +1,6 @@
+
+f: Int -> Int
+f x = True
+
+main: Int
+main = 0

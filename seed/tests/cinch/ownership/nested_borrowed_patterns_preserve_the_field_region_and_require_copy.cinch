@@ -1,0 +1,10 @@
+
+data Box a
+  | Box: a -> Box a
+
+field: forall a region. Ref region (Box (Box a)) -> Ref region a
+field pair = case pair of
+  Box (Box value) -> value
+
+main: Int
+main = copyOut (field (borrow (Box (Box 42))))

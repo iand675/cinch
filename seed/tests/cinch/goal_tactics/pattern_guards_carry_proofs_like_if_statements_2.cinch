@@ -1,0 +1,8 @@
+
+  import data/nat (nat-rem)
+  import data/option (Option, None, Some)
+
+  bad-guard: Nat -> Nat -> Option Nat -> Nat
+  bad-guard raw-k w opt = case opt of
+    Some _ | w >= 0 -> nat-rem raw-k w
+    _ -> 0

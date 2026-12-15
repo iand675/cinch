@@ -1,0 +1,7 @@
+import data/bytes-builder
+
+main: [IO r] Int
+main = let s0 = bb-sink-new 9223372036854775807 (\bs -> case ioWrite bs of _ -> ()) in
+  let s1 = bb-sink-push-repeat s0 66 10 in
+  let _ = bb-sink-finish s1 in
+  0

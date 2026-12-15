@@ -1,0 +1,18 @@
+import text/lex
+import data/path (path-from-string)
+import effect/fs (fs-read, fs-write)
+
+render-all: List LToken -> String
+render-all ts = case ts of
+  Nil -> ""
+  Cons t Nil -> render-token t
+  Cons t rest -> string-concat (render-token t) (string-concat "\n" (render-all rest))
+
+main: [IO r] Int
+main = case fs-read (path-from-string "input.txt") of
+  Err error -> 1
+  Ok src -> (case lex-source src of
+    LexedFail sp k -> 2
+    LexedTokens toks -> (case fs-write (path-from-string "tokens.txt") (string-to-bytes (render-all toks)) of
+      Err error -> 3
+      Ok done -> 0))

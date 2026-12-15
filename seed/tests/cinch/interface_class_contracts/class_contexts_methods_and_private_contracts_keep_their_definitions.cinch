@@ -1,0 +1,21 @@
+import category/applicative (Applicative)
+export choose, Mapper, Consumer, Exists, HideAny
+data Hidden
+  | Secret: Hidden
+data Exists
+  | HideAny: forall t. t -> Exists
+signature Gate a
+  z-first: a -> Hidden
+  a-last: forall b. (eq: Eq b) => (a -> b) -> a -> b
+signature Mapper (f: Type -> Type)
+  map-item: forall a b. (a -> b) -> f a -> f b
+signature Consumer a
+  transform: forall f b. (app: Applicative f) => (a -> f b) -> a -> f b
+choose: forall a. (gate: Gate a) => a -> a
+choose x = x
+named instance Gate_Int: Gate Int
+  z-first x = Secret
+  a-last f x = f x
+instance Gate_List a: (eq: Eq a) => Gate (List a)
+  z-first x = Secret
+  a-last f x = f x

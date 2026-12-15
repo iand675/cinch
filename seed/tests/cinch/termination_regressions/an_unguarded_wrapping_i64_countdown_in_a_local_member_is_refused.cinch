@@ -1,0 +1,7 @@
+
+recur: I64 -> Int
+recur n =
+  letrec f: I64 -> Int; f = \k -> if gt-i64 0 k then 0 else f (wrapping-sub-i64 k 1) in
+  f n
+main: Int
+main = 0

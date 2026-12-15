@@ -1,0 +1,10 @@
+
+import data/sorted
+import algebra/semigroup
+
+
+instance Semigroup_SortedReverse: Semigroup Sorted
+  (<>) p q = (<>) q p
+
+main: Int
+main = 0

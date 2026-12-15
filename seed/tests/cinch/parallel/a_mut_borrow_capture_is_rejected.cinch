@@ -1,0 +1,13 @@
+
+import data/array
+import data/nat
+
+readMut: forall g. Mut g Nat -> Nat
+readMut m = copyOut m
+
+bad: forall g. Mut g Nat -> Int
+bad m = case parBoth (\() -> readMut m) (\() -> 1) of
+  (x, y) -> 0
+
+main: Int
+main = 0

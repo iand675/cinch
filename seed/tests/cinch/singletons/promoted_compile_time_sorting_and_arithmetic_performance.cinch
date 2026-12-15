@@ -1,0 +1,37 @@
+import data/array/nd
+import data/core
+import data/nat
+import data/sing
+
+-- Insertion sort written ONCE as an ordinary Cinch function — runs natively at compile time!
+insert-nat: Nat -> List Nat -> List Nat
+insert-nat x xs = case xs of
+  Nil -> Cons x Nil
+  Cons h t -> if x <= h then Cons x (Cons h t) else Cons h (insert-nat x t)
+
+sort-nat: List Nat -> List Nat
+sort-nat xs = case xs of
+  Nil -> Nil
+  Cons h t -> insert-nat h (sort-nat t)
+
+-- Fast tail-recursive fibonacci at the type level!
+fib-go: Nat -> Nat -> Nat -> Nat
+fib-go 0 a _ = a
+fib-go n a b = fib-go (n - 1) b (a + b)
+
+fib: Nat -> Nat
+fib n = fib-go n 0 1
+
+-- Verify sorting a 10-element list and computing fib(30) = 832040 at compile time!
+check-sorted:
+  (fib 30 == 832040, dims-product (sort-nat [5, 2, 4, 3]) == 120) =>
+  NDView (sort-nat [9, 1, 8, 2, 7, 3, 6, 4, 5, 0]) F32 ->
+  NDView [0, 1, 2, 3, 4, 5, 6, 7, 8, 9] F32
+check-sorted v = v
+
+main: Int
+main =
+  let s = sort-nat [3, 1, 2]
+  in if fib 30 == 832040 && dims-product s == 6
+     then 0
+     else 1

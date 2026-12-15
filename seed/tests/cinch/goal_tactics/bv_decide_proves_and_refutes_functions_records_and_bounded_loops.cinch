@@ -1,0 +1,52 @@
+
+  import data/machine
+
+  align32: U32 -> U32
+  align32 n = bit-and-u32 (wrapping-add-u32 n 31) 4294967264
+
+  proof align32-idempotent-bv: (x: U32) -> Eq (align32 (align32 x)) (align32 x)
+  align32-idempotent-bv x = by bv_decide
+
+  proof align32-low-bits-bv: (x: U32) -> Eq (bit-and-u32 (align32 x) 31) 0
+  align32-low-bits-bv x = by bv_decide
+
+  #[repr(C, value)]
+  data SplitU64 = {
+    split-lo: U32,
+    split-hi: U32,
+
+  }
+  split-u64: U64 -> SplitU64
+  split-u64 x = SplitU64 (wrapping-u64-to-u32 x) (wrapping-u64-to-u32 (wrapping-shr-u64 x 32))
+
+  join-u64: SplitU64 -> U64
+  join-u64 s = bit-or-u64 (u32-to-u64 s.split-lo) (wrapping-shl-u64 (u32-to-u64 s.split-hi) 32)
+
+  proof split-join-roundtrip: (x: U64) -> Eq (join-u64 (split-u64 x)) x
+  split-join-roundtrip x = by bv_decide
+
+  xor-rounds: U32 -> U32 -> U32 -> U32
+  xor-rounds rem k acc =
+    if eq-u32 rem 0 then acc
+    else xor-rounds (wrapping-sub-u32 rem 1) k (bit-xor-u32 acc k)
+
+  proof xor-four-rounds-cancel: (k: U32) -> (x: U32) -> Eq (xor-rounds 4 k x) x
+  xor-four-rounds-cancel k x = by bv_decide
+
+  step-seq: U8 -> U64 -> U64
+  step-seq phase seq =
+    if eq-u8 phase 2 then
+      if lt-u64 seq 18446744073709551615 then wrapping-add-u64 seq 1 else seq
+    else seq
+
+  proof step-seq-monotone:
+    (phase: U8) -> (seq: U64) ->
+    (h1: Eq phase 2) ->
+    (h2: Eq (lt-u64 seq 18446744073709551615) True) ->
+    Eq (gt-u64 (step-seq phase seq) seq) True
+  step-seq-monotone phase seq h1 h2 = by bv_decide
+
+  proof step-seq-no-wrap-at-max:
+    (phase: U8) ->
+    Eq (step-seq phase 18446744073709551615) 18446744073709551615
+  step-seq-no-wrap-at-max phase = by bv_decide

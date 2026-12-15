@@ -1,0 +1,6 @@
+x: Int
+x = 42
+macro bad: Name -> Code Int
+macro bad name = Syntax.reference (Syntax.newBinding name)
+main: Int
+main = bad!(x)

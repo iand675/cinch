@@ -1,0 +1,9 @@
+
+#[diverges]
+foreign import ccall "fix_borrow" borrow: () -> [Foreign Fix] Borrowed (RawPtr U8)
+#[diverges]
+foreign import ccall "fix_free" free: Owned FixHeap (RawPtr U8) -> [Foreign Fix] Unit
+
+#[diverges]
+main: [Foreign Fix] Int
+main = let p = borrow () in let u = free p in 0

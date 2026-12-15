@@ -1,0 +1,6 @@
+
+proof bad: Bisim 1 1
+bad = bisim-refl
+
+main: Int
+main = 0

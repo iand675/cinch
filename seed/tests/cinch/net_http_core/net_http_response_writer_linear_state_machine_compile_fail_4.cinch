@@ -1,0 +1,8 @@
+
+import net/http/types
+
+bad-order: ResponseHeadPending %1 -> I64 -> U32 -> [MVar] ResponseBodyOpen
+bad-order w body-addr body-len = response-write-body w body-addr body-len
+
+main: Int
+main = 0

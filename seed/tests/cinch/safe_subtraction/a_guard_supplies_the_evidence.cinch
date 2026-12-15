@@ -1,0 +1,12 @@
+-- expect: run 0
+diff: Nat -> Nat -> Nat
+diff a b = if b <= a then a - b else 0
+
+flipped: Nat -> Nat -> Nat
+flipped a b = if a >= b then nat-sub a b else 0
+
+pred-or-zero: Nat -> Nat
+pred-or-zero n = if n == 0 then 0 else n - 1
+
+main: Int
+main = if diff 7 2 == 5 && diff 2 7 == 0 && flipped 9 4 == 5 && pred-or-zero 0 == 0 && pred-or-zero 6 == 5 then 0 else 1

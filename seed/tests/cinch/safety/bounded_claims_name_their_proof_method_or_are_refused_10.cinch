@@ -1,0 +1,7 @@
+
+#[recursion("bounded(n)")]
+down-int: Int -> Int
+down-int n = if n == 0 then 0 else down-int (n - 1)
+
+main: Int
+main = 0

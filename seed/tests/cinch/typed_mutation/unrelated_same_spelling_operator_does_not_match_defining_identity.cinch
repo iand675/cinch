@@ -1,0 +1,15 @@
+
+module OtherOps
+  import data/machine
+  export wrapping-add-u8
+  wrapping-add-u8: U8 -> U8 -> U8
+  wrapping-add-u8 a _ = a
+module IdentityTarget
+  import data/machine
+  import OtherOps as Shadow
+  import TypedPlugins as Native
+  #[check_mutations(mutators = [Native/drop-right])]
+  keep: U8 -> U8 -> U8
+  keep a b = Shadow/wrapping-add-u8 a b
+  main: Unit -> Int
+  main _ = 0

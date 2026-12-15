@@ -1,0 +1,7 @@
+
+raw: RawPtr Nat -> Nat
+raw address = copyOut address
+proof rawClaim: (address: RawPtr Nat) -> Eq (raw address) 0
+rawClaim address = by simp
+main: Int
+main = 0

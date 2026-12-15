@@ -1,0 +1,14 @@
+
+mk: Option (Fin 3)
+mk = case decide (2 < 3) of
+  Yes bound -> Some (Fin 2 bound)
+  No _ -> None
+
+take: Option (Fin 3) -> Nat
+take o = case o of
+  Some f -> case f of
+    Fin i b -> i
+  None -> 9
+
+main: Int
+main = if take mk == 2 then 0 else 1

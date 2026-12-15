@@ -1,0 +1,24 @@
+
+greeting: String
+greeting = "hello"
+
+cat: String
+cat = string-concat greeting " world"
+
+bytes-probe: Int
+bytes-probe =
+  let b = string-to-bytes cat in
+  if bytes-len b == 11 then
+    if bytes-get b 0 == 104 then
+      if bytes-get b 10 == 100 then 0 else 3
+    else 2
+  else 1
+
+lengths-probe: Int
+lengths-probe =
+  if string-byte-length cat == 11 then
+    if string-length cat == 11 then 0 else 5
+  else 4
+
+main: Int
+main = bytes-probe + lengths-probe

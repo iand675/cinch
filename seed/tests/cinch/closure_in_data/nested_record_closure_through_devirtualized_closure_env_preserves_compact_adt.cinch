@@ -1,0 +1,60 @@
+foreign import ccall "cinch.runtime.arrayReplicate"
+  arr-fill: forall a. Nat -> a -> Array a
+foreign import ccall "cinch.runtime.arrayGet"
+  arr-get: forall a. Array a -> Nat -> Option a
+
+data Ops
+  | Ops: (String -> String -> I64) -> (String -> Nat -> I64) -> Ops
+
+#[inline(never)]
+str-len-i64: String -> I64
+str-len-i64 s =
+  let n = string-length s in
+  if n <= 1000 then nat-to-i64 n else 0
+
+#[inline(never)]
+core-same: String -> String -> String -> String -> I64
+core-same a b x y =
+  wrapping-add-i64
+    (wrapping-add-i64 (str-len-i64 a) (str-len-i64 b))
+    (wrapping-add-i64 (str-len-i64 x) (str-len-i64 y))
+
+#[inline(never)]
+core-input-len: String -> String -> Nat -> I64
+core-input-len tag key epoch =
+  let e64 = if epoch <= 1000 then nat-to-i64 epoch else 0 in
+  wrapping-add-i64 (str-len-i64 tag) (wrapping-add-i64 (str-len-i64 key) e64)
+
+#[inline(never)]
+make-ops: String -> String -> String -> Ops
+make-ops a b tag = Ops (core-same a b) (core-input-len tag)
+
+#[inline(never)]
+call-same: Ops -> String -> String -> I64
+call-same ops x y = case ops of
+  Ops eq-fn _ -> eq-fn x y
+
+#[inline(never)]
+root-input-len: Ops -> String -> (String -> Nat -> I64) -> String -> Nat -> I64
+root-input-len ops root fallback key epoch =
+  let eq = call-same ops key root in
+  wrapping-add-i64 eq (fallback key epoch)
+
+#[inline(never)]
+ledger-ops: Ops -> String -> Ops
+ledger-ops ops root = case ops of
+  Ops eq-fn input-fn -> Ops eq-fn (root-input-len ops root input-fn)
+
+#[inline(never)]
+eval-ops: Ops -> String -> Nat -> I64
+eval-ops ops key epoch = case ops of
+  Ops _ input-fn -> input-fn key epoch
+
+main: Int
+main =
+  let dyn = case arr-get (arr-fill 1 (1: I64)) 0 of Some v -> v; None -> 0 in
+  let base = make-ops "alphaxx" "betayyy" "tagg" in
+  let wrapped = ledger-ops base "rootzzz" in
+  let r1 = eval-ops base "abc" (if dyn == 1 then 3 else 5) in
+  let r2 = eval-ops wrapped "de" (if dyn == 1 then 4 else 6) in
+  int-from-i64 (wrapping-add-i64 r1 r2)

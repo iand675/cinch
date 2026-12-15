@@ -1,0 +1,5 @@
+
+work: forall r. Runtime r => Bytes -> [Async r, IO r, Cancel r] Option Nat
+work bytes = timeout 100 (bytes-len bytes)
+main: Int
+main = 0

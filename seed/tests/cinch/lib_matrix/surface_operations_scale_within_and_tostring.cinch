@@ -1,0 +1,15 @@
+
+  vec-eq: Result MatrixError (List F64) -> List F64 -> Bool
+  vec-eq r expected = case r of
+    Ok xs -> eq-list-f64 xs expected
+    Err e -> False
+
+  main: Int
+  main =
+    let m = un (Cons (row2 (ff "1") (ff "2")) (Cons (row2 (ff "3") (ff "4")) Nil)) in
+    let doubled = un (Cons (row2 (ff "2") (ff "4")) (Cons (row2 (ff "6") (ff "8")) Nil)) in
+    let c1 = if equals-within (ff "0.000001") (scale (ff "2") m) doubled then 0 else 1 in
+    let c2 = if equals-within (ff "0.000001") m m then 0 else 2 in
+    let c3 = if vec-eq (mul-vector m (row2 (ff "1") (ff "1"))) (row2 (ff "3") (ff "7")) then 0 else 4 in
+    let c4 = if string-compare (to-string m) "1e0 2e0\n3e0 4e0" == 0 then 0 else 8 in
+    c1 + c2 + c3 + c4

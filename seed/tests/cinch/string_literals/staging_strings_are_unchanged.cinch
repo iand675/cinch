@@ -1,0 +1,11 @@
+
+stage greet: Nat -> Nat
+stage greet n = strNat " 42 "
+
+generate do
+  emit (quoteDecls where
+    answer: Nat
+    answer = $(quoteNat (greet 1)))
+
+main: Int
+main = nat-to-int answer

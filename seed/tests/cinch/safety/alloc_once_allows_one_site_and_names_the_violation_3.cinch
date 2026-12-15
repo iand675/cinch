@@ -1,0 +1,7 @@
+
+#[alloc("once")]
+mk: Int -> Int
+mk x = let g y = Cons y Nil in 0
+
+main: Int
+main = 0

@@ -1,0 +1,32 @@
+
+#[repr(C)]
+data Mixed = {
+  tag: U8,
+  ptr-idx: Usize,
+  count: U32,
+  delta: Isize,
+
+}
+#[repr(packed)]
+data Tight = {
+  a: U8,
+  b: Usize,
+
+}
+#[repr(C, align(16))]
+data Aligned = {
+  x: U32,
+
+}
+prim add-usize-word: Usize -> Usize -> Usize
+  llvm {
+    %r = add i32 %0, %1
+    ret i32 %r
+  } when word-size 32 justify verify
+  llvm {
+    %r = add i64 %0, %1
+    ret i64 %r
+  } justify verify
+
+main: Int
+main = if add-usize-word 20 22 == 42 then 0 else 1

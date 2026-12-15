@@ -1,0 +1,9 @@
+main: Int
+main =
+  if applicative-homomorphism (\x -> x + 1) (5: Int) (Identity 0) then
+    if applicative-homomorphism (\p -> if p then False else True) True (Identity False) then
+      if run-identity ((<*>) (Identity (\x -> x + 1)) (Identity (5: Int))) == 6 then
+        if run-identity (lift-a2 (\x y -> x + y) (Identity (2: Int)) (Identity (3: Int))) == 5 then 0 else 4
+      else 3
+    else 2
+  else 1

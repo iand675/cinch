@@ -1,0 +1,10 @@
+helper: Int
+helper = 40
+generate do
+  emit (quoteDecls where
+    first: Int -> Int
+    first helper = helper
+    second: Int
+    second = first 2 + helper)
+main: Int
+main = second

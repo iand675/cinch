@@ -1,0 +1,7 @@
+
+  allocation-copy-control: Bytes -> Unit
+  allocation-copy-control src =
+    let out = bytes-new (bytes-len src + 1) in
+    let copied = bytes-copy-range out src 0 0 (bytes-len src) in
+    let terminated = bytes-set out (bytes-len src) 0 in
+    ()

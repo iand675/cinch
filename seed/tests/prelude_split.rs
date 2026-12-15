@@ -929,32 +929,7 @@ fn group_inverse_laws_hold_over_the_additive_monoid() {
     // truncates), over the sample integers below.
     expect_exit(
         "group-inverse-laws",
-        r#"
-import algebra/group
-import algebra/semiring
-
-inverse-laws: forall a. (ga: Group a, sa: Semiring a, ea: Eq a) => a -> Bool
-inverse-laws x = add (invert x) x == zero && add x (invert x) == zero
-
-sample: Nat -> Int
-sample t =
-  if t == 0 then 0
-  else if t == 1 then 1
-  else if t == 2 then 0 - 1
-  else if t == 3 then 7
-  else if t == 4 then 0 - 7
-  else if t == 5 then 42
-  else 0 - 42
-
-run: Nat -> Bool
-run n =
-  if n == 0 then True
-  else if inverse-laws (sample (n - 1)) then run (n - 1)
-  else False
-
-main: Int
-main = if run 7 then 0 else 1
-"#,
+        common::cinch_corpus::source("prelude_split", "group_inverse_laws_hold_over_the_additive_monoid"),
         0,
     );
 }
@@ -968,45 +943,7 @@ fn semiring_laws_hold_on_nat_and_int() {
     // sides, and `zero` annihilates.
     expect_exit(
         "semiring-laws",
-        r#"
-import algebra/semiring
-
-laws: forall a. (sa: Semiring a, ea: Eq a) => a -> a -> a -> Bool
-laws x y z =
-  add (add x y) z == add x (add y z) &&
-  add x y == add y x &&
-  add zero x == x && add x zero == x &&
-  mul (mul x y) z == mul x (mul y z) &&
-  mul one x == x && mul x one == x &&
-  mul x (add y z) == add (mul x y) (mul x z) &&
-  mul (add y z) x == add (mul y x) (mul z x) &&
-  mul zero x == zero && mul x zero == zero
-
-nat-sample: Nat -> Nat
-nat-sample t = if t == 0 then 0 else if t == 1 then 1 else if t == 2 then 2 else 5
-
-int-sample: Nat -> Int
-int-sample t = if t == 0 then 0 else if t == 1 then 1 else if t == 2 then 0 - 1 else 5
-
-run-nat: Nat -> Bool
-run-nat n =
-  if n == 0 then True
-  else
-    let m = n - 1 in
-    if laws (nat-sample (m / 16)) (nat-sample ((m / 4) % 4)) (nat-sample (m % 4)) then run-nat m
-    else False
-
-run-int: Nat -> Bool
-run-int n =
-  if n == 0 then True
-  else
-    let m = n - 1 in
-    if laws (int-sample (m / 16)) (int-sample ((m / 4) % 4)) (int-sample (m % 4)) then run-int m
-    else False
-
-main: Int
-main = if run-nat 64 then (if run-int 64 then 0 else 2) else 1
-"#,
+        common::cinch_corpus::source("prelude_split", "semiring_laws_hold_on_nat_and_int"),
         0,
     );
 }
@@ -1020,76 +957,7 @@ fn set_insert_lookup_and_union_keep_one_copy() {
     // ascending listing.
     expect_exit(
         "set-behavior",
-        r#"
-import data/set
-
-eq-list: forall a. (ea: Eq a) => List a -> List a -> Bool
-eq-list a b = case a of
-  Nil -> case b of
-    Nil -> True
-    Cons _ _ -> False
-  Cons x xs -> case b of
-    Nil -> False
-    Cons y ys -> if x == y then eq-list xs ys else False
-
-sample-list: Nat -> List Nat
-sample-list t =
-  if t == 0 then Nil
-  else if t == 1 then Cons 3 Nil
-  else if t == 2 then Cons 1 (Cons 2 Nil)
-  else Cons 2 (Cons 3 (Cons 3 Nil))
-
-insert-all: List Nat -> Set Nat -> Set Nat
-insert-all xs s = case xs of
-  Nil -> s
-  Cons y ys -> insert-all ys (set-insert y s)
-
-set-union: Set Nat -> Set Nat -> Set Nat
-set-union a b = insert-all (set-to-list a) b
-
-dup-law: Nat -> Bool
-dup-law n =
-  if n == 0 then True
-  else
-    let m = n - 1 in
-    let s = set-from-list (sample-list (m / 5)) in
-    let one = set-insert (m % 5) s in
-    let two = set-insert (m % 5) one in
-    if set-size two == set-size one && eq-list (set-to-list two) (set-to-list one) then dup-law m
-    else False
-
-lookup-law: Nat -> Bool
-lookup-law n =
-  if n == 0 then True
-  else
-    let m = n - 1 in
-    let s = set-from-list (sample-list (m / 5)) in
-    if set-member (m % 5) (set-insert (m % 5) s) then lookup-law m else False
-
-union-law: Nat -> Bool
-union-law n =
-  if n == 0 then True
-  else
-    let m = n - 1 in
-    let a = set-from-list (sample-list ((m / 20) % 4)) in
-    let b = set-from-list (sample-list ((m / 5) % 4)) in
-    if set-member (m % 5) (set-union a b) == (set-member (m % 5) a || set-member (m % 5) b) then union-law m
-    else False
-
-main: Int
-main =
-  if dup-law 20 then
-    (if lookup-law 20 then
-      (if union-law 80 then
-        (if eq-list (set-to-list (set-union (set-from-list (Cons (1: Nat) (Cons 2 Nil))) (set-from-list (Cons 2 (Cons 3 Nil))))) (Cons 1 (Cons 2 (Cons 3 Nil))) then
-          (if set-size (set-from-list (Cons (2: Nat) (Cons 1 (Cons 2 (Cons 1 Nil))))) == 2 then
-            (if set-member (3: Nat) (set-insert 3 set-empty) && not (set-member (4: Nat) (set-insert 3 set-empty)) then 0 else 6)
-          else 5)
-        else 4)
-      else 3)
-    else 2)
-  else 1
-"#,
+        common::cinch_corpus::source("prelude_split", "set_insert_lookup_and_union_keep_one_copy"),
         0,
     );
 }
@@ -1103,85 +971,7 @@ fn hash_consistency_and_hashmap_round_trips() {
     // to a scan without losing either key.
     expect_exit(
         "hash-family",
-        r#"
-import data/hash
-import data/hash-map
-
-eq-opt: forall a. (ea: Eq a) => Option a -> Option a -> Bool
-eq-opt x y = case x of
-  None -> case y of
-    None -> True
-    Some _ -> False
-  Some p -> case y of
-    None -> False
-    Some q -> p == q
-
-hash-agrees: forall a. (ha: Hash a, ea: Eq a) => a -> a -> Bool
-hash-agrees x y = if x == y then hash x == hash y else True
-
-run-nat: Nat -> Bool
-run-nat n =
-  if n == 0 then True
-  else
-    let m = n - 1 in
-    if hash-agrees (nat-mul m 3) (nat-add m (nat-add m m)) then run-nat m else False
-
-run-int: Nat -> Bool
-run-int n =
-  if n == 0 then True
-  else
-    let m = n - 1 in
-    let x = nat-to-int m in
-    if hash-agrees (int-add x (int-neg 7)) (int-sub x 7) then run-int m else False
-
-bool-char-string: Bool
-bool-char-string =
-  hash-agrees True (prim-eq-bool True True) &&
-  char-hashes-agree &&
-  hash-agrees empty-string (string-concat empty-string empty-string)
-
-char-hashes-agree: Bool
-char-hashes-agree = case u32-to-char 65 of
-  None -> True
-  Some c -> case u32-to-char (wrapping-add-u32 33 32) of
-    None -> True
-    Some d -> hash-agrees c d
-
-round-trip: forall k v. (hk: Hash k, ek: Eq k, ev: Eq v) => k -> v -> HashMap k v -> Bool
-round-trip k v m = eq-opt (hash-map-lookup k (hash-map-insert k v m)) (Some v)
-
-insert-replaces: forall k v. (hk: Hash k, ek: Eq k, ev: Eq v) => k -> v -> v -> Bool
-insert-replaces k v1 v2 = eq-opt (hash-map-lookup k (hash-map-insert k v2 (hash-map-insert k v1 hash-map-empty))) (Some v2)
-
-first-pair-wins: forall k v. (hk: Hash k, ek: Eq k, ev: Eq v) => k -> v -> v -> Bool
-first-pair-wins k v1 v2 = eq-opt (hash-map-lookup k (hash-map-from-pairs (Cons (k, v1) (Cons (k, v2) Nil)))) (Some v1)
-
-collision-scan: Bool
-collision-scan =
-  let m = hash-map-insert (8: Nat) 80 (hash-map-insert 0 100 hash-map-empty) in
-  eq-opt (hash-map-lookup 8 m) (Some 80) && eq-opt (hash-map-lookup 0 m) (Some 100)
-
-absent: Bool
-absent = eq-opt (hash-map-lookup (9: Nat) (hash-map-empty: HashMap Nat Nat)) None
-
-main: Int
-main =
-  if run-nat 16 then
-    (if run-int 16 then
-      (if bool-char-string then
-        (if round-trip (3: Nat) 30 hash-map-empty then
-          (if insert-replaces (3: Nat) 1 2 then
-            (if first-pair-wins (3: Nat) 1 2 then
-              (if collision-scan then
-                (if absent then 0 else 8)
-              else 7)
-            else 6)
-          else 5)
-        else 4)
-      else 3)
-    else 2)
-  else 1
-"#,
+        common::cinch_corpus::source("prelude_split", "hash_consistency_and_hashmap_round_trips"),
         0,
     );
 }
@@ -1192,48 +982,7 @@ fn show_is_the_documented_rendering() {
     // with the concrete conversions, and a `String` renders as itself.
     expect_exit(
         "show-rendering",
-        r#"
-import text/show
-
-nat-agrees: Nat -> Bool
-nat-agrees n = show n == nat-to-string n
-
-int-agrees: Int -> Bool
-int-agrees x = show x == int-to-string x
-
-char-agrees: Nat -> Bool
-char-agrees t = case u32-to-char (if t == 0 then 65 else if t == 1 then 90 else 97) of
-  None -> True
-  Some c -> show c == char-string c
-
-string-is-raw: String -> Bool
-string-is-raw s = show s == s
-
-char-string-raw: Bool
-char-string-raw = case u32-to-char 65 of
-  None -> True
-  Some c -> string-is-raw (char-string c)
-
-nat-sample: Nat -> Nat
-nat-sample t = if t == 0 then 0 else if t == 1 then 7 else if t == 2 then 9 else if t == 3 then 10 else if t == 4 then 42 else 12345
-
-int-sample: Nat -> Int
-int-sample t = if t == 0 then 0 else if t == 1 then 0 - 1 else if t == 2 then 42 else 0 - 42
-
-run: Nat -> Bool
-run n =
-  if n == 0 then True
-  else
-    let m = n - 1 in
-    if nat-agrees (nat-sample (m % 6)) && int-agrees (int-sample (m % 4)) && char-agrees (m % 3) then run m
-    else False
-
-main: Int
-main =
-  if run 60 then
-    (if string-is-raw empty-string && char-string-raw then 0 else 2)
-  else 1
-"#,
+        common::cinch_corpus::source("prelude_split", "show_is_the_documented_rendering"),
         0,
     );
 }
@@ -1247,81 +996,7 @@ fn codec_round_trips_the_d65_set() {
     // malformed column.
     expect_exit(
         "codec-round-trip",
-        r#"
-import text/codec
-
-eq-opt: forall a. (ea: Eq a) => Option a -> Option a -> Bool
-eq-opt x y = case x of
-  None -> case y of
-    None -> True
-    Some _ -> False
-  Some p -> case y of
-    None -> False
-    Some q -> p == q
-
-decode-i64: Bytes -> Option I64
-decode-i64 b = decode b
-
-decode-bool: Bytes -> Option Bool
-decode-bool b = decode b
-
-sample: Nat -> I64
-sample t =
-  if t == 0 then 0
-  else if t == 1 then 1
-  else if t == 2 then wrapping-neg-i64 1
-  else if t == 3 then wrapping-shl-i64 1 8
-  else if t == 4 then wrapping-neg-i64 (wrapping-shl-i64 1 40)
-  else wrapping-shl-i64 1 56
-
-run-i64: Nat -> Bool
-run-i64 n =
-  if n == 0 then True
-  else
-    let m = n - 1 in
-    let x = sample m in
-    if eq-opt (decode-i64 (encode x)) (Some x) then run-i64 m else False
-
-bool-round-trip: Bool
-bool-round-trip =
-  eq-opt (decode-bool (encode True)) (Some True) &&
-  eq-opt (decode-bool (encode False)) (Some False)
-
--- Each encoding is bound once and its length checked before it is
--- indexed: the length is part of the format, and it proves the reads.
-format: Bool
-format =
-  let w = encode (wrapping-shl-i64 1 56) in
-  let t = encode True in
-  let f = encode False in
-  bytes-len (encode (1: I64)) == 8 &&
-  bytes-len w == 8 &&
-  bytes-get w 7 == 1 &&
-  bytes-get w 0 == 0 &&
-  bytes-len t == 1 &&
-  bytes-get t 0 == 1 &&
-  bytes-len f == 1 &&
-  bytes-get f 0 == 0
-
-malformed: Bool
-malformed =
-  let b = bytes-new 1 in
-  let u = bytes-set b 0 2 in
-  eq-opt (decode-i64 (bytes-new 3)) (None: Option I64) &&
-  eq-opt (decode-i64 (bytes-new 9)) (None: Option I64) &&
-  eq-opt (decode-bool (bytes-new 2)) (None: Option Bool) &&
-  eq-opt (decode-bool b) (None: Option Bool)
-
-main: Int
-main =
-  if run-i64 6 then
-    (if bool-round-trip then
-      (if format then
-        (if malformed then 0 else 4)
-      else 3)
-    else 2)
-  else 1
-"#,
+        common::cinch_corpus::source("prelude_split", "codec_round_trips_the_d65_set"),
         0,
     );
 }

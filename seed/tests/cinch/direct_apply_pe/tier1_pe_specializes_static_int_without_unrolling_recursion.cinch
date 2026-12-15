@@ -1,0 +1,10 @@
+#[inline(never)]
+stride-sum: I64 -> I64 -> I64 -> I64
+stride-sum stride n acc =
+  if n == 0 then acc
+  else
+    let next = wrapping-add-i64 acc (if stride == 3 then 4 else 1) in
+    stride-sum stride (wrapping-sub-i64 n 1) next
+
+main: Int
+main = int-from-i64 (wrapping-add-i64 (stride-sum 3 10 0) (stride-sum 1 2 0))

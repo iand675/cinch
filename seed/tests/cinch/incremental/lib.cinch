@@ -1,0 +1,5 @@
+import Base
+total-count: Count -> Int
+total-count c = count-value (bump-count c)
+standalone: Int -> Int
+standalone x = x + 1

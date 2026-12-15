@@ -1,0 +1,18 @@
+
+import effect/stm
+
+#[diverges]
+size: forall r. TVar Bytes -> [STM, Cancel r] Result LoadError Nat
+size t = case atomically-or-cancel (tvar-read t) of
+  Some b -> Ok (bytes-len b)
+  None -> Ok 0
+
+#[diverges]
+work: forall r. TVar Bytes -> [Async r, IO r, Cancel r, STM] Result LoadError (Nat, Nat)
+work t = withScope $ \s -> do
+  a <- spawn s (\() -> size t)
+  b <- spawn s (\() -> size t)
+  joinAllOrCancel s a b
+
+main: Int
+main = 0

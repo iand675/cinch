@@ -1,0 +1,33 @@
+import data/core
+import data/int
+import data/machine
+import data/bool
+import data/ad
+
+approx: F64 -> F64 -> F64 -> Bool
+approx a b tol = flt-f64 (abs-f64 (sub-f64 a b)) tol
+
+-- f(x) = sin(x^2)
+-- f'(x) = 2 x cos(x^2)
+-- f''(x) = 2 cos(x^2) - 4 x^2 sin(x^2)
+f-sin-sq: F64 -> F64
+f-sin-sq x = sin-f64 (mul-f64 x x)
+
+rosenbrock: (F64, F64) -> F64
+rosenbrock p = case p of
+  (x, y) ->
+    let a = sub-f64 1.0 x
+        b = sub-f64 y (mul-f64 x x)
+    in add-f64 (mul-f64 a a) (mul-f64 100.0 (mul-f64 b b))
+
+main: Int
+main =
+  let x = 1.2
+      d2 = deriv-f64 (\t -> deriv-f64 f-sin-sq t) x
+      x2 = mul-f64 x x
+      exact-d2 = sub-f64 (mul-f64 2.0 (cos-f64 x2)) (mul-f64 (mul-f64 4.0 x2) (sin-f64 x2))
+      ok-d2 = approx d2 exact-d2 0.000000001
+  in case hvp-f64 rosenbrock (1.5, 2.0) (0.7, neg-f64 0.3) of
+    (hv0, hv1) ->
+      let ok-hvp = approx hv0 1511.4 0.0000001 && approx hv1 (neg-f64 480.0) 0.0000001
+      in if ok-d2 then (if ok-hvp then 0 else 20) else 10

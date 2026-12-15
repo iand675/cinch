@@ -1,0 +1,18 @@
+
+import data/machine
+import net/quic/ack-map
+import net/quic/recovery
+import net/quic/bbr
+import net/quic/pacer
+
+main: Int
+main =
+  let am = ack-map-empty () in
+  let rtt = rtt-estimator-init 0 in
+  let pe = sent-packet-entry-empty () in
+  let ps = pacer-init 1200 0 in
+  if eq-u64 am.ack-largest 0
+    && eq-u64 rtt.rtt-smoothed-ns quic-initial-rtt-ns
+    && eq-u8 pe.pkt-status pkt-status-empty
+    && eq-u32 ps.pacer-mtu-val 1200
+  then 0 else 1

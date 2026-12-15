@@ -1,0 +1,3 @@
+  loop: Bool -> Bool
+  loop flag = loop flag
+  stage family: Declarations

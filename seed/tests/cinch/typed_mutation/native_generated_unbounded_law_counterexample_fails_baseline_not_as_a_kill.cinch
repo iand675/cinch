@@ -1,0 +1,19 @@
+
+import algebra/semigroup
+import algebra/commutative
+import data/int
+import effect/test/property
+import effect/test/mutate
+data Infinite
+  | Wrap: Int -> Infinite
+instance Sample_Infinite: Sample Infinite
+  sample = gen-map Wrap (gen-int 100)
+instance Semigroup_Infinite: Semigroup Infinite
+  (<>) a _ = a
+instance Commutative_Infinite: Commutative Infinite
+  comm-witness _ = ()
+#[check_mutations(mutators = [swap-non-comm])]
+subject: Infinite -> Infinite -> Infinite
+subject a b = a <> b
+main: Unit -> Int
+main _ = 0

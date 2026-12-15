@@ -1,0 +1,160 @@
+-- | RFC 8446 key schedule and record AEAD vector verification.
+import crypto/tls
+import data/bool
+import data/bytes
+import data/int
+import data/list
+import data/machine
+import data/nat
+import data/option
+import data/result
+import data/string
+import text/hex
+import text/sha256
+import text/sha512
+
+-- | Decode a lowercase hex string to bytes.
+unhex: String -> Bytes
+unhex s = case hex-decode s of Ok b -> b; Err _ -> bytes-new 0
+
+-- | Encode bytes to lowercase hex string.
+tohex: Bytes -> String
+tohex b = hex-encode b
+
+-- | Unwrap a `Result TlsError Bytes`, yielding empty bytes on error.
+okb: Result TlsError Bytes -> Bytes
+okb r = case r of Ok b -> b; Err _ -> bytes-new 0
+
+-- | Clone a byte buffer into fresh storage.
+clone-bytes: Bytes -> Bytes
+clone-bytes b =
+  let n = bytes-len b in
+  let out = bytes-new n in
+  let u = bytes-copy-range out b 0 0 n in
+  out
+
+-- | Flip one byte in a copy of `b` at index `i`.
+flip-byte: Bytes -> Nat -> Bytes
+flip-byte b i =
+  let out = clone-bytes b in
+  let u = if i < bytes-len out then bytes-set out i (if bytes-get out i == 0 then 1 else 0) else () in
+  out
+
+-- | Verify a complete RFC 8446 key schedule derivation chain against Go 1.24 vectors.
+check-key-schedule: TlsCipherSuite -> String -> String -> String -> String -> String -> String -> String -> String -> String -> String -> String -> String -> String -> String -> String -> String -> String -> String -> String -> String -> String -> String -> String -> String -> Bool
+check-key-schedule suite shared-h chsh-h chsf-h chcf-h want-early want-de want-hs want-chs want-shs want-chsk want-chsi want-shsk want-shsi want-svd want-dhs want-ms want-cap want-sap want-capk want-capi want-capn want-exp want-expm want-res =
+  let hlen = case suite of TlsAes256GcmSha384 -> 48; _ -> 32 in
+  let zeros = bytes-new hlen in
+  let empty-h = case suite of TlsAes256GcmSha384 -> sha384-sum (bytes-new 0); _ -> sha256-sum (bytes-new 0) in
+  let early = tls-hkdf-extract suite zeros zeros in
+  let de = okb (tls-derive-secret suite early "derived" empty-h) in
+  let hs = tls-hkdf-extract suite de (unhex shared-h) in
+  let chs = okb (tls-derive-secret suite hs "c hs traffic" (unhex chsh-h)) in
+  let shs = okb (tls-derive-secret suite hs "s hs traffic" (unhex chsh-h)) in
+  let (chsk, chsi) = (case tls-traffic-keys suite chs of Ok p -> p; Err _ -> (bytes-new 0, bytes-new 0)) in
+  let (shsk, shsi) = (case tls-traffic-keys suite shs of Ok p -> p; Err _ -> (bytes-new 0, bytes-new 0)) in
+  let svd = okb (tls-finished-verify-data suite shs (unhex chsf-h)) in
+  let dhs = okb (tls-derive-secret suite hs "derived" empty-h) in
+  let ms = tls-hkdf-extract suite dhs zeros in
+  let cap = okb (tls-derive-secret suite ms "c ap traffic" (unhex chsf-h)) in
+  let sap = okb (tls-derive-secret suite ms "s ap traffic" (unhex chsf-h)) in
+  let (capk, capi) = (case tls-traffic-keys suite cap of Ok p -> p; Err _ -> (bytes-new 0, bytes-new 0)) in
+  let capn = okb (tls-update-traffic-secret suite cap) in
+  let exp = okb (tls-derive-secret suite ms "exp master" (unhex chsf-h)) in
+  let expm = okb (tls-export-keying-material suite exp "EXPORTER-cinch-test" (string-to-bytes "exporter-context") 32) in
+  let res = okb (tls-derive-secret suite ms "res master" (unhex chcf-h)) in
+  tohex early == want-early
+  && tohex de == want-de
+  && tohex hs == want-hs
+  && tohex chs == want-chs
+  && tohex shs == want-shs
+  && tohex chsk == want-chsk
+  && tohex chsi == want-chsi
+  && tohex shsk == want-shsk
+  && tohex shsi == want-shsi
+  && tohex svd == want-svd
+  && tohex dhs == want-dhs
+  && tohex ms == want-ms
+  && tohex cap == want-cap
+  && tohex sap == want-sap
+  && tohex capk == want-capk
+  && tohex capi == want-capi
+  && tohex capn == want-capn
+  && tohex exp == want-exp
+  && tohex expm == want-expm
+  && tohex res == want-res
+
+-- | Verify record nonce, opening Go-sealed (possibly zero-padded) record, sealing unpadded record, and tamper rejection.
+check-record: TlsCipherSuite -> String -> String -> Nat -> String -> Nat -> String -> Nat -> String -> Bool
+check-record suite key-h iv-h seq want-nonce want-ct pt-h pad wire-h =
+  let key = unhex key-h in
+  let iv = unhex iv-h in
+  let pt = unhex pt-h in
+  let wire = unhex wire-h in
+  let ok-nonce = tohex (tls-record-nonce iv seq) == want-nonce in
+  let ok-open = (case tls-record-open suite key iv seq wire of
+    Ok (ct, got-pt) -> ct == want-ct && tohex got-pt == pt-h
+    Err _ -> False) in
+  let ok-seal = (case tls-record-seal suite key iv seq want-ct pt of
+    Err _ -> False
+    Ok sealed ->
+      let match-exact = if pad == 0 then tohex sealed == wire-h else True in
+      let rt = (case tls-record-open suite key iv seq sealed of
+        Ok (ct2, pt2) -> ct2 == want-ct && tohex pt2 == pt-h
+        Err _ -> False) in
+      match-exact && rt) in
+  let ok-tamper = (case tls-record-open suite key iv seq (flip-byte wire 10) of
+    Err TlsBadRecordMac -> True
+    _ -> False) in
+  let ok-wrong-seq = (case tls-record-open suite key iv (seq + 1) wire of
+    Err TlsBadRecordMac -> True
+    _ -> False) in
+  ok-nonce && ok-open && ok-seal && ok-tamper && ok-wrong-seq
+
+-- | Verify ChaCha20-Poly1305 record seal/open and tamper rejection.
+check-chacha-record-roundtrip: Bool
+check-chacha-record-roundtrip =
+  let key = sha256-sum (string-to-bytes "chacha-key") in
+  let iv = bytes-from-u8s [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] in
+  let pt = string-to-bytes "ChaCha20-Poly1305 TLS 1.3 record test" in
+  case tls-record-seal TlsChacha20Poly1305Sha256 key iv 77 23 pt of
+    Err _ -> False
+    Ok wire ->
+      let ok1 = (case tls-record-open TlsChacha20Poly1305Sha256 key iv 77 wire of
+        Ok (23, got) -> eq-i64 (bytes-compare got pt) 0
+        _ -> False) in
+      let ok2 = (case tls-record-open TlsChacha20Poly1305Sha256 key iv 77 (flip-byte wire 8) of
+        Err TlsBadRecordMac -> True
+        _ -> False) in
+      ok1 && ok2
+
+-- | Verify wire ID roundtrips and alert rendering helpers.
+check-identifiers-and-alerts: Bool
+check-identifiers-and-alerts =
+  tls-version-id Tls13 == 772
+  && tls-version-name Tls13 == "TLS 1.3"
+  && tls-version-equal Tls13 Tls13
+  && tls-cipher-suite-id TlsAes128GcmSha256 == 4865
+  && tls-cipher-suite-id TlsAes256GcmSha384 == 4866
+  && tls-cipher-suite-id TlsChacha20Poly1305Sha256 == 4867
+  && tls-cipher-suite-name TlsAes128GcmSha256 == "TLS_AES_128_GCM_SHA256"
+  && tls-curve-id CurveX25519 == 29
+  && tls-curve-id CurveP256 == 23
+  && tls-signature-scheme-id SigEd25519 == 2055
+  && tls-signature-scheme-id SigEcdsaSecp256r1Sha256 == 1027
+  && tls-signature-scheme-id SigRsaPssRsaeSha256 == 2052
+  && tls-alert-code (tls-alert-from-code 20) == 20
+  && tls-alert-message AlertBadRecordMac == "bad record MAC"
+  && not (tls-error-message TlsBadRecordMac == "")
+
+-- | Return 200 when all rows pass, or the 0-based index of the first failing row.
+first-fail: List Bool -> Int -> Int
+first-fail xs i = case xs of
+  Nil -> 200
+  Cons b rest -> if b then first-fail rest (i + 1) else i
+
+-- | Entry point.
+main: Int
+main = first-fail [
+  {{_p0}}
+] 0

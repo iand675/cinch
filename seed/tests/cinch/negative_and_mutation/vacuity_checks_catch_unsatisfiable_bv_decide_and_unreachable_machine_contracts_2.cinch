@@ -1,0 +1,13 @@
+
+import data/bool
+import data/machine
+
+proof non-vacuous-ok: (x: U8) -> (h: Eq x 1) -> Eq (wrapping-add-u8 x 1) 2
+non-vacuous-ok x h = by bv_decide
+
+#[compile_fail(proof, "vacuous")]
+proof caught-vacuous: (x: U8) -> (h1: Eq x 1) -> (h2: Eq x 2) -> Eq x 42
+caught-vacuous x h1 h2 = by bv_decide
+
+main: Unit -> Int
+main _ = 0

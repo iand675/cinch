@@ -1,0 +1,21 @@
+
+import data/hash
+import data/hash-map
+import data/string
+
+key: String
+key = "alpha"
+
+table: HashMap String Nat
+table = hash-map-insert key 7 hash-map-empty
+
+hlookup-is: String -> Nat -> HashMap String Nat -> Bool
+hlookup-is k v m = case hash-map-lookup k m of
+  None -> False
+  Some w -> w == v
+
+main: Int
+main =
+  if hlookup-is key 7 table then
+    (if hash key == hash (string-to-bytes key) then 0 else 2)
+  else 1

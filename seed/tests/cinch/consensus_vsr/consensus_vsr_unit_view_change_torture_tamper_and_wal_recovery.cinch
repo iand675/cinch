@@ -1,0 +1,338 @@
+
+import data/bool
+import data/machine
+import data/option
+import data/result
+import engine/sim
+import engine/sim/faults
+import engine/types
+import prim/atomic
+import store/wal/engine
+import store/wal/format
+import consensus/vsr/protocol
+import consensus/vsr/replica
+
+-- Fill 16-byte deterministic command payload keyed by tag
+fill-cmd: I64 -> U64 -> [MVar] Unit
+fill-cmd dst tag =
+  let _0 = raw-store-u64 dst (bit-xor-u64 tag 0x565352434D443031) in
+  raw-store-u64 (wrapping-add-i64 dst 8) (wrapping-mul-u64 (wrapping-add-u64 tag 1) 0x9E3779B97F4A7C15)
+
+-- Deliver all outbox messages of `src` to replicas in a 3-node cluster, skipping `isolated` (3 = none)
+pump-one3: VsrReplica -> VsrReplica -> VsrReplica -> VsrReplica -> U32 -> I64 -> U64 -> U32 -> [MVar] U32
+pump-one3 src r0 r1 r2 isolated wire now lim =
+  if eq-u32 lim 0 then 0
+  else
+    let m = vsr-replica-poll-outbox src wire 8192 in
+    if eq-u8 m.out-ok 0 then 0
+    else
+      let src-id = vsr-replica-id src in
+      let blocked = eq-u32 src-id isolated || eq-u32 m.out-dest isolated in
+      let _d = (
+        if blocked then vsr-step-ignored
+        else if eq-u32 m.out-dest 0 then vsr-replica-on-msg r0 wire m.out-len now
+        else if eq-u32 m.out-dest 1 then vsr-replica-on-msg r1 wire m.out-len now
+        else vsr-replica-on-msg r2 wire m.out-len now) in
+      wrapping-add-u32 1 (pump-one3 src r0 r1 r2 isolated wire now (wrapping-sub-u32 lim 1))
+
+drain3: VsrReplica -> VsrReplica -> VsrReplica -> U32 -> I64 -> U64 -> U32 -> [MVar] Unit
+drain3 r0 r1 r2 isolated wire now rounds =
+  if eq-u32 rounds 0 then ()
+  else
+    let n0 = pump-one3 r0 r0 r1 r2 isolated wire now 32 in
+    let n1 = pump-one3 r1 r0 r1 r2 isolated wire now 32 in
+    let n2 = pump-one3 r2 r0 r1 r2 isolated wire now 32 in
+    if eq-u32 (wrapping-add-u32 (wrapping-add-u32 n0 n1) n2) 0 then ()
+    else drain3 r0 r1 r2 isolated wire now (wrapping-sub-u32 rounds 1)
+
+-- Deliver all outbox messages in a 5-node cluster, skipping `iso0` and `iso1` (5 = none)
+pump-one5: VsrReplica -> VsrReplica -> VsrReplica -> VsrReplica -> VsrReplica -> VsrReplica -> U32 -> U32 -> I64 -> U64 -> U32 -> [MVar] U32
+pump-one5 src r0 r1 r2 r3 r4 iso0 iso1 wire now lim =
+  if eq-u32 lim 0 then 0
+  else
+    let m = vsr-replica-poll-outbox src wire 8192 in
+    if eq-u8 m.out-ok 0 then 0
+    else
+      let sid = vsr-replica-id src in
+      let blocked = eq-u32 sid iso0 || eq-u32 sid iso1 || eq-u32 m.out-dest iso0 || eq-u32 m.out-dest iso1 in
+      let _d = (
+        if blocked then vsr-step-ignored
+        else if eq-u32 m.out-dest 0 then vsr-replica-on-msg r0 wire m.out-len now
+        else if eq-u32 m.out-dest 1 then vsr-replica-on-msg r1 wire m.out-len now
+        else if eq-u32 m.out-dest 2 then vsr-replica-on-msg r2 wire m.out-len now
+        else if eq-u32 m.out-dest 3 then vsr-replica-on-msg r3 wire m.out-len now
+        else vsr-replica-on-msg r4 wire m.out-len now) in
+      wrapping-add-u32 1 (pump-one5 src r0 r1 r2 r3 r4 iso0 iso1 wire now (wrapping-sub-u32 lim 1))
+
+drain5: VsrReplica -> VsrReplica -> VsrReplica -> VsrReplica -> VsrReplica -> U32 -> U32 -> I64 -> U64 -> U32 -> [MVar] Unit
+drain5 r0 r1 r2 r3 r4 iso0 iso1 wire now rounds =
+  if eq-u32 rounds 0 then ()
+  else
+    let n0 = pump-one5 r0 r0 r1 r2 r3 r4 iso0 iso1 wire now 32 in
+    let n1 = pump-one5 r1 r0 r1 r2 r3 r4 iso0 iso1 wire now 32 in
+    let n2 = pump-one5 r2 r0 r1 r2 r3 r4 iso0 iso1 wire now 32 in
+    let n3 = pump-one5 r3 r0 r1 r2 r3 r4 iso0 iso1 wire now 32 in
+    let n4 = pump-one5 r4 r0 r1 r2 r3 r4 iso0 iso1 wire now 32 in
+    if eq-u32 (wrapping-add-u32 (wrapping-add-u32 (wrapping-add-u32 n0 n1) (wrapping-add-u32 n2 n3)) n4) 0 then ()
+    else drain5 r0 r1 r2 r3 r4 iso0 iso1 wire now (wrapping-sub-u32 rounds 1)
+
+-- 1. Wire CRC32C tamper, bad magic, bad version, bad kind, and truncation rejection
+test-wire-tamper: I64 -> I64 -> [MVar] Int
+test-wire-tamper wire cmd =
+  let _f = fill-cmd cmd 101 in
+  let h0 = vsr-header-make vsr-kind-prepare 77 0 3 12 10 3 16 0xCAFE in
+  let wlen = vsr-encode-msg-raw wire 8192 h0 cmd 16 in
+  if ne-u32 wlen 80 then 10
+  else if ne-u32 (vsr-validate-msg-raw wire wlen) vsr-decode-ok then 11
+  else
+    let dec = vsr-decode-msg-raw wire wlen in
+    if not (vsr-header-is-valid dec) || ne-u64 dec.vsr-view 3 || ne-u64 dec.vsr-op 12 || ne-u64 dec.vsr-commit 10 then 12
+    else
+      -- Flip 1 bit in payload (+70) -> bad CRC
+      let b70 = raw-load-u8 (wrapping-add-i64 wire 70) in
+      let _t1 = raw-store-u8 (wrapping-add-i64 wire 70) (bit-xor-u8 b70 0x08) in
+      let r-pl = vsr-validate-msg-raw wire wlen in
+      let d-pl = vsr-decode-msg-raw wire wlen in
+      let _u1 = raw-store-u8 (wrapping-add-i64 wire 70) b70 in
+      -- Flip 1 bit in header view (+16) -> bad CRC
+      let b16 = raw-load-u8 (wrapping-add-i64 wire 16) in
+      let _t2 = raw-store-u8 (wrapping-add-i64 wire 16) (bit-xor-u8 b16 0x01) in
+      let r-hd = vsr-validate-msg-raw wire wlen in
+      let _u2 = raw-store-u8 (wrapping-add-i64 wire 16) b16 in
+      -- Bad magic (+0)
+      let m0 = raw-load-u32 wire in
+      let _t3 = raw-store-u32 wire 0xDEADBEEF in
+      let r-mg = vsr-validate-msg-raw wire wlen in
+      let _u3 = raw-store-u32 wire m0 in
+      -- Bad version (+4)
+      let v4 = raw-load-u8 (wrapping-add-i64 wire 4) in
+      let _t4 = raw-store-u8 (wrapping-add-i64 wire 4) 99 in
+      let r-vr = vsr-validate-msg-raw wire wlen in
+      let _u4 = raw-store-u8 (wrapping-add-i64 wire 4) v4 in
+      -- Bad kind (+5)
+      let k5 = raw-load-u8 (wrapping-add-i64 wire 5) in
+      let _t5 = raw-store-u8 (wrapping-add-i64 wire 5) 42 in
+      let r-kd = vsr-validate-msg-raw wire wlen in
+      let _u5 = raw-store-u8 (wrapping-add-i64 wire 5) k5 in
+      -- Truncated
+      let r-tr = vsr-validate-msg-raw wire 60 in
+      if ne-u32 r-pl vsr-decode-bad-crc || vsr-header-is-valid d-pl then 13
+      else if ne-u32 r-hd vsr-decode-bad-crc then 14
+      else if ne-u32 r-mg vsr-decode-bad-magic then 15
+      else if ne-u32 r-vr vsr-decode-bad-version then 16
+      else if ne-u32 r-kd vsr-decode-bad-kind then 17
+      else if ne-u32 r-tr vsr-decode-truncated then 18
+      else 0
+
+-- 2. 3-node normal replication, gap repair (RequestPrepare), primary isolation
+--    view change, and uncommitted suffix truncation/override by higher normal_view!
+test-three-node-torture: I64 -> I64 -> [IO, MVar] Int
+test-three-node-torture wire cmd =
+  let r0 = vsr-replica-new 0 3 7 64 in
+  let r1 = vsr-replica-new 1 3 7 64 in
+  let r2 = vsr-replica-new 2 3 7 64 in
+  let _to0 = vsr-replica-set-timeouts r0 4 10 10 in
+  let _to1 = vsr-replica-set-timeouts r1 4 10 10 in
+  let _to2 = vsr-replica-set-timeouts r2 4 10 10 in
+
+  -- A. Normal commit of op 1 across all 3 replicas
+  let _c1 = fill-cmd cmd 1001 in
+  let op1 = vsr-replica-on-client-op r0 cmd 16 in
+  let _d1 = drain3 r0 r1 r2 3 wire 1 16 in
+  let h1 = vsr-replica-log-entry-hash r0 1 in
+
+  -- B. Gap repair test: propose op 2 & op 3, DROP Prepare(op=2) to r2, deliver Prepare(op=3) to r2!
+  let _c2 = fill-cmd cmd 1002 in
+  let op2 = vsr-replica-on-client-op r0 cmd 16 in
+  -- Pop r0's two Prepare(2) messages: deliver to r1, DROP to r2!
+  let m-a = vsr-replica-poll-outbox r0 wire 8192 in
+  let _da = if eq-u32 m-a.out-dest 1 then vsr-replica-on-msg r1 wire m-a.out-len 2 else vsr-step-ignored in
+  let m-b = vsr-replica-poll-outbox r0 wire 8192 in
+  let _db = if eq-u32 m-b.out-dest 1 then vsr-replica-on-msg r1 wire m-b.out-len 2 else vsr-step-ignored in
+  -- Now propose op 3 and drain normally -> r2 gets Prepare(3) with op_num=1 -> emits RequestPrepare(2) -> repairs op 2 -> commits 1..3!
+  let _c3 = fill-cmd cmd 1003 in
+  let op3 = vsr-replica-on-client-op r0 cmd 16 in
+  let _d2 = drain3 r0 r1 r2 3 wire 3 32 in
+  -- Feed one heartbeat tick on r0 so r2 also receives op 3 after repairing op 2
+  let _tk = vsr-replica-on-tick r0 8 in
+  let _d3 = drain3 r0 r1 r2 3 wire 8 32 in
+  let ok-gap = (eq-u64 op1 1 && eq-u64 op2 2 && eq-u64 op3 3
+    && eq-u64 (vsr-replica-commit-num r0) 3
+    && eq-u64 (vsr-replica-commit-num r1) 3
+    && eq-u64 (vsr-replica-commit-num r2) 3
+    && gt-u64 (vsr-replica-repair-reqs r2) 0
+    && eq-u64 (vsr-replica-log-entry-hash r2 1) h1
+    && eq-u64 (vsr-replica-log-entry-hash r2 2) (vsr-replica-log-entry-hash r0 2)
+    && eq-u64 (vsr-replica-log-entry-hash r2 3) (vsr-replica-log-entry-hash r0 3)) in
+
+  -- C. Uncommitted suffix truncation & override by higher normal_view!
+  -- Isolate r0 (old primary) BEFORE proposing stale op 4 ("STALE_V0") on r0!
+  let _cs = fill-cmd cmd 99999 in
+  let stale-op = vsr-replica-on-client-op r0 cmd 16 in
+  let stale-hash = vsr-replica-log-entry-hash r0 4 in
+  -- Drain with r0 isolated (r0's Prepare(4) is dropped; r1 & r2 never see it!)
+  let _d4 = drain3 r0 r1 r2 0 wire 10 16 in
+  -- Advance ticks on r1 & r2 past election_timeout (10) -> View Change to view 1 (r1 becomes primary!)
+  let _t1 = vsr-replica-on-tick r1 25 in
+  let _t2 = vsr-replica-on-tick r2 25 in
+  let _d5 = drain3 r0 r1 r2 0 wire 25 32 in
+  -- Now r1 is Normal primary in view 1 (normal_view=1, op_num=3, commit_num=3).
+  -- Propose & commit authoritative op 4 ("AUTH_V1") on {r1, r2}!
+  let _ca = fill-cmd cmd 44444 in
+  let auth-op = vsr-replica-on-client-op r1 cmd 16 in
+  let auth-hash = vsr-replica-log-entry-hash r1 4 in
+  let _d6 = drain3 r0 r1 r2 0 wire 26 32 in
+  -- Now HEAL r0! Send heartbeat tick on r1 -> r0 sees Commit(v=1) -> requests Recovery -> receives StartView(v=1) -> TRUNCATES stale-hash and installs auth-hash!
+  let _th = vsr-replica-on-tick r1 32 in
+  let _d7 = drain3 r0 r1 r2 3 wire 32 32 in
+  -- Also feed a CRC-tampered message to r0 and confirm bad-crc-count increments!
+  let hbad = vsr-header-make vsr-kind-ping 7 1 1 0 0 1 0 0 in
+  let blen = vsr-encode-msg-raw wire 8192 hbad 0 0 in
+  let orig = raw-load-u8 (wrapping-add-i64 wire 20) in
+  let _fl = raw-store-u8 (wrapping-add-i64 wire 20) (bit-xor-u8 orig 0x40) in
+  let bad-res = vsr-replica-on-msg r0 wire blen 33 in
+
+  let ok-vc = (eq-u64 stale-op 4 && eq-u64 auth-op 4 && ne-u64 stale-hash auth-hash
+    && eq-u64 (vsr-replica-view r0) 1 && eq-u64 (vsr-replica-view r1) 1 && eq-u64 (vsr-replica-view r2) 1
+    && eq-u8 (vsr-replica-status r0) vsr-status-normal
+    && eq-u64 (vsr-replica-commit-num r0) 4 && eq-u64 (vsr-replica-commit-num r1) 4 && eq-u64 (vsr-replica-commit-num r2) 4
+    && eq-u64 (vsr-replica-log-entry-hash r0 4) auth-hash
+    && eq-u64 (vsr-replica-log-entry-hash r2 4) auth-hash
+    && eq-u32 bad-res vsr-step-bad-msg && eq-u64 (vsr-replica-bad-crc-count r0) 1) in
+
+  let _x0 = vsr-replica-destroy r0 in
+  let _x1 = vsr-replica-destroy r1 in
+  let _x2 = vsr-replica-destroy r2 in
+  if not ok-gap then 20
+  else if not ok-vc then 21
+  else 0
+
+-- 3. 5-node cluster (quorum = 3, f = 2): commit with 2 nodes isolated, then double view change!
+test-five-node-cluster: I64 -> I64 -> [IO, MVar] Int
+test-five-node-cluster wire cmd =
+  let r0 = vsr-replica-new 0 5 9 64 in
+  let r1 = vsr-replica-new 1 5 9 64 in
+  let r2 = vsr-replica-new 2 5 9 64 in
+  let r3 = vsr-replica-new 3 5 9 64 in
+  let r4 = vsr-replica-new 4 5 9 64 in
+  let _s0 = vsr-replica-set-timeouts r0 3 10 10 in
+  let _s1 = vsr-replica-set-timeouts r1 3 10 10 in
+  let _s2 = vsr-replica-set-timeouts r2 3 10 10 in
+  let _s3 = vsr-replica-set-timeouts r3 3 10 10 in
+  let _s4 = vsr-replica-set-timeouts r4 3 10 10 in
+
+  -- Propose 2 ops with nodes 3 & 4 isolated (quorum {0,1,2} = 3 succeeds!)
+  let _c1 = fill-cmd cmd 501 in
+  let _o1 = vsr-replica-on-client-op r0 cmd 16 in
+  let _c2 = fill-cmd cmd 502 in
+  let _o2 = vsr-replica-on-client-op r0 cmd 16 in
+  let _d1 = drain5 r0 r1 r2 r3 r4 3 4 wire 1 32 in
+  let h1 = vsr-replica-log-entry-hash r0 1 in
+  let h2 = vsr-replica-log-entry-hash r0 2 in
+  let ok-q3 = (eq-u64 (vsr-replica-commit-num r0) 2
+    && eq-u64 (vsr-replica-commit-num r1) 2
+    && eq-u64 (vsr-replica-commit-num r2) 2
+    && eq-u64 (vsr-replica-commit-num r3) 0) in
+
+  -- Now isolate BOTH view-0 primary (r0) AND view-1 primary (r1), and heal r3 & r4!
+  -- Quorum {r2, r3, r4} must escalate view 0 -> view 1 (r1 dead) -> view 2 (r2 primary!)
+  -- preserving h1 and h2 from r2!
+  let _t1 = vsr-replica-on-tick r2 20 in
+  let _t2 = vsr-replica-on-tick r3 20 in
+  let _t3 = vsr-replica-on-tick r4 20 in
+  let _d2 = drain5 r0 r1 r2 r3 r4 0 1 wire 20 32 in
+  -- Escalate past vc_timeout (10) because r1 is down -> view 2 (r2 is primary!)
+  let _t4 = vsr-replica-on-tick r2 35 in
+  let _t5 = vsr-replica-on-tick r3 35 in
+  let _t6 = vsr-replica-on-tick r4 35 in
+  let _d3 = drain5 r0 r1 r2 r3 r4 0 1 wire 35 48 in
+  -- Propose op 3 on new primary r2 in view 2!
+  let _c3 = fill-cmd cmd 503 in
+  let o3 = vsr-replica-on-client-op r2 cmd 16 in
+  let _d4 = drain5 r0 r1 r2 r3 r4 0 1 wire 36 48 in
+  let ok-five-vc = (eq-u64 o3 3
+    && eq-u64 (vsr-replica-view r2) 2 && eq-u64 (vsr-replica-view r3) 2 && eq-u64 (vsr-replica-view r4) 2
+    && eq-u64 (vsr-replica-commit-num r2) 3 && eq-u64 (vsr-replica-commit-num r3) 3 && eq-u64 (vsr-replica-commit-num r4) 3
+    && eq-u64 (vsr-replica-log-entry-hash r4 1) h1
+    && eq-u64 (vsr-replica-log-entry-hash r4 2) h2
+    && eq-u64 (vsr-replica-log-entry-hash r4 3) (vsr-replica-log-entry-hash r2 3)) in
+
+  let _x0 = vsr-replica-destroy r0 in
+  let _x1 = vsr-replica-destroy r1 in
+  let _x2 = vsr-replica-destroy r2 in
+  let _x3 = vsr-replica-destroy r3 in
+  let _x4 = vsr-replica-destroy r4 in
+  if not ok-q3 then 30
+  else if not ok-five-vc then 31
+  else 0
+
+-- 4. Durable Store.Wal.Engine persistence, torn-tail power-loss crash, WAL recovery, & cluster rejoin
+test-wal-crash-recovery: forall (r: Region). I64 -> I64 -> [IO, IO r, MVar, Mut r] Int
+test-wal-crash-recovery wire cmd =
+  let w = sim-world-new 0x56535257414C01 faults-clean in
+  let fd = sim-disk-open w 512 64 in
+  let ops = wal-sim-disk-ops w 512 64 in
+  case wal-engine-new fd 32768 8192 1 of
+    None -> 40
+    Some wal ->
+      let e0 = wal-init-segment ops wal in
+      if not (io-error-is-ok e0) then
+        let _ = wal-engine-destroy wal in 41
+      else
+        let r0 = vsr-replica-new 0 3 11 64 in
+        let r1 = vsr-replica-new 1 3 11 64 in
+        let r2 = vsr-replica-new 2 3 11 64 in
+        -- Commit ops 1 & 2 across cluster and persist both to r2's WAL
+        let _c1 = fill-cmd cmd 8001 in
+        let _o1 = vsr-replica-on-client-op r0 cmd 16 in
+        let _c2 = fill-cmd cmd 8002 in
+        let _o2 = vsr-replica-on-client-op r0 cmd 16 in
+        let _d1 = drain3 r0 r1 r2 3 wire 1 32 in
+        let p1 = vsr-replica-persist-op ops wal r2 1 in
+        let p2 = vsr-replica-persist-op ops wal r2 2 in
+        let h1 = vsr-replica-log-entry-hash r2 1 in
+        let h2 = vsr-replica-log-entry-hash r2 2 in
+        -- Crash r2! Wipe its RAM state and power-loss crash its virtual disk
+        let _cr-disk = sim-disk-crash-power-loss! w fd in
+        let _cr-ram = vsr-replica-crash-and-reset r2 in
+        -- While r2 is down, {r0, r1} commit op 3!
+        let _c3 = fill-cmd cmd 8003 in
+        let _o3 = vsr-replica-on-client-op r0 cmd 16 in
+        let _d2 = drain3 r0 r1 r2 2 wire 5 32 in
+        let h3 = vsr-replica-log-entry-hash r0 3 in
+        -- Recover r2 from WAL -> restores ops 1 & 2 byte-exact!
+        let rec-res = vsr-replica-recover-from-wal ops wal fd r2 in
+        let wal-ok = (case (p1, p2, rec-res) of
+          (Ok l1, Ok l2, Ok rep) ->
+            eq-u64 l1 1 && eq-u64 l2 2 && eq-u64 rep.rec-durable-lsn 2
+              && eq-u64 (vsr-replica-op-num r2) 2
+              && eq-u64 (vsr-replica-log-entry-hash r2 1) h1
+              && eq-u64 (vsr-replica-log-entry-hash r2 2) h2
+          _ -> False) in
+        -- Now r2 enters Recovering and rejoins live cluster -> learns op 3 via StartView!
+        let _er = vsr-replica-enter-recovering r2 10 in
+        let _d3 = drain3 r0 r1 r2 3 wire 10 32 in
+        let rejoin-ok = (eq-u8 (vsr-replica-status r2) vsr-status-normal
+          && eq-u64 (vsr-replica-commit-num r2) 3
+          && eq-u64 (vsr-replica-log-entry-hash r2 3) h3) in
+        let _x0 = vsr-replica-destroy r0 in
+        let _x1 = vsr-replica-destroy r1 in
+        let _x2 = vsr-replica-destroy r2 in
+        let _xw = wal-engine-destroy wal in
+        if not wal-ok then 42
+        else if not rejoin-ok then 43
+        else 0
+
+main: forall (r: Region). [IO, IO r, MVar, Mut r] Int
+main =
+  let dma = engine-dma-alloc 16384 4096 in
+  if eq-u64 dma 0 then 99
+  else
+    let wire = wrapping-u64-to-i64 dma in
+    let cmd = wrapping-add-i64 wire 8192 in
+    let rc1 = test-wire-tamper wire cmd in
+    let rc2 = if rc1 == 0 then test-three-node-torture wire cmd else rc1 in
+    let rc3 = if rc2 == 0 then test-five-node-cluster wire cmd else rc2 in
+    let rc4 = if rc3 == 0 then test-wal-crash-recovery wire cmd else rc3 in
+    let _f = engine-dma-free dma 16384 in
+    rc4

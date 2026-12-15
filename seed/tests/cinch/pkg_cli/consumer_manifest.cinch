@@ -1,0 +1,10 @@
+schema = 2
+name = "acme/calc"
+version = "0.1.0"
+
+modules = [
+  { name = "main", path = "main.cinch" },
+  { name = "commands", path = "commands.cinch" },
+  { name = "commands/math", path = "commands/math.cinch" },
+  { name = "commands/db", path = "commands/db.cinch" },
+]

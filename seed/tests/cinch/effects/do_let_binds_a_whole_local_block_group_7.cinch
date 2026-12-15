@@ -1,0 +1,14 @@
+
+effect Poke
+  poke: [Poke] Int
+
+handled: Int -> Int
+handled n = handle (do
+    let f x = x + 1
+    y <- poke
+    pure (f (n + y))) with Poke
+  return x -> x
+  poke resume k -> k 4 + 1
+
+main: Int
+main = handled 1

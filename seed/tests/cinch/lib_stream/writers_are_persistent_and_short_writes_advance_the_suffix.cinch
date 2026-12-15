@@ -1,0 +1,31 @@
+
+  equals: Bytes -> String -> Bool
+  equals b text = eq-i64 (bytes-compare b (string-to-bytes text)) 0
+
+  take-two: forall r. Bytes -> [IO r] (Result StreamError U64, ByteWriter r)
+  take-two b = (Ok 2, writer-buffer)
+
+  main: [IO r] Int
+  main unit = let input = string-to-bytes "abc" in
+    let original = writer-buffer in
+    case stream-write original input of
+      (Ok n, advanced) ->
+        let changed = if 0 < bytes-len input then bytes-set input 0 88 else () in
+        if n /= 3 then 1 else
+        case writer-bytes original of
+          Some old -> if bytes-len old /= 0 then 2 else
+            case writer-bytes advanced of
+              Some saved -> if not (equals saved "abc") then 3 else
+                let mutated = if 0 < bytes-len saved then bytes-set saved 0 89 else () in
+                case writer-bytes advanced of
+                  Some again -> if not (equals again "abc") then 4 else
+                    case stream-write-all (stream-writer take-two) (string-to-bytes "abcdef") of
+                      (Ok count, last) -> if count /= 6 then 5 else
+                        case writer-bytes last of
+                          Some tail -> if equals tail "cdef" then 0 else 6
+                          None -> 7
+                      _ -> 8
+                  None -> 9
+              None -> 10
+          None -> 11
+      _ -> 12

@@ -1,0 +1,10 @@
+effect Flip
+  flip: [Flip] Bool
+
+helper: [Flip] Int
+helper = if flip () then 10 else 20
+
+main: Int
+main = handle helper () with (handler Flip
+  return x -> x
+  flip u resume k -> k True + k False)

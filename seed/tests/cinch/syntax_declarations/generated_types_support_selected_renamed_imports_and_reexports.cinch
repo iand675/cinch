@@ -1,0 +1,20 @@
+module Library
+  export Envelope, make, inspect
+  generate do
+    emit (quoteDecls where
+      data Envelope = {
+        payload: Int),
+      }
+  make: Int -> Envelope
+  make value = Envelope {payload = value}
+  inspect: Envelope -> Int
+  inspect row = row.payload
+module Public
+  import Library (Envelope as Payload, make as produce, inspect as read)
+  export Payload, produce, read
+module main
+  import Public as Wire
+  inspect: Wire/Payload -> Int
+  inspect packet = Wire/read packet
+  main: Int
+  main = inspect (Wire/produce 42)

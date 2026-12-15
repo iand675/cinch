@@ -1,0 +1,41 @@
+
+module NativeByteOrder
+  import data/bool
+  import data/bytes
+  import data/list
+  import data/machine
+  import data/nat
+  import effect/test/mutate
+  export observed-order, ordered-drop
+
+  observed-order: Unit -> Nat
+  observed-order _ =
+    let buffer = bytes-new 1 in
+    if 0 < bytes-len buffer then
+      let make = \_ -> let written = bytes-set buffer 0 1 in (\next -> next) in
+      make () (bytes-get buffer 0)
+    else 99
+
+  #[mutator]
+  ordered-drop: MutateCtx -> CoreExpr -> List Mutant
+  ordered-drop _ expression = case (expression, core-value wrapping-add-u8) of
+    (CCall _ (CGlobal _ actual) [left, _], CGlobal _ expected) ->
+      if symbol-equal actual expected && observed-order () == 1 then
+        [mutant "native partial application precedes the next byte read" left]
+      else []
+    _ -> []
+
+module NativeByteOrderConsumer
+  import data/bool
+  import data/machine
+  import NativeByteOrder as Native
+
+  #[check_mutations(mutators = [Native/ordered-drop])]
+  subject: U8 -> U8
+  subject value = wrapping-add-u8 value 1
+
+  proof subject-changes: (value: U8) -> Eq (ne-u8 (subject value) value) True
+  subject-changes value = by bv_decide
+
+  main: Unit -> Int
+  main _ = if Native/observed-order () == 1 then 0 else 94

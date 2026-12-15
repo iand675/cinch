@@ -1,0 +1,6 @@
+import algebra/semigroup
+
+main: Int
+main = case combine-pairs (Cons (Cons (7: Nat) Nil) (Cons (Cons 9 Nil) Nil)) of
+  Cons (Cons n Nil) Nil -> if n == 9 then 0 else 1
+  _ -> 2

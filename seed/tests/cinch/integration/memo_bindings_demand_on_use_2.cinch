@@ -1,0 +1,4 @@
+
+main: Int
+main = if shared == 18446744073709551616 && shared == 18446744073709551616 then 0 else 1
+  where ~shared = 18446744073709551616

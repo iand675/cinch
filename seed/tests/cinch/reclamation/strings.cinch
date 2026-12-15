@@ -1,0 +1,56 @@
+
+import text/builder
+
+same: String -> String -> Bool
+same a b = string-compare a b == 0
+
+add-items: Nat -> Nat -> Builder -> Builder
+add-items k n b = if k > n then b else add-items (k + 1) n (builder-add-string (nat-to-string k) b)
+
+doc: Nat -> Builder
+doc n = builder-add-nat 100000000000000000000 (builder-add-bytes (string-to-bytes "|") (add-items 1 n (builder-add-line "head" builder-new)))
+
+check-run: Nat -> Int
+check-run n = if same (builder-run (doc n)) "head\n12345|100000000000000000000" then 0 else 1
+
+check-size: Nat -> Int
+check-size n =
+  let b = doc n in
+  let expected-chunks = case checked-nat-to-i64 (n + 3) of Some i -> if 0 <= i then wrapping-i64-to-u64 i else 0; None -> 0 in
+  if builder-size b == 32 && builder-chunks b == expected-chunks && bytes-len (builder-bytes b) == 32 then 0 else 2
+
+parts: Nat -> List String
+parts n = Cons "ab" (Cons (nat-to-string n) (Cons "cd" (Cons (string-repeat 2 "xy") Nil)))
+
+check-concat: Nat -> Int
+check-concat n = if same (string-concat-all (parts n)) "ab5cdxyxy" then 0 else 4
+
+check-slice: Nat -> Int
+check-slice n =
+  let s = string-concat-all (parts n) in
+  if same (string-slice s 1 4) "b5c" && same (string-slice s 5 50) "xyxy" && same (string-slice s 4 2) "" then 0 else 8
+
+-- "Hi" plus one caller byte, written in place into a fresh buffer; the
+-- result's length is in its type, which proves the copy below.
+hi-bytes: InRange 0 255 Nat -> { out: Bytes | bytes-len out == 3 }
+hi-bytes n =
+  let b = bytes-new 3 in
+  let u0 = bytes-set b 0 72 in
+  let u1 = bytes-set b 1 105 in
+  let u2 = bytes-set b 2 n in
+  b
+
+check-bytes: InRange 0 255 Nat -> Int
+check-bytes n =
+  let b = hi-bytes n in
+  let c = bytes-new 3 in
+  let u = bytes-copy-range c b 0 0 3 in
+  if bytes-get c 0 == 72 && bytes-compare b c == 0 && bytes-compare b (bytes-from-list (Cons 72 (Cons 105 (Cons n Nil)))) == 0 && bytes-len (sha256-bytes c) == 32 then 0 else 16
+
+check-utf8: InRange 0 255 Nat -> Int
+check-utf8 n = case string-from-bytes (hi-bytes n) of
+  None -> 32
+  Some s -> if same s "Hi!" && string-length s == 3 then 0 else 32
+
+main: Int
+main = check-run 5 + check-size 5 + check-concat 5 + check-slice 5 + check-bytes 33 + check-utf8 33

@@ -1,0 +1,3 @@
+
+  by: Int -> Int -> Int
+  by n d = if d > 0 then quotient n d else 0

@@ -1,0 +1,20 @@
+
+signature Div a
+  div-m: a -> Unit
+
+data T | T0: T
+
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+instance Div_T: Div T
+  div-m _ = spin ()
+
+poly: Div a => a -> Unit
+poly x = div-m x
+
+main: [IO r] Int
+main = case timeout 100 (let _ = poly T0 in 0) of
+  None -> 0
+  Some x -> x

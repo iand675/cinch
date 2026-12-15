@@ -1,0 +1,24 @@
+-- expect: run 0
+none: Option Nat -> Bool
+none o = case o of
+  None -> True
+  Some _ -> False
+
+is: Nat -> Option Nat -> Bool
+is k o = case o of
+  None -> False
+  Some v -> v == k
+
+main: Int
+main =
+  if saturating-sub 7 3 == 4
+    && saturating-sub 3 3 == 0
+    && saturating-sub 3 4 == 0
+    && saturating-sub 0 1 == 0
+    && saturating-sub 18446744073709551616 1 == 18446744073709551615
+    && is 4 (checked-sub 7 3)
+    && is 0 (checked-sub 3 3)
+    && none (checked-sub 3 4)
+    && none (checked-sub 0 18446744073709551616)
+    && is 1 (checked-sub 18446744073709551616 18446744073709551615)
+  then 0 else 1

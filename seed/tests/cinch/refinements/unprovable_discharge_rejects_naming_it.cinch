@@ -1,0 +1,8 @@
+-- expect: refuse "the discharge `9 < 5` is disproved"
+type Small = { n: Nat | n < 5 }
+
+bad: Small
+bad = Small 9 (decide (9 < 5))
+
+main: Int
+main = 0

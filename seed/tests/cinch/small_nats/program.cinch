@@ -1,0 +1,17 @@
+
+  import data/list
+  import data/nat
+  import data/int
+  import data/bytes
+  import data/string
+  import data/result
+  import data/hash-map
+  import text/show
+  import effect/process
+{{HELPERS}}
+{{checks}}
+
+  main: [IO r] Int
+  main = case process-args () of
+    Err e -> 200
+    Ok args -> first-fail (checks (list-length args)) 1

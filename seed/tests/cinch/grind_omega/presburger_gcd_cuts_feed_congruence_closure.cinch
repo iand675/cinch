@@ -1,0 +1,29 @@
+{{HELPERS}}
+  -- Basic GCD cut tightening feeding congruence: 2*x <= 3 => x <= 1, with 2*x >= 2 => x == 1.
+  proof gcd-to-cc-one: (x: Nat) -> (h1: 2 * x <= 3) -> (h2: 2 * x >= 2) -> f x == f 1
+  gcd-to-cc-one x h1 h2 = by grind
+
+  -- Mixed divisors: 2*x <= 5 => x <= 2, 3*x >= 6 => x >= 2 => x == 2.
+  proof gcd-to-cc-two: (x: Nat) -> (h1: 2 * x <= 5) -> (h2: 3 * x >= 6) -> f x == f 2
+  gcd-to-cc-two x h1 h2 = by grind
+
+  -- Neither side divides evenly: 5/3 <= x <= 5/2 => x == 2.
+  proof gcd-to-cc-both-tight: (x: Nat) -> (h1: 2 * x <= 5) -> (h2: 3 * x >= 5) -> f x == f 2
+  gcd-to-cc-both-tight x h1 h2 = by grind
+
+  -- Negative Int GCD cut feeding congruence: -2 <= 2*x <= -1 => x == -1.
+  proof gcd-to-cc-neg-int: (x: Int) -> (h1: 2 * x <= -1) -> (h2: 2 * x >= -2) -> fi x == fi (-1)
+  gcd-to-cc-neg-int x h1 h2 = by grind
+
+  -- Difference-form GCD tightening: 2*x <= 2*y + 1 && 2*y <= 2*x + 1 => x == y => f x == f y.
+  proof gcd-diff-to-cc: (x: Nat) -> (y: Nat) -> (h1: 2 * x <= 2 * y + 1) -> (h2: 2 * y <= 2 * x + 1) -> f x == f y
+  gcd-diff-to-cc x y h1 h2 = by grind
+
+  -- Multi-variable GCD cut via Simplex MBTC `< 1` window:
+  -- 2*x + 2*y <= 5 => x + y <= 2; with x >= 1, y >= 1 => x == 1 and y == 1.
+  proof gcd-multivar-mbtc: (x: Nat) -> (y: Nat) -> (h1: 2 * x + 2 * y <= 5) -> (h2: x >= 1) -> (h3: y >= 1) -> f x == f 1 && g y == g 1
+  gcd-multivar-mbtc x y h1 h2 h3 = by grind
+
+  -- Chained Presburger + Congruence: x == 1 => f x == f 1 == 2*y, y == 2 => f x == 4 => g (f x) == g 4.
+  proof gcd-chain-nested: (x: Nat) -> (y: Nat) -> (h1: 2 * x <= 3 && 2 * x >= 2) -> (h2: f 1 == 2 * y) -> (h3: 2 * y <= 5 && 2 * y >= 4) -> g (f x) == g 4 && h y == h 2
+  gcd-chain-nested x y h1 h2 h3 = by grind

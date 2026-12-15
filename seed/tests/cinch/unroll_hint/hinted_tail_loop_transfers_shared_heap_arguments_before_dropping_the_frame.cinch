@@ -1,0 +1,7 @@
+#[unroll(2)]
+rotate: Nat -> List Nat -> List Nat -> Nat
+rotate n xs ys = if n == 0 then
+  case ys of Cons value _ -> value; Nil -> 0
+  else rotate (n - 1) (Cons n ys) xs
+main: Int
+main = if rotate 4 (Cons 11 Nil) (Cons 22 Nil) == 2 then 0 else 1

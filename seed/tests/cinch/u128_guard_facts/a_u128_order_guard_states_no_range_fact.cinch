@@ -1,0 +1,8 @@
+-- expect: check
+import data/wide
+
+probe: U128 -> U128 -> U128
+probe x y = if x < y then div-u128 x y else 0
+
+main: Int
+main = 0

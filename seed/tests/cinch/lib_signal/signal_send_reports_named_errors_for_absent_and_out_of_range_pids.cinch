@@ -1,0 +1,22 @@
+
+
+import effect/signal
+
+not-delivered: forall r. I64 -> [IO r] Bool
+not-delivered pid = case signal-send pid SigKill of
+  Ok u -> False
+  Err e -> case e of
+    SignalNotDelivered -> True
+    SignalInvalidNumber -> False
+
+invalid-number: forall r. I64 -> [IO r] Bool
+invalid-number pid = case signal-send pid SigInt of
+  Ok u -> False
+  Err e -> case e of
+    SignalInvalidNumber -> True
+    SignalNotDelivered -> False
+
+main: [IO r] Int
+main = let c1 = if not-delivered 2147483647 then 0 else 1 in
+  let c2 = if invalid-number 3000000000 then 0 else 2 in
+  c1 + c2

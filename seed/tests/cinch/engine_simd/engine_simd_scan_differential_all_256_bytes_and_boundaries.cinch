@@ -1,0 +1,367 @@
+
+import data/bool
+import data/bytes
+import data/machine
+import data/nat
+import data/option
+import data/wide
+import prim/atomic
+import engine/types
+import engine/simd/scan
+
+-- Reference RFC 9110 Section 5.6.2 `tchar` predicate:
+-- tchar = "!" / "#" / "$" / "%" / "&" / "'" / "*" / "+" / "-" / "."
+--       / "^" / "_" / "`" / "|" / "~" / DIGIT / ALPHA
+to-u64: Nat -> U64
+to-u64 n = if n <= 9223372036854775807 then wrapping-i64-to-u64 (nat-to-i64 n) else 0
+
+from-u64-nat: U64 -> Nat
+from-u64-nat x = let xi = wrapping-u64-to-i64 x in if 0 <= xi then nat-from-i64 xi else 0
+
+from-u32-nat: U32 -> Nat
+from-u32-nat x = let xi = u32-to-i64 x in if 0 <= xi then nat-from-i64 xi else 0
+
+ref-is-tchar: U8 -> Bool
+ref-is-tchar b =
+  (ge-u8 b 48 && le-u8 b 57)
+    | (ge-u8 b 65 && le-u8 b 90)
+    | (ge-u8 b 97 && le-u8 b 122)
+    | eq-u8 b 33 || eq-u8 b 35 || eq-u8 b 36 || eq-u8 b 37 || eq-u8 b 38
+    | eq-u8 b 39 || eq-u8 b 42 || eq-u8 b 43 || eq-u8 b 45 || eq-u8 b 46
+    | eq-u8 b 94 || eq-u8 b 95 || eq-u8 b 96 || eq-u8 b 124 || eq-u8 b 126
+
+ref-is-fv-invalid: U8 -> Bool
+ref-is-fv-invalid b =
+  (lt-u8 b 32 && ne-u8 b 9) || eq-u8 b 127
+
+ref-lower: U8 -> U8
+ref-lower b =
+  if ge-u8 b 65 && le-u8 b 90 then wrapping-add-u8 b 32 else b
+
+-- Put byte `val` into lane `lane` (0..15) while filling all other lanes with `fill`.
+make-lane-vec: U32 -> U8 -> U8 -> U128
+make-lane-vec lane val fill =
+  let base = simd-u8x16-splat fill in
+  let sh = wrapping-shl-u32 lane 3 in
+  let clear-mask = bit-not-u128 (wrapping-shl-u128 255 sh) in
+  bit-or-u128 (bit-and-u128 base clear-mask) (wrapping-shl-u128 (u8-to-u128 val) sh)
+
+-- Check all 256 byte values in every lane 0..15 for `simd-mask-http-tchar-invalid`
+-- and `simd-mask-field-value-invalid` and `simd-mask-eq-byte` and `simd-mask-any-of-4`.
+check-classifiers-lane: U32 -> U32 -> Bool
+check-classifiers-lane lane bv =
+  if ge-u32 bv 256 then True
+  else
+    let b = wrapping-u32-to-u8 bv in
+    let bit = wrapping-shl-u32 1 lane in
+    -- Other lanes hold valid tchar 'a' (97), so only `lane` can trigger invalid bit.
+    let v-tchar = make-lane-vec lane b 97 in
+    let got-tchar = simd-mask-http-tchar-invalid v-tchar in
+    let exp-tchar = if ref-is-tchar b then 0 else bit in
+    -- Other lanes hold valid field-value char 'A' (65).
+    let v-fv = make-lane-vec lane b 65 in
+    let got-fv = simd-mask-field-value-invalid v-fv in
+    let exp-fv = if ref-is-fv-invalid b then bit else 0 in
+    -- simd-mask-eq-byte: fill with (b ^ 1), put `b` at `lane`.
+    let other = bit-xor-u8 b 1 in
+    let v-eq = make-lane-vec lane b other in
+    let got-eq = simd-mask-eq-byte v-eq b in
+    -- simd-mask-any-of-4: fill with (b ^ 0xFF), test matching on one of 4 needles.
+    let fill4 = bit-xor-u8 b 0xFF in
+    let n0 = bit-xor-u8 b 0x01 in
+    let n1 = bit-xor-u8 b 0x02 in
+    let n2 = b in
+    let n3 = bit-xor-u8 b 0x04 in
+    let v-any = make-lane-vec lane b fill4 in
+    let got-any = simd-mask-any-of4 v-any n0 n1 n2 n3 in
+    if ne-u32 got-tchar exp-tchar then False
+    else if ne-u32 got-fv exp-fv then False
+    else if ne-u32 got-eq bit then False
+    else if ne-u32 got-any bit then False
+    else check-classifiers-lane lane (wrapping-add-u32 bv 1)
+
+check-classifiers-all-lanes: U32 -> Bool
+check-classifiers-all-lanes lane =
+  if ge-u32 lane 16 then True
+  else check-classifiers-lane lane 0 && check-classifiers-all-lanes (wrapping-add-u32 lane 1)
+
+-- Check `simd-ascii-eq-nocase-16` on all 256 byte pairs (b, lower(b)) and (b, b^1) across lanes.
+check-nocase16-byte: U32 -> Bool
+check-nocase16-byte bv =
+  if ge-u32 bv 256 then True
+  else
+    let b = wrapping-u32-to-u8 bv in
+    let lo = ref-lower b in
+    let va = simd-u8x16-splat b in
+    let vb = simd-u8x16-splat lo in
+    let vc = make-lane-vec (bit-and-u32 bv 15) (bit-xor-u8 b 0x40) b in
+    let ok-eq = simd-ascii-eq-nocase16 va vb in
+    let exp-neq = eq-u8 (ref-lower (bit-xor-u8 b 0x40)) lo in
+    let got-neq = simd-ascii-eq-nocase16 va vc in
+    if not ok-eq then False
+    else if got-neq /= exp-neq then False
+    else check-nocase16-byte (wrapping-add-u32 bv 1)
+
+-- Copy a Bytes buffer into a DMA slab at `base`.
+copy-bytes-to-dma: Bytes -> I64 -> Nat -> [MVar] Unit
+copy-bytes-to-dma b base i =
+  if i < bytes-len b then
+    let _ = raw-store-u8 (wrapping-add-i64 base (nat-to-i64 i)) (bytes-get-u8 b i) in
+    copy-bytes-to-dma b base (i + 1)
+  else ()
+
+-- Reference scalar CRLF finder in [start, end).
+ref-find-crlf: Bytes -> Nat -> Nat -> I32
+ref-find-crlf b pos end =
+  if pos + 1 < end && pos + 1 < bytes-len b then
+    if eq-u8 (bytes-get-u8 b pos) 13 && eq-u8 (bytes-get-u8 b (pos + 1)) 10 then
+      wrapping-i64-to-i32 (nat-to-i64 pos)
+    else ref-find-crlf b (pos + 1) end
+  else -1
+
+-- Reference scalar byte finder in [start, end).
+ref-find-byte: Bytes -> Nat -> Nat -> U8 -> I32
+ref-find-byte b pos end needle =
+  if pos < end && pos < bytes-len b then
+    if eq-u8 (bytes-get-u8 b pos) needle then wrapping-i64-to-i32 (nat-to-i64 pos)
+    else ref-find-byte b (pos + 1) end needle
+  else -1
+
+-- Reference scalar HTTP token scanner in [start, end).
+ref-scan-token: Bytes -> Nat -> Nat -> Nat
+ref-scan-token b pos end =
+  if pos < end && pos < bytes-len b then
+    if ref-is-tchar (bytes-get-u8 b pos) then ref-scan-token b (pos + 1) end
+    else pos
+  else end
+
+-- Reference scalar HTTP field-value scanner in [start, end).
+ref-scan-fv: Bytes -> Nat -> Nat -> I32
+ref-scan-fv b pos end =
+  if pos < end && pos < bytes-len b then
+    let ch = bytes-get-u8 b pos in
+    if ref-is-fv-invalid ch then
+      if eq-u8 ch 13 then wrapping-i64-to-i32 (nat-to-i64 pos) else -2
+    else ref-scan-fv b (pos + 1) end
+  else -1
+
+opt-u64-to-i32: Option U64 -> I32
+opt-u64-to-i32 opt = case opt of
+  None -> -1
+  Some n -> if le-u64 n 2147483647 then wrapping-u64-to-i32 n else -99
+
+fill-byte: Bytes -> Nat -> Nat -> U8 -> Unit
+fill-byte b i end v =
+  if i < end && i < bytes-len b then
+    let _ = bytes-set-u8 b i v in
+    fill-byte b (i + 1) end v
+  else ()
+
+-- Test CRLF, find-byte, token, and field-value scanning for a given `(start, len)`
+-- with target placed at `rel-pos` (covering 16-byte boundary straddling, lone `\r`,
+-- `\r\r\n`, bare `\n`, NUL, `0x7F`, HTAB, obs-text `0x80`/`0xFF`).
+test-crlf-case: I64 -> Nat -> Nat -> Nat -> [MVar] Bool
+test-crlf-case dma start len rel =
+  let total = start + len in
+  let b = bytes-new total in
+  let _ = fill-byte b 0 total 65 in
+  -- Plant a decoy lone '\r' before `rel` if room permits.
+  let _ = if rel >= 3 && start + rel - 2 < bytes-len b then bytes-set-u8 b (start + rel - 2) 13 else () in
+  -- Plant '\r' at start+rel and '\n' at start+rel+1 when in bounds.
+  let _ = if rel < len && start + rel < bytes-len b then bytes-set-u8 b (start + rel) 13 else () in
+  let _ = if rel + 1 < len && start + rel + 1 < bytes-len b then bytes-set-u8 b (start + rel + 1) 10 else () in
+  let _ = copy-bytes-to-dma b dma 0 in
+  let s32 = wrapping-i64-to-u32 (nat-to-i64 start) in
+  let e32 = wrapping-i64-to-u32 (nat-to-i64 total) in
+  let s64 = to-u64 start in
+  let e64 = to-u64 total in
+  let exp-crlf = ref-find-crlf b start total in
+  let got-crlf-b = opt-u64-to-i32 (simd-find-crlf b s64 e64) in
+  let got-crlf-d = dma-find-crlf dma s32 e32 in
+  let exp-cr = ref-find-byte b start total 13 in
+  let got-cr-b = opt-u64-to-i32 (simd-find-byte b s64 e64 13) in
+  let got-cr-d = dma-find-byte dma s32 e32 13 in
+  eq-i32 got-crlf-b exp-crlf
+    && eq-i32 got-crlf-d exp-crlf
+    && eq-i32 got-cr-b exp-cr
+    && eq-i32 got-cr-d exp-cr
+
+-- Sweep lengths 0..128 (stepping finely around 0..40 and straddling boundaries) and offsets 0..15.
+test-crlf-offsets: I64 -> Nat -> Nat -> [MVar] Bool
+test-crlf-offsets dma len off =
+  if off >= 16 then True
+  else
+    -- Place CRLF at 0, 15 (straddling!), 16, len-2, len-1 (trailing lone CR), and none (len).
+    let ok0 = test-crlf-case dma off len 0 in
+    let ok15 = test-crlf-case dma off len 15 in
+    let ok16 = test-crlf-case dma off len 16 in
+    let ok31 = test-crlf-case dma off len 31 in
+    let ok-end2 = if len >= 2 then test-crlf-case dma off len (len - 2) else True in
+    let ok-end1 = if len >= 1 then test-crlf-case dma off len (len - 1) else True in
+    let ok-none = test-crlf-case dma off len len in
+    if ok0 && ok15 && ok16 && ok31 && ok-end2 && ok-end1 && ok-none then
+      test-crlf-offsets dma len (off + 1)
+    else False
+
+test-crlf-lengths: I64 -> Nat -> [MVar] Bool
+test-crlf-lengths dma len =
+  if len > 128 then True
+  else
+    if test-crlf-offsets dma len 0 then
+      let step = if len < 36 then 1 else if len < 68 then 4 else 15 in
+      test-crlf-lengths dma (len + step)
+    else False
+
+-- Test `\r\r\n` straddling lane 14/15/16 specifically.
+test-double-cr-crlf: I64 -> [MVar] Bool
+test-double-cr-crlf dma =
+  let b = bytes-new 40 in
+  let _ = fill-byte b 0 40 88 in
+  let _ = (if 17 < bytes-len b then
+    let _ = bytes-set-u8 b 14 13 in
+    let _ = bytes-set-u8 b 15 13 in
+    bytes-set-u8 b 16 10
+    else ()) in
+  let _ = copy-bytes-to-dma b dma 0 in
+  let got-b = opt-u64-to-i32 (simd-find-crlf b 0 40) in
+  let got-d = dma-find-crlf dma 0 40 in
+  eq-i32 got-b 15 && eq-i32 got-d 15
+
+-- Differential test for `simd-scan-http-token` & `dma-scan-http-token` across all 256 byte values.
+test-token-all256: I64 -> U32 -> [MVar] Bool
+test-token-all256 dma bv =
+  if ge-u32 bv 256 then True
+  else
+    let ch = wrapping-u32-to-u8 bv in
+    let pos = nat-from-i64 (u32-to-i64 (bit-and-u32 bv 31)) in
+    let total = 48 in
+    let b = bytes-new total in
+    let _ = fill-byte b 0 total 122 in
+    let _ = if pos < bytes-len b then bytes-set-u8 b pos ch else () in
+    let _ = copy-bytes-to-dma b dma 0 in
+    let exp = ref-scan-token b 0 total in
+    let got-b = from-u64-nat (simd-scan-http-token b 0 48) in
+    let got-d = from-u32-nat (dma-scan-http-token dma 0 48) in
+    if got-b == exp && got-d == exp then
+      test-token-all256 dma (wrapping-add-u32 bv 1)
+    else False
+
+-- Differential test for `simd-scan-field-value` & `dma-scan-field-value`:
+-- test every byte value 0..255 placed at positions 0..33 with HTAB and obs-text present before it.
+test-fv-all256: I64 -> U32 -> [MVar] Bool
+test-fv-all256 dma bv =
+  if ge-u32 bv 256 then True
+  else
+    let ch = wrapping-u32-to-u8 bv in
+    let start = nat-from-i64 (u32-to-i64 (bit-and-u32 bv 15)) in
+    let rel = nat-from-i64 (u32-to-i64 (bit-and-u32 (wrapping-shr-u32 bv 1) 31)) in
+    let len = rel + 20 in
+    let total = start + len in
+    let b = bytes-new total in
+    let _ = fill-byte b 0 total 65 in
+    -- Embed HTAB (0x09) and obs-text (0x80, 0xFF) before `rel` to verify they are accepted!
+    let _ = if rel >= 3 && start + 1 < bytes-len b then bytes-set-u8 b (start + 1) 9 else () in
+    let _ = if rel >= 3 && start + 2 < bytes-len b then bytes-set-u8 b (start + 2) 0x80 else () in
+    let _ = if rel >= 4 && start + 3 < bytes-len b then bytes-set-u8 b (start + 3) 0xFF else () in
+    let _ = if start + rel < bytes-len b then bytes-set-u8 b (start + rel) ch else () in
+    -- Put a trailing '\r\n' after `rel` so valid bytes return `start + len - 2` while invalid bytes return `-2` (or `start + rel` if ch == '\r').
+    let _ = (if start + len - 2 < bytes-len b && rel + 2 < len then
+      let _ = bytes-set-u8 b (start + len - 2) 13 in
+      if start + len - 1 < bytes-len b then bytes-set-u8 b (start + len - 1) 10 else ()
+      else ()) in
+    let _ = copy-bytes-to-dma b dma 0 in
+    let s32 = wrapping-i64-to-u32 (nat-to-i64 start) in
+    let e32 = wrapping-i64-to-u32 (nat-to-i64 total) in
+    let exp = ref-scan-fv b start total in
+    let got-b = simd-scan-field-value b (to-u64 start) (to-u64 total) in
+    let got-d = dma-scan-field-value dma s32 e32 in
+    if eq-i32 got-b exp && eq-i32 got-d exp then
+      test-fv-all256 dma (wrapping-add-u32 bv 1)
+    else False
+
+-- Verify incomplete field value returns -1, bare '\n' / NUL / 0x7F return -2 at every offset 0..15.
+test-fv-specials: I64 -> Nat -> [MVar] Bool
+test-fv-specials dma off =
+  if off >= 16 then True
+  else
+    let total = off + 40 in
+    let b = bytes-new total in
+    let _ = fill-byte b 0 total 72 in
+    let _ = if off + 5 < bytes-len b then bytes-set-u8 b (off + 5) 9 else () in
+    let _ = copy-bytes-to-dma b dma 0 in
+    let s32 = wrapping-i64-to-u32 (nat-to-i64 off) in
+    let e32 = wrapping-i64-to-u32 (nat-to-i64 total) in
+    -- Incomplete (no CR, no illegal) -> -1
+    let ok-inc = eq-i32 (simd-scan-field-value b (to-u64 off) (to-u64 total)) (-1) && eq-i32 (dma-scan-field-value dma s32 e32) (-1) in
+    -- Bare '\n' at off + 19 -> -2
+    let _ = if off + 19 < bytes-len b then bytes-set-u8 b (off + 19) 10 else () in
+    let _ = copy-bytes-to-dma b dma 0 in
+    let ok-lf = eq-i32 (simd-scan-field-value b (to-u64 off) (to-u64 total)) (-2) && eq-i32 (dma-scan-field-value dma s32 e32) (-2) in
+    -- NUL at off + 19 -> -2
+    let _ = if off + 19 < bytes-len b then bytes-set-u8 b (off + 19) 0 else () in
+    let _ = copy-bytes-to-dma b dma 0 in
+    let ok-nul = eq-i32 (simd-scan-field-value b (to-u64 off) (to-u64 total)) (-2) && eq-i32 (dma-scan-field-value dma s32 e32) (-2) in
+    -- DEL (0x7F) at off + 19 -> -2
+    let _ = if off + 19 < bytes-len b then bytes-set-u8 b (off + 19) 127 else () in
+    let _ = copy-bytes-to-dma b dma 0 in
+    let ok-del = eq-i32 (simd-scan-field-value b (to-u64 off) (to-u64 total)) (-2) && eq-i32 (dma-scan-field-value dma s32 e32) (-2) in
+    if ok-inc && ok-lf && ok-nul && ok-del then test-fv-specials dma (off + 1) else False
+
+-- Differential test for `simd-ascii-eq-nocase` & `dma-ascii-eq-nocase` across lengths 0..64 and alignments.
+fill-mixed-case: Bytes -> Bytes -> Nat -> Nat -> Nat -> Unit
+fill-mixed-case a b a-off b-off len =
+  fill-mixed-loop a b a-off b-off 0 len
+
+fill-mixed-loop: Bytes -> Bytes -> Nat -> Nat -> Nat -> Nat -> Unit
+fill-mixed-loop a b a-off b-off i len =
+  if i < len then
+    let c = wrapping-i64-to-u8 (nat-to-i64 (65 + nat-rem i 26)) in
+    let c-lo = wrapping-add-u8 c 32 in
+    let _ = if a-off + i < bytes-len a then bytes-set-u8 a (a-off + i) c else () in
+    let _ = if b-off + i < bytes-len b then bytes-set-u8 b (b-off + i) c-lo else () in
+    fill-mixed-loop a b a-off b-off (i + 1) len
+  else ()
+
+test-ascii-eq-len: I64 -> I64 -> Nat -> [MVar] Bool
+test-ascii-eq-len dma-a dma-b len =
+  if len > 65 then True
+  else
+    let a-off = nat-rem len 16 in
+    let b-off = nat-rem (len * 3 + 5) 16 in
+    let a = bytes-new (a-off + len + 4) in
+    let b = bytes-new (b-off + len + 4) in
+    let _ = fill-mixed-case a b a-off b-off len in
+    let _ = copy-bytes-to-dma a dma-a 0 in
+    let _ = copy-bytes-to-dma b dma-b 0 in
+    let ao32 = wrapping-i64-to-u32 (nat-to-i64 a-off) in
+    let bo32 = wrapping-i64-to-u32 (nat-to-i64 b-off) in
+    let l32 = wrapping-i64-to-u32 (nat-to-i64 len) in
+    let ok-eq = simd-ascii-eq-nocase a (to-u64 a-off) b (to-u64 b-off) (to-u64 len) && dma-ascii-eq-nocase dma-a ao32 dma-b bo32 l32 in
+    -- Flip one byte near the end and confirm inequality for len > 0.
+    let ok-neq = (if len == 0 then True
+      else
+        let last = len - 1 in
+        let _ = if b-off + last < bytes-len b then bytes-set-u8 b (b-off + last) 64 else () in
+        let _ = copy-bytes-to-dma b dma-b 0 in
+        not (simd-ascii-eq-nocase a (to-u64 a-off) b (to-u64 b-off) (to-u64 len)) && not (dma-ascii-eq-nocase dma-a ao32 dma-b bo32 l32)) in
+    if ok-eq && ok-neq then test-ascii-eq-len dma-a dma-b (len + 1) else False
+
+main: [IO, MVar] Int
+main =
+  if not (check-classifiers-all-lanes 0) then 1
+  else if not (check-nocase16-byte 0) then 2
+  else
+    let dma-u64 = engine-dma-alloc 4096 4096 in
+    if eq-u64 dma-u64 0 then 3
+    else
+      let dma = wrapping-u64-to-i64 dma-u64 in
+      let dma2 = wrapping-add-i64 dma 2048 in
+      let code = (if not (test-crlf-lengths dma 0) then 4
+        else if not (test-double-cr-crlf dma) then 5
+        else if not (test-token-all256 dma 0) then 6
+        else if not (test-fv-all256 dma 0) then 7
+        else if not (test-fv-specials dma 0) then 8
+        else if not (test-ascii-eq-len dma dma2 0) then 9
+        else 0) in
+      let _ = engine-dma-free dma-u64 4096 in
+      code

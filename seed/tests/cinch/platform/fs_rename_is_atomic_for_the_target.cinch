@@ -1,0 +1,47 @@
+
+
+import data/path
+import effect/fs
+
+repeat-str: Nat -> String -> String
+repeat-str n s = case n == 0 of
+  True -> ""
+  False -> string-concat s (repeat-str (n - 1) s)
+
+check-staged: forall r. Path -> Path -> String -> [IO r] Bool
+check-staged a b big = case fs-write a (string-to-bytes "old") of
+  Err e -> False
+  Ok _ -> case fs-write b (string-to-bytes big) of
+    Err e -> False
+    Ok _ -> case fs-rename b a of
+      Err e -> False
+      Ok _ -> True
+
+check-target: forall r. Path -> String -> [IO r] Bool
+check-target a big = case fs-read a of
+  Err e -> False
+  Ok rb -> case string-from-bytes rb of
+    None -> False
+    Some s -> case string-byte-length s == 4000 of
+      False -> False
+      True -> s == big
+
+check-gone: forall r. Path -> [IO r] Bool
+check-gone b = case fs-read b of
+  Ok _ -> False
+  Err e -> case e of
+    NotFound -> True
+    _ -> False
+
+main: [IO r] Int
+main = let dir = path-from-string __DIR__ in
+  let a = path-join dir (path-from-string "a.txt") in
+  let b = path-join dir (path-from-string "b.txt") in
+  let big = repeat-str 4000 "x" in
+  case check-staged a b big of
+    False -> 10
+    True -> case check-target a big of
+      False -> 11
+      True -> case check-gone b of
+        False -> 12
+        True -> 0

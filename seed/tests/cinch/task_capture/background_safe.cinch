@@ -1,0 +1,5 @@
+
+work: forall r. Runtime r => Nat -> [Async r, IO r, Cancel r] Nat
+work count = with-background (ignore (count + 1)) 7
+main: Int
+main = 0

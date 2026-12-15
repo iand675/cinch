@@ -1,0 +1,13 @@
+-- | Print the next argument before returning its numeric payload.
+mark: forall r. Nat -> [IO r] Nat
+mark n = let written = ioWrite (string-to-bytes (nat-to-string n)) in n
+-- | Produce two successive effectful function stages before the final pure argument.
+choose: forall r. Nat -> [IO r] (Nat -> [IO r] (Nat -> Nat))
+choose n = let first = ioWrite (string-to-bytes "F") in
+  if n == 1 then (\middle -> let second = ioWrite (string-to-bytes "G") in
+    if middle == 2 then (\last -> n + middle + last) else (\last -> 0))
+  else (\middle -> \last -> 0)
+-- | Calling through an alias must retain the same stage order as a direct source call.
+main: [IO r] Int
+main = let selected = choose in
+  let result = selected (mark 1) (mark 2) (mark 3) in if result == 6 then 0 else 1

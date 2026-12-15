@@ -1,0 +1,8 @@
+macro maker: Code (Unit -> Declarations)
+macro maker = [| \unit -> quoteDecls where { answer: Int; answer = 42 } |]
+stage factory: Unit -> Declarations
+stage factory = maker!()
+generate do
+  emit (factory ())
+main: Int
+main = 42

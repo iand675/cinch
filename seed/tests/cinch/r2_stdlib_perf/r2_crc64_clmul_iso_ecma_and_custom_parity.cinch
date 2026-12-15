@@ -1,0 +1,69 @@
+import data/bool
+import data/bytes
+import data/machine
+import data/nat
+import text/crc64
+
+-- Independent bit-by-bit reflected CRC-64 reference
+ref-bit: U64 -> U64 -> U64
+ref-bit acc poly =
+  let m = wrapping-sub-u64 0 (bit-and-u64 acc 1) in
+  bit-xor-u64 (wrapping-shr-u64 acc 1) (bit-and-u64 poly m)
+
+ref-byte: U64 -> U64 -> U64
+ref-byte acc poly =
+  let a1 = ref-bit acc poly in let a2 = ref-bit a1 poly in
+  let a3 = ref-bit a2 poly in let a4 = ref-bit a3 poly in
+  let a5 = ref-bit a4 poly in let a6 = ref-bit a5 poly in
+  let a7 = ref-bit a6 poly in ref-bit a7 poly
+
+ref-loop: U64 -> Bytes -> Nat -> U64 -> U64
+ref-loop poly b i acc =
+  if i < bytes-len b then
+    let v = u8-to-u64 (bytes-get-u8 b i) in
+    ref-loop poly b (i + 1) (ref-byte (bit-xor-u64 acc v) poly)
+  else acc
+
+ref-crc64: U64 -> U64 -> Bytes -> U64
+ref-crc64 poly prev b = bit-not-u64 (ref-loop poly b 0 (bit-not-u64 prev))
+
+fill: Bytes -> Nat -> Unit
+fill b i =
+  if i < bytes-len b then
+    let w = bytes-set b i (nat-rem (i * 53 + 29) 256) in
+    fill b (i + 1)
+  else ()
+
+make-buf: Nat -> Bytes
+make-buf n = let b = bytes-new n in let u = fill b 0 in b
+
+check-one: U64 -> Crc64Table -> U64 -> Nat -> Bool
+check-one poly tbl seed n =
+  let b = make-buf n in
+  let exp = ref-crc64 poly seed b in
+  eq-u64 (crc64-update poly seed b) exp
+    && eq-u64 (crc64-table-update tbl seed b) exp
+
+check-range: U64 -> Crc64Table -> Nat -> Nat -> Bool
+check-range poly tbl i end =
+  if i > end then True
+  else if check-one poly tbl 0 i && check-one poly tbl 0x123456789ABCDEF0 i then
+    check-range poly tbl (i + 1) end
+  else False
+
+check-poly: U64 -> Bool
+check-poly poly =
+  let tbl = crc64-table poly in
+  check-range poly tbl 0 260
+    && check-one poly tbl 0 511
+    && check-one poly tbl 0 512
+    && check-one poly tbl 0 513
+    && check-one poly tbl 0xFEDCBA9876543210 4096
+    && check-one poly tbl 0 65536
+
+main: Int
+main =
+  let c1 = if check-poly crc64-ecma then 0 else 1 in
+  let c2 = if check-poly crc64-iso then 0 else 2 in
+  let c3 = if check-poly 0x42F0E1EBA9EA3693 then 0 else 4 in
+  c1 + c2 + c3

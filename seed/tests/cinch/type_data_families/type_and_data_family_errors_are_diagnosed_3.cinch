@@ -1,0 +1,5 @@
+import data/array/nd
+data instance ShapeWitness Z
+  | SWZ2: ShapeWitness Z
+main: Int
+main = 0

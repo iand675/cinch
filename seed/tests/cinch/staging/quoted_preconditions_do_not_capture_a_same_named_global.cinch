@@ -1,0 +1,10 @@
+n: Nat
+n = 0
+stage family: Declarations
+stage family = quoteDecls where {
+  good: (n > 0) => (n: Nat) -> Int;
+  good actual = 42 }
+generate do
+  emit family
+main: Int
+main = good 1

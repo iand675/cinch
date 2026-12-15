@@ -206,41 +206,14 @@ fn a_changed_default_changes_the_class_contract_and_only_that_method() {
 /// the default binds, so the taken copy is eta-expanded) and at a
 /// refinement instance (checked at `NonZero`, whose methods the default
 /// composes, rather than at the container `Int`, which has no `Monoid`).
-const CARRIERS: &str = r#"import algebra/semigroup
-import algebra/monoid
-import data/non-zero
-import data/string
-import data/option
-
-greet: String -> String
-greet s = string-concat "hi " s
-
-bang: String -> String
-bang s = string-concat s "!"
-
-nzs: List Int -> List (NonZero Int)
-nzs xs = case xs of
-  Nil -> Nil
-  Cons y ys -> case non-zero y of
-    None -> nzs ys
-    Some v -> Cons v (nzs ys)
-
-value: NonZero Int -> Int
-value v = unrefine v
-
-main: Int
-main =
-  let f = mconcat (Cons greet (Cons bang (Cons greet Nil))) in
-  let a = if f "x" == "hi xx!hi x" then 0 else 1 in
-  let b = if value (mconcat (nzs (Cons 2 (Cons 3 (Cons 7 Nil))))) == 42 then 0 else 2 in
-  let c = if value (mconcat (Nil: List (NonZero Int))) == 1 then 0 else 4 in
-  a + b + c
-"#;
+fn carriers_src() -> &'static str {
+    common::cinch_corpus::source("class_defaults", "carriers")
+}
 
 #[test]
 fn the_mconcat_default_works_at_a_function_carrier_and_a_refinement() {
     // Bits: 1 pointwise over functions, 2 the NonZero product, 4 its unit.
-    let dir = project(&[("Main.cinch", CARRIERS)]);
+    let dir = project(&[("Main.cinch", carriers_src())]);
     assert_eq!(outcome(Mode::Run, &dir), Ok(0));
 }
 

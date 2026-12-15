@@ -1,0 +1,77 @@
+
+import data/bool
+import data/machine
+import data/option
+import engine/ring/spsc
+import engine/types
+import prim/atomic
+import store/kv/engine
+import store/kv/resp
+import store/kv/server
+import store/kv/spec
+import store/wal/engine
+
+#[no-alloc]
+audit-kv-no-alloc: KvShard -> KvXCorePool -> WalEngine -> I64 -> I64 -> I64 -> [MVar] U32
+audit-kv-no-alloc sh xpool wal kbuf vbuf scratch =
+  let _h = kv-hash-dma kbuf 4 in
+  let owner = kv-owner-core kbuf 4 4 in
+  let s1 = kv-shard-set-raw sh kbuf 4 vbuf 4 in
+  let g1 = kv-shard-get sh kbuf 4 in
+  let e1 = kv-shard-exists sh kbuf 4 in
+  let _t1 = kv-shard-ttl sh kbuf 4 in
+  let _pt1 = kv-shard-pttl sh kbuf 4 in
+  let _w1 = kv-wal-log-set wal kbuf 4 vbuf 4 0 scratch 256 in
+  let _w2 = kv-wal-log-del wal kbuf 4 scratch 256 in
+  let _w3 = kv-wal-log-expire wal kbuf 4 5000 scratch 256 in
+  let d1 = kv-shard-del-raw sh kbuf 4 in
+  let i1 = kv-shard-incr sh kbuf 4 in
+  let i2 = kv-shard-decr sh kbuf 4 in
+  let sl = kv-xcore-slot-alloc xpool 0 in
+  let _env = kv-mesh-pack-req 0 owner 1 sl cmd-get 0 4 0 in
+  let _fr = kv-xcore-slot-free xpool 0 sl in
+  if ne-u8 s1 kv-ok then 1
+  else if eq-u8 g1.kv-found 0 then 2
+  else if ne-u32 g1.kv-val-len 4 then 2
+  else if ne-u8 e1 1 then 3
+  else if ne-u8 d1 1 then 3
+  else if ne-u8 i1.kv-int-status kv-ok then 4
+  else if ne-i64 i1.kv-int-val 1 then 4
+  else if ne-u8 i2.kv-int-status kv-ok then 5
+  else if ne-i64 i2.kv-int-val 0 then 5
+  else 0
+
+main: [IO, MVar] Int
+main =
+  let dma = engine-dma-alloc 4096 4096 in
+  if eq-u64 dma 0 then 90
+  else
+    let base = wrapping-u64-to-i64 dma in
+    let kbuf = base in
+    let vbuf = wrapping-add-i64 base 64 in
+    let scratch = wrapping-add-i64 base 256 in
+    let _k = raw-store-u32 kbuf 0x3179656B in -- "key1"
+    let _v = raw-store-u32 vbuf 0x316C6176 in -- "val1"
+    case kv-shard-new (core-id 0) 64 65536 64 1000 of
+      None ->
+        let _f = engine-dma-free dma 4096 in 91
+      Some sh ->
+        case kv-xcore-pool-new 2 8 of
+          None ->
+            let _ds = kv-shard-destroy sh in
+            let _f = engine-dma-free dma 4096 in 92
+          Some xpool ->
+            case wal-engine-new (fd-of 0) 16384 8192 1 of
+              None ->
+                let _dx = kv-xcore-pool-destroy xpool in
+                let _ds = kv-shard-destroy sh in
+                let _f = engine-dma-free dma 4096 in 93
+              Some wal ->
+                let rc = audit-kv-no-alloc sh xpool wal kbuf vbuf scratch in
+                let _dw = wal-engine-destroy wal in
+                let _dx = kv-xcore-pool-destroy xpool in
+                let _ds = kv-shard-destroy sh in
+                let _f = engine-dma-free dma 4096 in
+                if ne-u32 rc 0 then int-from-i64 (u32-to-i64 rc)
+                else if kv-mesh-invariants kv-mesh-init then 0
+                else 94

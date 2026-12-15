@@ -1,0 +1,14 @@
+
+data Actor
+  | A: Actor
+  | B: Actor
+
+data S = {
+  gate: Bool,
+  bDone: Bool,
+
+}
+step: Actor -> S -> Option S
+step actor s = case actor of
+  A -> Some (S { gate = not s.gate, bDone = s.bDone })
+  B -> if s.gate && not s.bDone then Some (S { gate = False, bDone = True }) else None

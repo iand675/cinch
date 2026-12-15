@@ -1,0 +1,17 @@
+
+data T
+  | A: T
+  | B: T
+  | C: T
+
+f: Bool -> Nat
+f a = if #[likely] a then 1 else 0
+
+g: T -> Nat
+g t = case t of
+  #[cold] A -> 0
+  #[weight(2000)] B -> 1
+  #[unlikely] C -> 2
+
+main: Int
+main = if g A == 0 then 0 else 1

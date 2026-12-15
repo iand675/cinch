@@ -1,0 +1,9 @@
+
+#[assert-min(2)]
+one: Nat -> Nat
+one x = case decide (x < 5) of
+  Yes _ -> 1
+  No _ -> 0
+
+main: Int
+main = 0

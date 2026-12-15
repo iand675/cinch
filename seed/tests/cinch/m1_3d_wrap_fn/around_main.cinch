@@ -1,0 +1,27 @@
+
+-- The `Around` contract: `(static_meta, proceed, args...)`, with
+-- `proceed` typed exactly as the target.
+with-bump: Symbol -> (Int -> Int) -> Int -> Int
+with-bump m proceed x = case proceed x of
+  41 -> 42
+  _ -> 0
+
+compute: Int -> Int
+compute x = x
+
+meta rule wrap-compute = do
+  f <- package/meta/functions
+  guard (f.symbol == 'Main/compute)
+  insert (compiler/WrapFn {
+    target = 'Main/compute,
+    wrapper = 'Main/with-bump,
+    mode = 'Around,
+    priority = 20,
+    exclusive = False,
+    scope = 'Package,
+    static_meta = DynSymbol f.symbol,
+    span = f.span
+  })
+
+main: Unit -> Int
+main u = compute 41

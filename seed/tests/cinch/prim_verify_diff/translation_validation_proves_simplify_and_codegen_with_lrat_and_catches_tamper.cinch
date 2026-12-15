@@ -1,0 +1,9 @@
+
+mix: U32 -> U32 -> U32
+mix a b =
+  let s = wrapping-add-u32 a b in
+  let x = bit-xor-u32 s a in
+  if eq-u32 x 0 then wrapping-sub-u32 a b else x
+
+main: Int
+main = if mix 10 20 == 20 then 0 else 1

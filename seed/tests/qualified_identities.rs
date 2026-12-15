@@ -135,17 +135,7 @@ fn two_declarations_with_one_bare_name_both_print_qualified() {
         "qualified_diagnostic",
         &[(
             "Main.cinch",
-            r#"module Steps
-  data Step
-    | Done: Step
-    | More: Int -> Step
-module main
-  import Steps as S
-  wrong: S/Step -> Step Nat Nat
-  wrong s = s
-  main: Int
-  main = 0
-"#,
+            common::cinch_corpus::source("qualified_identities", "two_declarations_with_one_bare_name_both_print_qualified"),
         )],
     );
     let message = common::check(&dir, "Main.cinch").expect_err("the mismatch is refused");
@@ -217,14 +207,7 @@ fn an_unambiguous_name_prints_bare() {
         "qualified_bare_diagnostic",
         &[(
             "Main.cinch",
-            r#"data Tree
-  | Leaf: Tree
-  | Node: Tree -> Int -> Tree -> Tree
-find: Int -> Tree -> Option Tree
-find x t = t
-main: Int
-main = 0
-"#,
+            common::cinch_corpus::source("qualified_identities", "an_unambiguous_name_prints_bare"),
         )],
     );
     let message = common::check(&dir, "Main.cinch").expect_err("the mismatch is refused");

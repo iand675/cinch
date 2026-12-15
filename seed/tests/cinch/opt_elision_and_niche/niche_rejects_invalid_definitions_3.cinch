@@ -1,0 +1,6 @@
+#[repr(niche)]
+data BadRec = {
+  x: I64,
+}
+main: Int
+main = 0

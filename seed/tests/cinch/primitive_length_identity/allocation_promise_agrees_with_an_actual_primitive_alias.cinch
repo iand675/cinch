@@ -1,0 +1,7 @@
+
+foreign import ccall "cinch.runtime.bytesLen" extent: Bytes -> Nat
+foreign import ccall "cinch.runtime.bytesNew" make-bytes: (n: Nat) -> { out: Bytes | extent out == n }
+make: (n: Nat) -> { out: Bytes | extent out == n }
+make n = make-bytes n
+main: Int
+main = let b = make 4 in if extent b == 4 then 0 else 1

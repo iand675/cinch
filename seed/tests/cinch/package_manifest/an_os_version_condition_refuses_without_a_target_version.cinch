@@ -1,0 +1,12 @@
+
+schema = 2
+name = "acme/ver"
+version = "0.1.0"
+
+[[modules]]
+name = "V"
+path = "V.cinch"
+
+[[select]]
+when = { os_version = ">=15.0" }
+link = { libs = ["extra"] }

@@ -1,0 +1,8 @@
+data Token
+  | Token: Int -> Token
+macro once: Syntax -> Code Int
+macro once arg = [| case ($(arg): Token) of { Token value -> value } |]
+use: Token %1 -> Int
+use token = once!(token)
+main: Int
+main = use (Token 42)

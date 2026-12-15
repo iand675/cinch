@@ -1,0 +1,4 @@
+cycle: (value: Nat) -> Eq value 0
+cycle value = case value of same -> congr (\x -> x) (cycle same)
+main: Int
+main = 42

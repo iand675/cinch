@@ -1,0 +1,13 @@
+
+import data/machine
+{{POSITION}}
+#[rewrite]
+proof roundtrip-term-id: (tid: I32) -> (off: U32) -> (init: I32) -> decode (compute tid (bit-and-u32 off 65535) 16 init) 16 init == tid
+roundtrip-term-id tid off init = by bv_decide
+
+#[rewrite]
+proof roundtrip-term-offset: (tid: I32) -> (off: U32) -> (init: I32) -> offset (compute tid (bit-and-u32 off 65535) 16 init) 65536 == (bit-and-u32 off 65535)
+roundtrip-term-offset tid off init = by bv_decide
+
+main: Int
+main = 0

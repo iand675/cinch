@@ -1,0 +1,9 @@
+
+ping: Int -> Int
+ping n = if n == 0 then 0 else pong (n - 1)
+
+pong: Int -> Int
+pong n = if n == 0 then 1 else ping (n - 1)
+
+main: Int
+main = if ping 1000001 == 1 then 0 else 1

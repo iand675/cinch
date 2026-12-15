@@ -1,0 +1,41 @@
+import data/core
+import data/nat
+import data/string
+
+-- Ordinary data declarations whose constructors promote automatically
+-- to the type level (DataKinds-style), even across module boundaries!
+data Layout
+  | RowMajor: Layout
+  | ColMajor: Layout
+
+-- Data type whose constructor shares the SAME name as its parent type
+-- and carries both a `Nat` index and a `Type` field!
+data Axis
+  | Axis: Nat -> Type -> Axis
+
+type family FlipLayout (l: Layout): Layout {
+  FlipLayout RowMajor = ColMajor;
+  FlipLayout ColMajor = RowMajor;
+
+}
+type family AxisExtent (ax: Axis): Nat {
+  AxisExtent (Axis n _) = n;
+
+}
+type family AxisElem (ax: Axis): Type {
+  AxisElem (Axis _ t) = t;
+
+}
+type family NamedSize (axes: List (String, Nat)): Nat {
+  NamedSize [] = 1;
+  NamedSize (Cons (_, n) rest) = n * NamedSize rest;
+
+}
+type family HasBatchAxis (axes: List (String, Nat)): Nat {
+  HasBatchAxis (Cons ("batch", _) _) = 1;
+  HasBatchAxis _ = 0;
+
+}
+export Layout, RowMajor, ColMajor
+export Axis
+export FlipLayout, AxisExtent, AxisElem, NamedSize, HasBatchAxis

@@ -1,0 +1,8 @@
+
+import net/http/types
+
+forge: ResponseHeadPending
+forge = MkResponseHeadPending 0 0 0 200 0 0
+
+main: Int
+main = 0

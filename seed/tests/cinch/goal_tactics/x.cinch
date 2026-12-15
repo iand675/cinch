@@ -1,0 +1,3 @@
+
+  proof bad-no-match: (a: Nat) -> (b: Nat) -> (c: Nat) -> (h: Eq a b) -> Eq c c
+  bad-no-match a b c h = by rewrite [h]

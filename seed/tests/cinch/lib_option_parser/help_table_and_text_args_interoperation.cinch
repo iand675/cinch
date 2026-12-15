@@ -1,0 +1,30 @@
+  has-sub: String -> String -> Bool
+  has-sub needle s = has-at needle s 0
+
+  has-at: String -> String -> Nat -> Bool
+  has-at needle s i =
+    if i + string-length needle > string-length s then False
+    else if str-eq (string-slice s i (i + string-length needle)) needle then True
+    else has-at needle s (i + 1)
+
+  argspecs: List ArgSpec
+  argspecs = Cons (ValueSpec "name") (Cons (ValueSpec "count") (Cons (FlagSpec "verbose") Nil))
+
+  argv-a: List String
+  argv-a = Cons "--name=alice" (Cons "--count=3" (Cons "pos" Nil))
+
+  args-ok: List String -> Args
+  args-ok xs = case parse-args argspecs xs of
+    Ok a -> a
+    Err _ -> Args Nil Nil
+
+  opt-str: Option String -> String
+  opt-str o = case o of
+    Some s -> s
+    None -> "<novalue>"
+
+  argvalue: String -> List OptVal -> String
+  argvalue n opts = case opts of
+    Nil -> "<none>"
+    Cons o rest -> case o of
+      OptVal m v -> if str-eq m n then opt-str v else argvalue n rest

@@ -1,0 +1,21 @@
+
+safeAt: (n: Nat) -> Nat -> Option (Fin n)
+safeAt n i = case decide (i < n) of
+  Yes bound -> Some (Fin i bound)
+  No _ -> None
+
+finVal: (n: Nat) -> Fin n -> Nat
+finVal n f = case f of
+  Fin i b -> i
+
+pack: forall (n: Nat). Vec n Int -> Sigma (m: Nat). Vec m Int
+pack xs = (n, xs)
+
+unpack: (Sigma (m: Nat). Vec m Int) -> Nat
+unpack p = case p of
+  (m, v) -> m
+
+main: Int
+main = case safeAt 3 1 of
+  Some f -> if finVal 3 f == 1 && unpack (pack (Cons 7 Nil)) == 1 then 0 else 1
+  None -> 2

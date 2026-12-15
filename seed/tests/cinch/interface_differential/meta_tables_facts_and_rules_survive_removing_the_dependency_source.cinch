@@ -1,0 +1,12 @@
+export bump
+
+meta table SeedRow = { label: String }
+meta table DerivedRow = { label: String }
+fact SeedRow { label = "from-artifact" }
+
+meta rule copy-row = do
+  r <- local/SeedRow { label = "from-artifact" }
+  insert DerivedRow { label = r.label }
+
+bump: Int -> Int
+bump x = x + 1

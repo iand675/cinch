@@ -1,0 +1,7 @@
+{{common_preamble}}
+main: [IO r] Int
+main = with-background (withScope (\s ->
+  let h = spawn s (\() -> Ok (\() -> spin ())) in
+  case joinAllOrCancel s h of
+    Ok f -> f ()
+    Err _ -> ())) 0

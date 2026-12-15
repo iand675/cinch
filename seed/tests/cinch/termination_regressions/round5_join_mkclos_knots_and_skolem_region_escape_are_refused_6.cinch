@@ -1,0 +1,9 @@
+
+run-eff: (forall (r: Region). (Unit -> [IO r] Unit) -> Unit) -> Unit
+run-eff _ = ()
+
+badEffSkolem: Unit -> Unit
+badEffSkolem _ = (\f -> run-eff (\g -> let _ = f g in ())) (\_ -> ())
+
+main: Int
+main = 0

@@ -1,0 +1,11 @@
+main: Int
+main =
+  let c1 = if Down (5: Int) < Down 3 then 0 else 1 in
+  let c2 = if Down (3: Int) < Down 5 then 2 else 0 in
+  let c3 = if Down (3: Int) > Down 5 then 0 else 4 in
+  let c4 = if Down (5: Int) > Down 3 then 8 else 0 in
+  let c5 = if Down (4: Int) <= Down 4 then 0 else 16 in
+  let c6 = if Down (4: Int) == Down 4 then 0 else 32 in
+  let c7 = if Down (4: Int) == Down 5 then 64 else 0 in
+  let c8 = if Down (4: Int) /= Down 5 then 0 else 128 in
+  c1 + c2 + c3 + c4 + c5 + c6 + c7 + c8

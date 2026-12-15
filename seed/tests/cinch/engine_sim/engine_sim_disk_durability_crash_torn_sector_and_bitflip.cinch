@@ -1,0 +1,136 @@
+
+import data/bytes
+import data/hash
+import data/machine
+import data/nat
+import data/result
+import engine/types
+import engine/sim/faults
+import engine/sim
+
+fill-const: Bytes -> U8 -> Nat -> Nat -> Unit
+fill-const b v i n =
+  if i < n && i < bytes-len b then
+    let _ = bytes-set-u8 b i v in
+    fill-const b v (i + 1) n
+  else ()
+
+make-const: Nat -> U8 -> Bytes
+make-const n v =
+  let b = bytes-new n in
+  let _ = fill-const b v 0 n in
+  b
+
+all-eq: Bytes -> U8 -> Nat -> Nat -> Bool
+all-eq b v i end-i =
+  if i < end-i && i < bytes-len b then
+    if eq-u8 (bytes-get-u8 b i) v then all-eq b v (i + 1) end-i
+    else False
+  else True
+
+count-diff-bits: Bytes -> Bytes -> Nat -> Nat -> U32 -> U32
+count-diff-bits a b i n acc =
+  if i < n && i < bytes-len a && i < bytes-len b then
+    let x = bit-xor-u8 (bytes-get-u8 a i) (bytes-get-u8 b i) in
+    count-diff-bits a b (i + 1) n (wrapping-add-u32 acc (count-ones-u8 x))
+  else acc
+
+main: forall (r: Region). [IO r, Mut r] Int
+main =
+  -- 1. Negative durability test: write WITHOUT fsync -> crash -> data LOST
+  let w1 = sim-world-new 77 faults-clean in
+  let d512 = sim-disk-open w1 512 16 in
+  let pat-aa = make-const 512 0xAA in
+  let pat-bb = make-const 512 0x55 in
+  let zero-sec = bytes-new 512 in
+  let e1 = sim-disk-write-sector w1 d512 0 pat-aa in
+  if not (io-error-is-ok e1) then 1
+  else if ne-u32 (sim-disk-volatile-count w1 d512) 1 then 2
+  else if ne-u32 (sim-disk-durable-count w1 d512) 0 then 3
+  else
+    -- Pre-crash live read observes volatile write
+    case sim-disk-read-sector w1 d512 0 of
+      Err _ -> 4
+      Ok pre ->
+        if not (pre == pat-aa) then 5
+        else
+          let lost = sim-disk-crash-power-loss! w1 d512 in
+          if ne-u32 lost 1 then 6
+          else if ne-u32 (sim-disk-volatile-count w1 d512) 0 then 7
+          else
+            case sim-disk-read-sector w1 d512 0 of
+              Err _ -> 8
+              Ok post ->
+                if not (post == zero-sec) then 9
+                else
+                  -- 2. Positive durability test: write WITH fsync -> crash -> survives 100%
+                  let _ = sim-disk-write-sector w1 d512 2 pat-aa in
+                  let _ = sim-disk-fsync w1 d512 in
+                  -- Overwrite sector 2 WITHOUT fsync -> crash must revert to pat-aa
+                  let _ = sim-disk-write-sector w1 d512 2 pat-bb in
+                  let _ = sim-disk-crash-power-loss! w1 d512 in
+                  case sim-disk-read-sector w1 d512 2 of
+                    Err _ -> 10
+                    Ok survived ->
+                      if not (survived == pat-aa) then 11
+                      else
+                        -- 3. Torn-sector test on 512B and 4 KiB disks (disk-torn-sector-ppm = 1_000_000)
+                        let torn-cfg = SimFaultConfig {
+                          udp-drop-ppm = 0,
+                          udp-dup-ppm = 0,
+                          udp-reorder-ppm = 0,
+                          udp-corrupt-ppm = 0,
+                          udp-min-delay-ns = 0,
+                          udp-max-delay-ns = 0,
+                          tcp-partial-io-ppm = 0,
+                          tcp-rst-ppm = 0,
+                          disk-write-delay-ns = 0,
+                          disk-torn-sector-ppm = 1000000,
+                          disk-bitflip-ppm = 0,
+                          partition-mask = 0
+                        } in
+                        let w2 = sim-world-new 88 torn-cfg in
+                        let td512 = sim-disk-open w2 512 4 in
+                        let td4k = sim-disk-open w2 4096 4 in
+                        let _ = sim-disk-write-sector w2 td512 0 pat-aa in
+                        let _ = sim-disk-fsync w2 td512 in
+                        let _ = sim-disk-write-sector w2 td512 0 pat-bb in
+                        let _ = sim-disk-crash-power-loss! w2 td512 in
+                        let _ = sim-disk-write-sector w2 td4k 0 (make-const 4096 0xAA) in
+                        let _ = sim-disk-fsync w2 td4k in
+                        let _ = sim-disk-write-sector w2 td4k 0 (make-const 4096 0x55) in
+                        let _ = sim-disk-crash-power-loss! w2 td4k in
+                        case sim-disk-read-sector w2 td512 0 of
+                          Err _ -> 12
+                          Ok t512 ->
+                            if not (all-eq t512 0x55 0 256 && all-eq t512 0xAA 256 512) then 13
+                            else
+                              case sim-disk-read-sector w2 td4k 0 of
+                                Err _ -> 14
+                                Ok t4k ->
+                                  if not (all-eq t4k 0x55 0 2048 && all-eq t4k 0xAA 2048 4096) then 15
+                                  else
+                                    -- 4. Single-bit flip injection test (disk-bitflip-ppm = 1_000_000)
+                                    let flip-cfg = SimFaultConfig {
+                                      udp-drop-ppm = 0,
+                                      udp-dup-ppm = 0,
+                                      udp-reorder-ppm = 0,
+                                      udp-corrupt-ppm = 0,
+                                      udp-min-delay-ns = 0,
+                                      udp-max-delay-ns = 0,
+                                      tcp-partial-io-ppm = 0,
+                                      tcp-rst-ppm = 0,
+                                      disk-write-delay-ns = 0,
+                                      disk-torn-sector-ppm = 0,
+                                      disk-bitflip-ppm = 1000000,
+                                      partition-mask = 0
+                                    } in
+                                    let w3 = sim-world-new 99 flip-cfg in
+                                    let fd-flip = sim-disk-open w3 512 4 in
+                                    let _ = sim-disk-write-sector w3 fd-flip 0 pat-aa in
+                                    case sim-disk-read-sector w3 fd-flip 0 of
+                                      Err _ -> 16
+                                      Ok flipped ->
+                                        let bits = count-diff-bits pat-aa flipped 0 512 0 in
+                                        if ne-u32 bits 1 then 17
+                                        else 0

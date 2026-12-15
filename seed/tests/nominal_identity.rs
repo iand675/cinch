@@ -21,40 +21,13 @@ fn checked_quotation_cannot_change_its_nominal_owner() {
 #[test]
 fn ordinary_functions_cannot_unify_same_spelled_types_from_different_modules() {
     refuses(
-        r#"module A
-  data Token
-    | AToken: Token
-  keep: Token -> Token
-  keep x = x
-module B
-  data Token
-    | BToken: Token
-module main
-  import A (keep)
-  import B
-  wrong: b/Token
-  wrong = keep BToken
-  main: Int
-  main = 0
-"#,
+        common::cinch_corpus::source("nominal_identity", "ordinary_functions_cannot_unify_same_spelled_types_from_different_modules"),
     );
 }
 
 #[test]
 fn a_macro_private_type_keeps_its_identity_when_the_caller_declares_the_same_name() {
-    let source = r#"module A
-  export value
-  data Token
-    | AToken: Int -> Token
-  macro value: Syntax -> Code Int
-  macro value ignored = [| let x: Token; x = AToken 42 in case x of { AToken n -> n } |]
-module main
-  import stage A
-  data Token
-    | CallerToken: Bool -> Token
-  main: Int
-  main = value!(())
-"#;
+    let source = common::cinch_corpus::source("nominal_identity", "a_macro_private_type_keeps_its_identity_when_the_caller_declares_the_same_name");
     assert_eq!(
         run_source(source).unwrap(),
         42
@@ -63,19 +36,7 @@ module main
 
 #[test]
 fn type_aliases_and_reexports_preserve_the_defining_nominal_owner() {
-    let source = r#"module A
-  data Token
-    | AToken: Int -> Token
-module Facade
-  import A (Token as Public, AToken as Make)
-  export Public, Make
-module main
-  import Facade as F
-  read: F/Public -> Int
-  read (F/Make n) = n
-  main: Int
-  main = read (F/Make 42)
-"#;
+    let source = common::cinch_corpus::source("nominal_identity", "type_aliases_and_reexports_preserve_the_defining_nominal_owner");
     assert_eq!(
         run_source(source).unwrap(),
         42
@@ -84,28 +45,7 @@ module main
 
 #[test]
 fn same_named_records_keep_their_field_types_and_representations() {
-    let source = r#"module A
-  data Token = {
-    n: Int,
-  }
-  make: Int -> Token
-  make n = Token { n = n }
-  read: Token -> Int
-  read token = token.n
-module B
-  data Token = {
-    n: Bool,
-  }
-  make: Bool -> Token
-  make n = Token { n = n }
-  read: Token -> Bool
-  read token = token.n
-module main
-  import A (make as makeA, read as readA)
-  import B (make as makeB, read as readB)
-  main: Int
-  main = if readA (makeA 42) == 42 && readB (makeB True) then 0 else 1
-"#;
+    let source = common::cinch_corpus::source("nominal_identity", "same_named_records_keep_their_field_types_and_representations");
     assert_eq!(
         run_source(source).unwrap(),
         0
@@ -139,26 +79,8 @@ fn imported_interfaces_record_the_actual_type_owner() {
 
 #[test]
 fn familiar_module_names_cannot_grant_new_types_intrinsic_identity() {
-    let functor = format!(
-        r#"{}
-  export Functor, map, (<$>), Functor_Function, keepToken
-  data Token
-    | LToken: Token
-  keepToken: Token -> Int
-  keepToken LToken = 42
-"#,
-        include_str!("../prelude/category/functor.cinch")
-    );
-    let applicative = format!(
-        r#"{}
-  export Applicative, pure, (<*>), lift-a2, Applicative_Function, void, when, unless, ap, replicate-m, makeToken
-  data Token
-    | OToken: Token
-  makeToken: Token
-  makeToken = OToken
-"#,
-        include_str!("../prelude/category/applicative.cinch")
-    );
+    let functor = common::cinch_corpus::fill(&common::cinch_corpus::source("nominal_identity", "familiar_module_names_cannot_grant_new_types_intrinsic_identity"), &[("_p0", &(include_str!("../prelude/category/functor.cinch")).to_string())]);
+    let applicative = common::cinch_corpus::fill(&common::cinch_corpus::source("nominal_identity", "familiar_module_names_cannot_grant_new_types_intrinsic_identity_2"), &[("_p0", &(include_str!("../prelude/category/applicative.cinch")).to_string())]);
     let dir = common::project("base_module_nominals", &[
         ("Functor.cinch", &functor), ("Applicative.cinch", &applicative),
         ("Main.cinch", "import category/functor (keepToken)\nimport category/applicative (makeToken)\nmain: Int\nmain = keepToken makeToken\n"),

@@ -1,0 +1,42 @@
+
+  data Tag
+    | MkA: Nat -> Tag
+    | MkB: Nat -> Tag
+    | Empty: Tag
+
+  data Pair a b
+    | MkPair: a -> b -> Pair a b
+
+  data Box
+    | MkBox: Box -> Box
+
+  data Flip
+    | FlipA: Flip -> Flip
+    | FlipB: Flip -> Flip
+
+  proof inj-tag: (x: Nat) -> (y: Nat) -> (h: Eq (MkA x) (MkA y)) -> x == y
+  inj-tag x y h = by grind
+
+  proof inj-opt-arith: (x: Nat) -> (y: Nat) -> (h: Eq (Some (x + 1)) (Some (y + 2))) -> y + 1 == x
+  inj-opt-arith x y h = by grind
+
+  proof inj-pair-no: (x: Nat) -> (y: Nat) -> (h: Eq (MkPair x (y + 1)) (MkPair 5 (x + 2))) -> x == 5 && y == 6
+  inj-pair-no x y h = by grind
+
+  proof noconfusion-tag: (x: Nat) -> (y: Nat) -> (h: Eq (MkA x) (MkB y)) -> 1 == 2
+  noconfusion-tag x y h = by grind
+
+  proof noconfusion-nullary: (t: Tag) -> (x: Nat) -> (h1: Eq t (MkA x)) -> (h2: Eq t Empty) -> 1 == 2
+  noconfusion-nullary t x h1 h2 = by grind
+
+  proof noconfusion-opt: (opt: Option Nat) -> (x: Nat) -> (h1: Eq opt (Some x)) -> (h2: Eq opt None) -> 1 == 2
+  noconfusion-opt opt x h1 h2 = by grind
+
+  proof cycle-self: (x: Box) -> (h: Eq x (MkBox x)) -> 1 == 2
+  cycle-self x h = by grind
+
+  proof cycle-mutual: (x: Flip) -> (y: Flip) -> (h1: Eq x (FlipA y)) -> (h2: Eq y (FlipB x)) -> 1 == 2
+  cycle-mutual x y h1 h2 = by grind
+
+  bounded-pair: (a: Nat) -> (b: Nat) -> (h: Eq (MkPair a (b + 1)) (MkPair 15 (a + 7))) -> Fin 22
+  bounded-pair a b h = Fin b (by grind)

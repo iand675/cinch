@@ -1,0 +1,49 @@
+import data/bytes
+import data/bytes/build
+import data/list
+import data/machine
+import data/nat
+import data/result
+import data/string
+import text/bzip2
+import text/hex
+
+input: String -> Bytes
+input text = case hex-decode text of Ok b -> b; Err e -> bytes-new 0
+
+expected: Nat -> Nat -> Bytes
+expected kind size = if kind == 6 then bytes-concat [corpus 2 700, corpus 4 900] else corpus kind size
+
+corpus: Nat -> Nat -> Bytes
+corpus kind size = let out = bytes-new size in let filled = fill out kind 0 12345 in out
+
+fill: Bytes -> Nat -> Nat -> U32 -> Unit
+fill out kind i state =
+  if i < bytes-len out then
+    let next = wrapping-add-u32 (wrapping-mul-u32 state 1103515245) 12345 in
+    let value = value-of kind i next in
+    let written = if value < 256 then bytes-set out i value else () in
+    fill out kind (i + 1) next
+  else ()
+
+value-of: Nat -> Nat -> U32 -> Nat
+value-of kind i s =
+  if kind == 0 then nat-rem (i * 37 + 11) 256
+  else if kind == 1 then 97 + nat-rem i 3
+  else if kind == 2 then u32-to-nat (bit-and-u32 (wrapping-shr-u32 s 16) 255)
+  else if kind == 3 then nat-rem (nat-div i 300) 7 * 40
+  else if kind == 4 then 65 + u32-to-nat (bit-and-u32 (wrapping-shr-u32 s 16) 3)
+  else u32-to-nat (trailing-zeros-u32 s)
+
+decodes: Nat -> Nat -> String -> String -> Bool
+decodes kind size packed digest = case bzip2-decompress (input packed) of
+  Ok out ->
+    let exp = expected kind size in
+    bytes-len out == bytes-len exp && eq-i64 (bytes-compare out exp) 0 && hex-encode (sha256-bytes out) == digest
+  Err e -> False
+
+all-ok: List Bool -> Bool
+all-ok xs = case xs of Nil -> True; Cons x rest -> if x then all-ok rest else False
+
+main: Int
+main = if all-ok [{{_p0}}] then 0 else 1

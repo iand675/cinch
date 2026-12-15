@@ -6,11 +6,7 @@ use cinch::interface::{Iface, SCHEMA_VERSION};
 #[test]
 fn interfaces_publish_preconditions_and_named_refinement_definitions() {
     let dir = common::project("interface_refinements", &[
-        ("Contract.cinch", r#"export bounded, Positive
-type Positive = { x: I64 | 0 < x }
-bounded: (0 <= x, x < y) => (x: I64) -> (y: I64) -> I64
-bounded x y = x
-"#),
+        ("Contract.cinch", common::cinch_corpus::source("interface_refinements", "interfaces_publish_preconditions_and_named_refinement_definitions")),
         ("Main.cinch", "import Contract\nmain: Int\nmain = 0\n"),
     ]);
     common::build(&dir, "Main.cinch", "program").expect("build contract project");
@@ -45,12 +41,7 @@ bounded x y = x
 #[test]
 fn logical_literal_proof_contracts_round_trip_without_becoming_boolean_values() {
     let dir = common::project("logical_literal_contracts", &[
-        ("Evidence.cinch", r#"export wrap, reject
-wrap: (h: False) -> Dec False
-wrap h = Yes h
-reject: (h: Not False) -> Dec False
-reject h = No h
-"#),
+        ("Evidence.cinch", common::cinch_corpus::source("interface_refinements", "logical_literal_proof_contracts_round_trip_without_becoming_boolean_values")),
         ("Facade.cinch", "import evidence (wrap as evidence, reject as refute)\nexport evidence, refute\n"),
         ("Main.cinch", "import Facade\nmain: Int\nmain = case decide False of Yes _ -> 1; No h -> case refute h of No _ -> 0; Yes _ -> 2\n"),
     ]);
@@ -80,26 +71,7 @@ reject h = No h
 
 #[test]
 fn portable_proof_arrows_keep_kinds_effects_erasure_and_type_owners() {
-    let source = r#"module evidence
-  generic: forall (p: Prop). (h: p) -> Dec p
-  generic h = Yes h
-  refute: forall (p: Prop). (h: Not p) -> Dec p
-  refute h = No h
-  literal: False -> Int
-  literal h = 0
-  compound: (True && Not False) -> Int
-  compound h = 0
-  effectful: forall {r}. False -> [IO r] Int
-  effectful h = 0
-module Shadow
-  data Dec
-    | ShadowDec: Dec
-  keep: Shadow.Dec -> Shadow.Dec
-  keep value = value
-module main
-  main: Int
-  main = 0
-"#;
+    let source = common::cinch_corpus::source("interface_refinements", "portable_proof_arrows_keep_kinds_effects_erasure_and_type_owners");
     let (program, native_interfaces) = cinch::driver::check_sources_ifaces(source, "portable-proof-contracts.cinch").unwrap();
     let selected = common::external_frontend::configured().expect("frontend selection").is_some();
     let interfaces = if selected {

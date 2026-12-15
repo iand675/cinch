@@ -1,0 +1,11 @@
+
+{{STREAM_PRELUDE}}
+
+  corec proof shift-from: (n: Nat) -> Bisim (map (\x -> x + 1) (from n)) (from (n + 1))
+  corec proof shift-from n = Bisim {
+    head = refl,
+    tail = delay (\() -> shift-from (n + 1))
+  }
+
+  main: Int
+  main = 0

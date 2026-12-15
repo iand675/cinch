@@ -1,0 +1,18 @@
+
+import effect/channel
+
+#[diverges]
+peek-len: Channel Bytes -> [Channel] Nat
+peek-len ch = case channel-recv ch of
+  Ok b -> bytes-len b
+  Err _ -> 0
+
+#[diverges]
+work: forall r. Channel Bytes -> [Async r, Cancel r, Channel] Result LoadError (Nat, Nat)
+work ch = withScope $ \s -> do
+  a <- spawn s (\() -> Ok (peek-len ch))
+  b <- spawn s (\() -> Ok (peek-len ch))
+  joinAllOrCancel s a b
+
+main: Int
+main = 0

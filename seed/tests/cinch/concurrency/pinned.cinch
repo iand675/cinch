@@ -1,0 +1,8 @@
+
+#include <pthread.h>
+#include <stdlib.h>
+#include <unistd.h>
+__attribute__((constructor)) static void pin_budget(void) {
+    setenv("CINCH_THREADS", "{{threads}}", 1);
+    alarm(120);
+}

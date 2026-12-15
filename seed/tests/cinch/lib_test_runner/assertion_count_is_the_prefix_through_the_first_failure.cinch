@@ -1,0 +1,68 @@
+import effect/test
+import data/bool
+import data/list
+import data/machine
+import data/option
+
+early: TestCase
+early = TestCase "early" (\u -> [assert "first" True, assert "second" True, assert-eq "third" (1: Int) 2, assert "fourth" True])
+
+empty: TestCase
+empty = TestCase "empty" (\u -> Nil)
+
+all-pass: TestCase
+all-pass = TestCase "all-pass" (\u -> [assert "p1" True, assert "p2" True, assert "p3" True, assert "p4" True, assert "p5" True])
+
+suite: List TestCase
+suite = [early, empty, all-pass]
+
+outcome-at: List CaseOutcome -> Int -> Option CaseOutcome
+outcome-at os i = case os of
+  Nil -> None
+  Cons o rest -> if i == 0 then Some o else outcome-at rest (i - 1)
+
+at: Report -> Int -> Option CaseOutcome
+at report i = outcome-at (report-outcomes report) i
+
+name-at: Report -> Int -> String
+name-at report i = case at report i of
+  None -> ""
+  Some o -> outcome-name o
+
+ok-at: Report -> Int -> Bool
+ok-at report i = case at report i of
+  None -> False
+  Some o -> outcome-ok o
+
+assertions-at: Report -> Int -> I64
+assertions-at report i = case at report i of
+  None -> -1
+  Some o -> case checked-u64-to-i64 (outcome-assertions o) of
+    Some n -> n
+    None -> -1
+
+first-failure: Report -> Option CaseFailure
+first-failure report = case report-failures report of
+  Nil -> None
+  Cons f rest -> Some f
+
+first-right: Report -> Bool
+first-right report = case first-failure report of
+  None -> False
+  Some f -> failure-case f == "early" && failure-assertion f == "third" && failure-message f == "expected 1, got 2"
+
+checks: Report -> Int
+checks report =
+  let c1 = if report-runs report == 3 then 0 else 1 in
+  let c2 = if report-assertions report == 8 then 0 else 2 in
+  let c3 = if length (report-failures report) == 1 then 0 else 4 in
+  let c4 = if first-right report then 0 else 8 in
+  let c5 = if assertions-at report 0 == 3 then 0 else 16 in
+  let c6 = if ok-at report 1 && assertions-at report 1 == 0 then 0 else 32 in
+  let c7 = if ok-at report 2 && assertions-at report 2 == 5 then 0 else 64 in
+  let c8 = if name-at report 0 == "early" && name-at report 1 == "empty" && name-at report 2 == "all-pass" then 0 else 128 in
+  c1 + c2 + c3 + c4 + c5 + c6 + c7 + c8
+
+main: [IO r] Int
+main = case run-suite suite of
+    report -> checks report

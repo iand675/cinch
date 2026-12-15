@@ -1,0 +1,14 @@
+
+data Pair = {
+  fst: Nat,
+  snd: Nat,
+}
+
+loop-proj: Nat -> Pair -> Nat
+loop-proj n p =
+  if p.snd /= 0
+  then loop-proj (n - p.fst) p
+  else n
+
+main: Int
+main = 0

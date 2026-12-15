@@ -1,0 +1,6 @@
+
+#[repr(u8)]
+data Color
+  | Red: Color
+  | Blue: Color
+foreign import ccall "fix_color" color: Color -> [Foreign Fix, IO] Unit

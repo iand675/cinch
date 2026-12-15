@@ -66,27 +66,7 @@ fn sym_literals_are_constants_with_identity_eq() {
     // spelling with its tick (primitive types specification section 9).
     run_ok(
         "sym-literals",
-        r#"
-import text/show
-
--- The expected `'foo` text, built from its bytes (never through
--- `show` itself): tick 39, then `foo`.
-tick-foo: String
-tick-foo = case string-from-bytes (bytes-from-list (Cons 39 (Cons 102 (Cons 111 (Cons 111 Nil))))) of
-  Some s -> s
-  None -> empty-string
-
-main: Int
-main =
-  let a = 'foo in
-  let b = 'foo in
-  let c = 'bar in
-  if a == b then
-    (if not (a == c) then
-      (if show 'foo == tick-foo then 0 else 3)
-    else 2)
-  else 1
-"#,
+        common::cinch_corpus::source("sym", "sym_literals_are_constants_with_identity_eq"),
         0,
     );
 }
@@ -99,24 +79,7 @@ fn intern_and_sym_name_round_trip_with_identity_across_the_boundary() {
     // `intern` call is a runtime call against the process table.
     run_ok(
         "sym-round-trip",
-        r#"
-name-of: List (InRange 0 255 Nat) -> String
-name-of xs = case string-from-bytes (bytes-from-list xs) of
-  Some s -> s
-  None -> empty-string
-
-foo-name: String
-foo-name = name-of (Cons 102 (Cons 111 (Cons 111 Nil)))
-
-main: Int
-main =
-  let s = intern foo-name in
-  if s == 'foo then
-    (if intern (sym-name s) == 'foo then
-      (if sym-name s == foo-name then 0 else 3)
-    else 2)
-  else 1
-"#,
+        common::cinch_corpus::source("sym", "intern_and_sym_name_round_trip_with_identity_across_the_boundary"),
         0,
     );
 }
@@ -128,28 +91,7 @@ fn ord_is_lexicographic_by_name_and_deterministic_across_runs() {
     // The sorted order is the names' order (`bar` < `baz` < `foo` <
     // `int-digits-into`), never insertion order or cell addresses; two
     // separate runs of the same program observe the same order.
-    let src = r#"
-insert-s: Symbol -> List Symbol -> List Symbol
-insert-s x xs = case xs of
-  Nil -> Cons x Nil
-  Cons y ys -> if x < y then Cons x (Cons y ys) else Cons y (insert-s x ys)
-
-sort-s: List Symbol -> List Symbol
-sort-s xs = case xs of
-  Nil -> Nil
-  Cons y ys -> insert-s y (sort-s ys)
-
-order-ok: List Symbol -> Bool
-order-ok xs = case xs of
-  Cons a (Cons b (Cons c (Cons d Nil))) ->
-    if a == 'bar then
-      (if b == 'baz then (if c == 'foo then d == 'int-digits-into else False) else False)
-    else False
-  _ -> False
-
-main: Int
-main = if order-ok (sort-s (Cons 'foo (Cons 'bar (Cons 'int-digits-into (Cons 'baz Nil))))) then 0 else 1
-"#;
+    let src = common::cinch_corpus::source("sym", "ord_is_lexicographic_by_name_and_deterministic_across_runs");
     let first = run_source(src).expect("the ordering program compiles and runs");
     let second = run_source(src).expect("the ordering program compiles and runs again");
     assert_eq!(first, 0, "the sorted order is the names' order");
@@ -166,31 +108,7 @@ fn literal_patterns_dispatch_by_identity() {
     // lands on the literal's arm.
     run_ok(
         "sym-patterns",
-        r#"
-name-of: List (InRange 0 255 Nat) -> String
-name-of xs = case string-from-bytes (bytes-from-list xs) of
-  Some s -> s
-  None -> empty-string
-
-dispatch: Symbol -> Int
-dispatch s = case s of
-  'foo -> 1
-  'bar -> 2
-  'int-digits-into -> 3
-  _ -> 4
-
-main: Int
-main =
-  if dispatch 'foo == 1 then
-    (if dispatch 'bar == 2 then
-      (if dispatch 'int-digits-into == 3 then
-        (if dispatch 'other == 4 then
-          (if dispatch (intern (name-of (Cons 98 (Cons 97 (Cons 114 Nil))))) == 2 then 0 else 5)
-        else 4)
-      else 3)
-    else 2)
-  else 1
-"#,
+        common::cinch_corpus::source("sym", "literal_patterns_dispatch_by_identity"),
         0,
     );
 }
@@ -203,14 +121,7 @@ fn wide_symbol_matches_keep_guards_and_the_shared_fallback() {
     for index in (0..65).rev() {
         source.push_str(&format!("    #[weight(1)] 'item{index:02} -> {index}\n"));
     }
-    source.push_str(r#"    #[weight(3)] 'guarded | flag -> 100
-    #[weight(2)] 'guarded -> 101
-    #[weight(1)] _ -> 102
-  main: Int
-  main = if choose 'item00 False == 0 && choose 'item64 False == 64
-    && choose 'guarded True == 100 && choose 'guarded False == 101
-    && choose 'a False == 102 && choose 'z False == 102 then 0 else 1
-"#);
+    source.push_str(common::cinch_corpus::source("sym", "wide_symbol_matches_keep_guards_and_the_shared_fallback"));
     run_ok("wide-sym-patterns", &source, 0);
 }
 
@@ -224,15 +135,7 @@ fn a_symbol_literal_is_emitted_as_a_constant() {
     // table, which `intern` of an equal name shares.
     let ir = ir_of(
         "sym-constant",
-        r#"
-keep: Symbol -> Symbol
-keep s = s
-
-main: Int
-main = case keep 'foo of
-  'foo -> 0
-  _ -> 1
-"#,
+        common::cinch_corpus::source("sym", "a_symbol_literal_is_emitted_as_a_constant"),
     );
     assert!(
         ir.contains("c\"foo\""),
@@ -279,31 +182,7 @@ fn char_and_symbol_spellings_type_apart() {
     // characters diverge on the closing tick alone.
     run_ok(
         "char-vs-sym",
-        r#"
-name-of: List (InRange 0 255 Nat) -> String
-name-of xs = case string-from-bytes (bytes-from-list xs) of
-  Some s -> s
-  None -> empty-string
-
-a-char: Char
-a-char = 'a'
-
-a-sym: Symbol
-a-sym = 'a
-
-ab-sym: Symbol
-ab-sym = 'ab
-
-main: Int
-main =
-  if char-to-u32 a-char == 97 then
-    (if a-char == 'a' then
-      (if sym-name a-sym == name-of (Cons 97 Nil) then
-        (if sym-name ab-sym == name-of (Cons 97 (Cons 98 Nil)) then 0 else 4)
-      else 3)
-    else 2)
-  else 1
-"#,
+        common::cinch_corpus::source("sym", "char_and_symbol_spellings_type_apart"),
         0,
     );
     // The deterministic rule is lexical: the wrong spelling for the
@@ -326,18 +205,7 @@ fn tick_name_quotes_reify_in_macro_positions() {
     // `'foo` literal.
     run_ok(
         "macro-name-quote",
-        r#"
-macro bindSym: Syntax -> Declarations
-macro bindSym arg = quoteDecls where
-  result: Symbol
-  result = $(arg)
-
-generate do
-  emit (bindSym!('foo))
-
-main: Int
-main = if result == 'foo then 0 else 1
-"#,
+        common::cinch_corpus::source("sym", "tick_name_quotes_reify_in_macro_positions"),
         0,
     );
 }

@@ -1,0 +1,453 @@
+
+import data/bool
+import data/bytes
+import data/core
+import data/machine
+import data/nat
+import data/option
+import data/string
+import engine/security/dos
+import engine/sim
+import engine/sim/faults
+import engine/types
+import prim/atomic
+
+dma-contains-at: I64 -> U32 -> Bytes -> Nat -> Nat -> [MVar] Bool
+dma-contains-at hay pos needle i n =
+  if i >= n then True
+  else if i < bytes-len needle then
+    let hb = raw-load-u8 (wrapping-add-i64 hay (u32-to-i64 (wrapping-add-u32 pos (wrapping-i64-to-u32 (nat-to-i64 i))))) in
+    if ne-u8 hb (bytes-get-u8 needle i) then False
+    else dma-contains-at hay pos needle (i + 1) n
+  else False
+
+dma-contains-loop: I64 -> U32 -> U32 -> Bytes -> Nat -> [MVar] Bool
+dma-contains-loop hay pos limit needle n =
+  if gt-u32 pos limit then False
+  else if dma-contains-at hay pos needle 0 n then True
+  else dma-contains-loop hay (wrapping-add-u32 pos 1) limit needle n
+
+dma-contains-str: I64 -> U32 -> String -> [MVar] Bool
+dma-contains-str hay hlen s =
+  let nb = string-to-bytes s in
+  let n = bytes-len nb in
+  let n32 = wrapping-i64-to-u32 (bytes-len-i64 nb) in
+  if eq-u32 n32 0 then True
+  else if lt-u32 hlen n32 then False
+  else dma-contains-loop hay 0 (wrapping-sub-u32 hlen n32) nb n
+
+-- Helper: accept `n` connections from `ip` at `now-ns`, returning number allowed.
+accept-n-same-ip: DosGuard -> IpKey -> U64 -> U32 -> U32 -> [MVar] U32
+accept-n-same-ip g ip now-ns rem acc =
+  if eq-u32 rem 0 then acc
+  else
+    let v = dos-on-accept g ip now-ns in
+    let next-acc = if dos-verdict-is-allow v then wrapping-add-u32 acc 1 else acc in
+    accept-n-same-ip g ip now-ns (wrapping-sub-u32 rem 1) next-acc
+
+-- Helper: accept + close `n` times from `ip` at `now-ns` to test GCRA burst/rate.
+accept-close-burst: DosGuard -> IpKey -> U64 -> U32 -> U32 -> [MVar] U32
+accept-close-burst g ip now-ns rem acc =
+  if eq-u32 rem 0 then acc
+  else
+    let v = dos-on-accept g ip now-ns in
+    if dos-verdict-is-allow v then
+      let _cl = dos-on-close g ip in
+      accept-close-burst g ip now-ns (wrapping-sub-u32 rem 1) (wrapping-add-u32 acc 1)
+    else
+      accept-close-burst g ip now-ns (wrapping-sub-u32 rem 1) acc
+
+-- Helper: 10,000 spoofed random IPs hitting a 1024-bucket guard (accept + close).
+spoofed-ip-flood: DosGuard -> U32 -> U32 -> U64 -> U32 -> [MVar] U32
+spoofed-ip-flood g i total now-ns allowed =
+  if ge-u32 i total then allowed
+  else
+    let ip = dos-ip-v4 (wrapping-add-u32 0x0B000001 (wrapping-mul-u32 i 2654435761)) in
+    let t = wrapping-add-u64 now-ns (wrapping-mul-u64 (u32-to-u64 i) 1000) in
+    let v = dos-on-accept g ip t in
+    if dos-verdict-is-allow v then
+      let _cl = dos-on-close g ip in
+      spoofed-ip-flood g (wrapping-add-u32 i 1) total now-ns (wrapping-add-u32 allowed 1)
+    else
+      spoofed-ip-flood g (wrapping-add-u32 i 1) total now-ns allowed
+
+-- Helper: send `n` H2 resets at `now-ns`, returning count allowed.
+h2-reset-burst-loop: DosGuard -> I64 -> U64 -> U32 -> U32 -> [MVar] U32
+h2-reset-burst-loop g cds now-ns rem acc =
+  if eq-u32 rem 0 then acc
+  else
+    let v = dos-on-h2-reset g cds now-ns in
+    let nxt = if dos-verdict-is-allow v then wrapping-add-u32 acc 1 else acc in
+    h2-reset-burst-loop g cds now-ns (wrapping-sub-u32 rem 1) nxt
+
+-- Helper: send `n` H2 control frames at `now-ns`, returning count allowed.
+h2-ctrl-burst-loop: DosGuard -> I64 -> U64 -> U32 -> U32 -> [MVar] U32
+h2-ctrl-burst-loop g cds now-ns rem acc =
+  if eq-u32 rem 0 then acc
+  else
+    let v = dos-on-h2-ctrl g cds now-ns in
+    let nxt = if dos-verdict-is-allow v then wrapping-add-u32 acc 1 else acc in
+    h2-ctrl-burst-loop g cds now-ns (wrapping-sub-u32 rem 1) nxt
+
+-- Helper: send `n` QUIC Initials from distinct IPs.
+quic-initial-loop: DosGuard -> U32 -> U32 -> U64 -> U32 -> [MVar] U32
+quic-initial-loop g i n now-ns allowed =
+  if ge-u32 i n then allowed
+  else
+    let ip = dos-ip-v4 (wrapping-add-u32 0x0C000001 i) in
+    let v = dos-on-quic-initial g ip now-ns False in
+    let nxt = if dos-verdict-is-allow v then wrapping-add-u32 allowed 1 else allowed in
+    quic-initial-loop g (wrapping-add-u32 i 1) n now-ns nxt
+
+quic-done-loop: DosGuard -> U32 -> [MVar] Unit
+quic-done-loop g rem =
+  if eq-u32 rem 0 then ()
+  else
+    let _d = dos-on-quic-handshake-done g in
+    quic-done-loop g (wrapping-sub-u32 rem 1)
+
+-- Helper: open `n` connections from distinct IPs for adaptive load shedding test.
+open-distinct-ips: DosGuard -> U32 -> U32 -> U64 -> U32 -> [MVar] U32
+open-distinct-ips g i n now-ns allowed =
+  if ge-u32 i n then allowed
+  else
+    let ip = dos-ip-v4 (wrapping-add-u32 0x0D000001 i) in
+    let v = dos-on-accept g ip now-ns in
+    let nxt = if dos-verdict-is-allow v then wrapping-add-u32 allowed 1 else allowed in
+    open-distinct-ips g (wrapping-add-u32 i 1) n now-ns nxt
+
+-- Helper: count how many of 64 IPs land in different buckets under two seeds.
+count-seed-divergences: DosPolicy -> DosPolicy -> U32 -> U32 -> U32
+count-seed-divergences p1 p2 i acc =
+  if ge-u32 i 64 then acc
+  else
+    let ip = dos-ip-v4 (wrapping-add-u32 0x0E000001 i) in
+    let b1 = dos-ip-bucket-index p1 ip 1023 in
+    let b2 = dos-ip-bucket-index p2 ip 1023 in
+    let nxt = if ne-u32 b1 b2 then wrapping-add-u32 acc 1 else acc in
+    count-seed-divergences p1 p2 (wrapping-add-u32 i 1) nxt
+
+-- Helper: WS fragment loop
+ws-frag-loop: DosGuard -> I64 -> U32 -> U32 -> U32 -> [MVar] U32
+ws-frag-loop g cds frame-sz rem acc =
+  if eq-u32 rem 0 then acc
+  else
+    let v = dos-on-ws-fragment g cds frame-sz False in
+    let nxt = if dos-verdict-is-allow v then wrapping-add-u32 acc 1 else acc in
+    ws-frag-loop g cds frame-sz (wrapping-sub-u32 rem 1) nxt
+
+test-entropy-seed-divergence: forall r. [IO, IO r, Mut r, MVar] Bool
+test-entropy-seed-divergence =
+  let w1 = sim-world-new 111111 faults-clean in
+  let w2 = sim-world-new 222222 faults-clean in
+  let p1 = with-entropy-ops (sim-entropy-ops w1) (\_ -> dos-seed-from-entropy (dos-policy-default ())) in
+  let p2 = with-entropy-ops (sim-entropy-ops w2) (\_ -> dos-seed-from-entropy (dos-policy-default ())) in
+  let diffs = count-seed-divergences p1 p2 0 0 in
+  ne-u64 p1.pol-hash-seed-lo p2.pol-hash-seed-lo && gt-u32 diffs 50
+
+main: forall r. [IO, IO r, Mut r, MVar] Int
+main =
+  let slab = engine-dma-alloc 8192 4096 in
+  let cds1 = wrapping-u64-to-i64 slab in
+  let cds2 = wrapping-add-i64 cds1 128 in
+  let tx-buf = wrapping-add-i64 cds1 4096 in
+  let t0 = (10000000000: U64) in -- 10s base virtual clock
+  let sec = (1000000000: U64) in
+
+  -- =====================================================================
+  -- A. SLOWLORIS (default & strict + legitimate fast client + 431 bombs)
+  -- =====================================================================
+  let ok-slowloris = (case dos-guard-new (dos-policy-default ()) 256 of
+    None -> False
+    Some gd ->
+      let att-ip = dos-ip-v4 0x0A010101 in
+      let good-ip = dos-ip-v4 0x0A010102 in
+      let _i1 = conn-dos-init-dma cds1 (dos-policy-default ()) att-ip t0 in
+      -- Attacker sends 1 byte at t=0, +1s, +2s (inside 2s grace -> allowed)
+      let a0 = dos-on-header-bytes gd cds1 1 0 1 t0 in
+      let a1 = dos-on-header-bytes gd cds1 1 0 2 (wrapping-add-u64 t0 sec) in
+      let a2 = dos-on-header-bytes gd cds1 1 0 3 (wrapping-add-u64 t0 (wrapping-mul-u64 2 sec)) in
+      -- At t = +2.1s (past 2s grace), only 4 bytes vs 256 B/s -> MUST reject 408!
+      let a3 = dos-on-header-bytes gd cds1 1 0 4 (wrapping-add-u64 t0 2100000000) in
+      -- Legitimate fast client sends 512 bytes in 50ms -> 100% allowed!
+      let _i2 = conn-dos-init-dma cds2 (dos-policy-default ()) good-ip t0 in
+      let g0 = dos-on-header-bytes gd cds2 512 8 32 (wrapping-add-u64 t0 50000000) in
+      -- Oversized header (> 16 KiB) -> 431!
+      let g1 = dos-on-header-bytes gd cds2 17000 10 32 (wrapping-add-u64 t0 60000000) in
+      -- Strict preset: grace 1s, min 1024 B/s, max header count 32, max req line 4096
+      let _sp = dos-guard-set-policy gd (dos-policy-strict ()) in
+      let _i3 = conn-dos-init-dma cds1 (dos-policy-strict ()) att-ip t0 in
+      let s0 = dos-on-header-bytes gd cds1 500 2 20 (wrapping-add-u64 t0 1100000000) in
+      let _i4 = conn-dos-init-dma cds2 (dos-policy-strict ()) good-ip t0 in
+      let s1 = dos-on-header-bytes gd cds2 128 33 20 (wrapping-add-u64 t0 10000000) in
+      let _i5 = conn-dos-init-dma cds2 (dos-policy-strict ()) good-ip t0 in
+      let s2 = dos-on-header-bytes gd cds2 128 2 4097 (wrapping-add-u64 t0 10000000) in
+      let tel = dos-telemetry-snapshot gd in
+      let _dg = dos-guard-destroy gd in
+      dos-verdict-is-allow a0 && dos-verdict-is-allow a1 && dos-verdict-is-allow a2
+        && dos-verdict-eq a3 (dos-reject408 ())
+        && dos-verdict-is-allow g0
+        && dos-verdict-eq g1 (dos-reject431 ())
+        && dos-verdict-eq s0 (dos-reject408 ())
+        && dos-verdict-eq s1 (dos-reject431 ())
+        && dos-verdict-eq s2 (dos-reject431 ())
+        && eq-u64 tel.tel-slowloris 2
+        && eq-u64 tel.tel-header-bomb 3) in
+
+  -- =====================================================================
+  -- B. SLOW POST / RUDY (min body rate 408 + oversized body 413)
+  -- =====================================================================
+  let ok-slow-post = (case dos-guard-new (dos-policy-strict ()) 256 of
+    None -> False
+    Some gs ->
+      let ip = dos-ip-v4 0x0A020101 in
+      let _i1 = conn-dos-init-dma cds1 (dos-policy-strict ()) ip t0 in
+      let _eb = dos-conn-enter-reading-body cds1 t0 in
+      -- Trickle 100 bytes at +0.5s (allowed), another 100 bytes at +1.1s (200B < 4096 B/s -> 408!)
+      let b0 = dos-on-body-bytes gs cds1 100 (wrapping-add-u64 t0 500000000) in
+      let b1 = dos-on-body-bytes gs cds1 100 (wrapping-add-u64 t0 1100000000) in
+      -- Fast body allowed, then > 1 MiB -> 413!
+      let _i2 = conn-dos-init-dma cds2 (dos-policy-strict ()) ip t0 in
+      let _eb2 = dos-conn-enter-reading-body cds2 t0 in
+      let b2 = dos-on-body-bytes gs cds2 65536 (wrapping-add-u64 t0 200000000) in
+      let b3 = dos-on-body-bytes gs cds2 1048576 (wrapping-add-u64 t0 250000000) in
+      let tel = dos-telemetry-snapshot gs in
+      let _dg = dos-guard-destroy gs in
+      dos-verdict-is-allow b0 && dos-verdict-eq b1 (dos-reject408 ())
+        && dos-verdict-is-allow b2 && dos-verdict-eq b3 (dos-reject413 ())
+        && eq-u64 tel.tel-slow-post 2) in
+
+  -- =====================================================================
+  -- C. SLOW READ / CVE-2019-9511 DATA DRIBBLE (zero window & slow drain)
+  -- =====================================================================
+  let ok-slow-read = (case dos-guard-new (dos-policy-strict ()) 256 of
+    None -> False
+    Some gs ->
+      let ip = dos-ip-v4 0x0A030101 in
+      -- Vector 1: continuous zero-window stall >= 2s (strict) -> DosCloseImmediate
+      let _i1 = conn-dos-init-dma cds1 (dos-policy-strict ()) ip t0 in
+      let _ew = dos-conn-enter-writing-resp cds1 t0 in
+      let z0 = dos-on-zero-window gs cds1 t0 in
+      let z1 = dos-on-zero-window gs cds1 (wrapping-add-u64 t0 1500000000) in
+      let z2 = dos-on-zero-window gs cds1 (wrapping-add-u64 t0 2000000000) in
+      -- Vector 2: data dribble 100 B/s (< 4096 B/s strict) -> DosCloseImmediate
+      let _i2 = conn-dos-init-dma cds2 (dos-policy-strict ()) ip t0 in
+      let _ew2 = dos-conn-enter-writing-resp cds2 t0 in
+      let w0 = dos-on-write-progress gs cds2 100 (wrapping-add-u64 t0 500000000) in
+      let w1 = dos-on-write-progress gs cds2 100 (wrapping-add-u64 t0 1200000000) in
+      let tel = dos-telemetry-snapshot gs in
+      let _dg = dos-guard-destroy gs in
+      dos-verdict-is-allow z0 && dos-verdict-is-allow z1 && dos-verdict-eq z2 (dos-close-immediate ())
+        && dos-verdict-is-allow w0 && dos-verdict-eq w1 (dos-close-immediate ())
+        && eq-u64 tel.tel-slow-read 2) in
+
+  -- =====================================================================
+  -- D. IDLE KEEP-ALIVE EXHAUSTION & MAX_REQUESTS_PER_CONN
+  -- =====================================================================
+  let ok-idle-keepalive = (
+    let pol = dos-with-idle-timeout 15000000000 3 (dos-policy-strict ()) in
+    case dos-guard-new pol 256 of
+      None -> False
+      Some g ->
+        let ip = dos-ip-v4 0x0A040101 in
+        let _i1 = conn-dos-init-dma cds1 pol ip t0 in
+        let _id = dos-conn-enter-idle cds1 t0 in
+        let k0 = dos-check-tick g cds1 (wrapping-add-u64 t0 14000000000) in
+        let k1 = dos-check-tick g cds1 (wrapping-add-u64 t0 15000000000) in
+        -- max_requests_per_conn = 3: req 1 & 2 allow, req 3 -> DosCloseAfterResp
+        let _i2 = conn-dos-init-dma cds2 pol ip t0 in
+        let r1 = dos-on-request-start g cds2 t0 in
+        let r2 = dos-on-request-start g cds2 t0 in
+        let r3 = dos-on-request-start g cds2 t0 in
+        let tel = dos-telemetry-snapshot g in
+        let _dg = dos-guard-destroy g in
+        dos-verdict-is-allow k0 && dos-verdict-eq k1 (dos-close-immediate ())
+          && dos-verdict-is-allow r1 && dos-verdict-is-allow r2
+          && dos-verdict-eq r3 (dos-close-after-resp ())
+          && eq-u64 tel.tel-idle-timeout 1) in
+
+  -- =====================================================================
+  -- E. PER-IP CONN CAP, GCRA RATE FLOOD, IPv6 /64, & 10,000 SPOOFED IPs
+  -- =====================================================================
+  let ok-per-ip-and-spoof = (case dos-guard-new (dos-policy-strict ()) 1024 of
+    None -> False
+    Some g ->
+      let att-ip = dos-ip-v4 0x0A050101 in
+      let good-ip = dos-ip-v4 0x0A050102 in
+      -- Strict: max_conns_per_ip = 32, conn_burst = 40 -> 32 open allowed, 33rd -> 429
+      let opened = accept-n-same-ip g att-ip t0 32 0 in
+      let over-cap = dos-on-accept g att-ip t0 in
+      -- Innocent IP completely unaffected!
+      let innocent = dos-on-accept g good-ip t0 in
+      let _clg = dos-on-close g good-ip in
+      -- Another attacker IP tests GCRA conn burst (40 allowed at t0, 41st -> 429, +50ms -> allow!)
+      let flood-ip = dos-ip-v4 0x0A050103 in
+      let bursted = accept-close-burst g flood-ip t0 40 0 in
+      let over-rate = dos-on-accept g flood-ip t0 in
+      let recovered = dos-on-accept g flood-ip (wrapping-add-u64 t0 50000000) in
+      let _clr = dos-on-close g flood-ip in
+      -- IPv6 /64 subnet bucketing: same prefix shares bucket
+      let v6a = dos-ip-v6-slash64 0x20010DB8CAFE0001 in
+      let v6b = dos-ip-v6-slash64 0x20010DB8CAFE0001 in
+      let v6-same = dos-ip-eq v6a v6b in
+      -- 10,000 spoofed random IPs into 1024-bucket table -> 0 exhaustion, evictions > 0!
+      let spoof-ok = spoofed-ip-flood g 0 10000 (wrapping-add-u64 t0 sec) 0 in
+      let tel = dos-telemetry-snapshot g in
+      let _dg = dos-guard-destroy g in
+      eq-u32 opened 32 && dos-verdict-eq over-cap (dos-reject429 ())
+        && dos-verdict-is-allow innocent
+        && eq-u32 bursted 40 && dos-verdict-eq over-rate (dos-reject429 ())
+        && dos-verdict-is-allow recovered
+        && v6-same
+        && eq-u32 spoof-ok 10000
+        && gt-u64 tel.tel-ip-evictions 0
+        && eq-u64 tel.tel-per-ip-conn-cap 1
+        && eq-u64 tel.tel-per-ip-rate 1) in
+
+  -- =====================================================================
+  -- F. HTTP/2 RAPID RESET, CTRL FLOOD, CONTINUATION, EMPTY FRAMES, BOMB
+  -- =====================================================================
+  let ok-h2 = (case dos-guard-new (dos-policy-strict ()) 256 of
+    None -> False
+    Some g ->
+      let ip = dos-ip-v4 0x0A060101 in
+      let _i1 = conn-dos-init-dma cds1 (dos-policy-strict ()) ip t0 in
+      -- Rapid Reset: burst=20, rate=10/s -> 20 allowed, 21st GOAWAY, +100ms refills 1!
+      let r-ok = h2-reset-burst-loop g cds1 t0 20 0 in
+      let r-rej = dos-on-h2-reset g cds1 t0 in
+      let r-refill = dos-on-h2-reset g cds1 (wrapping-add-u64 t0 100000000) in
+      -- Control frames: 60 allowed, 61st GOAWAY
+      let c-ok = h2-ctrl-burst-loop g cds1 t0 60 0 in
+      let c-rej = dos-on-h2-ctrl g cds1 t0 in
+      -- CONTINUATION flood: max=6 -> 6 allowed, 7th GOAWAY
+      let ct1 = dos-on-h2-continuation g cds1 False in
+      let ct2 = dos-on-h2-continuation g cds1 False in
+      let ct3 = dos-on-h2-continuation g cds1 False in
+      let ct4 = dos-on-h2-continuation g cds1 False in
+      let ct5 = dos-on-h2-continuation g cds1 False in
+      let ct6 = dos-on-h2-continuation g cds1 False in
+      let ct7 = dos-on-h2-continuation g cds1 False in
+      -- Empty frames: max=3 -> 3 allowed, 4th GOAWAY; non-empty resets
+      let ef1 = dos-on-h2-empty-frame g cds1 True in
+      let ef2 = dos-on-h2-empty-frame g cds1 True in
+      let ef3 = dos-on-h2-empty-frame g cds1 True in
+      let ef4 = dos-on-h2-empty-frame g cds1 True in
+      let ef-rst = dos-on-h2-empty-frame g cds1 False in
+      let ef5 = dos-on-h2-empty-frame g cds1 True in
+      -- Concurrent streams: 64 allowed, 65 GOAWAY
+      let cs-ok = dos-check-h2-concurrent-streams g 64 in
+      let cs-rej = dos-check-h2-concurrent-streams g 65 in
+      -- HPACK/QPACK decompression bomb: max=16384 -> 16384 ok, +1 -> 431!
+      let db1 = dos-on-decompressed-headers g cds1 16384 False in
+      let db2 = dos-on-decompressed-headers g cds1 1 False in
+      let tel = dos-telemetry-snapshot g in
+      let _dg = dos-guard-destroy g in
+      eq-u32 r-ok 20 && dos-verdict-eq r-rej (dos-goaway-enhance-your-calm ()) && dos-verdict-is-allow r-refill
+        && eq-u32 c-ok 60 && dos-verdict-eq c-rej (dos-goaway-enhance-your-calm ())
+        && dos-verdict-is-allow ct1 && dos-verdict-is-allow ct2 && dos-verdict-is-allow ct3
+        && dos-verdict-is-allow ct4 && dos-verdict-is-allow ct5 && dos-verdict-is-allow ct6
+        && dos-verdict-eq ct7 (dos-goaway-enhance-your-calm ())
+        && dos-verdict-is-allow ef1 && dos-verdict-is-allow ef2 && dos-verdict-is-allow ef3
+        && dos-verdict-eq ef4 (dos-goaway-enhance-your-calm ())
+        && dos-verdict-is-allow ef-rst && dos-verdict-is-allow ef5
+        && dos-verdict-is-allow cs-ok && dos-verdict-eq cs-rej (dos-goaway-enhance-your-calm ())
+        && dos-verdict-is-allow db1 && dos-verdict-eq db2 (dos-reject431 ())
+        && eq-u64 tel.tel-h2-flood 5
+        && eq-u64 tel.tel-header-bomb 1) in
+
+  -- =====================================================================
+  -- G. QUIC INITIAL FLOOD -> AUTO STATELESS RETRY ACTIVATION & DRAIN
+  -- =====================================================================
+  let ok-quic = (case dos-guard-new (dos-policy-strict ()) 512 of
+    None -> False
+    Some g ->
+      -- Strict: max_handshakes=128, retry_threshold_pct=20% -> 26 handshakes activates Retry!
+      let n25 = quic-initial-loop g 0 25 t0 0 in
+      let r-before = dos-should-require-quic-retry g in
+      -- 26th pushes in_flight to 26 (26*100=2600 >= 128*20=2560) -> activates Retry!
+      let v26 = dos-on-quic-initial g (dos-ip-v4 0x0C001000) t0 False in
+      let r-after = dos-should-require-quic-retry g in
+      -- 27th without token rejected (must send Stateless Retry); with valid token allowed!
+      let v27-no-tok = dos-on-quic-initial g (dos-ip-v4 0x0C001001) t0 False in
+      let v27-with-tok = dos-on-quic-initial g (dos-ip-v4 0x0C001002) t0 True in
+      -- Drain 2 handshakes (27 -> 25) -> Retry automatically deactivates!
+      let _dr = quic-done-loop g 2 in
+      let r-drained = dos-should-require-quic-retry g in
+      let tel = dos-telemetry-snapshot g in
+      let _dg = dos-guard-destroy g in
+      eq-u32 n25 25 && not r-before && dos-verdict-is-allow v26 && r-after
+        && dos-verdict-eq v27-no-tok (dos-close-immediate ())
+        && dos-verdict-is-allow v27-with-tok
+        && not r-drained
+        && ge-u64 tel.tel-quic-retry-triggered 2) in
+
+  -- =====================================================================
+  -- H. WEBSOCKET FRAGMENTATION & MESSAGE BOMB
+  -- =====================================================================
+  let ok-ws = (case dos-guard-new (dos-policy-strict ()) 256 of
+    None -> False
+    Some g ->
+      let ip = dos-ip-v4 0x0A080101 in
+      let _i1 = conn-dos-init-dma cds1 (dos-policy-strict ()) ip t0 in
+      -- Oversized single frame (> 16384B) -> DosCloseImmediate
+      let w-big = dos-on-ws-fragment g cds1 16385 True in
+      -- 16 small fragments allowed, 17th -> DosCloseImmediate
+      let fr-ok = ws-frag-loop g cds1 100 16 0 in
+      let fr-rej = dos-on-ws-fragment g cds1 100 False in
+      -- Message bytes bomb: 16 x 16384 = 262144 allowed? No, test > 262144 via custom 32 frags
+      let pol2 = dos-with-ws-limits 32768 65536 32 (dos-policy-strict ()) in
+      let _sp = dos-guard-set-policy g pol2 in
+      let _i2 = conn-dos-init-dma cds2 pol2 ip t0 in
+      let m1 = dos-on-ws-fragment g cds2 32768 False in
+      let m2 = dos-on-ws-fragment g cds2 32768 False in
+      let m3 = dos-on-ws-fragment g cds2 1 True in
+      let tel = dos-telemetry-snapshot g in
+      let _dg = dos-guard-destroy g in
+      dos-verdict-eq w-big (dos-close-immediate ())
+        && eq-u32 fr-ok 16 && dos-verdict-eq fr-rej (dos-close-immediate ())
+        && dos-verdict-is-allow m1 && dos-verdict-is-allow m2
+        && dos-verdict-eq m3 (dos-close-immediate ())
+        && eq-u64 tel.tel-ws-flood 3) in
+
+  -- =====================================================================
+  -- I. ADAPTIVE 90% OVERLOAD SHEDDING & HTTP/1.1 REJECTION RESPONSES
+  -- =====================================================================
+  let ok-shed-and-wire = (
+    let pol = dos-with-overload-shed 90 (dos-with-max-conns 100 100 (dos-policy-default ())) in
+    case dos-guard-new pol 512 of
+      None -> False
+      Some g ->
+        let n90 = open-distinct-ips g 0 90 t0 0 in
+        let v91 = dos-on-accept g (dos-ip-v4 0x0D009999) t0 in
+        let tel = dos-telemetry-snapshot g in
+        let _dg = dos-guard-destroy g in
+        let w408 = dos-write-rejection-http1-dma (dos-reject408 ()) tx-buf 0 256 in
+        let ok408 = gt-u32 w408 0 && dma-contains-str tx-buf w408 "HTTP/1.1 408 Request Timeout" in
+        let w413 = dos-write-rejection-http1-dma (dos-reject413 ()) tx-buf 0 256 in
+        let ok413 = gt-u32 w413 0 && dma-contains-str tx-buf w413 "HTTP/1.1 413 Content Too Large" in
+        let w429 = dos-write-rejection-http1-dma (dos-reject429 ()) tx-buf 0 256 in
+        let ok429 = gt-u32 w429 0 && dma-contains-str tx-buf w429 "HTTP/1.1 429 Too Many Requests" && dma-contains-str tx-buf w429 "Retry-After: 1" in
+        let w431 = dos-write-rejection-http1-dma (dos-reject431 ()) tx-buf 0 256 in
+        let ok431 = gt-u32 w431 0 && dma-contains-str tx-buf w431 "HTTP/1.1 431 Request Header Fields Too Large" in
+        let w503 = dos-write-rejection-http1-dma (dos-reject503 ()) tx-buf 0 256 in
+        let ok503 = gt-u32 w503 0 && dma-contains-str tx-buf w503 "HTTP/1.1 503 Service Unavailable" && dma-contains-str tx-buf w503 "Retry-After: 1" in
+        eq-u32 n90 90 && dos-verdict-eq v91 (dos-reject503 ()) && eq-u64 tel.tel-load-shed 1
+          && ok408 && ok413 && ok429 && ok431 && ok503) in
+
+  -- =====================================================================
+  -- J. HASHDoS KEYED SEED DIVERGENCE VIA `EntropyOps`
+  -- =====================================================================
+  let ok-hashdos = test-entropy-seed-divergence in
+
+  let _fr = engine-dma-free slab 8192 in
+  if not ok-slowloris then 11
+  else if not ok-slow-post then 12
+  else if not ok-slow-read then 13
+  else if not ok-idle-keepalive then 14
+  else if not ok-per-ip-and-spoof then 15
+  else if not ok-h2 then 16
+  else if not ok-quic then 17
+  else if not ok-ws then 18
+  else if not ok-shed-and-wire then 19
+  else if not ok-hashdos then 20
+  else 0

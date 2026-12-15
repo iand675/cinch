@@ -1,0 +1,20 @@
+
+import data/list
+
+data Box a
+  | Box: a -> Box a
+
+data Holder
+  | Holder: Box (List Int) -> Int -> Holder
+
+#[inline(never)]
+local: Int
+local =
+  let b = Box (Cons 1 Nil) in
+  let h = Holder b 0 in
+  case h of
+    Holder x _ -> case x of
+      Box xs -> length xs
+
+main: Int
+main = local

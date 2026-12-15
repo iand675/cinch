@@ -1,0 +1,7 @@
+
+both: forall e. Concurrent e => ( [..e] Nat) %many -> [..e] Nat
+both c = c + c
+work: forall r. Nat -> [Async r, IO r, Cancel r] Nat
+work n = both (n + 1)
+main: Int
+main = 0

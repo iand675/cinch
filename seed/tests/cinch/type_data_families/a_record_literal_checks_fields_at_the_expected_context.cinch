@@ -1,0 +1,37 @@
+
+data Nullity
+  | NotNull
+  | Null
+
+data WritePolicy
+  | RequiredWrite
+  | DefaultWrite
+
+data ColSpec (n: Nullity) (w: WritePolicy) (a: Type)
+  | MkColSpec
+
+data ResultCtx | ResultCtx
+
+data WriteCtx s | WriteCtx
+
+type family Col (ctx: Type) (cs: Type): Type {
+  Col ResultCtx (ColSpec NotNull w a) = a;
+  Col ResultCtx (ColSpec Null w a) = Option a;
+  Col (WriteCtx s) (ColSpec n w a) = Unit
+}
+
+data R ctx = { a: Col ctx (ColSpec NotNull RequiredWrite I32), b: Col ctx (ColSpec Null DefaultWrite I32) }
+
+by-field: R ResultCtx
+by-field = R { a = 7, b = Some 2 }
+
+positional: R ResultCtx
+positional = R 7 (Some 2)
+
+written: R (WriteCtx Int)
+written = R { a = (), b = () }
+
+main: Int
+main = case by-field of
+  R { a = x, b = _ } -> case positional of
+    R { a = y, b = _ } -> if x == y then 0 else 1

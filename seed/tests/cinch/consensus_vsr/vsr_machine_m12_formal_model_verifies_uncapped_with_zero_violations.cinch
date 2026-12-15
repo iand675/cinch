@@ -1,0 +1,6 @@
+
+import consensus/vsr/spec
+
+main: Int
+main =
+  if vsr-invariants vsr-init then 0 else 1

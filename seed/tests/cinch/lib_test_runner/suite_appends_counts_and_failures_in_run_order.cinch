@@ -1,0 +1,60 @@
+import effect/test
+import algebra/semigroup
+import data/bool
+import data/list
+import data/machine
+
+pass: String -> TestCase
+pass name = TestCase name (\u -> [assert "a" True, assert "b" True])
+
+fail-once: String -> String -> String -> TestCase
+fail-once name label msg = TestCase name (\u -> [assert "before" True, Fail label msg])
+
+xs: List TestCase
+xs = [pass "xs-pass", fail-once "xs-fail" "bx" "bx-msg"]
+
+ys: List TestCase
+ys = [pass "ys-pass", fail-once "ys-fail" "by" "by-msg"]
+
+whole: List TestCase
+whole = xs <> ys
+
+failure-pairs: List CaseFailure -> List (String, String)
+failure-pairs fs = case fs of
+  Nil -> Nil
+  Cons f rest -> Cons (failure-case f, failure-message f) (failure-pairs rest)
+
+failures-of: Report -> List (String, String)
+failures-of report = failure-pairs (report-failures report)
+
+order-right: List (String, String) -> Bool
+order-right fs = case fs of
+  Nil -> False
+  Cons f rest -> case rest of
+    Nil -> False
+    Cons g tail -> case f of
+      (name1, msg1) -> case g of
+        (name2, msg2) -> name1 == "xs-fail" && msg1 == "bx-msg" && name2 == "ys-fail" && msg2 == "by-msg" && length tail == 0
+
+expected-render: String
+expected-render = "1) xs-fail: bx\n  bx-msg\n2) ys-fail: by\n  by-msg\n\n4 cases, 8 assertions, 2 failures\n"
+
+checks: Report -> Report -> Report -> Report -> Report -> Int
+checks whole-r xs-r ys-r empty-r ok-r =
+  let c1 = if report-runs whole-r == wrapping-add-u64 (report-runs xs-r) (report-runs ys-r) then 0 else 1 in
+  let c2 = if report-assertions whole-r == wrapping-add-u64 (report-assertions xs-r) (report-assertions ys-r) then 0 else 2 in
+  let c3 = if report-runs whole-r == 4 && report-assertions whole-r == 8 then 0 else 4 in
+  let c4 = if order-right (failures-of whole-r) then 0 else 8 in
+  let c5 = if report-runs empty-r == 0 && report-assertions empty-r == 0 && length (report-failures empty-r) == 0 && report-ok empty-r then 0 else 16 in
+  let c6 = if render-report empty-r == "0 cases, 0 assertions, 0 failures\n" then 0 else 32 in
+  let c7 = if render-report whole-r == expected-render then 0 else 64 in
+  let c8 = if render-report ok-r == "1 cases, 2 assertions, 0 failures\n" then 0 else 128 in
+  c1 + c2 + c3 + c4 + c5 + c6 + c7 + c8
+
+main: [IO r] Int
+main = case run-suite whole of
+    whole-r -> case run-suite xs of
+      xs-r -> case run-suite ys of
+        ys-r -> case run-suite Nil of
+          empty-r -> case run-suite [pass "solo"] of
+            ok-r -> checks whole-r xs-r ys-r empty-r ok-r

@@ -1,0 +1,256 @@
+
+import data/bool
+import data/bytes
+import data/hash
+import data/machine
+import data/nat
+import data/option
+import data/string
+import engine/mem/arena
+import engine/mem/dma-pool
+import engine/ring/spsc
+import engine/runtime
+import engine/sim
+import engine/sim/faults
+import engine/timer
+import engine/types
+import prim/atomic
+
+-- Scratch DMA layout for one deterministic simulation scenario (4096 bytes):
+--   +0   : tcp-tx-buf (64B)
+--   +64  : tcp-srv-rx-buf (64B)
+--   +128 : tcp-cli-rx-buf (64B)
+--   +256 : echo-count :: U64
+--   +264 : timer-sum :: U64
+--   +272 : msg-sum :: U64
+--   +280 : phase-order-ok :: U64 (1 = intact)
+--   +288 : last-phase :: U64
+--   +296 : last-tick-seen :: U64
+--   +304 : payload-hash :: U64
+
+data SimRunResult = {
+  res-trace: U64,
+  res-now-ns: U64,
+  res-events: U64,
+  res-ticks: U64,
+  res-msgs-drained: U64,
+  res-msgs-sent: U64,
+  res-cqes: U64,
+  res-timers: U64,
+  res-date-refreshes: U64,
+  res-arena-resets: U64,
+  res-arena-peak: U64,
+  res-echo-count: U64,
+  res-timer-sum: U64,
+  res-msg-sum: U64,
+  res-payload-hash: U64,
+  res-date-str: String,
+  res-order-ok: Bool,
+
+}
+sim-run-eq: SimRunResult -> SimRunResult -> Bool
+sim-run-eq a b =
+  eq-u64 a.res-trace b.res-trace
+    && eq-u64 a.res-now-ns b.res-now-ns
+    && eq-u64 a.res-events b.res-events
+    && eq-u64 a.res-ticks b.res-ticks
+    && eq-u64 a.res-msgs-drained b.res-msgs-drained
+    && eq-u64 a.res-msgs-sent b.res-msgs-sent
+    && eq-u64 a.res-cqes b.res-cqes
+    && eq-u64 a.res-timers b.res-timers
+    && eq-u64 a.res-date-refreshes b.res-date-refreshes
+    && eq-u64 a.res-arena-resets b.res-arena-resets
+    && eq-u64 a.res-arena-peak b.res-arena-peak
+    && eq-u64 a.res-echo-count b.res-echo-count
+    && eq-u64 a.res-timer-sum b.res-timer-sum
+    && eq-u64 a.res-msg-sum b.res-msg-sum
+    && eq-u64 a.res-payload-hash b.res-payload-hash
+    && (string-compare a.res-date-str b.res-date-str == 0)
+    && (a.res-order-ok == b.res-order-ok)
+
+-- Verify strict monotonic phase order 1 -> 2 -> 3 -> 4 within every tick.
+record-phase: I64 -> WorkerState -> U64 -> [MVar] Unit
+record-phase scratch ws phase =
+  let m = worker-metrics-read ws in
+  let cur-tick = m.metric-ticks in
+  let prev-tick = raw-load-u64 (wrapping-add-i64 scratch 296) in
+  let prev-phase = raw-load-u64 (wrapping-add-i64 scratch 288) in
+  let ok = if ne-u64 cur-tick prev-tick then True else ge-u64 phase prev-phase in
+  let _o = if not ok then raw-store-u64 (wrapping-add-i64 scratch 280) 0 else () in
+  let _t = raw-store-u64 (wrapping-add-i64 scratch 296) cur-tick in
+  raw-store-u64 (wrapping-add-i64 scratch 288) phase
+
+fill-payload: I64 -> U64 -> [MVar] Unit
+fill-payload buf seq =
+  let _a = raw-store-u64 buf seq in
+  let _b = raw-store-u64 (wrapping-add-i64 buf 8) (bit-xor-u64 (wrapping-mul-u64 seq 0x9E3779B97F4A7C15) 0xCAFEBABE12345678) in
+  let _c = raw-store-u64 (wrapping-add-i64 buf 16) (wrapping-add-u64 seq 99) in
+  raw-store-u64 (wrapping-add-i64 buf 24) (bit-not-u64 seq)
+
+run-dst-once: forall (r: Region). U64 -> [IO, IO r, MVar, Mut r] Option SimRunResult
+run-dst-once seed =
+  let faults = SimFaultConfig {
+    udp-drop-ppm = 0, udp-dup-ppm = 0, udp-reorder-ppm = 0, udp-corrupt-ppm = 0,
+    udp-min-delay-ns = 2000000, udp-max-delay-ns = 5000000,
+    tcp-partial-io-ppm = 0, tcp-rst-ppm = 0,
+    disk-write-delay-ns = 0, disk-torn-sector-ppm = 0, disk-bitflip-ppm = 0,
+    partition-mask = 0
+  } in
+  let w = sim-world-new seed faults in
+  -- Set wall base to 2026-11-28 14:00:00.900 UTC so advancing 200ms crosses into 14:00:01!
+  let _wb = sim-world-set-wall-base w (time-ns-of 1795874400900000000) in
+  case sim-tcp-pair w 0 1 of
+    (cli-fd, srv-fd) ->
+      case core-mesh-new 2 64 of
+        None -> None
+        Some mesh ->
+          let cfg = WorkerConfig 2 4096 8 16 16 16 128 3 8192 64 25000000 0 in
+          case worker-state-new (core-id 0) cfg mesh 0 0 of
+            None ->
+              let _fm = core-mesh-destroy mesh in
+              None
+            Some ws ->
+              let scratch-u = engine-dma-alloc 4096 4096 in
+              if eq-u64 scratch-u 0 then
+                let _dw = worker-state-destroy ws in
+                let _fm = core-mesh-destroy mesh in
+                None
+              else
+                let scratch = wrapping-u64-to-i64 scratch-u in
+                let tx-buf = scratch in
+                let srv-rx = wrapping-add-i64 scratch 64 in
+                let cli-rx = wrapping-add-i64 scratch 128 in
+                let _init0 = raw-store-u64 (wrapping-add-i64 scratch 280) 1 in
+                let _init1 = raw-store-u64 (wrapping-add-i64 scratch 296) max-bound-u64 in
+                let rx = sim-reactor-ops w in
+                let clk = sim-clock-ops w in
+                -- Seed 4 inbound SPSC messages from peer core 1 -> core 0
+                let _m1 = core-mesh-send mesh (core-id 1) (core-id 0) (msg-envelope-make 1 (core-id 1) (core-id 0) 10 100 0 0 0 0 0) in
+                let _m2 = core-mesh-send mesh (core-id 1) (core-id 0) (msg-envelope-make 1 (core-id 1) (core-id 0) 11 200 0 0 0 0 0) in
+                let _m3 = core-mesh-send mesh (core-id 1) (core-id 0) (msg-envelope-make 1 (core-id 1) (core-id 0) 12 300 0 0 0 0 0) in
+                let _m4 = core-mesh-send mesh (core-id 1) (core-id 0) (msg-envelope-make 1 (core-id 1) (core-id 0) 13 400 0 0 0 0 0) in
+                -- Schedule 3 timers across 30ms, 80ms, and 140ms (the 140ms timer triggers graceful shutdown!)
+                let _t1 = timer-wheel-schedule (worker-timers ws) 30 (io-token-pack 9 1 101) in
+                let _t2 = timer-wheel-schedule (worker-timers ws) 80 (io-token-pack 9 1 102) in
+                let _t3 = timer-wheel-schedule (worker-timers ws) 140 (io-token-pack 9 1 999) in
+                -- Kick off TCP echo #1: park recv on server + send 32B from client
+                let _f0 = fill-payload tx-buf 1 in
+                let tok-srv-r = io-token-pack op-code-recv 1 1 in
+                let tok-cli-s = io-token-pack op-code-send 1 1 in
+                let _s1 = rx.reactor-submit (IoSqe op-code-recv 0 0 srv-fd.fd-raw (wrapping-i64-to-u64 srv-rx) 32 0 0 tok-srv-r.io-token-raw) in
+                let _s2 = rx.reactor-submit (IoSqe op-code-send 0 0 cli-fd.fd-raw (wrapping-i64-to-u64 tx-buf) 32 0 0 tok-cli-s.io-token-raw) in
+                let hdl = TickHandler {
+                  tick-on-msg = (\msg ->
+                    let _p = record-phase scratch ws 1 in
+                    -- Allocate per-tick scratch from BumpArena (must be reset at Phase 5!)
+                    let _a = worker-arena-alloc ws 128 64 in
+                    let cur = raw-load-u64 (wrapping-add-i64 scratch 272) in
+                    let _u = raw-store-u64 (wrapping-add-i64 scratch 272) (wrapping-add-u64 cur msg.msg-w0) in
+                    -- Queue coalesced outbound reply to peer core 1 (flushed in Phase 4!)
+                    let reply = msg-envelope-make 2 (core-id 0) (core-id 1) msg.msg-seq (wrapping-add-u64 msg.msg-w0 1) 0 0 0 0 0 in
+                    let _q = worker-enqueue-msg ws (core-id 1) reply in
+                    ()),
+                  tick-on-cqe = (\cqe ->
+                    let _p = record-phase scratch ws 2 in
+                    let _a = worker-arena-alloc ws 256 64 in
+                    let tok = completion-token cqe in
+                    let kind = io-token-kind tok in
+                    let slot = io-token-slot tok in
+                    if eq-u8 kind op-code-recv && eq-u32 slot 1 && eq-i32 cqe.cqe-res 32 then
+                      -- Server received 32B -> echo back to client and arm client recv
+                      let tok-cli-r = io-token-pack op-code-recv 1 2 in
+                      let tok-srv-s = io-token-pack op-code-send 1 2 in
+                      let _r1 = rx.reactor-submit (IoSqe op-code-recv 0 0 cli-fd.fd-raw (wrapping-i64-to-u64 cli-rx) 32 0 0 tok-cli-r.io-token-raw) in
+                      let _r2 = rx.reactor-submit (IoSqe op-code-send 0 0 srv-fd.fd-raw (wrapping-i64-to-u64 srv-rx) 32 0 0 tok-srv-s.io-token-raw) in
+                      ()
+                    else if eq-u8 kind op-code-recv && eq-u32 slot 2 && eq-i32 cqe.cqe-res 32 then
+                      -- Client received 32B echo -> fold hash and start next echo up to 4
+                      let ec = wrapping-add-u64 (raw-load-u64 (wrapping-add-i64 scratch 256)) 1 in
+                      let _ec = raw-store-u64 (wrapping-add-i64 scratch 256) ec in
+                      let w0 = raw-load-u64 cli-rx in
+                      let w1 = raw-load-u64 (wrapping-add-i64 cli-rx 8) in
+                      let ph = raw-load-u64 (wrapping-add-i64 scratch 304) in
+                      let ph2 = sim-mix-u64 (bit-xor-u64 (wrapping-add-u64 ph w0) w1) in
+                      let _ph = raw-store-u64 (wrapping-add-i64 scratch 304) ph2 in
+                      if lt-u64 ec 4 then
+                        let next-seq = wrapping-add-u64 ec 1 in
+                        let _fn = fill-payload tx-buf next-seq in
+                        let tr = io-token-pack op-code-recv 1 1 in
+                        let ts = io-token-pack op-code-send 1 1 in
+                        let _n1 = rx.reactor-submit (IoSqe op-code-recv 0 0 srv-fd.fd-raw (wrapping-i64-to-u64 srv-rx) 32 0 0 tr.io-token-raw) in
+                        let _n2 = rx.reactor-submit (IoSqe op-code-send 0 0 cli-fd.fd-raw (wrapping-i64-to-u64 tx-buf) 32 0 0 ts.io-token-raw) in
+                        ()
+                      else ()
+                    else ()),
+                  tick-on-timer = (\tok ->
+                    let _p = record-phase scratch ws 3 in
+                    let _a = worker-arena-alloc ws 64 64 in
+                    let slot = u32-to-u64 (io-token-slot tok) in
+                    let cur = raw-load-u64 (wrapping-add-i64 scratch 264) in
+                    let _u = raw-store-u64 (wrapping-add-i64 scratch 264) (wrapping-add-u64 cur slot) in
+                    if eq-u64 slot 999 then worker-request-local-shutdown ws else ()),
+                  tick-on-flush = (\_ ->
+                    let _p = record-phase scratch ws 4 in
+                    ())
+                } in
+                let metrics = runtime-run-ops rx clk ws hdl 200 in
+                -- Verify BumpArena is reset to 0 bytes used at exit!
+                let arena-zero = eq-u64 (bump-arena-used (worker-arena ws)) 0 in
+                -- Verify peer core 1 received all 4 coalesced outbound replies!
+                let p1 = core-mesh-recv-unboxed mesh (core-id 0) (core-id 1) in
+                let p2 = core-mesh-recv-unboxed mesh (core-id 0) (core-id 1) in
+                let p3 = core-mesh-recv-unboxed mesh (core-id 0) (core-id 1) in
+                let p4 = core-mesh-recv-unboxed mesh (core-id 0) (core-id 1) in
+                let p5 = core-mesh-recv-unboxed mesh (core-id 0) (core-id 1) in
+                let replies-ok = (pop-envelope-is-some p1 && eq-u64 p1.pop-w0 101 && pop-envelope-is-some p2 && eq-u64 p2.pop-w0 201 && pop-envelope-is-some p3 && eq-u64 p3.pop-w0 301 && pop-envelope-is-some p4 && eq-u64 p4.pop-w0 401 && not (pop-envelope-is-some p5)) in
+                let date-str = coarse-date-to-string (worker-clock-cache ws) in
+                let echo-cnt = raw-load-u64 (wrapping-add-i64 scratch 256) in
+                let timer-sum = raw-load-u64 (wrapping-add-i64 scratch 264) in
+                let msg-sum = raw-load-u64 (wrapping-add-i64 scratch 272) in
+                let order-ok = eq-u64 (raw-load-u64 (wrapping-add-i64 scratch 280)) 1 && arena-zero && replies-ok in
+                let phash = raw-load-u64 (wrapping-add-i64 scratch 304) in
+                let _fs = engine-dma-free scratch-u 4096 in
+                let _dw = worker-state-destroy ws in
+                let _fm = core-mesh-destroy mesh in
+                Some (SimRunResult
+                  (sim-world-trace-hash w)
+                  (sim-world-now-ns w)
+                  (sim-world-events-processed w)
+                  metrics.metric-ticks
+                  metrics.metric-msgs-drained
+                  metrics.metric-msgs-sent
+                  metrics.metric-cqes-reaped
+                  metrics.metric-timers-fired
+                  metrics.metric-date-refreshes
+                  metrics.metric-arena-resets
+                  metrics.metric-arena-peak-bytes
+                  echo-cnt
+                  timer-sum
+                  msg-sum
+                  phash
+                  date-str
+                  order-ok)
+
+main: forall (r: Region). [IO, IO r, MVar, Mut r] Int
+main =
+  case (run-dst-once 20261128, run-dst-once 20261128) of
+    (Some r1, Some r2) ->
+      if not (sim-run-eq r1 r2) then 1
+      else if not r1.res-order-ok then 2
+      else if ne-u64 r1.res-msgs-drained 4 || ne-u64 r1.res-msgs-sent 4 || ne-u64 r1.res-msg-sum 1000 then 3
+      else if ne-u64 r1.res-timers 3 || ne-u64 r1.res-timer-sum 1202 then 4
+      else if ne-u64 r1.res-echo-count 4 || eq-u64 r1.res-payload-hash 0 then 5
+      -- Date cache must refresh at 14:00:00 and again at 14:00:01!
+      else if lt-u64 r1.res-date-refreshes 2 || string-compare r1.res-date-str "Sat, 28 Nov 2026 14:00:01 GMT" /= 0 then 6
+      -- Arena resets must equal ticks and peak bytes must reflect per-tick scratch usage!
+      else if ne-u64 r1.res-arena-resets r1.res-ticks || eq-u64 r1.res-arena-peak 0 then 7
+      -- Graceful drain must stop well before max-ticks (200)
+      else if ge-u64 r1.res-ticks 200 then 8
+      else
+        -- Distinct seed must diverge in trace hash
+        case run-dst-once 99999999 of
+          None -> 9
+          Some r3 ->
+            if eq-u64 r1.res-trace r3.res-trace then 10
+            else 0
+    _ -> 11

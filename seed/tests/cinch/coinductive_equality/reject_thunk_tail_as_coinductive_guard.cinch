@@ -1,0 +1,14 @@
+
+codata PStream (a: Type) = {
+  phead: a,
+  ptail: Thunk {Diverge} (PStream a),
+
+}
+corec proof bad: (xs: PStream Nat) -> Bisim xs xs
+corec proof bad xs = Bisim {
+  phead = refl,
+  ptail = delay (\() -> bad (force xs.ptail))
+}
+
+main: Int
+main = 0

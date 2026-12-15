@@ -1,0 +1,7 @@
+import data/array-list
+
+main: Int
+main =
+  let a = arraylist-reserve (arraylist-empty: ArrayList Int) 0 in
+  let b = arraylist-reserve (arraylist-replicate 5 1) 0 in
+  if arraylist-length a == 0 && arraylist-length b == 5 then 42 else 1

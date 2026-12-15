@@ -1,0 +1,11 @@
+-- expect: refuse "escape" "withLocal" "region"
+#[repr(value)]
+data Pair = {
+  a: U64,
+  b: U64,
+
+}
+bad: forall r. Unit -> Mut r Pair
+bad _ = withLocal (Pair 1 2) (\m -> m)
+main: Unit -> Int
+main _ = 0

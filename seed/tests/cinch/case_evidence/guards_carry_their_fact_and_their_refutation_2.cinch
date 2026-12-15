@@ -1,0 +1,5 @@
+
+  swap: (Nat, Nat) -> Nat
+  swap p = case p of
+    (x, y) | x < 5 -> small x
+    (y, x) -> small x

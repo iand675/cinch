@@ -1,0 +1,7 @@
+
+pick: Int -> String -> String
+pick x s = case decide (x < 5) of
+  Yes _ -> case decide (x < 3) of
+    Yes _ -> "hello"
+    No _ -> s
+  No _ -> s

@@ -1,0 +1,19 @@
+
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+data FnBox
+  | FnBoxOf: (Unit -> Unit) -> FnBox
+
+#[repr(niche)]
+data OptFn
+  | YesFn: FnBox -> OptFn
+  | NoFn: OptFn
+
+main: [IO r] Int
+main =
+  let o = YesFn (FnBoxOf (\() -> spin ())) in
+  case o of
+    NoFn -> 0
+    YesFn (FnBoxOf f) -> with-background (f ()) 0

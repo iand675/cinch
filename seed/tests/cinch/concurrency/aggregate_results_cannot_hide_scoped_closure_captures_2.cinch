@@ -1,0 +1,8 @@
+
+data Holder
+  | Holder: (Unit -> Int) -> Holder
+pack: forall r s. Scope r s -> Holder
+pack s = Holder (\u -> case s of _ -> 7)
+#[diverges]
+bad: forall r. Holder
+bad u = withScope (\s -> pack s)

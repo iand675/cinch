@@ -1,0 +1,23 @@
+  check1: Int
+  check1 = if is-unknown (parse-options specs (Cons "--nope" Nil)) then 0 else 1
+
+  check2: Int
+  check2 = if is-unknown (parse-options specs (Cons "-z" Nil)) then 0 else 2
+
+  check3: Int
+  check3 = if is-invalid (parse-options specs (Cons "--count=x" Nil)) then 0 else 4
+
+  check4: Int
+  check4 = if is-invalid (parse-options specs (Cons "--ratio=abc" Nil)) then 0 else 8
+
+  check5: Int
+  check5 = if is-missing (parse-options specs (Cons "--name" Nil)) then 0 else 16
+
+  check6: Int
+  check6 = if is-unexpected (parse-options specs (Cons "--verbose=1" Nil)) then 0 else 32
+
+  check7: Int
+  check7 = if eq-list-str (ambiguous-candidates (parse-options specs (Cons "--col" Nil))) (Cons "color" (Cons "columns" Nil)) && option-flag-present (parsed (Cons "--verb" Nil)) "verbose" then 0 else 64
+
+  check8: Int
+  check8 = if str-eq (render-option-parse-error (UnknownOption "--nope")) "unknown option: --nope" && str-eq (render-option-parse-error (AmbiguousOption "col" (Cons "color" (Cons "columns" Nil)))) "ambiguous option col: could be color, columns" then 0 else 128

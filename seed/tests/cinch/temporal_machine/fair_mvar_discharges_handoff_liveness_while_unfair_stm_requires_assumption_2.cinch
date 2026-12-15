@@ -1,0 +1,12 @@
+
+import effect/stm
+
+#[diverges]
+bump: TVar Nat -> [STM] Nat
+bump v = atomically (tvar-read v)
+
+contract liveness stmFair for bump where
+  eventually = (fair_handoff)
+
+main: Int
+main = 0

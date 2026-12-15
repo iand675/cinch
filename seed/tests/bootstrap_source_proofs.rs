@@ -45,12 +45,7 @@ fn source_proofs_stay_erased_scoped_and_distinct_from_runtime_values() {
 #[test]
 fn byte_comparison_evidence_keeps_its_observation_world() {
     use common::source_frontend::check_sources;
-    let prefix = r#"import data/bytes (bytes-len, bytes-set, bytes-compare)
-keep: (a: Bytes) -> (b: Bytes) -> (h: Eq (bytes-compare a b) 0) -> Int
-keep a b h = 1
-proof relay: forall (p: Prop). (h: p) -> p
-relay h = h
-"#;
+    let prefix = common::cinch_corpus::source("bootstrap_source_proofs", "byte_comparison_evidence_keeps_its_observation_world");
     let cases = [
         ("current observation", "good: (a: Bytes) -> (b: Bytes) -> (h: Eq (bytes-compare a b) 0) -> Int\n\
          \x20 good a b h = keep a b h", true),

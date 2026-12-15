@@ -1,0 +1,5 @@
+
+  unsafe: Nat -> (n: Nat) -> Option (Fin n)
+  unsafe i n = case decide (i < n) of
+    Yes bound -> let i = n in Some (Fin i (Proof.search "assumption linear"))
+    No _ -> None

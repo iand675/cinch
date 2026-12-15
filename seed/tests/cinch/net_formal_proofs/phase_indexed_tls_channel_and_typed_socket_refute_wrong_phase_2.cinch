@@ -1,0 +1,6 @@
+
+import net/tls/fast
+
+bad = tls-typed-conn TlsChanClosed
+main: Int
+main = 0

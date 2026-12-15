@@ -1,0 +1,5 @@
+export answer
+macro declare: Unit -> Declarations
+macro declare unit = quoteDecls where { answer: Int; answer = 42 }
+generate do
+  emit (declare!(()))

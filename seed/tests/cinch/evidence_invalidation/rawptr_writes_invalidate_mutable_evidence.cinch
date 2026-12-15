@@ -1,0 +1,12 @@
+-- expect: refuse "stale evidence" "invalidated by the write"
+prog: forall region. Mut region Nat -> Option (Fin 5)
+prog m =
+  case decide (copyOut m < 5) of
+    Yes bound ->
+      let b = bytes-new 4 in
+      let u = bytes-set b 0 7 in
+      Some (Fin (copyOut m) bound)
+    No _ -> None
+
+main: Int
+main = 0

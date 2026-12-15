@@ -1,0 +1,65 @@
+
+import data/machine
+import prim/atomic
+
+#[repr(C, value)]
+data Pair12 = {
+  first: U32,
+  tag: U8,
+  pad0: U8,
+  pad1: U16,
+  second: U32,
+
+}
+#[repr(C, value)]
+data Big32 = {
+  w0: U64,
+  w1: U64,
+  w2: U64,
+  w3: U64,
+
+}
+#[inline(never)]
+get-second: Pair12 -> U32
+get-second p = p.second
+
+#[inline(never)]
+make-big: U64 -> U64 -> U64 -> U64 -> Big32
+make-big a b c d = Big32 a b c d
+
+#[inline(never)]
+write-two: I64 -> U32 -> U32 -> [MVar] Unit
+write-two base a b =
+  let _ = raw-store-u32 base a in
+  raw-store-u32 (wrapping-add-i64 base 4) b
+
+#[inline(never)]
+read-after-write: I64 -> U32 -> [MVar] U8
+read-after-write base value =
+  let _ = raw-store-u32 base value in
+  raw-load-u8 (wrapping-add-i64 base 1)
+
+#[inline(never)]
+alias-roundtrip: I64 -> I64 -> U8 -> U8 -> [MVar] U8
+alias-roundtrip p q a b =
+  let _ = raw-store-u8 p a in
+  let _ = raw-store-u8 q b in
+  raw-load-u8 p
+
+#[inline(never)]
+branch-store: Bool -> I64 -> U32 -> U32 -> [MVar] Unit
+branch-store choose base a b =
+  if choose then raw-store-u32 base a else raw-store-u32 base b
+
+#[inline(never)]
+pod-snapshot: Big32 -> I64 -> U64 -> [MVar] U64
+pod-snapshot p base value =
+  let saved = p.w0 in
+  let _ = raw-store-u64 base value in
+  saved
+
+main: Int
+main =
+  let p = Pair12 10 1 0 0 42 in
+  let b = make-big 1 2 3 4 in
+  if eq-u32 (get-second p) 42 && eq-u64 b.w3 4 then 0 else 1

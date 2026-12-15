@@ -1,0 +1,12 @@
+
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+data BoxFn | BoxFn ((Unit -> Unit) -> Int)
+
+main: [IO r] Int
+main = with-background (
+  let b = BoxFn (\g -> let _ = g () in 0) in
+  let _ = case b of
+        BoxFn h -> h (\() -> spin ()) in ()) 0

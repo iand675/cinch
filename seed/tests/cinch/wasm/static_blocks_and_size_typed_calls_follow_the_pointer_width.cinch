@@ -1,0 +1,8 @@
+
+import data/list
+double: Int -> Int
+double x = x * 2
+n: Int
+n = length (map double (replicate 2 5))
+main: Int
+main = if n == 2 then 0 else 1

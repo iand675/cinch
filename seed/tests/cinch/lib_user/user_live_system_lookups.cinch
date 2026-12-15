@@ -1,0 +1,119 @@
+
+
+import data/bool
+import data/list
+import data/result
+import data/string
+import effect/user
+import relation/eq
+import text/user
+
+-- | Return true if `needle` occurs in `xs`.
+has-str: String -> List String -> Bool
+has-str needle xs = case xs of
+  Nil -> False
+  Cons x rest -> if x == needle then True else has-str needle rest
+
+-- | Return true if `xs` contains no duplicate strings.
+no-dups: List String -> Bool
+no-dups xs = case xs of
+  Nil -> True
+  Cons x rest -> if has-str x rest then False else no-dups rest
+
+-- | Return true if every element of `needles` appears in `hay`.
+all-present: List String -> List String -> Bool
+all-present needles hay = case needles of
+  Nil -> True
+  Cons n rest -> if has-str n hay then all-present rest hay else False
+
+-- | Verify live OS account lookups against host identity.
+checks: forall r. [IO r] Int
+checks =
+  let cur-res = user-current () in
+  case cur-res of
+    Err _ -> 1
+    Ok cur ->
+      let exp-home = {{exp_home}} in
+      let ok-home = string-byte-length exp-home == 0 || user-home-dir cur == exp-home in
+      let c1 = (
+        if user-uid cur == {{exp_uid}}
+          && user-username cur == {{exp_uname}}
+          && user-gid cur == {{exp_gid}}
+          && ok-home
+        then 0 else 1
+      ) in
+      let by-name = user-lookup {{exp_uname}} in
+      let c2 = (
+        case by-name of
+          Ok info -> if info == cur then 0 else 2
+          Err _ -> 2
+      ) in
+      let by-uid = user-lookup-id {{exp_uid}} in
+      let c3 = (
+        case by-uid of
+          Ok info -> if info == cur then 0 else 4
+          Err _ -> 4
+      ) in
+      let grp-by-name = user-lookup-group {{exp_gname}} in
+      let grp-by-id = user-lookup-group-id {{exp_gid}} in
+      let c4 = (
+        case grp-by-name of
+          Err _ -> 8
+          Ok g1 -> case grp-by-id of
+            Err _ -> 8
+            Ok g2 -> if group-gid g1 == {{exp_gid}} && group-name g2 == {{exp_gname}} then 0 else 8
+      ) in
+      let gids-res = user-group-ids cur in
+      let c5 = (
+        case gids-res of
+          Err _ -> 16
+          Ok gids -> case gids of
+            Nil -> 16
+            Cons first _ ->
+              if first == {{exp_gid}} && no-dups gids && all-present {{exp_gids}} gids
+                then 0 else 16
+      ) in
+      let miss-u = user-lookup "cinch_nonexistent_user_probe_999" in
+      let miss-id = user-lookup-id "4294967291" in
+      let miss-g = user-lookup-group "cinch_nonexistent_group_probe_999" in
+      let miss-gid = user-lookup-group-id "4294967291" in
+      let c6 = (
+        let ok-mu = (
+          case miss-u of
+            Err e -> e == UnknownUserError "cinch_nonexistent_user_probe_999"
+            Ok _ -> False
+        ) in
+        let ok-mid = (
+          case miss-id of
+            Err e -> e == UnknownUserIdError "4294967291"
+            Ok _ -> False
+        ) in
+        let ok-mg = (
+          case miss-g of
+            Err e -> e == UnknownGroupError "cinch_nonexistent_group_probe_999"
+            Ok _ -> False
+        ) in
+        let ok-mgid = (
+          case miss-gid of
+            Err e -> e == UnknownGroupIdError "4294967291"
+            Ok _ -> False
+        ) in
+        if ok-mu && ok-mid && ok-mg && ok-mgid then 0 else 32
+      ) in
+      let root-res = user-lookup-id "0" in
+      let c7 = (
+        case root-res of
+          Err _ -> 64
+          Ok root-info ->
+            let root-gids = user-group-ids root-info in
+            case root-gids of
+              Err _ -> 64
+              Ok rgids ->
+                if user-username root-info == "root" && no-dups rgids && has-str "0" rgids
+                  then 0 else 64
+      ) in
+      c1 + c2 + c3 + c4 + c5 + c6 + c7
+
+-- | Entry point under the IO capability.
+main: [IO r] Int
+main = checks

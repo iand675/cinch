@@ -1,0 +1,27 @@
+
+import data/list
+
+#[repr(unboxed)]
+data Count
+  | CountOf: Int -> Count
+
+data Items
+  | Both: Count -> List Int -> Items
+
+data Entry = {
+  #[unpack] items: Items,
+
+}
+#[noinline]
+make: Int -> Entry
+make x = Entry { items = Both (CountOf x) (Cons x (Cons x Nil)) }
+
+#[noinline]
+itemsOf: Entry -> Items
+itemsOf e = e.items
+
+readItems: Items -> Int
+readItems (Both (CountOf n) xs) = if length xs == 2 then n else 0
+
+main: Int
+main = readItems (itemsOf (make 37))

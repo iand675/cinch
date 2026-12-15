@@ -1,0 +1,6 @@
+
+import algebra/semigroup
+export Commutative, comm-witness
+signature Commutative a
+  comm-witness: a -> Unit
+  law comm: (s: Semigroup a) => (x: a) -> (y: a) -> Eq (x <> y) (x <> y)

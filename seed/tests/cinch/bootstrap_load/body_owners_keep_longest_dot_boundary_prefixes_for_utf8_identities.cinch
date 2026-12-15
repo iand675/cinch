@@ -1,0 +1,14 @@
+import cinch/load
+import data/path (path-from-string)
+import effect/fs (fs-read)
+same: String -> String -> Bool
+same a b = string-compare a b == 0
+main: [IO r] Int
+main = case fs-read (path-from-string "nonce.txt") of
+  Err error -> 90
+  Ok input -> case load-interface-set [{{interfaces}}] of
+    Err error -> 91
+    Ok loaded -> let index = index-interfaces loaded in
+      let reversed = index-interfaces (reverse loaded) in
+      let suffix = string-repeat (bytes-len input) "λ" in
+      if {{checks}} then 0 else 1

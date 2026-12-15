@@ -1,0 +1,4 @@
+  foreign import ccall "cinch.runtime.bytesNew" allocate: Nat -> Bytes
+  foreign import ccall "cinch.runtime.bytesGet" read-byte: Bytes -> Nat -> { out: Nat | 0 <= out && out <= 255 }
+  main: Int
+  main = if read-byte (allocate 1) 0 == 0 then 221 else 1

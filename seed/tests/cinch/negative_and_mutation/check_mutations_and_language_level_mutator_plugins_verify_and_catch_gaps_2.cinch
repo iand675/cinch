@@ -1,0 +1,15 @@
+
+import data/bool
+import data/machine
+import effect/test/mutate (flip-boolean-branch)
+
+#[check_mutations(mutators = [flip-boolean-branch])]
+is-valid-code: U8 -> U8
+is-valid-code x = if eq-u8 x 1 then 1 else 0
+
+-- Only tests x == 1, NEVER tests x /= 1 -> `force if-branch true` mutant survives!
+proof only-one: Eq (is-valid-code 1) 1
+only-one = by bv_decide
+
+main: Unit -> Int
+main _ = 0

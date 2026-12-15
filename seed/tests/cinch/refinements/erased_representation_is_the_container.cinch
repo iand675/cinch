@@ -1,0 +1,16 @@
+
+import data/non-empty
+
+proj: forall a. NonEmpty a -> List a
+proj ne = unrefine ne
+
+list1: List Int
+list1 = Cons (1: Int) Nil
+
+ne1: NonEmpty Int
+ne1 = NonEmpty (Cons (1: Int) Nil) (decide (NotNull (Cons (1: Int) Nil)))
+
+main: Int
+main = case (proj ne1, list1) of
+  (Cons actual _, Cons expected _) -> if actual == expected then 0 else 1
+  _ -> 2

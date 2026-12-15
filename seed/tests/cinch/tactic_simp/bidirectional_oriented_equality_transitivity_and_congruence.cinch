@@ -1,0 +1,52 @@
+
+  -- Both equality directions work inside runtime `Fin` proofs!
+  fin-forward: (a: Nat) -> (b: Nat) -> (n: Nat) -> Option (Fin n)
+  fin-forward a b n = if a == b && b < n then Some (Fin a (by simp)) else None
+
+  fin-backward: (a: Nat) -> (b: Nat) -> (n: Nat) -> Option (Fin n)
+  fin-backward a b n = if b == a && b < n then Some (Fin a (by simp)) else None
+
+  fin-backward-target: (a: Nat) -> (b: Nat) -> (n: Nat) -> Option (Fin n)
+  fin-backward-target a b n = if b == a && a < n then Some (Fin b (by simp)) else None
+
+  fin-forward-target: (a: Nat) -> (b: Nat) -> (n: Nat) -> Option (Fin n)
+  fin-forward-target a b n = if a == b && a < n then Some (Fin b (by simp)) else None
+
+  fin-chain: (a: Nat) -> (b: Nat) -> (c: Nat) -> (n: Nat) -> Option (Fin n)
+  fin-chain a b c n = if b == a && c == b && c < n then Some (Fin a (by simp)) else None
+
+  fin-diamond: (a: Nat) -> (b: Nat) -> (c: Nat) -> (n: Nat) -> Option (Fin n)
+  fin-diamond a b c n = if c == a && c == b && b < n then Some (Fin a (by simp)) else None
+
+  proof trans-fwd: (a: Nat) -> (b: Nat) -> (c: Nat) -> (hab: Eq a b) -> (hbc: Eq b c) -> Eq a c
+  trans-fwd a b c hab hbc = by simp
+
+  proof trans-rev: (a: Nat) -> (b: Nat) -> (c: Nat) -> (hab: Eq a b) -> (hbc: Eq b c) -> Eq c a
+  trans-rev a b c hab hbc = by simp
+
+  proof diamond-eq: (a: Nat) -> (b: Nat) -> (c: Nat) -> (hca: Eq c a) -> (hcb: Eq c b) -> Eq a b
+  diamond-eq a b c hca hcb = by simp
+
+  proof cycle-terminates: (a: Nat) -> (b: Nat) -> (c: Nat) -> (n: Nat) -> (h1: a == b) -> (h2: b == c) -> (h3: c == a) -> (h4: a < n) -> c < n
+  cycle-terminates a b c n h1 h2 h3 h4 = by simp
+
+  proof congr-nonlinear: (a: Nat) -> (b: Nat) -> (c: Nat) -> (h: b == a) -> Eq (a * c) (b * c)
+  congr-nonlinear a b c h = by simp
+
+  proof congr-poly: (a: Nat) -> (b: Nat) -> (h: b == a) -> Eq ((a + 1) * (a + 1)) ((b + 1) * (b + 1))
+  congr-poly a b h = by simp
+
+  proof congr-sum-rule: (a: Nat) -> (b: Nat) -> (c: Nat) -> (n: Nat) -> (h1: a + b == c) -> (h2: c < n) -> (b + a) + 0 < n
+  congr-sum-rule a b c n h1 h2 = by simp
+
+  proof subgoal-conj: (a: Nat) -> (b: Nat) -> (n: Nat) -> (h1: b == a) -> (h2: b < n) -> (a < n) && (Eq a b)
+  subgoal-conj a b n h1 h2 = by simp
+
+  proof subgoal-disj-l: (a: Nat) -> (n: Nat) -> (h: a < n) -> (a < n) || (a == 0)
+  subgoal-disj-l a n h = by simp
+
+  proof subgoal-disj-r: (a: Nat) -> (n: Nat) -> (h: a < n) -> (a == 0) || (a < n)
+  subgoal-disj-r a n h = by simp
+
+  proof generic-eq-chain: forall a. (x: a) -> (y: a) -> (z: a) -> (hxy: Eq x y) -> (hyz: Eq y z) -> Eq z x
+  generic-eq-chain x y z hxy hyz = by simp

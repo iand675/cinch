@@ -1,0 +1,268 @@
+
+import data/bool
+import data/bytes
+import data/core
+import data/machine
+import data/string
+import engine/types
+import net/http/types
+import net/http/hpack/static-table
+import net/http/hpack/huffman
+import net/http/hpack/codec
+import prim/atomic
+
+write-str-loop: Bytes -> I64 -> I64 -> I64 -> [MVar] U32
+write-str-loop b i n dst =
+  if 0 <= i && i < bytes-len-i64 b && lt-i64 i n then
+    let _ = raw-store-u8 (wrapping-add-i64 dst i) (bytes-get-u8-at b i) in
+    write-str-loop b (wrapping-add-i64 i 1) n dst
+  else wrapping-i64-to-u32 n
+
+write-str: I64 -> String -> [MVar] U32
+write-str dst s =
+  let b = string-to-bytes s in
+  write-str-loop b 0 (bytes-len-i64 b) dst
+
+dma-eq-bytes: I64 -> I64 -> U32 -> U32 -> [MVar] Bool
+dma-eq-bytes a b i n =
+  if ge-u32 i n then True
+  else if eq-u8 (raw-load-u8 (wrapping-add-i64 a (u32-to-i64 i))) (raw-load-u8 (wrapping-add-i64 b (u32-to-i64 i))) then
+    dma-eq-bytes a b (wrapping-add-u32 i 1) n
+  else False
+
+-- Test every single byte 0x00..0xFF individually + all 256 bytes concatenated + empty
+fill-all256: I64 -> U32 -> [MVar] Unit
+fill-all256 dst i =
+  if ge-u32 i 256 then ()
+  else
+    let _ = raw-store-u8 (wrapping-add-i64 dst (u32-to-i64 i)) (wrapping-u32-to-u8 i) in
+    fill-all256 dst (wrapping-add-u32 i 1)
+
+test-single-bytes: HpackHuffmanTable -> I64 -> I64 -> I64 -> U32 -> [MVar] Bool
+test-single-bytes huff src enc-buf dec-buf sym =
+  if ge-u32 sym 256 then True
+  else
+    let b = wrapping-u32-to-u8 sym in
+    let _ = raw-store-u8 src b in
+    let elen = hpack-huffman-encode-len huff src 1 in
+    let elen-p = hpack-huffman-encode-len-pure src 1 in
+    let er = hpack-huffman-encode-raw huff src 1 enc-buf 16 in
+    let dr = hpack-huffman-decode-raw huff enc-buf er.hr-len dec-buf 16 in
+    let ok = (
+      eq-u32 elen elen-p
+      && eq-u32 er.hr-status huff-ok && eq-u32 er.hr-len elen
+      && eq-u32 dr.hr-status huff-ok && eq-u32 dr.hr-len 1
+      && eq-u8 (raw-load-u8 dec-buf) b) in
+    if ok then test-single-bytes huff src enc-buf dec-buf (wrapping-add-u32 sym 1)
+    else False
+
+test-huffman-all-and-errors: HpackHuffmanTable -> I64 -> [MVar] Int
+test-huffman-all-and-errors huff base =
+  let src = base in
+  let enc-buf = wrapping-add-i64 base 512 in
+  let dec-buf = wrapping-add-i64 base 2048 in
+  -- 1. Empty string round-trip
+  let e0 = hpack-huffman-encode-raw huff src 0 enc-buf 64 in
+  let d0 = hpack-huffman-decode-raw huff enc-buf 0 dec-buf 64 in
+  if not (eq-u32 e0.hr-status huff-ok && eq-u32 e0.hr-len 0 && eq-u32 d0.hr-status huff-ok && eq-u32 d0.hr-len 0) then 20
+  else if not (test-single-bytes huff src enc-buf dec-buf 0) then 21
+  else
+    -- 2. All 256 bytes concatenated round-trip
+    let _ = fill-all256 src 0 in
+    let elen-all = hpack-huffman-encode-len huff src 256 in
+    let er-all = hpack-huffman-encode-raw huff src 256 enc-buf 1024 in
+    let dr-all = hpack-huffman-decode-raw huff enc-buf er-all.hr-len dec-buf 512 in
+    if ne-u32 er-all.hr-status huff-ok then 221
+    else if ne-u32 er-all.hr-len elen-all then 222
+    else if eq-u32 dr-all.hr-status huff-err-eos then 223
+    else if eq-u32 dr-all.hr-status huff-err-padding then 224
+    else if eq-u32 dr-all.hr-status huff-err-buf-overflow then 225
+    else if ne-u32 dr-all.hr-status huff-ok then 226
+    else if ne-u32 dr-all.hr-len 256 then 227
+    else if not (dma-eq-bytes src dec-buf 0 256) then 228
+    else
+      -- 3. Reject EOS symbol (0xFF 0xFF 0xFF 0xFF)
+      let _ = raw-store-u32 enc-buf 4294967295 in
+      let r-eos = hpack-huffman-decode-raw huff enc-buf 4 dec-buf 64 in
+      -- 4. Reject EOS after a valid symbol ('0' = 00000 + 30 ones -> 0x07 0xFF 0xFF 0xFF 0xFF)
+      let _ = raw-store-u8 enc-buf 0x07 in
+      let _ = raw-store-u32 (wrapping-add-i64 enc-buf 1) 4294967295 in
+      let r-eos2 = hpack-huffman-decode-raw huff enc-buf 5 dec-buf 64 in
+      -- 5. Reject non-1 padding ('0' = 00000 + 110 = 0x06, and 00000 + 000 = 0x00)
+      let _ = raw-store-u8 enc-buf 0x06 in
+      let r-pad1 = hpack-huffman-decode-raw huff enc-buf 1 dec-buf 64 in
+      let _ = raw-store-u8 enc-buf 0x00 in
+      let r-pad2 = hpack-huffman-decode-raw huff enc-buf 1 dec-buf 64 in
+      -- 6. Reject padding > 7 bits (single 0xFF = 8 ones, and 0x07 0xFF = '0' + 11 ones)
+      let _ = raw-store-u8 enc-buf 0xFF in
+      let r-pad3 = hpack-huffman-decode-raw huff enc-buf 1 dec-buf 64 in
+      let _ = raw-store-u8 enc-buf 0x07 in
+      let _ = raw-store-u8 (wrapping-add-i64 enc-buf 1) 0xFF in
+      let r-pad4 = hpack-huffman-decode-raw huff enc-buf 2 dec-buf 64 in
+      -- 7. Reject output buffer overflow cleanly
+      let _ = raw-store-u8 enc-buf 0x07 in -- decodes to "0" (1B)
+      let r-ovf = hpack-huffman-decode-raw huff enc-buf 1 dec-buf 0 in
+      if ne-u32 r-eos.hr-status huff-err-eos then 23
+      else if ne-u32 r-eos2.hr-status huff-err-eos then 24
+      else if ne-u32 r-pad1.hr-status huff-err-padding then 25
+      else if ne-u32 r-pad2.hr-status huff-err-padding then 26
+      else if ne-u32 r-pad3.hr-status huff-err-padding then 27
+      else if ne-u32 r-pad4.hr-status huff-err-padding then 28
+      else if ne-u32 r-ovf.hr-status huff-err-buf-overflow then 29
+      else 0
+
+-- Test prefix integer overflow, DoS continuation chain, truncation, and invalid prefix
+fill-byte: I64 -> U32 -> U8 -> U32 -> [MVar] Unit
+fill-byte dst i v n =
+  if ge-u32 i n then ()
+  else
+    let _ = raw-store-u8 (wrapping-add-i64 dst (u32-to-i64 i)) v in
+    fill-byte dst (wrapping-add-u32 i 1) v n
+
+test-int-errors: I64 -> [MVar] Int
+test-int-errors buf =
+  -- Invalid prefix bits 0 and 9
+  let r0 = hpack-decode-int-raw buf 0 4 0 in
+  let r9 = hpack-decode-int-raw buf 0 4 9 in
+  let w0 = hpack-encode-int-raw buf 0 4 0 0 1 in
+  -- Truncated varint: 0x1F alone, and 0x1F 0x80
+  let _ = raw-store-u8 buf 0x1F in
+  let rt1 = hpack-decode-int-raw buf 0 1 5 in
+  let _ = raw-store-u8 (wrapping-add-i64 buf 1) 0x80 in
+  let rt2 = hpack-decode-int-raw buf 0 2 5 in
+  -- DoS zero-padded overlong continuation: 0x1F followed by 12 x 0x80 + 0x00
+  let _ = fill-byte (wrapping-add-i64 buf 1) 0 0x80 12 in
+  let _ = raw-store-u8 (wrapping-add-i64 buf 13) 0x00 in
+  let rovf1 = hpack-decode-int-raw buf 0 14 5 in
+  -- U64 overflow: 0xFF followed by 10 x 0xFF + 0x01
+  let _ = fill-byte buf 0 0xFF 11 in
+  let _ = raw-store-u8 (wrapping-add-i64 buf 11) 0x01 in
+  let rovf2 = hpack-decode-int-raw buf 0 12 8 in
+  -- U32 cap overflow (valid U64 = 5000000000 > 2^31 - 1)
+  let wbig = hpack-encode-int-raw buf 0 32 5 0 5000000000 in
+  let dbig64 = hpack-decode-int-raw buf 0 wbig.hw-next-pos 5 in
+  let dbig32 = hpack-decode-int-u32-raw buf 0 wbig.hw-next-pos 5 in
+  if ne-u32 r0.hi-status hpack-err-invalid-prefix then 30
+  else if ne-u32 r9.hi-status hpack-err-invalid-prefix then 31
+  else if ne-u32 w0.hw-status hpack-err-invalid-prefix then 32
+  else if ne-u32 rt1.hi-status hpack-err-truncated then 33
+  else if ne-u32 rt2.hi-status hpack-err-truncated then 34
+  else if ne-u32 rovf1.hi-status hpack-err-int-overflow then 35
+  else if ne-u32 rovf2.hi-status hpack-err-int-overflow then 36
+  else if not (eq-u32 wbig.hw-status hpack-ok && eq-u32 dbig64.hi-status hpack-ok && eq-u64 dbig64.hi-value 5000000000) then 37
+  else if ne-u32 dbig32.hi-status hpack-err-int-overflow then 38
+  else 0
+
+-- Test protocol error cases, dynamic table size updates, §4.4 eviction safety, and Never-Indexed policy
+test-codec-errors-and-policy: HpackHuffmanTable -> I64 -> [IO, MVar] Int
+test-codec-errors-and-policy huff base =
+  let wire = base in
+  let hdrs = wrapping-add-i64 base 1024 in
+  let text = wrapping-add-i64 base 2048 in
+  let scratch = wrapping-add-i64 base 4096 in
+  let dec = hpack-decoder-new-with-huff 256 huff in
+  if not (hpack-decoder-valid dec) then 40
+  else
+    -- 1. Index 0 (`0x80`) MUST be rejected
+    let _ = raw-store-u8 wire 0x80 in
+    let r-idx0 = hpack-decode-block dec wire 1 hdrs 16 text 1024 in
+    -- 2. Dynamic index out of range (`0xBE` = index 62 when empty) MUST be rejected
+    let _ = raw-store-u8 wire 0xBE in
+    let r-idx62 = hpack-decode-block dec wire 1 hdrs 16 text 1024 in
+    -- 3. Dynamic table size update > SETTINGS_HEADER_TABLE_SIZE (257 > 256) MUST be rejected
+    let wu = hpack-encode-table-size-update wire 0 64 257 in
+    let r-sz-big = hpack-decode-block dec wire wu.hw-next-pos hdrs 16 text 1024 in
+    -- 4. Dynamic table size update AFTER a header representation (`0x82` then `0x20` = size 0) MUST be rejected
+    let _ = raw-store-u8 wire 0x82 in
+    let wu2 = hpack-encode-table-size-update wire 1 64 0 in
+    let r-sz-after = hpack-decode-block dec wire wu2.hw-next-pos hdrs 16 text 1024 in
+    -- 5. Valid multi-update at start of block (`256 -> 64 -> 128`) followed by `:method: GET`
+    let ua = hpack-encode-table-size-update wire 0 64 64 in
+    let ub = hpack-encode-table-size-update wire ua.hw-next-pos 64 128 in
+    let _ = raw-store-u8 (wrapping-add-i64 wire (u32-to-i64 ub.hw-next-pos)) 0x82 in
+    let r-sz-ok = hpack-decode-block dec wire (wrapping-add-u32 ub.hw-next-pos 1) hdrs 16 text 1024 in
+    let dd = hpack-decoder-dyn-table dec in
+    let sz-after-ok = hpack-dyn-max-size dd in
+    -- 6. RFC 7541 §4.4: Insert entry larger than cur-max-size (128B) clears table without error!
+    let nlen-a = write-str scratch "x-key" in
+    let vlen-a = write-str (wrapping-add-i64 scratch 64) "val" in
+    let _ = hpack-dyn-insert dd scratch nlen-a (wrapping-add-i64 scratch 64) vlen-a in
+    let cnt-before = hpack-dyn-count dd in
+    let _ = fill-byte (wrapping-add-i64 scratch 256) 0 97 120 in -- 120 + 5 + 32 = 157 > 128
+    let ins-big = hpack-dyn-insert dd scratch nlen-a (wrapping-add-i64 scratch 256) 120 in
+    let cnt-after = hpack-dyn-count dd in
+    let _ = hpack-decoder-destroy dec in
+    if ne-u32 r-idx0.hd-status hpack-err-invalid-index then 41
+    else if ne-u32 r-idx62.hd-status hpack-err-invalid-index then 42
+    else if ne-u32 r-sz-big.hd-status hpack-err-table-size-exceeds-limit then 43
+    else if ne-u32 r-sz-after.hd-status hpack-err-table-size-after-header then 44
+    else if not (eq-u32 r-sz-ok.hd-status hpack-ok && eq-u32 r-sz-ok.hd-header-count 1 && eq-u32 sz-after-ok 128) then 45
+    else if not (eq-u32 cnt-before 1 && eq-u32 ins-big hpack-ok && eq-u32 cnt-after 0) then 46
+    else
+      -- 7. Automatic high-entropy Never-Indexed policy test (`hpack-mode-auto`)
+      --    + encoder multi-resize min+max emission test!
+      let enc = hpack-encoder-new-with-huff 4096 hpack-str-auto huff in
+      if not (hpack-encoder-valid enc) then 47
+      else
+        let dec2 = hpack-decoder-new-with-huff 4096 huff in
+        if not (hpack-decoder-valid dec2) then
+          let _ = hpack-encoder-destroy enc in
+          48
+        else
+          -- Trigger two resizes before emitting block: 4096 -> 128 -> 512
+          let rs1 = hpack-encoder-set-max-table-size enc 128 in
+          let rs2 = hpack-encoder-set-max-table-size enc 512 in
+          -- Encode all 4 sensitive headers in `hpack-mode-auto`
+          let n1 = write-str scratch "authorization" in
+          let v1 = write-str (wrapping-add-i64 scratch 64) "Bearer secret-jwt-token" in
+          let w1 = hpack-encode-header enc scratch n1 (wrapping-add-i64 scratch 64) v1 wire 0 512 in
+          let n2 = write-str scratch "cookie" in
+          let v2 = write-str (wrapping-add-i64 scratch 64) "sid=deadbeef" in
+          let w2 = hpack-encode-header enc scratch n2 (wrapping-add-i64 scratch 64) v2 wire w1.hw-next-pos 512 in
+          let n3 = write-str scratch "set-cookie" in
+          let v3 = write-str (wrapping-add-i64 scratch 64) "sid=cafebabe; HttpOnly" in
+          let w3 = hpack-encode-header enc scratch n3 (wrapping-add-i64 scratch 64) v3 wire w2.hw-next-pos 512 in
+          let n4 = write-str scratch "proxy-authorization" in
+          let v4 = write-str (wrapping-add-i64 scratch 64) "Basic dXNlcjpwYXNz" in
+          let w4 = hpack-encode-header enc scratch n4 (wrapping-add-i64 scratch 64) v4 wire w3.hw-next-pos 512 in
+          -- Decode block and verify:
+          --   * Decoder dynamic table max-size updated to 512
+          --   * ZERO sensitive headers inserted into encoder OR decoder dynamic table!
+          --   * ALL 4 decoded headers carry `hpack-flag-never-indexed`!
+          let dr = hpack-decode-block dec2 wire w4.hw-next-pos hdrs 16 text 1024 in
+          let h0 = hpack-header-read-at hdrs 0 in
+          let h1 = hpack-header-read-at hdrs 1 in
+          let h2 = hpack-header-read-at hdrs 2 in
+          let h3 = hpack-header-read-at hdrs 3 in
+          let enc-cnt = hpack-dyn-count (hpack-encoder-dyn-table enc) in
+          let dec-cnt = hpack-dyn-count (hpack-decoder-dyn-table dec2) in
+          let dec-max = hpack-dyn-max-size (hpack-decoder-dyn-table dec2) in
+          let _ = hpack-decoder-destroy dec2 in
+          let _ = hpack-encoder-destroy enc in
+          if not (eq-u32 rs1 hpack-ok && eq-u32 rs2 hpack-ok) then 49
+          else if not (eq-u32 w4.hw-status hpack-ok && eq-u32 dr.hd-status hpack-ok && eq-u32 dr.hd-header-count 4) then 50
+          else if not (eq-u32 enc-cnt 0 && eq-u32 dec-cnt 0 && eq-u32 dec-max 512) then 51
+          else if not (
+            eq-u8 h0.hh-known hdr-authorization && eq-u8 h0.hh-flags hpack-flag-never-indexed
+            && eq-u8 h1.hh-known hdr-cookie && eq-u8 h1.hh-flags hpack-flag-never-indexed
+            && eq-u8 h2.hh-known hdr-set-cookie && eq-u8 h2.hh-flags hpack-flag-never-indexed
+            && eq-u8 h3.hh-known hdr-proxy-authorization && eq-u8 h3.hh-flags hpack-flag-never-indexed) then 52
+          else 0
+
+main: [IO, MVar] Int
+main =
+  let huff = hpack-huffman-table-new () in
+  if not (hpack-huffman-table-valid huff) then 1
+  else
+    let slab = engine-dma-alloc 8192 4096 in
+    if eq-u64 slab 0 then
+      let _ = hpack-huffman-table-destroy huff in
+      2
+    else
+      let base = wrapping-u64-to-i64 slab in
+      let r1 = test-huffman-all-and-errors huff base in
+      let r2 = if r1 /= 0 then r1 else test-int-errors base in
+      let r3 = if r2 /= 0 then r2 else test-codec-errors-and-policy huff base in
+      let _ = engine-dma-free slab 8192 in
+      let _ = hpack-huffman-table-destroy huff in
+      r3

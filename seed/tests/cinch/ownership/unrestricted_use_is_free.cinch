@@ -1,0 +1,6 @@
+
+twice: Nat %many -> Nat
+twice x = x + x
+
+main: Int
+main = if twice 3 == 6 then 0 else 1

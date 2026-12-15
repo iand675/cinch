@@ -1,0 +1,6 @@
+same: (value: Nat) -> Eq value value
+same value = refl
+wrong: Eq True True
+wrong = same True
+main: Int
+main = 42

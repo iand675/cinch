@@ -1,0 +1,119 @@
+
+import data/bool
+import data/machine
+import data/result
+import engine/types
+import engine/reactor/darwin
+import prim/atomic
+
+-- | Receive one UDP datagram on `fd`, polling kqueue on `EAGAIN`. Zero allocs.
+udp-recv-wait: DarwinReactor -> Fd -> I64 -> U32 -> I64 -> I64 -> I64 -> U32 -> [IO, MVar] I32
+udp-recv-wait rx fd buf len src-addr src-len-addr cqe-buf budget =
+  if eq-u32 budget 0 then -60
+  else
+    let nr = darwin-udp-recvfrom-dma fd buf len src-addr src-len-addr in
+    if gt-i32 nr 0 then nr
+    else if eq-i32 nr -35 || eq-i32 nr -4 then
+      let _ = darwin-reactor-poll rx 100000000 cqe-buf 16 in
+      udp-recv-wait rx fd buf len src-addr src-len-addr cqe-buf (wrapping-sub-u32 budget 1)
+    else nr
+
+-- | Run `limit` UDP loopback ping-pong exchanges with zero heap allocations.
+udp-loop: DarwinReactor -> Fd -> Fd -> U16 -> U16 -> I64 -> U64 -> U64 -> [IO, MVar] I32
+udp-loop rx fd-a fd-b port-a port-b slab iter limit =
+  if ge-u64 iter limit then 0
+  else
+    -- Slab layout:
+    --   +0   : tx payload (32B)
+    --   +64  : rx payload (32B)
+    --   +128 : dst-b sockaddr_in (16B)
+    --   +160 : dst-a sockaddr_in (16B)
+    --   +192 : src sockaddr_in (16B)
+    --   +224 : src-len (4B)
+    --   +512 : cqe-buf (256B)
+    let tx-buf = slab in
+    let rx-buf = wrapping-add-i64 slab 64 in
+    let dst-b = wrapping-add-i64 slab 128 in
+    let dst-a = wrapping-add-i64 slab 160 in
+    let src-sa = wrapping-add-i64 slab 192 in
+    let src-len = wrapping-add-i64 slab 224 in
+    let cqe-buf = wrapping-add-i64 slab 512 in
+    let tag = bit-xor-u64 (wrapping-mul-u64 iter 0x517CC1B727220A95) 0xDEADBEEFCAFEBABE in
+    let _w0 = raw-store-u64 tx-buf iter in
+    let _w1 = raw-store-u64 (wrapping-add-i64 tx-buf 8) tag in
+    let _w2 = raw-store-u64 (wrapping-add-i64 tx-buf 16) (wrapping-add-u64 iter 77) in
+    let _w3 = raw-store-u64 (wrapping-add-i64 tx-buf 24) (bit-not-u64 tag) in
+    let ns1 = darwin-udp-sendto-dma fd-a tx-buf 32 dst-b in
+    if ne-i32 ns1 32 then 40
+    else
+      let nr1 = udp-recv-wait rx fd-b rx-buf 32 src-sa src-len cqe-buf 64 in
+      if ne-i32 nr1 32 then 41
+      else if ne-u64 (raw-load-u64 rx-buf) iter || ne-u64 (raw-load-u64 (wrapping-add-i64 rx-buf 8)) tag then 42
+      else if ne-u32 (darwin-sockaddr-read-ip-dma src-sa) ipv4-loopback || ne-u16 (darwin-sockaddr-read-port-dma src-sa) port-a then 43
+      else
+        -- Echo back from B to A
+        let ns2 = darwin-udp-sendto-dma fd-b rx-buf 32 dst-a in
+        if ne-i32 ns2 32 then 44
+        else
+          let nr2 = udp-recv-wait rx fd-a rx-buf 32 src-sa src-len cqe-buf 64 in
+          if ne-i32 nr2 32 then 45
+          else if ne-u64 (raw-load-u64 rx-buf) iter || ne-u64 (raw-load-u64 (wrapping-add-i64 rx-buf 24)) (bit-not-u64 tag) then 46
+          else if ne-u16 (darwin-sockaddr-read-port-dma src-sa) port-b then 47
+          else udp-loop rx fd-a fd-b port-a port-b slab (wrapping-add-u64 iter 1) limit
+
+main: [IO, MVar] Int
+main =
+  case darwin-reactor-new 128 of
+    Err _ -> 1
+    Ok rx ->
+      let slab-u64 = engine-dma-alloc 4096 4096 in
+      if eq-u64 slab-u64 0 then
+        let _ = darwin-reactor-destroy rx in 2
+      else
+        let slab = wrapping-u64-to-i64 slab-u64 in
+        let dst-b = wrapping-add-i64 slab 128 in
+        let dst-a = wrapping-add-i64 slab 160 in
+        let cqe-buf = wrapping-add-i64 slab 512 in
+        case darwin-udp-bind-reuseport 0 of
+          Err _ ->
+            let _ = engine-dma-free slab-u64 4096 in
+            let _ = darwin-reactor-destroy rx in 3
+          Ok (fd-a, port-a) ->
+            case darwin-udp-bind-reuseport 0 of
+              Err _ ->
+                let _ = darwin-close-fd fd-a in
+                let _ = engine-dma-free slab-u64 4096 in
+                let _ = darwin-reactor-destroy rx in 4
+              Ok (fd-b, port-b) ->
+                -- Verify SO_REUSEPORT allows a second UDP socket bound to the exact same port!
+                case darwin-udp-bind-reuseport port-a of
+                  Err _ ->
+                    let _ = darwin-close-fd fd-b in
+                    let _ = darwin-close-fd fd-a in
+                    let _ = engine-dma-free slab-u64 4096 in
+                    let _ = darwin-reactor-destroy rx in 5
+                  Ok (fd-reuse, port-reuse) ->
+                    let _cl-reuse = darwin-close-fd fd-reuse in
+                    if ne-u16 port-reuse port-a then
+                      let _ = darwin-close-fd fd-b in
+                      let _ = darwin-close-fd fd-a in
+                      let _ = engine-dma-free slab-u64 4096 in
+                      let _ = darwin-reactor-destroy rx in 6
+                    else
+                      let _sa1 = darwin-sockaddr-write-dma dst-b ipv4-loopback port-b in
+                      let _sa2 = darwin-sockaddr-write-dma dst-a ipv4-loopback port-a in
+                      let _a1 = darwin-reactor-arm-read rx fd-a (io-token-pack op-code-recv-msg 1 1) in
+                      let _a2 = darwin-reactor-arm-read rx fd-b (io-token-pack op-code-recv-msg 1 2) in
+                      let _p0 = darwin-reactor-poll rx 0 cqe-buf 16 in
+                      let _rst = engine-thread-counters-reset () in
+                      let rc = udp-loop rx fd-a fd-b port-a port-b slab 0 64 in
+                      let allocs = engine-thread-alloc-count () in
+                      let atomic-rcs = engine-thread-atomic-rc-count () in
+                      let _c1 = darwin-close-fd fd-b in
+                      let _c2 = darwin-close-fd fd-a in
+                      let _f = engine-dma-free slab-u64 4096 in
+                      let _d = darwin-reactor-destroy rx in
+                      if ne-i32 rc 0 then int-from-i64 (i32-to-i64 rc)
+                      else if ne-u64 allocs 0 then 20
+                      else if ne-u64 atomic-rcs 0 then 21
+                      else 0

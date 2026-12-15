@@ -1,0 +1,15 @@
+
+signature Div a
+  div-m: a -> Unit
+
+data T | T0: T
+
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+instance Div_T: Div T
+  div-m _ = spin ()
+
+main: [IO r] Int
+main = with-background (let _ = div-m T0 in ()) 0

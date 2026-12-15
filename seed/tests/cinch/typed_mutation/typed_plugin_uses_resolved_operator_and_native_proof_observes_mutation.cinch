@@ -1,0 +1,11 @@
+
+import data/bool
+import data/machine
+import TypedPlugins as Native
+#[check_mutations(mutators = [Native/drop-right])]
+bump: U8 -> U8
+bump x = wrapping-add-u8 x 1
+proof bump-changes: (x: U8) -> Eq (ne-u8 (bump x) x) True
+bump-changes x = by bv_decide
+main: Unit -> Int
+main _ = 0

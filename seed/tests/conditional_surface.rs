@@ -182,17 +182,7 @@ fn a_false_conditional_import_is_not_a_module_dependency() {
 
 #[test]
 fn a_false_conditional_declaration_is_absent_from_the_interface() {
-    let src = r#"
-
-when os linux platform-word: I64
-when os linux platform-word = 1
-
-when os darwin darwin-word: I64
-when os darwin darwin-word = 2
-
-main: [IO r] Int
-main = 0
-"#;
+    let src = common::cinch_corpus::source("conditional_surface", "a_false_conditional_declaration_is_absent_from_the_interface");
     let ifaces = check_source_interfaces_profile(src, "<test>", &profile(DARWIN))
         .expect("the darwin view checks");
     let main = iface_of(&ifaces, "Main");
@@ -223,36 +213,14 @@ main = 0
 fn a_false_conditional_declaration_is_absent_from_code_generation() {
     // A false declaration is not a name at all, so a use of it does not
     // resolve: the body never reaches code generation.
-    let src = r#"
-
-when os linux platform-word: I64
-when os linux platform-word = 1
-
-probe: Unit -> I64
-probe u = platform-word
-
-main: [IO r] Int
-main = 0
-"#;
+    let src = common::cinch_corpus::source("conditional_surface", "a_false_conditional_declaration_is_absent_from_code_generation");
     expect_err("absent declaration", src, DARWIN, &["platform-word"]);
     check_at("present declaration", src, LINUX).expect("the Linux view defines it");
 }
 
 #[test]
 fn two_definitions_with_disjoint_conditions_select_one() {
-    let src = r#"
-
-when os darwin word: I64
-when os darwin word = 1
-
-when os linux word: I64
-when os linux word = 2
-
-export word
-
-main: [IO r] Int
-main = 0
-"#;
+    let src = common::cinch_corpus::source("conditional_surface", "two_definitions_with_disjoint_conditions_select_one");
     let ifaces = check_source_interfaces_profile(src, "<test>", &profile(DARWIN))
         .expect("the darwin view checks");
     let names = iface_values(iface_of(&ifaces, "Main"));
@@ -269,17 +237,7 @@ fn two_definitions_whose_conditions_overlap_are_refused() {
     // `os darwin` and `arch aarch64` can hold together, so this target
     // would have two definitions of `word`. The error names both
     // conditions and the atom they share.
-    let src = r#"
-
-when os darwin word: I64
-when os darwin word = 1
-
-when os darwin when arch aarch64 word: I64
-when os darwin when arch aarch64 word = 2
-
-main: [IO r] Int
-main = 0
-"#;
+    let src = common::cinch_corpus::source("conditional_surface", "two_definitions_whose_conditions_overlap_are_refused");
     expect_err(
         "overlapping conditions",
         src,
@@ -298,16 +256,7 @@ fn a_multi_clause_definition_is_one_definition() {
     // The clauses of one name share a condition, so they are one
     // definition: comparing clause against clause refused every ordinary
     // multi-clause function, which is the regression this pins.
-    let src = r#"
-
-word: Bool -> I64
-word True = 1
-word False = 2
-word flag = 3
-
-main: [IO r] Int
-main = if eq-i64 (word False) 2 then 0 else 1
-"#;
+    let src = common::cinch_corpus::source("conditional_surface", "a_multi_clause_definition_is_one_definition");
     check_at("multi-clause definition", src, DARWIN).expect("the clauses are one definition");
 }
 
@@ -315,17 +264,7 @@ main = if eq-i64 (word False) 2 then 0 else 1
 fn a_conditional_definition_may_not_overlap_a_plain_one() {
     // The plain definition holds on every target, so no profile leaves
     // room for the conditional one.
-    let src = r#"
-
-word: I64
-word = 1
-
-when os darwin word: I64
-when os darwin word = 2
-
-main: [IO r] Int
-main = 0
-"#;
+    let src = common::cinch_corpus::source("conditional_surface", "a_conditional_definition_may_not_overlap_a_plain_one");
     expect_err(
         "plain against conditional",
         src,
@@ -340,14 +279,7 @@ main = 0
 
 #[test]
 fn the_interface_records_only_the_selected_import() {
-    let src = r#"
-
-import prim/sys/darwin
-import prim/sys/linux
-
-main: [IO r] Int
-main = 0
-"#;
+    let src = common::cinch_corpus::source("conditional_surface", "the_interface_records_only_the_selected_import");
     let ifaces = check_source_interfaces_profile(src, "<test>", &profile(DARWIN))
         .expect("the darwin view checks");
     let imports = iface_imports(iface_of(&ifaces, "Main"));
@@ -587,20 +519,7 @@ fn other_arch_triple() -> String {
 /// system, plus the entry source that imports it.
 fn host_gated_project(tag: &str, main: &str) -> std::path::PathBuf {
     let os = host().os;
-    let manifest = format!(
-        r#"schema = 2
-name = "acme/app"
-version = "0.1.0"
-
-[[modules]]
-name = "Main"
-path = "Main.cinch"
-
-[[select]]
-when = {{ os = ["{os}"] }}
-modules = [{{ name = "Host.Only", path = "host/Host.cinch" }}]
-"#
-    );
+    let manifest = common::cinch_corpus::fill(&common::cinch_corpus::source("conditional_surface", "host_gated_project"), &[("os", &(os).to_string())]);
     project(
         tag,
         &[
@@ -707,20 +626,7 @@ fn compile_time_code_that_reaches_a_target_only_module_names_the_host_context() 
     // not. Compile-time code runs on the host, so it cannot reach it, and
     // the refusal says so rather than reporting an unknown name.
     let other_arch = if host().arch == "aarch64" { "x86_64" } else { "aarch64" };
-    let manifest = format!(
-        r#"schema = 2
-name = "acme/app"
-version = "0.1.0"
-
-[[modules]]
-name = "Main"
-path = "Main.cinch"
-
-[[select]]
-when = {{ arch = ["{other_arch}"] }}
-modules = [{{ name = "Target.Only", path = "platform/Target.cinch" }}]
-"#
-    );
+    let manifest = common::cinch_corpus::fill(&common::cinch_corpus::source("conditional_surface", "compile_time_code_that_reaches_a_target_only_module_names_the_host_context"), &[("other_arch", &(other_arch).to_string())]);
     let main = "import target/only\n\nstage flavour: Int\nstage flavour = target-flavour\n\nmain: Int\nmain = 0\n";
     let dir = project(
         "target-only",
@@ -757,24 +663,7 @@ fn one_build_selects_different_modules_for_the_host_and_the_target() {
     // target's selection only, because interfaces describe the artifact.
     let os = host().os;
     let other = if os == "darwin" { "linux" } else { "darwin" };
-    let manifest = format!(
-        r#"schema = 2
-name = "acme/frames"
-version = "0.1.0"
-
-[[modules]]
-name = "Main"
-path = "Main.cinch"
-
-[[select]]
-when = {{ os = ["{os}"] }}
-modules = [{{ name = "Frame.Host", path = "host/Frame.cinch" }}]
-
-[[select]]
-when = {{ os = ["{other}"] }}
-modules = [{{ name = "Frame.Cross", path = "cross/Frame.cinch" }}]
-"#
-    );
+    let manifest = common::cinch_corpus::fill(&common::cinch_corpus::source("conditional_surface", "one_build_selects_different_modules_for_the_host_and_the_target"), &[("os", &(os).to_string()), ("other", &(other).to_string())]);
     let main = format!(
         "import frame/host\nimport frame/cross\n\nwhen os {os} main: Int\nwhen os {os} main = frame-name\n\nwhen os {other} main: Int\nwhen os {other} main = frame-name\n"
     );

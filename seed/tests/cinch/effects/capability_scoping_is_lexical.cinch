@@ -1,0 +1,9 @@
+
+act: (io: Runtime r) => Unit -> Int
+act u = 7
+
+forward: (io: Runtime r) => Unit -> Int
+forward u = with (io = io) in with (io = io) in act ()
+
+main: [IO r] Int
+main = forward ()

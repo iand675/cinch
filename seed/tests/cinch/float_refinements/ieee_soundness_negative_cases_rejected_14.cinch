@@ -1,0 +1,6 @@
+
+bad: { r: F64 | Positive r }
+bad = 0.0
+
+main: Int
+main = 0

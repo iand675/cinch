@@ -1,0 +1,16 @@
+
+data Tri
+  | A: Tri
+  | B: Tri
+  | C: Tri
+
+dead: Tri -> Nat
+dead x = case x of
+  #[weight(10)] A -> 1
+  #[weight(290)] y -> let w = nat-add 1 2 in case x of
+    #[weight(10)] A -> 2
+    #[weight(20)] B -> 3
+    #[weight(10)] C -> 4
+
+main: Int
+main = if dead A == 1 then 0 else 1

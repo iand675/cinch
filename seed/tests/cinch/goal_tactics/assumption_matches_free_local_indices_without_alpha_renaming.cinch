@@ -1,0 +1,5 @@
+
+  unsafe: (i: Nat) -> Nat -> (n: Nat) -> Option (Fin n)
+  unsafe i j n = case decide ({{fact}}) of
+    Yes bound -> Some (Fin i (Proof.search "assumption"))
+    No _ -> None

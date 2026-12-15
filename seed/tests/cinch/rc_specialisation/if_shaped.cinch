@@ -1,0 +1,18 @@
+
+import data/list
+
+rebuild: List Int -> List Int
+rebuild xs = case xs of
+  Nil -> Nil
+  Cons y ys -> if y == 0 then Cons 1 (rebuild ys) else Cons y (rebuild ys)
+
+build: Int -> List Int -> List Int
+build n acc = if n == 0 then acc else build (n - 1) (Cons n acc)
+
+count: List Int -> Int
+count xs = case xs of
+  Nil -> 0
+  Cons _ t -> 1 + count t
+
+main: Int
+main = if count (rebuild (build 1000 Nil)) == 1000 then 0 else 1

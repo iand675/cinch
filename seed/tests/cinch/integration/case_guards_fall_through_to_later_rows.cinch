@@ -1,0 +1,25 @@
+
+grade: Int -> Int
+grade n = case n of
+  x | x > 90 -> 1
+  x | x > 80 -> 2
+  x -> 3
+
+pickFirst: Int -> Int -> Int
+pickFirst a b = case (a, b) of
+  (x, y) | x > y -> x
+  (x, y) | y > x -> y
+  (x, y) -> 0
+
+onlyBig: List Int -> Int
+onlyBig xs = case xs of
+  Cons x rest | x > 10 -> x
+  Cons x rest -> onlyBig rest
+  Nil -> -1
+
+main: Int
+main = if grade 95 == 1 && grade 85 == 2 && grade 10 == 3
+          && pickFirst 3 4 == 4 && pickFirst 4 3 == 4 && pickFirst 2 2 == 0
+          && onlyBig (Cons 1 (Cons 2 (Cons 55 Nil))) == 55
+          && onlyBig (Cons 1 Nil) == -1
+       then 0 else 1

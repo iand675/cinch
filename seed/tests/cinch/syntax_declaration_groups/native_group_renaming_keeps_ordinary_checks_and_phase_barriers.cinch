@@ -1,0 +1,7 @@
+macro family: Name -> Declarations
+macro family tag = Syntax.renameDeclarations (sym-to-name 'Packet) tag
+  (quoteDecls where { record Packet where { payload: Int } })
+generate do
+  emit (family!(Envelope))
+main: Int
+main = (Envelope {payload = True}).payload

@@ -1,0 +1,5 @@
+export both
+both: (forall a. a -> a) -> (I64, Bool) -> (I64, Bool)
+both f p = case p of (n, b) -> (f n, f b)
+main: Int
+main = 0

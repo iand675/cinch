@@ -1,0 +1,8 @@
+
+  foreign import ccall "cinch.runtime.arrayReplicate" fill: forall element. Nat -> element -> Array element
+  foreign import ccall "cinch.runtime.arrayGet" at: forall element. Array element -> Nat -> Option element
+  use: forall a. (Array a -> Nat -> Option a) -> Array a -> Nat -> Option a
+  use reader xs i = reader xs i
+  main: Int
+  main = if same (use at (fill 2 (42: Int)) 1) 42
+    && array-length (array-tabulate 5 (\n -> n + 1)) == 5 then 0 else 1

@@ -1,0 +1,7 @@
+
+  #[simp]
+  proof nat-nonneg: (x: Nat) -> x >= 0
+  nat-nonneg x = by omega
+
+  proof bad-int-nonneg: (y: Int) -> y >= 0
+  bad-int-nonneg y = by simp

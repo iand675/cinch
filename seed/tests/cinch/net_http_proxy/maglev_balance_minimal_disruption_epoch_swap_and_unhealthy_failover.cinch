@@ -1,0 +1,168 @@
+
+import data/bool
+import data/bytes
+import data/machine
+import data/nat
+import data/string
+import engine/types
+import net/http/proxy/maglev
+import prim/atomic
+import text/show
+
+foreign import ccall "write" c-write-stdout: I32 -> I64 -> I64 -> [IO] I64
+
+print-str: String -> [IO] Unit
+print-str s =
+  let b = string-to-bytes s in
+  let _0 = c-write-stdout 1 (bytes-data b) (bytes-len-i64 b) in
+  case bytes-len b of
+    _ -> ()
+
+init-backends16: MaglevTable -> U32 -> U32 -> [MVar] Unit
+init-backends16 tbl i skip-id =
+  if ge-u32 i 16 then ()
+  else
+    let active = ne-u32 i skip-id in
+    -- Stable 64-bit backend identity key (e.g. IP:port hash)
+    let key = wrapping-add-u64 0x0A00000100001F90 (wrapping-mul-u64 (u32-to-u64 i) 0x10001) in
+    let _0 = maglev-set-backend tbl (wrapping-u32-to-u16 i) key 1 active in
+    init-backends16 tbl (wrapping-add-u32 i 1) skip-id
+
+-- Count per-backend hits across `n-keys` keys (`use-hash`: True = hashed keys, False = table slots 0..M-1)
+-- into `counts-addr[16 * 4B]` and record primary assignment into `assign-addr[n-keys * 2B]`.
+measure-distribution: MaglevTable -> I64 -> I64 -> U32 -> U32 -> Bool -> [MVar] Unit
+measure-distribution tbl counts-addr assign-addr i n-keys use-hash =
+  if ge-u32 i n-keys then ()
+  else
+    let kh = if use-hash then maglev-hash-key (u32-to-u64 i) else u32-to-u64 i in
+    let bid = maglev-lookup tbl kh in
+    let c-slot = wrapping-add-i64 counts-addr (wrapping-shl-i64 (u16-to-i64 bid) 2) in
+    let _0 = raw-store-u32 c-slot (wrapping-add-u32 (raw-load-u32 c-slot) 1) in
+    let _w = (
+      if ne-i64 assign-addr 0 then
+        let a-slot = wrapping-add-i64 assign-addr (wrapping-shl-i64 (u32-to-i64 i) 1) in
+        let _1 = raw-store-u8 a-slot (wrapping-u16-to-u8 bid) in
+        raw-store-u8 (wrapping-add-i64 a-slot 1) (wrapping-u16-to-u8 (wrapping-shr-u16 bid 8))
+      else ()) in
+    measure-distribution tbl counts-addr assign-addr (wrapping-add-u32 i 1) n-keys use-hash
+
+zero-counts16: I64 -> U32 -> [MVar] Unit
+zero-counts16 counts-addr i =
+  if ge-u32 i 16 then ()
+  else
+    let _0 = raw-store-u32 (wrapping-add-i64 counts-addr (wrapping-shl-i64 (u32-to-i64 i) 2)) 0 in
+    zero-counts16 counts-addr (wrapping-add-u32 i 1)
+
+-- Compute max absolute deviation from `ideal` across 16 backends.
+max-dev16: I64 -> U32 -> U32 -> U32 -> [MVar] U32
+max-dev16 counts-addr i ideal best =
+  if ge-u32 i 16 then best
+  else
+    let c = raw-load-u32 (wrapping-add-i64 counts-addr (wrapping-shl-i64 (u32-to-i64 i) 2)) in
+    let diff = if ge-u32 c ideal then wrapping-sub-u32 c ideal else wrapping-sub-u32 ideal c in
+    let next-best = if gt-u32 diff best then diff else best in
+    max-dev16 counts-addr (wrapping-add-u32 i 1) ideal next-best
+
+-- Count how many of `n-keys` changed backend after removing backend #7.
+count-remaps: MaglevTable -> I64 -> U32 -> U32 -> U32 -> [MVar] U32
+count-remaps tbl assign-addr i n-keys remaps =
+  if ge-u32 i n-keys then remaps
+  else
+    let kh = maglev-hash-key (u32-to-u64 i) in
+    let new-bid = maglev-lookup tbl kh in
+    let a-slot = wrapping-add-i64 assign-addr (wrapping-shl-i64 (u32-to-i64 i) 1) in
+    let lo = u8-to-u16 (raw-load-u8 a-slot) in
+    let hi = u8-to-u16 (raw-load-u8 (wrapping-add-i64 a-slot 1)) in
+    let old-bid = bit-or-u16 lo (wrapping-shl-u16 hi 8) in
+    let next-r = if ne-u16 new-bid old-bid then wrapping-add-u32 remaps 1 else remaps in
+    count-remaps tbl assign-addr (wrapping-add-u32 i 1) n-keys next-r
+
+-- Verify unhealthy backends (e.g. 0, 3, 7) are NEVER returned by `maglev-lookup-healthy`.
+check-no-unhealthy: MaglevTable -> U32 -> U32 -> [MVar] Bool
+check-no-unhealthy tbl i n =
+  if ge-u32 i n then True
+  else
+    let kh = maglev-hash-key (u32-to-u64 i) in
+    let bid = maglev-lookup-healthy tbl kh in
+    if eq-u16 bid 0 || eq-u16 bid 3 || eq-u16 bid 7 || eq-u16 bid maglev-empty-slot then False
+    else check-no-unhealthy tbl (wrapping-add-u32 i 1) n
+
+-- Verify weighted table (backend 0 weight 3, backend 1 weight 1) routes ~75% to backend 0.
+count-weighted-b0: MaglevTable -> U32 -> U32 -> U32 -> [MVar] U32
+count-weighted-b0 tbl i n hits =
+  if ge-u32 i n then hits
+  else
+    let bid = maglev-lookup tbl (maglev-hash-key (u32-to-u64 i)) in
+    let next = if eq-u16 bid 0 then wrapping-add-u32 hits 1 else hits in
+    count-weighted-b0 tbl (wrapping-add-u32 i 1) n next
+
+main: [IO, MVar] Int
+main =
+  -- 1. Build 16-backend MaglevEpochRouter with prime M = 65537
+  let rtr = maglev-router-new maglev-default-size 32 in
+  if not (maglev-router-valid rtr) then 1
+  else
+    let scratch = engine-dma-alloc 262144 4096 in
+    if eq-u64 scratch 0 then
+      let _ = maglev-router-destroy rtr in 2
+    else
+      let counts-addr = wrapping-u64-to-i64 scratch in
+      let assign-addr = wrapping-add-i64 counts-addr 4096 in
+      let t0 = maglev-router-active-table rtr in
+      let _i0 = init-backends16 t0 0 99 in
+      let pop0 = maglev-rebuild t0 in
+      -- A. Exact Maglev table slot balance across all M = 65537 slots (ideal = 4096, max_dev <= 1!)
+      let _m-tbl = measure-distribution t0 counts-addr 0 0 maglev-default-size False in
+      let tbl-max-dev = max-dev16 counts-addr 0 4096 0 in
+      let tbl-dev-bps = div-u32 (wrapping-mul-u32 tbl-max-dev 10000) 4096 in
+      -- B. Hashed-key balance across 200,000 keys (ideal = 12500/backend; require < 3% deviation)
+      let _zc = zero-counts16 counts-addr 0 in
+      let _m-hash = measure-distribution t0 counts-addr 0 0 200000 True in
+      let hash-max-dev = max-dev16 counts-addr 0 12500 0 in
+      let hash-dev-bps = div-u32 (wrapping-mul-u32 hash-max-dev 10000) 12500 in
+      -- C. Record 65,536 hashed-key assignments, remove backend #7, atomic epoch swap & measure disruption!
+      let _zc2 = zero-counts16 counts-addr 0 in
+      let n-keys = (65536: U32) in
+      let _m = measure-distribution t0 counts-addr assign-addr 0 n-keys True in
+      let t1 = maglev-router-standby-table rtr in
+      let _i1 = init-backends16 t1 0 7 in
+      let pop1 = maglev-rebuild t1 in
+      let ep-before = maglev-router-epoch rtr in
+      let ep-after = maglev-router-swap rtr in
+      let active-after = maglev-router-active-table rtr in
+      let remaps = count-remaps active-after assign-addr 0 n-keys 0 in
+      -- Disruption basis points (out of 10000): ideal 1/16 = 625 bps (6.25%), require < 1000 bps (10%).
+      let disrupt-bps = if n-keys /= 0 then div-u32 (wrapping-mul-u32 remaps 10000) n-keys else 10000 in
+      let _p = print-str (string-concat "MAGLEV_STATS pop0=" (string-concat (show (u32-to-nat pop0))
+        (string-concat " pop1=" (string-concat (show (u32-to-nat pop1))
+        (string-concat " tbl_dev_bps=" (string-concat (show (u32-to-nat tbl-dev-bps))
+        (string-concat " hash_dev_bps=" (string-concat (show (u32-to-nat hash-dev-bps))
+        (string-concat " remaps=" (string-concat (show (u32-to-nat remaps))
+        (string-concat " disrupt_bps=" (string-concat (show (u32-to-nat disrupt-bps)) "\n")))))))))))) in
+      -- 2. Verify unhealthy failover on active table (mark backends 0, 3, 7 unhealthy)
+      let _h0 = maglev-backend-set-health active-after 0 False in
+      let _h3 = maglev-backend-set-health active-after 3 False in
+      let _h7 = maglev-backend-set-health active-after 7 False in
+      let ok-healthy = check-no-unhealthy active-after 0 10000 in
+      -- Also verify explicit 64-bit mask lookup (only backend 5 healthy: bit 5 = 32)
+      let ok-mask = eq-u16 (maglev-lookup-with-mask active-after 12345 32) 5 in
+      -- 3. Verify weighted Maglev (M = 4099, backend 0 weight 3, backend 1 weight 1 => ~75% / ~25%)
+      let wt = maglev-table-new maglev-size4099 8 in
+      let _w0 = maglev-set-backend wt 0 0x1111222233334444 3 True in
+      let _w1 = maglev-set-backend wt 1 0x5555666677778888 1 True in
+      let wpop = maglev-rebuild wt in
+      let b0-hits = count-weighted-b0 wt 0 4000 0 in
+      -- Expect ~3000 hits (75% of 4000), allow [2850, 3150]
+      let ok-weight = eq-u32 wpop maglev-size4099 && ge-u32 b0-hits 2850 && le-u32 b0-hits 3150 in
+      let _dw = maglev-table-destroy wt in
+      let _fs = engine-dma-free scratch 262144 in
+      let _dr = maglev-router-destroy rtr in
+      if ne-u32 pop0 maglev-default-size then 10
+      else if ne-u32 pop1 maglev-default-size then 11
+      else if ne-u64 ep-before 1 || ne-u64 ep-after 2 then 12
+      else if gt-u32 tbl-max-dev 1 || ge-u32 hash-dev-bps 300 then 13
+      else if ge-u32 disrupt-bps 1000 then 14
+      else if not ok-healthy then 15
+      else if not ok-mask then 16
+      else if not ok-weight then 17
+      else 0

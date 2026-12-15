@@ -1,0 +1,8 @@
+macro declare: Name -> Syntax -> Declarations
+macro declare name fields = Syntax.recordDeclaration name fields
+generate do
+  emit (declare!(Node, {next: Unit -> Node; payload: Int}))
+node: Int -> Node
+node n = Node {next = \u -> node (n + 1), payload = n}
+main: Int
+main = let next = (node 41).next in (next ()).payload

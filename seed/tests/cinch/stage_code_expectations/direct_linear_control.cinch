@@ -1,0 +1,8 @@
+data Resource
+  | Resource: Int -> Resource
+consume: Resource %1 -> Int
+consume resource = case resource of Resource value -> value
+fired: Resource %1 -> Int
+fired resource = consume resource + consume resource
+main: Int
+main = fired (Resource 21)

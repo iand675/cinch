@@ -32,19 +32,7 @@ fn quote(value: &str) -> String {
 fn source_instances_build_checked_dictionaries_from_defining_class_interfaces() {
     use cinch::interface::Iface;
     let producer = common::project("source_instance_classes", &[
-        ("A.cinch", r#"export Echo, echo, PairOps, z-first, a-last, Mapper, make-one, Tick, tick, Value, value
-signature Echo a
-  echo: a -> a
-signature PairOps a
-  z-first: a -> a
-  a-last: forall b. (extra: Echo b) => b -> a -> a
-signature Mapper (f: Type -> Type)
-  make-one: forall a. a -> f a
-signature Tick a
-  tick: (n: Nat) -> a -> a
-signature Value a
-  value: a
-"#),
+        ("A.cinch", common::cinch_corpus::source("bootstrap_source_instances", "source_instances_build_checked_dictionaries_from_defining_class_interfaces")),
         ("Facade.cinch", "import A (Echo, echo, PairOps as Pair, z-first, a-last, Mapper, make-one, Tick, tick, Value, value)\nexport Echo, echo, Pair, z-first, a-last, Mapper, make-one, Tick, tick, Value, value\n"),
         ("Main.cinch", "import Facade\nmain: Int\nmain = 0\n"),
     ]);
@@ -270,20 +258,8 @@ fn source_class_defaults_are_checked_at_the_owner_and_inherited_with_closed_cont
     chain.push(main);
     cinch::interface::verify_chain(&chain).expect("direct checked dependency identities");
 
-    let law_owner = r#"export Reverse, reverse-value
-signature Reverse a
-  reverse-value: a -> a
-  private-reverse: a -> a
-  law involution: (x: a) -> Eq (reverse-value (reverse-value x)) x
-  law private-involution: (x: a) -> Eq (private-reverse (private-reverse x)) x
-"#;
-    let law_client = r#"import LawOwner (Reverse, reverse-value)
-instance ReverseBool: Reverse Bool
-  reverse-value x = if x then False else True
-  private-reverse x = if x then False else True
-main: Int
-main = 0
-"#;
+    let law_owner = common::cinch_corpus::source("bootstrap_source_instances", "source_class_defaults_are_checked_at_the_owner_and_inherited_with_closed_contracts");
+    let law_client = common::cinch_corpus::source("bootstrap_source_instances", "source_class_defaults_are_checked_at_the_owner_and_inherited_with_closed_contracts_2");
     write_manifest(&[]);
     assert_eq!(run(law_owner).status.code(), Some(0), "{}", common::read_output(&dir, "class-default-report.txt"));
     let cinch_owner = common::read_output(&dir, "class-default-interfaces.jsonl").lines()
@@ -318,26 +294,7 @@ main = 0
     }
 
     write_manifest(&[]);
-    let finite_fields = r#"data Ticket
-  | Ticket: Nat -> Ticket
-signature Join a
-  join: a -> a -> a
-  law assoc: (x: a) -> (y: a) -> (z: a) -> Eq (join (join x y) z) (join x (join y z))
-signature Empty a
-  empty-value: a
-  law left-unit: (x: a) -> Eq (join empty-value x) x
-instance JoinTicket: Join Ticket
-  join x y = case x of Ticket a -> case y of Ticket b -> Ticket (a + b)
-instance EmptyTicket: Empty Ticket
-  empty-value = Ticket 0
-data Box a
-  | Box: a -> Box a
-signature Prefer a
-  prefer: a -> a -> a
-  law left-choice: (x: a) -> (y: a) -> Eq (prefer x y) x
-instance PreferBox a: Prefer (Box a)
-  prefer x y = x
-"#;
+    let finite_fields = common::cinch_corpus::source("bootstrap_source_instances", "source_class_defaults_are_checked_at_the_owner_and_inherited_with_closed_contracts_3");
     let report = || common::read_output(&dir, "class-default-report.txt");
     assert_eq!(run(finite_fields).status.code(), Some(0), "{}", report());
     let checked = common::read_output(&dir, "class-default-interfaces.jsonl").lines()
@@ -355,24 +312,7 @@ instance PreferBox a: Prefer (Box a)
         assert!(common::read_output(&dir, "class-default-interfaces.jsonl").is_empty());
     }
 
-    let unsampled = r#"signature Need a
-  support: a -> a
-signature Keep a
-  keep-value: a -> a
-  law identity: (x: a) -> Eq (keep-value x) x
-data Endo a
-  | Endo: (a -> a) -> Endo a
-instance KeepEndo a: Keep (Endo a)
-  keep-value x = x
-instance KeepPair a b: Keep (a, b)
-  keep-value x = x
-data Holder a
-  | Holder: a -> Holder a
-instance KeepHolder a: (needed: Need a) => Keep (Holder a)
-  keep-value x = x
-main: Int
-main = 0
-"#;
+    let unsampled = common::cinch_corpus::source("bootstrap_source_instances", "source_class_defaults_are_checked_at_the_owner_and_inherited_with_closed_contracts_4");
     assert_eq!(run(unsampled).status.code(), Some(0), "{}", report());
     let checked = common::read_output(&dir, "class-default-interfaces.jsonl").lines()
         .map(|line| Iface::from_json(line).unwrap()).find(|iface| iface.module == "Unsampled").unwrap();
@@ -385,12 +325,7 @@ main = 0
     assert!(checked.laws.iter().any(|row| row.status == "not checked (the instance's dictionaries do not resolve)"));
     assert!(checked.laws.iter().any(|row| row.status == "not checked (no samples for the law binder `x :: Unsampled.Endo a`)"));
 
-    let recursive_law = r#"signature Repeat a
-  repeat-value: a -> a
-  law identity: (x: a) -> Eq (repeat-value x) x
-instance RepeatBool: Repeat Bool
-  repeat-value x = repeat-value (repeat-value x)
-"#;
+    let recursive_law = common::cinch_corpus::source("bootstrap_source_instances", "source_class_defaults_are_checked_at_the_owner_and_inherited_with_closed_contracts_5");
     assert_eq!(run(recursive_law).status.code(), Some(0), "{}", report());
     let checked = common::read_output(&dir, "class-default-interfaces.jsonl").lines()
         .map(|line| Iface::from_json(line).unwrap()).find(|iface| iface.module == "RecursiveLaw").unwrap();

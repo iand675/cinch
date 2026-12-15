@@ -1,0 +1,23 @@
+import data/bool
+import data/int
+import data/machine
+
+buggy-backoff-ms: I64 -> I64 -> I32 -> I64
+buggy-backoff-ms base-ms max-ms attempt =
+  let shift = (
+    if lt-i32 attempt 0 then (0: U32)
+    else if gt-i32 attempt 16 then 16
+    else wrapping-i32-to-u32 attempt
+  ) in
+  let raw = wrapping-shl-i64 base-ms shift in
+  if gt-i64 raw max-ms || lt-i64 raw 0 then max-ms else raw
+
+proof buggy-backoff-bounded:
+  (base-ms: I64) -> (max-ms: I64) -> (attempt: I32) ->
+  (h1: Eq (ge-i64 base-ms 0) True) ->
+  (h2: Eq (le-i64 base-ms max-ms) True) ->
+  Eq (ge-i64 (buggy-backoff-ms base-ms max-ms attempt) base-ms) True
+buggy-backoff-bounded base-ms max-ms attempt h1 h2 = by bv_decide
+
+main: Int
+main = 0

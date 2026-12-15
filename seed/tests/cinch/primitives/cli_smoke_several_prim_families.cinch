@@ -1,0 +1,16 @@
+
+main: Int
+main =
+  let scaled = saturating-mul-u8 (wrapping-add-u8 200 100) 12 in
+  if scaled == 255 then
+    case checked-div-i32 (-7) 2 of
+      Some q ->
+        if q == -3 then
+          if feq-f64 (mul-f64 (i64-to-f64 6) (i64-to-f64 7)) 42 then
+            case u32-to-char 97 of
+              Some c -> if char-to-u32 c == 97 then 23 else 3
+              None -> 2
+          else 1
+        else 4
+      None -> 5
+  else 6

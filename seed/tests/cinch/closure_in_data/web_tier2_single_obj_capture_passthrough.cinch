@@ -1,0 +1,15 @@
+data BoxVal
+  | MkBoxVal: I64 -> BoxVal
+add-box: BoxVal -> I64 -> I64
+add-box b acc = case b of
+  MkBoxVal k -> wrapping-add-i64 k acc
+build-ops: I64 -> BoxVal -> List (I64 -> I64)
+build-ops n b =
+  if n == 0 then Nil
+  else Cons (\x -> add-box b x) (build-ops (wrapping-sub-i64 n 1) b)
+apply-all: List (I64 -> I64) -> I64 -> I64
+apply-all fs acc = case fs of
+  Nil -> acc
+  Cons f rest -> apply-all rest (f acc)
+main: Int
+main = int-from-i64 (apply-all (build-ops 3 (MkBoxVal 14)) 0)

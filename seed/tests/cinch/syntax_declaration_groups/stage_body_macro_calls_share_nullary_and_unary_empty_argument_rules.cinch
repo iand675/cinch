@@ -1,0 +1,8 @@
+macro maker: Code Int
+macro maker = [| 42 |]
+stage stored: Code Int
+stage stored = maker!()
+generate do
+  emit (quoteDecls where { answer: Int; answer = $(stored) })
+main: Int
+main = answer

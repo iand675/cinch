@@ -1,0 +1,8 @@
+data Cont a
+  | Cont: (forall r. (a -> r) -> r) -> Cont a
+pure-c: I64 -> Cont I64
+pure-c x = Cont (\k -> k x)
+run: Cont I64 -> I64
+run c = case c of Cont f -> f (\v -> wrapping-add-i64 v 1)
+main: Int
+main = int-from-i64 (run (pure-c 41))

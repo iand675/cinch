@@ -1,0 +1,25 @@
+
+data R
+  | RHere: Nat -> R
+  | RQ: Q -> R
+
+data P
+  | PHere: Nat -> P
+  | PQ: Q -> P
+
+data Q
+  | QNil: Q
+  | QCons: P -> Q
+
+size: P -> Nat
+size p = case p of
+  PHere n -> n
+  PQ q -> sizeQ q
+
+sizeQ: Q -> Nat
+sizeQ q = case q of
+  QNil -> 0
+  QCons p -> size p + 1
+
+main: Int
+main = if size (PQ (QCons (PHere 2))) == 3 then 0 else 1

@@ -1,0 +1,14 @@
+
+
+import effect/clock
+
+stage stamp: Unit -> Code Nat
+stamp u = quoteNat (u32-to-nat (wrapping-u64-to-u32 (clock-wall-ns ())))
+
+generate do
+  emit (quoteDecls where
+    stamped: Nat
+    stamped = $(stamp ()))
+
+main: Int
+main = 0

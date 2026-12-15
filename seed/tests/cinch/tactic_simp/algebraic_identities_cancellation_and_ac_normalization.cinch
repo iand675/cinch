@@ -1,0 +1,60 @@
+
+  proof add-zero-r: (x: Nat) -> Eq (x + 0) x
+  add-zero-r x = by simp
+
+  proof add-zero-l: (x: Nat) -> Eq (0 + x) x
+  add-zero-l x = by simp
+
+  proof sub-zero: (x: Int) -> Eq (x - 0) x
+  sub-zero x = by simp
+
+  proof sub-self: (x: Int) -> Eq (x - x) 0
+  sub-self x = by simp
+
+  proof add-sub-cancel-r: (x: Int) -> (y: Int) -> Eq ((x + y) - y) x
+  add-sub-cancel-r x y = by simp
+
+  proof add-sub-cancel-l: (x: Int) -> (y: Int) -> Eq ((y + x) - y) x
+  add-sub-cancel-l x y = by simp
+
+  proof sub-add-cancel: (x: Int) -> (y: Int) -> Eq ((x - y) + y) x
+  sub-add-cancel x y = by simp
+
+  proof mul-one-r: (x: Nat) -> Eq (x * 1) x
+  mul-one-r x = by simp
+
+  proof mul-one-l: (x: Nat) -> Eq (1 * x) x
+  mul-one-l x = by simp
+
+  proof mul-zero-r: (x: Nat) -> Eq (x * 0) 0
+  mul-zero-r x = by simp
+
+  proof mul-zero-l: (x: Nat) -> Eq (0 * x) 0
+  mul-zero-l x = by simp
+
+  proof const-fold-add: (x: Nat) -> Eq ((x + 2) + 3) (x + 5)
+  const-fold-add x = by simp
+
+  proof add-comm: (x: Nat) -> (y: Nat) -> Eq (x + y) (y + x)
+  add-comm x y = by simp
+
+  proof add-assoc: (a: Nat) -> (b: Nat) -> (c: Nat) -> Eq (a + (b + c)) ((a + b) + c)
+  add-assoc a b c = by simp
+
+  proof distrib-const: (x: Nat) -> Eq (2 * (x + 1)) (2 * x + 2)
+  distrib-const x = by simp
+
+  proof mul-comm: (x: Nat) -> (y: Nat) -> Eq (x * y) (y * x)
+  mul-comm x y = by simp
+
+  proof mul-assoc: (a: Nat) -> (b: Nat) -> (c: Nat) -> Eq (a * (b * c)) ((a * b) * c)
+  mul-assoc a b c = by simp
+
+  proof double-as-add: (x: Nat) -> Eq (x + x) (2 * x)
+  double-as-add x = by simp
+
+  proof ground-cmp: (2 + 3 <= 6) && (3 * 4 > 11) && (10 - 4 == 6)
+  ground-cmp = by simp
+
+  proof offset-cmp: (x: Nat) -> x + 2 < x + 5
+  offset-cmp x = by simp

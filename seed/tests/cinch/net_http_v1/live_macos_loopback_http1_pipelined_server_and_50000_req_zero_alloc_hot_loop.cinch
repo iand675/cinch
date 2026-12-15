@@ -1,0 +1,206 @@
+
+import data/bool
+import data/bytes
+import data/machine
+import data/nat
+import data/option
+import data/result
+import data/string
+import engine/types
+import engine/timer
+import engine/reactor/darwin
+import net/http/types
+import net/http/v1/parser
+import net/http/v1/conn
+import prim/atomic
+
+copy-str-to-dma: String -> I64 -> [MVar] U32
+copy-str-to-dma s dst =
+  let b = string-to-bytes s in
+  let n = bytes-len b in
+  let _ = copy-bytes-to-dma b 0 dst n in
+  wrapping-i64-to-u32 (nat-to-i64 n)
+
+copy-bytes-to-dma: Bytes -> Nat -> I64 -> Nat -> [MVar] Unit
+copy-bytes-to-dma b i dst n =
+  if i >= n then ()
+  else if i < bytes-len b then
+    let _ = raw-store-u8 (wrapping-add-i64 dst (nat-to-i64 i)) (bytes-get-u8 b i) in
+    copy-bytes-to-dma b (i + 1) dst n
+  else ()
+
+recv-exact: DarwinReactor -> Fd -> I64 -> I64 -> U32 -> U32 -> U32 -> [IO, MVar] I32
+recv-exact rx fd buf cqe-buf got want budget =
+  if ge-u32 got want then wrapping-u32-to-i32 got
+  else if eq-u32 budget 0 then -60
+  else
+    let rem = wrapping-sub-u32 want got in
+    let nr = darwin-recv-dma fd (wrapping-add-i64 buf (u32-to-i64 got)) rem in
+    if gt-i32 nr 0 then
+      recv-exact rx fd buf cqe-buf (wrapping-add-u32 got (wrapping-i32-to-u32 nr)) want budget
+    else if eq-i32 nr 0 then 0
+    else if eq-i32 nr -35 || eq-i32 nr -4 then
+      let _ = darwin-reactor-poll rx 100000000 cqe-buf 16 in
+      recv-exact rx fd buf cqe-buf got want (wrapping-sub-u32 budget 1)
+    else nr
+
+accept-loop: DarwinReactor -> Fd -> I64 -> U32 -> [IO, MVar] Fd
+accept-loop rx lfd cqe-buf budget =
+  if eq-u32 budget 0 then fd-invalid ()
+  else
+    case darwin-tcp-accept-nonblock lfd of
+      Ok cfd -> cfd
+      Err IoAgain ->
+        let _ = darwin-reactor-poll rx 100000000 cqe-buf 16 in
+        accept-loop rx lfd cqe-buf (wrapping-sub-u32 budget 1)
+      Err _ -> fd-invalid ()
+
+-- Drain pipelined requests in `rx-buf[off..len)` on `conn-addr`, coalescing
+-- responses into `tx-buf` with zero heap allocations!
+#[no-alloc]
+process-pipelined-requests: I64 -> I64 -> U32 -> U32 -> I64 -> I64 -> I64 -> U32 -> U32 -> CoarseClockCache -> I64 -> U32 -> I64 -> U32 -> [MVar] U32
+process-pipelined-requests conn-addr rx-buf off len hdrs req-slot tx-buf tx-pos tx-cap clk ct-addr ct-len body-addr body-len =
+  if ge-u32 off len then tx-pos
+  else
+    let ev = h1-conn-step-dma conn-addr rx-buf off len 0 hdrs req-slot in
+    if eq-u8 ev.ev-kind h1-ev-request-head then
+      let c = h1-conn-load-dma conn-addr in
+      let ka = h1-conn-is-keep-alive c in
+      let next-tx = h1-serialize-response-dma tx-buf tx-pos tx-cap (status-ok ()) clk ka ct-addr ct-len body-addr body-len in
+      let _upd = h1-conn-store-dma conn-addr (h1-conn-on-response-sent c) in
+      process-pipelined-requests conn-addr rx-buf (wrapping-add-u32 off ev.ev-consumed) len hdrs req-slot tx-buf next-tx tx-cap clk ct-addr ct-len body-addr body-len
+    else tx-pos
+
+-- 50,000-request steady-state parse + conn-step + coalesced DMA response serialize hot loop.
+-- MUST execute with 0 heap allocations and 0 atomic RC operations!
+#[no-alloc]
+hot-loop50000: I64 -> I64 -> U32 -> I64 -> I64 -> I64 -> I64 -> CoarseClockCache -> I64 -> U32 -> I64 -> U32 -> U32 -> U32 -> [MVar] U32
+hot-loop50000 conn-addr rx-buf rx-len hdrs req-slot tx-buf iov-buf clk ct-addr ct-len body-addr body-len i limit =
+  if ge-u32 i limit then limit
+  else
+    let ev = h1-conn-step-dma conn-addr rx-buf 0 rx-len 0 hdrs req-slot in
+    if ne-u8 ev.ev-kind h1-ev-request-head then 0
+    else
+      let c = h1-conn-load-dma conn-addr in
+      let head-len = h1-serialize-response-head-dma tx-buf 0 1024 (status-ok ()) clk (eq-u32 0 0) (eq-u32 0 1) (u32-to-u64 body-len) ct-addr ct-len in
+      let niov = h1-build-response-iovec iov-buf 0 tx-buf head-len body-addr body-len in
+      let _u = h1-conn-store-dma conn-addr (h1-conn-on-response-sent c) in
+      if ne-u32 niov 2 then 0
+      else hot-loop50000 conn-addr rx-buf rx-len hdrs req-slot tx-buf iov-buf clk ct-addr ct-len body-addr body-len (wrapping-add-u32 i 1) limit
+
+main: [IO, MVar] Int
+main =
+  case coarse-clock-new () of
+    None -> 1
+    Some clk ->
+      let _rf = coarse-date-refresh clk 1764338400 in -- Fri, 28 Nov 2025 14:00:00 GMT
+      let dma = engine-dma-alloc 32768 4096 in
+      if eq-u64 dma 0 then
+        let _ = coarse-clock-destroy clk in 2
+      else
+        let slab = wrapping-u64-to-i64 dma in
+        -- DMA layout:
+        --   +0     : client tx / pipelined requests (4 KiB)
+        --   +4096  : server rx buffer (4 KiB)
+        --   +8192  : server tx coalesced response buffer (4 KiB)
+        --   +12288 : client rx buffer (4 KiB)
+        --   +16384 : hdrs array (64 * 20B = 1280B)
+        --   +18432 : conn slot (64B)
+        --   +18560 : req-view slot (80B)
+        --   +18688 : iovec[4] (64B)
+        --   +18816 : content-type "text/plain"
+        --   +18944 : body "pong!"
+        --   +20480 : cqe-buf (256B)
+        let cli-tx = slab in
+        let srv-rx = wrapping-add-i64 slab 4096 in
+        let srv-tx = wrapping-add-i64 slab 8192 in
+        let cli-rx = wrapping-add-i64 slab 12288 in
+        let hdrs = wrapping-add-i64 slab 16384 in
+        let conn-addr = wrapping-add-i64 slab 18432 in
+        let req-slot = wrapping-add-i64 slab 18560 in
+        let iov-buf = wrapping-add-i64 slab 18688 in
+        let ct-addr = wrapping-add-i64 slab 18816 in
+        let body-addr = wrapping-add-i64 slab 18944 in
+        let cqe-buf = wrapping-add-i64 slab 20480 in
+        let ct-len = copy-str-to-dma "text/plain" ct-addr in
+        let body-len = copy-str-to-dma "pong!" body-addr in
+
+        -- === Part 1: Live macOS loopback HTTP/1.1 server handling 3 pipelined keep-alive requests ===
+        case darwin-reactor-new 128 of
+          Err _ ->
+            let _ = engine-dma-free dma 32768 in
+            let _ = coarse-clock-destroy clk in 3
+          Ok rx ->
+            case darwin-tcp-listen-reuseport 0 32 of
+              Err _ ->
+                let _ = darwin-reactor-destroy rx in
+                let _ = engine-dma-free dma 32768 in
+                let _ = coarse-clock-destroy clk in 4
+              Ok (lfd, port) ->
+                let _al = darwin-reactor-arm-read rx lfd (io-token-pack op-code-accept 1 1) in
+                case darwin-tcp-connect-nonblock ipv4-loopback port of
+                  Err _ ->
+                    let _ = darwin-close-fd lfd in
+                    let _ = darwin-reactor-destroy rx in
+                    let _ = engine-dma-free dma 32768 in
+                    let _ = coarse-clock-destroy clk in 5
+                  Ok cli ->
+                    let _p0 = darwin-reactor-poll rx 500000000 cqe-buf 16 in
+                    let srv = accept-loop rx lfd cqe-buf 64 in
+                    if not (fd-is-valid srv) then
+                      let _ = darwin-close-fd cli in
+                      let _ = darwin-close-fd lfd in
+                      let _ = darwin-reactor-destroy rx in
+                      let _ = engine-dma-free dma 32768 in
+                      let _ = coarse-clock-destroy clk in 6
+                    else
+                      let _a1 = darwin-reactor-arm-read rx srv (io-token-pack op-code-recv 1 2) in
+                      let _a2 = darwin-reactor-arm-read rx cli (io-token-pack op-code-recv 1 3) in
+                      let _p1 = darwin-reactor-poll rx 0 cqe-buf 16 in
+                      -- Client pipelines 3 HTTP/1.1 keep-alive requests in one write
+                      let req3-len = copy-str-to-dma "GET /p1 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\nGET /p2 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\nGET /p3 HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n" cli-tx in
+                      let nw-cli = darwin-send-dma cli cli-tx req3-len in
+                      let nr-srv = recv-exact rx srv srv-rx cqe-buf 0 req3-len 64 in
+                      let _ci = h1-conn-slot-init conn-addr 8 in
+                      -- Server parses all 3 pipelined requests & coalesces 3 responses into `srv-tx`
+                      let resp-total = process-pipelined-requests conn-addr srv-rx 0 req3-len hdrs req-slot srv-tx 0 4096 clk ct-addr ct-len body-addr body-len in
+                      let c-after = h1-conn-load-dma conn-addr in
+                      -- Flush coalesced responses with single `darwin-writev-dma` syscall
+                      let _iv = h1-iovec-set iov-buf 0 srv-tx (u32-to-u64 resp-total) in
+                      let nw-srv = darwin-writev-dma srv iov-buf 1 in
+                      -- Client reads exact coalesced response bytes
+                      let nr-cli = recv-exact rx cli cli-rx cqe-buf 0 resp-total 64 in
+                      -- Verify first 17 bytes are "HTTP/1.1 200 OK\r\n" and last 5 bytes are "pong!"
+                      let live-ok = (
+                        eq-i32 nw-cli (wrapping-u32-to-i32 req3-len)
+                          && eq-i32 nr-srv (wrapping-u32-to-i32 req3-len)
+                          && eq-u32 c-after.conn-requests-parsed 3
+                          && eq-u32 c-after.conn-responses-sent 3
+                          && eq-u16 c-after.conn-in-flight 0
+                          && h1-conn-can-close c-after
+                          && eq-i32 nw-srv (wrapping-u32-to-i32 resp-total)
+                          && eq-i32 nr-cli (wrapping-u32-to-i32 resp-total)
+                          && eq-u8 (raw-load-u8 cli-rx) 72
+                          && eq-u8 (raw-load-u8 (wrapping-add-i64 cli-rx 9)) 50
+                          && eq-u8 (raw-load-u8 (wrapping-add-i64 cli-rx (wrapping-sub-i64 (u32-to-i64 resp-total) 1))) 33) in
+                      let _c1 = darwin-close-fd srv in
+                      let _c2 = darwin-close-fd cli in
+                      let _c3 = darwin-close-fd lfd in
+                      let _d = darwin-reactor-destroy rx in
+
+                      -- === Part 2: 50,000-request steady-state parse+serialize zero-alloc hot loop ===
+                      let hot-req-len = copy-str-to-dma "GET /bench?k=42 HTTP/1.1\r\nHost: bench.cinch.dev\r\nUser-Agent: wrk/4.2\r\nAccept: */*\r\n\r\n" srv-rx in
+                      let _ci2 = h1-conn-slot-init conn-addr 16 in
+                      let _rst = engine-thread-counters-reset () in
+                      let done = hot-loop50000 conn-addr srv-rx hot-req-len hdrs req-slot srv-tx iov-buf clk ct-addr ct-len body-addr body-len 0 50000 in
+                      let allocs = engine-thread-alloc-count () in
+                      let atomic-rcs = engine-thread-atomic-rc-count () in
+                      let c-hot = h1-conn-load-dma conn-addr in
+                      let _f = engine-dma-free dma 32768 in
+                      let _dc = coarse-clock-destroy clk in
+                      if not live-ok then 10
+                      else if ne-u32 done 50000 then 11
+                      else if ne-u32 c-hot.conn-requests-parsed 50000 || ne-u32 c-hot.conn-responses-sent 50000 then 12
+                      else if ne-u64 allocs 0 then 13
+                      else if ne-u64 atomic-rcs 0 then 14
+                      else 0

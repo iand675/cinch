@@ -1,0 +1,4 @@
+effect Ask
+  ask: [Ask] Int
+main: Int
+main = let ask: Unit -> Int; ask = \unit -> 99 in Main.ask ()

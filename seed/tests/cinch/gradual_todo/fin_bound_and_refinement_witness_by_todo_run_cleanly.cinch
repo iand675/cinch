@@ -1,0 +1,18 @@
+type Positive = { x: Nat | x > 0 }
+
+make-fin: (i: Nat) -> (n: Nat) -> Fin n
+make-fin i n = Fin i (by todo "caller guarantees i < n")
+
+make-pos: (x: Nat) -> Positive
+make-pos x = Positive x (by todo "non-zero invariant")
+
+unwrap-fin: forall (n: Nat). Fin n -> Nat
+unwrap-fin f = case f of
+  Fin i _ -> i
+
+main: Int
+main =
+  let f = make-fin 3 10 in
+  let p = make-pos 7 in
+  let v = unrefine p in
+  if unwrap-fin f == 3 && v == 7 then 0 else 1

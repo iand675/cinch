@@ -1,0 +1,17 @@
+type Small = { n: Nat | n < 10 }
+data Tagged (n: Nat)
+  | Tag: Int -> Tagged n
+signature Count a
+  readCount: a -> Nat
+measure: forall a. (count: Count a) => a -> Nat
+measure value = readCount value
+macro wrap: Syntax -> Code Int
+macro wrap arg = Syntax.capture arg
+use: (payload: Small) -> Tagged (measure payload) -> Int
+use payload tag = wrap!((case (tag: Tagged (measure payload)) of { Tag value -> value }))
+main: Int
+main = case decide ((7: Nat) < 10) of { Yes witness -> let small = Small 7 witness in if readCount small == (41: Nat) then use small (Tag 42) else 0; No _ -> 0 }
+instance Base: Count Nat
+  readCount value = 40
+instance Specific: Count Small
+  readCount value = 41

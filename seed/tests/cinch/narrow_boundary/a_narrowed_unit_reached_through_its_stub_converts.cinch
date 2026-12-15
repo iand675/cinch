@@ -1,0 +1,10 @@
+
+import data/list
+tag: U8 -> U8
+tag x = if x == 1 then 2 else if x == 2 then 3 else if x == 3 then 4 else if x == 4 then 5 else if x == 5 then 6 else if x == 6 then 7 else if x == 7 then 8 else x
+fs: List (U8 -> U8)
+fs = Cons tag Nil
+main: Int
+main = case fs of
+  Nil -> 1
+  Cons f _ -> if f 7 == 8 then 0 else 1

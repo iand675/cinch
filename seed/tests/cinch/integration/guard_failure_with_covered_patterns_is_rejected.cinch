@@ -1,0 +1,7 @@
+
+f: Int -> Int
+f n = case n of
+  n | n > 10 -> 1
+
+main: Int
+main = f 5

@@ -200,32 +200,7 @@ fn a_failed_check_is_named_by_its_bit() {
     // a fixed zone is not the epoch.
     expect_exit(
         "bit-names-the-failed-check",
-        r#"
-import data/option
-import data/result
-import relation/eq
-import data/time/timestamp
-import data/time/zone
-import data/time/zoned
-import data/time/span
-import data/time/zoned/arithmetic
-
-check-a: Int
-check-a = 0
-
-check-b: Int
-check-b = 0
-
-check-c: Int
-check-c =
-  let x = zoned-from-timestamp zone-utc timestamp-epoch in
-  case zoned-add-span (span-of-hours 1) x of
-    Err _ -> 0
-    Ok y -> if zoned-timestamp y == timestamp-epoch then 0 else 4
-
-main: Int
-main = check-a + check-b + check-c
-"#,
+        common::cinch_corpus::source("lib_time_f", "a_failed_check_is_named_by_its_bit"),
         4,
     );
 }

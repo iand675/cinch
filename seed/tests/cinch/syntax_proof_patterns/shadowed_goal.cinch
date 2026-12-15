@@ -1,0 +1,7 @@
+data Count
+  | Z: Count
+  | S: Count -> Count
+preserve: (outer: Count) -> (inner: Count) -> Eq outer (S inner) -> Eq outer (S inner)
+preserve outer inner witness = case outer of Z -> witness; S inner -> witness
+main: Int
+main = 42

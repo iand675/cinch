@@ -1,0 +1,65 @@
+
+import data/machine
+
+i32-via-u32: I32 -> I32
+i32-via-u32 x = wrapping-u32-to-i32 (wrapping-i32-to-u32 x)
+proof i32-via-u32-identity: (x: I32) -> i32-via-u32 x == x
+i32-via-u32-identity x = by bv_decide
+
+u32-via-i32: U32 -> U32
+u32-via-i32 x = wrapping-i32-to-u32 (wrapping-u32-to-i32 x)
+proof u32-via-i32-identity: (x: U32) -> u32-via-i32 x == x
+u32-via-i32-identity x = by bv_decide
+
+i8-via-u8: I8 -> I8
+i8-via-u8 x = wrapping-u8-to-i8 (wrapping-i8-to-u8 x)
+proof i8-via-u8-identity: (x: I8) -> i8-via-u8 x == x
+i8-via-u8-identity x = by bv_decide
+
+i16-via-u16: I16 -> I16
+i16-via-u16 x = wrapping-u16-to-i16 (wrapping-i16-to-u16 x)
+proof i16-via-u16-identity: (x: I16) -> i16-via-u16 x == x
+i16-via-u16-identity x = by bv_decide
+
+i32-via-i64: I32 -> I32
+i32-via-i64 x = wrapping-i64-to-i32 (i32-to-i64 x)
+proof i32-via-i64-identity: (x: I32) -> i32-via-i64 x == x
+i32-via-i64-identity x = by bv_decide
+
+i32-via-u64: I32 -> I32
+i32-via-u64 x = wrapping-u64-to-i32 (wrapping-i32-to-u64 x)
+proof i32-via-u64-identity: (x: I32) -> i32-via-u64 x == x
+i32-via-u64-identity x = by bv_decide
+
+u32-via-u64: U32 -> U32
+u32-via-u64 x = wrapping-u64-to-u32 (u32-to-u64 x)
+proof u32-via-u64-identity: (x: U32) -> u32-via-u64 x == x
+u32-via-u64-identity x = by bv_decide
+
+term-count: I32 -> U64
+term-count x = u32-to-u64 (wrapping-i32-to-u32 x)
+proof term-count-fits-u32: (x: I32) -> term-count x < 4294967296
+term-count-fits-u32 x = by bv_decide
+
+add-zero-i8: I8 -> I8
+add-zero-i8 x = wrapping-add-i8 x 0
+proof add-zero-i8-identity: (x: I8) -> add-zero-i8 x == x
+add-zero-i8-identity x = by bv_decide
+
+add-zero-i16: I16 -> I16
+add-zero-i16 x = wrapping-add-i16 x 0
+proof add-zero-i16-identity: (x: I16) -> add-zero-i16 x == x
+add-zero-i16-identity x = by bv_decide
+
+add-zero-i32: I32 -> I32
+add-zero-i32 x = wrapping-add-i32 x 0
+proof add-zero-i32-identity: (x: I32) -> add-zero-i32 x == x
+add-zero-i32-identity x = by bv_decide
+
+sub-then-add-i32: I32 -> I32 -> I32
+sub-then-add-i32 x y = wrapping-add-i32 (wrapping-sub-i32 x y) y
+proof sub-then-add-i32-identity: (x: I32) -> (y: I32) -> sub-then-add-i32 x y == x
+sub-then-add-i32-identity x y = by bv_decide
+
+main: Int
+main = 0

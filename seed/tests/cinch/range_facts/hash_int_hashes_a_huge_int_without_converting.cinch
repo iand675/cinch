@@ -1,0 +1,10 @@
+-- expect: run 0
+import data/hash
+
+big: Nat
+big = nat-mul 9223372036854775807 1000
+
+main: Int
+main =
+  let i = nat-to-int big in
+  if hash i == big && hash (0 - i) == big && hash (int-from-i64 min-bound-i64) == 9223372036854775808 then 0 else 1

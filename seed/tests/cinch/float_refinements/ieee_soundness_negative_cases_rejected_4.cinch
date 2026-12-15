@@ -1,0 +1,9 @@
+
+need-finite: (Finite z) => (z: F64) -> F64
+need-finite z = z
+
+bad: (Finite x, Finite y) => (x: F64) -> (y: F64) -> F64
+bad x y = let z = add-f64 x y in need-finite z
+
+main: Int
+main = 0

@@ -1,0 +1,16 @@
+
+{{STREAM}}
+  corec from: Nat -> Stream Nat
+  corec from n = Stream { head = n, tail = delay (\() -> from (n + 1)) }
+
+  corec map: forall a b. (a -> b) -> Stream a -> Stream b
+  corec map f xs = Stream { head = f xs.head, tail = delay (\() -> map f (force xs.tail)) }
+
+  main: Int
+  main =
+    let s = map (\x -> x * 10) (from 1) in
+    if s.head == 10 then
+      (if (force s.tail).head == 20 then
+        (if (force (force s.tail).tail).head == 30 then 0 else 3)
+       else 2)
+    else 1

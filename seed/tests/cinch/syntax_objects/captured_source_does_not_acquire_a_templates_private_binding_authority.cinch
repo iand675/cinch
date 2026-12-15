@@ -1,0 +1,10 @@
+module Library
+  export identity
+  secret: Int
+  secret = 2
+  macro identity: Syntax -> Code Int
+  macro identity arg = [| $(arg) |]
+module main
+  import stage Library
+  main: Int
+  main = identity!(Library.secret)

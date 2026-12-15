@@ -1,0 +1,26 @@
+
+  check1: Int
+  check1 =
+    let io1 = string-io-from-bytes (bytes-of (Cons 97 (Cons 98 (Cons 99 Nil)))) in
+    case string-io-seek io1 4 of
+      Err e -> case e of
+        SeekOutOfRange t l -> if t == 4 then (if l == 3 then 0 else 1) else 1
+      Ok _ -> 1
+
+  check2: Int
+  check2 =
+    let io1 = string-io-from-bytes (bytes-of (Cons 97 (Cons 98 (Cons 99 Nil)))) in
+    case string-io-seek io1 3 of
+      Err _ -> 2
+      Ok io2 -> if string-io-eof io2 then (if string-io-pos io2 == 3 then 0 else 2) else 2
+
+  check3: Int
+  check3 =
+    let io1 = string-io-from-bytes (bytes-of (Cons 97 (Cons 98 (Cons 99 Nil)))) in
+    case string-io-seek io1 1 of
+      Err _ -> 4
+      Ok io2 -> case string-io-read io2 1 of
+        (b, io3) -> if same b (bytes-of (Cons 98 Nil)) then (if string-io-pos io3 == 2 then 0 else 4) else 4
+
+  main: Int
+  main = check1 + check2 + check3

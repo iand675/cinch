@@ -1,0 +1,4 @@
+
+main: Int
+main = letrec bigger: Nat; bigger = big + 1; big: Nat; big = 18446744073709551617
+  in if bigger == 18446744073709551618 then 42 else 1

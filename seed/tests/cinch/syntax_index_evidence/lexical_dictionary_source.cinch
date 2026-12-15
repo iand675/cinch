@@ -1,0 +1,16 @@
+data Tagged (n: Nat)
+  | Tag: Int -> Tagged n
+signature IndexedMeasure a
+  readMeasure: a -> Nat
+named instance Forty: IndexedMeasure Int
+  readMeasure value = 40
+named instance FortyOne: IndexedMeasure Int
+  readMeasure value = 41
+measure: (measureDict: IndexedMeasure Int) => Int -> Nat
+measure value = readMeasure value
+macro wrap: Syntax -> Code Int
+macro wrap arg = Syntax.capture arg
+use: (measureDict: IndexedMeasure Int) => (payload: Int) -> Tagged (measure payload) -> Int
+use payload tag = wrap!((case (tag: Tagged (measure payload)) of { Tag value -> value }))
+main: Int
+main = with (measureDict = Forty) in use 7 (Tag 42)

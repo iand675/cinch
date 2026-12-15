@@ -1,0 +1,9 @@
+-- expect: check
+prog: forall region. Mut region Nat -> Option (Fin 5)
+prog m =
+  case decide (copyOut m < 5) of
+    Yes bound -> Some (Fin (copyOut m) bound)
+    No _ -> None
+
+main: Int
+main = 0

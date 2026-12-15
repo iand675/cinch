@@ -1,0 +1,7 @@
+-- expect: refuse "multiplicity %1"
+apply-once: (Nat %1 -> Nat) -> Nat
+apply-once action = action 7
+choose: Bool -> Bool -> Nat
+choose flag inner = if flag then 0 else apply-once (\bb -> if inner then bb else 0)
+main: Int
+main = 0

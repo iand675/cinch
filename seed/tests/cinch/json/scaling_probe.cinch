@@ -1,0 +1,24 @@
+import text/json (canonical-bytes)
+import data/json
+import data/bytes
+import data/int
+import data/list
+import data/machine
+import data/nat
+import data/result
+import effect/process
+
+-- Keys out of order, so the canonical sort runs; a quote, so the
+-- string escaping runs.
+item: Nat -> Json
+item n =
+  let k = nat-to-int n in
+  JObj "name" (JStr "item") (JObj "id" (JNum k) (JObj "ok" (JBool True) (JObj "tags" (JArr (JStr "a\"b") (JArr (JNum k) JArrEnd)) JObjEnd)))
+
+items: Nat -> Json -> Json
+items n acc = if n == 0 then acc else items (n - 1) (JArr (item n) acc)
+
+main: [IO r] Int
+main = case process-args () of
+  Err e -> 2
+  Ok got -> if bytes-len (canonical-bytes (items (200 * list-length got) JArrEnd)) == 0 then 1 else 0

@@ -1,0 +1,23 @@
+
+import data/list
+export build
+
+data Shape
+  | Leaf: Shape
+  | Node: Shape -> U8 -> Nat -> Bytes -> Shape -> Shape
+
+foreign import ccall "cinch.runtime.bytesNew" bytesNew: Nat -> Bytes
+foreign import ccall "cinch.runtime.natAdd" natAdd: Nat -> Nat -> Nat
+foreign import ccall "cinch.runtime.natMul" natMul: Nat -> Nat -> Nat
+
+shapes: Unit -> List Shape
+shapes u =
+  Cons (Node Leaf 7 18446744073709551616 (bytesNew 16) (Node Leaf 9 3 (bytesNew 4) Leaf)) (Cons Leaf Nil)
+
+adders: Unit -> List (Nat -> Nat)
+adders u =
+  let b = natMul 4294967296 8589934592 in
+  Cons (natAdd 36893488147419103232) (Cons (\x -> natAdd x b) Nil)
+
+build: Unit -> (List Shape, List (Nat -> Nat))
+build u = (shapes u, adders u)

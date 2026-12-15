@@ -1,0 +1,12 @@
+
+prim probe: U32 -> U32
+  unsafe asm {
+    littleendian
+  } when not (endian big)
+  unsafe asm {
+    bigendian
+  } when endian big
+
+main: Int
+main =
+  if probe 3 == 0 then 0 else 0

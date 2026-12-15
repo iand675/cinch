@@ -1,0 +1,14 @@
+module Library
+  export public
+  secret: Int
+  secret = 42
+  public: Int
+  public = 0
+module Other
+  import Library
+  macro steal: Syntax -> Code Int
+  macro steal ignored = [| library/secret |]
+module main
+  import stage Other
+  main: Int
+  main = steal!(())

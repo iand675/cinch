@@ -1,0 +1,3 @@
+{{macros}}
+  unsafe: (i: Nat) -> (n: Nat) -> Fin n
+  unsafe i n = Fin i (relay!(attempt!()))

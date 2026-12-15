@@ -1,0 +1,59 @@
+
+import data/list
+
+build: Int -> List Int -> List Int
+build n acc = if n == 0 then acc else build (n - 1) (Cons n acc)
+
+sumL: List Int -> Int -> Int
+sumL xs acc = case xs of
+  Nil -> acc
+  Cons h t -> sumL t (acc + h)
+
+#[diverges]
+one: forall r. Int -> [Async r, Cancel r] Result LoadError (List Int)
+one n = withScope $ \s -> do
+  h <- spawn s (\() -> Ok (build n Nil))
+  joinAllOrCancel s h
+
+#[diverges]
+two: forall r. Int -> [Async r, Cancel r] Result LoadError (List Int, Bool)
+two n = withScope $ \s -> do
+  h <- spawn s (\() -> Ok (build n Nil))
+  g <- spawn s (\() -> Ok (n > 10))
+  joinAllOrCancel s h g
+
+#[diverges]
+bad: forall r. Int -> [Async r, Cancel r] Result LoadError (List Int, List Int)
+bad n = withScope $ \s -> do
+  h <- spawn s (\() -> Ok (build n Nil))
+  g <- spawn s (\() -> Err (LoadError 7))
+  joinAllOrCancel s h g
+
+fromOne: Result LoadError (List Int) -> Int
+fromOne r = case r of
+  Ok xs -> sumL xs 0
+  Err e -> 0 - 1000000
+
+fromTwo: Result LoadError (List Int, Bool) -> Int
+fromTwo r = case r of
+  Ok p -> case p of
+    (xs, big) -> if big then sumL xs 0 else 0 - 1000000
+  Err e -> 0 - 1000000
+
+fromBad: Result LoadError (List Int, List Int) -> Int
+fromBad r = case r of
+  Ok p -> 0 - 1000000
+  Err e -> case e of
+    LoadError k -> if k == 7 then 7 else 0 - 1000000
+
+#[diverges]
+round: forall r. Int -> [Async r, Cancel r] Int
+round n = fromOne (one n) + fromTwo (two n) + fromBad (bad n)
+
+#[diverges]
+rounds: forall r. Int -> Int -> [Async r, Cancel r] Int
+rounds k acc = if k == 0 then acc else rounds (k - 1) (acc + round 1000)
+
+#[diverges]
+main: [Async r, Cancel r] Int
+main = if rounds 50 0 == 50 * (2 * 500500 + 7) then 0 else 1

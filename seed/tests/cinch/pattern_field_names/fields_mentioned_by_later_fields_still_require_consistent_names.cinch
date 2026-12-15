@@ -1,0 +1,5 @@
+readFin: Fin 10 -> Bool -> Nat
+readFin (Fin x bound) True = x
+readFin (Fin y witness) False = y
+main: Int
+main = 0

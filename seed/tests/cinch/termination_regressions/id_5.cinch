@@ -1,0 +1,16 @@
+
+data N | Z: N | S: N -> N
+
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+run-bg: (Unit -> Unit) -> Int
+run-bg g = let _ = g () in 0
+
+wrap-rec-lam: ((Unit -> Unit) -> Int) -> Int
+wrap-rec-lam h =
+  (\f -> letrec go = \n -> case n of Z -> f; S k -> go k in go (S Z) (\() -> spin ())) h
+
+main: [IO r] Int
+main = with-background (let _ = wrap-rec-lam run-bg in ()) 0

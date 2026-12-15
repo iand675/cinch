@@ -5,23 +5,7 @@ use cinch::interface::Iface;
 #[test]
 fn numeric_conditions_keep_checked_argument_positions_and_reexports() {
     let dir = common::project("interface_preconditions", &[
-        ("A.cinch", r#"data Token
-  | Token: Token
-pred: (n > 0) => (n: Nat) -> Nat
-pred actual = actual - 1
-difference: (left >= right) => (left: Nat) -> (right: Nat) -> Nat
-difference a b = a - b
-keep: (n > 0) => (n: Nat) -> Token -> Token
-keep n value = value
-signature Gate a
-  gate: a -> a
-keep-with: forall a. (witness: Gate a, n > 0) => (n: Nat) -> a -> a
-keep-with n value = value
-scalar: (n > 0) => (n: I64) -> I64
-scalar n = n
-reflected: (n <= bytes-len bytes) => (bytes: Bytes) -> (n: Nat) -> Nat
-reflected bytes n = n
-"#),
+        ("A.cinch", common::cinch_corpus::source("interface_preconditions", "numeric_conditions_keep_checked_argument_positions_and_reexports")),
         ("Facade.cinch", "import A (pred as previous, difference, keep)\nexport previous, difference, keep\n"),
         ("Untrusted.cinch", "bytes-len: Nat -> Nat\nbytes-len n = n\nreflected: (bytes-len n > 0) => (n: Nat) -> Nat\nreflected n = n\n"),
         ("Main.cinch", "import Facade\nimport Untrusted\nmain: Int\nmain = 0\n"),

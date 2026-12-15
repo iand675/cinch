@@ -1,0 +1,14 @@
+foreign import ccall "cinch.runtime.arrayReplicate"
+  arr-fill: forall a. Nat -> a -> Array a
+foreign import ccall "cinch.runtime.arrayGet"
+  arr-get: forall a. Array a -> Nat -> Option a
+run-with: Bool -> Array (I64 -> I64) -> I64 -> I64
+run-with use-known arr x =
+  let f = if use-known then (\y -> wrapping-add-i64 y 20) else (case arr-get arr 0 of Some g -> g; None -> (\y -> y)) in
+  f x
+main: Int
+main =
+  let arr = arr-fill 1 (\y -> wrapping-add-i64 y 5) in
+  let a = run-with True arr 12 in
+  let b = run-with False arr 5 in
+  int-from-i64 (wrapping-add-i64 a b)

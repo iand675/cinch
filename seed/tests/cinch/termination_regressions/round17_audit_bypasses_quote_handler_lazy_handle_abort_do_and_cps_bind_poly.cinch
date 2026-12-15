@@ -1,0 +1,18 @@
+
+import effect/concurrent
+import effect/sequencing
+
+effect Ping
+  ping: Unit -> [Ping] Unit
+
+effect PingPoly
+  ping-poly: Unit -> [PingPoly] (forall a. a -> a)
+
+effect Abort
+  abort: Unit -> [Abort] Int
+
+none-unit: Option Unit
+none-unit = None
+
+id-poly: forall a. a -> a
+id-poly x = x

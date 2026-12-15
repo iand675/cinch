@@ -1,0 +1,5 @@
+
+static int cell = 7;
+void* h_open(void) { return &cell; }
+void h_close(void* p) { (void)p; }
+long long h_read(void* p) { return *(int*)p; }

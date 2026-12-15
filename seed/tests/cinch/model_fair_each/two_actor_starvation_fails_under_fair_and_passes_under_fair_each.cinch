@@ -1,0 +1,14 @@
+
+data Actor
+  | A: Actor
+  | B: Actor
+
+data S = {
+  aTick: Bool,
+  bDone: Bool,
+
+}
+step: Actor -> S -> Option S
+step actor s = case actor of
+  A -> Some (S { aTick = not s.aTick, bDone = s.bDone })
+  B -> if not s.bDone then Some (S { aTick = s.aTick, bDone = True }) else None

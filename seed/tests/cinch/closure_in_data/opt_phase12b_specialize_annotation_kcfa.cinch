@@ -1,0 +1,23 @@
+foreign import ccall "cinch.runtime.arrayReplicate"
+  arr-fill: forall a. Nat -> a -> Array a
+foreign import ccall "cinch.runtime.arrayGet"
+  arr-get: forall a. Array a -> Nat -> Option a
+
+#[inline(never)]
+mid: (I64 -> I64) -> I64 -> I64
+mid g y = g y
+
+#[inline(never)]
+#[specialize]
+outer: (I64 -> I64) -> I64 -> I64
+outer f x = mid f x
+
+main: Int
+main =
+  let dyn = case arr-get (arr-fill 1 (2: I64)) 0 of Some v -> v; None -> 0 in
+  let s1 = outer (\y -> wrapping-add-i64 y 1) dyn in
+  let s2 = outer (\y -> wrapping-add-i64 y 2) dyn in
+  let s3 = outer (\y -> wrapping-add-i64 y 3) dyn in
+  let s4 = outer (\y -> wrapping-mul-i64 y 5) dyn in
+  let s5 = outer (\y -> wrapping-mul-i64 y 10) dyn in
+  int-from-i64 (wrapping-add-i64 s1 (wrapping-add-i64 s2 (wrapping-add-i64 s3 (wrapping-add-i64 s4 s5))))

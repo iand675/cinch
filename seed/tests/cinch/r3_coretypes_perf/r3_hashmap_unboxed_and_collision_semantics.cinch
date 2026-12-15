@@ -1,0 +1,184 @@
+import data/bool
+import data/hash
+import data/hash-map
+import data/list
+import data/nat
+import data/option
+import data/string
+import text/show
+
+opt-eq: Option Nat -> Nat -> Bool
+opt-eq o v = case o of
+  None -> False
+  Some x -> x == v
+
+opt-none: Option Nat -> Bool
+opt-none o = case o of
+  None -> True
+  Some _ -> False
+
+-- 1. 20,000-entry O(1)-stack hash-map-from-pairs + earlier-pair-wins
+make-pairs: Nat -> List (String, Nat) -> List (String, Nat)
+make-pairs n acc =
+  if n == 0 then acc
+  else
+    let k = string-concat "k_" (nat-to-string n) in
+    make-pairs (n - 1) (Cons (k, n) acc)
+
+check-large-from-pairs: Bool
+check-large-from-pairs =
+  let ps = Cons ("k_1", 999999) (Cons ("k_10000", 888888) (make-pairs 20000 (Cons ("k_20000", 777777) Nil))) in
+  let m = hash-map-from-pairs ps in
+  hash-map-size m == 20000
+  && opt-eq (hash-map-lookup "k_1" m) 999999
+  && opt-eq (hash-map-lookup "k_10000" m) 888888
+  && opt-eq (hash-map-lookup "k_20000" m) 20000
+  && opt-eq (hash-map-lookup "k_42" m) 42
+  && opt-none (hash-map-lookup "k_0" m)
+  && opt-none (hash-map-lookup "k_20001" m)
+
+-- 2. Insert, overwrite, lookup, delete-to-empty on 5,000 keys
+ins-range: Nat -> HashMap String Nat -> HashMap String Nat
+ins-range n m =
+  if n == 0 then m
+  else ins-range (n - 1) (hash-map-insert (string-concat "s_" (nat-to-string n)) (n * 2) m)
+
+del-range: Nat -> HashMap String Nat -> HashMap String Nat
+del-range n m =
+  if n == 0 then m
+  else del-range (n - 1) (hash-map-delete (string-concat "s_" (nat-to-string n)) m)
+
+check-fivek-lifecycle: Bool
+check-fivek-lifecycle =
+  let m0 = ins-range 5000 hash-map-empty in
+  let m1 = hash-map-insert "s_2500" 777 m0 in
+  let m2 = hash-map-delete "absent_key" m1 in
+  let empty = del-range 5000 m2 in
+  hash-map-size m0 == 5000
+  && hash-map-size m1 == 5000
+  && hash-map-size m2 == 5000
+  && opt-eq (hash-map-lookup "s_2500" m0) 5000
+  && opt-eq (hash-map-lookup "s_2500" m1) 777
+  && hash-map-is-empty empty
+  && hash-map-size empty == 0
+
+-- 3. Collision key type (constant digest 7): tests SBin1 -> SBinMany -> SBin1 -> STip
+data CKey
+  | CKey: Nat -> CKey
+
+ckey-n: CKey -> Nat
+ckey-n k = case k of
+  CKey n -> n
+
+instance Eq_CKey: Eq CKey
+  (==) a b = ckey-n a == ckey-n b
+  (/=) a b = ckey-n a /= ckey-n b
+
+instance Hash_CKey: Hash CKey
+  hash _ = 7
+
+ins-coll: Nat -> HashMap CKey Nat -> HashMap CKey Nat
+ins-coll n m =
+  if n == 0 then m
+  else ins-coll (n - 1) (hash-map-insert (CKey n) (n * 10) m)
+
+del-coll: Nat -> HashMap CKey Nat -> HashMap CKey Nat
+del-coll n m =
+  if n == 0 then m
+  else del-coll (n - 1) (hash-map-delete (CKey n) m)
+
+check-collisions: Bool
+check-collisions =
+  let m1 = hash-map-insert (CKey 1) 10 hash-map-empty in
+  let m2 = hash-map-insert (CKey 2) 20 m1 in
+  let m3 = hash-map-insert (CKey 3) 30 m2 in
+  let m3b = hash-map-insert (CKey 2) 222 m3 in
+  let d2 = hash-map-delete (CKey 2) m3b in
+  let d1 = hash-map-delete (CKey 1) d2 in
+  let d0 = hash-map-delete (CKey 3) d1 in
+  let big = ins-coll 64 hash-map-empty in
+  let big-empty = del-coll 64 big in
+  let fp = hash-map-from-pairs (Cons (CKey 1, 100) (Cons (CKey 2, 200) (Cons (CKey 1, 999) Nil))) in
+  hash-map-size m3b == 3
+  && opt-eq (hash-map-lookup (CKey 1) m3b) 10
+  && opt-eq (hash-map-lookup (CKey 2) m3b) 222
+  && opt-eq (hash-map-lookup (CKey 3) m3b) 30
+  && hash-map-size d1 == 1
+  && opt-eq (hash-map-lookup (CKey 3) d1) 30
+  && opt-none (hash-map-lookup (CKey 1) d1)
+  && opt-none (hash-map-lookup (CKey 2) d1)
+  && hash-map-is-empty d0
+  && hash-map-size big == 64
+  && opt-eq (hash-map-lookup (CKey 37) big) 370
+  && hash-map-is-empty big-empty
+  && hash-map-size fp == 2
+  && opt-eq (hash-map-lookup (CKey 1) fp) 100
+  && opt-eq (hash-map-lookup (CKey 2) fp) 200
+
+-- 4. Bignum Hash (> 2^63 - 1) exercises digest-key modular fold
+data BigHashKey
+  | BHK: Nat -> BigHashKey
+
+bhk-n: BigHashKey -> Nat
+bhk-n k = case k of
+  BHK n -> n
+
+instance Eq_BHK: Eq BigHashKey
+  (==) a b = bhk-n a == bhk-n b
+  (/=) a b = bhk-n a /= bhk-n b
+
+instance Hash_BHK: Hash BigHashKey
+  hash k = 100000000000000000000000000000 + bhk-n k
+
+check-bignum-hash: Bool
+check-bignum-hash =
+  let m = hash-map-insert (BHK 1) 11 (hash-map-insert (BHK 2) 22 (hash-map-insert (BHK 3) 33 hash-map-empty)) in
+  hash-map-size m == 3
+  && opt-eq (hash-map-lookup (BHK 1) m) 11
+  && opt-eq (hash-map-lookup (BHK 2) m) 22
+  && opt-eq (hash-map-lookup (BHK 3) m) 33
+  && opt-none (hash-map-lookup (BHK 4) m)
+
+-- 5. Union, union-with, map, filter, fold on HashMap Nat Nat (uses pre-compiled @TT base variants)
+add-vals: Nat -> Nat -> Nat
+add-vals a b = a + b
+
+keep-even: Nat -> Nat -> Bool
+keep-even k _ = nat-rem k 2 == 0
+
+sum-fold: Nat -> Nat -> Nat -> Nat
+sum-fold _ v acc = v + acc
+
+double-val: Nat -> Nat
+double-val v = v * 2
+
+check-combinators: Bool
+check-combinators =
+  let a = hash-map-insert 1 10 (hash-map-insert 2 20 hash-map-empty) in
+  let b = hash-map-insert 2 200 (hash-map-insert 3 300 hash-map-empty) in
+  let u = hash-map-union a b in
+  let uw = hash-map-union-with add-vals a b in
+  let mm = hash-map-map double-val u in
+  let fl = hash-map-filter keep-even uw in
+  let total = hash-map-fold sum-fold 0 uw in
+  hash-map-size u == 3
+  && opt-eq (hash-map-lookup 1 u) 10
+  && opt-eq (hash-map-lookup 2 u) 20
+  && opt-eq (hash-map-lookup 3 u) 300
+  && opt-eq (hash-map-lookup 2 uw) 220
+  && opt-eq (hash-map-lookup 2 mm) 40
+  && hash-map-size fl == 1
+  && opt-eq (hash-map-lookup 2 fl) 220
+  && total == 530
+  && list-length (hash-map-keys u) == 3
+  && list-length (hash-map-values u) == 3
+  && list-length (hash-map-to-list u) == 3
+
+main: Int
+main =
+  let c1 = if check-large-from-pairs then 0 else 1 in
+  let c2 = if check-fivek-lifecycle then 0 else 2 in
+  let c3 = if check-collisions then 0 else 4 in
+  let c4 = if check-bignum-hash then 0 else 8 in
+  let c5 = if check-combinators then 0 else 16 in
+  c1 + c2 + c3 + c4 + c5

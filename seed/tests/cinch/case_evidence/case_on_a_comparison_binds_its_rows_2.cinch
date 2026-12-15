@@ -1,0 +1,5 @@
+
+  by: Int -> Int -> Int
+  by n d = case d == 0 of
+    True -> scaled n d
+    False -> 0

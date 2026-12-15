@@ -44,17 +44,7 @@ fn write_project(name: &str, src: &str) -> PathBuf {
 
 #[test]
 fn mathematical_law_samples_use_the_checked_numeric_representation() {
-    let bad = r#"import algebra/semigroup
-import algebra/monoid
-data Ticket
-  | Ticket: Nat -> Ticket
-instance Semigroup_Ticket: Semigroup Ticket
-  (<>) x y = case x of Ticket a -> case y of Ticket b -> Ticket (a + b)
-instance Monoid_Ticket: Monoid Ticket
-  mempty = Ticket 1
-main: Int
-main = 0
-"#;
+    let bad = common::cinch_corpus::source("laws", "mathematical_law_samples_use_the_checked_numeric_representation");
     expect_err("nat-law-counterexample.cinch", bad, "breaks class law `Monoid.left-unit`");
 
     let lawful = bad.replace("mempty = Ticket 1", "mempty = Ticket 0");
@@ -68,15 +58,7 @@ main = 0
 
 #[test]
 fn mathematical_law_indices_promote_integer_literals() {
-    let source = r#"signature Keep a
-  keep-value: a -> a
-  law plus-zero: (n: Nat) -> Eq (n + 0) n
-  law self-difference: (n: Int) -> Eq (n - n) 0
-instance KeepBool: Keep Bool
-  keep-value value = value
-main: Int
-main = 0
-"#;
+    let source = common::cinch_corpus::source("laws", "mathematical_law_indices_promote_integer_literals");
     let interfaces = check_source_interfaces(source, "Main.cinch").unwrap();
     let main = interfaces.iter().find(|iface| iface.module == "Main").unwrap();
     assert_eq!(main.laws.len(), 2);
@@ -164,20 +146,7 @@ fn law_breaking_instance_is_rejected_naming_the_law() {
     // counterexample and rejects the instance, naming the law.
     expect_err(
         "law-break",
-        r#"
-import algebra/semigroup
-
-data Box
-  | Box: U32 -> Box
-
-instance Semigroup_Box: Semigroup Box
-  (<>) x y = case x of
-    Box a -> case y of
-      Box b -> Box (wrapping-sub-u32 a b)
-
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("laws", "law_breaking_instance_is_rejected_naming_the_law"),
         "Semigroup.assoc",
     );
 }
@@ -187,14 +156,7 @@ main = 0
 #[test]
 fn sampled_laws_cannot_be_promoted_to_proofs_or_optimizer_rules() {
     // The samples 0, 1 and 2 satisfy this law. Six is a counterexample.
-    let source = r#"signature Claim a
-  val: a -> Nat
-  law bound: (x: a) -> Eq (val x) 0
-instance ClaimNat: Claim Nat
-  val n = if n < 3 then 0 else 1
-main: Int
-main = if val (6: Nat) == 1 then 42 else 1
-"#;
+    let source = common::cinch_corpus::source("laws", "sampled_laws_cannot_be_promoted_to_proofs_or_optimizer_rules");
     assert_eq!(common::source_frontend::run_source(source).unwrap(), 42);
     for attr in ["", "#[rewrite]\n", "#[simp]\n"] {
         let claim = format!("{source}\n{attr}proof collapse: (n: Nat) -> val n == 0\ncollapse n = Claim/bound n\n");
@@ -204,19 +166,7 @@ main = if val (6: Nat) == 1 then 42 else 1
 
 #[test]
 fn imported_tactic_lemmas_need_checked_evidence() {
-    let source = r#"module Lib
-  signature Claim a
-    val: a -> Nat
-    law bound: (x: a) -> Eq (val x) 0
-  instance ClaimNat: Claim Nat
-    val n = if n < 3 then 0 else 1
-  proof flip-twice: (b: Bool) -> not (not b) == b
-  flip-twice b = not-not b
-module Main
-  import Lib
-  proof use-flip: (b: Bool) -> not (not b) == b
-  use-flip b = by rw [Lib/flip-twice]
-"#;
+    let source = common::cinch_corpus::source("laws", "imported_tactic_lemmas_need_checked_evidence");
     check_sources(source, "Main.cinch").expect("a checked imported equality is admissible");
     for tactic in ["rw", "simp"] {
         let claim = format!("{source}\n  proof collapse: (n: Nat) -> val n == 0\n  collapse n = by {{ {tactic} [Claim/bound]; refl }}\n");
@@ -226,29 +176,7 @@ module Main
 
 #[test]
 fn rewrite_equations_retain_generic_instantiations_and_explicit_annotations() {
-    let source = r#"echo: forall a. a -> a
-echo value = value
-through: (Int -> Int) -> Int -> Int
-through function value = function value
-word: U32 -> U32
-word x = (echo: U32 -> U32) (x: U32)
-integer: Int -> Int
-integer x = (echo: Int -> Int) (x: Int)
-via-lambda: Int -> Int
-via-lambda x = through (\y -> echo y) x
-
-#[rewrite]
-proof word-echo: (x: U32) -> word x == echo x
-word-echo x = refl
-#[rewrite]
-proof integer-echo: (x: Int) -> integer x == echo x
-integer-echo x = refl
-#[rewrite]
-proof lambda-echo: (x: Int) -> via-lambda x == through (\y -> echo y) x
-lambda-echo x = refl
-main: Int
-main = 42
-"#;
+    let source = common::cinch_corpus::source("laws", "rewrite_equations_retain_generic_instantiations_and_explicit_annotations");
     check_sources(source, "annotated-generic-rewrites.cinch")
         .expect("both instantiations preserve their checked equation and annotations");
     for (name, before, after) in [
@@ -262,56 +190,32 @@ main = 42
     }
 }
 
-const UNBOXED_FLIP: &str = r#"#[repr(unboxed)]
-data Flag
-  | Flagged: Bool -> Flag
-
-signature Flip a
-  flipValue: a -> a
-  law involution: (x: a) -> Eq (flipValue (flipValue x)) x
-
-instance FlipBool: Flip Bool
-  flipValue x = x
-
-instance FlipFlag: Flip Flag
-  flipValue (Flagged x) = Flagged (not x)
-
-applyFlip: forall a. (d: Flip a) => a -> a
-applyFlip x = flipValue x
-
-main: Int
-main = case applyFlip (Flagged False) of
-  Flagged x -> if x && not (applyFlip False) then 0 else 1
-"#;
+fn unboxed_flip_src() -> &'static str {
+    common::cinch_corpus::source("laws", "unboxed_flip")
+}
 
 #[test]
 fn unboxed_wrapper_selects_its_own_dictionary_and_checks_its_law() {
-    assert_eq!(common::source_frontend::run_source(UNBOXED_FLIP).unwrap(), 0);
-    let interfaces = check_source_interfaces(UNBOXED_FLIP, "Main.cinch").unwrap();
+    assert_eq!(common::source_frontend::run_source(unboxed_flip_src()).unwrap(), 0);
+    let interfaces = check_source_interfaces(unboxed_flip_src(), "Main.cinch").unwrap();
     let main = interfaces.iter().find(|i| i.module == "Main").unwrap();
     for instance in ["Main.FlipBool", "Main.FlipFlag"] {
         assert!(main.laws.iter().any(|l| l.instance == instance && l.law == "involution"
             && l.status == "checked (2 samples)"), "{:?}", main.laws);
     }
-    expect_err("broken-wrapper-law.cinch", &UNBOXED_FLIP.replace("Flagged (not x)", "Flagged True"),
+    expect_err("broken-wrapper-law.cinch", &unboxed_flip_src().replace("Flagged (not x)", "Flagged True"),
         "instance `Main.FlipFlag` breaks class law");
 }
 
 #[test]
 fn unboxed_wrapper_requires_its_own_instance_and_proof_evidence() {
-    let missing = UNBOXED_FLIP
+    let missing = unboxed_flip_src()
         .replace("instance FlipFlag:", "named instance FlipFlag:")
         .replace("main = case", "main = with (chosen = FlipBool) in case");
     expect_err("missing-wrapper-instance.cinch", &missing, "no instance for Flip Flag");
 
-    let proofs = r#"
-acceptFlag: (f: Flag) -> Eq f f -> Int
-acceptFlag _ _ = 1
-
-forward: (b: Bool) -> Eq (Flagged b) (Flagged b) -> Int
-forward b h = acceptFlag (Flagged b) h
-"#;
-    let good = format!("{UNBOXED_FLIP}{proofs}");
+    let proofs = common::cinch_corpus::source("laws", "unboxed_wrapper_requires_its_own_instance_and_proof_evidence");
+    let good = format!("{UNBOXED_FLIP}{proofs}", UNBOXED_FLIP = unboxed_flip_src());
     check_sources(&good, "wrapper-proof.cinch").unwrap();
     let wrong = good.replace("-> Eq (Flagged b) (Flagged b) ->", "-> Eq b b ->");
     expect_err("payload-proof.cinch", &wrong, "index mismatch");
@@ -319,20 +223,7 @@ forward b h = acceptFlag (Flagged b) h
 
 #[test]
 fn unpacked_record_laws_use_the_record_instance() {
-    let source = r#"data Pair
-  | BitsOf: Bool -> Bool -> Pair
-
-data Switch = {
-  #[unpack] bits: Pair,
-
-}
-signature Toggle a
-  toggle: a -> a
-  law involution: (x: a) -> Eq (toggle (toggle x)) x
-
-instance ToggleSwitch: Toggle Switch
-  toggle (Switch (BitsOf a b)) = Switch (BitsOf (not a) b)
-"#;
+    let source = common::cinch_corpus::source("laws", "unpacked_record_laws_use_the_record_instance");
     let ifaces = check_source_interfaces(source, "Main.cinch").unwrap();
     let main = ifaces.iter().find(|i| i.module == "Main").unwrap();
     let layout = main.layouts.iter().find(|layout| layout.name == "Switch").unwrap();

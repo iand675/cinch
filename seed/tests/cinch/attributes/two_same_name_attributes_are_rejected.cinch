@@ -1,0 +1,5 @@
+
+#[inline]
+#[inline]
+f: Nat -> Nat
+f x = x

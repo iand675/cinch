@@ -1,0 +1,6 @@
+import LawOwner (Reverse, reverse-value)
+instance ReverseBool: Reverse Bool
+  reverse-value x = if x then False else True
+  private-reverse x = if x then False else True
+main: Int
+main = 0

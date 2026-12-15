@@ -1,0 +1,15 @@
+module A
+  export Mark, Wrap, keep-mark, keep-wrap
+  opaque type Mark (n: Nat): Type
+  opaque type Wrap (f: Type -> Type): Type
+  keep-mark: forall (n: Nat). Mark n -> Mark n
+  keep-mark x = x
+  keep-wrap: forall (f: Type -> Type). Wrap f -> Wrap f
+  keep-wrap x = x
+module Facade
+  import A (Mark as M, Wrap as W, keep-mark, keep-wrap)
+  export M, W, keep-mark, keep-wrap
+module main
+  import Facade
+  main: Int
+  main = 0

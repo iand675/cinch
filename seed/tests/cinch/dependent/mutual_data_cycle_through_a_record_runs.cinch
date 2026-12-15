@@ -1,0 +1,16 @@
+
+data A
+  | AHere: Nat -> A
+  | AToR: Wrap -> A
+
+data Wrap = {
+  inner: A,
+
+}
+depth: A -> Nat
+depth a = case a of
+  AHere n -> n
+  AToR w -> depth w.inner + 1
+
+main: Int
+main = if depth (AToR (Wrap { inner = AHere 4 })) == 5 then 0 else 1

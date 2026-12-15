@@ -1,0 +1,9 @@
+#[inline(never)]
+apply3: (I64 -> I64 -> I64 -> I64) -> I64 -> I64 -> I64 -> I64
+apply3 f a b c = f a b c
+
+make-adder: I64 -> (I64 -> I64 -> I64 -> I64)
+make-adder k = \a b c -> wrapping-add-i64 k (wrapping-add-i64 a (wrapping-add-i64 b c))
+
+main: Int
+main = int-from-i64 (apply3 (make-adder 10) 11 12 9)

@@ -1,0 +1,69 @@
+
+import data/hash
+import data/hash-map
+import data/bytes
+import data/string
+
+names: List (String, Nat)
+names = Cons ("alpha", 0) (Cons ("beta", 1) (Cons ("gamma", 2) (Cons ("delta", 3) (Cons ("epsilon", 4) (Cons ("zeta", 5) (Cons ("eta", 6) (Cons ("theta", 7) (Cons ("iota", 8) (Cons ("kappa", 9) (Cons ("lambda", 10) (Cons ("mu", 11) Nil)))))))))))
+
+index-table: HashMap String Nat
+index-table = hash-map-from-pairs names
+
+to-bytes-pairs: List (String, Nat) -> List (Bytes, Nat)
+to-bytes-pairs ps = case ps of
+  Nil -> Nil
+  Cons p rest -> case p of
+    (k, v) -> Cons (string-to-bytes k, v) (to-bytes-pairs rest)
+
+bytes-table: HashMap Bytes Nat
+bytes-table = hash-map-from-pairs (to-bytes-pairs names)
+
+find-name: String -> HashMap String Nat -> Int
+find-name n m = case hash-map-lookup n m of
+  None -> 0 - 1
+  Some i -> nat-to-int i
+
+find-bytes: Bytes -> HashMap Bytes Nat -> Int
+find-bytes n m = case hash-map-lookup n m of
+  None -> 0 - 1
+  Some i -> nat-to-int i
+
+agree: List (String, Nat) -> Bool
+agree ps = case ps of
+  Nil -> True
+  Cons p rest -> case p of
+    (k, _) -> if find-name k index-table == find-bytes (string-to-bytes k) bytes-table then agree rest else False
+
+promoted: HashMap String Nat
+promoted = hash-map-insert "mu" 99 index-table
+
+promoted-b: HashMap Bytes Nat
+promoted-b = hash-map-insert (string-to-bytes "mu") 99 bytes-table
+
+check1: Int
+check1 = if find-name "alpha" index-table == 0 && find-name "lambda" index-table == 10 && find-name "mu" index-table == 11 then 0 else 1
+
+check2: Int
+check2 = if find-name "omega" index-table == 0 - 1 && find-name "lambda1" index-table == 0 - 1 && find-name "" index-table == 0 - 1 then 0 else 2
+
+check3: Int
+check3 = if find-bytes (string-to-bytes "zeta") bytes-table == 5 && find-bytes (string-to-bytes "alpha") bytes-table == 0 then 0 else 4
+
+check4: Int
+check4 = if find-bytes (string-to-bytes "omega") bytes-table == 0 - 1 && find-bytes (string-to-bytes "") bytes-table == 0 - 1 then 0 else 8
+
+check5: Int
+check5 = if agree names then 0 else 16
+
+check6: Int
+check6 = if hash-map-size index-table == 12 && hash-map-size bytes-table == 12 then 0 else 32
+
+check7: Int
+check7 = if find-name "mu" promoted == 99 && hash-map-size promoted == 12 && find-name "mu" index-table == 11 then 0 else 64
+
+check8: Int
+check8 = if find-bytes (string-to-bytes "mu") promoted-b == 99 && find-bytes (string-to-bytes "omega") promoted-b == 0 - 1 && hash-map-size promoted-b == 12 then 0 else 128
+
+main: Int
+main = check1 + check2 + check3 + check4 + check5 + check6 + check7 + check8

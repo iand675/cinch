@@ -1,0 +1,21 @@
+
+  fixture: String
+  fixture = "aaa,bbb,ccc\r\nzzz,yyy,xxx\r\n"
+
+  fixture-doc: List (List String)
+  fixture-doc = Cons (Cons "aaa" (Cons "bbb" (Cons "ccc" Nil))) (Cons (Cons "zzz" (Cons "yyy" (Cons "xxx" Nil))) Nil)
+
+  quoted-fixture: String
+  quoted-fixture = "\"aaa\",\"b\"\"bb\",\"ccc\"\r\n"
+
+  quoted-doc: List (List String)
+  quoted-doc = Cons (Cons "aaa" (Cons "b\"bb" (Cons "ccc" Nil))) Nil
+
+  check1: Int
+  check1 = if eq-rows (parse-or-empty fixture) fixture-doc then 0 else 1
+
+  check2: Int
+  check2 = if eq-rows (parse-or-empty quoted-fixture) quoted-doc then 0 else 2
+
+  main: Int
+  main = check1 + check2

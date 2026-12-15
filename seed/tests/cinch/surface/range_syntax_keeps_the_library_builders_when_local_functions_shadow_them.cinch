@@ -1,0 +1,7 @@
+enum-from-to: Int -> Int -> List Int
+enum-from-to lo hi = []
+enum-from-then-to: Int -> Int -> Int -> List Int
+enum-from-then-to lo next hi = []
+main: Int
+main = let from-list: List Int -> List Int; from-list ignored = [] in
+  if length ([1..3]: List Int) == 3 && length ([6,4..2]: List Int) == 3 then 42 else 0

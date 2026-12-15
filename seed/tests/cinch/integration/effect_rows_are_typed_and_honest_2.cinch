@@ -1,0 +1,6 @@
+
+f: Int -> [IO] Int
+f x = x
+
+main: Int
+main = f 1

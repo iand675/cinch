@@ -1,0 +1,7 @@
+
+#[no-macros]
+plain: Int -> Int
+plain x = x + 1
+
+main: Int
+main = if plain 1 == 2 then 0 else 1

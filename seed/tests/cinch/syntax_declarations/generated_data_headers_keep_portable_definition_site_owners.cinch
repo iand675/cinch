@@ -1,0 +1,16 @@
+module Library
+  export Envelope, make, inspect
+  generate do
+    emit (quoteDecls where
+      data Envelope
+        | Wrap: Int -> Envelope)
+  make: Int -> Envelope
+  make value = Wrap value
+  inspect: Envelope -> Int
+  inspect packet = case packet of Wrap value -> value
+module main
+  import Library as Wire
+  data Envelope
+    | Wrap: Bool -> Envelope
+  main: Int
+  main = Wire/inspect (Wire/make 42)

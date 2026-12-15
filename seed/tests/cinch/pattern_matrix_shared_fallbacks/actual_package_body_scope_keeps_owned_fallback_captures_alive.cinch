@@ -1,0 +1,10 @@
+
+import data/string (string-concat)
+main: Int
+main =
+  let first = string-concat "first" "-owned" in
+  let scope = body-scope-from-list [first, "second", "third", "fourth"] in
+  case (body-slot 0 scope, body-slot 1 scope, body-slot 2 scope, body-slot 3 scope, body-slot 4 scope) of
+    (Some a, Some b, Some c, Some d, None) ->
+      if a == first && b == "second" && c == "third" && d == "fourth" then 0 else 1
+    other -> 2

@@ -1,0 +1,10 @@
+data Resource
+  | Resource: Int -> Resource
+consume: Resource %1 -> Int
+consume resource = case resource of Resource value -> value
+stage code: Code (Resource %1 -> Int)
+stage code = let binding = Syntax.newBinding (sym-to-name 'resource) in Syntax.lambda binding [| (42: Int) |]
+generate do
+  emit (quoteDecls where
+    main: Int
+    main = $(code) (Resource 0))

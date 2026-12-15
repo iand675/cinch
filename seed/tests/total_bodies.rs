@@ -1,3 +1,5 @@
+mod common;
+
 #[path = "common/numeric_provider.rs"]
 mod numeric_provider;
 use cinch::total::{CheckedGraph, Definition, Expr, Op, Sort};
@@ -66,21 +68,7 @@ fn native_width_has_actual_closed_method_and_primitive_bodies() {
 
 #[test]
 fn byte_contents_unknown_foreign_functions_and_recursion_are_not_stable_bodies() {
-    let source = r#"import data/bytes (bytes-get, bytes-len)
-#[diverges]
-foreign import ccall "external_identity" external: I64 -> I64
-#[diverges]
-unknown: I64 -> I64
-unknown value = external value
-loop: Int -> Int
-loop value = loop value
-read-content: (bytes-len bytes > 0) => (bytes: Bytes) -> Nat
-read-content bytes = bytes-get bytes 0
-small: U8
-small = 7
-main: Int
-main = 0
-"#;
+    let source = common::cinch_corpus::source("total_bodies", "byte_contents_unknown_foreign_functions_and_recursion_are_not_stable_bodies");
     let program = cinch::driver::check_sources(source, "total-refusals.cinch").expect("check bodies that may not become stable observations");
     for name in ["Main.unknown", "Main.loop", "Main.read-content", "Main.small"] {
         assert!(program.total_bodies.get(name).is_none(), "admitted unchecked {name}");
@@ -98,13 +86,7 @@ fn closed_selected_ordering_retains_its_actual_body_and_unknown_providers_stay_o
     let check_method = |body: &str| {
         let mut family = numeric_provider::family().unwrap();
         numeric_provider::replace_method(&mut family, "Data.Nat", original, method, body).unwrap();
-        let user = cinch::driver::parse_source(r#"selected: Nat -> Nat
-selected n = if n < 128 then 1 else 2
-unknown: (order: Ord Nat) => Nat -> Nat
-unknown n = if n < 128 then 1 else 2
-main: Int
-main = 0
-"#, "total-selected.cinch", &family.base, &family.exported_fixities).unwrap();
+        let user = cinch::driver::parse_source(common::cinch_corpus::source("total_bodies", "closed_selected_ordering_retains_its_actual_body_and_unknown_providers_stay_opaque"), "total-selected.cinch", &family.base, &family.exported_fixities).unwrap();
         let mut context = cinch::driver::StagingCx::default();
         context.fixities = family.fixities;
         context.fixities.extend(user.fixities);

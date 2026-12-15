@@ -1,0 +1,37 @@
+
+#[trust-contract]
+#[diverges]
+foreign import ccall "fix_make_nz" c-make-nz: I64 -> [Foreign Fix] NonZero I64
+
+#[trust-contract("returns valid TCP port 1..=65535")]
+#[diverges]
+foreign import ccall "fix_make_port" c-make-port: I64 -> [Foreign Fix] InRange 1 65535 I64
+
+#[trust-contract="clamps result to at most n"]
+#[diverges]
+foreign import ccall "fix_clamp_at" c-clamp-at: (n: I64) -> [Foreign Fix] { r: I64 | r <= n }
+
+#[trust-contract "returns non-negative I64"]
+#[diverges]
+foreign import ccall "fix_nonneg" c-nonneg: I64 -> [Foreign Fix] { r: I64 | r >= 0 }
+
+consume-nz: NonZero I64 -> I64
+consume-nz x = unrefine x
+
+consume-port: (1 <= p, p <= 65535) => (p: I64) -> I64
+consume-port p = p
+
+consume-le: (r <= n) => (n: I64) -> (r: I64) -> I64
+consume-le n r = n
+
+consume-nonneg: (x >= 0) => (x: I64) -> I64
+consume-nonneg x = x
+
+#[diverges]
+main: [Foreign Fix] Int
+main =
+  let a = consume-nz (c-make-nz 7) in
+  let b = consume-port (c-make-port 443) in
+  let c = consume-le 10 (c-clamp-at 10) in
+  let d = consume-nonneg (c-nonneg (-5)) in
+  if a == 7 && b == 443 && c == 10 && d == 5 then 0 else 1

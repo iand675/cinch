@@ -1,0 +1,8 @@
+data Count
+  | Mk-Count: Int -> Count
+bump-count: Count -> Count
+bump-count c = case c of
+  Mk-Count n -> Mk-Count (n + 2)
+count-value: Count -> Int
+count-value c = case c of
+  Mk-Count n -> n

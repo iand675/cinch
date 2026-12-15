@@ -1,0 +1,20 @@
+
+  main: Int
+  main =
+    let allEmpty = fromAll (mconcat (Nil: List All)) in
+    let anyEmpty = fromAny (mconcat (Nil: List Any)) in
+    let allTrue = fromAll (mconcat (Cons (All True) (Cons (All True) Nil))) in
+    let allMixed = fromAll (mconcat (Cons (All True) (Cons (All False) Nil))) in
+    let anyFalse = fromAny (mconcat (Cons (Any False) (Cons (Any False) Nil))) in
+    let anyMixed = fromAny (mconcat (Cons (Any False) (Cons (Any True) Nil))) in
+    let c1 = allEmpty in
+    let c2 = not anyEmpty in
+    let c3 = allTrue in
+    let c4 = not allMixed in
+    let c5 = not anyFalse in
+    let c6 = anyMixed in
+    let c7 = not (fromAll (All True <> All False)) in
+    let c8 = fromAny (Any False <> Any True) in
+    let c9 = fromAll (mempty) in
+    let c10 = not (fromAny (mempty)) in
+    if c1 then (if c2 then (if c3 then (if c4 then (if c5 then (if c6 then (if c7 then (if c8 then (if c9 then (if c10 then 0 else 10) else 9) else 8) else 7) else 6) else 5) else 4) else 3) else 2) else 1

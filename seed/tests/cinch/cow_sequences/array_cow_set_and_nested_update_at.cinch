@@ -1,0 +1,32 @@
+import data/array
+import data/array/edit
+import data/option
+
+unwrap-arr: forall a. Option (Array a) -> Array a
+unwrap-arr o = case o of
+  Some x -> x
+  None -> array-from-list []
+
+unwrap-int: Option Int -> Int
+unwrap-int o = case o of
+  Some x -> x
+  None -> -1
+
+get-cell: Array (Array Int) -> Nat -> Nat -> Int
+get-cell g r c = case array-get g r of
+  Some row -> unwrap-int (array-get row c)
+  None -> -1
+
+main: Int
+main =
+  let r0 = array-from-list [10, 20, 30] in
+  let r1 = array-from-list [40, 50, 60] in
+  let grid = array-from-list [r0, r1] in
+  -- Unique nested update via array-update-at
+  let grid2 = unwrap-arr (array-update-at grid 0 (\row -> unwrap-arr (array-set row 1 99))) in
+  -- Shared snapshot: keep grid2 alive while updating grid3
+  let grid3 = unwrap-arr (array-update-at grid2 0 (\row -> unwrap-arr (array-set row 1 777))) in
+  let old-val = get-cell grid2 0 1 in
+  let new-val = get-cell grid3 0 1 in
+  let untouched = get-cell grid3 1 2 in
+  if old-val == 99 && new-val == 777 && untouched == 60 then 42 else 1

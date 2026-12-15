@@ -1,0 +1,93 @@
+-- | Pure formatting and priority tests for Effect.Syslog.
+import data/bool
+import data/list
+import data/machine
+import data/nat
+import data/result
+import data/string
+import effect/log (Debug, Info, Warn, Error)
+import effect/syslog
+
+-- | Check priority encoding and roundtrip decoding for one facility/severity pair.
+check-pri-pair: SyslogFacility -> SyslogSeverity -> U64 -> Bool
+check-pri-pair fac sev want =
+  eq-u64 (syslog-priority fac sev) want
+  && eq-u64 (syslog-priority-code (SyslogPriority fac sev)) want
+  && (case syslog-parse-priority want of
+    Ok (f2, s2) -> f2 == fac && s2 == sev
+    Err _ -> False)
+
+-- | Run all pure Syslog checks.
+main: Unit -> Int
+main u =
+  let ok-facs = (syslog-facility-code LogKern == 0
+    && syslog-facility-code LogUser == 8
+    && syslog-facility-code LogMail == 16
+    && syslog-facility-code LogDaemon == 24
+    && syslog-facility-code LogAuth == 32
+    && syslog-facility-code LogSyslog == 40
+    && syslog-facility-code LogLpr == 48
+    && syslog-facility-code LogNews == 56
+    && syslog-facility-code LogUucp == 64
+    && syslog-facility-code LogCron == 72
+    && syslog-facility-code LogAuthpriv == 80
+    && syslog-facility-code LogFtp == 88
+    && syslog-facility-code LogLocal0 == 128
+    && syslog-facility-code LogLocal1 == 136
+    && syslog-facility-code LogLocal2 == 144
+    && syslog-facility-code LogLocal3 == 152
+    && syslog-facility-code LogLocal4 == 160
+    && syslog-facility-code LogLocal5 == 168
+    && syslog-facility-code LogLocal6 == 176
+    && syslog-facility-code LogLocal7 == 184) in
+  let ok-sevs = (syslog-severity-code LogEmerg == 0
+    && syslog-severity-code LogAlert == 1
+    && syslog-severity-code LogCrit == 2
+    && syslog-severity-code LogErr == 3
+    && syslog-severity-code LogWarning == 4
+    && syslog-severity-code LogNotice == 5
+    && syslog-severity-code LogInfo == 6
+    && syslog-severity-code LogDebug == 7) in
+  let ok-pris = (check-pri-pair LogKern LogEmerg 0
+    && check-pri-pair LogUser LogInfo 14
+    && check-pri-pair LogDaemon LogErr 27
+    && check-pri-pair LogAuthpriv LogAlert 81
+    && check-pri-pair LogLocal0 LogInfo 134
+    && check-pri-pair LogLocal7 LogDebug 191) in
+  let ok-bad-pri = (case syslog-parse-priority 192 of
+    Err SyslogInvalidPriority -> not (syslog-error-message SyslogInvalidPriority == "")
+    _ -> False) in
+  let ok-bad-pri2 = (case syslog-parse-priority 100 of
+    Err SyslogInvalidPriority -> True
+    _ -> False) in
+  let ok-ts = (syslog-timestamp-rfc3164 0 == "Jan  1 00:00:00"
+    && syslog-timestamp-rfc5424 0 == "1970-01-01T00:00:00Z"
+    && syslog-timestamp-rfc3164 1709210096000000000 == "Feb 29 12:34:56"
+    && syslog-timestamp-rfc5424 1709210096000000000 == "2024-02-29T12:34:56Z") in
+  let ok-rfc3164 = (syslog-format-rfc3164 LogLocal0 LogInfo "Nov 24 19:03:54" "web01" "myapp" 4242 "line1\r\nline2\n"
+    == "<134>Nov 24 19:03:54 web01 myapp[4242]: line1 line2") in
+  let ok-rfc3164-nopid = (syslog-format-rfc3164 LogDaemon LogErr "Nov 24 19:03:54" "web01" "daemon" 0 "disk full"
+    == "<27>Nov 24 19:03:54 web01 daemon: disk full") in
+  let ok-rfc5424 = (syslog-format-rfc5424 LogLocal0 LogInfo "2026-11-24T19:03:54Z" "web01" "myapp" "4242" "ID47" "hello\nworld\r\n"
+    == "<134>1 2026-11-24T19:03:54Z web01 myapp 4242 ID47 - hello world") in
+  let ok-rfc5424-nil = (syslog-format-rfc5424 LogUser LogInfo "" "" "" "" "" "minimal"
+    == "<14>1 - - - - - - minimal") in
+  let ok-rfc5424-empty = (syslog-format-rfc5424 LogUser LogNotice "2026-11-24T19:03:54Z" "h" "a" "1" "m" ""
+    == "<13>1 2026-11-24T19:03:54Z h a 1 m -") in
+  let ok-lvl = (syslog-level-from-log Debug == LogDebug
+    && syslog-level-from-log Info == LogInfo
+    && syslog-level-from-log Warn == LogWarning
+    && syslog-level-from-log Error == LogErr) in
+  if not ok-facs then 1
+  else if not ok-sevs then 2
+  else if not ok-pris then 3
+  else if not ok-bad-pri then 4
+  else if not ok-bad-pri2 then 5
+  else if not ok-ts then 6
+  else if not ok-rfc3164 then 7
+  else if not ok-rfc3164-nopid then 8
+  else if not ok-rfc5424 then 9
+  else if not ok-rfc5424-nil then 10
+  else if not ok-rfc5424-empty then 11
+  else if not ok-lvl then 12
+  else 0

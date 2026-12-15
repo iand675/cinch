@@ -1,0 +1,9 @@
+export bump
+meta table SeedRow = { label: String }
+meta table DerivedRow = { label: String }
+snapshot items into SeedRow = "rows.json"
+meta rule copy-row = do
+  r <- local/SeedRow { label = "frozen" }
+  insert DerivedRow { label = r.label }
+bump: Int -> Int
+bump x = x + 1

@@ -1,0 +1,5 @@
+#[repr(niche)]
+data BadTwo
+  | Pair: I64 -> I64 -> BadTwo
+main: Int
+main = 0

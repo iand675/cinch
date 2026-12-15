@@ -1,0 +1,10 @@
+hidden: forall a. a -> Nat
+hidden value = 6
+wrap: Nat -> Nat
+wrap n = {{wrapper}}
+bounds: Nat -> Nat
+bounds n = if n < 128 then 1 else {{upper}}
+use-bounds: Nat -> { out: Nat | out >= 1 && out <= 4 }
+use-bounds n = bounds n
+main: Int
+main = 0

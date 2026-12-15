@@ -1,0 +1,3 @@
+
+  proof bad-ring: (a: Int) -> (b: Int) -> Eq ((a + b) * (a + b)) (a * a + b * b)
+  bad-ring a b = by ring

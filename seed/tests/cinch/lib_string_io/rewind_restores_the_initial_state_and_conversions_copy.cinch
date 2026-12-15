@@ -1,0 +1,47 @@
+
+  check1: Int
+  check1 =
+    let io1 = string-io-from-bytes (bytes-of (Cons 97 (Cons 98 (Cons 99 Nil)))) in
+    let (b1, io2) = string-io-read io1 2 in
+    let io3 = string-io-rewind io2 in
+    let (b2, io4) = string-io-read io3 2 in
+    let ok1 = same b1 b2 in
+    let ok2 = string-io-pos io3 == 0 in
+    let ok3 = string-io-pos io2 == 2 in
+    let ok4 = string-io-pos io4 == 2 in
+    if ok1 && ok2 && ok3 && ok4 then 0 else 1
+
+  check2: Int
+  check2 =
+    let b = bytes-of (Cons 0 (Cons 255 (Cons 10 Nil))) in
+    let io1 = string-io-from-bytes b in
+    let ok1 = same (string-io-to-bytes io1) b in
+    let ok2 = string-io-pos io1 == 0 in
+    let ok3 = string-io-len io1 == 3 in
+    if ok1 && ok2 && ok3 then 0 else 2
+
+  -- A list-built buffer carries no length fact, so each check guards
+  -- its write; a too-short buffer fails the check's bit, never silently.
+  check3: Int
+  check3 =
+    let b = bytes-of (Cons 97 (Cons 98 Nil)) in
+    let io1 = string-io-from-bytes b in
+    if bytes-len b > 0 then
+      let u = bytes-set b 0 122 in
+      let ok1 = same (string-io-to-bytes io1) (bytes-of (Cons 97 (Cons 98 Nil))) in
+      let ok2 = bytes-get b 0 == 122 in
+      if ok1 && ok2 then 0 else 4
+    else 4
+
+  check4: Int
+  check4 =
+    let io1 = string-io-from-bytes (bytes-of (Cons 97 (Cons 98 Nil))) in
+    let out = string-io-to-bytes io1 in
+    if bytes-len out > 0 then
+      let u = bytes-set out 0 122 in
+      let ok1 = same (string-io-to-bytes io1) (bytes-of (Cons 97 (Cons 98 Nil))) in
+      if ok1 then 0 else 8
+    else 8
+
+  main: Int
+  main = check1 + check2 + check3 + check4

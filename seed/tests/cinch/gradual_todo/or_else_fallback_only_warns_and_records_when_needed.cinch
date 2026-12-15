@@ -1,0 +1,5 @@
+safe: (i: Nat) -> (n: Nat) -> Option (Fin n)
+safe i n = if i + 1 <= n then Some (Fin i (by omega <|> todo "unreachable fallback")) else None
+
+main: Int
+main = 0

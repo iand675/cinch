@@ -1,0 +1,8 @@
+
+data Peano | Pz | Ps Peano
+spec vd: Peano -> Int
+vd = \p -> case p of
+  Pz -> 0
+  Ps q -> vd q
+main: Int
+main = 0

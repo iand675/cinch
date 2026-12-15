@@ -1,0 +1,77 @@
+
+same: String -> String -> Bool
+same a b = string-compare a b == 0
+
+and-then: forall e a b. Result e a -> (a -> Result e b) -> Result e b
+and-then r k = case r of
+  Err e -> Err e
+  Ok v -> k v
+
+opt-then: forall a b. Option a -> (a -> Option b) -> Option b
+opt-then o k = case o of
+  None -> None
+  Some v -> k v
+
+digit: Nat -> Result String Nat
+digit k = if k < 10 then Ok k else Err (string-concat "bad digit " (nat-to-string k))
+
+digits: List Nat -> Result String (List Nat)
+digits xs = case xs of
+  Nil -> Ok Nil
+  Cons h t -> and-then (digit h) (\d -> and-then (digits t) (\ds -> Ok (Cons d ds)))
+
+non-empty: List Nat -> Result String (List Nat)
+non-empty xs = case xs of
+  Nil -> Err "empty"
+  Cons h t -> Ok xs
+
+total: List Nat -> Nat
+total xs = case xs of
+  Nil -> 0
+  Cons h t -> h + total t
+
+pipeline: List Nat -> Result String Nat
+pipeline xs = and-then (digits xs) (\ds -> and-then (non-empty ds) (\ne -> Ok (total ne)))
+
+check-ok: Nat -> Int
+check-ok n = case pipeline (Cons 1 (Cons 2 (Cons n Nil))) of
+  Err e -> 1
+  Ok v -> if v == n + 3 then 0 else 1
+
+check-err: Nat -> Int
+check-err n = case pipeline (Cons 1 (Cons n (Cons 3 Nil))) of
+  Err e -> if same e "bad digit 12" then 0 else 2
+  Ok v -> 2
+
+check-empty: Nat -> Int
+check-empty n = case map-err (\e -> string-concat e "!") (pipeline Nil) of
+  Err e -> if same e "empty!" then 0 else 4
+  Ok v -> 4
+
+-- The error payloads here are built and discarded unread.
+check-discard: Nat -> Int
+check-discard n =
+  let bad = is-err (pipeline (Cons n Nil)) in
+  let gone = result-to-option (pipeline (Cons 1 (Cons n Nil))) in
+  if bad && is-none gone && from-result 9 (pipeline (Cons n Nil)) == 9 then 0 else 8
+
+names: Nat -> List String
+names n = Cons "alpha" (Cons (nat-to-string n) (Cons "gamma" Nil))
+
+doubled-second: List String -> Option String
+doubled-second xs = opt-then (tail xs) (\t -> opt-then (head t) (\s -> opt-then (string-char-at s 0) (\c -> Some (string-concat s s))))
+
+check-option: Nat -> Int
+check-option n = case doubled-second (names n) of
+  None -> 16
+  Some s -> if same s "4242" then 0 else 16
+
+check-option-none: Nat -> Int
+check-option-none n =
+  let a = doubled-second (Cons "only" Nil) in
+  let b = doubled-second (Cons "x" (Cons "" Nil)) in
+  let c = map-option (\s -> string-length s) (doubled-second (names n)) in
+  if is-none a && is-none b && from-option 0 c == 4 then 0 else 32
+
+main: Int
+main = check-ok 4 + check-err 12 + check-empty 0 + check-discard 77 + check-option 42 + check-option-none 42

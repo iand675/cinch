@@ -1,0 +1,8 @@
+
+{{STREAM_PRELUDE}}
+
+  corec proof bogus: (xs: Stream Nat) -> (ys: Stream Nat) -> Bisim xs ys
+  corec proof bogus xs ys = bogus xs ys
+
+  main: Int
+  main = 0

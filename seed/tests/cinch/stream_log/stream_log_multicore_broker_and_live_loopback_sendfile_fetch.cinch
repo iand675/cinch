@@ -1,0 +1,495 @@
+
+import data/bool
+import data/bytes
+import data/machine
+import data/nat
+import data/option
+import data/result
+import data/string
+import engine/reactor/darwin
+import engine/ring/spsc
+import engine/runtime
+import engine/types
+import prim/atomic
+import prim/sys/io/darwin
+import store/wal/format
+import store/wal/engine
+import stream/log/partition
+import stream/log/broker
+import text/show
+
+foreign import ccall "stream_get_worker_closure" getStreamWorkerClo: [IO] I64
+
+-- Shared coordination DMA slab (`cfg-user-ctx`, 4096 bytes):
+--   +0  : bxp-base           :: I64
+--   +8  : bxp-total-bytes    :: U64
+--   +16 : bxp-next-off       :: U64
+--   +24 : bxp-slots-off      :: U64
+--   +32 : bxp-cores          :: U32
+--   +36 : bxp-slots-per-core :: U32
+--   +40 : atomic sf-port     :: I64 (Core 0 publishes live loopback TCP port for sendfile)
+--   +48 : atomic phase1-done :: I64 (incremented by each worker after cross-core routing)
+--   +56 : atomic error-code  :: I64
+--   +64 : atomic p0-sf-bytes :: I64 (expected durable sendfile byte count of Partition 0)
+--   +72 : atomic p0-hwm      :: I64
+--   +80 : atomic p50-ns      :: I64 (produce-to-consume p50 latency in ns)
+--   +88 : atomic p99-ns      :: I64 (produce-to-consume p99 latency in ns)
+--   +96 : atomic max-ns      :: I64 (produce-to-consume max latency in ns)
+--   +104: atomic sf-sent-ok  :: I64 (set to 1 by Core 0 after sendfile completes)
+--   +112: atomic p0-file-pos :: I64 (sparse-index starting byte pos for sendfile)
+
+load-bxpool: I64 -> [MVar] BrokerXCorePool
+load-bxpool coord =
+  BrokerXCorePool
+    (raw-load-i64 coord)
+    (raw-load-u64 (wrapping-add-i64 coord 8))
+    (raw-load-u64 (wrapping-add-i64 coord 16))
+    (raw-load-u64 (wrapping-add-i64 coord 24))
+    (raw-load-u32 (wrapping-add-i64 coord 32))
+    (raw-load-u32 (wrapping-add-i64 coord 36))
+
+fill-rec: I64 -> I64 -> U32 -> U64 -> [MVar] Unit
+fill-rec kbuf vbuf pid seq =
+  let _k0 = raw-store-u32 kbuf pid in
+  let _k1 = raw-store-u64 (wrapping-add-i64 kbuf 4) seq in
+  let _v0 = raw-store-u64 vbuf (bit-xor-u64 (wrapping-mul-u64 seq 0x9E3779B97F4A7C15) (u32-to-u64 pid)) in
+  let _v1 = raw-store-u64 (wrapping-add-i64 vbuf 8) (wrapping-add-u64 seq 0xCAFE0000) in
+  let _v2 = raw-store-u64 (wrapping-add-i64 vbuf 16) (u32-to-u64 pid) in
+  raw-store-u64 (wrapping-add-i64 vbuf 24) seq
+
+-- Bubble-sort `n` U64 latency samples in DMA memory at `arr`.
+sort-pass: I64 -> U32 -> U32 -> [MVar] Unit
+sort-pass arr j limit =
+  if ge-u32 j limit then ()
+  else
+    let a-ptr = wrapping-add-i64 arr (wrapping-shl-i64 (u32-to-i64 j) 3) in
+    let b-ptr = wrapping-add-i64 a-ptr 8 in
+    let va = raw-load-u64 a-ptr in
+    let vb = raw-load-u64 b-ptr in
+    let _sw = if gt-u64 va vb then (let _0 = raw-store-u64 a-ptr vb in raw-store-u64 b-ptr va) else () in
+    sort-pass arr (wrapping-add-u32 j 1) limit
+
+sort-u64-dma: I64 -> U32 -> U32 -> [MVar] Unit
+sort-u64-dma arr i n =
+  if ge-u32 i n then ()
+  else
+    let _p = sort-pass arr 0 (wrapping-sub-u32 (wrapping-sub-u32 n 1) i) in
+    sort-u64-dma arr (wrapping-add-u32 i 1) n
+
+-- Core 0 benchmark & routing verification: runs 64 end-to-end PRODUCE -> FETCH -> COMMIT_OFFSET
+-- wire-frame cycles cycling across ALL 4 partitions (0, 1, 2, 3), exercising local partitions
+-- (0, 2) AND cross-core CoreMesh SPSC partitions (1, 3), recording per-op latency in `lat-arr`!
+run-core0-workload: StreamBroker -> I64 -> I64 -> I64 -> I64 -> I64 -> U32 -> U32 -> [IO, MVar] Bool
+run-core0-workload b kbuf vbuf rx-buf tx-buf lat-arr i total =
+  if ge-u32 i total then True
+  else
+    let _in = broker-mesh-poll-inbox-darwin b 16 in
+    let pid = bit-and-u32 i 3 in
+    let seq = u32-to-u64 i in
+    let _f = fill-rec kbuf vbuf pid seq in
+    let t0 = darwin-clock-monotonic-ns () in
+    -- 1. Encode & dispatch PRODUCE wire frame (auto-commit = durable + visible immediately)
+    let p-len = broker-wire-encode-produce rx-buf 4096 (wrapping-add-u32 i 1) pid broker-flag-auto-commit (time-ns-of t0) kbuf 12 vbuf 32 in
+    let p-rep-len = broker-handle-wire-frame-darwin b rx-buf p-len tx-buf 4096 in
+    let p-hdr = broker-wire-decode-header tx-buf in
+    let assigned-off = raw-load-u64 (wrapping-add-i64 tx-buf 24) in
+    -- 2. Encode & dispatch FETCH wire frame for `assigned-off`
+    let f-len = broker-wire-encode-fetch rx-buf 4096 (wrapping-add-u32 i 1000) pid assigned-off 2048 1 in
+    let f-rep-len = broker-handle-wire-frame-darwin b rx-buf f-len tx-buf 4096 in
+    let f-hdr = broker-wire-decode-header tx-buf in
+    let rec-cnt = raw-load-u32 (wrapping-add-i64 tx-buf 40) in
+    let batch-bytes = raw-load-u32 (wrapping-add-i64 tx-buf 44) in
+    let view = log-record-decode-dma (wrapping-add-i64 tx-buf 48) batch-bytes in
+    let t1 = darwin-clock-monotonic-ns () in
+    let lat = saturating-sub-u64 t1 t0 in
+    let _sl = raw-store-u64 (wrapping-add-i64 lat-arr (wrapping-shl-i64 (u32-to-i64 i) 3)) lat in
+    -- 3. Encode & dispatch COMMIT_OFFSET wire frame for consumer group 0
+    let c-len = broker-wire-encode-commit rx-buf 4096 (wrapping-add-u32 i 2000) pid 0 (wrapping-add-u64 assigned-off 1) in
+    let c-rep-len = broker-handle-wire-frame-darwin b rx-buf c-len tx-buf 4096 in
+    let c-hdr = broker-wire-decode-header tx-buf in
+    let ok = (
+      eq-u32 p-rep-len 48
+        && eq-u16 p-hdr.bwh-status broker-status-ok
+        && ge-u32 f-rep-len 48
+        && eq-u16 f-hdr.bwh-status broker-status-ok
+        && eq-u32 rec-cnt 1
+        && eq-u8 view.lrv-valid 1
+        && eq-u64 view.lrv-offset assigned-off
+        && eq-u32 view.lrv-key-len 12
+        && eq-u32 view.lrv-val-len 32
+        && eq-u64 (raw-load-u64 (wrapping-add-i64 view.lrv-val-addr 24)) seq
+        && eq-u32 c-rep-len 40
+        && eq-u16 c-hdr.bwh-status broker-status-ok) in
+    if not ok then False
+    else run-core0-workload b kbuf vbuf rx-buf tx-buf lat-arr (wrapping-add-u32 i 1) total
+
+-- Core 1 workload: produce 16 records hitting all 4 partitions (0..3) and verify
+-- cross-core SPSC forwarding to Core 0 (partitions 0, 2) + local writes (partitions 1, 3)!
+run-core1-workload: StreamBroker -> I64 -> I64 -> I64 -> U32 -> U32 -> [IO, MVar] Bool
+run-core1-workload b kbuf vbuf dst i total =
+  if ge-u32 i total then True
+  else
+    let _in = broker-mesh-poll-inbox-darwin b 16 in
+    let pid = bit-and-u32 i 3 in
+    let seq = wrapping-add-u64 10000 (u32-to-u64 i) in
+    let _f = fill-rec kbuf vbuf pid seq in
+    let ts = time-ns-of (darwin-clock-monotonic-ns ()) in
+    let pr = broker-produce-sync-darwin b pid ts kbuf 12 vbuf 32 True in
+    let _in2 = broker-mesh-poll-inbox-darwin b 16 in
+    let fr = broker-fetch-sync-darwin b pid pr.bop-offset dst 2048 1 in
+    let view = log-record-decode-dma dst fr.bop-bytes in
+    let ok = (
+      eq-u16 pr.bop-status broker-status-ok
+        && eq-u16 fr.bop-status broker-status-ok
+        && eq-u32 fr.bop-count 1
+        && eq-u8 view.lrv-valid 1
+        && eq-u64 view.lrv-offset pr.bop-offset
+        && eq-u64 (raw-load-u64 (wrapping-add-i64 view.lrv-val-addr 24)) seq) in
+    if not ok then False
+    else run-core1-workload b kbuf vbuf dst (wrapping-add-u32 i 1) total
+
+-- Core 0 accept + zero-copy `sendfile` transfer of Partition 0 over live loopback TCP.
+accept-and-sendfile-loop: WorkerState -> StreamBroker -> LogPartition -> Fd -> I32 -> U64 -> U64 -> I64 -> [IO, MVar] I32
+accept-and-sendfile-loop ws b part0 lfd peer-raw sent-so-far total-want coord =
+  if worker-is-shutdown-requested ws then peer-raw
+  else
+    let _in = broker-mesh-poll-inbox-darwin b 32 in
+    let cur-peer = (
+      if lt-i32 peer-raw 0 then
+        case darwin-tcp-accept-nonblock lfd of
+          Ok cfd -> cfd.fd-raw
+          Err _ -> -1
+      else peer-raw) in
+    if ge-i32 cur-peer 0 && lt-u64 sent-so-far total-want then
+      let sf = partition-fetch-sendfile-fd-darwin part0 (fd-of cur-peer) 0 sent-so-far (wrapping-sub-u64 total-want sent-so-far) in
+      let next-sent = if eq-u32 sf.sfr-status part-status-ok && gt-i64 sf.sfr-sent-bytes 0 then wrapping-add-u64 sent-so-far (wrapping-i64-to-u64 sf.sfr-sent-bytes) else sent-so-far in
+      let _mark = if ge-u64 next-sent total-want then atomic-store-release-i64 (wrapping-add-i64 coord 104) 1 else () in
+      let _p = cpu-pause () in
+      accept-and-sendfile-loop ws b part0 lfd cur-peer next-sent total-want coord
+    else
+      let _p = cpu-pause () in
+      accept-and-sendfile-loop ws b part0 lfd cur-peer sent-so-far total-want coord
+
+-- Core 1 steady-state inbox pump until shutdown.
+peer-pump-loop: WorkerState -> StreamBroker -> [IO, MVar] Unit
+peer-pump-loop ws b =
+  if worker-is-shutdown-requested ws then ()
+  else
+    let n = broker-mesh-poll-inbox-darwin b 32 in
+    let _p = if eq-u32 n 0 then cpu-pause () else () in
+    peer-pump-loop ws b
+
+#[inline(never)]
+id-opt-part: Option LogPartition -> Option LogPartition
+id-opt-part o = o
+
+open-part: U32 -> String -> [IO, MVar] Option LogPartition
+open-part pid path-str =
+  let flags = wrapping-i64-to-i32 (bit-or-i64 (bit-or-i64 o-rdwr o-creat) o-trunc) in
+  case darwin-open-direct (string-to-bytes path-str) flags of
+    Err _ -> id-opt-part None
+    Ok fd ->
+      case partition-new pid fd 524288 32768 512 4096 1 of
+        None ->
+          let _c = darwin-close-fd fd in id-opt-part None
+        Some part ->
+          if io-error-is-ok (partition-init-darwin part) then id-opt-part (Some part)
+          else
+            let _dp = partition-destroy part in
+            let _c = darwin-close-fd fd in id-opt-part None
+
+worker-entry: I64 -> [IO, MVar] I64
+worker-entry slot-addr =
+  let now-ms = div-u64 (darwin-clock-monotonic-ns ()) 1000000 in
+  case runtime-boot-init slot-addr now-ms of
+    None -> -1
+    Some ws ->
+      let coord = runtime-boot-user-ctx slot-addr in
+      let cid = worker-core-id ws in
+      let bxpool = load-bxpool coord in
+      case broker-new cid 2 4 16 (worker-mesh ws) bxpool of
+        None ->
+          let _dw = worker-state-destroy ws in -2
+        Some b0 ->
+          let work-dma = engine-dma-alloc 32768 4096 in
+          if eq-u64 work-dma 0 then
+            let _db = broker-destroy b0 in
+            let _dw = worker-state-destroy ws in -3
+          else
+            let wbase = wrapping-u64-to-i64 work-dma in
+            let kbuf = wbase in
+            let vbuf = wrapping-add-i64 wbase 256 in
+            let rx-buf = wrapping-add-i64 wbase 4096 in
+            let tx-buf = wrapping-add-i64 wbase 12288 in
+            let lat-arr = wrapping-add-i64 wbase 24576 in
+            if eq-u16 cid.core-id-raw 0 then
+              case open-part 0 "__PART0_PATH__" of
+                None ->
+                  let _e = atomic-store-release-i64 (wrapping-add-i64 coord 56) (-10) in
+                  let _r = runtime-boot-mark-ready slot-addr in
+                  let _fw = engine-dma-free work-dma 32768 in
+                  let _db = broker-destroy b0 in
+                  let _dw = worker-state-destroy ws in -10
+                Some p0 ->
+                  case open-part 2 "__PART2_PATH__" of
+                    None ->
+                      let _e = atomic-store-release-i64 (wrapping-add-i64 coord 56) (-11) in
+                      let _r = runtime-boot-mark-ready slot-addr in
+                      let fd0 = partition-active-fd p0 in
+                      let _dp0 = partition-destroy p0 in
+                      let _c0 = darwin-close-fd fd0 in
+                      let _fw = engine-dma-free work-dma 32768 in
+                      let _db = broker-destroy b0 in
+                      let _dw = worker-state-destroy ws in -11
+                    Some p2 ->
+                      let fd0 = partition-active-fd p0 in
+                      let fd2 = partition-active-fd p2 in
+                      let b1 = broker-register-partition b0 p0 in
+                      let b2 = broker-register-partition b1 p2 in
+                      case darwin-tcp-listen-reuseport 0 32 of
+                        Err _ ->
+                          let _e = atomic-store-release-i64 (wrapping-add-i64 coord 56) (-12) in
+                          let _r = runtime-boot-mark-ready slot-addr in
+                          let _dp2 = partition-destroy p2 in
+                          let _c2 = darwin-close-fd fd2 in
+                          let _dp0 = partition-destroy p0 in
+                          let _c0 = darwin-close-fd fd0 in
+                          let _fw = engine-dma-free work-dma 32768 in
+                          let _db = broker-destroy b2 in
+                          let _dw = worker-state-destroy ws in -12
+                        Ok (lfd, port) ->
+                          let _sp = atomic-store-release-i64 (wrapping-add-i64 coord 40) (u16-to-i64 port) in
+                          let _rdy = runtime-boot-mark-ready slot-addr in
+                          -- Run 64 end-to-end PRODUCE -> FETCH -> COMMIT_OFFSET wire cycles across all 4 partitions!
+                          let ok-w0 = run-core0-workload b2 kbuf vbuf rx-buf tx-buf lat-arr 0 64 in
+                          -- Also test METADATA wire frame & keyless round-robin routing!
+                          let m-len = broker-wire-encode-metadata-req rx-buf 4096 9999 in
+                          let m-rep = broker-handle-wire-frame-darwin b2 rx-buf m-len tx-buf 4096 in
+                          let m-hdr = broker-wire-decode-header tx-buf in
+                          let m-nparts = raw-load-u32 (wrapping-add-i64 tx-buf 24) in
+                          let ok-meta = eq-u16 m-hdr.bwh-status broker-status-ok && eq-u32 m-nparts 4 && ge-u32 m-rep 40 in
+                          -- Verify consumer group 0 committed offset on local partition 0!
+                          let co0 = broker-consumer-offset b2 0 0 in
+                          let ok-co = eq-u8 co0.bor-found 1 && gt-u64 co0.bor-offset 0 in
+                          let _s = sort-u64-dma lat-arr 0 64 in
+                          let p50 = raw-load-u64 (wrapping-add-i64 lat-arr (wrapping-shl-i64 32 3)) in
+                          let p99 = raw-load-u64 (wrapping-add-i64 lat-arr (wrapping-shl-i64 62 3)) in
+                          let pmax = raw-load-u64 (wrapping-add-i64 lat-arr (wrapping-shl-i64 63 3)) in
+                          let _l0 = atomic-store-release-i64 (wrapping-add-i64 coord 80) (wrapping-u64-to-i64 p50) in
+                          let _l1 = atomic-store-release-i64 (wrapping-add-i64 coord 88) (wrapping-u64-to-i64 p99) in
+                          let _l2 = atomic-store-release-i64 (wrapping-add-i64 coord 96) (wrapping-u64-to-i64 pmax) in
+                          let _e1 = if not (ok-w0 && ok-meta && ok-co) then atomic-store-release-i64 (wrapping-add-i64 coord 56) (-13) else () in
+                          let _d1 = atomic-fetch-add-acqrel-i64 (wrapping-add-i64 coord 48) 1 in
+                          -- Wait until Core 1 finishes phase 1 so Partition 0's durable-end is stable for sendfile!
+                          let _wait = wait-peer-phase1 b2 (wrapping-add-i64 coord 48) 20000000 in
+                          -- Stage one uncommitted record on Partition 0 to prove sendfile NEVER exposes it!
+                          let _f-un = fill-rec kbuf vbuf 0 999999 in
+                          let _st-un = partition-produce-stage p0 (time-ns-of 999999999) kbuf 12 vbuf 32 in
+                          let lk0 = sparse-index-lookup (partition-index p0) 0 in
+                          let sf-start = u32-to-u64 lk0.slr-byte-pos in
+                          let sf-end = partition-durable-end-pos p0 in
+                          let sf-total = saturating-sub-u64 sf-end sf-start in
+                          let _p0h = atomic-store-release-i64 (wrapping-add-i64 coord 72) (wrapping-u64-to-i64 (partition-hwm p0)) in
+                          let _p0p = atomic-store-release-i64 (wrapping-add-i64 coord 112) (wrapping-u64-to-i64 sf-start) in
+                          let _p0b = atomic-store-release-i64 (wrapping-add-i64 coord 64) (wrapping-u64-to-i64 sf-total) in
+                          let last-peer = accept-and-sendfile-loop ws b2 p0 lfd (-1) 0 sf-total coord in
+                          let _cp = if ge-i32 last-peer 0 then darwin-close-fd (fd-of last-peer) else IoOk in
+                          let _cl = darwin-close-fd lfd in
+                          let total-ops = wrapping-add-u64 (broker-ops-local b2) (broker-ops-remote b2) in
+                          let _pub = runtime-boot-publish-and-done slot-addr ws 0 0 (wrapping-u64-to-i64 total-ops) in
+                          let _dp2 = partition-destroy p2 in
+                          let _c2 = darwin-close-fd fd2 in
+                          let _dp0 = partition-destroy p0 in
+                          let _c0 = darwin-close-fd fd0 in
+                          let _fw = engine-dma-free work-dma 32768 in
+                          let _db = broker-destroy b2 in
+                          let _dw = worker-state-destroy ws in 0
+            else
+              case open-part 1 "__PART1_PATH__" of
+                None ->
+                  let _e = atomic-store-release-i64 (wrapping-add-i64 coord 56) (-20) in
+                  let _r = runtime-boot-mark-ready slot-addr in
+                  let _fw = engine-dma-free work-dma 32768 in
+                  let _db = broker-destroy b0 in
+                  let _dw = worker-state-destroy ws in -20
+                Some p1 ->
+                  case open-part 3 "__PART3_PATH__" of
+                    None ->
+                      let _e = atomic-store-release-i64 (wrapping-add-i64 coord 56) (-21) in
+                      let _r = runtime-boot-mark-ready slot-addr in
+                      let fd1 = partition-active-fd p1 in
+                      let _dp1 = partition-destroy p1 in
+                      let _c1 = darwin-close-fd fd1 in
+                      let _fw = engine-dma-free work-dma 32768 in
+                      let _db = broker-destroy b0 in
+                      let _dw = worker-state-destroy ws in -21
+                    Some p3 ->
+                      let fd1 = partition-active-fd p1 in
+                      let fd3 = partition-active-fd p3 in
+                      let b1 = broker-register-partition b0 p1 in
+                      let b2 = broker-register-partition b1 p3 in
+                      let _rdy = runtime-boot-mark-ready slot-addr in
+                      let ok-w1 = run-core1-workload b2 kbuf vbuf tx-buf 0 16 in
+                      let _e1 = if not ok-w1 then atomic-store-release-i64 (wrapping-add-i64 coord 56) (-22) else () in
+                      let _d1 = atomic-fetch-add-acqrel-i64 (wrapping-add-i64 coord 48) 1 in
+                      let _pmp = peer-pump-loop ws b2 in
+                      let total-ops = wrapping-add-u64 (broker-ops-local b2) (broker-ops-remote b2) in
+                      let _pub = runtime-boot-publish-and-done slot-addr ws 0 0 (wrapping-u64-to-i64 total-ops) in
+                      let _dp3 = partition-destroy p3 in
+                      let _c3 = darwin-close-fd fd3 in
+                      let _dp1 = partition-destroy p1 in
+                      let _c1 = darwin-close-fd fd1 in
+                      let _fw = engine-dma-free work-dma 32768 in
+                      let _db = broker-destroy b2 in
+                      let _dw = worker-state-destroy ws in 0
+
+wait-peer-phase1: StreamBroker -> I64 -> U64 -> [IO, MVar] Unit
+wait-peer-phase1 b addr budget =
+  if ge-i64 (atomic-load-acquire-i64 addr) 2 || eq-u64 budget 0 then ()
+  else
+    let _in = broker-mesh-poll-inbox-darwin b 16 in
+    let _p = cpu-pause () in
+    wait-peer-phase1 b addr (wrapping-sub-u64 budget 1)
+
+foreign export ccall "stream_broker_worker_entry" worker-entry: I64 -> [IO, MVar] I64
+
+wait-atomic-gt: I64 -> I64 -> U64 -> [MVar] Bool
+wait-atomic-gt addr thresh rem =
+  if gt-i64 (atomic-load-acquire-i64 addr) thresh then True
+  else if eq-u64 rem 0 then False
+  else
+    let _p = cpu-pause () in
+    wait-atomic-gt addr thresh (wrapping-sub-u64 rem 1)
+
+recv-exact: Fd -> I64 -> U64 -> U64 -> U64 -> [IO, MVar] Bool
+recv-exact fd buf got want budget =
+  if ge-u64 got want then True
+  else if eq-u64 budget 0 then False
+  else
+    let rem64 = wrapping-sub-u64 want got in
+    let chunk = if gt-u64 rem64 65536 then (65536: U32) else wrapping-u64-to-u32 rem64 in
+    let nr = darwin-recv-dma fd (wrapping-add-i64 buf (wrapping-u64-to-i64 got)) chunk in
+    if gt-i32 nr 0 then recv-exact fd buf (wrapping-add-u64 got (u32-to-u64 (wrapping-i32-to-u32 nr))) want budget
+    else if eq-i32 nr (-35) || eq-i32 nr (-4) || eq-i32 nr (-57) then
+      let _p = cpu-pause () in
+      recv-exact fd buf got want (wrapping-sub-u64 budget 1)
+    else False
+
+-- Verify all received 4 KiB WAL blocks from zero-copy `sendfile(2)` match the exact
+-- on-disk bytes of `part0.wal` AND pass `wal-scan-block-raw` (CRC32C + hash chain)!
+verify-sendfile-wal-blocks: I64 -> U64 -> U64 -> U64 -> U32 -> U64 -> [MVar] U64
+verify-sendfile-wal-blocks buf off total-bytes expect-lsn prev-crc rec-acc =
+  if ge-u64 off total-bytes then rec-acc
+  else
+    let blk = wrapping-add-i64 buf (wrapping-u64-to-i64 off) in
+    let sc = wal-scan-block-raw blk 4096 expect-lsn prev-crc in
+    if ne-u32 sc.scan-status wal-status-ok then 0xFFFFFFFFFFFFFFFF
+    else
+      verify-sendfile-wal-blocks buf (wrapping-add-u64 off 4096) total-bytes
+        (wrapping-add-u64 sc.scan-last-lsn 1) sc.scan-last-crc (wrapping-add-u64 rec-acc (u32-to-u64 sc.scan-records))
+
+bytes-eq-dma: I64 -> I64 -> U64 -> U64 -> [MVar] Bool
+bytes-eq-dma a b i n =
+  if ge-u64 i n then True
+  else if ne-u8 (raw-load-u8 (wrapping-add-i64 a (wrapping-u64-to-i64 i))) (raw-load-u8 (wrapping-add-i64 b (wrapping-u64-to-i64 i))) then False
+  else bytes-eq-dma a b (wrapping-add-u64 i 1) n
+
+verify-live-sendfile-loopback: U16 -> U64 -> U64 -> U64 -> [IO, MVar] U32
+verify-live-sendfile-loopback port start-pos total-bytes expect-hwm =
+  let rx-cap = wrapping-add-u64 total-bytes 4096 in
+  let dma = engine-dma-alloc (wrapping-mul-u64 rx-cap 2) 4096 in
+  if eq-u64 dma 0 then 50
+  else
+    let rx-buf = wrapping-u64-to-i64 dma in
+    let disk-buf = wrapping-add-i64 rx-buf (wrapping-u64-to-i64 rx-cap) in
+    case darwin-tcp-connect-nonblock ipv4-loopback port of
+      Err _ ->
+        let _f = engine-dma-free dma (wrapping-mul-u64 rx-cap 2) in 51
+      Ok cli ->
+        let got-ok = recv-exact cli rx-buf 0 total-bytes 50000000 in
+        let _ccli = darwin-close-fd cli in
+        if not got-ok then
+          let _f = engine-dma-free dma (wrapping-mul-u64 rx-cap 2) in 52
+        else
+          -- Validate every WAL block received via sendfile with LRAT-verified CRC32C!
+          let rec-cnt = verify-sendfile-wal-blocks rx-buf 0 total-bytes 1 wal-initial-chain-seed 0 in
+          -- Read exact same bytes from disk and verify 100% byte-for-byte identity!
+          let ro-flags = wrapping-i64-to-i32 o-rdonly in
+          case darwin-open-direct (string-to-bytes "__PART0_PATH__") ro-flags of
+            Err _ ->
+              let _f = engine-dma-free dma (wrapping-mul-u64 rx-cap 2) in 53
+            Ok rfd ->
+              let nr = darwin-pread-dma rfd disk-buf (wrapping-u64-to-u32 total-bytes) start-pos in
+              let _cr = darwin-close-fd rfd in
+              let exact = eq-i32 nr (wrapping-u64-to-i32 total-bytes) && bytes-eq-dma rx-buf disk-buf 0 total-bytes in
+              let _f = engine-dma-free dma (wrapping-mul-u64 rx-cap 2) in
+              if ne-u64 rec-cnt expect-hwm then 54
+              else if not exact then 55
+              else 0
+
+main: [IO, MVar] Int
+main =
+  let coord-u = engine-dma-alloc 4096 4096 in
+  if eq-u64 coord-u 0 then 1
+  else
+    case broker-xcore-pool-new 2 32 of
+      None ->
+        let _f = engine-dma-free coord-u 4096 in 2
+      Some bxpool ->
+        let coord = wrapping-u64-to-i64 coord-u in
+        let _0 = raw-store-i64 coord bxpool.bxp-base in
+        let _1 = raw-store-u64 (wrapping-add-i64 coord 8) bxpool.bxp-total-bytes in
+        let _2 = raw-store-u64 (wrapping-add-i64 coord 16) bxpool.bxp-next-off in
+        let _3 = raw-store-u64 (wrapping-add-i64 coord 24) bxpool.bxp-slots-off in
+        let _4 = raw-store-u32 (wrapping-add-i64 coord 32) bxpool.bxp-cores in
+        let _5 = raw-store-u32 (wrapping-add-i64 coord 36) bxpool.bxp-slots-per-core in
+        let _fn = atomic-fence-release () in
+        let cfg = WorkerConfig 2 4096 8 32 32 32 256 2 16384 128 500000 coord in
+        let clo = wrapping-i64-to-u64 (getStreamWorkerClo ()) in
+        case runtime-spawn-workers cfg clo of
+          None ->
+            let _dx = broker-xcore-pool-destroy bxpool in
+            let _fc = engine-dma-free coord-u 4096 in 3
+          Some rt ->
+            let rdy = runtime-wait-all-ready rt 100000000 in
+            let p1-ok = if rdy then wait-atomic-gt (wrapping-add-i64 coord 48) 1 200000000 else False in
+            let sf-ready = if p1-ok then wait-atomic-gt (wrapping-add-i64 coord 64) 0 100000000 else False in
+            let port-i = atomic-load-acquire-i64 (wrapping-add-i64 coord 40) in
+            let sf-bytes = atomic-load-acquire-i64 (wrapping-add-i64 coord 64) in
+            let p0-hwm = atomic-load-acquire-i64 (wrapping-add-i64 coord 72) in
+            let p0-pos = atomic-load-acquire-i64 (wrapping-add-i64 coord 112) in
+            let sf-rc = (
+              if sf-ready && gt-i64 port-i 0 && gt-i64 sf-bytes 0 then
+                verify-live-sendfile-loopback (wrapping-i64-to-u16 port-i) (wrapping-i64-to-u64 p0-pos) (wrapping-i64-to-u64 sf-bytes) (wrapping-i64-to-u64 p0-hwm)
+              else 49) in
+            let _sh = runtime-request-shutdown rt in
+            let join-rc = runtime-join-all rt in
+            let err-c = atomic-load-acquire-i64 (wrapping-add-i64 coord 56) in
+            let p50-ns = atomic-load-acquire-i64 (wrapping-add-i64 coord 80) in
+            let p99-ns = atomic-load-acquire-i64 (wrapping-add-i64 coord 88) in
+            let max-ns = atomic-load-acquire-i64 (wrapping-add-i64 coord 96) in
+            let ops0 = runtime-worker-slot-user-out rt (core-id 0) in
+            let ops1 = runtime-worker-slot-user-out rt (core-id 1) in
+            let p50-us = wrapping-u64-to-i64 (div-u64 (wrapping-i64-to-u64 p50-ns) 1000) in
+            let p99-us = wrapping-u64-to-i64 (div-u64 (wrapping-i64-to-u64 p99-ns) 1000) in
+            let max-us = wrapping-u64-to-i64 (div-u64 (wrapping-i64-to-u64 max-ns) 1000) in
+            let line0 = string-concat "stream-log-metrics: p50_us=" (show (int-from-i64 p50-us)) in
+            let line1 = string-concat line0 (string-concat " p99_us=" (show (int-from-i64 p99-us))) in
+            let line2 = string-concat line1 (string-concat " max_us=" (show (int-from-i64 max-us))) in
+            let line3 = string-concat line2 (string-concat " sendfile_bytes=" (show (int-from-i64 sf-bytes))) in
+            let line4 = string-concat line3 (string-concat " p0_hwm=" (show (int-from-i64 p0-hwm))) in
+            let line5 = string-concat line4 (string-concat " ops0=" (show (int-from-i64 ops0))) in
+            let line6 = string-concat line5 (string-concat " ops1=" (string-concat (show (int-from-i64 ops1)) "\n")) in
+            let out-b = string-to-bytes line6 in
+            let _pr = sys-held out-b (darwin-send-dma (fd-of 1) (bytes-data out-b) (wrapping-i64-to-u32 (bytes-len-i64 out-b))) in
+            let _dr = runtime-destroy rt in
+            let _dx = broker-xcore-pool-destroy bxpool in
+            let _fc = engine-dma-free coord-u 4096 in
+            if not rdy then 4
+            else if not p1-ok || ne-i64 err-c 0 then 5
+            else if ne-u32 sf-rc 0 then int-from-i64 (u32-to-i64 sf-rc)
+            else if ne-i64 join-rc 0 then 6
+            else if lt-i64 p0-hwm 20 then 7
+            -- Assert sub-2 ms (2,000,000 ns) p99 produce-to-consume latency!
+            else if gt-i64 p99-ns 2000000 then 8
+            else 0

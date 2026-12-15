@@ -1,0 +1,25 @@
+
+observe-span: Symbol -> [IO r] Unit
+observe-span m = case m of
+  _ -> ()
+
+#[no-instrument]
+compute: Int -> [IO r] Int
+compute x = x
+
+meta rule wrap-compute = do
+  f <- package/meta/functions
+  guard (f.symbol == 'Main/compute)
+  insert (compiler/WrapFn {
+    target = 'Main/compute,
+    wrapper = 'Main/observe-span,
+    mode = 'Observe,
+    priority = 0,
+    exclusive = False,
+    scope = 'Package,
+    static_meta = DynSymbol 'Main/span,
+    span = f.span
+  })
+
+main: Unit -> [IO r] Int
+main u = compute 1

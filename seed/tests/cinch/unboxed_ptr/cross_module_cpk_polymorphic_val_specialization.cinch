@@ -1,0 +1,21 @@
+
+export Wrap, MkWrap, polyId, polyFirst, unwrap, libBase
+
+data Wrap a
+  | MkWrap: a -> Wrap a
+
+#[inline(never)]
+polyId: forall a. a -> a
+polyId x = x
+
+#[inline(never)]
+polyFirst: forall a b. a -> b -> a
+polyFirst a _ = a
+
+#[inline(never)]
+unwrap: forall a. Wrap a -> a
+unwrap w = case w of
+  MkWrap x -> x
+
+libBase: U64
+libBase = 7

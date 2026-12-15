@@ -1,0 +1,4 @@
+macro number: Syntax -> Code Int
+macro number source = Syntax.capture source
+main: Int
+main = number!(42)

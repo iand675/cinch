@@ -1,0 +1,4 @@
+
+import data/machine
+shifted: U32 -> U32
+shifted value = value

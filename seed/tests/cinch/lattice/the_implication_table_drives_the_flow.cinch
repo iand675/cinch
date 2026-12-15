@@ -1,0 +1,11 @@
+-- expect: check
+type Inner = { n: Nat | n > 1 && n < 9 }
+type Outer = { n: Nat | n > 0 && n < 10 }
+
+down: Inner -> Int
+down v =
+  let w = v: Outer in
+  0
+
+main: Int
+main = 0

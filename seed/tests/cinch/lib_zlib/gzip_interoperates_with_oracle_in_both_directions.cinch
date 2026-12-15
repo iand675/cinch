@@ -1,0 +1,12 @@
+{{preamble}}
+  main: [IO r] Int
+  main = case read-bytes {{plain_path}} of
+    Some plain -> case read-bytes {{compressed_path}} of
+      Some member -> case gzip-decode member of
+        Ok decoded -> if not (bytes-same decoded plain) then 2
+          else case fs-write (path-from-string {{encoded_path}}) (gzip-encode plain) of
+            Ok _ -> 0
+            Err _ -> 1
+        Err _ -> 3
+      None -> 4
+    None -> 5

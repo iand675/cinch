@@ -1,0 +1,434 @@
+
+import data/bool
+import data/bytes
+import data/machine
+import data/nat
+import data/option
+import data/string
+import data/wide
+import engine/types
+import net/quic/ack-map
+import net/quic/recovery
+import net/quic/bbr
+import net/quic/pacer
+import prim/atomic
+
+-- Link parameters: 10 Gbps (1,250,000,000 B/s), 20 ms propagation RTT,
+-- 12,000 B GSO bursts (10 * 1200B MSS) => 9,600 ns serialization per burst,
+-- 40 ms bottleneck router FIFO tail-drop buffer.
+#[inline(always)]
+#[no-alloc]
+both: Bool -> Bool -> Bool
+both a b = if a then b else eq-u32 0 1
+
+u64-inf: U64
+u64-inf = 18446744073709551615
+
+link-bps: U64
+link-bps = 1250000000
+
+prop-rtt-ns: U64
+prop-rtt-ns = 20000000
+
+max-queue-ns: U64
+max-queue-ns = 40000000
+
+burst-bytes: U32
+burst-bytes = 12000
+
+burst-ser-ns: U64
+burst-ser-ns = 9600
+
+-- Deterministic xorshift64 PRNG for repeatable random packet loss.
+#[no-alloc]
+next-rng: U64 -> U64
+next-rng s0 =
+  let s1 = bit-xor-u64 s0 (wrapping-shl-u64 s0 13) in
+  let s2 = bit-xor-u64 s1 (wrapping-shr-u64 s1 7) in
+  bit-xor-u64 s2 (wrapping-shl-u64 s2 17)
+
+-- In-flight simulated ACK queue stored in DMA slab at `sbase + 4096`
+-- (cap = 16384, mask = 16383). Each entry is 16 bytes:
+--   +0 ack-arrive-ns :: U64
+--   +8 pn            :: U64
+-- Bytes `sbase + 0..255` hold simulation & PacerState scratchpad so the
+-- discrete-event loops stay within 5 scalar/handle register arguments (`tailcc`).
+q-mask: U64
+q-mask = 16383
+
+#[inline(always)] #[no-alloc] s-addr: U64 -> U64 -> I64
+s-addr base off = wrapping-u64-to-i64 (wrapping-add-u64 base off)
+
+#[inline(always)] #[no-alloc] s-qh: U64
+s-qh = 0
+#[inline(always)] #[no-alloc] s-qt: U64
+s-qt = 8
+#[inline(always)] #[no-alloc] s-lf: U64
+s-lf = 16
+#[inline(always)] #[no-alloc] s-end: U64
+s-end = 24
+#[inline(always)] #[no-alloc] s-warm: U64
+s-warm = 32
+#[inline(always)] #[no-alloc] s-rng: U64
+s-rng = 40
+#[inline(always)] #[no-alloc] s-loss: U64
+s-loss = 48
+#[inline(always)] #[no-alloc] s-sbytes: U64
+s-sbytes = 56
+#[inline(always)] #[no-alloc] s-maxq: U64
+s-maxq = 64
+#[inline(always)] #[no-alloc] s-qsum: U64
+s-qsum = 72
+#[inline(always)] #[no-alloc] s-qcnt: U64
+s-qcnt = 80
+#[inline(always)] #[no-alloc] s-prtt: U64
+s-prtt = 88
+#[inline(always)] #[no-alloc] s-cruise: U64
+s-cruise = 89
+#[inline(always)] #[no-alloc] s-bump: U64
+s-bump = 90
+#[inline(always)] #[no-alloc] s-pacer: U64
+s-pacer = 96
+#[inline(always)] #[no-alloc] s-losses: U64
+s-losses = 144
+
+#[inline(always)]
+#[no-alloc]
+store-pacer: U64 -> PacerState -> [MVar] Unit
+store-pacer pb p =
+  let _ = raw-store-u64 (s-addr pb 0) p.pacer-next-release in
+  let _ = raw-store-u64 (s-addr pb 8) p.pacer-tokens in
+  let _ = raw-store-u64 (s-addr pb 16) p.pacer-frac-num in
+  let _ = raw-store-u64 (s-addr pb 24) p.pacer-last-update-ns in
+  let _ = raw-store-u64 (s-addr pb 32) p.pacer-max-ahead in
+  let _ = raw-store-u32 (s-addr pb 40) p.pacer-mtu-val in
+  let _ = raw-store-u32 (s-addr pb 44) p.pacer-max-burst in
+  ()
+
+#[inline(always)]
+#[no-alloc]
+load-pacer: U64 -> [MVar] PacerState
+load-pacer pb =
+  PacerState
+    (raw-load-u64 (s-addr pb 0))
+    (raw-load-u64 (s-addr pb 8))
+    (raw-load-u64 (s-addr pb 16))
+    (raw-load-u64 (s-addr pb 24))
+    (raw-load-u64 (s-addr pb 32))
+    (raw-load-u32 (s-addr pb 40))
+    (raw-load-u32 (s-addr pb 44))
+
+#[inline(always)]
+#[no-alloc]
+q-entry-addr: U64 -> U64 -> I64
+q-entry-addr sbase idx =
+  wrapping-u64-to-i64 (wrapping-add-u64 (wrapping-add-u64 sbase 4096) (wrapping-shl-u64 (bit-and-u64 idx q-mask) 4))
+
+#[repr(C, value)]
+data SimResult = {
+  sim-steady-bytes: U64,
+  sim-steady-ns: U64,
+  sim-max-q-ns: U64,
+  sim-q-sum-ns: U64,
+  sim-q-samples: U64,
+  sim-saw-probe-rtt: U8,
+  sim-saw-cruise: U8,
+  sim-pad0: U16,
+  sim-pad1: U32,
+
+}
+-- Discrete-event BBRv2 + Recovery + Pacer simulation loop (zero-alloc, 5 register args -> tailcc).
+#[no-alloc]
+sim-bbr-loop: RecoveryState -> BbrState -> U64 -> U64 -> U64 -> [MVar] Unit
+sim-bbr-loop rec bbr sbase now next-pn =
+  let end-ns = raw-load-u64 (s-addr sbase s-end) in
+  if ge-u64 now end-ns then ()
+  else
+    let mode = bbr-mode-u8 bbr in
+    let _ = if eq-u8 mode bbr-mode-probe-rtt then raw-store-u8 (s-addr sbase s-prtt) 1 else () in
+    let _ = if eq-u8 mode bbr-mode-probe-bw-cruise then raw-store-u8 (s-addr sbase s-cruise) 1 else () in
+    let qh = raw-load-u64 (s-addr sbase s-qh) in
+    let qt = raw-load-u64 (s-addr sbase s-qt) in
+    -- 1. Deliver all ACKs whose arrival timestamp <= now
+    if both (lt-u64 qh qt) (le-u64 (raw-load-u64 (q-entry-addr sbase qh)) now) then
+      let ea = q-entry-addr sbase qh in
+      let ack-t = raw-load-u64 ea in
+      let ack-pn = raw-load-u64 (wrapping-add-i64 ea 8) in
+      let o = recovery-on-ack-received rec pn-space-app ack-pn 0 0 ack-t in
+      let bif = recovery-bytes-in-flight rec in
+      let _ = bbr-on-ack bbr o.ack-out-acked-bytes o.ack-out-lost-bytes bif o.ack-out-delivered-bytes o.ack-out-delivered-ns o.ack-out-prior-delivered-bytes o.ack-out-prior-delivered-ns o.ack-out-latest-rtt-ns o.ack-out-is-app-limited ack-t in
+      let warmup = raw-load-u64 (s-addr sbase s-warm) in
+      let _ = (
+        if ge-u64 ack-t warmup then
+          let sb = raw-load-u64 (s-addr sbase s-sbytes) in
+          raw-store-u64 (s-addr sbase s-sbytes) (saturating-add-u64 sb o.ack-out-acked-bytes)
+        else ()) in
+      let _ = raw-store-u64 (s-addr sbase s-qh) (wrapping-add-u64 qh 1) in
+      sim-bbr-loop rec bbr sbase now next-pn
+    else
+      -- 2. Try to send a GSO burst if cwnd and pacer allow
+      let cwnd = bbr-cwnd bbr in
+      let rate = bbr-pacing-rate bbr in
+      let bif = recovery-bytes-in-flight rec in
+      let room = saturating-sub-u64 cwnd bif in
+      let send-sz = if ge-u64 room (u32-to-u64 burst-bytes) then burst-bytes else if ge-u64 room 1200 then (1200: U32) else (0: U32) in
+      let pb = wrapping-add-u64 sbase s-pacer in
+      let pacer = load-pacer pb in
+      let can-pace = if gt-u32 send-sz 0 then pacer-can-send-now pacer now rate send-sz else eq-u32 0 1 in
+      if both (gt-u32 send-sz 0) can-pace then
+        let _ = recovery-on-packet-sent rec pn-space-app next-pn send-sz now 1 1 in
+        let pacer2 = pacer-on-packet-sent pacer now rate send-sz in
+        let _ = store-pacer pb pacer2 in
+        let ser-ns = if eq-u32 send-sz burst-bytes then burst-ser-ns else 960 in
+        let link-free = raw-load-u64 (s-addr sbase s-lf) in
+        let q-start = if gt-u64 link-free now then link-free else now in
+        let q-delay = wrapping-sub-u64 q-start now in
+        let rng2 = next-rng (raw-load-u64 (s-addr sbase s-rng)) in
+        let _ = raw-store-u64 (s-addr sbase s-rng) rng2 in
+        let loss-ppm = raw-load-u64 (s-addr sbase s-loss) in
+        let rand-drop = lt-u64 (rem-u64 rng2 1000000) loss-ppm in
+        let tail-drop = gt-u64 q-delay max-queue-ns in
+        let warmup = raw-load-u64 (s-addr sbase s-warm) in
+        let _ = (
+          if ge-u64 now warmup then
+            let max-q = raw-load-u64 (s-addr sbase s-maxq) in
+            let _ = if gt-u64 q-delay max-q then raw-store-u64 (s-addr sbase s-maxq) q-delay else () in
+            let qsum = raw-load-u64 (s-addr sbase s-qsum) in
+            let _ = raw-store-u64 (s-addr sbase s-qsum) (saturating-add-u64 qsum q-delay) in
+            let qcnt = raw-load-u64 (s-addr sbase s-qcnt) in
+            raw-store-u64 (s-addr sbase s-qcnt) (wrapping-add-u64 qcnt 1)
+          else ()) in
+        if if rand-drop then eq-u32 0 0 else tail-drop then
+          sim-bbr-loop rec bbr sbase now (wrapping-add-u64 next-pn 1)
+        else
+          let link-free2 = wrapping-add-u64 q-start ser-ns in
+          let _ = raw-store-u64 (s-addr sbase s-lf) link-free2 in
+          let rtt-bump = raw-load-u8 (s-addr sbase s-bump) in
+          let extra-rtt = if both (ne-u8 rtt-bump 0) (both (gt-u64 now 1000000000) (ne-u8 mode bbr-mode-probe-rtt)) then (1000000: U64) else (0: U64) in
+          let ack-t = wrapping-add-u64 (wrapping-add-u64 link-free2 prop-rtt-ns) extra-rtt in
+          let ea = q-entry-addr sbase qt in
+          let _ = raw-store-u64 ea ack-t in
+          let _ = raw-store-u64 (wrapping-add-i64 ea 8) next-pn in
+          let _ = raw-store-u64 (s-addr sbase s-qt) (wrapping-add-u64 qt 1) in
+          sim-bbr-loop rec bbr sbase now (wrapping-add-u64 next-pn 1)
+      else
+        -- 3. Advance discrete-event clock to earliest of: next ACK, next pacer burst release, or end-ns
+        let next-ack = if lt-u64 qh qt then raw-load-u64 (q-entry-addr sbase qh) else u64-inf in
+        let next-pace = if gt-u32 send-sz 0 then pacer-next-burst-time-ns pacer now rate send-sz else u64-inf in
+        let next-t0 = if lt-u64 next-ack next-pace then next-ack else next-pace in
+        let next-t1 = if lt-u64 next-t0 end-ns then next-t0 else end-ns in
+        let next-now = if gt-u64 next-t1 now then next-t1 else wrapping-add-u64 now 1000 in
+        let lt = recovery-loss-time-ns rec in
+        let _ = (
+          if both (ne-u64 lt 0) (le-u64 lt next-now) then
+            let ol = recovery-on-loss-timeout rec next-now in
+            bbr-on-ack bbr 0 ol.ack-out-lost-bytes (recovery-bytes-in-flight rec) ol.ack-out-delivered-bytes ol.ack-out-delivered-ns 0 0 0 0 next-now
+          else ()) in
+        sim-bbr-loop rec bbr sbase next-now next-pn
+
+-- Discrete-event CUBIC + Recovery + Pacer simulation loop (zero-alloc, 5 register args -> tailcc).
+#[no-alloc]
+sim-cubic-loop: RecoveryState -> CubicState -> U64 -> U64 -> U64 -> [MVar] U64
+sim-cubic-loop rec cub sbase now next-pn =
+  let end-ns = raw-load-u64 (s-addr sbase s-end) in
+  if ge-u64 now end-ns then raw-load-u64 (s-addr sbase s-sbytes)
+  else
+    let qh = raw-load-u64 (s-addr sbase s-qh) in
+    let qt = raw-load-u64 (s-addr sbase s-qt) in
+    if both (lt-u64 qh qt) (le-u64 (raw-load-u64 (q-entry-addr sbase qh)) now) then
+      let ea = q-entry-addr sbase qh in
+      let ack-t = raw-load-u64 ea in
+      let ack-pn = raw-load-u64 (wrapping-add-i64 ea 8) in
+      let o = recovery-on-ack-received rec pn-space-app ack-pn 0 0 ack-t in
+      let rtt = recovery-rtt rec in
+      let _ = (
+        if gt-u64 o.ack-out-acked-bytes 0 then
+          cubic-on-ack cub o.ack-out-acked-bytes o.ack-out-largest-acked-pn o.ack-out-latest-rtt-ns rtt.rtt-smoothed-ns ack-t o.ack-out-prior-sent-ns
+        else ()) in
+      let _ = (
+        if gt-u64 o.ack-out-lost-bytes 0 then
+          let _ = cubic-on-loss cub (saturating-sub-u64 ack-t rtt.rtt-smoothed-ns) rtt.rtt-smoothed-ns ack-t in
+          let ls = raw-load-u64 (s-addr sbase s-losses) in
+          raw-store-u64 (s-addr sbase s-losses) (wrapping-add-u64 ls 1)
+        else ()) in
+      let warmup = raw-load-u64 (s-addr sbase s-warm) in
+      let _ = (
+        if ge-u64 ack-t warmup then
+          let sb = raw-load-u64 (s-addr sbase s-sbytes) in
+          raw-store-u64 (s-addr sbase s-sbytes) (saturating-add-u64 sb o.ack-out-acked-bytes)
+        else ()) in
+      let _ = raw-store-u64 (s-addr sbase s-qh) (wrapping-add-u64 qh 1) in
+      sim-cubic-loop rec cub sbase now next-pn
+    else
+      let cwnd = cubic-cwnd cub in
+      let rate = cubic-pacing-rate cub in
+      let bif = recovery-bytes-in-flight rec in
+      let room = saturating-sub-u64 cwnd bif in
+      let send-sz = if ge-u64 room (u32-to-u64 burst-bytes) then burst-bytes else if ge-u64 room 1200 then (1200: U32) else (0: U32) in
+      let pb = wrapping-add-u64 sbase s-pacer in
+      let pacer = load-pacer pb in
+      let can-pace = if gt-u32 send-sz 0 then pacer-can-send-now pacer now rate send-sz else eq-u32 0 1 in
+      if both (gt-u32 send-sz 0) can-pace then
+        let _ = recovery-on-packet-sent rec pn-space-app next-pn send-sz now 1 1 in
+        let pacer2 = pacer-on-packet-sent pacer now rate send-sz in
+        let _ = store-pacer pb pacer2 in
+        let ser-ns = if eq-u32 send-sz burst-bytes then burst-ser-ns else 960 in
+        let link-free = raw-load-u64 (s-addr sbase s-lf) in
+        let q-start = if gt-u64 link-free now then link-free else now in
+        let q-delay = wrapping-sub-u64 q-start now in
+        let rng2 = next-rng (raw-load-u64 (s-addr sbase s-rng)) in
+        let _ = raw-store-u64 (s-addr sbase s-rng) rng2 in
+        let loss-ppm = raw-load-u64 (s-addr sbase s-loss) in
+        let rand-drop = lt-u64 (rem-u64 rng2 1000000) loss-ppm in
+        let tail-drop = gt-u64 q-delay max-queue-ns in
+        if if rand-drop then eq-u32 0 0 else tail-drop then
+          sim-cubic-loop rec cub sbase now (wrapping-add-u64 next-pn 1)
+        else
+          let link-free2 = wrapping-add-u64 q-start ser-ns in
+          let _ = raw-store-u64 (s-addr sbase s-lf) link-free2 in
+          let ack-t = wrapping-add-u64 link-free2 prop-rtt-ns in
+          let ea = q-entry-addr sbase qt in
+          let _ = raw-store-u64 ea ack-t in
+          let _ = raw-store-u64 (wrapping-add-i64 ea 8) next-pn in
+          let _ = raw-store-u64 (s-addr sbase s-qt) (wrapping-add-u64 qt 1) in
+          sim-cubic-loop rec cub sbase now (wrapping-add-u64 next-pn 1)
+      else
+        let next-ack = if lt-u64 qh qt then raw-load-u64 (q-entry-addr sbase qh) else u64-inf in
+        let next-pace = if gt-u32 send-sz 0 then pacer-next-burst-time-ns pacer now rate send-sz else u64-inf in
+        let next-t0 = if lt-u64 next-ack next-pace then next-ack else next-pace in
+        let next-t1 = if lt-u64 next-t0 end-ns then next-t0 else end-ns in
+        let next-now = if gt-u64 next-t1 now then next-t1 else wrapping-add-u64 now 1000 in
+        sim-cubic-loop rec cub sbase next-now next-pn
+
+-- Compute utilization in permille (e.g. 950 = 95.0%).
+util-permille: U64 -> U64 -> U64
+util-permille delivered-bytes duration-ns =
+  let cap-bytes = saturating-u128-to-u64 (div-u128 (wrapping-mul-u128 (u64-to-u128 link-bps) (u64-to-u128 duration-ns)) 1000000000) in
+  let d128 = u64-to-u128 cap-bytes in
+  if d128 /= 0 then
+    let num = wrapping-mul-u128 (u64-to-u128 delivered-bytes) 1000 in
+    saturating-u128-to-u64 (div-u128 num d128)
+  else 0
+
+init-sim-scratch: U64 -> U64 -> U64 -> U64 -> U64 -> U8 -> [MVar] Unit
+init-sim-scratch sbase rng-seed loss-ppm warmup-ns end-ns rtt-bump =
+  let _ = raw-store-u64 (s-addr sbase s-qh) 0 in
+  let _ = raw-store-u64 (s-addr sbase s-qt) 0 in
+  let _ = raw-store-u64 (s-addr sbase s-lf) 0 in
+  let _ = raw-store-u64 (s-addr sbase s-end) end-ns in
+  let _ = raw-store-u64 (s-addr sbase s-warm) warmup-ns in
+  let _ = raw-store-u64 (s-addr sbase s-rng) rng-seed in
+  let _ = raw-store-u64 (s-addr sbase s-loss) loss-ppm in
+  let _ = raw-store-u64 (s-addr sbase s-sbytes) 0 in
+  let _ = raw-store-u64 (s-addr sbase s-maxq) 0 in
+  let _ = raw-store-u64 (s-addr sbase s-qsum) 0 in
+  let _ = raw-store-u64 (s-addr sbase s-qcnt) 0 in
+  let _ = raw-store-u8 (s-addr sbase s-prtt) 0 in
+  let _ = raw-store-u8 (s-addr sbase s-cruise) 0 in
+  let _ = raw-store-u8 (s-addr sbase s-bump) rtt-bump in
+  let _ = raw-store-u64 (s-addr sbase s-losses) 0 in
+  store-pacer (wrapping-add-u64 sbase s-pacer) (pacer-init 1200 0)
+
+run-bbr-scenario: U64 -> U64 -> U64 -> U64 -> U8 -> [IO, MVar] SimResult
+run-bbr-scenario sbase loss-ppm warmup-ns end-ns rtt-bump =
+  case (recovery-new 16384, bbr-new 1200 0) of
+    (Some rec, Some bbr) ->
+      let _ = init-sim-scratch sbase 0x9E3779B97F4A7C15 loss-ppm warmup-ns end-ns rtt-bump in
+      let _ = sim-bbr-loop rec bbr sbase 0 1 in
+      let _ = recovery-destroy rec in
+      let _ = bbr-destroy bbr in
+      SimResult
+        (raw-load-u64 (s-addr sbase s-sbytes))
+        (saturating-sub-u64 end-ns warmup-ns)
+        (raw-load-u64 (s-addr sbase s-maxq))
+        (raw-load-u64 (s-addr sbase s-qsum))
+        (raw-load-u64 (s-addr sbase s-qcnt))
+        (raw-load-u8 (s-addr sbase s-prtt))
+        (raw-load-u8 (s-addr sbase s-cruise))
+        0 0
+    (Some rec, None) ->
+      let _ = recovery-destroy rec in
+      SimResult 0 1 0 0 0 0 0 0 0
+    (None, Some bbr) ->
+      let _ = bbr-destroy bbr in
+      SimResult 0 1 0 0 0 0 0 0 0
+    (None, None) ->
+      SimResult 0 1 0 0 0 0 0 0 0
+
+main: [IO, IO r, MVar] Int
+main =
+  let qsize = (266240: U64) in -- 4096 scratch + 16384 * 16B FIFO
+  let qbase = engine-dma-alloc qsize 4096 in
+  if eq-u64 qbase 0 then 99
+  else
+    -- Scenario A: BBRv2 @ 10 Gbps / 20 ms RTT / 0.1% loss (3.0s run, steady window [0.8s..3.0s])
+    let r-a = run-bbr-scenario qbase 1000 800000000 3000000000 0 in
+    let util-a = util-permille r-a.sim-steady-bytes r-a.sim-steady-ns in
+    let qsa = r-a.sim-q-samples in
+    let mean-q-a = if qsa /= 0 then div-u64 r-a.sim-q-sum-ns qsa else 999999999 in
+
+    -- Scenario B: BBRv2 @ 10 Gbps / 20 ms RTT / 1.0% loss (3.0s run, steady window [0.8s..3.0s])
+    let r-b = run-bbr-scenario qbase 10000 800000000 3000000000 0 in
+    let util-b = util-permille r-b.sim-steady-bytes r-b.sim-steady-ns in
+    let qsb = r-b.sim-q-samples in
+    let mean-q-b = if qsb /= 0 then div-u64 r-b.sim-q-sum-ns qsb else 999999999 in
+
+    -- Scenario C: BBRv2 ProbeRTT trigger across 12.0s (triggers ProbeRTT after 10s, drains, recovers!)
+    let r-c = run-bbr-scenario qbase 1000 1000000000 12000000000 1 in
+    let util-c = util-permille r-c.sim-steady-bytes r-c.sim-steady-ns in
+
+    -- Scenario D: CUBIC + Pacer @ 10 Gbps / 20 ms RTT / 0.1% loss (2.0s run, steady [0.5s..2.0s])
+    let cub-bytes = (case (recovery-new 16384, cubic-new 1200) of
+      (Some rec, Some cub) ->
+        let _ = init-sim-scratch qbase 0x517CC1B727220A95 1000 500000000 2000000000 0 in
+        let b = sim-cubic-loop rec cub qbase 0 1 in
+        let _ = recovery-destroy rec in
+        let _ = cubic-destroy cub in
+        b
+      (Some rec, None) ->
+        let _ = recovery-destroy rec in
+        0
+      (None, Some cub) ->
+        let _ = cubic-destroy cub in
+        0
+      (None, None) -> 0) in
+
+    let cub-mb = div-u64 cub-bytes 1000000 in
+    let mean-q-a-us = div-u64 mean-q-a 1000 in
+    let max-q-a-us = div-u64 r-a.sim-max-q-ns 1000 in
+    let mean-q-b-us = div-u64 mean-q-b 1000 in
+    let max-q-b-us = div-u64 r-b.sim-max-q-ns 1000 in
+    let u32s = \v -> nat-to-string (u32-to-nat (wrapping-u64-to-u32 v)) in
+    let line = (string-concat "bbr_0.1pct_util_pm="
+      (string-concat (u32s util-a)
+      (string-concat " mean_q_us="
+      (string-concat (u32s mean-q-a-us)
+      (string-concat " max_q_us="
+      (string-concat (u32s max-q-a-us)
+      (string-concat " | bbr_1.0pct_util_pm="
+      (string-concat (u32s util-b)
+      (string-concat " mean_q_us="
+      (string-concat (u32s mean-q-b-us)
+      (string-concat " max_q_us="
+      (string-concat (u32s max-q-b-us)
+      (string-concat " | probe_rtt_12s_util_pm="
+      (string-concat (u32s util-c)
+      (string-concat " | cubic_0.1pct_MB="
+      (string-concat (u32s cub-mb) "\n")))))))))))))))) in
+    let _ = (ioWrite (string-to-bytes line)) in
+    let _ = engine-dma-free qbase qsize in
+    -- Assert BBRv2 > 92% utilization (920 permille) at BOTH 0.1% and 1% loss,
+    -- bounded queue delay (mean < 3ms, max < 15ms — no 40ms bufferbloat!),
+    -- ProbeRTT visited & recovered cleanly (> 90% overall across 12s incl. 200ms ProbeRTT),
+    -- and CUBIC transfers substantial volume (> 10 MB in 1.5s under 0.1% loss).
+    if lt-u64 util-a 920 then 11
+    else if eq-u8 r-a.sim-saw-cruise 0 then 12
+    else if gt-u64 mean-q-a 3000000 then 13
+    else if gt-u64 r-a.sim-max-q-ns 15000000 then 14
+    else if lt-u64 util-b 920 then 21
+    else if gt-u64 mean-q-b 3000000 then 22
+    else if gt-u64 r-b.sim-max-q-ns 15000000 then 23
+    else if eq-u8 r-c.sim-saw-probe-rtt 0 then 31
+    else if lt-u64 util-c 900 then 32
+    else if lt-u64 cub-bytes 10000000 then 41
+    else 0

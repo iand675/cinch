@@ -1,0 +1,243 @@
+  backref: Bool
+  backref = case parse-regex "(a)\\1" of
+    Err e -> case e of
+      BackreferenceRefused _ -> True
+      _ -> False
+    Ok _ -> False
+
+  digit-escape: Bool
+  digit-escape = case parse-regex "\\0" of
+    Err e -> case e of
+      BackreferenceRefused _ -> True
+      _ -> False
+    Ok _ -> False
+
+  lookaround: String -> Bool
+  lookaround p = case parse-regex p of
+    Err e -> case e of
+      LookaroundRefused _ -> True
+      _ -> False
+    Ok _ -> False
+
+  named-group: String -> Bool
+  named-group p = case parse-regex p of
+    Err e -> case e of
+      NamedGroupRefused _ -> True
+      _ -> False
+    Ok _ -> False
+
+  flag-group: Bool
+  flag-group = case parse-regex "(?i)" of
+    Err e -> case e of
+      FlagGroupRefused _ -> True
+      _ -> False
+    Ok _ -> False
+
+  unicode-property: Bool
+  unicode-property = case parse-regex "\\p{L}" of
+    Err e -> case e of
+      UnicodePropertyRefused _ -> True
+      _ -> False
+    Ok _ -> False
+
+  unsupported: String -> Bool
+  unsupported p = case parse-regex p of
+    Err e -> case e of
+      UnsupportedEscape _ _ -> True
+      _ -> False
+    Ok _ -> False
+
+  nested-repeat: Bool
+  nested-repeat = case parse-regex "a**" of
+    Err e -> case e of
+      NestedRepeatRefused _ -> True
+      _ -> False
+    Ok _ -> False
+
+  empty-width-repeat: String -> Bool
+  empty-width-repeat p = case parse-regex p of
+    Err e -> case e of
+      EmptyWidthRepeatRefused _ -> True
+      _ -> False
+    Ok _ -> False
+
+  dangling: Bool
+  dangling = case parse-regex "*a" of
+    Err e -> case e of
+      DanglingQuantifier _ -> True
+      _ -> False
+    Ok _ -> False
+
+  repeat-limit: String -> Bool
+  repeat-limit p = case parse-regex p of
+    Err e -> case e of
+      RepeatLimitExceeded _ -> True
+      _ -> False
+    Ok _ -> False
+
+  bad-repeat: String -> Bool
+  bad-repeat p = case parse-regex p of
+    Err e -> case e of
+      InvalidRepeatSyntax _ -> True
+      _ -> False
+    Ok _ -> False
+
+  bad-range: Bool
+  bad-range = case parse-regex "a{2,1}" of
+    Err e -> case e of
+      InvalidRepeatRange _ -> True
+      _ -> False
+    Ok _ -> False
+
+  bad-class-range: String -> Bool
+  bad-class-range p = case parse-regex p of
+    Err e -> case e of
+      InvalidClassRange _ -> True
+      _ -> False
+    Ok _ -> False
+
+  unterminated: Bool
+  unterminated = case parse-regex "(" of
+    Err e -> case e of
+      UnterminatedGroup _ -> True
+      _ -> False
+    Ok _ -> False
+
+  unterminated-class: Bool
+  unterminated-class = case parse-regex "[a" of
+    Err e -> case e of
+      UnterminatedClass _ -> True
+      _ -> False
+    Ok _ -> False
+
+  stray-paren: Bool
+  stray-paren = case parse-regex "a)" of
+    Err e -> case e of
+      UnmatchedCloseParen _ -> True
+      _ -> False
+    Ok _ -> False
+
+  trailing-backslash: Bool
+  trailing-backslash = case parse-regex "a\\" of
+    Err e -> case e of
+      TrailingBackslash _ -> True
+      _ -> False
+    Ok _ -> False
+
+  bad-hex: String -> Bool
+  bad-hex p = case parse-regex p of
+    Err e -> case e of
+      InvalidHexEscape _ -> True
+      _ -> False
+    Ok _ -> False
+
+  too-large: Bool
+  too-large = case parse-regex "(a{1000,1000}){1000,1000}" of
+    Err e -> case e of
+      ProgramTooLarge _ -> True
+      _ -> False
+    Ok _ -> False
+
+  render-names: Bool
+  render-names = case parse-regex "(a)\\1" of
+    Err e -> string-contains "backreference-refused" (render-regex-error e)
+    Ok _ -> False
+
+  r01: Bool
+  r01 = backref
+
+  r02: Bool
+  r02 = digit-escape
+
+  r03: Bool
+  r03 = lookaround "(?=x)"
+
+  r04: Bool
+  r04 = lookaround "(?!x)"
+
+  r05: Bool
+  r05 = lookaround "(?<=x)"
+
+  r06: Bool
+  r06 = lookaround "(?<!x)"
+
+  r07: Bool
+  r07 = named-group "(?<name>x)"
+
+  r08: Bool
+  r08 = named-group "(?P<name>x)"
+
+  r09: Bool
+  r09 = flag-group
+
+  r10: Bool
+  r10 = unicode-property
+
+  r11: Bool
+  r11 = unsupported "\\q"
+
+  r12: Bool
+  r12 = unsupported "\\A"
+
+  r13: Bool
+  r13 = unsupported "\\z"
+
+  r14: Bool
+  r14 = nested-repeat
+
+  r15: Bool
+  r15 = empty-width-repeat "^*"
+
+  r16: Bool
+  r16 = empty-width-repeat "\\b+"
+
+  r17: Bool
+  r17 = bad-range
+
+  r18: Bool
+  r18 = repeat-limit "a{1001}"
+
+  r19: Bool
+  r19 = repeat-limit "a{2000}"
+
+  r20: Bool
+  r20 = unterminated
+
+  r21: Bool
+  r21 = unterminated-class
+
+  r22: Bool
+  r22 = stray-paren
+
+  r23: Bool
+  r23 = trailing-backslash
+
+  r24: Bool
+  r24 = bad-hex "\\x{110000}"
+
+  r25: Bool
+  r25 = bad-hex "\\x{}"
+
+  r26: Bool
+  r26 = bad-hex "\\xg"
+
+  r27: Bool
+  r27 = dangling
+
+  r28: Bool
+  r28 = bad-repeat "a{"
+
+  r29: Bool
+  r29 = bad-repeat "a{,3}"
+
+  r30: Bool
+  r30 = bad-class-range "[\\d-z]"
+
+  r31: Bool
+  r31 = bad-class-range "[z-a]"
+
+  r32: Bool
+  r32 = too-large
+
+  r33: Bool
+  r33 = render-names

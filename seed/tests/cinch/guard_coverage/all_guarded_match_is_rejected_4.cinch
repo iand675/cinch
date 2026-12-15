@@ -1,0 +1,5 @@
+
+  b: Bool -> Int -> Int
+  b p n = case p of
+    True -> 1
+    False | n > 0 -> 2

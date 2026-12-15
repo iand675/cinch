@@ -1,0 +1,14 @@
+data TagBox
+  | MkTag: I64 -> TagBox
+build-ops: I64 -> I64 -> List (I64 -> I64)
+build-ops n k =
+  if n == 0 then Nil
+  else if n == 1 then Cons (\x -> wrapping-add-i64 x (wrapping-mul-i64 k 3)) (build-ops 0 k)
+  else if n == 2 then Cons (\x -> wrapping-add-i64 x (wrapping-add-i64 k 10)) (build-ops 1 k)
+  else Cons (\x -> wrapping-mul-i64 x 2) (build-ops 2 k)
+apply-all: List (I64 -> I64) -> I64 -> I64
+apply-all fs acc = case fs of
+  Nil -> acc
+  Cons f rest -> apply-all rest (f acc)
+main: Int
+main = int-from-i64 (apply-all (build-ops 3 5) 6)

@@ -12,42 +12,7 @@ fn quote(s: &str) -> String {
 
 #[test]
 fn cinch_calls_actual_library_objects_with_checked_layout_authority() {
-    let provider = common::project("object_library", &[("Library.cinch", r#"import data/string (string-to-bytes)
-import data/bytes (bytes-compare)
-import data/symbol (intern, sym-name)
-export make-string, choose, identity, passthrough, Poly, keep, PolyInt, decimal-bytes, decimal-ok, raw-compare, Guarded, guarded
-export make-symbol, symbol-name, same-symbol
-make-symbol: String -> Symbol
-make-symbol name = intern name
-symbol-name: Symbol -> String
-symbol-name value = sym-name value
-same-symbol: Symbol -> Symbol -> Bool
-same-symbol left right = left == right
-make-string: Unit -> String
-make-string unit = "library-owned string"
-choose: Int -> Bool -> Int
-choose value flag = if flag then value else 0
-identity: forall a. a -> a
-identity value = value
-passthrough: forall a. a -> a
-passthrough value = value
-signature Poly a
-  keep: forall b. a -> b -> Unit -> b
-instance PolyInt: Poly Int
-  keep anchor value unit = value
-foreign import ccall "cinch.runtime.bytesCompare" raw-compare: Bytes -> Bytes -> I64
-decimal-bytes: Bool -> Bytes
-decimal-bytes negative = string-to-bytes (if negative then "-0e0" else "1.25e0")
-decimal-ok: Bool -> Bytes -> Bool
-decimal-ok negative bytes = bytes-compare bytes (decimal-bytes negative) == 0
-signature Guarded a
-  guarded: a -> a -> a
-instance GuardedNat: Guarded Nat
-  guarded: (second <= first) => (first: Nat) -> (second: Nat) -> Nat
-  guarded first second = first - second
-secret: Bool -> Bool
-secret value = value
-"#)]);
+    let provider = common::project("object_library", &[("Library.cinch", common::cinch_corpus::source("bootstrap_runtime_objects", "cinch_calls_actual_library_objects_with_checked_layout_authority"))]);
     let profile = cinch::core::TargetProfile { rc_debug: true, ..cinch::core::TargetProfile::native() };
     let object = provider.join("provider.o");
     std::thread::Builder::new().stack_size(64 * 1024 * 1024).spawn({
@@ -85,19 +50,7 @@ secret value = value
     let compiler = common::build(&dir, "Main.cinch", "runtime-object-emitter").expect("build actual Cinch object consumer");
     // Keep proof-bearing machine branches allocation-equivalent to a
     // direct foreign comparison, using the actual checked object provider.
-    let machine_cost = |step: &str| format!(r#"foreign import ccall "cinch.prim.wrappingSubI64" sub64: I64 -> I64 -> I64
-foreign import ccall "cinch.prim.wrappingAddI64" add64: I64 -> I64 -> I64
-foreign import ccall "cinch.prim.eqI64" eq64: I64 -> I64 -> Bool
-type NZ = {{ n: I64 | NonZero n }}
-keep: I64 -> NZ -> I64
-keep n d = n
-step: I64 -> I64 -> I64
-step n d = {step}
-loop: I64 -> I64 -> I64
-loop i acc = if eq64 i 0 then acc else loop (sub64 i 1) (add64 acc (step i (sub64 i 500)))
-main: Int
-main = if eq64 (loop 100000 0) 0 then 1 else 0
-"#);
+    let machine_cost = |step: &str| common::cinch_corpus::fill(&common::cinch_corpus::source("bootstrap_runtime_objects", "cinch_calls_actual_library_objects_with_checked_layout_authority_2"), &[("step", &(step).to_string())]);
     let machine_cost_inputs = [
         "if eq64 d 0 then 0 else n",
         "if d == 0 then 0 else keep n d",

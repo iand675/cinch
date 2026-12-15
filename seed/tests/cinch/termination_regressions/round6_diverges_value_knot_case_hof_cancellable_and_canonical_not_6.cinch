@@ -1,0 +1,9 @@
+
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+main: [IO r] Int
+main = with-background (
+  let run = \g -> let _ = g () in 0
+  in let _ = run (\() -> spin ()) in ()) 0

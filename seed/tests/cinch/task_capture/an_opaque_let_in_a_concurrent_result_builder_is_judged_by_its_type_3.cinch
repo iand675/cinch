@@ -1,0 +1,5 @@
+
+tasks: forall e. Concurrent e => Bytes -> List ( [..e] Result LoadError Nat)
+tasks b = let m = bytes-len b in Cons (Ok (m + bytes-len b)) Nil
+main: Int
+main = 0

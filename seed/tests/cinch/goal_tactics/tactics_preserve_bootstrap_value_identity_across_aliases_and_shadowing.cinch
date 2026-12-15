@@ -1,0 +1,5 @@
+
+  safe: (i: Nat) -> (n: Nat) -> Option (Fin n)
+  safe i n = case decide ({{fact}}) of
+    Yes bound -> let saved = i in let i = n in Some (Fin saved (Proof.search "{{plan}}"))
+    No _ -> None

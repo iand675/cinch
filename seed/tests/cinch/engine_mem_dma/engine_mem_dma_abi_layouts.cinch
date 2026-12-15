@@ -1,0 +1,18 @@
+
+import engine/mem/dma-pool
+
+#[no-alloc]
+#[inline(never)]
+id-slice: DmaSlice -> DmaSlice
+id-slice s = s
+
+#[no-alloc]
+#[inline(never)]
+id-pool: DmaPool -> DmaPool
+id-pool p = p
+
+main: Int
+main =
+  let s = id-slice (dma-slice-empty ()) in
+  let sp = dma-slice-to-byte-span s in
+  if eq-u32 sp.span-len 0 then 0 else 1

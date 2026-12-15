@@ -1,0 +1,11 @@
+
+import data/array
+import data/bytes
+import data/nat
+
+one: Bytes %1 -> Int
+one b = case parBoth (\() -> nat-to-int (bytes-len b)) (\() -> 0) of
+  (a, c) -> a + c
+
+main: Int
+main = if one (bytes-new 3) == 3 then 0 else 1

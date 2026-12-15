@@ -1,0 +1,6 @@
+
+#[byval]
+foreign import ccall "cinch.prim.eqU8" eqU8: U8 -> U8 -> Bool
+
+main: Int
+main = 0

@@ -1,0 +1,37 @@
+
+  proof odd-eq-zero: (x: Int) -> (h: 2 * x == 1) -> False
+  odd-eq-zero x h = by omega
+
+  proof odd-nat-eq: (x: Nat) -> (h: 2 * x == 1) -> False
+  odd-nat-eq x h = by omega
+
+  proof even-eq-odd: (x: Int) -> (y: Int) -> (h: 2 * x == 2 * y + 1) -> False
+  even-eq-odd x y h = by omega
+
+  proof multi-var-gcd2: (x: Int) -> (y: Int) -> (h: 2 * x + 4 * y == 3) -> False
+  multi-var-gcd2 x y h = by omega
+
+  proof multi-var-gcd3: (x: Int) -> (y: Int) -> (h: 3 * x + 6 * y == 1) -> False
+  multi-var-gcd3 x y h = by omega
+
+  proof tight-upper: (x: Int) -> (h: 2 * x <= 5) -> x <= 2
+  tight-upper x h = by omega
+
+  proof tight-lower: (x: Int) -> (h: 2 * x >= 3) -> x >= 2
+  tight-lower x h = by omega
+
+  proof tight-neg-upper-one: (x: Int) -> (h: 2 * x <= -1) -> x <= -1
+  tight-neg-upper-one x h = by omega
+
+  proof tight-neg-upper-three: (x: Int) -> (h: 2 * x <= -3) -> x <= -2
+  tight-neg-upper-three x h = by omega
+
+  proof tight-neg-lower: (x: Int) -> (h: 3 * x >= -2) -> x >= 0
+  tight-neg-lower x h = by omega
+
+  proof tight-search-str: (x: Int) -> (h: 2 * x <= 5) -> x <= 2
+  tight-search-str x h = Proof.search "omega"
+
+  -- Runtime Fin bound discharged via GCD cut (`2 * i <= 5` => `i <= 2` => `i < 3`).
+  half-bounded: (i: Nat) -> Option (Fin 3)
+  half-bounded i = if 2 * i <= 5 then Some (Fin i (by omega)) else None

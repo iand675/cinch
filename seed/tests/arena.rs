@@ -12,29 +12,9 @@ mod common;
 
 use std::process::{Command, Output};
 
-const SCOPED_LIST: &str = r#"
-import data/list
-
-foreign import ccall "cinch.runtime.arenaNew" arena-new: I64 -> I64
-foreign import ccall "cinch.runtime.arenaLeave" arena-leave: I64 -> I64
-
-cells: Int -> List Int -> List Int
-cells n acc = case n == 0 of
-  True -> acc
-  False -> cells (n - 1) (Cons n acc)
-
-outcome: Int -> Int
-outcome total = case total == 1000 of
-  True -> 0
-  False -> 1
-
-main: Unit -> Int
-main u =
-  let arena = arena-new 65536 in
-  let list = cells 1000 Nil in
-  let total = length list in
-  case arena-leave arena of _ -> outcome total
-"#;
+fn scoped_list_src() -> &'static str {
+    common::cinch_corpus::source("arena", "scoped_list")
+}
 
 fn run_with(exe: &std::path::Path, arena: &str) -> Output {
     Command::new(exe)
@@ -68,7 +48,7 @@ fn kind_blocks(stderr: &str, prefix: &str, kind: &str) -> u64 {
 
 #[test]
 fn a_scoped_arena_carries_a_program_list_and_leaves_nothing_behind() {
-    let dir = common::project("arena_scope", &[("Main.cinch", SCOPED_LIST)]);
+    let dir = common::project("arena_scope", &[("Main.cinch", scoped_list_src())]);
     let exe = common::build(&dir, "Main.cinch", "prog").expect("build the arena program");
 
     let entered = run_with(&exe, "1");

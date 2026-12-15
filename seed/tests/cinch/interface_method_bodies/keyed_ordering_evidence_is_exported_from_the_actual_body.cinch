@@ -1,0 +1,6 @@
+
+import relation/ord (Ord)
+import data/ordering (Ordering, GT)
+export constant
+constant: forall a b. (ord: Ord b) => (a -> b) -> a -> a -> Ordering
+constant key x y = GT

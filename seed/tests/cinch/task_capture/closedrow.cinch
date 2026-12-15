@@ -1,0 +1,5 @@
+
+fork-io: forall r s x a. Scope r s -> ( [IO r] Result x a) -> [Async r, IO r] Task s x a
+fork-io scope body = spawn scope body
+main: Int
+main = 0

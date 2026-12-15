@@ -1,0 +1,6 @@
+
+  chained: Nat -> Nat -> Nat -> Nat
+  chained i j n = if i <= j && j < n then below i n else 0
+
+  three: Nat -> Nat -> Nat -> Nat -> Nat
+  three i j k n = if i < j && j < k && k <= n then upto (i + 2) n else 0

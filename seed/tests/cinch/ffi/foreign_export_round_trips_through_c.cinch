@@ -1,0 +1,21 @@
+
+fixMul: I64 -> I64 -> I64
+fixMul x y = wrapping-mul-i64 x y
+
+foreign export ccall "fix_mul" fixMul: I64 -> I64 -> I64
+
+signed: I8 -> I8
+signed x = x
+foreign export ccall "fix_signed" signed: I8 -> I8
+
+unsigned: U16 -> U16
+unsigned x = x
+foreign export ccall "fix_unsigned" unsigned: U16 -> U16
+
+curried: I64 -> I64 -> I64
+curried x = \y -> wrapping-mul-i64 x y
+foreign export ccall "fix_curried" curried: I64 -> I64 -> I64
+
+unitResult: Unit -> I64
+unitResult () = 42
+foreign export ccall "fix_unit" unitResult: Unit -> I64

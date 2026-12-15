@@ -1,0 +1,8 @@
+
+main: Int
+main =
+  if (-128: I8) == min-bound-i8 then
+    if (255: U8) == max-bound-u8 then
+      if (0x7F: I8) == 127 then 0 else 3
+    else 2
+  else 1

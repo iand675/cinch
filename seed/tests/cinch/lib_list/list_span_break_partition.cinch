@@ -1,0 +1,38 @@
+
+  l5: List Nat
+  l5 = Cons 1 (Cons 2 (Cons 3 (Cons 4 (Cons 5 Nil))))
+
+  nil: List Nat
+  nil = Nil
+
+  check1: Int
+  check1 = if eq-pair-list-nat (span (\x -> x < 3) l5) (Cons 1 (Cons 2 Nil), Cons 3 (Cons 4 (Cons 5 Nil))) then 0 else 1
+
+  check2: Int
+  check2 = if eq-pair-list-nat (span (\x -> x < 9) l5) (l5, Nil) then 0 else 2
+
+  check3: Int
+  check3 = if eq-pair-list-nat (span (\x -> x < 0) l5) (Nil, l5) then 0 else 4
+
+  check4: Int
+  check4 = if eq-pair-list-nat (break (\x -> x > 3) l5) (Cons 1 (Cons 2 (Cons 3 Nil)), Cons 4 (Cons 5 Nil)) then 0 else 8
+
+  check5: Int
+  check5 = if eq-pair-list-nat (break (\x -> x == 5) l5) (Cons 1 (Cons 2 (Cons 3 (Cons 4 Nil))), Cons 5 Nil) then 0 else 16
+
+  check6: Int
+  check6 = if eq-pair-list-nat (partition (\x -> True) l5) (l5, Nil) then 0 else 32
+
+  check7: Int
+  check7 = if eq-pair-list-nat (partition (\x -> False) l5) (Nil, l5) then 0 else 64
+
+  check8: Int
+  check8 =
+    if eq-pair-list-nat (partition (\x -> x < 3) l5) (Cons 1 (Cons 2 Nil), Cons 3 (Cons 4 (Cons 5 Nil))) then
+      if eq-pair-list-nat (span (\x -> x == 1) l5) (Cons 1 Nil, Cons 2 (Cons 3 (Cons 4 (Cons 5 Nil)))) then
+        if eq-pair-list-nat (break (\x -> True) nil) (Nil, Nil) then 0 else 128
+      else 128
+    else 128
+
+  main: Int
+  main = check1 + check2 + check3 + check4 + check5 + check6 + check7 + check8

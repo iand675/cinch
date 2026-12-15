@@ -1,0 +1,8 @@
+
+prim net: U32 -> U32
+  clr {
+    ldarg.0
+  }
+
+main: Int
+main = 0

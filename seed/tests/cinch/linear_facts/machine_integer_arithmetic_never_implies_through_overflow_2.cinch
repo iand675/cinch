@@ -1,0 +1,3 @@
+
+  shifted: I64 -> I64 -> I64
+  shifted i n = if i + 1 < n then lt64 i n else 0

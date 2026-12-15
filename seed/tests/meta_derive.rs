@@ -5,6 +5,8 @@
 //! `derive-to-json` builds instances from all of them that the program
 //! then runs.
 
+mod common;
+
 use cinch::driver::check_sources_full_report;
 use cinch::meta_tables::MetaValue as V;
 use std::path::{Path, PathBuf};
@@ -134,26 +136,7 @@ fn queries_read_the_reflection_tables_for_the_given_type() {
 #[test]
 fn reflection_includes_base_exports_and_instances_but_not_private_helpers() {
     let _ = BASE.as_path();
-    let (_, _, report) = check_sources_full_report(r#"
-import meta/compiler (package, world, local)
-import meta/derive (has-instance, ctors-of)
-
-meta table BaseSeen = { ctors: Nat, local-ctors: Nat, written: Nat, has: Bool, public-count: Nat, private-count: Nat }
-
-meta rule inspect-base = do
-  t <- package/meta/types { symbol = 'data/core/List }
-  insert BaseSeen {
-    ctors = count (ctors-of world t.symbol),
-    local-ctors = count (ctors-of local t.symbol),
-    written = count (world/meta/source-instances { symbol = 'data/list/Eq_List }),
-    has = has-instance package 'relation/eq/Eq t.symbol,
-    public-count = count (world/meta/functions { symbol = 'data/list/reverse }),
-    private-count = count (world/meta/functions { symbol = 'data/list/reverse-into }),
-  }
-
-main: Int
-main = 0
-"#, "main.cinch").unwrap();
+    let (_, _, report) = check_sources_full_report(common::cinch_corpus::source("meta_derive", "reflection_includes_base_exports_and_instances_but_not_private_helpers"), "main.cinch").unwrap();
     assert_eq!(table_rows(&report, "/BaseSeen"),
         vec![vec![V::Nat(2), V::Nat(0), V::Nat(1), V::Bool(true), V::Nat(1), V::Nat(0)]]);
 }
@@ -161,15 +144,7 @@ main = 0
 #[test]
 fn a_lint_on_a_base_row_reports_its_module_without_granting_write_access() {
     let dir = scratch_dir("base-lint");
-    let src = r#"import meta/compiler (diag, world)
-
-meta lint see-base = do
-  t <- world/meta/types { symbol = 'data/core/List }
-  insert compiler/Diagnostic (diag/warning "W-SEE" t.span t.name)
-
-main: Int
-main = 0
-"#;
+    let src = common::cinch_corpus::source("meta_derive", "a_lint_on_a_base_row_reports_its_module_without_granting_write_access");
     let file = dir.join("Main.cinch");
     std::fs::write(&file, src).unwrap();
     let run = || cinch_cmd(&dir).args(["check", "Main.cinch"]).output().unwrap();
@@ -743,122 +718,13 @@ main = lib-val
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-const VISIBILITY_LIB: &str = r#"import meta/compiler (local, package, world)
+fn visibility_lib_src() -> &'static str {
+    common::cinch_corpus::source("meta_derive", "visibility_lib")
+}
 
-export Describe, describe, Pub, Abs, Rec, lib-pub
-
-signature Describe a
-  describe: a -> Int
-
-data Pub
-  | Pub
-
-data Abs
-  | MkAbs Int
-
-data Rec = { ra: Int, rb: Int }
-
-data Hidden = { sa: Int }
-
-lib-pub: Int
-lib-pub = 1
-
-lib-priv: Int
-lib-priv = 2
-
-instance Describe Hidden
-  describe _ = 3
-
-named instance Twin: Describe Pub
-  describe _ = 1
-
-meta table LibSees = { what: String, sym: Symbol, exported: Bool }
-
-meta rule lib-types = do
-  t <- package/meta/types
-  guard (t.name == "Hidden" || t.name == "Pub")
-  insert LibSees { what = "type", sym = t.symbol, exported = t.is_exported }
-
-meta rule lib-fields = do
-  f <- package/meta/fields
-  guard (f.owner == 'Lib/Hidden)
-  insert LibSees { what = f.name, sym = f.owner, exported = False }
-
-meta rule lib-fns = do
-  f <- package/meta/functions
-  guard (f.name == "lib-priv")
-  insert LibSees { what = "fn", sym = f.symbol, exported = f.is_exported }
-"#;
-
-const VISIBILITY_MAIN: &str = r#"import Lib
-import crypto/des
-import meta/compiler (local, package, world)
-import meta/derive (has-instance)
-
-meta table Types = { scope: String, sym: Symbol, exported: Bool }
-meta table Fns = { scope: String, sym: Symbol }
-meta table Members = { scope: String, owner: Symbol, name: String }
-meta table Insts = { scope: String, sym: Symbol, head: Symbol }
-meta table Has = { ty: Symbol, has: Bool }
-
-data MainType
-  | MainType
-
-named instance Twin: Describe MainType
-  describe _ = 4
-
-meta rule types-package = do
-  t <- package/meta/types
-  guard (t.name == "Pub" || t.name == "Abs" || t.name == "Rec" || t.name == "Hidden" || t.name == "DesCipher" || t.name == "DesSchedule")
-  insert Types { scope = "package", sym = t.symbol, exported = t.is_exported }
-
-meta rule types-world = do
-  t <- world/meta/types
-  guard (t.name == "Pub" || t.name == "Abs" || t.name == "Rec" || t.name == "Hidden" || t.name == "DesCipher" || t.name == "DesSchedule")
-  insert Types { scope = "world", sym = t.symbol, exported = t.is_exported }
-
-meta rule fns-package = do
-  f <- package/meta/functions
-  guard (f.name == "lib-pub" || f.name == "lib-priv")
-  insert Fns { scope = "package", sym = f.symbol }
-
-meta rule fns-world = do
-  f <- world/meta/functions
-  guard (f.name == "lib-pub" || f.name == "lib-priv")
-  insert Fns { scope = "world", sym = f.symbol }
-
-meta rule fields-package = do
-  f <- package/meta/fields
-  guard (f.owner == 'Lib/Rec || f.owner == 'Lib/Hidden)
-  insert Members { scope = "package", owner = f.owner, name = f.name }
-
-meta rule fields-world = do
-  f <- world/meta/fields
-  guard (f.owner == 'Lib/Rec || f.owner == 'Lib/Hidden)
-  insert Members { scope = "world", owner = f.owner, name = f.name }
-
-meta rule ctors-package = do
-  c <- package/meta/ctors
-  guard (c.owner == 'Lib/Pub || c.owner == 'Lib/Abs)
-  insert Members { scope = "package", owner = c.owner, name = c.name }
-
-meta rule insts-package = do
-  i <- package/meta/instances
-  guard (i.signature == 'Lib/Describe)
-  insert Insts { scope = "package", sym = i.symbol, head = i.head_ctor }
-
-meta rule insts-world = do
-  i <- world/meta/source-instances
-  guard (i.signature == 'Lib/Describe)
-  insert Insts { scope = "world", sym = i.symbol, head = i.head_ctor }
-
-meta rule has = do
-  t <- local/meta/types
-  insert Has { ty = 'Lib/Hidden, has = has-instance package 'Lib/Describe 'Lib/Hidden }
-
-main: Int
-main = lib-pub
-"#;
+fn visibility_main_src() -> &'static str {
+    common::cinch_corpus::source("meta_derive", "visibility_main")
+}
 
 /// Of another package, a `package` or `world` reflection read sees only
 /// what its modules export (specification section 3.3), while the
@@ -880,13 +746,13 @@ fn reflection_reads_see_only_another_packages_exports() {
         "schema = 2\nname = \"acme/lib\"\nversion = \"0.1.0\"\n\n[[modules]]\npath = \"Lib.cinch\"\nname = \"Lib\"\nexposed = true\n",
     )
     .unwrap();
-    std::fs::write(dir.join("lib/Lib.cinch"), VISIBILITY_LIB).unwrap();
+    std::fs::write(dir.join("lib/Lib.cinch"), visibility_lib_src()).unwrap();
     std::fs::write(
         dir.join("app/package.toml"),
         "schema = 2\nname = \"acme/app\"\nversion = \"0.1.0\"\n\n[[modules]]\npath = \"Main.cinch\"\nname = \"Main\"\nexposed = true\n\n[dependencies]\n\"acme/lib\" = { path = \"../lib\" }\n",
     )
     .unwrap();
-    std::fs::write(dir.join("app/Main.cinch"), VISIBILITY_MAIN).unwrap();
+    std::fs::write(dir.join("app/Main.cinch"), visibility_main_src()).unwrap();
     let inspect = |table: &str| {
         let out = cinch_cmd(&dir).args(["meta", "inspect", table, "app/Main.cinch"]).output().unwrap();
         assert!(out.status.success(), "inspect {table}: {}", String::from_utf8_lossy(&out.stderr));

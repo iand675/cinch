@@ -1,0 +1,4 @@
+import Action
+main: [IO r] Int
+main = let work = pack 42 in
+  if apply work == 42 then 0 else 1

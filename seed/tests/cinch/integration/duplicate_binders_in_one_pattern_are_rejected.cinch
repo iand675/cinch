@@ -1,0 +1,4 @@
+
+main: Int
+main = case (1, 2) of
+  (x, x) -> x

@@ -1,0 +1,12 @@
+foreign import ccall "cinch.prim.wrappingSubI64" sub64: I64 -> I64 -> I64
+foreign import ccall "cinch.prim.wrappingAddI64" add64: I64 -> I64 -> I64
+foreign import ccall "cinch.prim.eqI64" eq64: I64 -> I64 -> Bool
+type NZ = { n: I64 | NonZero n }
+keep: I64 -> NZ -> I64
+keep n d = n
+step: I64 -> I64 -> I64
+step n d = {{step}}
+loop: I64 -> I64 -> I64
+loop i acc = if eq64 i 0 then acc else loop (sub64 i 1) (add64 acc (step i (sub64 i 500)))
+main: Int
+main = if eq64 (loop 100000 0) 0 then 1 else 0

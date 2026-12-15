@@ -1,0 +1,14 @@
+  specs: List OptionSpec
+  specs =
+    Cons (OptSpec (Some "n") "name" ConvString "the name")
+      (Cons (OptSpec (Some "c") "count" ConvInt "how many")
+        (Cons (OptSpec (Some "r") "ratio" ConvFloat "the ratio")
+          (Cons (OptSpec None "verbose" ConvFlag "chatty verbosity")
+            (Cons (OptSpec (Some "q") "quiet" ConvFlag "quiet output")
+              (Cons (OptSpec (Some "o") "output" ConvString "output path")
+                (Cons (OptSpec None "color" ConvString "the color")
+                  (Cons (OptSpec None "columns" ConvInt "terminal width")
+                    Nil)))))))
+
+  argv: List String
+  argv = Cons "--name" (Cons "alice" (Cons "-c3" (Cons "in.txt" (Cons "--output=out.txt" (Cons "-c" (Cons "4" (Cons "extra" (Cons "--verbose" (Cons "-q" (Cons "-r2.5" (Cons "--" (Cons "--not-an-option" (Cons "after" Nil)))))))))))))

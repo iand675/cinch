@@ -1,0 +1,3 @@
+  use-bytes: (payload: Bytes) -> Tagged (measure payload) -> Int
+  use-bytes payload tag = wrap!((case (tag: Tagged (measure payload)) of { Tag value -> value }))
+  main: Int

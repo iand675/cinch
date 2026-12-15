@@ -1,0 +1,18 @@
+
+prim simd-u8x16-shuffle: U128 -> U128 -> U128
+  llvm {
+    %vt = bitcast i128 %0 to <16 x i8>
+    %m = and i128 %1, 190825013606643922648088505344089624463
+    %vi = bitcast i128 %m to <16 x i8>
+    %vr = call <16 x i8> @llvm.x86.ssse3.pshuf.b.128(<16 x i8> %vt, <16 x i8> %vi)
+    %r = bitcast <16 x i8> %vr to i128
+    ret i128 %r
+  } when arch x86_64 justify verify
+  llvm {
+    %vt = bitcast i128 %0 to <16 x i8>
+    %m = and i128 %1, 190825013606643922648088505344089624463
+    %vi = bitcast i128 %m to <16 x i8>
+    %vr = call <16 x i8> @llvm.aarch64.neon.tbl1.v16i8(<16 x i8> %vt, <16 x i8> %vi)
+    %r = bitcast <16 x i8> %vr to i128
+    ret i128 %r
+  } when arch aarch64 justify verify

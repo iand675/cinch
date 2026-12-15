@@ -1,0 +1,8 @@
+proof hole-plain: (x: Nat) -> x > 0
+hole-plain x = by todo
+
+proof hole-reason: (a: Nat) -> (b: Nat) -> a < b
+hole-reason a b = by todo "prove ordering invariant later"
+
+main: Int
+main = 0

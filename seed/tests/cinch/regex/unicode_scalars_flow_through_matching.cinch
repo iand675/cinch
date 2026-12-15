@@ -1,0 +1,56 @@
+  subj-cafe-cup: String
+  subj-cafe-cup = @CAFE_CUP@
+
+  subj-jp: String
+  subj-jp = @JP@
+
+  subj-jp-pair: String
+  subj-jp-pair = @JP_PAIR@
+
+  subj-acc: String
+  subj-acc = @ACCENTED@
+
+  subj-pre: String
+  subj-pre = @PRECOMPOSED@
+
+  subj-dec: String
+  subj-dec = @DECOMPOSED@
+
+  subj-cafe: String
+  subj-cafe = @CAFE@
+
+  subj-cafe-up: String
+  subj-cafe-up = @CAFE_UPPER@
+
+  u01: Bool
+  u01 = shows "\\x{2615}" subj-cafe-cup "\u{2615}"
+
+  u02: Bool
+  u02 = count-is "." subj-jp 3
+
+  u03: Bool
+  u03 = count-is "." subj-cafe-cup 5
+
+  u04: Bool
+  u04 = shows "[\\x{E9}-\\x{FC}]+" subj-acc "\u{E9}\u{FC}"
+
+  u05: Bool
+  u05 = if shows "^\\x{E9}$" subj-pre "\u{E9}" then no-match "^\\x{E9}$" subj-dec else False
+
+  u06: Bool
+  u06 = shows "^e\\x{301}$" subj-dec "e\u{301}"
+
+  u07: Bool
+  u07 = string-upcase-ascii subj-cafe == subj-cafe-up
+
+  u08: Bool
+  u08 = shows-group "(\\x{65E5}\\x{672C})" subj-jp-pair 1 "\u{65E5}\u{672C}"
+
+  u09: Bool
+  u09 = shows-span "\\x{2615}" subj-cafe-cup 5 8
+
+  u10: Bool
+  u10 = shows-span "." subj-jp 0 3
+
+  u11: Bool
+  u11 = count-is "\\w+" subj-cafe 1

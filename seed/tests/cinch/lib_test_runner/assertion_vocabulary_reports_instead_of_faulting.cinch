@@ -1,0 +1,49 @@
+import effect/test
+import data/bool
+
+is-ok: Check -> Bool
+is-ok c = case c of
+  Pass l -> True
+  Fail l m -> False
+
+is-fail: Check -> Bool
+is-fail c = case c of
+  Pass l -> False
+  Fail l m -> True
+
+label-of: Check -> String
+label-of c = case c of
+  Pass l -> l
+  Fail l m -> l
+
+message-of: Check -> String
+message-of c = case c of
+  Pass l -> ""
+  Fail l m -> m
+
+c1: Int
+c1 = if is-ok (assert "holds" True) && is-fail (assert "fails" False) && message-of (assert "fails" False) == "expected true, got false" then 0 else 1
+
+c2: Int
+c2 = if is-ok (refute "stays-false" False) && is-fail (refute "is-true" True) && message-of (refute "is-true" True) == "expected false, got true" then 0 else 2
+
+c3: Int
+c3 = if is-ok (assert-eq "equal" (3: Int) 3) && is-fail (assert-eq "unequal" (3: Int) 4) && message-of (assert-eq "unequal" (3: Int) 4) == "expected 3, got 4" then 0 else 4
+
+c4: Int
+c4 = if is-ok (refute-eq "differ" (3: Int) 4) && is-fail (refute-eq "same" (3: Int) 3) && message-of (refute-eq "same" (3: Int) 3) == "expected different values, got 3 and 3" then 0 else 8
+
+c5: Int
+c5 = if message-of (assert-eq "strings" "a" "b") == "expected a, got b" then 0 else 16
+
+c6: Int
+c6 = if label-of (assert-eq "borrow" (3: Int) 4) == "borrow" && label-of (assert "held" True) == "held" then 0 else 32
+
+c7: Int
+c7 = if is-fail (assert-eq "utf8" "naïve" "naive") && message-of (assert-eq "utf8" "naïve" "naive") == "expected naïve, got naive" then 0 else 64
+
+c8: Int
+c8 = if is-ok (assert-eq "utf8-equal" "é" "é") then 0 else 128
+
+main: Int
+main = c1 + c2 + c3 + c4 + c5 + c6 + c7 + c8

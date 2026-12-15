@@ -1,0 +1,10 @@
+
+data Box
+  | Box: Int -> Box
+
+unbox: Box -> Int
+unbox b = case b of
+  Box n -> n
+
+main: Unit -> Int
+main _ = if unbox (Box 42) == 42 then 0 else 1

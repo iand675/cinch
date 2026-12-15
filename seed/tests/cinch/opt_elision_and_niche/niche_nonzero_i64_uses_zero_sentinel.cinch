@@ -1,0 +1,23 @@
+import data/non-zero
+
+#[repr(niche)]
+data OptNZ
+  | NZNone: OptNZ
+  | NZSome: NonZero I64 -> OptNZ
+
+wrap: I64 -> OptNZ
+wrap n = case decide (NonZero n) of
+  Yes w -> NZSome (NonZero n w)
+  No _ -> NZNone
+
+unwrap-or: OptNZ -> I64 -> I64
+unwrap-or o d = case o of
+  NZNone -> d
+  NZSome v -> unrefine v
+
+main: Int
+main =
+  let a = unwrap-or (wrap 0) 10 in
+  let b = unwrap-or (wrap 40) 0 in
+  let c = unwrap-or (wrap (wrapping-sub-i64 0 8)) 0 in
+  if wrapping-add-i64 (wrapping-add-i64 a b) c == 42 then 42 else 1

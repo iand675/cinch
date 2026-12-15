@@ -1,0 +1,23 @@
+#[repr(niche)]
+data OptStr
+  | ONone: OptStr
+  | OSome: String -> OptStr
+
+#[repr(niche)]
+data OptOptStr
+  | O2None: OptOptStr
+  | O2Some: OptStr -> OptOptStr
+
+classify: OptOptStr -> I64
+classify x = case x of
+  O2None -> 10
+  O2Some inner -> case inner of
+    ONone -> 20
+    OSome s -> if string-length s == 4 then 12 else 99
+
+main: Int
+main =
+  let a = classify O2None in
+  let b = classify (O2Some ONone) in
+  let c = classify (O2Some (OSome (string-concat "ci" "nc"))) in
+  if wrapping-add-i64 (wrapping-add-i64 a b) c == 42 then 42 else 1

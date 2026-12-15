@@ -1,0 +1,32 @@
+
+import data/bool
+import data/string
+import data/int
+import data/nat
+import data/option
+import effect/test/property
+
+data Tick
+  | Tick: String -> Int -> Tick
+
+signature Stable a
+  stable: a -> a
+  law stable-id: (x: a) -> Eq (stable x) x
+
+instance Sample_Tick: Sample Tick
+  sample =
+    let suffix = pack ['!'] in
+    gen-map (\draw ->
+      Tick (string-concat (pack ['o', 'k']) suffix) (nat-to-int draw)) (gen-nat 3)
+
+instance Stable_Tick: Stable Tick
+  {{implementation}}
+
+main: Unit -> Int
+main _ =
+  let generator = (sample: Gen Tick) in
+  case gen-run-replay [0] generator of
+    Some (Tick first-label first, _) -> case gen-run-replay [1] generator of
+      Some (Tick second-label second, _) -> if first-label == "ok!" && second-label == "ok!" && first == 0 && second == 1 then 0 else 91
+      None -> 92
+    None -> 93

@@ -1,0 +1,5 @@
+
+import net/http/v2/spec
+
+main: Int
+main = if h2-safety-ok h2-model-init then 0 else 1

@@ -1,0 +1,6 @@
+-- expect: refuse "byte-length"
+import data/bytes
+keep: (n: Nat) -> { bytes: Bytes | bytes-len n <= bytes-len bytes } -> Bytes
+keep n bytes = bytes
+main: Int
+main = 0

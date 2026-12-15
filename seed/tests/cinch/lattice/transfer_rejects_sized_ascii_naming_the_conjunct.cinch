@@ -1,0 +1,11 @@
+-- expect: refuse "SizedAscii.preserve-<>" "length xs <= 200"
+import algebra/semigroup
+
+
+type SizedAscii = { xs: List Char | length xs > 100 && length xs <= 200 && Ascii xs }
+
+combine: SizedAscii -> SizedAscii -> SizedAscii
+combine a b = a <> b
+
+main: Int
+main = 0

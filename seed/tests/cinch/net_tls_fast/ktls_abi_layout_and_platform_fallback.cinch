@@ -1,0 +1,55 @@
+
+import data/bool
+import data/bytes
+import data/machine
+import data/nat
+import data/result
+import engine/types
+import net/tls/ktls
+
+check-ktls: forall r. [IO r] Int
+check-ktls =
+  let key16 = bytes-from-u8s [1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16] in
+  let key32 = bytes-from-u8s [1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32] in
+  let iv12 = bytes-from-u8s [0xaa,0xbb,0xcc,0xdd, 0x11,0x22,0x33,0x44,0x55,0x66,0x77,0x88] in
+  let seq = (0x0102030405060708: U64) in
+  case ktls-pack-aes128-gcm key16 iv12 seq of
+    Err _ -> 1
+    Ok b40 ->
+      if bytes-len b40 /= 40 then 2
+      -- version = 0x0304 LE -> [0x04, 0x03]
+      else if ne-u8 (bytes-get-u8 b40 0) 0x04 || ne-u8 (bytes-get-u8 b40 1) 0x03 then 3
+      -- cipher_type = 51 LE -> [51, 0]
+      else if ne-u8 (bytes-get-u8 b40 2) 51 || ne-u8 (bytes-get-u8 b40 3) 0 then 4
+      -- iv[8] at 4..12 == iv12[4..12]
+      else if ne-u8 (bytes-get-u8 b40 4) 0x11 || ne-u8 (bytes-get-u8 b40 11) 0x88 then 5
+      -- key[16] at 12..28
+      else if ne-u8 (bytes-get-u8 b40 12) 1 || ne-u8 (bytes-get-u8 b40 27) 16 then 6
+      -- salt[4] at 28..32 == iv12[0..4]
+      else if ne-u8 (bytes-get-u8 b40 28) 0xaa || ne-u8 (bytes-get-u8 b40 31) 0xdd then 7
+      -- rec_seq[8] BE at 32..40
+      else if ne-u8 (bytes-get-u8 b40 32) 0x01 || ne-u8 (bytes-get-u8 b40 39) 0x08 then 8
+      else case ktls-pack-aes256-gcm key32 iv12 seq of
+        Err _ -> 9
+        Ok b56a ->
+          if bytes-len b56a /= 56 then 10
+          else case ktls-pack-chacha20-poly1305 key32 iv12 seq of
+            Err _ -> 11
+            Ok b56c ->
+              if bytes-len b56c /= 56 then 12
+              else case ktls-build-aes128-gcm-info key16 iv12 seq of
+                Err _ -> 13
+                Ok info ->
+                  if ne-u16 info.tls128-version 0x0304 || ne-u16 info.tls128-cipher-type 51 then 14
+                  else if not ktls-supported then
+                    case ktls-enable-tx (fd-of 3) key16 iv12 seq of
+                      Err e1 ->
+                        if not (io-error-eq e1 IoUnsupported) then 15
+                        else case ktls-enable-rx (fd-of 3) key16 iv12 seq of
+                          Err e2 -> if io-error-eq e2 IoUnsupported then 0 else 16
+                          Ok _ -> 17
+                      Ok _ -> 18
+                  else 0
+
+main: [IO r] Int
+main = check-ktls

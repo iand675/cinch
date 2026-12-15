@@ -1,0 +1,3 @@
+
+  edge: Nat -> Nat -> Nat
+  edge i n = if i /= n then below i n else 0

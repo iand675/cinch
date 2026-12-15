@@ -1,0 +1,15 @@
+
+  main: Int
+  main =
+    let src = "{a: 1, b: [2, 3], c: {d: true}, e: [], f: {}}\n" in
+    let r = yaml-parse src in
+    let c1 = if field-is "a" (JNum 1) r then 0 else 1 in
+    let c2 = if field-is "b" (arr (Cons (JNum 2) (Cons (JNum 3) Nil))) r then 0 else 2 in
+    let c3 = if field-is "c" (JObj "d" (JBool True) JObjEnd) r then 0 else 4 in
+    let c4 = if field-is "e" JArrEnd r then 0 else 8 in
+    let c5 = if field-is "f" JObjEnd r then 0 else 16 in
+    let src2 = "outer:\n  inner: [1, {k: v}]\n" in
+    let c6 = if field-is "outer" (JObj "inner" (arr (Cons (JNum 1) (Cons (JObj "k" (JStr "v") JObjEnd) Nil))) JObjEnd) (yaml-parse src2) then 0 else 32 in
+    -- A plain flow key ends at its first ':', the 1.1-style form.
+    let c7 = if field-is "a" (JNum 1) (yaml-parse "{a:1}\n") then 0 else 64 in
+    c1 + c2 + c3 + c4 + c5 + c6 + c7

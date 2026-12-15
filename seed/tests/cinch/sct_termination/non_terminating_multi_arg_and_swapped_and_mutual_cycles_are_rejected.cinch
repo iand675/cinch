@@ -1,0 +1,9 @@
+data Count
+  | Z: Count
+  | S: Count -> Count
+
+spec loop2: Count -> Count -> Count
+loop2 m n = loop2 m Z
+
+main: Int
+main = 0

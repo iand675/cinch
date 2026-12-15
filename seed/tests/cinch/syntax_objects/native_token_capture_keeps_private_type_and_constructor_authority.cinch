@@ -1,0 +1,14 @@
+module Library
+  export outer
+  data HiddenBox
+    | Hide: Int -> HiddenBox
+  macro inner: Syntax -> Code Int
+  macro inner arg = [| case ($(arg): HiddenBox) of { Hide value -> value + 2 } |]
+  macro outer: Syntax -> Code Int
+  macro outer ignored = inner!((Hide 40: HiddenBox))
+module main
+  import Library (outer)
+  data HiddenBox
+    | Hide: Int -> HiddenBox
+  main: Int
+  main = outer!(0)

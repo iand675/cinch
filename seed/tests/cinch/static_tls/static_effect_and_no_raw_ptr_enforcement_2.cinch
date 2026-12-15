@@ -1,0 +1,6 @@
+-- expect: refuse "ThreadAffine" "effect"
+#[thread_local]
+static t: U64
+
+bad: Unit -> RawPtr U64
+bad () = t ()

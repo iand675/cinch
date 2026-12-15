@@ -1,0 +1,21 @@
+
+import data/hash
+import data/hash-map
+import data/symbol
+
+key: Symbol
+key = intern "alpha"
+
+table: HashMap Symbol Nat
+table = hash-map-insert key 7 hash-map-empty
+
+hlookup-is: Symbol -> Nat -> HashMap Symbol Nat -> Bool
+hlookup-is k v m = case hash-map-lookup k m of
+  None -> False
+  Some w -> w == v
+
+main: Int
+main =
+  if hlookup-is key 7 table then
+    (if hash key == hash (intern "alpha") then 0 else 2)
+  else 1

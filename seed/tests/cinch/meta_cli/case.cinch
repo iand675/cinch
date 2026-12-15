@@ -1,0 +1,9 @@
+schema = 2
+name = "cinch/stdlib"
+version = "0.1.0"
+
+[[modules]]
+name = "prelude"
+path = "prelude.cinch"
+facade = true
+exposed = true

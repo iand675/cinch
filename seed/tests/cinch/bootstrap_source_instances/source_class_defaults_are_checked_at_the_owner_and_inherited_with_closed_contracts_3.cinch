@@ -1,0 +1,19 @@
+data Ticket
+  | Ticket: Nat -> Ticket
+signature Join a
+  join: a -> a -> a
+  law assoc: (x: a) -> (y: a) -> (z: a) -> Eq (join (join x y) z) (join x (join y z))
+signature Empty a
+  empty-value: a
+  law left-unit: (x: a) -> Eq (join empty-value x) x
+instance JoinTicket: Join Ticket
+  join x y = case x of Ticket a -> case y of Ticket b -> Ticket (a + b)
+instance EmptyTicket: Empty Ticket
+  empty-value = Ticket 0
+data Box a
+  | Box: a -> Box a
+signature Prefer a
+  prefer: a -> a -> a
+  law left-choice: (x: a) -> (y: a) -> Eq (prefer x y) x
+instance PreferBox a: Prefer (Box a)
+  prefer x y = x

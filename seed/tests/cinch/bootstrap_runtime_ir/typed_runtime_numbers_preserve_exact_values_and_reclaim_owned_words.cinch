@@ -1,0 +1,31 @@
+export Choose, choose, Ordered, z-first, a-last, Value, value, Echo, echo, Ops, first, second, Maker, bump, make, Use, use, Shared, duplicate, stored, observe, escape-value
+export Parcel, EmptyParcel, LoadedParcel, FlagParcel, PrivateEnvelope, PublicEnvelope
+data Parcel a
+  | EmptyParcel: Parcel a
+  | LoadedParcel: a -> Parcel a
+  | FlagParcel: Bool -> Parcel a
+data PrivateEnvelope
+  | HiddenEnvelope: Int -> PrivateEnvelope
+  | PublicEnvelope: Int -> PrivateEnvelope
+signature Choose a
+  choose: a -> Int
+signature Ordered a
+  z-first: a -> a
+  a-last: a -> a
+signature Value a
+  value: a
+signature Echo a
+  echo: a -> a
+signature Ops a
+  first: a -> a
+  second: a -> a
+signature Maker a
+  bump: a -> a
+  make: a -> a -> a
+signature Use a
+  use: (extra: Echo Int) => a -> Int
+signature Shared a
+  duplicate: a
+  stored: a
+  observe: Unit -> a
+  escape-value: Unit -> Unit -> a

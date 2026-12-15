@@ -1,0 +1,10 @@
+  foreign import ccall "cinch.runtime.bytesLen" extent: Bytes -> Nat
+  foreign import ccall "cinch.runtime.bytesNew" allocate: Nat -> Bytes
+  data Mark (n: Nat)
+    | Mark: Mark n
+  make: (b: Bytes) -> Mark (extent b)
+  make b = Mark
+  remember: forall (n: Nat). Mark n -> Unit -> Nat
+  remember value unit = n
+  main: Int
+  main = let b = allocate 3 in let f = remember (make b) in if f () == 3 then 227 else 1

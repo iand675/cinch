@@ -1,0 +1,29 @@
+  same-str: String -> String -> Bool
+  same-str a b = string-compare a b == 0
+
+  same-words: List String -> List String -> Bool
+  same-words a b = case a of
+    Nil -> case b of
+      Nil -> True
+      Cons _ _ -> False
+    Cons x xs -> case b of
+      Nil -> False
+      Cons y ys -> if same-str x y then same-words xs ys else False
+
+  pair-eq: (String, String) -> (String, String) -> Bool
+  pair-eq p q = case p of
+    (a, b) -> case q of
+      (c, d) -> if same-str a c then same-str b d else False
+
+  index-is: Option U64 -> U64 -> Bool
+  index-is o n = case o of
+    None -> False
+    Some m -> m == n
+
+  index-none: Option U64 -> Bool
+  index-none o = case o of
+    None -> True
+    Some _ -> False
+
+  is-digit: Char -> Bool
+  is-digit c = is-ascii-digit c

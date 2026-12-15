@@ -1,0 +1,12 @@
+module Library
+  export attempt
+  macro helper: forall a. Syntax -> Code a
+  macro helper source = Syntax.capture source
+  macro attempt: forall a. Code a
+  macro attempt = helper!(Proof.search "linear")
+module main
+  import stage Library
+  unsafe: (i: Nat) -> (n: Nat) -> Fin n
+  unsafe i n = Fin i (attempt!())
+  main: Int
+  main = 0

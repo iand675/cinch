@@ -1,0 +1,10 @@
+
+import net/http/types
+
+bad-status-after: ResponseHeadPending %1 -> [MVar] ResponseHeadPending
+bad-status-after w =
+  let body = response-finish-head w in
+  response-write-status body (status-ok ())
+
+main: Int
+main = 0

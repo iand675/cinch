@@ -1,0 +1,6 @@
+import data/mutable/heap
+main: [Mut r] Int
+main =
+  let h = heap-with-capacity 9223372036854775808 in
+  let p = heap-push h (0: Int) in
+  0

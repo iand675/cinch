@@ -1,0 +1,5 @@
+
+main: Int
+main = do
+  let { inc: Int -> Int; inc n = n + 1; v = inc 40 }
+  pure v

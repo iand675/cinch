@@ -1,0 +1,5 @@
+gradual: (i: Nat) -> (n: Nat) -> Fin n
+gradual i n = Fin i (by { omega; todo "needs caller precondition" })
+
+main: Int
+main = 0

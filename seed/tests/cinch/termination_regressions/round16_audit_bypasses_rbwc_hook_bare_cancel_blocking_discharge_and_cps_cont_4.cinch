@@ -1,0 +1,11 @@
+{{common}}
+#[diverges]
+local-fake: Unit -> Int
+local-fake _ =
+  letrec loop u = (let _ = poll-cancel in loop u)
+  in loop ()
+
+main: [IO r] Int
+main = case timeout 10 (local-fake ()) of
+  None -> 0
+  Some x -> x

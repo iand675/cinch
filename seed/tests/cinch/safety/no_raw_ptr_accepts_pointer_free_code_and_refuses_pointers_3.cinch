@@ -1,0 +1,9 @@
+
+opaque type H: Type
+
+#[no-raw-ptr]
+hold: H -> Int
+hold h = 1
+
+main: Int
+main = 0

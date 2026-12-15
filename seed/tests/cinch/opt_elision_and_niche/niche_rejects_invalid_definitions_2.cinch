@@ -1,0 +1,6 @@
+#[repr(niche)]
+data BadFull
+  | FNone: BadFull
+  | FSome: I64 -> BadFull
+main: Int
+main = 0

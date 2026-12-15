@@ -1,0 +1,17 @@
+{{common}}
+#[diverges]
+cps-bad: forall (r: Region). Unit -> [Cancel r] Int
+cps-bad _ =
+  let h = (handler Ping
+             return x -> x
+             ping _ resume k -> k ()) in
+  handle (
+    let _ = ping () in
+    let _ = cps-bad () in
+    if poll-cancel () then 0 else 1
+  ) with h
+
+main: [IO r] Int
+main = case timeout 10 (cps-bad ()) of
+  None -> 0
+  Some x -> x

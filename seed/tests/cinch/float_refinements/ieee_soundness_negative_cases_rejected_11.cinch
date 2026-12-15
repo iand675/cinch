@@ -1,0 +1,6 @@
+
+bad: InRange 0 10 F64 -> InRange 2 8 F64
+bad x = x
+
+main: Int
+main = 0

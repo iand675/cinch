@@ -1,0 +1,6 @@
+
+badIndex: Fin 3
+badIndex = Fin 7 refl
+
+main: Int
+main = 0

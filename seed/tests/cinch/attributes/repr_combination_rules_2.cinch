@@ -1,0 +1,5 @@
+
+#[repr(C, packed, align(8))]
+data R = {
+  x: U32,
+}

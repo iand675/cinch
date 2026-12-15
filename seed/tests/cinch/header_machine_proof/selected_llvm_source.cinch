@@ -1,0 +1,15 @@
+
+import data/machine
+import fixture/prims
+
+checked-shift: U32 -> U32
+checked-shift value = shifted value
+
+reference-shift: U32 -> U32
+reference-shift value = wrapping-shr-u32 value 8
+
+proof selected-shift-agrees: (value: U32) -> Eq (checked-shift value) (reference-shift value)
+selected-shift-agrees value = by bv_decide
+
+main: Int
+main = 0

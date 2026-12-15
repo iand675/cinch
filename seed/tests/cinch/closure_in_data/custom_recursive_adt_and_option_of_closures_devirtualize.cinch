@@ -1,0 +1,27 @@
+data Action
+  | Noop: Action
+  | Step: (I64 -> I64) -> Action
+  | MaybeStep: Option (I64 -> I64) -> Action
+str-len-i64: String -> I64
+str-len-i64 s = let n = string-length s in if n <= 1000 then nat-to-i64 n else 0
+build-actions: I64 -> I64 -> String -> List Action
+build-actions n d s =
+  if n == 0 then Nil
+  else if n == 1 then Cons (Step (\x -> wrapping-add-i64 x d)) (build-actions 0 d s)
+  else if n == 2 then Cons (MaybeStep (Some (\x -> wrapping-add-i64 x (str-len-i64 s)))) (build-actions 1 d s)
+  else Cons Noop (build-actions (wrapping-sub-i64 n 1) d s)
+step-action: Action -> I64 -> I64
+step-action act acc = case act of
+  Noop -> acc
+  Step f -> f acc
+  MaybeStep mf -> case mf of
+    None -> acc
+    Some f -> f acc
+run-actions: List Action -> I64 -> I64
+run-actions xs acc = case xs of
+  Nil -> acc
+  Cons act rest -> run-actions rest (step-action act acc)
+main: Int
+main =
+  let s = string-concat "cinch" "lang" in
+  int-from-i64 (run-actions (build-actions 4 20 s) 13)

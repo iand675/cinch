@@ -1,0 +1,52 @@
+
+import data/bool
+import data/machine
+import engine/types
+import engine/mem/dma-pool
+import net/http/v2/conn
+import net/http/grpc
+
+#[no-alloc]
+audit-grpc-hot-path: H2Conn -> DmaSlice -> I64 -> I64 -> I64 -> [MVar] U32
+audit-grpc-hot-path conn sl rx tx scratch =
+  let _sc = grpc-status-code-from-http 503 in
+  let _rs = grpc-status-from-rst-error 8 in
+  let fw = grpc-frame-encode-raw tx 0 256 0 rx 16 in
+  let _hr = grpc-frame-encode-headroom-raw (wrapping-add-i64 tx 16) 0 8 in
+  let _hs = grpc-frame-encode-headroom sl 0 8 in
+  let fd = grpc-frame-decode-raw tx 0 256 grpc-default-max-message-size in
+  let asm = grpc-assembler-init scratch 1024 grpc-default-max-message-size in
+  let fi = grpc-frame-decode-incremental asm tx 0 21 in
+  let _to = grpc-parse-timeout-dma rx 4 in
+  let _ft = grpc-format-timeout-dma 5000000000 tx 0 64 in
+  let _me = grpc-message-encode-dma rx 8 tx 0 64 in
+  let _md = grpc-message-decode-dma rx 8 tx 0 64 in
+  let _ct = grpc-validate-content-type-dma rx 16 in
+  let _ps = grpc-parse-path-dma rx 20 in
+  let _rq = grpc-validate-request-headers rx tx 4 in
+  let _rp = grpc-parse-response-headers rx tx 4 in
+  let _w1 = grpc-send-request-headers conn 1 rx 12 rx 9 5000000000 tx 0 256 in
+  let _w2 = grpc-send-response-headers conn 1 tx 0 256 in
+  let _w3 = grpc-send-message conn 1 0 rx 8 0 tx 0 256 in
+  let _w4 = grpc-send-message-slice conn 1 0 sl 8 0 in
+  let _w5 = grpc-send-end-stream conn 1 tx 0 256 in
+  let _w6 = grpc-send-trailers conn 1 grpc-code-ok rx 0 tx 0 256 in
+  let _w7 = grpc-send-trailers-only conn 1 grpc-code-unimplemented rx 4 tx 0 256 in
+  let cf = grpc-client-feed conn rx 0 64 tx 0 256 in
+  let c0 = grpc-server-accept-call conn 1 grpc-mode-unary grpc-default-max-message-size in
+  let c1 = grpc-server-on-req-message c0 in
+  let c2 = grpc-server-on-req-end c1 in
+  let c3 = grpc-server-send-headers conn c2 tx 0 256 in
+  let c4 = grpc-server-send-message conn c3 0 rx 8 tx 0 256 in
+  let c5 = grpc-server-finish conn c4 grpc-code-ok rx 0 tx 0 256 in
+  let cl0 = grpc-client-start-call conn 3 grpc-mode-bidi-streaming grpc-default-max-message-size rx 12 rx 9 0 tx 0 256 in
+  let cl1 = grpc-client-send-message conn cl0 0 rx 8 0 tx 0 256 in
+  let cl2 = grpc-client-half-close conn cl1 tx 0 256 in
+  let cl3 = grpc-client-apply-feed conn cl2 cf in
+  let cl4 = grpc-client-on-resp-message cl3 in
+  wrapping-add-u32 fw.gfw-bytes-written
+    (wrapping-add-u32 fd.gfd-consumed
+      (wrapping-add-u32 fi.gfd-consumed (wrapping-add-u32 c5.gcs-last-tx-pos cl4.gcs-last-tx-pos)))
+
+main: Int
+main = 0

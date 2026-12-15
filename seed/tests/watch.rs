@@ -1,6 +1,8 @@
 //! End-to-end integration tests for Watchman-class file watching (`Effect.Watch`)
 //! and the `cinch watch` reload-on-save CLI.
 
+mod common;
+
 use std::fs;
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
@@ -147,73 +149,7 @@ fn effect_watch_stdlib_runs_natively_in_cinch_program() {
 
     let prog_path = root.join("Main.cinch");
     let watched_escaped = watched_dir.to_str().unwrap().replace('\\', "\\\\");
-    let source = format!(
-        r#"import algebra/semigroup
-import data/bytes
-import data/int
-import data/option
-import data/path
-import data/result
-import data/string
-import effect/fs
-import effect/watch
-import text/scan (string-index-of)
-
-foreign import ccall "write" raw-c-write: I32 -> I64 -> I64 -> [Global, IO] I64
-
-#[inline(never)]
-hold-bytes: forall a. Bytes -> a -> a
-hold-bytes b res =
-  let _ = bytes-len b in
-  res
-
-println: String -> [Global, IO] Unit
-println s =
-  let bs = string-to-bytes (s <> "\n") in
-  let _ = hold-bytes bs (raw-c-write 1 (bytes-data bs) (bytes-len-i64 bs)) in
-  ()
-
-main: [Global, IO, IO r] Int
-main =
-  let root-dir = "{watched_escaped}" in
-  let cfg = WatchConfig
-        {{ settle-ms = 15
-        , max-settle-ms = 150
-        , ignore-unchanged-content = True
-        , use-default-ignores = True
-        , load-project-config = True
-        }} in
-  case watch-open root-dir cfg of
-    Err e ->
-      let _ = println ("open failed: " <> watch-error-message e) in
-      1
-    Ok w ->
-      case watch-clock w of
-        Err e ->
-          let _ = watch-close w in
-          2
-        Ok c0 ->
-          let _ = println ("clock0=" <> watch-clock-text c0) in
-          let _ = (ignore (fs-write (path-from-string (root-dir <> "/Live.cinch")) (string-to-bytes "module Live where\n"))) in
-          case watch-sync w 2000 of
-            Err e ->
-              let _ = watch-close w in
-              3
-            Ok c1 ->
-              let _ = println ("clock1=" <> watch-clock-text c1) in
-              case watch-query-since w c0 (watch-filter-suffix "cinch") of
-                Err e ->
-                  let _ = watch-close w in
-                  4
-                Ok batch ->
-                  let js = watch-batch-json batch in
-                  let _ = println ("batch=" <> js) in
-                  let _ = watch-close w in
-                  case string-index-of "Live.cinch" js of
-                    Some _ -> 0
-                    None -> 5
-"#
-    );
+    let source = common::cinch_corpus::fill(&common::cinch_corpus::source("watch", "effect_watch_stdlib_runs_natively_in_cinch_program"), &[("watched_escaped", &(watched_escaped).to_string())]);
     fs::write(&prog_path, source).unwrap();
 
     let out = Command::new(cinch_bin())

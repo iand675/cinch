@@ -1,0 +1,22 @@
+
+{{EAGER_LIB}}
+  rewrite mapMap forall (f: U32 -> U32) (g: U32 -> U32) (xs: List U32). where
+    match mapL f (mapL g xs)
+    replace mapLC f g xs
+    justify OptLaws.mapPair f g xs
+
+  double: U32 -> U32
+  double x = wrapping-add-u32 x x
+
+  incr: U32 -> U32
+  incr x = wrapping-add-u32 x 1
+
+  sumL: List U32 -> U32
+  sumL xs = case xs of
+    Nil -> 0
+    Cons x rest -> wrapping-add-u32 x (sumL rest)
+
+  main: Int
+  main =
+    let xs = Cons 1 (Cons 2 Nil) in
+    if sumL (mapL double (mapL incr xs)) == 10 then 0 else 1

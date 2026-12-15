@@ -1,0 +1,4 @@
+
+data R = {
+  #[repr(align(8))] x: U32,
+}

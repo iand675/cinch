@@ -1,0 +1,44 @@
+
+import data/machine
+import relation/eq
+import data/time/date
+
+check-century-years: Int
+check-century-years =
+  if is-leap-year 1900 then 1
+  else if is-leap-year 2100 then 1
+  else if is-leap-year 1800 then 1
+  else 0
+
+check-leap-rule: Int
+check-leap-rule =
+  if is-leap-year 2000 then
+    if is-leap-year 2024 then
+      if is-leap-year 2023 then 2 else 0
+    else 2
+  else 2
+
+check-february-lengths: Int
+check-february-lengths =
+  if days-in-month 2024 2 == 29 then
+    if days-in-month 2023 2 == 28 then
+      if days-in-month 2000 2 == 29 then
+        if days-in-month 1900 2 == 28 then 0 else 4
+      else 4
+    else 4
+  else 4
+
+check-other-month-lengths: Int
+check-other-month-lengths =
+  if days-in-month 2024 1 == 31 then
+    if days-in-month 2024 4 == 30 then
+      if days-in-month 2024 6 == 30 then
+        if days-in-month 2024 11 == 30 then
+          if days-in-month 2024 12 == 31 then 0 else 8
+        else 8
+      else 8
+    else 8
+  else 8
+
+main: Int
+main = check-century-years + check-leap-rule + check-february-lengths + check-other-month-lengths

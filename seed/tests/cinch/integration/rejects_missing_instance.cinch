@@ -1,0 +1,3 @@
+
+main: Int
+main = if True + False == True then 0 else 1

@@ -1,0 +1,3 @@
+
+  proof freshman-dream: (x: Int) -> (y: Int) -> (x + y) * (x + y) == x * x + y * y
+  freshman-dream x y = by omega

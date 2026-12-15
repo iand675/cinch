@@ -1,0 +1,6 @@
+-- expect: refuse "length index operand needs Bytes or a list-shaped carrier"
+type Bad = { b: Bool | length b > 0 }
+bad: Bad
+bad = Bad True (decide (length True > 0))
+main: Int
+main = 0

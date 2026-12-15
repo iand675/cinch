@@ -1,0 +1,5 @@
+-- expect: refuse "index function argument carrier"
+at: (i < list-length xs) => (i: Nat) -> (xs: Nat) -> Nat
+at i xs = i
+main: Int
+main = 0

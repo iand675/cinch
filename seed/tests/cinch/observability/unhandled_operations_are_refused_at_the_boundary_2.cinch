@@ -1,0 +1,9 @@
+import effect/trace (span)
+import data/json (Json, JObjEnd)
+
+poke: Unit -> Unit
+poke u = case span "x" JObjEnd of
+  w -> ()
+
+main: Int
+main = 0

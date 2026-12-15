@@ -1,0 +1,5 @@
+
+step: Nat -> Nat
+step n = n + 1
+main: Int
+main = if step 41 == 42 then 0 else 1

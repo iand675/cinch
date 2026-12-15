@@ -1,0 +1,5 @@
+
+  sign: Int -> Int
+  sign n = case n of
+    x | x < 0 -> 4
+    x | True || False -> 5

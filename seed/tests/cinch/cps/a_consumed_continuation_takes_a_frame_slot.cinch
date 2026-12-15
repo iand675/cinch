@@ -1,0 +1,15 @@
+data Box
+  | Box: I64 -> Box
+with-twice: (I64 -> I64) -> I64 -> I64
+with-twice k x = wrapping-add-i64 (k (wrapping-add-i64 x x)) 1
+-- A callee that calls its continuation in its own tail position: the
+-- apply runs in the callee's replaced frame, and the closure sits in the
+-- caller's, which is still live.
+with-tail: (I64 -> I64) -> I64 -> I64
+with-tail k x = k (wrapping-add-i64 x 1)
+go: Box -> I64 -> I64 -> I64
+go b i acc = if i == 0 then acc else
+  let t = with-tail (\y -> case b of Box n -> wrapping-sub-i64 y n) 0 in
+  go b (wrapping-sub-i64 i 1) (with-twice (\y -> case b of Box n -> wrapping-add-i64 (wrapping-add-i64 y acc) (wrapping-add-i64 n t)) 0)
+main: Int
+main = int-from-i64 (wrapping-add-i64 (go (Box 1) 10 0) 22)

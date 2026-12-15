@@ -1,0 +1,3 @@
+
+  probe: List ManifestSurvey -> List ManifestSurvey
+  probe rows = parMap (\row -> row) rows

@@ -1,0 +1,6 @@
+
+expensive: Int -> Int
+expensive x = x * x
+
+main: Int
+main = if force (delay (\u -> expensive 6)) == 36 then 0 else 1

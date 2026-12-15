@@ -1,0 +1,7 @@
+data Tree
+  | Leaf: Tree
+  | Node: Tree -> Int -> Tree -> Tree
+find: Int -> Tree -> Option Tree
+find x t = t
+main: Int
+main = 0

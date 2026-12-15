@@ -1,0 +1,6 @@
+
+import data/non-empty
+import algebra/monoid
+
+main: Int
+main = 0

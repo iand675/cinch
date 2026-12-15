@@ -146,29 +146,7 @@ fn byte_search_kernels_compile_for_wasm_arm_and_big_endian_targets() {
     let directory = tempfile::tempdir().unwrap();
     let kernels = [
         SEARCH,
-        r#"-- | Root all public byte-search SIMD and scalar-fringe workers in portable object code.
-import data/bytes
-import data/bytes/search
-import data/bool
-import data/machine
-import data/option
-
--- | Observe an optional exact byte offset.
-is-at: Option U64 -> U64 -> Bool
-is-at found expected = case found of
-  None -> False
-  Some at -> eq-u64 at expected
-
--- | Exercise forward, backward, membership and count queries across 16-byte SIMD blocks and fringes.
-main: Int
-main =
-  let raw = bytes-from-u8s [0,1,0,1,128,255,0,1,0,2,3,4,5,6,7,8,0,9] in
-  let first = bytes-index-byte raw 0 in
-  let last = bytes-last-index-byte raw 0 in
-  let present = bytes-contains-byte raw 255 in
-  let count = bytes-count-byte raw 0 in
-  if is-at first 0 && is-at last 16 && present && eq-u64 count 5 then 0 else 1
-"#,
+        common::cinch_corpus::source("lib_byte_search", "byte_search_kernels_compile_for_wasm_arm_and_big_endian_targets"),
     ]
     .join("\n");
     for (triple, arch, endian) in [

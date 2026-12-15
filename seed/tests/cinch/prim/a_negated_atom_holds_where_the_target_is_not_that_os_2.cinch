@@ -1,0 +1,8 @@
+
+prim probe: U32 -> U32
+  unsafe asm {
+    portablemarker
+  } when not (os windows)
+
+main: Int
+main = 0

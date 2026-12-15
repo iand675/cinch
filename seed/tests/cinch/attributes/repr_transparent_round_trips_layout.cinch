@@ -1,0 +1,11 @@
+
+#[repr(transparent)]
+data W = {
+  x: U32,
+
+}
+wrap: U32 -> W
+wrap n = W { x = n }
+
+unwrap: W -> U32
+unwrap w = w.x

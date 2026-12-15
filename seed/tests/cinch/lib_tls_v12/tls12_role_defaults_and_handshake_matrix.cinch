@@ -1,0 +1,181 @@
+  import crypto/tls
+  import crypto/x509
+  import data/bool
+  import data/bytes
+  import data/bytes/build
+  import data/int
+  import data/list
+  import data/machine
+  import data/nat
+  import data/option
+  import data/result
+  import data/string
+  import net/http/server
+  import text/sha256
+
+{{preamble}}
+
+  ver-list-eq: List TlsVersion -> List TlsVersion -> Bool
+  ver-list-eq a b = case (a, b) of
+    (Nil, Nil) -> True
+    (Cons x xs, Cons y ys) -> tls-version-equal x y && ver-list-eq xs ys
+    _ -> False
+
+  bytes-eq: Bytes -> Bytes -> Bool
+  bytes-eq a b = eq-i64 (bytes-compare a b) 0
+
+  make-big-payload: U64 -> Bytes
+  make-big-payload n =
+    let unit = string-to-bytes "0123456789abcdef" in
+    bytes-repeat n unit
+
+  check-role-defaults: Bool
+  check-role-defaults =
+    let http-def = http-server-config-default () in
+    let http-dual = http-server-config-with-tls-versions [Tls13, Tls12] http-def in
+    ver-list-eq (tls-config-versions tls-config-client-default) [Tls13, Tls12]
+      && ver-list-eq (tls-config-versions tls-config-server-default) [Tls13]
+      && ver-list-eq (tls-config-versions tls-config-default) [Tls13]
+      && ver-list-eq (tls-config-versions tls-config-strict) [Tls13]
+      && (tls-config-feature-policy tls-config-strict).fp-min-rsa-bits == 3072
+      && (tls-config-feature-policy tls-config-default).fp-min-rsa-bits == 2048
+      && ver-list-eq (http-server-config-tls-versions http-def) [Tls13]
+      && ver-list-eq (http-server-config-tls-versions http-dual) [Tls13, Tls12]
+      && (case tls-version-from-id 771 of Some v -> tls-version-equal v Tls12; None -> False)
+      && (case tls-version-from-id 772 of Some v -> tls-version-equal v Tls13; None -> False)
+      && (case tls-version-from-id 770 of None -> True; Some _ -> False)
+
+  -- Default client ([Tls13, Tls12]) <-> Default server ([Tls13]) negotiates TLS 1.3!
+  check-default-client-vs-default-server-is-tls13: Bool
+  check-default-client-vs-default-server-is-tls13 =
+    case tls-load-x509-key-pair ec-chain ec-key of
+      Err _ -> False
+      Ok cert ->
+        let cli-cfg = tls-config-with-now valid-now (tls-config-with-roots (pool-from-pem ec-root) (tls-config-with-server-name "ecdsa.test" tls-config-client-default)) in
+        let srv-cfg = tls-config-with-certificate cert tls-config-server-default in
+        case (tls-client-start cli-cfg (sha256-sum (string-to-bytes "c-def-13")), tls-server-new srv-cfg (sha256-sum (string-to-bytes "s-def-13"))) of
+          (Ok (cli0, ch), Ok srv0) ->
+            case drive-hs cli0 srv0 ch 12 of
+              Ok (cli1, srv1) ->
+                tls-version-equal (tls-state-version (tls-client-state cli1)) Tls13
+                  && tls-version-equal (tls-state-version (tls-server-state srv1)) Tls13
+              Err _ -> False
+          _ -> False
+
+  -- TLS 1.2-only client <-> Default server ([Tls13]) MUST BE REJECTED with TlsUnsupportedVersion!
+  check-tls12-client-vs-default-server-rejected: Bool
+  check-tls12-client-vs-default-server-rejected =
+    case tls-load-x509-key-pair ec-chain ec-key of
+      Err _ -> False
+      Ok cert ->
+        let cli-cfg = tls-config-with-versions [Tls12] (tls-config-with-now valid-now (tls-config-with-roots (pool-from-pem ec-root) (tls-config-with-server-name "ecdsa.test" tls-config-client-default))) in
+        let srv-cfg = tls-config-with-certificate cert tls-config-server-default in
+        case (tls-client-start cli-cfg (sha256-sum (string-to-bytes "c-12-rej")), tls-server-new srv-cfg (sha256-sum (string-to-bytes "s-13-def"))) of
+          (Ok (_, ch), Ok srv0) ->
+            case tls-server-feed srv0 ch of
+              Err TlsUnsupportedVersion -> tls-alert-code (tls-error-alert TlsUnsupportedVersion) == 70
+              _ -> False
+          _ -> False
+
+  -- Run a full TLS 1.2 handshake + bidirectional multi-record (> 16 KiB) exchange + exporter + close_notify!
+  run-tls12-scenario: Bytes -> Bytes -> Bytes -> String -> TlsCipherSuite -> TlsCurve -> List TlsSignatureScheme -> String -> Bool
+  run-tls12-scenario root-pem chain-pem key-pem sni want-suite curve cli-sigs alpn-proto =
+    case tls-load-x509-key-pair chain-pem key-pem of
+      Err _ -> False
+      Ok cert ->
+        let cli-cfg = tls-config-with-alpn [alpn-proto] (tls-config-with-signature-schemes cli-sigs (tls-config-with-curves [curve] (tls-config-with-now valid-now (tls-config-with-roots (pool-from-pem root-pem) (tls-config-with-server-name sni tls-config-client-default))))) in
+        let srv-cfg = tls-config-with-alpn [alpn-proto] (tls-config-with-curves [curve] (tls-config-with-cipher-suites [want-suite] (tls-config-with-versions [Tls12] (tls-config-with-certificate cert tls-config-server-default)))) in
+        case (tls-client-start cli-cfg (sha256-sum (string-to-bytes (string-concat "c12-" (tls-cipher-suite-name want-suite)))), tls-server-new srv-cfg (sha256-sum (string-to-bytes (string-concat "s12-" (tls-cipher-suite-name want-suite))))) of
+          (Ok (cli0, ch), Ok srv0) ->
+            case drive-hs cli0 srv0 ch 12 of
+              Err _ -> False
+              Ok (cli1, srv1) ->
+                let cs = tls-client-state cli1 in
+                let ss = tls-server-state srv1 in
+                let meta-ok = tls-version-equal (tls-state-version cs) Tls12
+                      && tls-version-equal (tls-state-version ss) Tls12
+                      && tls-cipher-suite-equal (tls-state-cipher-suite cs) want-suite
+                      && tls-cipher-suite-equal (tls-state-cipher-suite ss) want-suite
+                      && tls-state-negotiated-protocol cs == alpn-proto
+                      && tls-state-negotiated-protocol ss == alpn-proto in
+                let big = make-big-payload 1200 in
+                case tls-client-send cli1 big of
+                  Err _ -> False
+                  Ok (cli2, c-wire) -> case tls-server-feed srv1 c-wire of
+                    Err _ -> False
+                    Ok s-out ->
+                      let srv2 = tls-out-state s-out in
+                      let s-got = tls-out-data s-out in
+                      case tls-server-send srv2 (string-to-bytes "pong-from-tls12-server") of
+                        Err _ -> False
+                        Ok (srv3, s-wire) -> case tls-client-feed cli2 s-wire of
+                          Err _ -> False
+                          Ok c-out ->
+                            let cli3 = tls-out-state c-out in
+                            let c-got = tls-out-data c-out in
+                            case (tls-client-export-keying-material cli3 "EXPORTER-test" (string-to-bytes "ctx") 32, tls-server-export-keying-material srv3 "EXPORTER-test" (string-to-bytes "ctx") 32) of
+                              (Ok e1, Ok e2) ->
+                                case tls-client-close cli3 of
+                                  Err _ -> False
+                                  Ok (_, close-w) -> case tls-server-feed srv3 close-w of
+                                    Err _ -> False
+                                    Ok s-end ->
+                                      meta-ok
+                                        && bytes-eq s-got big
+                                        && bytes-eq c-got (string-to-bytes "pong-from-tls12-server")
+                                        && bytes-eq e1 e2
+                                        && tls-out-eof s-end
+                              _ -> False
+          _ -> False
+
+  -- TLS 1.2-only client <-> dual-version server ([Tls13, Tls12]) negotiates TLS 1.2 AND server emits "DOWNGRD\x01" canary!
+  check-tls12-client-vs-dual-server-sets-canary: Bool
+  check-tls12-client-vs-dual-server-sets-canary =
+    case tls-load-x509-key-pair ec-chain ec-key of
+      Err _ -> False
+      Ok cert ->
+        let cli-cfg = tls-config-with-versions [Tls12] (tls-config-with-now valid-now (tls-config-with-roots (pool-from-pem ec-root) (tls-config-with-server-name "ecdsa.test" tls-config-client-default))) in
+        let srv-cfg = tls-config-with-versions [Tls13, Tls12] (tls-config-with-certificate cert tls-config-server-default) in
+        case (tls-client-start cli-cfg (sha256-sum (string-to-bytes "c-12-only")), tls-server-new srv-cfg (sha256-sum (string-to-bytes "s-dual-13-12"))) of
+          (Ok (cli0, ch), Ok srv0) ->
+            case tls-server-feed srv0 ch of
+              Err _ -> False
+              Ok s-out ->
+                let sh-wire = tls-out-wire s-out in
+                -- Record header (5B) + HS header (4B) + server_version (2B) + random (32B): canary at bytes 5+4+2+24 = 35..43!
+                let canary-ok = bytes-len sh-wire >= 43
+                      && bytes-get sh-wire 35 == 0x44
+                      && bytes-get sh-wire 36 == 0x4f
+                      && bytes-get sh-wire 37 == 0x57
+                      && bytes-get sh-wire 38 == 0x4e
+                      && bytes-get sh-wire 39 == 0x47
+                      && bytes-get sh-wire 40 == 0x52
+                      && bytes-get sh-wire 41 == 0x44
+                      && bytes-get sh-wire 42 == 0x01 in
+                case drive-hs cli0 srv0 ch 12 of
+                  Ok (cli1, srv1) ->
+                    canary-ok
+                      && tls-version-equal (tls-state-version (tls-client-state cli1)) Tls12
+                      && tls-version-equal (tls-state-version (tls-server-state srv1)) Tls12
+                  Err _ -> False
+          _ -> False
+
+  main: Int
+  main = first-fail [
+    check-role-defaults,
+    check-default-client-vs-default-server-is-tls13,
+    check-tls12-client-vs-default-server-rejected,
+    -- ECDSA P-256 + AES-128-GCM + X25519
+    run-tls12-scenario ec-root ec-chain ec-key "ecdsa.test" TlsEcdheEcdsaWithAes128GcmSha256 CurveX25519 [SigEcdsaSecp256r1Sha256] "http/1.1",
+    -- ECDSA P-256 + AES-256-GCM + P-256
+    run-tls12-scenario ec-root ec-chain ec-key "ecdsa.test" TlsEcdheEcdsaWithAes256GcmSha384 CurveP256 [SigEcdsaSecp256r1Sha256] "h2",
+    -- Ed25519 + ChaCha20-Poly1305 + X25519
+    run-tls12-scenario ed-root ed-chain ed-key "ed25519.test" TlsEcdheEcdsaWithChacha20Poly1305Sha256 CurveX25519 [SigEd25519] "http/1.1",
+    -- RSA + AES-128-GCM + X25519 (RSA-PKCS1-SHA256!)
+    run-tls12-scenario rsa-root rsa-chain rsa-key "rsa.test" TlsEcdheRsaWithAes128GcmSha256 CurveX25519 [SigEd25519, SigRsaPkcs1Sha256] "http/1.1",
+    -- RSA + AES-256-GCM + P-256 (RSA-PSS-SHA384!)
+    run-tls12-scenario rsa-root rsa-chain rsa-key "rsa.test" TlsEcdheRsaWithAes256GcmSha384 CurveP256 [SigRsaPssRsaeSha384] "h2",
+    -- RSA + ChaCha20-Poly1305 + X25519 (RSA-PKCS1-SHA512!)
+    run-tls12-scenario rsa-root rsa-chain rsa-key "rsa.test" TlsEcdheRsaWithChacha20Poly1305Sha256 CurveX25519 [SigEd25519, SigRsaPkcs1Sha512] "http/1.1",
+    check-tls12-client-vs-dual-server-sets-canary
+  ] 0

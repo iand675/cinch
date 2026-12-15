@@ -1,0 +1,6 @@
+
+  import data/machine
+
+  -- Closing-only blocks retain the existing bitvector certificate path.
+  proof closing-block-bv: (x: U32) -> Eq (bit-xor-u32 x x) 0
+  closing-block-bv x = by { assumption; bv_decide }

@@ -1,0 +1,10 @@
+
+import data/bool
+import data/machine
+import effect/test/mutate (flip-boolean-branch)
+#[diverges]
+countdown: U8 -> U8
+countdown n = if eq-u8 n 0 then 0 else countdown (wrapping-sub-u8 n 1)
+#[diverges]
+main: Int
+main _ = if eq-u8 (countdown 3) 0 then 0 else 1

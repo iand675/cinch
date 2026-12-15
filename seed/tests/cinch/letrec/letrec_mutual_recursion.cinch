@@ -1,0 +1,5 @@
+
+main: Int
+main =
+  letrec even: Nat -> Bool; odd: Nat -> Bool; even = \n -> if n == 0 then True else odd (n - 1); odd = \n -> if n == 0 then False else even (n - 1)
+  in if even 10 then (if odd 7 then 0 else 1) else 1

@@ -1,0 +1,19 @@
+
+import crypto/tls/kernel
+import data/machine
+
+mutated-step: TlsRecordState -> TlsRecordState
+mutated-step st =
+  if eq-u8 st.rs-phase tls-rec-phase-established then
+    TlsRecordState tls-rec-phase-established 1 0 st.rs-tx-epoch st.rs-rx-epoch 0 (wrapping-add-u64 st.rs-tx-seq 1) st.rs-rx-seq
+  else
+    TlsRecordState st.rs-phase 0 0 st.rs-tx-epoch st.rs-rx-epoch 0 st.rs-tx-seq st.rs-rx-seq
+
+proof mutated-never-wraps:
+  (st: TlsRecordState) ->
+  (h: Eq (tls-rs-tx-seq st) tls-kernel-max-seq) ->
+  Eq (tls-rs-last-ok (mutated-step st)) 0
+mutated-never-wraps st h = by bv_decide
+
+main: Int
+main = 0

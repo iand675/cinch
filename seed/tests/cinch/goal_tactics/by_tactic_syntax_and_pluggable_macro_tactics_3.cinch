@@ -1,0 +1,11 @@
+
+  macro tactic: forall a. Syntax -> Code a
+  macro tactic source = Syntax.capture source
+
+  macro my-bound: forall a. Code a
+  macro my-bound = tactic!(by assumption <|> omega)
+
+  unsafe: forall region. Mut region Nat -> Option (Fin 5)
+  unsafe m = case decide (copyOut m < 5) of
+    Yes bound -> let u = refSet m 9 in Some (Fin (copyOut m) (by my-bound))
+    No _ -> None

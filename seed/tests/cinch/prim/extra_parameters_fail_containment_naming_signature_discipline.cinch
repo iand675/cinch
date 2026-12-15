@@ -1,0 +1,12 @@
+
+prim wide: U32 -> U32
+  llvm {
+    define i32 @extra(i32 %x, i32 %y) {
+      %s = add i32 %x, %y
+      ret i32 %s
+    }
+    ret i32 %0
+  }
+
+main: Int
+main = 0

@@ -1,0 +1,9 @@
+data Count
+  | Z: Count
+  | S: Count -> Count
+
+spec spin-swap: Count -> Count -> Count
+spin-swap x y = spin-swap y x
+
+main: Int
+main = 0

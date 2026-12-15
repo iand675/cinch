@@ -1,0 +1,8 @@
+signature Keep a
+  keep-value: a -> a
+  law plus-zero: (n: Nat) -> Eq (n + 0) n
+  law self-difference: (n: Int) -> Eq (n - n) 0
+instance KeepBool: Keep Bool
+  keep-value value = value
+main: Int
+main = 0

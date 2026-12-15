@@ -1,0 +1,15 @@
+
+import net/http/types
+
+bad-double-end: ResponseBodyOpen %1 -> U32
+bad-double-end body =
+  case response-end body of
+    (c1, n1) ->
+      let _ = response-finish-closed c1 in
+      case response-end body of
+        (c2, n2) ->
+          let _ = response-finish-closed c2 in
+          wrapping-add-u32 n1 n2
+
+main: Int
+main = 0

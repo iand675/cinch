@@ -1,0 +1,196 @@
+
+import data/bool
+import data/bytes
+import data/core
+import data/machine
+import data/mutable/var
+import data/nat
+import data/option
+import data/result
+import data/string
+import engine/sim
+import engine/sim/faults
+import engine/types
+import net/http/client
+import net/http/client/policy
+import net/http/proxy/pool
+import net/http/types
+
+bytes-contains-str: Bytes -> String -> Bool
+bytes-contains-str hay needle-s =
+  let nb = string-to-bytes needle-s in
+  let hlen = bytes-len hay in
+  let nlen = bytes-len nb in
+  if nlen == 0 then True
+  else if hlen < nlen then False
+  else bytes-find-loop hay nb 0 (hlen - nlen) nlen
+
+bytes-find-loop: Bytes -> Bytes -> Nat -> Nat -> Nat -> Bool
+bytes-find-loop hay nb pos lim nlen =
+  if pos > lim then False
+  else if bytes-match-at hay nb pos 0 nlen then True
+  else bytes-find-loop hay nb (pos + 1) lim nlen
+
+bytes-match-at: Bytes -> Bytes -> Nat -> Nat -> Nat -> Bool
+bytes-match-at hay nb pos i nlen =
+  if i >= nlen then True
+  else if pos + i < bytes-len hay && i < bytes-len nb then
+    if ne-u8 (bytes-get-u8 hay (pos + i)) (bytes-get-u8 nb i) then False
+    else bytes-match-at hay nb pos (i + 1) nlen
+  else False
+
+str-eq: String -> String -> Bool
+str-eq a b = eq-i64 (string-compare a b) 0
+
+bytes-to-str: Bytes -> String
+bytes-to-str b = case string-from-bytes b of
+  Some s -> s
+  None -> ""
+
+main: forall r. [IO, IO r, Mut r, MVar] Int
+main =
+  let w = sim-world-new 777 faults-clean in
+  let ccfg = http-client-config-with-retry
+               (retry-policy-with-backoff (retry-policy-with-max-retries (retry-policy-default ()) 3) 1000 5000)
+               (http-client-config-default ()) in
+  case http-client-new ccfg of
+    Err _ -> 10
+    Ok hc ->
+      -- 1. Redirect chain: https://origin-a.example/start -> 302 /step2 (same-origin, keeps Auth)
+      --    -> 302 https://origin-b.example/final (cross-origin, MUST strip Authorization & Cookie!)
+      let v-step2-had-auth = var-new False in
+      let v-final-leaked = var-new False in
+      let redir-srv = (\sw sfd url _ has-auth raw-req ->
+        if str-eq url.cu-host "origin-a.example" && str-eq url.cu-path "/start" then
+          let _s = sim-tcp-send sw sfd (string-to-bytes "HTTP/1.1 302 Found\r\nLocation: /step2\r\nContent-Length: 0\r\nConnection: keep-alive\r\n\r\n") in
+          ()
+        else if str-eq url.cu-host "origin-a.example" && str-eq url.cu-path "/step2" then
+          let _w1 = var-write v-step2-had-auth (has-auth && bytes-contains-str raw-req "Bearer secret-tok") in
+          let _s = sim-tcp-send sw sfd (string-to-bytes "HTTP/1.1 302 Found\r\nLocation: https://origin-b.example/final\r\nContent-Length: 0\r\nConnection: keep-alive\r\n\r\n") in
+          ()
+        else
+          let leaked = has-auth || bytes-contains-str raw-req "secret-tok" || bytes-contains-str raw-req "sid=xyz" in
+          let _w2 = var-write v-final-leaked leaked in
+          let _s = sim-tcp-send sw sfd (string-to-bytes "HTTP/1.1 200 OK\r\nContent-Length: 7\r\nConnection: keep-alive\r\n\r\narrived") in
+          ()) in
+      let req1 = client-request-make method-code-get "https://origin-a.example/start" (bytes-new 0) "Bearer secret-tok" "sid=xyz" in
+      let r1 = http-client-sim-exchange w hc req1 redir-srv in
+      let ok-redir = eq-u8 r1.cresp-err client-err-ok
+                       && eq-u16 r1.cresp-status 200
+                       && eq-u8 r1.cresp-redirects 2
+                       && not r1.cresp-auth-sent
+                       && str-eq (bytes-to-str r1.cresp-body) "arrived"
+                       && var-read v-step2-had-auth
+                       && not (var-read v-final-leaked) in
+
+      -- 2. https -> http downgrade rejection
+      let v-downgrade-hit = var-new False in
+      let down-srv = (\sw sfd url _ _ _ ->
+        if str-eq url.cu-scheme "http" then
+          let _w = var-write v-downgrade-hit True in
+          let _s = sim-tcp-send sw sfd (string-to-bytes "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nfail") in
+          ()
+        else
+          let _s = sim-tcp-send sw sfd (string-to-bytes "HTTP/1.1 302 Found\r\nLocation: http://secure.example/plain\r\nContent-Length: 0\r\n\r\n") in
+          ()) in
+      let r2 = http-client-sim-exchange w hc (client-request-get "https://secure.example/start") down-srv in
+      let ok-downgrade = eq-u8 r2.cresp-err client-err-redirect-downgrade && not (var-read v-downgrade-hit) in
+
+      -- 3. SSRF block on initial target AND on redirect target (169.254.169.254)
+      let v-ssrf-hit = var-new False in
+      let ssrf-srv = (\sw sfd url _ _ _ ->
+        if str-eq url.cu-host "169.254.169.254" then
+          let _w = var-write v-ssrf-hit True in
+          let _s = sim-tcp-send sw sfd (string-to-bytes "HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\nsecret") in
+          ()
+        else
+          let _s = sim-tcp-send sw sfd (string-to-bytes "HTTP/1.1 302 Found\r\nLocation: https://169.254.169.254/latest/meta-data/\r\nContent-Length: 0\r\n\r\n") in
+          ()) in
+      let r3a = http-client-sim-exchange w hc (client-request-get "http://169.254.169.254/latest/meta-data/") ssrf-srv in
+      let r3b = http-client-sim-exchange w hc (client-request-get "https://public.example/go") ssrf-srv in
+      let ok-ssrf = eq-u8 r3a.cresp-err client-err-ssrf-blocked
+                      && eq-u8 r3b.cresp-err client-err-ssrf-blocked
+                      && not (var-read v-ssrf-hit) in
+
+      -- 4. Non-idempotent POST NOT retried on 503 after write; idempotent GET IS retried & succeeds!
+      let v-post-hits = var-new (0: U32) in
+      let post-srv = (\sw sfd _ _ _ _ ->
+        let _w = var-write v-post-hits (wrapping-add-u32 (var-read v-post-hits) 1) in
+        let _s = sim-tcp-send sw sfd (string-to-bytes "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: keep-alive\r\n\r\n") in
+        ()) in
+      let req-post = client-request-make method-code-post "https://api-post.example/charge" (string-to-bytes "amt=100") "" "" in
+      let r4a = http-client-sim-exchange w hc req-post post-srv in
+      let ok-post-no-retry = eq-u8 r4a.cresp-err client-err-ok
+                               && eq-u16 r4a.cresp-status 503
+                               && eq-u8 r4a.cresp-retries 0
+                               && eq-u32 (var-read v-post-hits) 1 in
+
+      let v-get-hits = var-new (0: U32) in
+      let get-srv = (\sw sfd _ _ _ _ ->
+        let n = wrapping-add-u32 (var-read v-get-hits) 1 in
+        let _w = var-write v-get-hits n in
+        if lt-u32 n 3 then
+          let _s = sim-tcp-send sw sfd (string-to-bytes "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: keep-alive\r\n\r\n") in
+          ()
+        else
+          let _s = sim-tcp-send sw sfd (string-to-bytes "HTTP/1.1 200 OK\r\nContent-Length: 9\r\nConnection: keep-alive\r\n\r\nrecovered") in
+          ()) in
+      let r4b = http-client-sim-exchange w hc (client-request-get "https://api-get.example/data") get-srv in
+      let ok-get-retry = eq-u8 r4b.cresp-err client-err-ok
+                           && eq-u16 r4b.cresp-status 200
+                           && eq-u8 r4b.cresp-retries 2
+                           && eq-u32 (var-read v-get-hits) 3
+                           && str-eq (bytes-to-str r4b.cresp-body) "recovered" in
+
+      -- 5. Smuggling TE+CL response rejected & closes socket WITHOUT pool poisoning!
+      let smug-srv = (\sw sfd _ _ _ _ ->
+        let _s = sim-tcp-send sw sfd (string-to-bytes "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: 5\r\nConnection: keep-alive\r\n\r\n5\r\nhello\r\n0\r\n\r\n") in
+        ()) in
+      let r5 = http-client-sim-exchange w hc (client-request-get "https://smug.example/evil") smug-srv in
+      let smug-ip = ssrf-ipv4-from-octets 203 0 113 115 in -- 's' = 115
+      let smug-bid = http-client-origin-find-or-register hc smug-ip 443 1 client-proto-h1 in
+      let smug-idle = pool-backend-idle-conns (http-client-pool hc) smug-bid in
+      let st-mid = http-client-stats hc in
+      let ok-smug = eq-u8 r5.cresp-err client-err-smuggling
+                      && eq-u32 smug-idle 0
+                      && gt-u64 st-mid.cs-smuggling-rejected 0 in
+
+      -- 6. Circuit breaker trips after 4 consecutive upstream failures (with retries disabled)
+      let cb-cfg = http-client-config-with-retry (retry-policy-none ()) (http-client-config-default ()) in
+      let ok-cb = (
+        case http-client-new cb-cfg of
+          Err _ -> False
+          Ok hc-cb ->
+            let v-cb-hits = var-new (0: U32) in
+            let fail-srv = (\sw sfd _ _ _ _ ->
+              let _w = var-write v-cb-hits (wrapping-add-u32 (var-read v-cb-hits) 1) in
+              let _s = sim-tcp-send sw sfd (string-to-bytes "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n") in
+              ()) in
+            let cb-req = client-request-get "https://flaky.example/op" in
+            let _f1 = http-client-sim-exchange w hc-cb cb-req fail-srv in
+            let _f2 = http-client-sim-exchange w hc-cb cb-req fail-srv in
+            let _f3 = http-client-sim-exchange w hc-cb cb-req fail-srv in
+            let _f4 = http-client-sim-exchange w hc-cb cb-req fail-srv in
+            -- 5th call MUST fast-fail with client-err-circuit-open without hitting fail-srv!
+            let r5-cb = http-client-sim-exchange w hc-cb cb-req fail-srv in
+            let cb-ip = ssrf-ipv4-from-octets 203 0 113 102 in -- 'f' = 102
+            let cb-bid = http-client-origin-find-or-register hc-cb cb-ip 443 1 client-proto-h1 in
+            let cb-state = pool-backend-circuit-state (http-client-pool hc-cb) cb-bid (sim-world-now-ns w) in
+            let _fcb = http-client-destroy hc-cb in
+            eq-u8 r5-cb.cresp-err client-err-circuit-open
+              && eq-u32 (var-read v-cb-hits) 4
+              && eq-u8 cb-state cb-state-open) in
+
+      let st = http-client-stats hc in
+      let _fhc = http-client-destroy hc in
+      if not ok-redir then 20
+      else if not ok-downgrade then 21
+      else if not ok-ssrf then 22
+      else if not ok-post-no-retry then 23
+      else if not ok-get-retry then 24
+      else if not ok-smug then 25
+      else if not ok-cb then 26
+      else if lt-u64 st.cs-redirects-followed 2 then 27
+      else if lt-u64 st.cs-retries-performed 2 then 28
+      else if lt-u64 st.cs-ssrf-blocked 2 then 29
+      else 0

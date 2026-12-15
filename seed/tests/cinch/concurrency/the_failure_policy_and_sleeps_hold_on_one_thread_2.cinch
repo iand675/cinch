@@ -1,0 +1,20 @@
+{{prelude}}
+  spin: forall r. [IO r, Cancel r] Result LoadError Nat
+  spin = case pollCancel () of
+    True -> case putByte 67 of
+      _ -> Ok 0
+    False -> spin
+
+  #[diverges]
+  work: forall r. [Async r, IO r, Cancel r] Result LoadError (Nat, Nat)
+  work = withScope $ \s -> do
+    h <- spawn s (\() -> spin)
+    h2 <- spawn s (\() -> Err (LoadError 2))
+    joinAllOrCancel s h h2
+
+  #[diverges]
+  main: [Async r, IO r, Cancel r] Int
+  main = case work () of
+    Ok p -> 1
+    Err e -> case e of
+      LoadError c -> if c == 2 then 0 else 3

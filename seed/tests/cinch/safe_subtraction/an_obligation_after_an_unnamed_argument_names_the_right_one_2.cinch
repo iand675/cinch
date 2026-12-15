@@ -1,0 +1,6 @@
+-- expect: run 0
+small: (x < 5) => Nat -> (x: Nat) -> Nat
+small k x = k + x
+
+main: Int
+main = if small 9 1 == 10 then 0 else 1

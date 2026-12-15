@@ -1,0 +1,65 @@
+
+import data/bool
+import data/bytes
+import data/machine
+import data/nat
+import data/string
+import engine/types
+import net/http/types
+import net/http/v1/parser
+import net/http/v1/conn
+import prim/atomic
+
+copy-bytes-to-dma: Bytes -> Nat -> I64 -> Nat -> [MVar] Unit
+copy-bytes-to-dma b i dst n =
+  if i >= n then ()
+  else if i < bytes-len b then
+    let _ = raw-store-u8 (wrapping-add-i64 dst (nat-to-i64 i)) (bytes-get-u8 b i) in
+    copy-bytes-to-dma b (i + 1) dst n
+  else ()
+
+copy-str-to-dma: String -> I64 -> [MVar] U32
+copy-str-to-dma s dst =
+  let b = string-to-bytes s in
+  let n = bytes-len b in
+  let _ = copy-bytes-to-dma b 0 dst n in
+  wrapping-i64-to-u32 (nat-to-i64 n)
+
+#[no-alloc]
+hot-loop: I64 -> U32 -> I64 -> I64 -> I64 -> U32 -> I64 -> U32 -> I64 -> U32 -> U32 -> U32 -> U64 -> [MVar] U64
+hot-loop rx rx-len hdrs tx m-addr m-len t-addr t-len h-addr h-len i limit acc =
+  if ge-u32 i limit then acc
+  else
+    let nreq = h1-serialize-request-dma tx 0 1024 m-addr m-len t-addr t-len h-addr h-len 443 443 (eq-u32 0 0) 0 0 0 0 in
+    let rv = h1-parse-response-dma rx rx-len hdrs 64 (eq-u32 0 1) in
+    if ne-u8 rv.respv-status h1-ok then 0
+    else if gt-u32 nreq 1024 then 0
+    else
+      let next-acc = wrapping-add-u64 acc (wrapping-add-u64 (u32-to-u64 nreq) (u32-to-u64 rv.respv-consumed)) in
+      hot-loop rx rx-len hdrs tx m-addr m-len t-addr t-len h-addr h-len (wrapping-add-u32 i 1) limit next-acc
+
+main: [IO, MVar] Int
+main =
+  let dma = engine-dma-alloc 32768 4096 in
+  if eq-u64 dma 0 then 99
+  else
+    let slab = wrapping-u64-to-i64 dma in
+    let rx = slab in
+    let tx = wrapping-add-i64 slab 4096 in
+    let hdrs = wrapping-add-i64 slab 8192 in
+    let m-addr = wrapping-add-i64 slab 12288 in
+    let t-addr = wrapping-add-i64 slab 12416 in
+    let h-addr = wrapping-add-i64 slab 12544 in
+    let rx-len = copy-str-to-dma "HTTP/1.1 200 OK\r\nDate: Fri, 28 Nov 2025 14:00:00 GMT\r\nServer: cinch/1.0\r\nContent-Type: application/json\r\nContent-Length: 128\r\nConnection: keep-alive\r\n\r\n" rx in
+    let m-len = copy-str-to-dma "GET" m-addr in
+    let t-len = copy-str-to-dma "/api/v1/users" t-addr in
+    let h-len = copy-str-to-dma "api.cinch.dev" h-addr in
+    let _rst = engine-thread-counters-reset () in
+    let sum = hot-loop rx rx-len hdrs tx m-addr m-len t-addr t-len h-addr h-len 0 20000 0 in
+    let allocs = engine-thread-alloc-count () in
+    let atomic-rcs = engine-thread-atomic-rc-count () in
+    let _free = engine-dma-free dma 32768 in
+    if eq-u64 sum 0 then 1
+    else if ne-u64 allocs 0 then 2
+    else if ne-u64 atomic-rcs 0 then 3
+    else 0

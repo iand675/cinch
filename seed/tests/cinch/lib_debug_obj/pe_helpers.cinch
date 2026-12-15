@@ -1,0 +1,198 @@
+-- | Conformance runner for Data.Pe.
+
+import data/bool
+import data/bytes
+import data/int
+import data/list
+import data/machine
+import data/nat
+import data/option
+import data/pe
+import data/result
+import data/string
+import text/hex (hex-decode, hex-encode)
+
+-- | Return 200 when every row passes, or the 0-based index of the first failing row.
+first: List Bool -> Int -> Int
+first xs idx = case xs of
+  Nil -> 200
+  Cons ok rest -> if ok then first rest (idx + 1) else idx
+
+-- | Decode a hex fixture string into Bytes.
+unhex: String -> Bytes
+unhex s = case hex-decode s of
+  Ok b -> b
+  Err _ -> bytes-new 0
+
+-- | Compare two String lists element-by-element.
+eq-strs: List String -> List String -> Bool
+eq-strs a b = case a of
+  Nil -> (case b of
+    Nil -> True
+    Cons _ _ -> False)
+  Cons x xs -> case b of
+    Nil -> False
+    Cons y ys -> x == y && eq-strs xs ys
+
+-- | Expected PE section fields.
+data ExpPSec
+  -- | Name, virtual-size, virtual-addr, size, offset, characteristics, data-hex.
+  | ExpPSec: String -> U32 -> U32 -> U32 -> U32 -> U32 -> String -> ExpPSec
+
+-- | Expected PE COFF symbol fields.
+data ExpPSym
+  -- | Name, value, section-number, type, storage-class.
+  | ExpPSym: String -> U32 -> I16 -> U16 -> U8 -> ExpPSym
+
+-- | Expected PE export entry.
+data ExpPExport
+  -- | Name, ordinal, rva, forwarder (empty when none).
+  | ExpPExport: String -> U32 -> U32 -> String -> ExpPExport
+
+-- | Check PE sections and section data against expected entries.
+check-psecs: PeFile -> List PeSection -> List ExpPSec -> Bool
+check-psecs f got want = case got of
+  Nil -> (case want of
+    Nil -> True
+    Cons _ _ -> False)
+  Cons s ss -> case want of
+    Nil -> False
+    Cons w ws -> case w of
+      ExpPSec nm vs va sz off ch dhex ->
+        let data-ok = (case pe-section-data f s of
+          Err _ -> False
+          Ok bs -> hex-encode bs == dhex) in
+        pe-sec-name s == nm &&
+        eq-u32 (pe-sec-virtual-size s) vs &&
+        eq-u32 (pe-sec-virtual-address s) va &&
+        eq-u32 (pe-sec-size s) sz &&
+        eq-u32 (pe-sec-offset s) off &&
+        eq-u32 (pe-sec-characteristics s) ch &&
+        data-ok &&
+        check-psecs f ss ws
+
+-- | Check COFF symbols against expected entries.
+check-psyms: List PeSymbol -> List ExpPSym -> Bool
+check-psyms got want = case got of
+  Nil -> (case want of
+    Nil -> True
+    Cons _ _ -> False)
+  Cons s ss -> case want of
+    Nil -> False
+    Cons w ws -> case w of
+      ExpPSym nm val sn typ sc ->
+        pe-sym-name s == nm &&
+        eq-u32 (pe-sym-value s) val &&
+        eq-i16 (pe-sym-section-number s) sn &&
+        eq-u16 (pe-sym-type s) typ &&
+        eq-u8 (pe-sym-storage-class s) sc &&
+        check-psyms ss ws
+
+-- | Check PE export entries against expected entries.
+check-pexps: List PeExport -> List ExpPExport -> Bool
+check-pexps got want = case got of
+  Nil -> (case want of
+    Nil -> True
+    Cons _ _ -> False)
+  Cons e es -> case want of
+    Nil -> False
+    Cons w ws -> case w of
+      ExpPExport nm ord rva fwd ->
+        let fwd-ok = (case pe-export-forwarder e of
+          None -> string-byte-length fwd == 0
+          Some s -> s == fwd) in
+        pe-export-name e == nm &&
+        eq-u32 (pe-export-ordinal e) ord &&
+        eq-u32 (pe-export-rva e) rva &&
+        fwd-ok &&
+        check-pexps es ws
+
+-- | Verify one complete PE or COFF binary fixture.
+check-pe: String -> U16 -> U16 -> U32 -> U16 -> String -> U32 -> U64 -> U16 -> List ExpPSec -> List ExpPSym -> List String -> List String -> Nat -> String -> U32 -> List ExpPExport -> Bool
+check-pe hex-raw mach nsec ts chars opt-kind ep img-base sub want-secs want-syms want-libs want-imps want-imp-all want-exp-dll want-exp-base want-exps =
+  case pe-parse (unhex hex-raw) of
+    Err _ -> False
+    Ok f ->
+      let fh = pe-file-header f in
+      let fh-ok = (
+        eq-u16 (pe-machine-code (pe-fh-machine fh)) mach &&
+        eq-u16 (pe-fh-num-sections fh) nsec &&
+        eq-u32 (pe-fh-timestamp fh) ts &&
+        eq-u16 (pe-fh-characteristics fh) chars) in
+      let opt-ok = (case pe-optional-header f of
+        PeOptNone -> opt-kind == "none"
+        PeOpt32 o ->
+          opt-kind == "pe32" &&
+          eq-u16 (pe-opt32-magic o) pe-magic-pe32 &&
+          eq-u32 (pe-opt32-entry-point o) ep &&
+          eq-u64 (u32-to-u64 (pe-opt32-image-base o)) img-base &&
+          eq-u16 (pe-subsystem-code (pe-opt32-subsystem o)) sub
+        PeOpt64 o ->
+          opt-kind == "pe64" &&
+          eq-u16 (pe-opt64-magic o) pe-magic-pe64 &&
+          eq-u32 (pe-opt64-entry-point o) ep &&
+          eq-u64 (pe-opt64-image-base o) img-base &&
+          eq-u16 (pe-subsystem-code (pe-opt64-subsystem o)) sub) in
+      let secs-ok = check-psecs f (pe-sections f) want-secs in
+      let syms-ok = check-psyms (pe-symbols f) want-syms in
+      let libs-ok = (case pe-imported-libraries f of
+        Err _ -> False
+        Ok ls -> eq-strs ls want-libs) in
+      let imps-ok = (case pe-imported-symbols f of
+        Err _ -> False
+        Ok isyms -> eq-strs isyms want-imps) in
+      let imp-all-ok = (case pe-imported-symbol-entries f of
+        Err _ -> False
+        Ok es -> list-length es == want-imp-all) in
+      let exps-ok = (case pe-exports f of
+        Err _ -> False
+        Ok opt-ed -> case opt-ed of
+          None -> string-byte-length want-exp-dll == 0
+          Some ed ->
+            pe-expdir-name ed == want-exp-dll &&
+            eq-u32 (pe-expdir-base ed) want-exp-base &&
+            check-pexps (pe-expdir-entries ed) want-exps) in
+      fh-ok && opt-ok && secs-ok && syms-ok && libs-ok && imps-ok && imp-all-ok && exps-ok
+
+-- | Verify a malformed PE/COFF binary is rejected with a non-empty error message.
+check-pe-bad: String -> Bool
+check-pe-bad hex-raw = case pe-parse (unhex hex-raw) of
+  Ok _ -> False
+  Err e -> string-byte-length (pe-error-message e) > 0
+
+-- | Check whether any PeImportSymbol matches an ordinal import with the given DLL and ordinal.
+has-ordinal-import: List PeImportSymbol -> String -> U16 -> Bool
+has-ordinal-import xs dll ord = case xs of
+  Nil -> False
+  Cons s rest ->
+    if pe-impsym-by-ordinal s && pe-impsym-dll s == dll && eq-u16 (pe-impsym-ordinal s) ord then True
+    else has-ordinal-import rest dll ord
+
+-- | Check whether any PeImportSymbol matches a named import with the given DLL, name, and hint.
+has-named-import: List PeImportSymbol -> String -> String -> U16 -> Bool
+has-named-import xs dll nm hint = case xs of
+  Nil -> False
+  Cons s rest ->
+    if not (pe-impsym-by-ordinal s) && pe-impsym-dll s == dll && pe-impsym-name s == nm && eq-u16 (pe-impsym-hint s) hint then True
+    else has-named-import rest dll nm hint
+
+-- | Verify pe-section, pe-data-directory, pe-import-directories, and ordinal/hint import details.
+check-pe-extras: String -> Bool
+check-pe-extras hex-raw = case pe-parse (unhex hex-raw) of
+  Err _ -> False
+  Ok f ->
+    let sec-ok = (case pe-section f ".debug_abbrev" of
+      None -> False
+      Some s -> case pe-section-data f s of
+        Err _ -> False
+        Ok bs -> hex-encode bs == "0111010000") in
+    let dd-ok = (case pe-data-directory f pe-dir-import of
+      None -> False
+      Some dd -> eq-u32 (pe-dd-virtual-address dd) 0x2000 && eq-u32 (pe-dd-size dd) 60) in
+    let dirs-ok = (case pe-import-directories f of
+      Err _ -> False
+      Ok ds -> list-length ds == 2) in
+    let entries-ok = (case pe-imported-symbol-entries f of
+      Err _ -> False
+      Ok es -> has-ordinal-import es "KERNEL32.dll" 42 && has-named-import es "KERNEL32.dll" "ExitProcess" 10) in
+    sec-ok && dd-ok && dirs-ok && entries-ok

@@ -1,0 +1,28 @@
+
+
+import data/option
+import data/mutable
+
+main: [Mut r] Int
+main =
+  let v = vec-from-list (Cons (3: Nat) (Cons 1 (Cons 2 Nil))) in
+  let s = vec-sort v in
+  let t = hash-table-new () in
+  let i = hash-table-insert t "k" (1: Nat) in
+  let q = deque-new () in
+  let p = deque-push-front q (5: Nat) in
+  let h = heap-from-list (Cons (4: Nat) (Cons 2 Nil)) in
+  let c = var-new (0: Nat) in
+  let w = var-write c 9 in
+  let a = mut-array-new 2 (7: Nat) in
+  let hs = hash-set-from-list (Cons (1: Nat) (Cons 1 Nil)) in
+  let bt = btree-from-list (Cons ((2: Nat), "b") (Cons (1, "a") Nil)) in
+  let im = index-map-from-list (Cons ("z", (1: Nat)) Nil) in
+  let lru = lru-new 4 in
+  let put = lru-put lru (1: Nat) (2: Nat) in
+  let bits = bitset-from-list (Cons 3 Nil) in
+  let uf = union-find-new 3 in
+  let bs = btree-set-from-list (Cons (5: Nat) Nil) in
+  if btree-size bt == 2 && index-map-size im == 1 && lru-size lru == 1 && bitset-count bits == 1
+     && union-find-set-count uf == 3 && btree-set-size bs == 1 && vec-length v == 3 && hash-table-size t == 1 && deque-length q == 1 && heap-length h == 2
+     && var-read c == 9 && mut-array-length a == 2 && hash-set-size hs == 1 then 0 else 1

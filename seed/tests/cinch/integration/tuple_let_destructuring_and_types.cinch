@@ -1,0 +1,9 @@
+
+point: (Int, (Int, Int))
+point = (1, (2, 3))
+
+main: Int
+main = let (a, (b, c)) = point in
+         let p = (a + b, c): (Int, Int) in
+           case p of
+             (x, y) -> x * 10 + y

@@ -43,33 +43,15 @@ const COVERAGE: &str = include_str!("../prelude/effect/coverage.cinch");
 /// `List (String, Nat)` (there is no tuple `Eq` instance, and the
 /// element pair is `String` and `Nat`), and the counts sum the total
 /// agreement check compares against.
-const HELPERS: &str = r#"
-  same: List (String, U64) -> List (String, U64) -> Bool
-  same a b = case a of
-    Nil -> case b of
-      Nil -> True
-      Cons _ _ -> False
-    Cons p ps -> case b of
-      Nil -> False
-      Cons q qs -> if eq-pair p q then same ps qs else False
-
-  eq-pair: (String, U64) -> (String, U64) -> Bool
-  eq-pair p q = case p of
-    (k1, v1) -> case q of
-      (k2, v2) -> if k1 == k2 then v1 == v2 else False
-
-  total-of: List (String, U64) -> U64
-  total-of rows = case rows of
-    Nil -> 0
-    Cons p ps -> case p of
-      (site, n) -> wrapping-add-u64 n (total-of ps)
-"#;
+fn helpers_src() -> &'static str {
+    common::cinch_corpus::source("lib_coverage", "helpers")
+}
 
 /// The `Main` module of a check program: the explicit import of the
 /// module under test, the shared helpers, then the program body.
 fn main_module(body: &str) -> String {
     let mut src = String::from("\nimport data/machine (wrapping-add-u64)\nimport effect/coverage\n\n");
-    src.push_str(HELPERS);
+    src.push_str(helpers_src());
     src.push('\n');
     src.push_str(body);
     src.push('\n');
@@ -111,22 +93,7 @@ fn hit_accumulation_counts_up_and_orders_by_label() {
     // fresh site starts at one.
     expect_exit(
         "coverage-hits",
-        r#"
-  main: Int
-  main =
-    let c0 = coverage-new in
-    let c1 = coverage-hit "b" c0 in
-    let c2 = coverage-hit "a" c1 in
-    let c3 = coverage-hit "a" c2 in
-    let c4 = coverage-hit "a" c3 in
-    let c5 = coverage-hit "solo" c0 in
-    let k1 = if same (coverage-counts c4) (Cons ("a", 3) (Cons ("b", 1) Nil)) then 0 else 1 in
-    let k2 = if coverage-report c4 == "a\t3\nb\t1\ntotal\t4\n" then 0 else 2 in
-    let k3 = if coverage-total c4 == 4 then 0 else 4 in
-    let k4 = if same (coverage-counts c5) (Cons ("solo", 1) Nil) then 0 else 8 in
-    let k5 = if same (coverage-counts c0) Nil then 0 else 16 in
-    k1 + k2 + k3 + k4 + k5
-"#,
+        common::cinch_corpus::source("lib_coverage", "hit_accumulation_counts_up_and_orders_by_label"),
         0,
     );
 }
@@ -140,23 +107,7 @@ fn merge_identity_associativity_and_keywise_sum() {
     // (b is 1 + 2), and it is commutative.
     expect_exit(
         "coverage-merge",
-        r#"
-  main: Int
-  main =
-    let e = coverage-new in
-    let p = coverage-hit "a" (coverage-hit "b" e) in
-    let q = coverage-hit "c" (coverage-hit "b" (coverage-hit "b" e)) in
-    let r = coverage-hit "a" e in
-    let k1 = if same (coverage-counts (coverage-merge e p)) (coverage-counts p) then 0 else 1 in
-    let k2 = if same (coverage-counts (coverage-merge p e)) (coverage-counts p) then 0 else 2 in
-    let k3 = if same (coverage-counts (coverage-merge e e)) Nil then 0 else 4 in
-    let k4 = if same (coverage-counts (coverage-merge (coverage-merge p q) r)) (coverage-counts (coverage-merge p (coverage-merge q r))) then 0 else 8 in
-    let k5 = if same (coverage-counts (coverage-merge p q)) (Cons ("a", 1) (Cons ("b", 3) (Cons ("c", 1) Nil))) then 0 else 16 in
-    let k6 = if same (coverage-counts (coverage-merge p q)) (coverage-counts (coverage-merge q p)) then 0 else 32 in
-    let k7 = if same (coverage-counts (coverage-merge p p)) (Cons ("a", 2) (Cons ("b", 2) Nil)) then 0 else 64 in
-    let k8 = if coverage-total (coverage-merge p q) == 5 then 0 else 128 in
-    k1 + k2 + k3 + k4 + k5 + k6 + k7 + k8
-"#,
+        common::cinch_corpus::source("lib_coverage", "merge_identity_associativity_and_keywise_sum"),
         0,
     );
 }
@@ -169,21 +120,7 @@ fn total_agrees_with_the_sum_of_the_counts() {
     // `coverage-total` equals the sum of the counts the list reports.
     expect_exit(
         "coverage-total",
-        r#"
-  main: Int
-  main =
-    let e = coverage-new in
-    let one = coverage-hit "s" e in
-    let many = coverage-hit "s" (coverage-hit "s" (coverage-hit "t" (coverage-hit "t" (coverage-hit "t" e)))) in
-    let mixed = coverage-merge one many in
-    let k1 = if coverage-total e == total-of (coverage-counts e) then 0 else 1 in
-    let k2 = if coverage-total one == total-of (coverage-counts one) then 0 else 2 in
-    let k3 = if coverage-total many == total-of (coverage-counts many) then 0 else 4 in
-    let k4 = if coverage-total mixed == total-of (coverage-counts mixed) then 0 else 8 in
-    let k5 = if coverage-total many == 5 then 0 else 16 in
-    let k6 = if coverage-total mixed == 6 then 0 else 32 in
-    k1 + k2 + k3 + k4 + k5 + k6
-"#,
+        common::cinch_corpus::source("lib_coverage", "total_agrees_with_the_sum_of_the_counts"),
         0,
     );
 }
@@ -197,19 +134,7 @@ fn empty_recorder_reports_are_well_formed() {
     // line then the total line.
     expect_exit(
         "coverage-empty",
-        r#"
-  main: Int
-  main =
-    let e = coverage-new in
-    let solo = coverage-hit "solo" e in
-    let k1 = if same (coverage-counts e) Nil then 0 else 1 in
-    let k2 = if coverage-total e == 0 then 0 else 2 in
-    let k3 = if coverage-report e == "total\t0\n" then 0 else 4 in
-    let k4 = if coverage-report solo == "solo\t1\ntotal\t1\n" then 0 else 8 in
-    let k5 = if coverage-report (coverage-merge e e) == "total\t0\n" then 0 else 16 in
-    let k6 = if coverage-report (coverage-merge e solo) == "solo\t1\ntotal\t1\n" then 0 else 32 in
-    k1 + k2 + k3 + k4 + k5 + k6
-"#,
+        common::cinch_corpus::source("lib_coverage", "empty_recorder_reports_are_well_formed"),
         0,
     );
 }

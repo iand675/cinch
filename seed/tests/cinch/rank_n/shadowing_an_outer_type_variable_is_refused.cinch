@@ -1,0 +1,4 @@
+shadow: forall a. (forall a. a -> a) -> a -> a
+shadow f x = f x
+main: Int
+main = 0

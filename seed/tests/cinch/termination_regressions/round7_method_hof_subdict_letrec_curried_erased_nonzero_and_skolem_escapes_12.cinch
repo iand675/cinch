@@ -1,0 +1,12 @@
+
+run-eff: (forall (r: Region). (Unit -> [IO r] Unit) -> Unit) -> Unit
+run-eff _ = ()
+
+keep-snd: forall a b. a -> b -> b
+keep-snd _ y = y
+
+badBindRowSkolem: Unit -> Unit
+badBindRowSkolem _ = (\f -> keep-snd (\h -> let _ = h () in f h) (run-eff (\g -> let _ = f g in ()))) (\_ -> ())
+
+main: Int
+main = 0

@@ -1,0 +1,20 @@
+module Library
+  macro family: Name -> Name -> Name -> Declarations
+  macro family tag create inspect =
+    let group = quoteDecls where {
+      export Packet, make, read;
+      data Packet
+        | Wrap: Int -> Packet
+      make: Int -> Packet;
+      make value = Wrap value;
+      read: Packet -> Int;
+      read packet = case packet of { Wrap value -> value } }
+    in Syntax.renameDeclarations (sym-to-name 'read) inspect
+      (Syntax.renameDeclarations (sym-to-name 'make) create
+        (Syntax.renameDeclarations (sym-to-name 'Packet) tag group))
+  generate do
+    emit (family!(Envelope, create, inspect))
+module main
+  import Library as Wire
+  main: Int
+  main = Wire/inspect (Wire/create 42)

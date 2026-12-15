@@ -1,0 +1,4 @@
+  hex-is: String -> Bytes -> Bool
+  hex-is s expected = case hex-decode s of
+    Err _ -> False
+    Ok b -> bytes-equal b expected

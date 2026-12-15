@@ -1,0 +1,8 @@
+
+import net/http/types
+
+bad-scoped: I64 -> U32 -> [MVar] Unit
+bad-scoped addr cap = response-with-writer addr cap (\w -> ())
+
+main: Int
+main = 0

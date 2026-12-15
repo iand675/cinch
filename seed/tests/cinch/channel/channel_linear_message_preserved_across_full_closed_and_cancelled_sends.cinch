@@ -1,0 +1,30 @@
+
+import effect/channel
+
+-- Linear (%1) message passed through try-send, send-or-cancel, and select-send-recv:
+-- if not committed, the returned message MUST still be consumed exactly once.
+#[diverges]
+send-or-recover: forall r. Channel Nat -> Nat %1 -> [Channel, Cancel r] Nat
+send-or-recover ch msg = case channel-try-send ch msg of
+  Ok () -> 0
+  Err (SendFull back) ->
+    (case channel-send-or-cancel ch back of
+      Ok () -> 0
+      Err (SendClosed back2) -> back2
+      Err (SendFull back2) -> back2
+      Err (SendCancelled back2) -> back2)
+  Err (SendClosed back) -> back
+  Err (SendCancelled back) -> back
+
+#[diverges]
+main: [Channel, Cancel r] Int
+main = do
+  ch <- channel-new 1
+  s1 <- channel-send ch (10: Nat)
+  _ <- channel-close ch
+  -- Channel is closed: linear message 77 is returned back intact!
+  back <- send-or-recover ch 77
+  first <- channel-recv ch
+  pure (case (s1, first) of
+    (Ok (), Ok 10) -> if back == 77 then 0 else 1
+    _ -> 2)

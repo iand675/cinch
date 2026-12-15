@@ -1,0 +1,14 @@
+{{common_preamble}}
+ask-int: Unit -> [Ask Int] Int
+ask-int _ = ask ()
+
+ask-fn: Unit -> [Ask (Unit -> Unit)] (Unit -> Unit)
+ask-fn _ = ask ()
+
+main: [IO r] Int
+main = with-background (
+  let _ = handle (handle (let _ = ask-int () in let f = ask-fn () in let _ = f () in 0) with (handler Ask Int
+        return x -> x
+        ask _ resume k -> k 42)) with (handler Ask (Unit -> Unit)
+        return x -> x
+        ask _ resume k -> k (\() -> spin ())) in ()) 0

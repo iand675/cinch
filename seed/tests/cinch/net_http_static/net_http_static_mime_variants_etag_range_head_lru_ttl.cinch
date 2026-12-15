@@ -1,0 +1,318 @@
+
+import data/bool
+import data/bytes
+import data/machine
+import data/nat
+import data/option
+import data/result
+import data/string
+import engine/reactor/darwin
+import engine/timer
+import engine/types
+import net/http/types
+import net/http/static
+import prim/atomic
+import prim/sys/io/darwin
+
+copy-str-to-dma: String -> I64 -> [MVar] U32
+copy-str-to-dma s dst =
+  let b = string-to-bytes s in
+  let n = bytes-len b in
+  let _ = copy-bytes-loop b 0 dst n in
+  wrapping-i64-to-u32 (nat-to-i64 n)
+
+copy-bytes-loop: Bytes -> Nat -> I64 -> Nat -> [MVar] Unit
+copy-bytes-loop b i dst n =
+  if i >= n then ()
+  else if i < bytes-len b then
+    let _ = raw-store-u8 (wrapping-add-i64 dst (nat-to-i64 i)) (bytes-get-u8 b i) in
+    copy-bytes-loop b (i + 1) dst n
+  else ()
+
+-- Check if DMA haystack `[haddr, haddr+hlen)` contains ASCII needle string.
+dma-contains-str: I64 -> U32 -> String -> [MVar] Bool
+dma-contains-str haddr hlen needle =
+  let nb = string-to-bytes needle in
+  let nlen = wrapping-i64-to-u32 (bytes-len-i64 nb) in
+  if eq-u32 nlen 0 then True
+  else if gt-u32 nlen hlen then False
+  else sys-held nb (dma-contains-loop haddr hlen (bytes-data nb) nlen 0)
+
+dma-contains-loop: I64 -> U32 -> I64 -> U32 -> U32 -> [MVar] Bool
+dma-contains-loop haddr hlen naddr nlen i =
+  if gt-u32 (wrapping-add-u32 i nlen) hlen then False
+  else if dma-bytes-eq (wrapping-add-i64 haddr (u32-to-i64 i)) naddr nlen 0 then True
+  else dma-contains-loop haddr hlen naddr nlen (wrapping-add-u32 i 1)
+
+dma-bytes-eq: I64 -> I64 -> U32 -> U32 -> [MVar] Bool
+dma-bytes-eq a b len j =
+  if ge-u32 j len then True
+  else if ne-u8 (raw-load-u8 (wrapping-add-i64 a (u32-to-i64 j))) (raw-load-u8 (wrapping-add-i64 b (u32-to-i64 j))) then False
+  else dma-bytes-eq a b len (wrapping-add-u32 j 1)
+
+check-mimes: Unit -> Bool
+check-mimes _ =
+  static-mime-for-path "index.html" == "text/html; charset=utf-8"
+    && static-mime-for-path "PAGE.HTM" == "text/html; charset=utf-8"
+    && static-mime-for-path "/a/style.css" == "text/css; charset=utf-8"
+    && static-mime-for-path "app.js" == "text/javascript; charset=utf-8"
+    && static-mime-for-path "mod.mjs" == "text/javascript; charset=utf-8"
+    && static-mime-for-path "data.json" == "application/json; charset=utf-8"
+    && static-mime-for-path "logo.svg" == "image/svg+xml"
+    && static-mime-for-path "pic.png" == "image/png"
+    && static-mime-for-path "photo.jpg" == "image/jpeg"
+    && static-mime-for-path "photo.JPEG" == "image/jpeg"
+    && static-mime-for-path "img.webp" == "image/webp"
+    && static-mime-for-path "img.avif" == "image/avif"
+    && static-mime-for-path "font.WOFF2" == "font/woff2"
+    && static-mime-for-path "core.wasm" == "application/wasm"
+    && static-mime-for-path "readme.txt" == "text/plain; charset=utf-8"
+    && static-mime-for-path "feed.xml" == "application/xml; charset=utf-8"
+    && static-mime-for-path "doc.pdf" == "application/pdf"
+    && static-mime-for-path "favicon.ico" == "image/x-icon"
+    && static-mime-for-path "app.js.map" == "application/json; charset=utf-8"
+    && static-mime-for-path "archive.xyz" == "application/octet-stream"
+    && static-mime-for-path "Makefile" == "application/octet-stream"
+
+main: [IO, MVar] Int
+main =
+  if not (check-mimes ()) then 1
+  else
+    case coarse-clock-new () of
+      None -> 2
+      Some clk ->
+        let _rf = coarse-date-refresh clk 1764338400 in
+        let dma = engine-dma-alloc 16384 4096 in
+        if eq-u64 dma 0 then
+          let _dc = coarse-clock-destroy clk in 3
+        else
+          let slab = wrapping-u64-to-i64 dma in
+          let req-buf = slab in
+          let ae-buf = wrapping-add-i64 slab 1024 in
+          let inm-buf = wrapping-add-i64 slab 2048 in
+          let rng-buf = wrapping-add-i64 slab 3072 in
+          let cc-buf = wrapping-add-i64 slab 4096 in
+          let hdr-buf = wrapping-add-i64 slab 8192 in
+          let cc-len = copy-str-to-dma "public, max-age=3600" cc-buf in
+
+          -- === Part A: Pre-compressed variant negotiation + ETag/304 + Range 206/416 + HEAD ===
+          let root-b = string-to-bytes "__ROOT_DIR__" in
+          let idx-b = string-to-bytes "index.html" in
+          case static-cache-new root-b idx-b 16 5000000000 of
+            None ->
+              let _f = engine-dma-free dma 16384 in
+              let _dc = coarse-clock-destroy clk in 4
+            Some cache ->
+              -- 1. Accept-Encoding: gzip, br, zstd on /app.js -> selects .zst (18 bytes)
+              let p-js = copy-str-to-dma "/app.js" req-buf in
+              let ae1-len = copy-str-to-dma "gzip, deflate, br, zstd" ae-buf in
+              let am1 = static-parse-accept-encoding-dma ae-buf ae1-len in
+              let v-zst = static-cache-lookup-dma cache req-buf p-js am1 1000000000 in
+              let plan-zst = static-plan-response-dma method-code-get v-zst 0 0 0 0 in
+              let h-zst = static-format-headers-dma hdr-buf 0 4096 plan-zst clk True cc-buf cc-len in
+              let ok-zst = (
+                eq-u8 v-zst.sfv-status static-lookup-ok
+                  && eq-u8 v-zst.sfv-encoding static-enc-zstd
+                  && eq-u8 v-zst.sfv-mime mime-js
+                  && eq-u64 v-zst.sfv-size 18
+                  && dma-contains-str hdr-buf h-zst "HTTP/1.1 200 OK\r\n"
+                  && dma-contains-str hdr-buf h-zst "Content-Type: text/javascript; charset=utf-8\r\n"
+                  && dma-contains-str hdr-buf h-zst "Content-Encoding: zstd\r\n"
+                  && dma-contains-str hdr-buf h-zst "Vary: Accept-Encoding\r\n"
+                  && dma-contains-str hdr-buf h-zst "Content-Length: 18\r\n") in
+
+              -- 2. Accept-Encoding: gzip, br, zstd;q=0 -> excludes zstd, selects .br (22 bytes)
+              let ae2-len = copy-str-to-dma "gzip, br, zstd;q=0" ae-buf in
+              let am2 = static-parse-accept-encoding-dma ae-buf ae2-len in
+              let v-br = static-cache-lookup-dma cache req-buf p-js am2 1000000000 in
+              let plan-br = static-plan-response-dma method-code-get v-br 0 0 0 0 in
+              let h-br = static-format-headers-dma hdr-buf 0 4096 plan-br clk True cc-buf cc-len in
+              let ok-br = (
+                eq-u8 v-br.sfv-encoding static-enc-br
+                  && eq-u64 v-br.sfv-size 22
+                  && dma-contains-str hdr-buf h-br "Content-Encoding: br\r\n") in
+
+              -- 3. Accept-Encoding: gzip -> selects .gz (26 bytes)
+              let ae3-len = copy-str-to-dma "gzip" ae-buf in
+              let am3 = static-parse-accept-encoding-dma ae-buf ae3-len in
+              let v-gz = static-cache-lookup-dma cache req-buf p-js am3 1000000000 in
+              let ok-gz = eq-u8 v-gz.sfv-encoding static-enc-gzip && eq-u64 v-gz.sfv-size 26 in
+
+              -- 4. Identity (am = 0) -> uncompressed app.js (43 bytes)
+              let v-id = static-cache-lookup-dma cache req-buf p-js 0 1000000000 in
+              let plan-id = static-plan-response-dma method-code-get v-id 0 0 0 0 in
+              let h-id = static-format-headers-dma hdr-buf 0 4096 plan-id clk True cc-buf cc-len in
+              let ok-id = (
+                eq-u8 v-id.sfv-encoding static-enc-identity
+                  && eq-u64 v-id.sfv-size 43
+                  && not (dma-contains-str hdr-buf h-id "Content-Encoding:")
+                  && dma-contains-str hdr-buf h-id "Vary: Accept-Encoding\r\n") in
+
+              -- 5. Fallback when .zst/.br missing on disk: /style.css with zstd,br,gzip -> selects .gz (14B)
+              let p-css = copy-str-to-dma "/style.css" req-buf in
+              let v-css = static-cache-lookup-dma cache req-buf p-css accept-enc-any 1000000000 in
+              let ok-css = eq-u8 v-css.sfv-encoding static-enc-gzip && eq-u8 v-css.sfv-mime mime-css && eq-u64 v-css.sfv-size 14 in
+
+              -- 6. ETag + If-None-Match (exact strong match, weak W/ list match, *, mismatch)
+              let etag-len = u8-to-u32 v-id.sfv-etag-len in
+              let inm-exact-hit = static-if-none-match-dma v-id.sfv-etag-addr etag-len v-id.sfv-etag-addr etag-len in
+              -- Build comma-separated list `"nope", W/<etag>` in `inm-buf`
+              let pref-len = copy-str-to-dma "\"nope\", " inm-buf in
+              let weak-len = static-format-etag-dma (wrapping-add-i64 inm-buf (u32-to-i64 pref-len)) 64 v-id.sfv-size v-id.sfv-mtime-sec True in
+              let inm-weak-hit = static-if-none-match-dma inm-buf (wrapping-add-u32 pref-len weak-len) v-id.sfv-etag-addr etag-len in
+              let star-len = copy-str-to-dma "*" inm-buf in
+              let inm-star-hit = static-if-none-match-dma inm-buf star-len v-id.sfv-etag-addr etag-len in
+              let miss-len = copy-str-to-dma "\"dead-beef\"" inm-buf in
+              let inm-miss = static-if-none-match-dma inm-buf miss-len v-id.sfv-etag-addr etag-len in
+              let plan304 = static-plan-response-dma method-code-get v-id v-id.sfv-etag-addr etag-len 0 0 in
+              let h304 = static-format-headers-dma hdr-buf 0 4096 plan304 clk True cc-buf cc-len in
+              let ok-etag-notmod = (
+                inm-exact-hit && inm-weak-hit && inm-star-hit && not inm-miss
+                  && eq-u16 plan304.srp-http-status 304
+                  && eq-u8 plan304.srp-send-body 0
+                  && dma-contains-str hdr-buf h304 "HTTP/1.1 304 Not Modified\r\n"
+                  && dma-contains-str hdr-buf h304 "ETag: \""
+                  && dma-contains-str hdr-buf h304 "Cache-Control: public, max-age=3600\r\n"
+                  && dma-contains-str hdr-buf h304 "Vary: Accept-Encoding\r\n") in
+
+              -- 7. Range 206 (closed, open-ended, suffix, clamped) + 416 (unsatisfiable/invalid)
+              let r1-len = copy-str-to-dma "bytes=0-9" rng-buf in
+              let p206a = static-plan-response-dma method-code-get v-id 0 0 rng-buf r1-len in
+              let h206a = static-format-headers-dma hdr-buf 0 4096 p206a clk True cc-buf cc-len in
+              let ok-r1 = (
+                eq-u16 p206a.srp-http-status 206
+                  && eq-u64 p206a.srp-body-off 0
+                  && eq-u64 p206a.srp-body-len 10
+                  && dma-contains-str hdr-buf h206a "HTTP/1.1 206 Partial Content\r\n"
+                  && dma-contains-str hdr-buf h206a "Content-Range: bytes 0-9/43\r\n"
+                  && dma-contains-str hdr-buf h206a "Content-Length: 10\r\n") in
+
+              let r2-len = copy-str-to-dma "bytes=33-" rng-buf in
+              let p206b = static-plan-response-dma method-code-get v-id 0 0 rng-buf r2-len in
+              let h206b = static-format-headers-dma hdr-buf 0 4096 p206b clk True cc-buf cc-len in
+              let ok-r2 = (
+                eq-u16 p206b.srp-http-status 206
+                  && eq-u64 p206b.srp-body-off 33
+                  && eq-u64 p206b.srp-body-len 10
+                  && dma-contains-str hdr-buf h206b "Content-Range: bytes 33-42/43\r\n") in
+
+              let r3-len = copy-str-to-dma "bytes=-5" rng-buf in
+              let p206c = static-plan-response-dma method-code-get v-id 0 0 rng-buf r3-len in
+              let h206c = static-format-headers-dma hdr-buf 0 4096 p206c clk True cc-buf cc-len in
+              let ok-r3 = (
+                eq-u16 p206c.srp-http-status 206
+                  && eq-u64 p206c.srp-body-off 38
+                  && eq-u64 p206c.srp-body-len 5
+                  && dma-contains-str hdr-buf h206c "Content-Range: bytes 38-42/43\r\n") in
+
+              let r4-len = copy-str-to-dma "bytes=100-200" rng-buf in
+              let p416a = static-plan-response-dma method-code-get v-id 0 0 rng-buf r4-len in
+              let h416a = static-format-headers-dma hdr-buf 0 4096 p416a clk True cc-buf cc-len in
+              let r5-len = copy-str-to-dma "bytes=20-10" rng-buf in
+              let p416b = static-plan-response-dma method-code-get v-id 0 0 rng-buf r5-len in
+              let r6-len = copy-str-to-dma "bytes=-0" rng-buf in
+              let p416c = static-plan-response-dma method-code-get v-id 0 0 rng-buf r6-len in
+              let r7-len = copy-str-to-dma "items=0-5" rng-buf in
+              let p416d = static-plan-response-dma method-code-get v-id 0 0 rng-buf r7-len in
+              let ok-unsat = (
+                eq-u16 p416a.srp-http-status 416
+                  && eq-u8 p416a.srp-send-body 0
+                  && eq-u16 p416b.srp-http-status 416
+                  && eq-u16 p416c.srp-http-status 416
+                  && eq-u16 p416d.srp-http-status 416
+                  && dma-contains-str hdr-buf h416a "HTTP/1.1 416 Range Not Satisfiable\r\n"
+                  && dma-contains-str hdr-buf h416a "Content-Range: bytes */43\r\n"
+                  && dma-contains-str hdr-buf h416a "Content-Length: 0\r\n") in
+
+              -- 8. HEAD (headers with full Content-Length, 0 body bytes) + POST (405) + directory (403) + /sub/ (index.html)
+              let p-head = static-plan-response-dma method-code-head v-id 0 0 0 0 in
+              let p-post = static-plan-response-dma method-code-post v-id 0 0 0 0 in
+              let h-post = static-format-headers-dma hdr-buf 0 4096 p-post clk True cc-buf cc-len in
+              let p-dir = copy-str-to-dma "/sub" req-buf in
+              let v-dir = static-cache-lookup-dma cache req-buf p-dir 0 1000000000 in
+              let p-subdir = copy-str-to-dma "/sub/" req-buf in
+              let v-subdir = static-cache-lookup-dma cache req-buf p-subdir 0 1000000000 in
+              let ok-head-dir = (
+                eq-u16 p-head.srp-http-status 200
+                  && eq-u8 p-head.srp-send-body 0
+                  && eq-u64 p-head.srp-body-len 0
+                  && eq-u64 p-head.srp-content-length 43
+                  && eq-u16 p-post.srp-http-status 405
+                  && dma-contains-str hdr-buf h-post "Allow: GET, HEAD\r\n"
+                  && eq-u8 v-dir.sfv-status static-lookup-forbidden
+                  && eq-u8 v-subdir.sfv-status static-lookup-ok
+                  && eq-u64 v-subdir.sfv-size 10) in
+
+              let _d1 = static-cache-destroy cache in
+
+              -- === Part B: LRU Eviction + TTL Refresh against real files ===
+              case static-cache-new root-b idx-b 2 5000000000 of
+                None ->
+                  let _f = engine-dma-free dma 16384 in
+                  let _dc = coarse-clock-destroy clk in 5
+                Some lru ->
+                  let pa = copy-str-to-dma "/a.txt" req-buf in
+                  let va1 = static-cache-lookup-dma lru req-buf pa 0 1000000000 in
+                  let pb = copy-str-to-dma "/b.txt" req-buf in
+                  let vb1 = static-cache-lookup-dma lru req-buf pb 0 1000000000 in
+                  -- Touch /a.txt so it becomes MRU and /b.txt becomes LRU
+                  let pa2 = copy-str-to-dma "/a.txt" req-buf in
+                  let va2 = static-cache-lookup-dma lru req-buf pa2 0 2000000000 in
+                  -- Insert /c.txt -> evicts /b.txt (closes b's FD), keeps /a.txt
+                  let pc = copy-str-to-dma "/c.txt" req-buf in
+                  let vc1 = static-cache-lookup-dma lru req-buf pc 0 2000000000 in
+                  let ev1 = static-cache-evictions lru in
+                  let cnt1 = static-cache-count lru in
+                  -- /a.txt is still a cache HIT!
+                  let pa3 = copy-str-to-dma "/a.txt" req-buf in
+                  let va3 = static-cache-lookup-dma lru req-buf pa3 0 2500000000 in
+                  -- /b.txt was evicted -> MISS, evicts /c.txt!
+                  let pb2 = copy-str-to-dma "/b.txt" req-buf in
+                  let vb2 = static-cache-lookup-dma lru req-buf pb2 0 2500000000 in
+                  let ev2 = static-cache-evictions lru in
+
+                  -- Mutate a.txt on disk from 5 bytes ("alpha") to 16 bytes ("alpha-updated-16")
+                  let a-path = string-to-bytes "__A_FILE_PATH__" in
+                  let oflags = wrapping-i64-to-i32 (bit-or-i64 (bit-or-i64 o-rdwr o-creat) o-trunc) in
+                  let updated-ok = (
+                    case darwin-open-direct a-path oflags of
+                      Err _ -> False
+                      Ok wfd ->
+                        let nlen = copy-str-to-dma "alpha-updated-16" hdr-buf in
+                        let nw = darwin-pwrite-dma wfd hdr-buf nlen 0 in
+                        let _cl = darwin-close-fd wfd in
+                        eq-i32 nw 16) in
+                  -- Before TTL (t = 3s, loaded at 1s -> delta = 2s < 5s): still HIT with size 5
+                  let pa4 = copy-str-to-dma "/a.txt" req-buf in
+                  let va-pre-ttl = static-cache-lookup-dma lru req-buf pa4 0 3000000000 in
+                  -- After TTL (t = 7s, loaded at 1s -> delta = 6s >= 5s): refreshed MISS with size 16!
+                  let va-post-ttl = static-cache-lookup-dma lru req-buf pa4 0 7000000000 in
+
+                  let ok-lru-ttl = (
+                    eq-u8 va1.sfv-cache-hit 0 && eq-u64 va1.sfv-size 5
+                      && eq-u8 vb1.sfv-cache-hit 0 && eq-u64 vb1.sfv-size 7
+                      && eq-u8 va2.sfv-cache-hit 1
+                      && eq-u8 vc1.sfv-cache-hit 0 && eq-u64 vc1.sfv-size 9
+                      && eq-u64 ev1 1 && eq-u32 cnt1 2
+                      && eq-u8 va3.sfv-cache-hit 1
+                      && eq-u8 vb2.sfv-cache-hit 0 && eq-u64 ev2 2
+                      && updated-ok
+                      && eq-u8 va-pre-ttl.sfv-cache-hit 1 && eq-u64 va-pre-ttl.sfv-size 5
+                      && eq-u8 va-post-ttl.sfv-cache-hit 0 && eq-u64 va-post-ttl.sfv-size 16) in
+
+                  let _d2 = static-cache-destroy lru in
+                  let _f = engine-dma-free dma 16384 in
+                  let _dc = coarse-clock-destroy clk in
+                  if not ok-zst then 10
+                  else if not ok-br then 11
+                  else if not ok-gz then 12
+                  else if not ok-id then 13
+                  else if not ok-css then 14
+                  else if not ok-etag-notmod then 15
+                  else if not ok-r1 then 16
+                  else if not ok-r2 then 17
+                  else if not ok-r3 then 18
+                  else if not ok-unsat then 19
+                  else if not ok-head-dir then 20
+                  else if not ok-lru-ttl then 21
+                  else 0

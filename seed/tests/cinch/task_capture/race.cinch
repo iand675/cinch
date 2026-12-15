@@ -1,0 +1,5 @@
+
+work: forall r. Runtime r => Bytes -> Nat -> [Async r, IO r, Cancel r] Nat
+work bytes count = race (count + 1) (bytes-len bytes)
+main: Int
+main = 0

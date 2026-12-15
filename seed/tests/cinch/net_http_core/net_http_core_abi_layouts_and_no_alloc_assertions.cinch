@@ -1,0 +1,11 @@
+
+import data/machine
+import net/http/types
+import net/http/priority
+
+main: Int
+main =
+  let hp = header-pair-empty () in
+  let rh = req-head-empty () in
+  let sp = stream-priority-default () in
+  if eq-u8 hp.hp-known hdr-unknown && eq-u8 rh.req-version 1 && eq-u8 sp.prio-urgency 3 then 0 else 1

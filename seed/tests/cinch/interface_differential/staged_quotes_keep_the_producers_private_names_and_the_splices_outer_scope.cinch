@@ -1,0 +1,10 @@
+module main
+import text/util (answer-decl)
+import meta/compiler (decl)
+hidden: Bool
+hidden = False
+meta rule emit = do
+  m <- meta/modules { path = module-path "main" }
+  insert compiler/ValueDecl (decl/here (answer-decl [| 2 |]))
+main: Int
+main = answer 0

@@ -1,0 +1,8 @@
+-- expect: refuse "9 < 5"
+type Small = { n: Nat | n < 5 }
+
+bad: Small
+bad = Small 9 refl
+
+main: Int
+main = 0

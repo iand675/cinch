@@ -1,0 +1,49 @@
+
+  -- Recursive function whose symbolic calls stay opaque unless rewritten by lemmas.
+  rec-f: Nat -> Nat
+  rec-f x = case x of
+    0 -> 1
+    n -> rec-f (n - 1) + 2
+
+  double: Nat -> Nat
+  double n = n + n
+
+  magic-of: Nat -> Nat
+  magic-of n = case n of
+    0 -> 42
+    k -> magic-of (k - 1)
+
+  #[simp]
+  proof rec-f-zero: Eq (rec-f 0) 1
+  rec-f-zero = by refl
+
+  #[simp]
+  proof magic-val: Eq (magic-of 0) 42
+  magic-val = by refl
+
+  #[simp]
+  proof add-twice: (x: Nat) -> Eq (double x) (x + x)
+  add-twice x = by simp
+
+  #[simp]
+  proof inc-pos: (x: Nat) -> x + 1 > 0
+  inc-pos x = by omega
+
+  -- Ground `#[simp]` lemma fires automatically in `by simp`.
+  proof use-rec-f-zero: (x: Nat) -> Eq (x + rec-f 0) (x + 1)
+  use-rec-f-zero x = by simp
+
+  proof use-magic: Eq (magic-of 0 + 8) 50
+  use-magic = by simp
+
+  -- Parameterized `#[simp]` lemma instantiates over compound Nat expressions.
+  proof use-add-twice: (a: Nat) -> Eq (double (a + 1)) (2 * a + 2)
+  use-add-twice a = by simp
+
+  -- Propositional `#[simp]` lemma discharges matching inequalities automatically.
+  proof use-inc-pos: (a: Nat) -> (2 * a) + 1 > 0
+  use-inc-pos a = by simp
+
+  -- Runtime function using `#[simp]` inside erased `Fin` bound (re-verified by Core).
+  fin-with-simp: (n: Nat) -> Option (Fin n)
+  fin-with-simp n = if 1 < n then Some (Fin (rec-f 0) (by simp)) else None

@@ -24,44 +24,32 @@ fn carrier_refusal(source: &str) {
 #[test]
 fn stored_stage_values_preserve_linear_parameter_usage() {
     assert_eq!(
-        run_source(STAGE_ONCE_CONTROL).unwrap(),
+        run_source(stage_once_control_src()).unwrap(),
         42
     );
-    linear_refusal(STAGE_LINEAR_DUPLICATION);
-    linear_refusal(STAGE_LINEAR_DROP);
+    linear_refusal(stage_linear_duplication_src());
+    linear_refusal(stage_linear_drop_src());
 }
 
 #[test]
 fn direct_and_explicit_declaration_controls_reject_duplicate_use() {
-    linear_refusal(DIRECT_LINEAR_CONTROL);
-    linear_refusal(STAGE_DECLARATION_CONTROL);
+    linear_refusal(direct_linear_control_src());
+    linear_refusal(stage_declaration_control_src());
 }
 
 #[test]
 fn code_application_preserves_its_function_operands_expectation() {
-    linear_refusal(STAGE_APPLICATION_COMPOSITION);
+    linear_refusal(stage_application_composition_src());
 }
 
 #[test]
 fn staged_splices_preserve_the_declared_code_carrier() {
-    carrier_refusal(DIRECT_CODE_TYPE_CONTROL);
-    carrier_refusal(STAGE_CODE_TYPE_EXPECTATION);
+    carrier_refusal(direct_code_type_control_src());
+    carrier_refusal(stage_code_type_expectation_src());
 }
 
 fn generic_declaration_source(argument: &str, marker: &str) -> String {
-    r#"stage captureAs: forall a. ARGUMENT %aff -> Syntax -> Code a
-stage captureAs ignored source = Syntax.capture source
-stage buildDecls: forall a. ARGUMENT %aff -> Syntax -> Declarations
-stage buildDecls marker source =
-  let code = captureAs marker source in
-  quoteDecls where
-    main: Int
-    main = if $(code) then 42 else 0
-macro project: Syntax -> Declarations
-macro project source = buildDecls MARKER source
-generate do
-  emit (project!(True))
-"#
+    common::cinch_corpus::source("stage_code_expectations", "generic_declaration_source")
     .replace("ARGUMENT", argument)
     .replace("MARKER", marker)
 }
@@ -84,34 +72,24 @@ fn generic_declaration_producers_cannot_freshen_an_int_caller_to_bool() {
     }
 }
 
-const GENERIC_IDENTITY: &str = r#"stage identity: forall a. Code (a -> a)
-stage identity = let binding = Syntax.newBinding (sym-to-name 'x) in Syntax.lambda binding (Syntax.reference binding)
-"#;
+fn generic_identity_src() -> &'static str {
+    common::cinch_corpus::source("stage_code_expectations", "generic_identity")
+}
 
 #[test]
 fn separate_stage_instantiations_can_choose_different_types() {
     let source = format!(
         "{GENERIC_IDENTITY}{}",
-        r#"  generate do
-    emit (quoteDecls where
-      main: Int
-      main = if $(identity) True then $(identity) (42: Int) else 0)
-"#
-    );
+        common::cinch_corpus::source("stage_code_expectations", "separate_stage_instantiations_can_choose_different_types")
+    , GENERIC_IDENTITY = generic_identity_src());
     assert_eq!(
         run_source(&source).unwrap(),
         42
     );
     let producer = format!(
         "{GENERIC_IDENTITY}{}",
-        r#"  stage declarations: Declarations
-  stage declarations = let make ignored = identity in quoteDecls where
-    main: Int
-    main = if $(make ()) True then $(make ()) (42: Int) else 0
-  generate do
-    emit declarations
-"#,
-    );
+        common::cinch_corpus::source("stage_code_expectations", "separate_stage_instantiations_can_choose_different_types_2"),
+     GENERIC_IDENTITY = generic_identity_src());
     assert_eq!(run_source(&producer).unwrap(), 42);
 }
 
@@ -119,14 +97,8 @@ fn separate_stage_instantiations_can_choose_different_types() {
 fn one_monomorphic_code_value_cannot_choose_two_parameter_types() {
     let source = format!(
         "{GENERIC_IDENTITY}{}",
-        r#"  stage declarations: Declarations
-  stage declarations = let one = identity in quoteDecls where
-    main: Int
-    main = if $(one) True then $(one) (42: Int) else 0
-  generate do
-    emit declarations
-"#
-    );
+        common::cinch_corpus::source("stage_code_expectations", "one_monomorphic_code_value_cannot_choose_two_parameter_types")
+    , GENERIC_IDENTITY = generic_identity_src());
     carrier_refusal(&source);
     carrier_refusal(&source.replace("let one = identity", "let (one, marker) = (identity, ())"));
 }
@@ -188,92 +160,34 @@ fn returned_stage_closures_cannot_capture_affine_arguments() {
     );
 }
 
-const STAGE_ONCE_CONTROL: &str = r####"data Resource
-  | Resource: Int -> Resource
-consume: Resource %1 -> Int
-consume resource = case resource of Resource value -> value
-stage code: Code (Resource %1 -> Int)
-stage code = let binding = Syntax.newBinding (sym-to-name 'resource) in Syntax.lambda binding [| consume $(Syntax.reference binding) |]
-generate do
-  emit (quoteDecls where
-    main: Int
-    main = $(code) (Resource 42))
-"####;
+fn stage_once_control_src() -> &'static str {
+    common::cinch_corpus::source("stage_code_expectations", "stage_once_control")
+}
 
-const DIRECT_LINEAR_CONTROL: &str = r####"data Resource
-  | Resource: Int -> Resource
-consume: Resource %1 -> Int
-consume resource = case resource of Resource value -> value
-fired: Resource %1 -> Int
-fired resource = consume resource + consume resource
-main: Int
-main = fired (Resource 21)
-"####;
+fn direct_linear_control_src() -> &'static str {
+    common::cinch_corpus::source("stage_code_expectations", "direct_linear_control")
+}
 
-const STAGE_DECLARATION_CONTROL: &str = r####"data Resource
-  | Resource: Int -> Resource
-consume: Resource %1 -> Int
-consume resource = case resource of Resource value -> value
-stage code: Code (Resource %1 -> Int)
-stage code = let binding = Syntax.newBinding (sym-to-name 'resource) in Syntax.lambda binding [| consume $(Syntax.reference binding) + consume $(Syntax.reference binding) |]
-generate do
-  emit (quoteDecls where
-    fired: Resource %1 -> Int
-    fired = $(code)
-    main: Int
-    main = fired (Resource 21))
-"####;
+fn stage_declaration_control_src() -> &'static str {
+    common::cinch_corpus::source("stage_code_expectations", "stage_declaration_control")
+}
 
-const DIRECT_CODE_TYPE_CONTROL: &str = r####"macro number: Syntax -> Code Int
-macro number source = Syntax.capture source
-main: Int
-main = if number!(True) then 42 else 0
-"####;
+fn direct_code_type_control_src() -> &'static str {
+    common::cinch_corpus::source("stage_code_expectations", "direct_code_type_control")
+}
 
-const STAGE_LINEAR_DUPLICATION: &str = r####"data Resource
-  | Resource: Int -> Resource
-consume: Resource %1 -> Int
-consume resource = case resource of Resource value -> value
-stage code: Code (Resource %1 -> Int)
-stage code = let binding = Syntax.newBinding (sym-to-name 'resource) in Syntax.lambda binding [| consume $(Syntax.reference binding) + consume $(Syntax.reference binding) |]
-generate do
-  emit (quoteDecls where
-    main: Int
-    main = $(code) (Resource 21))
-"####;
+fn stage_linear_duplication_src() -> &'static str {
+    common::cinch_corpus::source("stage_code_expectations", "stage_linear_duplication")
+}
 
-const STAGE_LINEAR_DROP: &str = r####"data Resource
-  | Resource: Int -> Resource
-consume: Resource %1 -> Int
-consume resource = case resource of Resource value -> value
-stage code: Code (Resource %1 -> Int)
-stage code = let binding = Syntax.newBinding (sym-to-name 'resource) in Syntax.lambda binding [| (42: Int) |]
-generate do
-  emit (quoteDecls where
-    main: Int
-    main = $(code) (Resource 0))
-"####;
+fn stage_linear_drop_src() -> &'static str {
+    common::cinch_corpus::source("stage_code_expectations", "stage_linear_drop")
+}
 
-const STAGE_APPLICATION_COMPOSITION: &str = r####"data Resource
-  | Resource: Int -> Resource
-consume: Resource %1 -> Int
-consume resource = case resource of Resource value -> value
-stage code: Code (Resource %1 -> Int)
-stage code = let binding = Syntax.newBinding (sym-to-name 'resource) in Syntax.lambda binding [| consume $(Syntax.reference binding) + consume $(Syntax.reference binding) |]
-stage applied: Code Int
-stage applied = Syntax.apply code [| Resource 21 |]
-generate do
-  emit (quoteDecls where
-    main: Int
-    main = $(applied))
-"####;
+fn stage_application_composition_src() -> &'static str {
+    common::cinch_corpus::source("stage_code_expectations", "stage_application_composition")
+}
 
-const STAGE_CODE_TYPE_EXPECTATION: &str = r####"macro number: Syntax -> Code Int
-macro number source = Syntax.capture source
-stage wrong: Code Int
-stage wrong = number!(True)
-generate do
-  emit (quoteDecls where
-    main: Int
-    main = if $(wrong) then 42 else 0)
-"####;
+fn stage_code_type_expectation_src() -> &'static str {
+    common::cinch_corpus::source("stage_code_expectations", "stage_code_type_expectation")
+}

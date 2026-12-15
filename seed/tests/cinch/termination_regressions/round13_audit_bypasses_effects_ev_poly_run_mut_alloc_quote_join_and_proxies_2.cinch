@@ -1,0 +1,27 @@
+{{common_preamble}}
+data FnWrap
+  | FW: (Unit -> Unit) -> FnWrap
+
+data FnCar
+  | FC: (Unit -> Unit) -> FnCar
+
+data FnStep
+  | StepFW: (Unit -> Unit) -> FnStep
+
+unwrap-step: FnCar -> FnStep
+unwrap-step (FC f) = StepFW f
+
+rewrap-step: FnCar -> FnCar
+rewrap-step x = case unwrap-step x of
+  StepFW f -> FC f
+
+signature FnLaws p
+  law fw-id: (f: Unit -> Unit) -> Eq (unwrap-step (FC f)) (StepFW f)
+  law recon-id: (x: FnCar) -> Eq (rewrap-step x) x
+
+named instance FnRep: Represent FnWrap FnCar
+  FW f = FC f
+  view x = case unwrap-step x of
+    StepFW f -> FW f
+  justify FW f = FnLaws/fw-id f
+  justify view x = FnLaws/recon-id x

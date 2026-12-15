@@ -1,0 +1,18 @@
+-- expect: run 0
+-- `u8-to-i64`'s range is `nat-from-i64`'s evidence, and the result
+-- keeps the value, so it is at most 255 for the subtraction.
+below-three-hundred: U8 -> Nat
+below-three-hundred b =
+  let w = u8-to-i64 b in
+  let n = nat-from-i64 w in
+  300 - n
+
+-- Directly in an obligation: the application's result refinement is
+-- the fact.
+direct: U32 -> Nat
+direct c = nat-from-i64 (u32-to-i64 c)
+
+main: Int
+main =
+  if below-three-hundred (wrapping-i64-to-u8 200) == 100 && direct (wrapping-i64-to-u32 7) == 7 && u16-to-nat (wrapping-i64-to-u16 65535) == 65535
+  then 0 else 1

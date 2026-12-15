@@ -1,0 +1,23 @@
+import data/array-list
+import data/mutable/vec
+import data/nat
+import data/machine
+import algebra/arithmetic
+import relation/ord
+
+word: Nat -> U64
+word n = if n <= 9223372036854775807 then wrapping-i64-to-u64 (nat-to-i64 n) else 0
+
+mut-loop: forall (r: Region). Nat -> Nat -> Vec r Int -> [Mut r] Unit
+mut-loop k i v =
+  if k == 0 then ()
+  else
+    let ni = if i + 17 < 4096 then i + 17 else (i + 17) - 4096 in
+    let _ = vec-set v (word i) (nat-to-int k) in
+    mut-loop (k - 1) ni v
+
+main: Int
+main =
+  let xs = arraylist-replicate 4096 0 in
+  let xs2 = arraylist-with-mut xs (\v -> mut-loop 2000 0 v) in
+  if arraylist-length xs2 == 4096 then 42 else 1

@@ -1,0 +1,11 @@
+
+{{STREAM}}
+  corec from: Int -> Stream Int
+  corec from n = Stream { head = n, tail = delay (\() -> from (n + 1)) }
+
+  memoHead: Int -> Int
+  memoHead n = s.head
+    where ~s = from n
+
+  main: Int
+  main = 0

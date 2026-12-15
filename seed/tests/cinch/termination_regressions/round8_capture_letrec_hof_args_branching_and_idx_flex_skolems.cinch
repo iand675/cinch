@@ -1,0 +1,14 @@
+
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+caller-letrec: Int -> Int
+caller-letrec k =
+  letrec
+    f = \g -> let _ = k in let _ = g () in 0
+    h = \u -> f (\() -> spin ())
+  in h ()
+
+main: [IO r] Int
+main = with-background (let _ = caller-letrec 0 in ()) 0

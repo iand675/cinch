@@ -1,0 +1,47 @@
+  c1: Int
+  c1 = if pair-eq (string-split-at 0 "hello") ("", "hello") then 0 else 1
+
+  c2: Int
+  c2 = if pair-eq (string-split-at 2 "hello") ("he", "llo") then 0 else 2
+
+  c3: Int
+  c3 = if pair-eq (string-split-at 5 "hello") ("hello", "") then 0 else 4
+
+  c4: Int
+  c4 = if pair-eq (string-split-at 99 "hello") ("hello", "") then 0 else 8
+
+  c5: Int
+  c5 = if pair-eq (string-split-at 0 "") ("", "") then 0 else 16
+
+  c6: Int
+  c6 = if same-str (string-take 2 "hello") "he" then 0 else 32
+
+  c7: Int
+  c7 = if same-str (string-take 0 "hello") "" then 0 else 64
+
+  c8: Int
+  c8 = if same-str (string-take 99 "hello") "hello" then 0 else 128
+
+  c9: Int
+  c9 = if same-str (string-take 3 "") "" then 0 else 256
+
+  c10: Int
+  c10 = if same-str (string-drop 2 "hello") "llo" then 0 else 512
+
+  c11: Int
+  c11 = if same-str (string-drop 99 "hello") "" then 0 else 1024
+
+  c12: Int
+  c12 = if same-str (string-drop 3 "") "" then 0 else 2048
+
+  c13: Int
+  c13 = if same-str (string-take 1 "\u{e9}x") "\u{e9}" then 0 else 4096
+
+  c14: Int
+  c14 = if same-str (string-drop 1 "\u{e9}x") "x" then 0 else 8192
+
+  c15: Int
+  c15 = if pair-eq (string-split-at 1 "\u{e9}x") ("\u{e9}", "x") then 0 else 16384
+
+  main: Int
+  main = c1 + c2 + c3 + c4 + c5 + c6 + c7 + c8 + c9 + c10 + c11 + c12 + c13 + c14 + c15

@@ -1,0 +1,10 @@
+
+data A
+  | AHere: A
+  | AToB: (B -> A) -> A
+
+data B
+  | BToA: A -> B
+
+main: Int
+main = 0

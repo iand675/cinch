@@ -1,0 +1,22 @@
+-- expect: check
+import data/sorted
+
+merge: List Nat -> List Nat -> List Nat
+merge a b = case a of
+  Nil -> b
+  Cons x xs -> case b of
+    Nil -> a
+    Cons y ys -> if x <= y then Cons x (merge xs b) else Cons y (merge a ys)
+
+merge2: (Sorted xs, Sorted ys) => (xs: List Nat) -> (ys: List Nat) -> List Nat
+merge2 xs ys = merge xs ys
+
+use-it: List Nat -> List Nat -> List Nat
+use-it a b = case decide (Ordered a) of
+  Yes wa -> case decide (Ordered b) of
+    Yes wb -> merge2 a b
+    No _ -> a
+  No _ -> b
+
+main: Int
+main = 0

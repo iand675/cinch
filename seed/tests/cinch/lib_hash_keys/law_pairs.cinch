@@ -1,0 +1,31 @@
+
+import data/hash
+import data/bytes
+import data/string
+import data/symbol
+
+law-pairs: forall a. (ha: Hash a, ea: Eq a) => List (a, a) -> Bool
+law-pairs ps = case ps of
+  Nil -> True
+  Cons p rest -> case p of
+    (x, y) -> if x == y then hash x == hash y && law-pairs rest else False
+
+string-pairs: List (String, String)
+string-pairs = Cons ("alpha", string-concat "al" "pha") (Cons ("table", string-concat "tabl" "e") (Cons ("", string-concat "" empty-string) Nil))
+
+bytes-built: Bytes
+bytes-built = let b = bytes-new 1 in let u = bytes-set b 0 3 in b
+
+bytes-pairs: List (Bytes, Bytes)
+bytes-pairs = Cons (bytes-new 0, bytes-from-list Nil) (Cons (bytes-from-list (Cons 3 Nil), bytes-built) Nil)
+
+sym-pairs: List (Symbol, Symbol)
+sym-pairs = Cons (intern "alpha", intern "alpha") (Cons (intern (sym-name (intern "beta")), intern "beta") Nil)
+
+main: Int
+main =
+  if law-pairs string-pairs then
+    (if law-pairs bytes-pairs then
+      (if law-pairs sym-pairs then 0 else 4)
+    else 2)
+  else 1

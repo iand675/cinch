@@ -1,0 +1,19 @@
+data Count
+  | Z: Count
+  | S: Count -> Count
+
+proof multi-clause-proof: (m: Count) -> (n: Count) -> Eq 1 1
+multi-clause-proof Z n = refl
+multi-clause-proof (S m) Z = multi-clause-proof m (S Z)
+multi-clause-proof (S m) (S n) = multi-clause-proof (S m) n
+
+proof even-p: (n: Count) -> Eq 1 1
+even-p Z = refl
+even-p (S n) = odd-p n
+
+proof odd-p: (n: Count) -> Eq 1 1
+odd-p Z = refl
+odd-p (S n) = even-p n
+
+main: Int
+main = 42

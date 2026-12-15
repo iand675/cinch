@@ -1,0 +1,93 @@
+
+import crypto/tls
+import data/bool
+import data/bytes
+import data/machine
+import engine/types
+import net/quic/types
+import net/quic/frame
+import net/quic/packet
+import prim/atomic
+
+#[no-alloc]
+write-pat: I64 -> U32 -> U32 -> U8 -> [MVar] Unit
+write-pat addr i len seed =
+  if ge-u32 i len then ()
+  else
+    let _ = raw-store-u8 (wrapping-add-i64 addr (u32-to-i64 i)) (wrapping-add-u8 (wrapping-u32-to-u8 i) seed) in
+    write-pat addr (wrapping-add-u32 i 1) len seed
+
+#[no-alloc]
+verify-pat: I64 -> U32 -> U32 -> U8 -> [MVar] Bool
+verify-pat addr i len seed =
+  if ge-u32 i len then eq-u32 0 0
+  else
+    let got = raw-load-u8 (wrapping-add-i64 addr (u32-to-i64 i)) in
+    let exp = wrapping-add-u8 (wrapping-u32-to-u8 i) seed in
+    if eq-u8 got exp then verify-pat addr (wrapping-add-u32 i 1) len seed
+    else eq-u32 0 1
+
+#[no-alloc]
+hot-loop: QuicCryptoKey -> ConnId -> I64 -> I64 -> U32 -> U32 -> U64 -> [MVar] U32
+hot-loop key cid pkt-addr src-addr i total largest-pn =
+  if ge-u32 i total then total
+  else
+    let pn = u32-to-u64 i in
+    let pn-len = quic-pn-encode-len pn largest-pn in
+    let dcid-len = u8-to-u32 (conn-id-len cid) in
+    let pn-off = wrapping-add-u32 1 dcid-len in
+    let hdr-len = quic-encode-short-header pkt-addr 2048 cid 0 (wrapping-u32-to-u8 (bit-and-u32 i 1)) pn pn-len in
+    let seed = wrapping-u32-to-u8 i in
+    let _p = write-pat src-addr 0 64 seed in
+    let flen = quic-frame-encode-stream pkt-addr hdr-len 2000 (stream-id-of 4) (wrapping-shl-u64 pn 6) (eq-u32 0 0) (eq-u32 0 1) src-addr 64 in
+    let wire-len = quic-packet-protect-in-place key pkt-addr pn-off hdr-len flen pn in
+    if eq-u32 wire-len 0 then 0
+    else
+      let dec = quic-packet-unprotect-in-place key pkt-addr wire-len dcid-len largest-pn in
+      if eq-u8 dec.qph-ok 0 then 0
+      else if ne-u64 dec.qph-full-pn pn then 0
+      else if ne-u32 dec.qph-payload-len flen then 0
+      else
+        let body-addr = wrapping-add-i64 pkt-addr (u32-to-i64 dec.qph-hdr-len) in
+        let fr = quic-frame-decode-raw body-addr 0 dec.qph-payload-len in
+        if eq-u8 fr.qf-ok 0 then 0
+        else if ne-u32 fr.qf-data-len 64 then 0
+        else if verify-pat (wrapping-add-i64 body-addr (u32-to-i64 fr.qf-data-off)) 0 64 seed then
+          hot-loop key cid pkt-addr src-addr (wrapping-add-u32 i 1) total pn
+        else 0
+
+run-suite: TlsCipherSuite -> Bytes -> Bytes -> Bytes -> I64 -> I64 -> U32 -> [IO, MVar] Int
+run-suite suite k iv hp pkt-addr src-addr iters =
+  let key = quic-crypto-key-new suite k iv hp in
+  if not (quic-crypto-key-is-valid key) then 10
+  else
+    let cid = quic-cid-encode-core (core-id 5) 424242 0x123456789abcdef0 8 in
+    let _ = engine-thread-counters-reset () in
+    let done = hot-loop key cid pkt-addr src-addr 0 iters quic-pn-none in
+    let allocs = engine-thread-alloc-count () in
+    let rcs = engine-thread-atomic-rc-count () in
+    let _ = quic-crypto-key-destroy key in
+    if ne-u32 done iters then 11
+    else if ne-u64 allocs 0 then 12
+    else if ne-u64 rcs 0 then 13
+    else 0
+
+main: [IO, MVar] Int
+main =
+  let dma = engine-dma-alloc 8192 4096 in
+  if eq-u64 dma 0 then 99
+  else
+    let pkt-addr = wrapping-u64-to-i64 dma in
+    let src-addr = wrapping-add-i64 pkt-addr 4096 in
+    let k16 = bytes-from-u8s [1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16] in
+    let hp16 = bytes-from-u8s [17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32] in
+    let k32 = bytes-from-u8s [1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32] in
+    let hp32 = bytes-from-u8s [33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63,64] in
+    let iv12 = bytes-from-u8s [0x10,0x20,0x30,0x40,0x50,0x60,0x70,0x80,0x90,0xa0,0xb0,0xc0] in
+    -- 25,000 AES-128-GCM + 25,000 ChaCha20-Poly1305 = 50,000 steady-state 1-RTT packets!
+    let r1 = run-suite TlsAes128GcmSha256 k16 iv12 hp16 pkt-addr src-addr 25000 in
+    let r2 = run-suite TlsChacha20Poly1305Sha256 k32 iv12 hp32 pkt-addr src-addr 25000 in
+    let _ = engine-dma-free dma 8192 in
+    if r1 /= 0 then r1
+    else if r2 /= 0 then r2 + 20
+    else 0

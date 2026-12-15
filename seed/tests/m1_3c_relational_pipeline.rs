@@ -13,6 +13,8 @@
 //!    `meta-count` / `meta-witness` scope rules, and verified `Diagnostic.suggest_edit` in `lsp.rs`
 //!    (`textDocument/codeAction`) and `cinch fix [--strict]`.
 
+mod common;
+
 use cinch::ast::Span;
 use cinch::core_facts::{DomTree, Step3Demand};
 use cinch::discr_tree::{flatten_iterm, DiscrTreeBuilder};
@@ -291,15 +293,7 @@ relay x = x
     // Also test parameterized `meta` modules + named instances + multiple built-in `meta/taint` instantiations.
     std::fs::write(
         dir.join("app_pkg/package.toml"),
-        r#"schema = 2
-name = "acme/taint-app"
-version = "0.1.0"
-
-[[modules]]
-path = "App.cinch"
-name = "App"
-exposed = true
-"#,
+        common::cinch_corpus::source("m1_3c_relational_pipeline", "m1_3c_parameterized_meta_ifds_taint_field_sensitive_barrier_and_sarif_code_flows"),
     )
     .unwrap();
     std::fs::write(
@@ -1691,19 +1685,7 @@ main = 0
     .unwrap();
     std::fs::write(
         dir.join("lib_mid/package.toml"),
-        r#"schema = 2
-name = "acme/pkg-mid"
-version = "0.1.0"
-prelude = "none"
-
-[targets]
-library = true
-
-[[modules]]
-path = "PkgMid.cinch"
-name = "PkgMid"
-exposed = true
-"#,
+        common::cinch_corpus::source("m1_3c_relational_pipeline", "m1_3c_bug3_meta_count_and_meta_witness_world_and_package"),
     )
     .unwrap();
     std::fs::write(

@@ -22,110 +22,19 @@ fn run(tag: &str, source: &str) -> i32 {
     code
 }
 
-const POSITION: &str = r#"
-compute: I32 -> U32 -> U32 -> I32 -> U64
-compute term-id term-offset pos-bits initial-term-id =
-  let term-count = u32-to-u64 (wrapping-i32-to-u32 (wrapping-sub-i32 term-id initial-term-id)) in
-  wrapping-add-u64 (wrapping-shl-u64 term-count pos-bits) (u32-to-u64 term-offset)
-
-decode: U64 -> U32 -> I32 -> I32
-decode pos pos-bits initial-term-id =
-  let term-count = wrapping-u64-to-u32 (wrapping-shr-u64 pos pos-bits) in
-  wrapping-add-i32 initial-term-id (wrapping-u32-to-i32 term-count)
-
-offset: U64 -> U32 -> U32
-offset pos term-length =
-  let mask = wrapping-sub-u32 term-length 1 in
-  bit-and-u32 (wrapping-u64-to-u32 pos) mask
-"#;
+fn position_src() -> &'static str {
+    common::cinch_corpus::source("bv_kernel_conversions", "position")
+}
 
 #[test]
 fn stream_position_roundtrip_proves_over_signed_term_ids() {
-    let source = format!(r#"
-import data/machine
-{POSITION}
-#[rewrite]
-proof roundtrip-term-id: (tid: I32) -> (off: U32) -> (init: I32) -> decode (compute tid (bit-and-u32 off 65535) 16 init) 16 init == tid
-roundtrip-term-id tid off init = by bv_decide
-
-#[rewrite]
-proof roundtrip-term-offset: (tid: I32) -> (off: U32) -> (init: I32) -> offset (compute tid (bit-and-u32 off 65535) 16 init) 65536 == (bit-and-u32 off 65535)
-roundtrip-term-offset tid off init = by bv_decide
-
-main: Int
-main = 0
-"#);
+    let source = common::cinch_corpus::fill(&common::cinch_corpus::source("bv_kernel_conversions", "stream_position_roundtrip_proves_over_signed_term_ids"), &[("POSITION", &(position_src()).to_string())]);
     assert_eq!(check("bv-kernel-position-roundtrip", &source), Ok(0));
 }
 
 #[test]
 fn conversion_and_wrapping_identities_prove() {
-    let source = r#"
-import data/machine
-
-i32-via-u32: I32 -> I32
-i32-via-u32 x = wrapping-u32-to-i32 (wrapping-i32-to-u32 x)
-proof i32-via-u32-identity: (x: I32) -> i32-via-u32 x == x
-i32-via-u32-identity x = by bv_decide
-
-u32-via-i32: U32 -> U32
-u32-via-i32 x = wrapping-i32-to-u32 (wrapping-u32-to-i32 x)
-proof u32-via-i32-identity: (x: U32) -> u32-via-i32 x == x
-u32-via-i32-identity x = by bv_decide
-
-i8-via-u8: I8 -> I8
-i8-via-u8 x = wrapping-u8-to-i8 (wrapping-i8-to-u8 x)
-proof i8-via-u8-identity: (x: I8) -> i8-via-u8 x == x
-i8-via-u8-identity x = by bv_decide
-
-i16-via-u16: I16 -> I16
-i16-via-u16 x = wrapping-u16-to-i16 (wrapping-i16-to-u16 x)
-proof i16-via-u16-identity: (x: I16) -> i16-via-u16 x == x
-i16-via-u16-identity x = by bv_decide
-
-i32-via-i64: I32 -> I32
-i32-via-i64 x = wrapping-i64-to-i32 (i32-to-i64 x)
-proof i32-via-i64-identity: (x: I32) -> i32-via-i64 x == x
-i32-via-i64-identity x = by bv_decide
-
-i32-via-u64: I32 -> I32
-i32-via-u64 x = wrapping-u64-to-i32 (wrapping-i32-to-u64 x)
-proof i32-via-u64-identity: (x: I32) -> i32-via-u64 x == x
-i32-via-u64-identity x = by bv_decide
-
-u32-via-u64: U32 -> U32
-u32-via-u64 x = wrapping-u64-to-u32 (u32-to-u64 x)
-proof u32-via-u64-identity: (x: U32) -> u32-via-u64 x == x
-u32-via-u64-identity x = by bv_decide
-
-term-count: I32 -> U64
-term-count x = u32-to-u64 (wrapping-i32-to-u32 x)
-proof term-count-fits-u32: (x: I32) -> term-count x < 4294967296
-term-count-fits-u32 x = by bv_decide
-
-add-zero-i8: I8 -> I8
-add-zero-i8 x = wrapping-add-i8 x 0
-proof add-zero-i8-identity: (x: I8) -> add-zero-i8 x == x
-add-zero-i8-identity x = by bv_decide
-
-add-zero-i16: I16 -> I16
-add-zero-i16 x = wrapping-add-i16 x 0
-proof add-zero-i16-identity: (x: I16) -> add-zero-i16 x == x
-add-zero-i16-identity x = by bv_decide
-
-add-zero-i32: I32 -> I32
-add-zero-i32 x = wrapping-add-i32 x 0
-proof add-zero-i32-identity: (x: I32) -> add-zero-i32 x == x
-add-zero-i32-identity x = by bv_decide
-
-sub-then-add-i32: I32 -> I32 -> I32
-sub-then-add-i32 x y = wrapping-add-i32 (wrapping-sub-i32 x y) y
-proof sub-then-add-i32-identity: (x: I32) -> (y: I32) -> sub-then-add-i32 x y == x
-sub-then-add-i32-identity x y = by bv_decide
-
-main: Int
-main = 0
-"#;
+    let source = common::cinch_corpus::source("bv_kernel_conversions", "conversion_and_wrapping_identities_prove");
     assert_eq!(check("bv-kernel-conversion-identities", source), Ok(0));
 }
 
@@ -181,17 +90,9 @@ fn i32_term(value: i64) -> String {
 
 #[test]
 fn a_kernel_counterexample_falsifies_its_claim_when_run() {
-    let broken = POSITION.replace("wrapping-shr-u64 pos pos-bits", "wrapping-shr-u64 pos (wrapping-sub-u32 pos-bits 1)");
+    let broken = position_src().replace("wrapping-shr-u64 pos pos-bits", "wrapping-shr-u64 pos (wrapping-sub-u32 pos-bits 1)");
     let claim = "decode (compute tid (bit-and-u32 off 65535) 16 init) 16 init == tid";
-    let source = format!(r#"
-import data/machine
-{broken}
-proof roundtrip: (tid: I32) -> (off: U32) -> (init: I32) -> {claim}
-roundtrip tid off init = by bv_decide
-
-main: Int
-main = 0
-"#);
+    let source = common::cinch_corpus::fill(&common::cinch_corpus::source("bv_kernel_conversions", "a_kernel_counterexample_falsifies_its_claim_when_run"), &[("broken", &(broken).to_string()), ("claim", &(claim).to_string())]);
     let error = check("bv-kernel-broken-roundtrip", &source).expect_err("a wrong decoder must not prove the roundtrip");
     assert!(error.contains("Disproved") && error.contains("validated: true"), "validated refutation: {error}");
     let inputs = counterexample_inputs(&error);

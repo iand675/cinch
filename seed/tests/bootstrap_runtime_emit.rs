@@ -116,14 +116,7 @@ int main(void) {
         let output = invoke(&["--check", "input.source", "guard-coverage"]);
         assert_eq!(output.status.code(), Some(expected), "{guard}: {} {}", common::read_output(&dir, "guard-coverage.diagnostics"), String::from_utf8_lossy(&output.stderr));
     }
-    let guarded_precondition = r#"
-guarded: (n > 0) => (n: Int) -> Int
-guarded n | n > 2 = 1
-guarded n = 2
-main: Int
-main = case 18446744073709551616 of
-  value | True -> if value > 0 && guarded 3 == 1 && guarded 1 == 2 then 149 else 1
-"#;
+    let guarded_precondition = common::cinch_corpus::source("bootstrap_runtime_emit", "compiler_emit_mode_uses_the_typed_runtime_backend_and_preserves_refusals");
     std::fs::write(dir.join("input.source"), guarded_precondition).unwrap();
     assert_eq!(invoke(&["--emit-ir", "input.source", "output.ll"]).status.code(), Some(0), "{}", common::read_output(&dir, "output.ll.diagnostics"));
     let output = Command::new(std::env::var("CINCH_CLANG").unwrap_or_else(|_| "clang".into()))

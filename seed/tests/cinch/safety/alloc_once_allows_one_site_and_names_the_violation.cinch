@@ -1,0 +1,7 @@
+
+#[alloc("once")]
+wrap: List Nat -> List Nat
+wrap xs = Cons 1 xs
+
+main: Int
+main = 0

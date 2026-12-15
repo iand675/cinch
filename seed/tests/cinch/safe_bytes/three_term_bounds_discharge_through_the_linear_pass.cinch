@@ -1,0 +1,24 @@
+-- expect: run 0
+-- `src` and a separator after it, at `di`.
+put: (di + bytes-len src + 1 <= bytes-len dst) => (dst: Bytes) -> (src: Bytes) -> (di: Nat) -> Unit
+put dst src di =
+  let u = bytes-copy-range dst src di 0 (bytes-len src) in
+  bytes-set dst (di + bytes-len src) 0
+
+-- The words of a list, each followed by its separator, in one buffer
+-- made at the end of the list: the result's refinement is the bound.
+words: (i: Nat) -> List Bytes -> { out: Bytes | i <= bytes-len out }
+words i xs = case xs of
+  Nil -> bytes-new i
+  Cons w rest ->
+    let out = words (i + bytes-len w + 1) rest in
+    let u = put out w i in
+    out
+
+main: Int
+main =
+  let a = bytes-new 2 in
+  let b = bytes-new 3 in
+  let u = bytes-set b 2 9 in
+  let all = words 0 (Cons a (Cons b Nil)) in
+  if bytes-len all == 7 && bytes-get all 5 == 9 && bytes-get all 6 == 0 then 0 else 1

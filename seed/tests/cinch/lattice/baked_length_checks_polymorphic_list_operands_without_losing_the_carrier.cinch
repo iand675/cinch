@@ -1,0 +1,7 @@
+-- expect: run 0
+empty: forall a. List a -> Bool
+empty xs = case decide (length xs == 0) of
+  Yes _ -> True
+  No _ -> False
+main: Int
+main = if empty (Nil: List Int) && not (empty (Cons True Nil)) then 0 else 1

@@ -1,0 +1,23 @@
+{{prelude}}
+  sleeper: forall r. [IO r, Cancel r] Result LoadError Nat
+  sleeper = case ioSleep 30 of
+    _ -> case putByte 83 of
+      _ -> Ok 1
+
+  quick: forall r. [IO r, Cancel r] Result LoadError Nat
+  quick = case putByte 81 of
+    _ -> Ok 2
+
+  #[diverges]
+  work: forall r. [Async r, IO r, Cancel r] Result LoadError (Nat, Nat)
+  work = withScope $ \s -> do
+    h <- spawn s (\() -> sleeper)
+    h2 <- spawn s (\() -> quick)
+    joinAllOrCancel s h h2
+
+  #[diverges]
+  main: [Async r, IO r, Cancel r] Int
+  main = case work () of
+    Ok p -> case p of
+      (a, b) -> if a + b == 3 then 0 else 1
+    Err e -> 2

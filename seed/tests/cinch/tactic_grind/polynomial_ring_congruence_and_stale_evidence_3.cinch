@@ -1,0 +1,10 @@
+
+  bump: Nat -> Nat
+  bump x = x + 1
+
+  unsafe-ring-stale: forall region. Mut region Nat -> (b: Nat) -> Option (Fin 5)
+  unsafe-ring-stale m b = case decide (copyOut m == b + 1) of
+    Yes eq -> case decide (bump (b * b + 2 * b + 1) < 5) of
+      Yes lt -> let u = refSet m 9 in Some (Fin (bump (copyOut m * copyOut m)) (by grind))
+      No _ -> None
+    No _ -> None

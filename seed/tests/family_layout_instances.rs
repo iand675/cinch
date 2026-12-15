@@ -10,48 +10,18 @@ use std::process::Command;
 
 /// `Col ctx n a` is a raw word or a counted block at `ResultCtx` (`I32`,
 /// `String`) and a column reference block at `ExprCtx s`.
-const ROW_MODULE: &str = r#"import data/option
-import data/string
-
-data Nullity | Required | Optional
-data ResultCtx | ResultCtx
-data ExprCtx s | ExprCtx
-
-data ColRef s (n: Nullity) a = { column: String }
-
-type family Col (ctx: Type) (n: Nullity) (a: Type): Type {
-  Col ResultCtx Required a = a;
-  Col ResultCtx Optional a = Option a;
-  Col (ExprCtx s) n a = ColRef s n a
+fn row_module_src() -> &'static str {
+    common::cinch_corpus::source("family_layout_instances", "row_module")
 }
-
-data Account ctx = {
-  id: Col ctx Required I32,
-  login: Col ctx Required String,
-  note: Col ctx Optional String,
-  balance: Col ctx Required Int,
-}
-
-export Nullity, Required, Optional, ResultCtx, ExprCtx, ColRef, Col, Account
-"#;
 
 /// A class with an instance over `Account ctx`, in a module of its own, so
 /// the instance is checked before the code that builds its dictionaries.
-const LABEL_MODULE: &str = r#"import data/string
-import Row
-
-signature Label a
-  label: a -> String
-
-instance Label_Account ctx: Label (Account ctx)
-  label a = case a.note of
-    _ -> "account"
-
-export Label, label
-"#;
+fn label_module_src() -> &'static str {
+    common::cinch_corpus::source("family_layout_instances", "label_module")
+}
 
 fn run_cinch(tag: &str, main_src: &str) {
-    let dir = common::project(tag, &[("Row.cinch", ROW_MODULE), ("Labels.cinch", LABEL_MODULE), ("Main.cinch", main_src)]);
+    let dir = common::project(tag, &[("Row.cinch", row_module_src()), ("Labels.cinch", label_module_src()), ("Main.cinch", main_src)]);
     let exe = common::build(&dir, "Main.cinch", "program").expect("build program");
     let out = Command::new(&exe)
         .env("CINCH_RC_DEBUG", "1")
@@ -71,7 +41,7 @@ fn run_cinch(tag: &str, main_src: &str) {
 }
 
 fn expect_build_error(tag: &str, main_src: &str, expected: &[&str]) {
-    let dir = common::project(tag, &[("Row.cinch", ROW_MODULE), ("Labels.cinch", LABEL_MODULE), ("Main.cinch", main_src)]);
+    let dir = common::project(tag, &[("Row.cinch", row_module_src()), ("Labels.cinch", label_module_src()), ("Main.cinch", main_src)]);
     let res = common::build(&dir, "Main.cinch", "program");
     common::cleanup(&dir);
     let err = match res {
@@ -95,82 +65,7 @@ fn expect_build_error(tag: &str, main_src: &str, expected: &[&str]) {
 fn instance_methods_over_family_typed_fields_run_at_each_instantiation() {
     run_cinch(
         "fl_instances",
-        r#"import data/list
-import data/option
-import data/string
-import algebra/semigroup ((<>))
-import relation/eq ((==), (/=), Eq)
-import Labels
-import Row
-
--- How a context shows an id column.
-signature IdText ctx
-  id-text: Col ctx Required I32 -> String
-
-instance IdText_Result: IdText ResultCtx
-  id-text i = if i == 900 then "900" else "other"
-
-instance IdText_Expr s: IdText (ExprCtx s)
-  id-text c = c.column
-
-signature Describe a
-  describe: a -> String
-
-instance Describe_Account ctx: (it: IdText ctx) => Describe (Account ctx)
-  describe a = id-text a.id
-
-instance Eq_Account ctx: (it: IdText ctx) => Eq (Account ctx)
-  (==) x y = id-text x.id == id-text y.id
-  (/=) x y = if x == y then False else True
-
-signature Width a
-  width: a -> Int
-
--- Reads a field through a generic function at the instance's parameter.
-instance Width_Account ctx: Width (Account ctx)
-  width a = case account-id a of
-    _ -> 4
-
-account-id: forall ctx. Account ctx -> Col ctx Required I32
-account-id a = a.id
-
--- Class-polymorphic functions: the dictionary arrives as a value.
-same: forall a. Eq a => a -> a -> Bool
-same x y = x == y
-
-describe-all: forall a. Describe a => List a -> List String
-describe-all xs = map describe xs
-
--- Generic over the context: builds the dictionary at `ctx`, so each copy
--- at a caller's context builds that context's dictionary.
-describe-twice: forall ctx. IdText ctx => Account ctx -> String
-describe-twice a = describe a <> describe a
-
-result-row: Account ResultCtx
-result-row = Account 900 "ada" None 7
-
-other-row: Account ResultCtx
-other-row = Account 902 "grace" (Some "n") 123456789012345678901234567890
-
-expr-row: Account (ExprCtx Unit)
-expr-row = Account (ColRef { column = "id" }) (ColRef { column = "login" }) (ColRef { column = "note" }) (ColRef { column = "balance" })
-
-main: Int
-main =
-  if describe result-row /= "900" then 1
-  else if describe expr-row /= "id" then 2
-  else if not (result-row == result-row) then 3
-  else if result-row /= result-row then 4
-  else if not (result-row /= other-row) then 5
-  else if not (same expr-row expr-row) then 6
-  else if same result-row other-row then 7
-  else if describe-all ([result-row, other-row]: List (Account ResultCtx)) /= ["900", "other"] then 8
-  else if describe-all ([expr-row]: List (Account (ExprCtx Unit))) /= ["id"] then 9
-  else if describe-twice result-row /= "900900" || describe-twice expr-row /= "idid" then 10
-  else if width result-row /= 4 || width expr-row /= 4 then 11
-  else if label other-row /= "account" || label expr-row /= "account" then 12
-  else 0
-"#,
+        common::cinch_corpus::source("family_layout_instances", "instance_methods_over_family_typed_fields_run_at_each_instantiation"),
     );
 }
 
@@ -183,20 +78,7 @@ main =
 fn a_method_generic_over_the_family_index_is_refused() {
     expect_build_error(
         "fl_method_own",
-        r#"import data/option
-import data/string
-import relation/eq ((==), (/=))
-import Row
-
-signature Reader r
-  read-id: forall ctx. r -> Account ctx -> Col ctx Required I32
-
-instance Reader_Unit: Reader Unit
-  read-id _ a = a.id
-
-main: Int
-main = if read-id () (Account 900 "ada" None 7: Account ResultCtx) == 900 then 0 else 1
-"#,
+        common::cinch_corpus::source("family_layout_instances", "a_method_generic_over_the_family_index_is_refused"),
         &[
             "E-FAMILY-LAYOUT",
             "method `Main.Reader_Unit.read-id`",
@@ -215,18 +97,7 @@ main = if read-id () (Account 900 "ada" None 7: Account ResultCtx) == 900 then 0
 fn a_rank_n_argument_over_the_family_index_is_refused() {
     expect_build_error(
         "fl_rank_n",
-        r#"import data/list
-import data/option
-import data/string
-import relation/eq ((==), (/=))
-import Row
-
-apply: (forall ctx. Account ctx -> Int) -> Int
-apply f = f (Account 900 "ada" None 7: Account ResultCtx)
-
-main: Int
-main = if apply (\a -> length [a.id, a.id, a.id]) == 3 then 0 else 1
-"#,
+        common::cinch_corpus::source("family_layout_instances", "a_rank_n_argument_over_the_family_index_is_refused"),
         &[
             "E-FAMILY-LAYOUT",
             "type family `Col`",
@@ -238,95 +109,16 @@ main = if apply (\a -> length [a.id, a.id, a.id]) == 3 then 0 else 1
 
 /// A package defining an HKD row, a class with an instance over it, a
 /// family-layout dependent function and an effect-polymorphic one.
-const ROWS_PACKAGE: &str = r#"import data/core (Result, Ok, Err)
-import data/option
-import data/string
-import effect/throw (Throw, throw, catch)
-import relation/eq ((==))
-
-export Nullity, Required, Optional, ResultCtx, ExprCtx, ColRef, Col, Account, Label, label, account-id, IdText, id-text, attempt
-
-data Nullity | Required | Optional
-data ResultCtx | ResultCtx
-data ExprCtx s | ExprCtx
-
-data ColRef s (n: Nullity) a = { column: String }
-
-type family Col (ctx: Type) (n: Nullity) (a: Type): Type {
-  Col ResultCtx Required a = a;
-  Col ResultCtx Optional a = Option a;
-  Col (ExprCtx s) n a = ColRef s n a
+fn rows_package_src() -> &'static str {
+    common::cinch_corpus::source("family_layout_instances", "rows_package")
 }
-
-data Account ctx = {
-  id: Col ctx Required I32,
-  login: Col ctx Required String,
-  note: Col ctx Optional String,
-  balance: Col ctx Required Int,
-}
-
-account-id: forall ctx. Account ctx -> Col ctx Required I32
-account-id a = a.id
-
-signature IdText ctx
-  id-text: Col ctx Required I32 -> String
-
-instance IdText_Result: IdText ResultCtx
-  id-text i = if i == 900 then "900" else "other"
-
-instance IdText_Expr s: IdText (ExprCtx s)
-  id-text c = c.column
-
-signature Label a
-  label: a -> String
-
-instance Label_Account ctx: (it: IdText ctx) => Label (Account ctx)
-  label a = id-text a.id
-
--- Effect-polymorphic: specialized at each use's error type.
-attempt: forall e a. ([Throw e] a) -> Result e a
-attempt body = catch body
-"#;
 
 /// A program over the package: the package's instance at two contexts, its
 /// own instance over the package's row, the package's dependent function,
 /// and its effect-polymorphic one.
-const ROWS_PROGRAM: &str = r#"module main
-
-import data/core (Result, Ok, Err)
-import data/option
-import data/string
-import effect/throw (throw)
-import relation/eq ((==), (/=))
-import data/rows
-
-signature Width a
-  width: a -> String
-
-instance Width_Account ctx: (it: IdText ctx) => Width (Account ctx)
-  width a = id-text (account-id a)
-
-row: Account ResultCtx
-row = Account 900 "ada" None 7
-
-expr: Account (ExprCtx Unit)
-expr = Account (ColRef { column = "id" }) (ColRef { column = "login" }) (ColRef { column = "note" }) (ColRef { column = "balance" })
-
-failed: Bool
-failed = case attempt (throw "no") of
-  Err e -> e == "no"
-  Ok _ -> False
-
-main: Int
-main =
-  if label row /= "900" then 1
-  else if label expr /= "id" then 2
-  else if width row /= "900" then 3
-  else if width expr /= "id" then 4
-  else if id-text (account-id row) /= "900" then 5
-  else if not failed then 6
-  else 0
-"#;
+fn rows_program_src() -> &'static str {
+    common::cinch_corpus::source("family_layout_instances", "rows_program")
+}
 
 /// Build the program against the package built as a package object, with
 /// `extra` flags, and run it.
@@ -334,9 +126,9 @@ fn run_against_package_object(tag: &str, extra: &[&str]) {
     let dir = tempfile::tempdir().expect("project dir");
     let files = [
         ("package.toml", "schema = 2\nname = \"demo/app\"\nversion = \"0.1.0\"\n\nmodules = [\n  { path = \"main.cinch\" },\n]\n"),
-        ("main.cinch", ROWS_PROGRAM),
+        ("main.cinch", rows_program_src()),
         ("vendor/acme/rows/0.1.0/package.toml", "schema = 2\nname = \"acme/rows\"\nversion = \"0.1.0\"\n\nmodules = [\n  { path = \"data/rows.cinch\" },\n]\n"),
-        ("vendor/acme/rows/0.1.0/data/rows.cinch", ROWS_PACKAGE),
+        ("vendor/acme/rows/0.1.0/data/rows.cinch", rows_package_src()),
     ];
     for (name, text) in files {
         let path = dir.path().join(name);

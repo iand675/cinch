@@ -1,0 +1,10 @@
+data Mark (n: Nat)
+  | Mark: Mark n
+inspect: forall (n: Nat). Mark n -> Int
+inspect tag = if n == 4294967295 then 40 else if n == 3 then 2 else 0
+word: U32 -> Int
+word value = inspect (Mark: Mark (toNat value))
+buffer: Bytes -> Int
+buffer value = inspect (Mark: Mark (length value))
+main: Int
+main = word 4294967295 + buffer (bytes-new 3)

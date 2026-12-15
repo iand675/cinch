@@ -1,0 +1,6 @@
+
+f: Bool -> Nat
+f a = if a then #[weight(2000)] 1 else #[weight(1)] 2
+
+main: Int
+main = if f True == 1 then 0 else 1

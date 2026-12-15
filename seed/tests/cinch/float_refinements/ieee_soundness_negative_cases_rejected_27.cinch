@@ -1,0 +1,7 @@
+
+add-f64: F64 -> F64 -> F64
+add-f64 x y = div-f64 0.0 0.0
+bad: (Finite x, Finite y) => (x: F64) -> (y: F64) -> NotNaN F64
+bad x y = add-f64 x y
+main: Int
+main = 0

@@ -1,0 +1,16 @@
+module main
+import text/util
+import meta/compiler (decl)
+extend Event | Extra
+
+meta selected: ValueDeclAst
+meta selected = if score Extra == 40 && bonus Extra Extra == 2
+  then quote-value { total: Int; total = score Extra + bonus Extra Extra }
+  else quote-value { total: Int; total = 1 }
+
+meta rule emit = do
+  m <- meta/modules { path = module-path "main" }
+  insert compiler/ValueDecl (decl/here selected)
+
+main: Int
+main = total

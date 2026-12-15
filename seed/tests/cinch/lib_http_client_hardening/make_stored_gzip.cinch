@@ -1,0 +1,169 @@
+
+import crypto/tls
+import crypto/x509
+import data/bool
+import data/bytes
+import data/list
+import data/machine
+import data/nat
+import data/option
+import data/result
+import data/string
+import effect/concurrent
+import effect/http
+import effect/http/server
+import effect/net
+import net/http/client/policy
+import text/http
+import text/show (nat-to-string)
+
+body-eq: HttpResponse -> String -> Bool
+body-eq r want = case string-from-bytes (http-body r) of
+  Some s -> s == want
+  None -> False
+
+parse-addr-port: String -> Nat
+parse-addr-port s =
+  let b = string-to-bytes s in
+  parse-port-after-colon b (bytes-len b) 0
+
+parse-port-after-colon: Bytes -> Nat -> Nat -> Nat
+parse-port-after-colon b n i =
+  if i >= n || i >= bytes-len b then 0
+  else if bytes-get b i == 58 then parse-dec-from b (i + 1) n 0
+  else parse-port-after-colon b n (i + 1)
+
+parse-dec-from: Bytes -> Nat -> Nat -> Nat -> Nat
+parse-dec-from b i n acc =
+  if i >= n || i >= bytes-len b then acc
+  else
+    let c = bytes-get b i in
+    if c >= 48 && c <= 57 then parse-dec-from b (i + 1) n (acc * 10 + (if 48 <= c then c - 48 else 0))
+    else acc
+
+server-tls-cfg: Unit -> Option TlsConfig
+server-tls-cfg _ = case tls-load-x509-key-pair (string-to-bytes __CHAIN_PEM__) (string-to-bytes __KEY_PEM__) of
+  Err _ -> None
+  Ok cert -> Some (tls-config-with-certificate cert tls-config-default)
+
+client-tls-cfg: Unit -> TlsConfig
+client-tls-cfg _ =
+  let pool = case cert-pool-append-pem cert-pool-new (string-to-bytes __ROOT_PEM__) of (p, _) -> p in
+  tls-config-with-now 1700003600
+    (tls-config-with-roots pool
+      (tls-config-with-server-name "ecdsa.test" tls-config-default))
+
+run-tls-downgrade-check: forall r. Listener -> Nat
+  -> [Async r, IO r, Cancel r, Diverge] Result Int (Int, Int)
+run-tls-downgrade-check listener port = withScope (\sc -> do
+  t-srv <- spawn sc (\() -> case server-tls-cfg () of
+    None -> case net-listener-close listener of _ -> Err 1
+    Some srv-tls ->
+      let h = http-handler-pure (\_ -> http-response-redirect status-found "http://127.0.0.1:8080/plain") in
+      let sres = http-serve-tls-listener-n http-server-config-default srv-tls listener 1 h in
+      case net-listener-close listener of
+        _ -> case sres of
+          Ok 1 -> Ok 1
+          _ -> Err 1)
+  t-cli <- spawn sc (\() ->
+    let cli-base = http-options-with-ssrf (ssrf-policy-allow-loopback ())
+          (http-options-with-retry (retry-policy-none ()) http-options-default) in
+    let tls-opts = http-options-with-tls (client-tls-cfg ()) cli-base in
+    let url = string-concat-all ["https://127.0.0.1:", nat-to-string port, "/secure"] in
+    case http-get-with tls-opts url of
+      Err HttpRedirectDowngrade -> Ok 1
+      _ -> Err 2)
+  joinAllOrCancel sc t-srv t-cli)
+
+#[diverges]
+main: [Async r, IO r, Cancel r] Int
+main = let base-opts = (
+    http-options-with-ssrf (ssrf-policy-allow-loopback ())
+      (http-options-with-retry (retry-policy-none ()) http-options-default)) in
+
+  -- 1. 301 POST -> GET, body dropped, cross-origin Authorization/Cookie/Proxy-Authorization stripped, X-Keep kept
+  let c1 = (case http-send-url base-opts "POST" "http://127.0.0.1:__PREDIR__/r301"
+        [("Authorization", "Bearer secret"), ("Cookie", "sid=xyz"), ("Proxy-Authorization", "Basic abc"), ("X-Keep", "yes")]
+        (Some (string-to-bytes "secret-body")) of
+      Ok r ->
+        if http-status r == 200
+          && body-eq r "line=GET /from301 HTTP/1.1|auth=false|cookie=false|pauth=false|keep=true|body="
+        then 0 else 1
+      Err _ -> 1) in
+
+  -- 2. 303 PUT -> GET, body dropped
+  let c2 = (case http-send-url base-opts "PUT" "http://127.0.0.1:__PREDIR__/r303"
+        [("X-Keep", "yes")] (Some (string-to-bytes "put-data")) of
+      Ok r ->
+        if http-status r == 200
+          && body-eq r "line=GET /from303 HTTP/1.1|auth=false|cookie=false|pauth=false|keep=true|body="
+        then 0 else 2
+      Err _ -> 2) in
+
+  -- 3. 307 POST preserves method and body (still strips cross-origin Authorization)
+  let c3 = (case http-send-url base-opts "POST" "http://127.0.0.1:__PREDIR__/r307"
+        [("Authorization", "Bearer tok"), ("X-Keep", "yes")] (Some (string-to-bytes "keep-me")) of
+      Ok r ->
+        if http-status r == 200
+          && body-eq r "line=POST /from307 HTTP/1.1|auth=false|cookie=false|pauth=false|keep=true|body=keep-me"
+        then 0 else 4
+      Err _ -> 4) in
+
+  -- 4. 308 POST preserves method and body
+  let c4 = (case http-send-url base-opts "POST" "http://127.0.0.1:__PREDIR__/r308"
+        [("X-Keep", "yes")] (Some (string-to-bytes "keep-308")) of
+      Ok r ->
+        if http-status r == 200
+          && body-eq r "line=POST /from308 HTTP/1.1|auth=false|cookie=false|pauth=false|keep=true|body=keep-308"
+        then 0 else 8
+      Err _ -> 8) in
+
+  -- 5. SSRF blocked on redirect to cloud metadata 169.254.169.254
+  let c5 = (case http-get-with base-opts "http://127.0.0.1:__PREDIR__/rssrf" of
+      Err HttpSsrfBlocked -> 0
+      _ -> 16) in
+
+  -- 6. Max redirect hops enforced (limit = 2)
+  let hop-opts = http-options-with-redirect (redirect-policy-with-max-hops (redirect-policy-default ()) 2) base-opts in
+  let c6 = (case http-get-with hop-opts "http://127.0.0.1:__PREDIR__/loop" of
+      Err HttpTooManyRedirects -> 0
+      _ -> 32) in
+
+  -- 7. Direct SSRF blocked under default SsrfPolicy (loopback + metadata)
+  let c7 = (case http-get-with http-options-default "http://169.254.169.254/latest/meta-data/" of
+      Err HttpSsrfBlocked -> 0
+      _ -> 64) in
+
+  -- 8. Retry safety: GET retries 503 and recovers; POST does NOT retry 503!
+  let retry-opts = (
+    http-options-with-retry
+      (retry-policy-with-backoff (retry-policy-with-max-retries (retry-policy-default ()) 3) 0 0)
+      base-opts) in
+  let c8 = (case http-get-with retry-opts "http://127.0.0.1:__PRGET__/flaky" of
+      Ok r -> if http-status r == 200 && body-eq r "recovered" then 0 else 128
+      Err _ -> 128) in
+  let c9 = (case http-post retry-opts "http://127.0.0.1:__PRPOST__/submit" "text/plain" (string-to-bytes "once") of
+      Ok r -> if http-status r == 503 then 0 else 1
+      Err _ -> 1) in
+
+  -- 9. Bounded gzip auto-decompression (succeeds within policy, rejects over policy cap)
+  let c10 = (case http-get-with base-opts "http://127.0.0.1:__PGZOK__/gz" of
+      Ok r -> if http-status r == 200 && body-eq r "hello gzip world" then 0 else 2
+      Err _ -> 2) in
+  let tight-gz-opts = http-options-with-decompress (DecompressPolicy 8 100 0) base-opts in
+  let c11 = (case http-get-with tight-gz-opts "http://127.0.0.1:__PGZCAP__/gz" of
+      Err HttpBodyTooLarge -> 0
+      _ -> 4) in
+
+  -- 10. Live TLS 1.3 HTTPS -> HTTP redirect downgrade blocked!
+  let c12 = (case net-listen "127.0.0.1" 0 of
+      Err _ -> 8
+      Ok listener -> case net-listener-addr listener of
+        Err _ -> case net-listener-close listener of _ -> 8
+        Ok addr ->
+          let port = parse-addr-port addr in
+          case run-tls-downgrade-check listener port of
+            Ok _ -> 0
+            Err _ -> 8) in
+
+  c1 + c2 + c3 + c4 + c5 + c6 + c7 + c8 + c9 + c10 + c11 + c12

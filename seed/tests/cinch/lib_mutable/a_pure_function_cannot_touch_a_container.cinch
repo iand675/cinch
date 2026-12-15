@@ -1,0 +1,12 @@
+
+
+import data/mutable/vec
+
+sneaky: U64 -> U64
+sneaky n =
+  let v = vec-new () in
+  let p = vec-push v n in
+  vec-length v
+
+main: [Mut r] Int
+main = if sneaky 3 == 1 then 0 else 1

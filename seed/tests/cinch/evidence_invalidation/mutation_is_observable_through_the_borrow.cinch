@@ -1,0 +1,13 @@
+-- expect: run 0
+prog: forall region. Mut region Nat -> Int
+prog m =
+  case decide (copyOut m < 5) of
+    Yes _ ->
+      let u = refSet m 9 in
+      case decide (copyOut m < 5) of
+        Yes _ -> 1
+        No _ -> 0
+    No _ -> 0
+
+main: Int
+main = prog (mutBorrow 3)

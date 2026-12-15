@@ -1,0 +1,47 @@
+import data/string (String, string-length)
+import data/nat (nat-to-int)
+import effect/reader
+
+data AppConfig = {
+  base: Int,
+  db-port: Int,
+
+}
+data DbConfig = {
+  port: Int,
+
+}
+data Primary
+  | Primary: Primary
+
+data Secondary
+  | Secondary: Secondary
+
+read-db: (db: Read DbConfig) => Int
+read-db = asks (\d -> d.port)
+
+read-primary: (p: TaggedRead Primary Int) => Int
+read-primary = ask-tagged
+
+read-secondary: (s: TaggedRead Secondary Int) => Int
+read-secondary = ask-tagged
+
+compute: (cfg: Read AppConfig, label: Read String, p: TaggedRead Primary Int, s: TaggedRead Secondary Int) => Int
+compute =
+  let x = asks (\c -> c.base) in
+  let y = nat-to-int (string-length ask) in
+  let inner-base = local (\c -> AppConfig { base = c.base + 10, db-port = c.db-port }) (\() -> asks (\c -> c.base)) in
+  let after-local = asks (\c -> c.base) in
+  let port = with-reader (\c -> DbConfig { port = c.db-port }) (\() -> read-db) in
+  let tagged = local-tagged (\n -> n + 3) (\() -> read-primary + read-secondary) in
+  let after-tagged = read-primary in
+  -- 2 + 3 + 12 + 2 + 5 + 20 + 7 = 51; 51 - 9 = 42
+  x + y + inner-base + after-local + port + tagged + after-tagged - 9
+
+main: Int
+main =
+  run-reader (AppConfig { base = 2, db-port = 5 }) (\() ->
+    run-reader "abc" (\() ->
+      with (p = (TaggedRead 7: TaggedRead Primary Int)) in
+      with (s = (TaggedRead 10: TaggedRead Secondary Int)) in
+        compute))

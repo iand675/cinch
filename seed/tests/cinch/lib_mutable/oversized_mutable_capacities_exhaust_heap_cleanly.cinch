@@ -1,0 +1,8 @@
+import data/mutable/vec
+main: [Mut r] Int
+main =
+  let v = vec-new () in
+  let r1 = vec-reserve v 0 in
+  let p = vec-push v (1: Int) in
+  let r2 = vec-reserve v 0 in
+  if vec-length v == 1 then 0 else 1

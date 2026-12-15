@@ -1,0 +1,11 @@
+
+import engine/mem/dma-pool
+
+consume-after-inspect: DmaPool -> DmaBufHandle %1 -> [MVar] U32
+consume-after-inspect pool h =
+  case dma-buf-as-slice h of
+    (sl, h1) ->
+      ((\kept -> sl.slice-len): DmaBufHandle %1 -> U32) h1
+
+main: Int
+main = 0

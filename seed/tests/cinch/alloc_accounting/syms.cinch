@@ -1,0 +1,11 @@
+
+import data/symbol
+
+main: Unit -> Int
+main u = case intern "alpha" == intern "alpha" of
+  True -> case intern "beta" == intern "alpha" of
+    True -> 2
+    False -> case intern "beta" == intern "beta" of
+      True -> 0
+      False -> 3
+  False -> 1

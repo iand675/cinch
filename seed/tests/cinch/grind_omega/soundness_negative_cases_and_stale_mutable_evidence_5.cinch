@@ -1,0 +1,3 @@
+
+  proof bad-int-ge-zero: (x: Int) -> x >= 0
+  bad-int-ge-zero x = by grind

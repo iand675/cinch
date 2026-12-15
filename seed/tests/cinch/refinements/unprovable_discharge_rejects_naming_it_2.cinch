@@ -1,0 +1,10 @@
+-- expect: refuse "is evidence of `3 < 9`, not of `k < 5`"
+type Small = { n: Nat | n < 5 }
+
+bad: Nat -> Small
+bad k = case decide (3 < 9) of
+  Yes w -> Small k w
+  No _ -> Small k (decide (3 < 9))
+
+main: Int
+main = 0

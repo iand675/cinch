@@ -1,0 +1,2 @@
+main: Int
+main = Syntax.lambda (Syntax.newBinding (sym-to-name 'x)) [| 42 |]

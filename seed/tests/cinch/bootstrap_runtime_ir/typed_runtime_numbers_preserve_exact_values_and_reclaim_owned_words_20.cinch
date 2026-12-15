@@ -1,0 +1,15 @@
+  import data/core (Result, Err, Ok)
+  #[diverges]
+  wait: forall r. [IO r, Cancel r] Result Int Nat
+  wait = if pollCancel () then Ok 0 else case ioSleep 0 of _ -> wait
+  #[diverges]
+  work: forall r. [Async r, IO r, Cancel r] Result Int (Nat, Nat)
+  work = withScope $ \s -> do
+    h <- spawn s (\() -> Err 17)
+    k <- spawn s (\() -> wait)
+    joinAllOrCancel s h k
+  #[diverges]
+  main: [Async r, IO r, Cancel r] Int
+  main = case work () of
+    Err e -> if e == 17 then 215 else 1
+    Ok p -> 2

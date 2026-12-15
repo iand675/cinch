@@ -1,0 +1,8 @@
+import Classy
+instance Eq-Ticket: Eq Ticket
+  (==) x y = case x of
+    Ticket a -> case y of
+      Ticket b -> a == b
+  (/=) x y = case x of
+    Ticket a -> case y of
+      Ticket b -> a /= b

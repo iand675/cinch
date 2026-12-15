@@ -1,0 +1,3 @@
+
+  index: Nat -> Nat
+  index x = if x < 5 then (let x = (9: Nat) in small x) else 0

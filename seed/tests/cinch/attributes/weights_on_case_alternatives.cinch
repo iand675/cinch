@@ -1,0 +1,14 @@
+
+data T
+  | A: T
+  | B: T
+  | C: T
+
+pick: T -> Nat
+pick t = case t of
+  #[weight(2000)] A -> 0
+  #[weight(100)] B -> 1
+  #[weight(1)] C -> 2
+
+main: Int
+main = if pick A == 0 then 0 else 1

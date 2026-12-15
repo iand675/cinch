@@ -1,0 +1,20 @@
+module Operators
+  export (<#>)
+  infixr 6 <#>
+  (<#>): Int -> Int -> Int
+  (<#>) left right = left - right
+module Library
+  export function, outer
+  hidden: Int
+  hidden = 40
+  macro function: forall a b. Name -> Syntax -> Code (a -> b)
+  macro function name body = let binding = Syntax.newBinding name in Syntax.lambda binding (Syntax.captureUnder binding body)
+  macro outer: Syntax -> Code Int
+  macro outer source = [| $(function!(x, hidden + x)) (2: Int) |]
+module main
+  import Operators
+  import stage Library
+  hidden: Bool
+  hidden = False
+  main: Int
+  main = if outer!(0) == 42 then function!(x, x - (10 <#> 3 <#> 2)) 51 else 0

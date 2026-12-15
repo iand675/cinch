@@ -1,0 +1,8 @@
+
+#[recursion("bounded(3)")]
+lenL: List Int -> Int
+lenL (Cons x rest) = 1 + lenL rest
+lenL Nil = 0
+
+main: Int
+main = 0

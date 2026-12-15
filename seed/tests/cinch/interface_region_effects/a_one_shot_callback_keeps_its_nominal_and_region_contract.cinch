@@ -1,0 +1,7 @@
+data Delay
+  | Delay: Nat -> Delay
+data Outcome a
+  | Finished: a -> Outcome a
+#[diverges]
+wait: forall a r. Delay -> ( [IO r, Cancel r] a) %1 -> [Async r, IO r, Cancel r] Outcome a
+wait delay work = Finished (work ())

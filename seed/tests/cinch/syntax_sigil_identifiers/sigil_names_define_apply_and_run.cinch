@@ -1,0 +1,8 @@
+empty?: List Int -> Bool
+empty? xs = case xs of Nil -> True; Cons _ _ -> False
+print!: Int -> Int
+print! value = value
+read!?: Int -> Int
+read!? value = value
+main: Int
+main = if empty? Nil then print! (read!? 42) else 0

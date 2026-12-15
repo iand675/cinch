@@ -1,0 +1,25 @@
+
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+apply2: forall a b c (e: Row). (a -> b -> [..e] c) -> a -> b -> [..e] c
+apply2 f x y = f x y
+
+signature Selector2 a
+  select2: forall x y. a -> x -> y -> x
+
+instance Selector2_Int: Selector2 Int
+  select2 _ x _ = x
+
+run-bg: (Unit -> Unit) -> Int
+run-bg g = let _ = g () in 0
+
+noop: (Unit -> Unit) -> Int
+noop _ = 0
+
+use-cls-partial: Int -> Int
+use-cls-partial x = apply2 (select2 x run-bg) noop (\() -> spin ())
+
+main: [IO r] Int
+main = with-background (let _ = use-cls-partial (0: Int) in ()) 0

@@ -1,0 +1,47 @@
+
+module DomainPlugins
+  import data/bool
+  import data/finite
+  import data/list
+  import data/option
+  import data/result
+  import data/string
+  import effect/test/mutate
+  import effect/test/property
+  import relation/eq
+  export Colour, Red, Blue, flip-colour, colour-law
+  data Colour
+    | Red: Colour
+    | Blue: Colour
+  instance Eq_Colour: Eq Colour
+    (==) a b = case (a, b) of (Red, Red) -> True; (Blue, Blue) -> True; _ -> False
+    (/=) a b = not (a == b)
+  instance Finite_Colour: Finite Colour
+    enumerate _ = [Red, Blue]
+  instance Sample_Colour: Sample Colour
+    sample = gen-finite
+  instance MutateValue_Colour: MutateValue Colour
+    perturb = perturb-finite
+  decode-colour: CoreExpr -> Option Colour
+  decode-colour expr = case (expr, core-value Red, core-value Blue) of
+    (CGlobal _ actual, CGlobal _ red, CGlobal _ blue) ->
+      if symbol-equal actual red then Some Red else if symbol-equal actual blue then Some Blue else None
+    _ -> None
+  encode-colour: Colour -> CoreExpr
+  encode-colour colour = case colour of Red -> core-value Red; Blue -> core-value Blue
+  #[mutator]
+  flip-colour: MutateCtx -> CoreExpr -> List Mutant
+  flip-colour = mutate-values decode-colour encode-colour
+  colour-reflexive: Colour -> Bool
+  colour-reflexive colour = colour == colour
+  colour-law: Unit -> Bool
+  colour-law _ = case prop-check-perturbed colour-reflexive of Ok _ -> True; Err _ -> False
+module PluginTarget
+  import data/bool
+  import DomainPlugins (Colour, Red, Blue)
+  import DomainPlugins as Domain
+  #[check_mutations(mutators = [Domain/flip-colour])]
+  default-colour: Unit -> Colour
+  default-colour _ = Red
+  main: Unit -> Int
+  main _ = if Domain/colour-law () then (case default-colour () of Red -> 0; Blue -> 1) else 2

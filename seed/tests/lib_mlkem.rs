@@ -18,7 +18,7 @@ fn run_batch(rows: &[String]) {
         ("data/bytes/build.cinch", include_str!("../prelude/data/bytes/build.cinch")),
         ("data/bytes/word.cinch", include_str!("../prelude/data/bytes/word.cinch")),
         ("text/hex.cinch", include_str!("../prelude/text/hex.cinch")),
-        ("Main.cinch", &format!("{HELPERS}\n  -- | Every row in this batch.\n  main: Int\n  main = first [{}] 0\n", rows.join(",\n    "))),
+        ("Main.cinch", &format!("{HELPERS}\n  -- | Every row in this batch.\n  main: Int\n  main = first [{}] 0\n", rows.join(",\n    "), HELPERS = helpers_src())),
     ]);
     assert_eq!(common::run(&dir, "Main.cinch"), 200, "the exit status is the first failing row index in the batch; 200 means every row passed");
     common::cleanup(&dir);
@@ -103,49 +103,6 @@ fn mlkem_declarations_have_canonical_documentation() {
 }
 
 /// Checked consumer helpers.
-const HELPERS: &str = r#"-- | Reference ML-KEM vector consumers.
-import crypto/ml-kem
-import text/hex
--- | Bytes from hex.
-b: String -> Bytes
-b text = case hex-decode text of Ok v -> v; Err e -> bytes-new 0
--- | The parameter set for a size.
-params: Nat -> MlKemParameters
-params size = if size == 768 then MlKem768 else MlKem1024
--- | Decapsulation gives the expected key.
-opens: MlKemDecapsulationKey -> String -> String -> Bool
-opens dk c key = case mlkem-decapsulate dk (b c) of Ok k -> hex-encode k == key; Err e -> False
--- | A full row: key derivation, parsing, encapsulation, decapsulation and implicit rejection.
-full: Nat -> String -> String -> String -> String -> String -> String -> String -> Bool
-full size seed m ek c key bad rejected = case mlkem-decapsulation-key (params size) (b seed) of
-  Err e -> False
-  Ok dk ->
-    hex-encode (mlkem-encapsulation-key-bytes (mlkem-encapsulation-key-of dk)) == ek
-      && hex-encode (mlkem-decapsulation-key-bytes dk) == seed
-      && (case mlkem-encapsulation-key (params size) (b ek) of
-        Err e -> False
-        Ok parsed -> case mlkem-encapsulate-with parsed (b m) of
-          Err e -> False
-          Ok (k, ct) -> hex-encode k == key && hex-encode ct == c)
-      && opens dk c key && opens dk bad rejected
--- | Decapsulation of a ciphertext the reference SDK produced.
-decaps: Nat -> String -> String -> String -> Bool
-decaps size seed c key = case mlkem-decapsulation-key (params size) (b seed) of Ok dk -> opens dk c key; Err e -> False
--- | A malformed ML-KEM-768 encapsulation key is rejected.
-invalid: String -> Bool
-invalid ek = case mlkem-encapsulation-key MlKem768 (b ek) of Err MlKemInvalidEncapsulationKey -> True; other -> False
--- | Size refusals and messages.
-errors: Unit -> Bool
-errors unit =
-  (case mlkem-decapsulation-key MlKem768 (bytes-new 63) of Err (MlKemInvalidSeedSize 63) -> True; other -> False)
-    && (case mlkem-decapsulation-key MlKem1024 (bytes-new 64) of
-      Err e -> False
-      Ok dk -> (case mlkem-decapsulate dk (bytes-new 1088) of Err (MlKemInvalidCiphertextSize 1088) -> True; other -> False)
-        && (case mlkem-encapsulate-with (mlkem-encapsulation-key-of dk) (bytes-new 31) of Err (MlKemInvalidRandomnessSize 31) -> True; other -> False)
-        && (case mlkem-decapsulation-key-parameters dk of MlKem1024 -> True; MlKem768 -> False))
-    && mlkem-ciphertext-size MlKem768 == 1088 && mlkem-encapsulation-key-size MlKem1024 == 1568 && mlkem-ciphertext-size MlKem1024 == 1568
-    && mlkem-error-message MlKemInvalidEncapsulationKey == "mlkem: invalid encapsulation key"
--- | Index of the first failing row, or 200 when all pass.
-first: List Bool -> Int -> Int
-first values i = case values of Nil -> 200; Cons x rest -> if x then first rest (i + 1) else i
-"#;
+fn helpers_src() -> &'static str {
+    common::cinch_corpus::source("lib_mlkem", "helpers")
+}

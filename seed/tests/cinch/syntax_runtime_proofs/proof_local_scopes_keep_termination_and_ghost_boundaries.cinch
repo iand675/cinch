@@ -1,0 +1,4 @@
+proof cycle: (value: Nat) -> Eq value 0
+cycle value = let alias = cycle value in alias
+main: Int
+main = 42

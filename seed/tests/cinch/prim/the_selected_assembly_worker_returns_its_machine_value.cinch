@@ -1,0 +1,10 @@
+prim advance: U32 -> U32
+  llvm {
+    ret i32 %0
+  }
+  unsafe asm {
+    leal 1($1), $0
+  } when arch x86_64
+
+main: Int
+main = if advance 41 == 42 then 42 else 41

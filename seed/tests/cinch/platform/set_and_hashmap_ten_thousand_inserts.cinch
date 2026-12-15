@@ -1,0 +1,32 @@
+
+
+import data/set
+import data/hash-map
+import effect/clock
+
+fill-set: Nat -> Set Nat -> Set Nat
+fill-set n s = case n == 0 of
+  True -> s
+  False -> fill-set (n - 1) (set-insert n s)
+
+fill-map: Nat -> HashMap Nat Nat -> HashMap Nat Nat
+fill-map n m = case n == 0 of
+  True -> m
+  False -> fill-map (n - 1) (hash-map-insert n (n * 2) m)
+
+main: [IO r] Int
+main = let t0 = clock-monotonic-ns () in
+  let s = fill-set 10000 set-empty in
+  let t1 = clock-monotonic-ns () in
+  let m = fill-map 10000 hash-map-empty in
+  let t2 = clock-monotonic-ns () in
+  let set-ms = duration-millis (monotonic-elapsed t0 t1) in
+  let map-ms = duration-millis (monotonic-elapsed t1 t2) in
+  case ioWrite (string-to-bytes (string-concat "set-ms=" (string-concat (string-from-u64 set-ms) (string-concat " map-ms=" (string-concat (string-from-u64 map-ms) "\n"))))) of
+    _ -> case set-size s == 10000 of
+      False -> 1
+      True -> case set-member 9999 s of
+        False -> 2
+        True -> case hash-map-lookup 9999 m of
+          None -> 3
+          Some v -> if v == 19998 then 0 else 4

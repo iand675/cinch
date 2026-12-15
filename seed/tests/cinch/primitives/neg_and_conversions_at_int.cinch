@@ -1,0 +1,10 @@
+
+main: Int
+main =
+  if negate 5 == -5 then
+    if int-from-i64 (nat-to-i64 (2 + 3)) == 5 then
+      if int-to-i64 7 == 7 then
+        if nat-from-i64 9 == 9 then 0 else 4
+      else 3
+    else 2
+  else 1

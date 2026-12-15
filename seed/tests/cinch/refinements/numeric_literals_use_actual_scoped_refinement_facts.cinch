@@ -1,0 +1,8 @@
+capped: (limit: Nat) -> { out: Nat | out <= limit }
+capped limit = 0
+positive-bound: (limit > 0) => (limit: Nat) -> { out: Nat | out < limit }
+positive-bound limit = 0
+negative-bound: (limit >= 0) => (limit: I64) -> { out: I64 | out < limit }
+negative-bound limit = -1
+main: Int
+main = 0

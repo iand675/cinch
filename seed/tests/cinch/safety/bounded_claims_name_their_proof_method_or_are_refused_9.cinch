@@ -1,0 +1,11 @@
+
+#[recursion("bounded(xs)")]
+ping: List Nat -> List Nat -> Nat
+ping xs ys = case xs of
+  Cons _ xrest -> ping xrest (Cons 0 (Cons 0 ys))
+  Nil -> case ys of
+    Cons _ yrest -> ping (Cons 0 (Cons 0 xs)) yrest
+    Nil -> 0
+
+main: Int
+main = 0

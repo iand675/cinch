@@ -1,0 +1,12 @@
+data Wrapper
+  | Wrap: I64 -> (I64 -> I64) -> Wrapper
+fold-wrap: I64 -> Wrapper -> I64 -> I64
+fold-wrap n w acc =
+  if n == 0 then acc
+  else case w of
+    Wrap k f -> fold-wrap (wrapping-sub-i64 n 1) w (f (wrapping-add-i64 acc k))
+main: Int
+main =
+  let a = fold-wrap 2 (Wrap 1 (\x -> wrapping-add-i64 x 2)) 2 in
+  let b = fold-wrap 2 (Wrap 1 (\x -> wrapping-mul-i64 x 2)) 7 in
+  int-from-i64 (wrapping-add-i64 a b)

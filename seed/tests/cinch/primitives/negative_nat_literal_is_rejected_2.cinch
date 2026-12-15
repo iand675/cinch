@@ -1,0 +1,6 @@
+
+f: Nat -> Nat
+f x = -x
+
+main: Int
+main = 0

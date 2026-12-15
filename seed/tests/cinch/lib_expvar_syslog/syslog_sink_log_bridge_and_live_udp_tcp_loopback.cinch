@@ -1,0 +1,111 @@
+-- | Live UDP, TCP, sink, and Effect.Log bridge tests for Effect.Syslog.
+import data/bool
+import data/bytes
+import data/list
+import data/machine
+import data/option
+import data/path (path-from-string)
+import data/result
+import data/string
+import effect/fs (fs-read, fs-write)
+import effect/log (Info, Warn, Error, fields, num, flag)
+import effect/net (NetInvalidArgument)
+import effect/syslog
+
+-- | Check whether haystack contains needle.
+contains-str: String -> String -> Bool
+contains-str hay needle =
+  let bh = string-to-bytes hay in
+  let bn = string-to-bytes needle in
+  contains-loop bh bn 0
+
+-- | Linear substring search over bytes.
+contains-loop: Bytes -> Bytes -> Nat -> Bool
+contains-loop bh bn i =
+  let nh = bytes-len bh in
+  let nn = bytes-len bn in
+  if nn == 0 then True
+  else if i + nn > nh then False
+  else
+    let sub = bytes-new nn in
+    let u = bytes-copy-range sub bh 0 i nn in
+    if eq-i64 (bytes-compare sub bn) 0 then True
+    else contains-loop bh bn (i + 1)
+
+-- | Append one captured syslog line to a file under IO r.
+append-sink-line: forall (r: Region). String -> String -> [IO r] Result SyslogError Unit
+append-sink-line path-str line =
+  let p = path-from-string path-str in
+  let prev = (case fs-read p of
+    Ok bs -> (case string-from-bytes bs of Some s -> s; None -> "")
+    Err _ -> "") in
+  let next = string-concat-all [prev, line, "\n"] in
+  case fs-write p (string-to-bytes next) of
+    Ok _ -> Ok ()
+    Err _ -> Err SyslogClosed
+
+-- | Exercise sink, UDP, TCP, close, and Effect.Log bridge.
+main: forall (r: Region). [IO r] Int
+main = let sink-path = "{{sink_path_str}}" in
+  let w-sink = syslog-with-pid 777 (syslog-with-hostname "node1" (syslog-with-sink LogLocal1 "svc" SyslogRfc3164 (append-sink-line sink-path))) in
+  let r1 = syslog-emerg w-sink "e0" in
+  let r2 = syslog-alert w-sink "e1" in
+  let r3 = syslog-crit w-sink "e2" in
+  let r4 = syslog-err w-sink "e3" in
+  let r5 = syslog-warning w-sink "e4" in
+  let r6 = syslog-notice w-sink "e5" in
+  let r7 = syslog-info w-sink "e6" in
+  let r8 = syslog-debug w-sink "e7" in
+  let w-sink-rfc5424 = syslog-with-msgid "LOG1" (syslog-with-format SyslogRfc5424 w-sink) in
+  let r9 = syslog-emit-log-record w-sink-rfc5424 Warn "slow query" (fields [("ms", num 250), ("ok", flag False)]) in
+  let sink-ok = (case fs-read (path-from-string sink-path) of
+    Err _ -> False
+    Ok bs -> case string-from-bytes bs of
+      None -> False
+      Some txt ->
+        contains-str txt "<136>"
+        && contains-str txt "node1 svc[777]: e0"
+        && contains-str txt "<137>"
+        && contains-str txt "<138>"
+        && contains-str txt "<139>"
+        && contains-str txt "<140>"
+        && contains-str txt "<141>"
+        && contains-str txt "<142>"
+        && contains-str txt "<143>"
+        && contains-str txt "node1 svc[777]: e7"
+        && contains-str txt "<140>1 "
+        && contains-str txt " node1 svc 777 LOG1 - {\"fields\":{\"ms\":250,\"ok\":false},\"level\":\"warn\",\"message\":\"slow query\"}") in
+  let bad-udp = (case syslog-dial-udp "127.0.0.1" 0 LogLocal0 "app" of
+    Err (SyslogNetError NetInvalidArgument) -> True
+    _ -> False) in
+  let bad-udp2 = (case syslog-dial-udp "127.0.0.1" 70000 LogLocal0 "app" of
+    Err (SyslogNetError NetInvalidArgument) -> True
+    _ -> False) in
+  let udp-ok = (case syslog-dial-udp "127.0.0.1" {{udp_port}} LogLocal0 "udptest" of
+    Err _ -> False
+    Ok wu0 ->
+      let wu1 = syslog-with-pid 1234 (syslog-with-hostname "udphost" wu0) in
+      let a = syslog-info wu1 "udp-rfc3164-msg" in
+      let wu2 = syslog-with-msgid "U54" (syslog-with-format SyslogRfc5424 wu1) in
+      let b = syslog-err wu2 "udp-rfc5424-msg" in
+      let c = syslog-emit-log-record wu2 Error "udp-log-bridge" (fields [("code", num 500)]) in
+      let d = syslog-close wu2 in
+      (case (a, b, c, d) of (Ok _, Ok _, Ok _, Ok _) -> True; _ -> False)) in
+  let tcp-ok = (case syslog-dial-tcp "127.0.0.1" {{tcp_port}} LogLocal2 "tcptest" of
+    Err _ -> False
+    Ok wt0 ->
+      let wt1 = syslog-with-pid 5678 (syslog-with-hostname "tcphost" wt0) in
+      let a = syslog-notice wt1 "tcp-first\nline" in
+      let wt2 = syslog-with-msgid "T54" (syslog-with-format SyslogRfc5424 wt1) in
+      let b = syslog-emit-log-record wt2 Info "tcp-started" (fields [("port", num 8080)]) in
+      let c = syslog-close wt2 in
+      let after-close = (case syslog-info wt2 "should-fail" of
+        Err SyslogClosed -> True
+        _ -> False) in
+      (case (a, b, c) of (Ok _, Ok _, Ok _) -> after-close; _ -> False)) in
+  if not sink-ok then 10
+  else if not bad-udp then 11
+  else if not bad-udp2 then 12
+  else if not udp-ok then 13
+  else if not tcp-ok then 14
+  else 0

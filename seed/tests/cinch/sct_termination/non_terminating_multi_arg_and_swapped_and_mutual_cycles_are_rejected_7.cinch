@@ -1,0 +1,5 @@
+spec bad-div: Nat -> Nat
+bad-div n = bad-div (n / 2)
+
+main: Int
+main = 0

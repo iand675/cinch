@@ -1,0 +1,12 @@
+
+not: Bool -> Bool
+not x = x
+
+loop-bad-not: Nat -> Nat
+loop-bad-not n =
+  if not (n == 0)
+  then loop-bad-not (n / 2)
+  else 0
+
+main: Int
+main = 0

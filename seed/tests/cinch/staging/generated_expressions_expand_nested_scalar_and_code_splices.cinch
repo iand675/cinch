@@ -1,0 +1,10 @@
+stage n: Int
+stage n = 40
+stage small: Code Int
+stage small = [| 2 |]
+generate do
+  emit (quoteDecls where
+    answer: Int
+    answer = let x = $(quoteInt n) in if True then x + $(small) else 0)
+main: Int
+main = answer

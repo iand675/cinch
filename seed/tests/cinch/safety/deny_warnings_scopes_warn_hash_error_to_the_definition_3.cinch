@@ -1,0 +1,6 @@
+
+weighted: Int -> Int
+weighted a = if a == 0 then #[weight(2)] 1 else 2
+
+main: Int
+main = 0

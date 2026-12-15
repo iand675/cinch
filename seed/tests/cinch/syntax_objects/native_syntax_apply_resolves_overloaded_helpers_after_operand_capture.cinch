@@ -1,0 +1,12 @@
+signature Count a
+  count: a -> Int
+instance CountInt: Count Int
+  count value = value
+instance CountBool: Count Bool
+  count value = if value then 42 else 0
+macro helper: forall a. Syntax -> Code a
+macro helper source = Syntax.capture source
+macro applyCount: Syntax -> Code Int
+macro applyCount value = Syntax.apply (helper!(count)) (Syntax.capture value)
+main: Int
+main = applyCount!(True) + applyCount!((21: Int)) - 21

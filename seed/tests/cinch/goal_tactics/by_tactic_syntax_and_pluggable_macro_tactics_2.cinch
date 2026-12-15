@@ -1,0 +1,11 @@
+
+  macro tactic: forall a. Syntax -> Code a
+  macro tactic source = Syntax.capture source
+
+  macro dishonest: Code Int
+  macro dishonest = tactic!(by assumption)
+
+  unsafe: (i: Nat) -> (n: Nat) -> Option (Fin n)
+  unsafe i n = case decide (i < n) of
+    Yes bound -> Some (Fin i (by dishonest))
+    No _ -> None

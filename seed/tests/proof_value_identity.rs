@@ -49,20 +49,8 @@ fn quantified_proposition_domains_keep_their_declared_kind() {
 #[test]
 fn quantified_evidence_constructors_execute_with_erased_fields() {
     let cases = [
-        r#"wrap: forall (p: Prop). (h: p) -> Dec p
-wrap h = Yes h
-main: Int
-main = case decide (1 < 2) of
-  Yes h -> case wrap h of Yes _ -> 0; No _ -> 1
-  No _ -> 2
-"#,
-        r#"reject: forall (p: Prop). (h: Not p) -> Dec p
-reject h = No h
-main: Int
-main = case decide (2 < 1) of
-  Yes _ -> 2
-  No h -> case reject h of Yes _ -> 1; No _ -> 0
-"#,
+        common::cinch_corpus::source("proof_value_identity", "quantified_evidence_constructors_execute_with_erased_fields"),
+        common::cinch_corpus::source("proof_value_identity", "quantified_evidence_constructors_execute_with_erased_fields_2"),
     ];
     for source in cases {
         assert_eq!(run_source(source).expect("compile quantified erased evidence"), 0);
@@ -98,27 +86,9 @@ fn logical_literals_keep_proof_and_boolean_carriers_distinct() {
 #[test]
 fn literal_decisions_execute_with_erased_evidence_and_compound_truth_tables() {
     let cases = [
-        r#"wrap: (h: True) -> Dec True
-wrap h = Yes h
-main: Int
-main = case decide True of
-  Yes h -> case wrap h of Yes _ -> 0; No _ -> 1
-  No _ -> 2
-"#,
-        r#"reject: (h: Not False) -> Dec False
-reject h = No h
-main: Int
-main = case decide False of
-  Yes _ -> 2
-  No h -> case reject h of Yes _ -> 1; No _ -> 0
-"#,
-        r#"main: Int
-main = case decide (True && False) of
-  Yes _ -> 1
-  No _ -> case decide (False || True) of
-    Yes _ -> case decide (Not False) of Yes _ -> 0; No _ -> 3
-    No _ -> 2
-"#,
+        common::cinch_corpus::source("proof_value_identity", "literal_decisions_execute_with_erased_evidence_and_compound_truth_tables"),
+        common::cinch_corpus::source("proof_value_identity", "literal_decisions_execute_with_erased_evidence_and_compound_truth_tables_2"),
+        common::cinch_corpus::source("proof_value_identity", "literal_decisions_execute_with_erased_evidence_and_compound_truth_tables_3"),
     ];
     for source in cases {
         assert_eq!(run_source(source).expect("compile logical literal decisions"), 0);

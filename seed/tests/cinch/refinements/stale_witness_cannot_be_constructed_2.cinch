@@ -1,0 +1,11 @@
+-- expect: check
+type Small = { n: Nat | n < 5 }
+
+prog: forall region. Mut region Nat -> Option Small
+prog m =
+  case decide (copyOut m < 5) of
+    Yes w -> Some (Small (copyOut m) w)
+    No _ -> None
+
+main: Int
+main = 0

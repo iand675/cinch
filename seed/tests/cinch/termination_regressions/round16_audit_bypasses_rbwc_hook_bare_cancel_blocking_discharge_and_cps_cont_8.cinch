@@ -1,0 +1,28 @@
+{{common}}
+#[diverges]
+safe-top: forall (r: Region). Unit -> [Cancel r] Int
+safe-top _ = if poll-cancel () then 0 else safe-top ()
+
+#[diverges]
+safe-local: forall (r: Region). Unit -> [Cancel r] Int
+safe-local _ =
+  letrec loop u = (if poll-cancel () then 0 else loop u)
+  in loop ()
+
+#[diverges]
+safe-rbwc-before-rec: forall (r: Region). Runtime r => Unit -> [IO r, Async r, Cancel r] Int
+safe-rbwc-before-rec _ =
+  let x = run-blocking-with-cancel () (raw-block 1) in
+  if x == 0 then 0 else safe-rbwc-before-rec ()
+
+safe-hook: Unit -> Unit
+safe-hook _ = ()
+
+main: [IO r] Int
+main =
+  let _ = with-background (let _ = run-blocking-with-cancel (safe-hook ()) (raw-block 1) in ()) 0 in
+  let _ = timeout 10 (safe-top ()) in
+  let _ = timeout 10 (safe-local ()) in
+  case timeout 10 (safe-rbwc-before-rec ()) of
+    None -> 0
+    Some x -> x

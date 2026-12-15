@@ -1,0 +1,9 @@
+import data/bytes
+import data/bytes/build
+import data/machine
+import data/string
+
+main: Unit -> Int
+main unit =
+  let out = bytes-repeat 18446744073709551615 (string-to-bytes "ab") in
+  if eq-i64 (bytes-len-i64 out) 0 then 0 else 1

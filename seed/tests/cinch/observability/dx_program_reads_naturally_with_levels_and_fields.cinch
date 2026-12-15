@@ -1,0 +1,24 @@
+  import effect/log (log, metric, info, debug, warn, counter, gauge, histogram, no-fields, fields, num, str, arr, log-record, metric-record)
+  import effect/trace (span, end-span, end-marker, span-scope)
+  import text/json (canonical-json)
+  import data/json
+  import data/string
+
+  main: [IO r] Int
+  main = {{COLLECTORS}}
+    case handle
+        (handle
+          (do
+            log info "server.started" (fields [("port", num 8080)])
+            span "http.request" (fields [("method", str "GET")])
+            log debug "auth.cache-hit" (fields [("user", str "u-42")])
+            span "db.query" (fields [("table", str "users")])
+            metric counter "db.rows" 42 no-fields
+            metric gauge "db.pool" 7 no-fields
+            metric histogram "db.latency-ms" 12 no-fields
+            end-span "db.query"
+            log warn "slow.client" (fields [("wait-ms", num 240)]))
+          with collect-logs)
+        with collect-spans of
+      records -> case ioWrite (string-to-bytes (string-concat (canonical-json (arr records)) "\n")) of
+        w -> 0

@@ -1,0 +1,9 @@
+data Hooks
+  | Hooks: (I64 -> I64) -> (I64 -> I64) -> Hooks
+default-hooks: Hooks
+default-hooks = Hooks (\x -> wrapping-add-i64 x 1) (\x -> x)
+run: Hooks -> I64 -> I64 -> I64
+run h i acc = if i == 0 then acc else case h of
+  Hooks before after -> run h (wrapping-sub-i64 i 1) (after (before acc))
+main: Int
+main = int-from-i64 (wrapping-sub-i64 (run default-hooks 1000 42) 1000)

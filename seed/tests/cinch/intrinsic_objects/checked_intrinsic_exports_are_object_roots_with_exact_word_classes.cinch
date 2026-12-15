@@ -1,0 +1,8 @@
+export compare, negate, successor
+prim successor: U32 -> U32
+  llvm {
+    %next = add i32 %0, 1
+    ret i32 %next
+  }
+foreign import ccall "cinch.runtime.bytesCompare" compare: Bytes -> Bytes -> I64
+foreign import ccall "cinch.runtime.intNeg" negate: Int -> Int

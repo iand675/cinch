@@ -1,0 +1,4 @@
+
+opaque type H: Type
+f: Unit -> H
+f _ = H

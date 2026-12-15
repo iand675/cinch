@@ -28,63 +28,21 @@ fn run(name: &str, checks: Vec<String>) {
     run_with_profile(name, checks, None);
 }
 
-const HEX_CHECKS: &str = r#"  hex-is: String -> Bytes -> Bool
-  hex-is s expected = case hex-decode s of
-    Err _ -> False
-    Ok b -> bytes-equal b expected
-"#;
+fn hex_checks_src() -> &'static str {
+    common::cinch_corpus::source("lib_go_stdlib", "hex_checks")
+}
 
-const BASE32_CHECKS: &str = r#"  base32-is: Base32Alphabet -> String -> Bytes -> Bool
-  base32-is alphabet s expected = case base32-decode alphabet s of
-    Err _ -> False
-    Ok b -> bytes-equal b expected
+fn base32_checks_src() -> &'static str {
+    common::cinch_corpus::source("lib_go_stdlib", "base32_checks")
+}
 
-  raw-is: Base32Alphabet -> String -> Bytes -> Bool
-  raw-is alphabet s expected = case base32-raw-decode alphabet s of
-    Err _ -> False
-    Ok b -> bytes-equal b expected
-"#;
+fn fixed_width_checks_src() -> &'static str {
+    common::cinch_corpus::source("lib_go_stdlib", "fixed_width_checks")
+}
 
-const FIXED_WIDTH_CHECKS: &str = r#"  read16-is: ByteOrder -> Bytes -> Nat -> U16 -> Bool
-  read16-is order b pos expected = case binary-read-u16 order b pos of
-    Err _ -> False
-    Ok x -> eq-u16 x expected
-
-  read32-is: ByteOrder -> Bytes -> Nat -> U32 -> Bool
-  read32-is order b pos expected = case binary-read-u32 order b pos of
-    Err _ -> False
-    Ok x -> eq-u32 x expected
-
-  read64-is: ByteOrder -> Bytes -> Nat -> U64 -> Bool
-  read64-is order b pos expected = case binary-read-u64 order b pos of
-    Err _ -> False
-    Ok x -> eq-u64 x expected
-
-  put-ok: Bool
-  put-ok =
-    let b = bytes-new 6 in
-    case binary-put-u32 BigEndian b 1 0x12345678 of
-      Err _ -> False
-      Ok _ -> bytes-equal b (bytes-from-list (Cons 0 (Cons 18 (Cons 52 (Cons 86 (Cons 120 (Cons 0 Nil)))))))
-
-  put-atomic: Bool
-  put-atomic =
-    let b = bytes-from-list (Cons 1 (Cons 2 (Cons 3 Nil))) in
-    case binary-put-u32 LittleEndian b 0 0xFFFFFFFF of
-      Err UnexpectedBinaryEnd -> bytes-equal b (bytes-from-list (Cons 1 (Cons 2 (Cons 3 Nil))))
-      _ -> False
-"#;
-
-const VARINT_CHECKS: &str = r#"  uvarint-is: Bytes -> Nat -> U64 -> Nat -> Bool
-  uvarint-is b pos expected consumed = case binary-read-uvarint b pos of
-    Err _ -> False
-    Ok (x, n) -> eq-u64 x expected && n == consumed
-
-  varint-is: Bytes -> I64 -> Nat -> Bool
-  varint-is b expected consumed = case binary-read-varint b 0 of
-    Err _ -> False
-    Ok (x, n) -> eq-i64 x expected && n == consumed
-"#;
+fn varint_checks_src() -> &'static str {
+    common::cinch_corpus::source("lib_go_stdlib", "varint_checks")
+}
 
 /// Build a consumer under a selected instruction profile and inspect its IR.
 fn run_with_profile(name: &str, checks: Vec<String>, profile: Option<cinch::core::TargetProfile>) {
@@ -106,29 +64,17 @@ fn run_with_profile(name: &str, checks: Vec<String>, profile: Option<cinch::core
     )
     .unwrap();
     let (module, helpers, expected) = match name {
-        "fixed-width" => ("Text.Binary", FIXED_WIDTH_CHECKS, "@llvm.bswap.i64"),
-        "varints" => ("Text.Binary", VARINT_CHECKS, "lshr i64"),
-        "hex" => ("Text.Hex", HEX_CHECKS, "shufflevector <16 x i8>"),
-        "base32" => ("Text.Base32", BASE32_CHECKS, "icmp ugt <16 x i8>"),
-        "base32-long-prefix-tails" => ("Text.Base32", BASE32_CHECKS, "icmp ult <16 x i8>"),
+        "fixed-width" => ("Text.Binary", fixed_width_checks_src(), "@llvm.bswap.i64"),
+        "varints" => ("Text.Binary", varint_checks_src(), "lshr i64"),
+        "hex" => ("Text.Hex", hex_checks_src(), "shufflevector <16 x i8>"),
+        "base32" => ("Text.Base32", base32_checks_src(), "icmp ugt <16 x i8>"),
+        "base32-long-prefix-tails" => ("Text.Base32", base32_checks_src(), "icmp ult <16 x i8>"),
         "checksums" | "checksums-portable" => ("Text.Checksum", "", "load i128"),
         "fnv" => ("Text.Fnv", "", "mul i64"),
         _ => panic!("unknown consumer {name}"),
     };
     let mut source = format!("import {module}\n");
-    source.push_str(r#"  import data/bool
-  import data/bytes
-  import data/char
-  import data/list
-  import data/machine
-  import data/nat
-  import data/result
-  import data/string
-
-  bytes-equal: Bytes -> Bytes -> Bool
-  bytes-equal a b = eq-i64 (bytes-compare a b) 0
-
-"#);
+    source.push_str(common::cinch_corpus::source("lib_go_stdlib", "run_with_profile"));
     source.push_str(helpers);
     // Bound the depth of each expression without creating two globals for every vector.
     const CHUNK: usize = 8;
@@ -285,37 +231,7 @@ fn inline_kernels_compile_for_portable_arm_crc_and_big_endian_targets() {
         include_str!("../prelude/text/hex.cinch"),
         include_str!("../prelude/text/base32.cinch"),
         include_str!("../prelude/text/fnv.cinch"),
-        r#"-- | Root public checksum, hex, base32 and FNV workers in portable foreign objects.
-import data/bool
-import data/bytes
-import data/machine
-import data/string
-import text/adler32 as Adler
-import text/crc64 as Crc64
-import text/checksum as Checksum
-import text/hex
-import text/base32
-import text/fnv
-
--- | Exercise Adler-32, slicing-by-4 CRC-32, CRC-64 tables, SIMD hex/base32 and FNV-64.
-main: Int
-main =
-  let input = bytes-new 32 in
-  let a = Adler/adler32-sum input in
-  let c-ieee = Checksum/crc32-sum input in
-  let c-cast = Checksum/crc32-with Checksum/crc32-castagnoli input in
-  let c-koop = Checksum/crc32-with Checksum/crc32-koopman input in
-  let c-custom = Checksum/crc32-with 0x12345678 input in
-  let t = Crc64/crc64-table Crc64/crc64-iso in
-  let c64 = Crc64/crc64-table-sum t input in
-  let c64-short = Crc64/crc64-sum Crc64/crc64-ecma input in
-  let h = hex-encode input in
-  let b32 = base32-encode Base32Standard input in
-  let f = fnv64 input in
-  let mix32 = bit-xor-u32 (bit-xor-u32 a c-ieee) (bit-xor-u32 (bit-xor-u32 c-cast c-koop) c-custom) in
-  let mix64 = bit-xor-u64 (bit-xor-u64 c64 c64-short) f in
-  if ne-u32 mix32 0 && ne-u64 mix64 0 && not (h == b32) then 0 else 1
-"#,
+        common::cinch_corpus::source("lib_go_stdlib", "inline_kernels_compile_for_portable_arm_crc_and_big_endian_targets"),
     ]
     .join("\n");
     let dir = tempfile::tempdir().unwrap();

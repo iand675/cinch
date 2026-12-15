@@ -1,0 +1,13 @@
+-- expect: run 0
+import data/non-empty
+
+f: List Int -> Int
+f xs = length xs
+
+g: NonEmpty Int -> Int
+g ne = f (unrefine ne)
+
+main: Int
+main = case non-empty (Cons (1: Int) (Cons 2 Nil)) of
+  None -> 1
+  Some ne -> if g ne == 2 then 0 else 2

@@ -1,0 +1,22 @@
+{{HELPERS}}
+  -- Gap in (4/3, 3/2) has no integer solution -> ex falso discharges f a == f b.
+  proof gap-no-int-cc: (x: Int) -> (a: Nat) -> (b: Nat) -> (h1: 2 * x <= 3) -> (h2: 3 * x >= 4) -> f a == f b
+  gap-no-int-cc x a b h1 h2 = by grind
+
+  -- 4-corner-cut unit square requires IntSplit + GcdCut -> ex falso discharges f a == f b.
+  proof unit-square-int-split-cc: (x: Int) -> (y: Int) -> (a: Nat) -> (b: Nat)
+    -> (h1: 3 * x + 2 * y >= 1)
+    -> (h2: 2 * x + 3 * y <= 4)
+    -> (h3: 3 * x - 2 * y <= 2)
+    -> (h4: 2 * y - 3 * x <= 1)
+    -> (hx0: 0 <= x) -> (hx1: x <= 1)
+    -> (hy0: 0 <= y) -> (hy1: y <= 1)
+    -> f a == f b
+  unit-square-int-split-cc x y a b h1 h2 h3 h4 hx0 hx1 hy0 hy1 = by grind
+
+  -- CC rewrites f b -> f a, exposing Frobenius impossibility 3 * f a + 5 * g a == 7 over Nat (IntSplit).
+  proof cc-frobenius-int-split: (a: Nat) -> (b: Nat) -> (c: Nat) -> (d: Nat)
+    -> (h1: a == b)
+    -> (h2: 3 * f a + 5 * g b == 7)
+    -> h c == h d
+  cc-frobenius-int-split a b c d h1 h2 = by grind

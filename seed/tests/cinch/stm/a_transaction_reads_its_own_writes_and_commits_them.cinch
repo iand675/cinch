@@ -1,0 +1,26 @@
+
+import effect/stm
+import data/list
+
+step: (seq: StmSequencing) => TVar Nat -> TVar (List Nat) -> STM Nat
+step n xs = do
+  a <- tvar-read n
+  _ <- tvar-write n (a + 1)
+  b <- tvar-read n
+  _ <- tvar-write n (b + 1)
+  _ <- tvar-modify xs (\l -> Cons b l)
+  l <- tvar-read xs
+  old <- tvar-swap n 100
+  pure (old + sum-list 0 l)
+
+#[diverges]
+main: [STM] Int
+main =
+  let n = tvar-new-io (40: Nat) in
+  let xs = tvar-new-io [1, 2, 3] in
+  let r = atomically (step n xs) in
+  if r == 89 then
+    (if tvar-read-io n == 100 then
+      (if sum-list 0 (tvar-read-io xs) == 47 then 0 else 3)
+     else 2)
+  else 1

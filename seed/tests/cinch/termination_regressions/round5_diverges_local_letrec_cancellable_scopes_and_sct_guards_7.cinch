@@ -1,0 +1,13 @@
+
+named instance FakeEq: Eq Nat
+  (==) _ _ = False
+  (/=) _ _ = True
+
+loop-fake-eq: Nat -> Nat
+loop-fake-eq n =
+  if with (dict = FakeEq) in (n /= 0)
+  then loop-fake-eq (n / 2)
+  else 0
+
+main: Int
+main = 0

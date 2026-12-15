@@ -1,0 +1,7 @@
+
+step: Nat -> Nat
+step n = n + 1
+twice: Nat -> Nat
+twice n = step (step n)
+main: Int
+main = if twice 40 == 42 then 0 else 1

@@ -1,0 +1,8 @@
+effect Answer
+  answer: [Answer] Int
+macro function: Name -> Syntax -> Code (Unit -> Int)
+macro function name body = let binding = Syntax.newBinding name in Syntax.lambda binding (Syntax.captureUnder binding body)
+main: Int
+main = function!(unit, handle answer unit with (handler Answer
+  return value -> value
+  answer value resume next -> next 42)) ()

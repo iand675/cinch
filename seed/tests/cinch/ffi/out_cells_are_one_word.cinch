@@ -1,0 +1,6 @@
+
+#[repr(C)]
+data P = {
+  a: I32,
+}
+foreign import ccall "fix_fill" fill: Out P -> [Foreign Fix, IO] Unit

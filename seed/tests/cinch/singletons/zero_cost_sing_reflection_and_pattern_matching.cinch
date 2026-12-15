@@ -1,0 +1,77 @@
+import data/core
+import data/nat
+import data/sing
+import data/string
+
+data Layout
+  | RowMajor: Layout
+  | ColMajor: Layout
+
+-- Type family indexed by `Layout` to test branch refinement on `Sing l`!
+type family LayoutTag (l: Layout): Type {
+  LayoutTag RowMajor = Int;
+  LayoutTag ColMajor = String;
+
+}
+-- Direct pattern matching on `Sing l` (NO `SLayout` GADT!): refines `l` in each branch!
+layout-default: forall (l: Layout). Sing l -> LayoutTag l
+layout-default s = case s of
+  RowMajor -> 42
+  ColMajor -> "col"
+
+-- Direct pattern matching on `Sing (Cons h t)`: impossible `Nil` arm is statically refuted!
+sing-head: forall (h: Nat) (t: List Nat). Sing (Cons h t) -> Sing h
+sing-head s = case s of
+  Cons x _ -> x
+
+-- Direct recursive pattern matching on `Sing (xs :: List Nat)` with zero wrapper overhead!
+sing-len: forall (xs: List Nat). Sing xs -> Nat
+sing-len s = case s of
+  Nil -> 0
+  Cons _ rest -> 1 + sing-len rest
+
+-- Direct pattern matching on `Sing (b :: Bool)` refining a type family!
+type family BoolChoice (b: Bool): Type {
+  BoolChoice True = Int;
+  BoolChoice False = String;
+
+}
+pick-by-bool: forall (b: Bool). Sing b -> BoolChoice b
+pick-by-bool sb = case sb of
+  True -> 99
+  False -> "no"
+
+-- Direct pattern matching on `Sing (p :: (Nat, Bool))`!
+sing-fst: forall (a: Nat) (b: Bool). Sing (a, b) -> Sing a
+sing-fst sp = case sp of
+  (sa, _) -> sa
+
+-- Synthesizing `sing` from in-scope `Sing` witnesses!
+prepend-ten: forall (xs: List Nat). Sing xs -> Sing (Cons 10 xs)
+prepend-ten s = sing
+
+main: Int
+main =
+  let s-row  = (sing: Sing RowMajor)
+      s-col  = (sing: Sing ColMajor)
+      v-row  = layout-default s-row
+      v-col  = layout-default s-col
+      s-sh   = (sing: Sing (dims-append [2, 3] [4]))
+      h-sh   = sing-head s-sh
+      len-sh = sing-len s-sh
+      s-ext  = prepend-ten s-sh
+      b1     = pick-by-bool (sing: Sing True)
+      b2     = pick-by-bool (sing: Sing False)
+      p-fst  = sing-fst (sing: Sing (7, True))
+      s-str  = (sing: Sing "batch")
+  in if v-row == 42
+        && v-col == "col"
+        && from-sing h-sh == 2
+        && len-sh == 3
+        && from-sing (sing-head s-ext) == 10
+        && b1 == 99
+        && b2 == "no"
+        && from-sing p-fst == 7
+        && from-sing s-str == "batch"
+     then 0
+     else 1

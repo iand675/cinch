@@ -1,0 +1,8 @@
+data Ticket
+  | Ticket: Int -> Ticket
+ticket-value: Ticket -> Int
+ticket-value t = case t of
+  Ticket n -> n
+bump-ticket: Ticket -> Ticket
+bump-ticket t = case t of
+  Ticket n -> Ticket (n + 2)

@@ -1,0 +1,27 @@
+
+prim bump: I64 -> I64
+  llvm {
+    %r = add i64 %0, %1
+    ret i64 %r
+  }
+
+observe-span: Symbol -> [IO r] Unit
+observe-span m = case m of
+  _ -> ()
+
+meta rule wrap-prim = do
+  f <- package/meta/functions
+  guard (f.symbol == 'Main/bump)
+  insert (compiler/WrapFn {
+    target = 'Main/bump,
+    wrapper = 'Main/observe-span,
+    mode = 'Observe,
+    priority = 0,
+    exclusive = False,
+    scope = 'Package,
+    static_meta = DynSymbol 'Main/span,
+    span = f.span
+  })
+
+main: Int
+main = 0

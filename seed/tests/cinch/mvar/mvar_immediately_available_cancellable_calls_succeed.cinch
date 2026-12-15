@@ -1,0 +1,15 @@
+
+import effect/concurrent/mvar
+
+#[diverges]
+main: [MVar, Cancel r] Int
+main = do
+  m <- mvar-new (0: I64)
+  a <- mvar-read-or-cancel m
+  b <- mvar-swap-or-cancel m 5
+  c <- mvar-take-or-cancel m
+  filled <- mvar-put-or-cancel m 10
+  value <- mvar-take m
+  pure (case (a, b, c) of
+    (Some 0, Some 0, Some 5) -> if filled && value == 10 then 0 else 1
+    _ -> 2)

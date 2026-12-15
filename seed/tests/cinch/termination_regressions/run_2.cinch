@@ -1,0 +1,25 @@
+
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+apply-hof: forall a b (e: Row). (a -> [..e] b) -> a -> [..e] b
+apply-hof k x = k x
+
+run-bg: (Unit -> Unit) -> Int
+run-bg g = let _ = g () in 0
+
+noop: (Unit -> Unit) -> Int
+noop _ = 0
+
+signature Selector a
+  select-fn: forall b. a -> b -> b -> b
+
+instance Select_Unit: Selector Unit
+  select-fn _ _ b = b
+
+ret-sel: forall a. Selector a => a -> ((Unit -> Unit) -> Int) -> ((Unit -> Unit) -> Int) -> ((Unit -> Unit) -> Int)
+ret-sel x f1 f2 = select-fn x f1 f2
+
+main: [IO r] Int
+main = with-background (let _ = apply-hof (ret-sel () noop run-bg) (\() -> spin ()) in ()) 0

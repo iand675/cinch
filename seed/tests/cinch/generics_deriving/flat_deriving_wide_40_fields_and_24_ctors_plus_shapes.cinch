@@ -1,0 +1,51 @@
+
+import data/generic
+import text/show (show)
+
+-- A type with no constructors
+data Empty
+  deriving (Generic, Eq, Show)
+
+-- A record with no fields
+data UnitRec = {}
+  deriving (Generic, Eq, Show)
+
+-- 40 fields: one flat instance, no representation tree
+data Wide40 = { {{fields}} }
+  deriving (Generic, Eq, Show)
+
+-- 24 constructors
+data WideSum24
+{{sum_ctors}}  deriving (Generic, Eq, Show)
+
+-- The phantom `p` needs no instance
+data NoEq
+  | NoEq: NoEq
+
+data Tagged p a = { val: a }
+  deriving (Generic, Eq, Show)
+
+-- A recursive type
+data Tree a
+  | Leaf: Tree a
+  | Branch: Tree a -> a -> Tree a -> Tree a
+  deriving (Generic, Eq, Show)
+
+main: Int
+main =
+  let w1 = Wide40 { {{init_a}} } in
+  let w2 = Wide40 { {{init_a}} } in
+  let w3 = Wide40 { {{init_b}} } in
+  if not (w1 == w2) || w1 == w3 then 1
+  else if ctor-count (Proxy: Proxy WideSum24) /= 24 then 2
+  else if ctor-count (Proxy: Proxy Empty) /= 0 then 3
+  else if not (UnitRec {} == UnitRec {}) || show (UnitRec {}) /= "UnitRec {}" then 4
+  else if not (S23 77 "hi" == S23 77 "hi") || S23 77 "hi" == S23 77 "ho" || S24 == S21 then 5
+  else if show (S23 77 "hi") /= "(S23 77 hi)" || show S24 /= "S24" then 6
+  else if not ((Tagged { val = 5 }: Tagged NoEq Int) == (Tagged { val = 5 }: Tagged NoEq Int)) then 7
+  else if show (Tagged { val = 5 }: Tagged NoEq Int) /= "Tagged { val = 5 }" then 8
+  else
+    let tr = Branch (Branch Leaf 1 Leaf) 2 (Branch Leaf 3 Leaf) in
+    if not (tr == Branch (Branch Leaf 1 Leaf) 2 (Branch Leaf 3 Leaf)) || tr == Branch Leaf 2 Leaf then 9
+    else if show (Branch Leaf 1 Leaf) /= "(Branch Leaf 1 Leaf)" then 10
+    else 0

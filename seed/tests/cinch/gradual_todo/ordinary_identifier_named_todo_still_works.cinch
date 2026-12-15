@@ -1,0 +1,5 @@
+todo: Int -> Int
+todo x = x + 1
+
+main: Int
+main = todo 41 - 42

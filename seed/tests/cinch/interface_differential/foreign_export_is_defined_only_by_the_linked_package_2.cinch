@@ -1,0 +1,4 @@
+export identity64
+identity64: I64 -> I64
+identity64 x = x
+foreign export ccall "cinch_package_identity" identity64: I64 -> I64

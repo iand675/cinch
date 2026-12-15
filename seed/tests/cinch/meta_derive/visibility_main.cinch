@@ -1,0 +1,68 @@
+import Lib
+import crypto/des
+import meta/compiler (local, package, world)
+import meta/derive (has-instance)
+
+meta table Types = { scope: String, sym: Symbol, exported: Bool }
+meta table Fns = { scope: String, sym: Symbol }
+meta table Members = { scope: String, owner: Symbol, name: String }
+meta table Insts = { scope: String, sym: Symbol, head: Symbol }
+meta table Has = { ty: Symbol, has: Bool }
+
+data MainType
+  | MainType
+
+named instance Twin: Describe MainType
+  describe _ = 4
+
+meta rule types-package = do
+  t <- package/meta/types
+  guard (t.name == "Pub" || t.name == "Abs" || t.name == "Rec" || t.name == "Hidden" || t.name == "DesCipher" || t.name == "DesSchedule")
+  insert Types { scope = "package", sym = t.symbol, exported = t.is_exported }
+
+meta rule types-world = do
+  t <- world/meta/types
+  guard (t.name == "Pub" || t.name == "Abs" || t.name == "Rec" || t.name == "Hidden" || t.name == "DesCipher" || t.name == "DesSchedule")
+  insert Types { scope = "world", sym = t.symbol, exported = t.is_exported }
+
+meta rule fns-package = do
+  f <- package/meta/functions
+  guard (f.name == "lib-pub" || f.name == "lib-priv")
+  insert Fns { scope = "package", sym = f.symbol }
+
+meta rule fns-world = do
+  f <- world/meta/functions
+  guard (f.name == "lib-pub" || f.name == "lib-priv")
+  insert Fns { scope = "world", sym = f.symbol }
+
+meta rule fields-package = do
+  f <- package/meta/fields
+  guard (f.owner == 'Lib/Rec || f.owner == 'Lib/Hidden)
+  insert Members { scope = "package", owner = f.owner, name = f.name }
+
+meta rule fields-world = do
+  f <- world/meta/fields
+  guard (f.owner == 'Lib/Rec || f.owner == 'Lib/Hidden)
+  insert Members { scope = "world", owner = f.owner, name = f.name }
+
+meta rule ctors-package = do
+  c <- package/meta/ctors
+  guard (c.owner == 'Lib/Pub || c.owner == 'Lib/Abs)
+  insert Members { scope = "package", owner = c.owner, name = c.name }
+
+meta rule insts-package = do
+  i <- package/meta/instances
+  guard (i.signature == 'Lib/Describe)
+  insert Insts { scope = "package", sym = i.symbol, head = i.head_ctor }
+
+meta rule insts-world = do
+  i <- world/meta/source-instances
+  guard (i.signature == 'Lib/Describe)
+  insert Insts { scope = "world", sym = i.symbol, head = i.head_ctor }
+
+meta rule has = do
+  t <- local/meta/types
+  insert Has { ty = 'Lib/Hidden, has = has-instance package 'Lib/Describe 'Lib/Hidden }
+
+main: Int
+main = lib-pub

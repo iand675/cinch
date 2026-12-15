@@ -1,0 +1,24 @@
+module Helper
+  import data/core
+  export mul-pair
+  foreign import ccall "cinch.runtime.arrayZipBinopI32" zip-i32: Array I32 -> Array I32 -> I64 -> Option (Array I32)
+  mul-pair: Array I32 -> Array I32 -> Option (Array I32)
+  mul-pair a b = zip-i32 a b 2
+
+module main
+  import data/core
+  import Helper
+  foreign import ccall "cinch.runtime.arrayFromListI32" from-i32s: List I32 -> Array I32
+  foreign import ccall "cinch.runtime.arrayReduceI32" reduce-i32: Array I32 -> I64 -> I32
+  foreign import ccall "cinch.runtime.arrayTabulateI32" tab-i32: Nat -> (Nat -> I32) -> Array I32
+  foreign import ccall "cinch.runtime.arrayLen" arr-len: forall a. Array a -> Nat
+  main: Int
+  main =
+    let xs = from-i32s (Cons (2: I32) (Cons (3: I32) (Cons (4: I32) Nil))) in
+    let ys = from-i32s (Cons (5: I32) (Cons (6: I32) (Cons (7: I32) Nil))) in
+    let zs = tab-i32 4 (\i -> (3: I32)) in
+    let dot = case mul-pair xs ys of
+          Some prods -> reduce-i32 prods 0
+          None -> (0: I32) in
+    let zsum = reduce-i32 zs 0 in
+    if dot == (56: I32) && zsum == (12: I32) && arr-len zs == 4 then 0 else 1

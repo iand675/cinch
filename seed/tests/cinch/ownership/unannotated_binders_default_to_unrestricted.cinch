@@ -1,0 +1,9 @@
+
+twice: Nat -> Nat
+twice x = x + x
+
+applyTwice: (Nat -> Nat) -> Nat -> Nat
+applyTwice f x = f (f x)
+
+main: Int
+main = if applyTwice twice 2 == 8 then 0 else 1

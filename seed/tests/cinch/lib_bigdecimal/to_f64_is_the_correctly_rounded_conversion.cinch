@@ -1,0 +1,18 @@
+  main: Int
+  main =
+    let half = div-f64 (i64-to-f64 1) (i64-to-f64 2) in
+    let eighth = div-f64 (i64-to-f64 1) (i64-to-f64 8) in
+    let three-tenths = div-f64 (i64-to-f64 3) (i64-to-f64 10) in
+    let tenth = div-f64 (i64-to-f64 1) (i64-to-f64 10) in
+    let two-tenths = div-f64 (i64-to-f64 2) (i64-to-f64 10) in
+    let quarter = div-f64 (i64-to-f64 1) (i64-to-f64 4) in
+    let billion = i64-to-f64 10000000000 in
+    let c1 = if feq-f64 (to-f64 (lit "0.5")) half then 0 else 1 in
+    let c2 = if feq-f64 (to-f64 (lit "0.125")) eighth then 0 else 2 in
+    let c3 = if feq-f64 (to-f64 (add (lit "0.1") (lit "0.2"))) three-tenths then 0 else 4 in
+    let c4 = if feq-f64 (add-f64 tenth two-tenths) three-tenths then 8 else 0 in
+    let c5 = if feq-f64 (to-f64 (lit "-0.25")) (neg-f64 quarter) then 0 else 16 in
+    let c6 = if feq-f64 (to-f64 (from-int 1000000000000000000000)) (mul-f64 (i64-to-f64 1000000000000000000) (i64-to-f64 1000)) then 0 else 32 in
+    let c7 = if feq-f64 (to-f64 (from-int 0)) (i64-to-f64 0) then 0 else 64 in
+    let c8 = if feq-f64 (to-f64 (lit "0.0000000001")) (div-f64 (i64-to-f64 1) billion) then 0 else 128 in
+    c1 + c2 + c3 + c4 + c5 + c6 + c7 + c8

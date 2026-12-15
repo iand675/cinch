@@ -1,0 +1,9 @@
+inspect: Envelope -> Int
+inspect row = row.payload
+generate do
+  emit (quoteDecls where
+    data Envelope = {
+      payload: Int),
+    }
+main: Int
+main = inspect (Envelope {payload = 42})

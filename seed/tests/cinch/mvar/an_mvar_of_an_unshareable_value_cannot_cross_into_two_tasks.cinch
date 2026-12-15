@@ -1,0 +1,16 @@
+
+import effect/concurrent/mvar
+
+#[diverges]
+size: MVar Bytes -> [MVar] Nat
+size m = bytes-len (mvar-read m)
+
+#[diverges]
+work: forall r. MVar Bytes -> [Async r, Cancel r, MVar] Result LoadError (Nat, Nat)
+work m = withScope $ \s -> do
+  a <- spawn s (\() -> Ok (size m))
+  b <- spawn s (\() -> Ok (size m))
+  joinAllOrCancel s a b
+
+main: Int
+main = 0

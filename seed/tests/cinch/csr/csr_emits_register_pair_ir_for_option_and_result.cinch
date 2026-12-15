@@ -1,0 +1,24 @@
+find-even: Int -> Option Int
+find-even n =
+  if n <= 0 then None
+  else if n == 40 then Some n
+  else find-even (n - 1)
+
+check-rec: Int -> Result Int Int
+check-rec n =
+  if n < 0 then Err (0 - n)
+  else if n == 2 then Ok 2
+  else check-rec (n - 1)
+
+use-div: Int -> Int
+use-div a = case find-even a of
+  None -> 0
+  Some v -> v
+
+use-res: Int -> Int
+use-res n = case check-rec n of
+  Err e -> e
+  Ok v -> v
+
+main: Int
+main = use-div 45 + use-res 5

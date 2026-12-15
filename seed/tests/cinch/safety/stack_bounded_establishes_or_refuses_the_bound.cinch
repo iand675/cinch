@@ -1,0 +1,9 @@
+
+#[stack("bounded(xs)")]
+len: List Int -> Int
+len xs = case xs of
+  Nil -> 0
+  Cons x rest -> 1 + len rest
+
+main: Int
+main = 0

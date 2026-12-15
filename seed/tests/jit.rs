@@ -1,5 +1,7 @@
 #![cfg(feature = "jit")]
 
+mod common;
+
 use std::process::Command;
 
 #[test]
@@ -46,23 +48,7 @@ fn native_jit_runs_and_recovers_after_an_edit() {
     }
 
     let program = |status| {
-        format!(
-            r#"import data/list
-import data/result
-import effect/process
-check-word: String -> Int
-check-word word = if word == "two words" then {status} else 98
-main: [IO r] Int
-main = case process-args () of
-  Ok (Cons first (Cons second Nil)) ->
-    if second == "--literal" then
-      case map check-word (Cons first Nil) of
-        Cons result Nil -> result
-        other -> 97
-    else 98
-  other -> 99
-"#
-        )
+        common::cinch_corpus::fill(&common::cinch_corpus::source("jit", "native_jit_runs_and_recovers_after_an_edit"), &[("status", &(status).to_string())])
     };
     fs::write(&source, program(17)).unwrap();
     let output = Command::new(command.get_program())

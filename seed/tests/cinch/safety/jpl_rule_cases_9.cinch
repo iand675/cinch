@@ -1,0 +1,4 @@
+
+#[max-complexity(20)]
+loose: Int -> Int
+loose x = x + 1

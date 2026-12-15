@@ -108,120 +108,7 @@ fn probe(decl: &str) -> String {
 /// The pseudo-terminal round trip, exit status, and named errors.
 #[test]
 fn pty_round_trip_exit_status_and_named_errors() {
-    let src = r#"
-
-import data/bytes
-import data/list
-import data/machine
-import data/nat
-import data/option
-import data/path
-import data/result
-import data/string
-import effect/pty
-
--- The transcript so far, exactly as long as what was read. A
--- pseudo-terminal echoes and may interleave, so the checks accumulate
--- and match the substring's presence, never an exact buffer. Each
--- read makes a fresh buffer sized to both parts, so every copy is in
--- bounds by the buffer's own length.
-data Transcript
-  | Transcript: Bytes -> Transcript
-
-append-bytes: Transcript -> Bytes -> Transcript
-append-bytes t bs = case t of
-  Transcript buf ->
-    let out = bytes-new (bytes-len buf + bytes-len bs) in
-    let u = bytes-copy-range out buf 0 0 (bytes-len buf) in
-    case bytes-copy-range out bs (bytes-len buf) 0 (bytes-len bs) of
-      _ -> Transcript out
-
-has-hi: Transcript -> Bool
-has-hi t = case t of
-  Transcript buf -> scan-hi buf 0
-
-scan-hi: Bytes -> Nat -> Bool
-scan-hi buf i = case i + 1 < bytes-len buf of
-  True -> case bytes-get buf i == 104 of
-    True -> case bytes-get buf (i + 1) == 105 of
-      True -> True
-      False -> scan-hi buf (i + 1)
-    False -> scan-hi buf (i + 1)
-  False -> False
-
--- Read until the transcript holds "hi" or the fuel runs out. The
--- handle is a `%1` parameter, so the loop threads the value the last
--- read returned; a read returns what one platform call produced (a
--- short read is legal).
-read-until: forall r. Pty %1 -> Transcript -> Nat -> [IO r] (Pty, Result PtyError Transcript)
-read-until p t fuel = case fuel == 0 of
-  True -> (p, Ok t)
-  False -> case pty-read p 512 of
-    (p1, Err e) -> (p1, Err e)
-    (p1, Ok bs) -> case has-hi (append-bytes t bs) of
-      True -> (p1, Ok (append-bytes t bs))
-      False -> read-until p1 (append-bytes t bs) (fuel - 1)
-
--- Open, size the window, spawn sh, write a command, read until "hi",
--- ask sh to exit, wait for its status, close, and the fabricated
--- handle word. Every operation hands the handle back, so each step
--- binds the pair the last one answered.
-check-round-trip: forall r. Path -> [IO r] Int
-check-round-trip sh = case pty-open () of
-  Err e -> 1
-  Ok p -> case pty-resize p 80 24 of
-    (p1, Err e) -> 2
-    (p1, Ok u) -> case pty-spawn p1 None (pty-command sh Nil) of
-      Err e -> 3
-      Ok sp -> case pty-write sp (string-to-bytes "echo hi\n") of
-        (sp1, Err e) -> 4
-        (sp1, Ok n) -> case n == 8 of
-          False -> 5
-          True -> case read-until sp1 (Transcript (bytes-new 0)) 64 of
-            (sp2, Err e) -> 6
-            (sp2, Ok t) -> case has-hi t of
-              False -> 7
-              True -> case pty-write sp2 (string-to-bytes "exit\n") of
-                (sp3, Err e) -> 8
-                (sp3, Ok n2) -> case pty-wait sp3 of
-                  (sp4, Err e) -> 9
-                  (sp4, Ok code) -> case code == 0 of
-                    False -> 10
-                    True -> case pty-close sp4 of
-                      Err e -> 11
-                      Ok u2 -> case pty-read (Pty 4096) 16 of
-                        (q, Ok b) -> 12
-                        (q, Err e2) -> case e2 of
-                          PtyInvalidArgument -> 0
-                          _ -> 13
-
--- A window size outside the u16 range is the named argument error, a
--- program that does not exist is the named not-found error (and the
--- failed spawn frees the handle, so the program has nothing left to
--- close), and a handle with no child refuses a wait.
-check-named: forall r. Path -> [IO r] Int
-check-named sh = case pty-open () of
-  Err e -> 32
-  Ok p -> case pty-resize p 70000 24 of
-    (p1, Ok u) -> 33
-    (p1, Err e) -> case e of
-      PtyInvalidArgument -> case pty-wait p1 of
-        (p2, Ok code) -> 34
-        (p2, Err e2) -> case e2 of
-          PtyInvalidArgument -> case pty-spawn p2 None (pty-command (path-from-string "/nonexistent/cinch-program") Nil) of
-            Ok q -> 35
-            Err e3 -> case e3 of
-              PtyNotFound -> 0
-              _ -> 36
-          _ -> 37
-      _ -> 38
-
-main: [IO r] Int
-main = let sh = path-from-string "/bin/sh" in
-  case check-round-trip sh of
-    c1 -> case check-named sh of
-      c2 -> c1 + c2
-"#;
+    let src = common::cinch_corpus::source("lib_pty", "pty_round_trip_exit_status_and_named_errors");
     expect_ok("pty-round-trip", src);
 }
 
@@ -236,11 +123,7 @@ fn pty_threaded_handle_discipline() {
     expect_refused(
         "pty-after-read",
         &probe(
-            r#"  misuse: forall r. Pty %1 -> [IO r] Result PtyError Bytes
-  misuse p = case pty-read p 16 of
-    (p1, Err e) -> Err e
-    (p1, Ok b) -> case pty-read p 16 of
-      (p2, r) -> r"#,
+            common::cinch_corpus::source("lib_pty", "pty_threaded_handle_discipline"),
         ),
         &["multiplicity %1", "must be used exactly once on every path"],
     );
@@ -248,12 +131,7 @@ fn pty_threaded_handle_discipline() {
     expect_refused(
         "pty-close-one-branch",
         &probe(
-            r#"  misuse: forall r. Bool -> Pty %1 -> [IO r] Result PtyError Nat
-  misuse b p = case b of
-    True -> case pty-close p of
-      Err e -> Err e
-      Ok u -> Ok 0
-    False -> Ok 0"#,
+            common::cinch_corpus::source("lib_pty", "pty_threaded_handle_discipline_2"),
         ),
         &["multiplicity %1", "unused on some path"],
     );
@@ -261,10 +139,7 @@ fn pty_threaded_handle_discipline() {
     expect_refused(
         "pty-double-close",
         &probe(
-            r#"  misuse: forall r. Pty %1 -> [IO r] Result PtyError Unit
-  misuse p = case pty-close p of
-    Err e -> Err e
-    Ok u -> pty-close p"#,
+            common::cinch_corpus::source("lib_pty", "pty_threaded_handle_discipline_3"),
         ),
         &["multiplicity %1", "must be used exactly once on every path"],
     );
@@ -274,10 +149,7 @@ fn pty_threaded_handle_discipline() {
     expect_checks(
         "pty-never-closed",
         &probe(
-            r#"  leaky: forall r. Nat -> [IO r] Result PtyError Nat
-  leaky n = case pty-open () of
-    Err e -> Err e
-    Ok p -> Ok n"#,
+            common::cinch_corpus::source("lib_pty", "pty_threaded_handle_discipline_4"),
         ),
     );
 }

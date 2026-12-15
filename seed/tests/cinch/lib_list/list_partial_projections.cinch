@@ -1,0 +1,41 @@
+
+  l3: List Nat
+  l3 = Cons 1 (Cons 2 (Cons 3 Nil))
+
+  l1: List Nat
+  l1 = Cons 7 Nil
+
+  nil: List Nat
+  nil = Nil
+
+  check1: Int
+  check1 = if eq-opt-nat (head l3) (Some 1) then 0 else 1
+
+  check2: Int
+  check2 = if eq-opt-nat (head nil) None then 0 else 2
+
+  check3: Int
+  check3 = if eq-opt-list-nat (tail l3) (Some (Cons 2 (Cons 3 Nil))) then 0 else 4
+
+  check4: Int
+  check4 = if eq-opt-list-nat (tail nil) None then 0 else 8
+
+  check5: Int
+  check5 = if eq-opt-nat (last l3) (Some 3) then 0 else 16
+
+  check6: Int
+  check6 = if eq-opt-nat (last nil) None then 0 else 32
+
+  check7: Int
+  check7 = if eq-opt-list-nat (init l3) (Some (Cons 1 (Cons 2 Nil))) then 0 else 64
+
+  check8: Int
+  check8 =
+    if eq-opt-list-nat (init nil) None then
+      if eq-opt-list-nat (init l1) None then
+        if eq-opt-list-nat (tail l1) (Some Nil) then 0 else 128
+      else 128
+    else 128
+
+  main: Int
+  main = check1 + check2 + check3 + check4 + check5 + check6 + check7 + check8

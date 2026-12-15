@@ -1,0 +1,5 @@
+import data/bytes (bytes-len, bytes-set, bytes-compare)
+keep: (a: Bytes) -> (b: Bytes) -> (h: Eq (bytes-compare a b) 0) -> Int
+keep a b h = 1
+proof relay: forall (p: Prop). (h: p) -> p
+relay h = h

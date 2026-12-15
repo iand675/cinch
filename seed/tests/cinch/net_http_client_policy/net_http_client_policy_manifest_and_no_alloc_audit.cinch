@@ -1,0 +1,35 @@
+
+import data/bool
+import data/machine
+import net/http/types
+import net/http/client/policy
+import net/http/v2/conn
+
+#[no-alloc]
+audit-policy-and-h2-client: H2Conn -> I64 -> I64 -> [MVar] U64
+audit-policy-and-h2-client conn buf tx =
+  let ip = ssrf-ipv4-from-octets 169 254 169 254 in
+  let b4 = ssrf-ipv4-is-blocked (ssrf-policy-default ()) ip in
+  let b6 = ssrf-ipv6-is-blocked (ssrf-policy-default ()) 0 (bit-or-u64 0x0000FFFF00000000 (u32-to-u64 ip)) in
+  let m1 = client-redirect-rewrite-method 303 method-code-post in
+  let d1 = client-redirect-drops-body 307 method-code-post in
+  let st = client-should-strip-known-header (redirect-policy-default ()) (eq-u32 0 1) hdr-authorization in
+  let rt = client-should-retry (retry-policy-default ()) method-code-post 503 (eq-u32 0 0) 0 in
+  let bk = client-retry-backoff-ns (retry-policy-default ()) 2 42 in
+  let rm = client-remaining-budget-ns 1000000 400000 200000 in
+  let dc = client-check-decompress-bounds (decompress-policy-default ()) 1024 4096 in
+  let pw = h2-conn-write-client-preface conn tx 0 256 in
+  let sid = h2-conn-next-client-stream-id conn in
+  let rq = h2-conn-send-request conn sid method-code-get buf 4 buf 8 buf 1 buf 0 buf 0 (eq-u32 0 0) tx 0 256 in
+  let dt = h2-conn-send-request-data conn sid buf 4 (eq-u32 0 0) tx 0 256 in
+  let f0 = if b4 then (1: U64) else 0 in
+  let f1 = if b6 then (1: U64) else 0 in
+  let f2 = if d1 then (1: U64) else 0 in
+  let f3 = if st then (1: U64) else 0 in
+  let f4 = if rt then (1: U64) else 0 in
+  let f5 = if dc then (1: U64) else 0 in
+  let fl = wrapping-add-u64 (wrapping-add-u64 (wrapping-add-u64 f0 f1) (wrapping-add-u64 f2 f3)) (wrapping-add-u64 f4 (wrapping-add-u64 f5 (u8-to-u64 m1))) in
+  wrapping-add-u64 fl (wrapping-add-u64 (wrapping-add-u64 bk rm) (u32-to-u64 (wrapping-add-u32 pw.wr-tx-pos (wrapping-add-u32 rq.wr-tx-pos dt.wr-tx-pos))))
+
+main: Int
+main = 0

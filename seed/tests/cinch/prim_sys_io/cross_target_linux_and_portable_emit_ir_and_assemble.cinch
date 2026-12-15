@@ -1,0 +1,37 @@
+
+import prim/sys/io
+
+main: [IO r] Int
+main = let _a = sys-io-uring-setup 32 0 in
+  let _b = sys-io-uring-enter 3 1 1 ioring-enter-getevents 0 0 in
+  let _c = sys-io-uring-register 3 ioring-register-buffers 0 0 in
+  let _d = sys-socket af-inet (bit-or-i64 sock-stream sock-nonblock) 0 in
+  let _e = sys-bind 3 0 16 in
+  let _f = sys-listen 3 128 in
+  let _g = sys-accept4 3 0 0 sock-nonblock in
+  let _h = sys-setsockopt 3 sol-socket so-reuseport 0 4 in
+  let _i = sys-getsockopt 3 sol-socket so-reuseport 0 0 in
+  let _j = sys-fcntl 3 f-getfl 0 in
+  let _k = sys-sendto 3 0 0 0 0 0 in
+  let _l = sys-recvfrom 3 0 0 0 0 0 in
+  let _m = sys-sendmsg 3 0 0 in
+  let _n = sys-recvmsg 3 0 0 in
+  let _o = sys-read 3 0 0 in
+  let _p = sys-write 3 0 0 in
+  let _q = sys-pread 3 0 0 0 in
+  let _r = sys-pwrite 3 0 0 0 in
+  let _s = sys-mmap 0 4096 (bit-or-i64 prot-read prot-write) (bit-or-i64 map-private map-anon) -1 0 in
+  let _t = sys-munmap 0 4096 in
+  let _u = sys-madvise 0 4096 madv-willneed in
+  let _v = sys-openat at-fdcwd 0 (bit-or-i64 o-rdwr o-direct) 420 in
+  let _w = sys-fallocate 3 0 0 4096 in
+  let _x = sys-fdatasync 3 in
+  let _y = sys-splice 3 0 4 0 4096 0 in
+  let _z = sys-sendfile 4 3 0 4096 in
+  let _e1 = sys-eventfd2 0 efd-nonblock in
+  let _e2 = sys-clock-gettime clock-monotonic 0 in
+  let _e3 = sys-epoll-create1 epoll-cloexec in
+  let _e4 = sys-epoll-ctl 3 epoll-ctl-add 4 0 in
+  let _e5 = sys-epoll-pwait 3 0 16 0 0 0 in
+  let _e6 = sys-close 3 in
+  0

@@ -1,0 +1,3 @@
+
+  remaining: Nat -> Nat -> Nat
+  remaining i n = if i < n then positive (n - i) else 0

@@ -1,0 +1,21 @@
+
+import data/machine
+import data/nat
+import effect/benchmark
+
+spin: Nat -> Nat -> Nat
+spin n acc = if n == 0 then acc else spin (n - 1) (acc + 1)
+
+main: [IO r] Int
+main = let t = benchmark-measure "trivial" (\() -> 7) in
+  case t of
+    (tr, tv) ->
+      let b = benchmark-measure "busy" (\() -> spin 500000 0) in
+      case b of
+        (br, bv) ->
+          let c1 = if tv == 7 then 0 else 1 in
+          let c2 = if bv == 500000 then 0 else 2 in
+          let c3 = if benchmark-elapsed-ns tr >= 0 then 0 else 4 in
+          let c4 = if benchmark-elapsed-ns br > 0 then 0 else 8 in
+          let c5 = if benchmark-elapsed-ns br > benchmark-elapsed-ns tr then 0 else 16 in
+          c1 + c2 + c3 + c4 + c5

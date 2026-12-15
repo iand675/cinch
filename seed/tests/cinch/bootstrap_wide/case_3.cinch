@@ -1,0 +1,21 @@
+  double: I128 -> I128
+  double x = plus x x
+  pick: Bool -> I128 -> I128 -> I128
+  pick flag a b = if flag then a else b
+  constant: Bool -> I128
+  constant flag = if flag then 36893488147419103232 else -1
+  classify: I128 -> Int
+  classify x = case x of
+    0 -> 0
+    18446744073709551616 -> 1
+    _ -> 2
+  rank: Int -> I128
+  rank n = case n of
+    0 -> 18446744073709551616
+    1 -> -18446744073709551616
+    _ -> 0
+  main: Int
+  main = if equal (double 9223372036854775808) 18446744073709551616 && classify (double 9223372036854775808) == 1
+    && classify 0 == 0 && classify 5 == 2 && equal (pick False 1 (pick True 2 3)) 2
+    && equal (constant True) 36893488147419103232 && equal (constant False) (-1)
+    && equal (plus (rank 0) (rank 1)) 0 && equal (rank 7) 0 && double 2 == 4 && double 2 /= 5 then 203 else 1

@@ -1,0 +1,20 @@
+{{SIZED_ASCII_PRELUDE}}
+  check1: Int
+  check1 = case to-sized-ascii (chars 150) of
+    None -> 1
+    Some s -> case decide (length (unrefine s) == 150) of
+      Yes _ -> 0
+      No _ -> 2
+
+  check2: Int
+  check2 = case to-sized-ascii (chars 50) of
+    None -> 0
+    Some _ -> 4
+
+  check3: Int
+  check3 = case to-sized-ascii (chars 250) of
+    None -> 0
+    Some _ -> 8
+
+  main: Int
+  main = check1 + check2 + check3

@@ -1,0 +1,10 @@
+-- | Print an argument marker and return the same value.
+mark: forall r. Nat -> [IO r] Nat
+mark n = let written = ioWrite (string-to-bytes (nat-to-string n)) in n
+-- | Perform an effect before returning one of two ordinary functions.
+choose: forall r. Nat -> [IO r] (Nat -> Nat)
+choose n = let written = ioWrite (string-to-bytes "F") in
+  if n == 1 then (\next -> n + next) else (\next -> n + next + 1)
+-- | The first marker precedes the function body; the excess argument follows that body.
+main: [IO r] Int
+main = let result = choose (mark 1) (mark 2) in if result == 3 then 0 else 1

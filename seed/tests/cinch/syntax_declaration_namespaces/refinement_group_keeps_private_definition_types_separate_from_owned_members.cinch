@@ -1,0 +1,19 @@
+module Builders
+  export family
+  type Small = { value: Nat | value < 5 }
+  stage family: Declarations
+  stage family = quoteDecls where {
+    type Local = { value: Nat | value < 7; }
+    captured: Small;
+    captured = Small 3 (decide (3 < 5));
+    owned: Local;
+    owned = Local 6 (decide (6 < 7)) }
+module main
+  import stage Builders
+  type Small = { value: Nat | value < 2 }
+  decide: Bool
+  decide = False
+  generate do
+    emit (Syntax.renameDeclarations (sym-to-name 'Local) (sym-to-name 'Bounded) family)
+  main: Int
+  main = if unrefine captured == 3 && unrefine owned == 6 then 42 else 0

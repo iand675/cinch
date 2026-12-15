@@ -1,0 +1,8 @@
+-- expect: run 0
+pos: Nat -> Nat -> Nat
+pos n d = case comparing (\v -> v) d 0 of
+  GT -> nat-div n d
+  _ -> 0
+
+main: Int
+main = if pos 10 2 == 5 && pos 10 0 == 0 then 0 else 1

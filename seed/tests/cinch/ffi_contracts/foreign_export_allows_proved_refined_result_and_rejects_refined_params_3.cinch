@@ -1,0 +1,5 @@
+
+take-pos: (x > 0) => (x: I64) -> I64
+take-pos x = x
+
+foreign export ccall "fix_take_pos" take-pos: (x > 0) => (x: I64) -> I64

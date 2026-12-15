@@ -1,0 +1,14 @@
+
+eq-probe: Int
+eq-probe =
+  if "abc" == "abc" then
+    if "abc" == "abd" then 2
+    else if "a" < "b" then
+      if "b" > "a" then
+        if string-compare "a" "a" == 0 then 0 else 5
+      else 4
+    else 3
+  else 1
+
+main: Int
+main = eq-probe

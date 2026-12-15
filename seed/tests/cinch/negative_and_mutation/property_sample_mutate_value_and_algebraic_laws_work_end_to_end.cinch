@@ -1,0 +1,63 @@
+
+
+import algebra/commutative
+import algebra/semigroup
+import data/bool
+import data/finite
+import data/list
+import data/machine hiding (Finite)
+import data/nat
+import data/option
+import data/result
+import effect/test/property
+import relation/eq
+
+-- User-defined finite ADT: 2-element non-commutative tag pair
+data PairTag
+  | MkPairTag: U8 -> U8 -> PairTag
+
+pair-tag-eq: PairTag -> PairTag -> Bool
+pair-tag-eq a b = case (a, b) of
+  (MkPairTag a1 a2, MkPairTag b1 b2) -> eq-u8 a1 b1 && eq-u8 a2 b2
+
+instance Eq_PairTag: Eq PairTag
+  (==) = pair-tag-eq
+  (/=) a b = not (pair-tag-eq a b)
+
+instance Sample_PairTag: Sample PairTag
+  sample = gen-map (\p -> case p of (x, y) -> MkPairTag x y) (gen-pair gen-u8 gen-u8)
+
+-- Non-commutative but associative semigroup operation: keep left's first, right's second
+combine-non-comm: PairTag -> PairTag -> PairTag
+combine-non-comm a b = case (a, b) of
+  (MkPairTag a1 _, MkPairTag _ b2) -> MkPairTag a1 b2
+
+-- Commutative & associative operation: bitwise OR componentwise (also idempotent!)
+combine-comm-idem: PairTag -> PairTag -> PairTag
+combine-comm-idem a b = case (a, b) of
+  (MkPairTag a1 a2, MkPairTag b1 b2) -> MkPairTag (bit-or-u8 a1 b1) (bit-or-u8 a2 b2)
+
+instance Semigroup_PairTag: Semigroup PairTag
+  (<>) = combine-comm-idem
+
+instance Commutative_PairTag: Commutative PairTag
+  comm-witness _ = ()
+
+instance Idempotent_PairTag: Idempotent PairTag
+  idempotent-witness _ = ()
+
+main: Unit -> Int
+main _ =
+  -- 1. Commutative & associative & idempotent op passes all three law checks
+  let ok1 = case prop-check-assoc combine-comm-idem of Ok _ -> True; Err _ -> False in
+  let ok2 = case prop-check-comm combine-comm-idem of Ok _ -> True; Err _ -> False in
+  let ok3 = case prop-check-idempotent combine-comm-idem of Ok _ -> True; Err _ -> False in
+  -- 2. Non-commutative op passes assoc & idempotent, FAILS commutativity with shrunk counterexample!
+  let ok4 = case prop-check-assoc combine-non-comm of Ok _ -> True; Err _ -> False in
+  let ok5 = case prop-check-comm combine-non-comm of Err failure -> prop-failure-shrinks failure > 0 && (case prop-failure-shrunk failure of (a, b) -> not (pair-tag-eq (combine-non-comm a b) (combine-non-comm b a))); Ok _ -> False in
+  -- 3. MutateValue perturbations on U8 & Bool
+  let ok6 = case perturb (0: U8) of Cons _ _ -> True; Nil -> False in
+  let ok7 = case prop-check-perturbed (\b -> not (not b) == b) of Ok _ -> True; Err _ -> False in
+  -- 4. Round-trip property check
+  let ok8 = case prop-check-roundtrip (\x -> wrapping-add-u8 x 1) (\y -> Some (wrapping-sub-u8 y 1)) of Ok _ -> True; Err _ -> False in
+  if ok1 && ok2 && ok3 && ok4 && ok5 && ok6 && ok7 && ok8 then 0 else 1

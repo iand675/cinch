@@ -1,0 +1,10 @@
+-- | A declaration-owned operation is distinct from kernel mutation.
+stage family: Declarations
+stage family = quoteDecls where {
+  -- | This lexical mutation spelling belongs to this declaration group.
+  effect Mut r where { invoke: [Mut r] Nat };
+  -- | Preserve the owned effect rather than claiming kernel mutation.
+  run: forall r. [Mut r] Nat;
+  run = invoke }
+generate do
+  emit family

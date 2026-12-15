@@ -131,14 +131,7 @@ fn write_project(files: &[(&str, &str)]) -> PathBuf {
 
 #[test]
 fn recursion_none_accepts_a_non_recursive_definition() {
-    let src = r#"
-#[recursion("none")]
-double: Int -> Int
-double x = x + x
-
-main: Int
-main = if double 2 == 4 then 0 else 1
-"#;
+    let src = common::cinch_corpus::source("safety", "recursion_none_accepts_a_non_recursive_definition");
     expect_ok("recursion-none-ok", src, 0);
     let report = check_report(src);
     assert_row(&report, "Main.double", "recursion=none", "verified (no recursive calls)");
@@ -148,14 +141,7 @@ main = if double 2 == 4 then 0 else 1
 fn recursion_none_names_the_recursive_call() {
     expect_err(
         "recursion-none-bad",
-        r#"
-#[recursion("none")]
-loopy: Int -> Int
-loopy n = if n == 0 then 0 else loopy (n - 1)
-
-main: Int
-main = loopy 2
-"#,
+        common::cinch_corpus::source("safety", "recursion_none_names_the_recursive_call"),
         &[
             "`#[recursion \"none\"]` on Main.loopy",
             "no-recursion rule (JPL rule 1)",
@@ -166,22 +152,7 @@ main = loopy 2
 
 #[test]
 fn recursion_tail_covers_self_and_mutual_groups() {
-    let src = r#"
-#[recursion("tail")]
-sum-to: Int -> Int -> Int
-sum-to acc n = if n == 0 then acc else sum-to (acc + n) (n - 1)
-
-#[recursion("tail")]
-ping: Int -> Int
-ping n = if n == 0 then 0 else pong (n - 1)
-
-#[recursion("tail")]
-pong: Int -> Int
-pong n = if n == 0 then 1 else ping (n - 1)
-
-main: Int
-main = if sum-to 0 3 == 6 && ping 3 == 1 then 0 else 1
-"#;
+    let src = common::cinch_corpus::source("safety", "recursion_tail_covers_self_and_mutual_groups");
     expect_ok("recursion-tail-ok", src, 0);
     let report = check_report(src);
     for d in ["Main.sum-to", "Main.ping", "Main.pong"] {
@@ -193,14 +164,7 @@ main = if sum-to 0 3 == 6 && ping 3 == 1 then 0 else 1
 fn recursion_tail_names_the_non_tail_call() {
     expect_err(
         "recursion-tail-bad",
-        r#"
-#[recursion("tail")]
-notail: Int -> Int
-notail n = if n == 0 then 0 else 1 + notail (n - 1)
-
-main: Int
-main = notail 2
-"#,
+        common::cinch_corpus::source("safety", "recursion_tail_names_the_non_tail_call"),
         &[
             "`#[recursion \"tail\"]` on Main.notail",
             "tail-recursion rule (JPL rule 1",
@@ -218,20 +182,7 @@ main = notail 2
 fn bounded_claims_name_their_proof_method_or_are_refused() {
     // Structural depth: the descent on the decreasing argument, cited
     // by the argument's name or its size index.
-    let structural = r#"
-#[recursion("bounded(xs)")]
-len: List Int -> Int
-len xs = case xs of
-  Nil -> 0
-  Cons x rest -> 1 + len rest
-
-#[recursion("bounded(n)")]
-count: Nat -> Nat
-count n = if n == 0 then 0 else 1 + count (n - 1)
-
-main: Int
-main = 0
-"#;
+    let structural = common::cinch_corpus::source("safety", "bounded_claims_name_their_proof_method_or_are_refused");
     let report = check_report(structural);
     assert_row(
         &report,
@@ -248,17 +199,7 @@ main = 0
 
     // `bounded(3)` accepts a depth of 3 established conservatively (the
     // literal counter ladder), and the report names the method.
-    let counter = r#"
-#[recursion("bounded(3)")]
-down: Int -> Int
-down 3 = down 2
-down 2 = down 1
-down 1 = 0
-down _ = 0
-
-main: Int
-main = down 3
-"#;
+    let counter = common::cinch_corpus::source("safety", "bounded_claims_name_their_proof_method_or_are_refused_2");
     let report = check_report(counter);
     assert_row(
         &report,
@@ -270,15 +211,7 @@ main = down 3
     // The unprovable is refused, with the refusal named.
     expect_err(
         "bounded-unprovable",
-        r#"
-#[recursion("bounded(3)")]
-lenL: List Int -> Int
-lenL (Cons x rest) = 1 + lenL rest
-lenL Nil = 0
-
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("safety", "bounded_claims_name_their_proof_method_or_are_refused_3"),
         &[
             "`#[recursion \"bounded(3)\"]` on Main.lenL",
             "no depth bound is established",
@@ -288,14 +221,7 @@ main = 0
     // A false claim on unbounded recursion refuses.
     expect_err(
         "bounded-unbounded",
-        r#"
-#[recursion("bounded(3)")]
-up: Int -> Int
-up n = if n == 0 then 0 else up (n + 1)
-
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("safety", "bounded_claims_name_their_proof_method_or_are_refused_4"),
         &[
             "`#[recursion \"bounded(3)\"]` on Main.up",
             "no depth bound is established",
@@ -306,14 +232,7 @@ main = 0
     // structural bound names the argument's size; it is not a number).
     expect_err(
         "bounded-numeric-over-structural",
-        r#"
-#[recursion("bounded(3)")]
-count: Nat -> Nat
-count n = if n == 0 then 0 else 1 + count (n - 1)
-
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("safety", "bounded_claims_name_their_proof_method_or_are_refused_5"),
         &[
             "`#[recursion \"bounded(3)\"]` on Main.count",
             "the established bound is structural (depth <= n: the size of the decreasing argument)",
@@ -324,17 +243,7 @@ main = 0
     // A numeric claim above the established depth refuses.
     expect_err(
         "bounded-over-claim",
-        r#"
-#[recursion("bounded(2)")]
-down: Int -> Int
-down 3 = down 2
-down 2 = down 1
-down 1 = 0
-down _ = 0
-
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("safety", "bounded_claims_name_their_proof_method_or_are_refused_6"),
         &[
             "`#[recursion \"bounded(2)\"]` on Main.down",
             "the established bound is call-graph (the literal counter ladder: depth <= 3)",
@@ -346,18 +255,7 @@ main = 0
     // matrix surfaced this false positive in the size-index detection).
     expect_err(
         "bounded-index-is-not-a-size",
-        r#"
-data Wrap (n: Nat)
-  | Mk: Wrap n -> Wrap n
-
-#[recursion("bounded(3)")]
-depth3: Wrap 3 -> Int
-depth3 w = case w of
-  Mk inner -> 1 + depth3 inner
-
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("safety", "bounded_claims_name_their_proof_method_or_are_refused_7"),
         &[
             "`#[recursion \"bounded(3)\"]` on Main.depth3",
             "the established bound is structural (depth <= w: the size of the decreasing argument)",
@@ -367,18 +265,7 @@ main = 0
     // A mutual cycle establishes no depth bound.
     expect_err(
         "bounded-mutual",
-        r#"
-#[recursion("bounded(3)")]
-ping: Int -> Int
-ping n = if n == 0 then 0 else pong (n - 1)
-
-#[recursion("bounded(3)")]
-pong: Int -> Int
-pong n = if n == 0 then 1 else ping (n - 1)
-
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("safety", "bounded_claims_name_their_proof_method_or_are_refused_8"),
         &["`#[recursion \"bounded(3)\"]` on Main.ping", "is mutual", "mutual cycle"],
     );
     // Soundness: an oscillating two-parameter recursion where Call 1 shrinks `xs`
@@ -386,18 +273,7 @@ main = 0
     // terminate and must NOT satisfy `bounded(xs)` or JPL static recursion bounds.
     expect_err(
         "bounded-oscillating-unsound",
-        r#"
-#[recursion("bounded(xs)")]
-ping: List Nat -> List Nat -> Nat
-ping xs ys = case xs of
-  Cons _ xrest -> ping xrest (Cons 0 (Cons 0 ys))
-  Nil -> case ys of
-    Cons _ yrest -> ping (Cons 0 (Cons 0 xs)) yrest
-    Nil -> 0
-
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("safety", "bounded_claims_name_their_proof_method_or_are_refused_9"),
         &[
             "`#[recursion \"bounded(xs)\"]` on Main.ping",
             "no depth bound is established",
@@ -408,14 +284,7 @@ main = 0
     // forever on negative inputs) and must be refused for `bounded(n)`.
     expect_err(
         "bounded-signed-int-unsound",
-        r#"
-#[recursion("bounded(n)")]
-down-int: Int -> Int
-down-int n = if n == 0 then 0 else down-int (n - 1)
-
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("safety", "bounded_claims_name_their_proof_method_or_are_refused_10"),
         &[
             "`#[recursion \"bounded(n)\"]` on Main.down-int",
             "no depth bound is established",
@@ -428,18 +297,7 @@ main = 0
 
 #[test]
 fn stack_constant_implies_tail_or_non_recursion() {
-    let src = r#"
-#[stack("constant")]
-sum-to: Int -> Int -> Int
-sum-to acc n = if n == 0 then acc else sum-to (acc + n) (n - 1)
-
-#[stack("constant")]
-double: Int -> Int
-double x = x + x
-
-main: Int
-main = if sum-to 0 3 == 6 && double 2 == 4 then 0 else 1
-"#;
+    let src = common::cinch_corpus::source("safety", "stack_constant_implies_tail_or_non_recursion");
     expect_ok("stack-constant-ok", src, 0);
     let report = check_report(src);
     assert_row(&report, "Main.sum-to", "stack=constant", "verified");
@@ -450,14 +308,7 @@ main = if sum-to 0 3 == 6 && double 2 == 4 then 0 else 1
 fn stack_constant_names_the_non_tail_call() {
     expect_err(
         "stack-constant-bad",
-        r#"
-#[stack("constant")]
-notail: Int -> Int
-notail n = if n == 0 then 0 else 1 + notail (n - 1)
-
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("safety", "stack_constant_names_the_non_tail_call"),
         &[
             "`#[stack \"constant\"]` on Main.notail",
             "asserts constant stack (JPL rule 1: tail or non-recursive)",
@@ -468,16 +319,7 @@ main = 0
 
 #[test]
 fn stack_bounded_establishes_or_refuses_the_bound() {
-    let src = r#"
-#[stack("bounded(xs)")]
-len: List Int -> Int
-len xs = case xs of
-  Nil -> 0
-  Cons x rest -> 1 + len rest
-
-main: Int
-main = 0
-"#;
+    let src = common::cinch_corpus::source("safety", "stack_bounded_establishes_or_refuses_the_bound");
     let report = check_report(src);
     assert_row(
         &report,
@@ -487,14 +329,7 @@ main = 0
     );
     expect_err(
         "stack-bounded-bad",
-        r#"
-#[stack("bounded(3)")]
-up: Int -> Int
-up n = if n == 0 then 0 else up (n + 1)
-
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("safety", "stack_bounded_establishes_or_refuses_the_bound_2"),
         &[
             "`#[stack \"bounded(3)\"]` on Main.up",
             "no stack bound is established",
@@ -507,14 +342,7 @@ main = 0
 
 #[test]
 fn no_alloc_accepts_an_allocation_free_body() {
-    let src = r#"
-#[no-alloc]
-arith: Int -> Int
-arith x = x * x + x
-
-main: Int
-main = if arith 3 == 12 then 0 else 1
-"#;
+    let src = common::cinch_corpus::source("safety", "no_alloc_accepts_an_allocation_free_body");
     expect_ok("no-alloc-ok", src, 0);
     let report = check_report(src);
     assert_row(&report, "Main.arith", "no-alloc", "verified (0 allocation site(s)");
@@ -528,95 +356,37 @@ fn no_alloc_names_the_constructor() {
     let cases: &[(&str, &str, &str)] = &[
         (
             "no-alloc-cons",
-            r#"
-#[no-alloc]
-cons1: List Nat -> List Nat
-cons1 xs = Cons 1 xs
-
-main: Int
-main = 0
-"#,
+            common::cinch_corpus::source("safety", "no_alloc_names_the_constructor"),
             "the constructor `Cons` is constructed here",
         ),
         (
             "no-alloc-local-fn",
-            r#"
-#[no-alloc]
-mkAdd: Int -> Int
-mkAdd x = let g y = x + y in g x
-
-main: Int
-main = 0
-"#,
+            common::cinch_corpus::source("safety", "no_alloc_names_the_constructor_2"),
             "a closure (a local function) is constructed here",
         ),
         (
             "no-alloc-lambda",
-            r#"
-#[no-alloc]
-lam: Int -> Int
-lam x = let g = \y -> y + x in g x
-
-main: Int
-main = 0
-"#,
+            common::cinch_corpus::source("safety", "no_alloc_names_the_constructor_3"),
             "a closure (a lambda) is constructed here",
         ),
         (
             "no-alloc-thunk",
-            r#"
-#[no-alloc]
-memo: Int -> Int
-memo x = y
-  where ~y = x + 1
-
-main: Int
-main = 0
-"#,
+            common::cinch_corpus::source("safety", "no_alloc_names_the_constructor_4"),
             "a `delay` thunk (a memo binding) is constructed here",
         ),
         (
             "no-alloc-mut",
-            r#"
-#[no-alloc]
-cell: forall region. Int -> Mut region Int
-cell x = mutBorrow x
-
-main: Int
-main = 0
-"#,
+            common::cinch_corpus::source("safety", "no_alloc_names_the_constructor_5"),
             "a `Mut` cell (the `mutBorrow` introduction) is constructed here",
         ),
         (
             "no-alloc-bytes",
-            r#"
-#[no-alloc]
-buf: Bytes
-buf = [1, 2]
-
-main: Int
-main = 0
-"#,
+            common::cinch_corpus::source("safety", "no_alloc_names_the_constructor_6"),
             "a list construction (a `Bytes` buffer or cons cells) is constructed here",
         ),
         (
             "no-alloc-foreign-aggregate",
-            r#"
-#[repr(C)]
-data R = {
-  a: U8,
-  b: U32,
-
-}
-foreign import ccall "fix_take" take: R -> [Foreign Fix, IO] Unit
-
-#[no-alloc]
-consume: R -> [Foreign Fix, IO] Unit
-consume r = take r
-
-main: Int
-main = 0
-"#,
+            common::cinch_corpus::source("safety", "no_alloc_names_the_constructor_7"),
             "a foreign aggregate (the call to `take`) is constructed here",
         ),
     ];
@@ -635,23 +405,7 @@ main = 0
     // alike (the treatment is pinned in
     // seed/tests/string_literals.rs).
     let report = check_report(
-        r#"
-#[no-alloc]
-greet: String
-greet = "hello"
-
-#[no-alloc]
-stage echo: Nat -> Nat
-stage echo n = strNat "42"
-
-generate do
-  emit (quoteDecls where
-    answer: Nat
-    answer = $(quoteNat (echo 1)))
-
-main: Int
-main = nat-to-int answer
-"#,
+        common::cinch_corpus::source("safety", "no_alloc_names_the_constructor_8"),
     );
     assert_row(
         &report,
@@ -669,26 +423,12 @@ main = nat-to-int answer
 
 #[test]
 fn alloc_once_allows_one_site_and_names_the_violation() {
-    let src = r#"
-#[alloc("once")]
-wrap: List Nat -> List Nat
-wrap xs = Cons 1 xs
-
-main: Int
-main = 0
-"#;
+    let src = common::cinch_corpus::source("safety", "alloc_once_allows_one_site_and_names_the_violation");
     let report = check_report(src);
     assert_row(&report, "Main.wrap", "alloc=once", "verified (1 allocation site(s) run per call)");
     expect_err(
         "alloc-once-two-sites",
-        r#"
-#[alloc("once")]
-two: List Nat -> List Nat
-two xs = Cons 1 (Cons 2 xs)
-
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("safety", "alloc_once_allows_one_site_and_names_the_violation_2"),
         &[
             "`#[alloc \"once\"]` on Main.two",
             "asserts the initialization pattern (JPL rule 3)",
@@ -698,14 +438,7 @@ main = 0
     );
     expect_err(
         "alloc-once-under-closure",
-        r#"
-#[alloc("once")]
-mk: Int -> Int
-mk x = let g y = Cons y Nil in 0
-
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("safety", "alloc_once_allows_one_site_and_names_the_violation_3"),
         &[
             "`#[alloc \"once\"]` on Main.mk",
             "asserts the initialization pattern (JPL rule 3)",
@@ -719,26 +452,12 @@ main = 0
 #[test]
 fn max_complexity_holds_the_boundary() {
     // Complexity is branches + 1: one `if` is exactly 2.
-    let src = r#"
-#[max-complexity(2)]
-one: Int -> Int
-one x = if x == 0 then 1 else 2
-
-main: Int
-main = 0
-"#;
+    let src = common::cinch_corpus::source("safety", "max_complexity_holds_the_boundary");
     let report = check_report(src);
     assert_row(&report, "Main.one", "complexity<=2", "verified (cyclomatic complexity 2 <= 2)");
     expect_err(
         "max-complexity-bad",
-        r#"
-#[max-complexity(2)]
-two: Int -> Int
-two x = if x == 0 then 1 else if x == 1 then 2 else 3
-
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("safety", "max_complexity_holds_the_boundary_2"),
         &[
             "`#[max-complexity 2]` on Main.two",
             "bounded-complexity rule (JPL rule 4)",
@@ -750,28 +469,12 @@ main = 0
 #[test]
 fn max_lines_holds_the_boundary() {
     // The body's syntax spans two source lines: exactly the cap.
-    let src = r#"
-#[max-lines(2)]
-three: Int -> Int
-three x = if x == 0 then 1
-  else 2
-
-main: Int
-main = 0
-"#;
+    let src = common::cinch_corpus::source("safety", "max_lines_holds_the_boundary");
     let report = check_report(src);
     assert_row(&report, "Main.three", "lines<=2", "verified (2 source line(s) <= 2)");
     expect_err(
         "max-lines-bad",
-        r#"
-#[max-lines(1)]
-three: Int -> Int
-three x = if x == 0 then 1
-  else 2
-
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("safety", "max_lines_holds_the_boundary_2"),
         &[
             "`#[max-lines 1]` on Main.three",
             "small-functions rule (JPL rule 4)",
@@ -782,30 +485,12 @@ main = 0
 
 #[test]
 fn assert_min_counts_runtime_decides_not_proof_obligations() {
-    let src = r#"
-#[assert-min(1)]
-one: Nat -> Nat
-one x = case decide (x < 5) of
-  Yes _ -> 1
-  No _ -> 0
-
-main: Int
-main = 0
-"#;
+    let src = common::cinch_corpus::source("safety", "assert_min_counts_runtime_decides_not_proof_obligations");
     let report = check_report(src);
     assert_row(&report, "Main.one", "assert-min=1", "verified (1 runtime `decide` check(s) >= 1)");
     expect_err(
         "assert-min-bad",
-        r#"
-#[assert-min(2)]
-one: Nat -> Nat
-one x = case decide (x < 5) of
-  Yes _ -> 1
-  No _ -> 0
-
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("safety", "assert_min_counts_runtime_decides_not_proof_obligations_2"),
         &[
             "`#[assert-min 2]` on Main.one",
             "runtime-assertion rule (JPL rule 5)",
@@ -816,16 +501,7 @@ main = 0
     // runtime check.
     expect_err(
         "assert-min-proof-obligation",
-        r#"
-#[assert-min(1)]
-proofonly: Nat -> Nat
-proofonly x = case decide (2 < 3) of
-  Yes _ -> 1
-  No _ -> 0
-
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("safety", "assert_min_counts_runtime_decides_not_proof_obligations_3"),
         &["`#[assert-min 1]` on Main.proofonly", "proof obligations do not count", "below 1"],
     );
 }
@@ -834,22 +510,7 @@ main = 0
 
 #[test]
 fn checked_params_accepts_validation_before_use() {
-    let src = r#"
-#[checked-params]
-validated: Int -> Int
-validated x = case x of
-  0 -> 1
-  _ -> x
-
-#[checked-params]
-decider: Nat -> Nat
-decider x = case decide (x < 5) of
-  Yes _ -> x
-  No _ -> 0
-
-main: Int
-main = if validated 0 == 1 then 0 else 1
-"#;
+    let src = common::cinch_corpus::source("safety", "checked_params_accepts_validation_before_use");
     expect_ok("checked-params-ok", src, 0);
     let report = check_report(src);
     for d in ["Main.validated", "Main.decider"] {
@@ -861,14 +522,7 @@ main = if validated 0 == 1 then 0 else 1
 fn checked_params_names_the_unchecked_use() {
     expect_err(
         "checked-params-bad",
-        r#"
-#[checked-params]
-raw: Int -> Int
-raw x = x + 1
-
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("safety", "checked_params_names_the_unchecked_use"),
         &[
             "`#[checked-params]` on Main.raw",
             "boundary-validation rule (JPL rule 7)",
@@ -881,14 +535,7 @@ main = 0
 
 #[test]
 fn no_macros_accepts_handwritten_code_and_refuses_expansion() {
-    let src = r#"
-#[no-macros]
-plain: Int -> Int
-plain x = x + 1
-
-main: Int
-main = if plain 1 == 2 then 0 else 1
-"#;
+    let src = common::cinch_corpus::source("safety", "no_macros_accepts_handwritten_code_and_refuses_expansion");
     expect_ok("no-macros-ok", src, 0);
     let report = check_report(src);
     assert_row(&report, "Main.plain", "no-macros", "verified (no macro expansion inside the definition)");
@@ -896,19 +543,7 @@ main = if plain 1 == 2 then 0 else 1
     // provenance its assertion refuses.
     expect_err(
         "no-macros-bad",
-        r#"
-macro mkGen: Syntax -> Declarations
-macro mkGen arg = quoteDecls where
-  #[no-macros]
-  gen: Nat -> Nat
-  gen x = x + 1
-
-generate do
-  emit (mkGen!(z))
-
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("safety", "no_macros_accepts_handwritten_code_and_refuses_expansion_2"),
         &[
             "`#[no-macros]` on Main.gen",
             "preprocessor rule (JPL rule 8)",
@@ -921,29 +556,13 @@ main = 0
 
 #[test]
 fn no_raw_ptr_accepts_pointer_free_code_and_refuses_pointers() {
-    let src = r#"
-#[no-raw-ptr]
-arith: Int -> Int
-arith x = x * x
-
-main: Int
-main = if arith 3 == 9 then 0 else 1
-"#;
+    let src = common::cinch_corpus::source("safety", "no_raw_ptr_accepts_pointer_free_code_and_refuses_pointers");
     expect_ok("no-raw-ptr-ok", src, 0);
     let report = check_report(src);
     assert_row(&report, "Main.arith", "no-raw-ptr", "verified (no raw pointer or opaque type in the signature");
     expect_err(
         "no-raw-ptr-signature",
-        r#"
-#[no-raw-ptr]
-ptrFn: RawPtr U8 -> Nat -> Nat
-ptrFn p x = case decide (x < 5) of
-  Yes _ -> 1
-  No _ -> 2
-
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("safety", "no_raw_ptr_accepts_pointer_free_code_and_refuses_pointers_2"),
         &[
             "`#[no-raw-ptr]` on Main.ptrFn",
             "pointer rule (JPL rule 9)",
@@ -952,16 +571,7 @@ main = 0
     );
     expect_err(
         "no-raw-ptr-opaque",
-        r#"
-opaque type H: Type
-
-#[no-raw-ptr]
-hold: H -> Int
-hold h = 1
-
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("safety", "no_raw_ptr_accepts_pointer_free_code_and_refuses_pointers_3"),
         &[
             "`#[no-raw-ptr]` on Main.hold",
             "pointer rule (JPL rule 9)",
@@ -974,14 +584,7 @@ main = 0
 
 #[test]
 fn deny_warnings_scopes_warn_hash_error_to_the_definition() {
-    let src = r#"
-#[deny-warnings]
-clean: Bool -> Int
-clean a = if a then 1 else 2
-
-main: Int
-main = 0
-"#;
+    let src = common::cinch_corpus::source("safety", "deny_warnings_scopes_warn_hash_error_to_the_definition");
     let report = check_report(src);
     assert_row(&report, "Main.clean", "deny-warnings", "verified (warnings in scope are compile errors)");
     // The partial weight report (attribute annotations specification
@@ -989,24 +592,11 @@ main = 0
     // naming the assertion.
     expect_err(
         "deny-warnings-bad",
-        r#"
-#[deny-warnings]
-weighted: Int -> Int
-weighted a = if a == 0 then #[weight(2)] 1 else 2
-
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("safety", "deny_warnings_scopes_warn_hash_error_to_the_definition_2"),
         &["partly annotated with weights", "denied by `#[deny-warnings]`"],
     );
     // Without the assertion the same body only warns: it checks.
-    let warned = r#"
-weighted: Int -> Int
-weighted a = if a == 0 then #[weight(2)] 1 else 2
-
-main: Int
-main = 0
-"#;
+    let warned = common::cinch_corpus::source("safety", "deny_warnings_scopes_warn_hash_error_to_the_definition_3");
     let (_p, _i, _s, diags) =
         check_with(warned, &TargetProfile::native()).expect("warning-only body checks");
     assert!(
@@ -1020,13 +610,7 @@ main = 0
 
 #[test]
 fn contract_facts_hash_assertions_and_must_use_both_ways() {
-    let plain = r#"
-loop: Int -> Int -> Int
-loop acc n = if n == 0 then acc else loop (acc + n) (n - 1)
-
-mightFail: Int -> Result Int Int
-mightFail x = if x == 0 then Ok 1 else Err 2
-"#;
+    let plain = common::cinch_corpus::source("safety", "contract_facts_hash_assertions_and_must_use_both_ways");
     let asserted = plain.replace(
         "  loop: Int -> Int -> Int",
         "  #[recursion(\"tail\")]\n  loop: Int -> Int -> Int",
@@ -1096,51 +680,13 @@ mightFail x = if x == 0 then Ok 1 else Err 2
 /// The compliance case for one exported definition under the `jpl`
 /// profile: bounded recursion or none, complexity and lines at the rule
 /// numbers, and two runtime `decide` checks.
-const JPL_CHECKED: &str = r#"
-  classify: Nat -> Nat
-  classify x = case decide (x < 5) of
-    Yes _ -> case decide (x < 3) of
-      Yes _ -> 1
-      No _ -> 2
-    No _ -> 3
-"#;
+fn jpl_checked_src() -> &'static str {
+    common::cinch_corpus::source("safety", "jpl_checked")
+}
 
 #[test]
 fn jpl_profile_reports_the_whole_program_summary() {
-    let src = format!(
-        r#"
-{JPL_CHECKED}
-
-  #[recursion("bounded(xs)")]
-  walk: List Nat -> Nat
-  walk xs = case xs of
-    Nil -> 0
-    Cons x rest -> case decide (x < 5) of
-      Yes _ -> case decide (x < 3) of
-        Yes _ -> x + walk rest
-        No _ -> walk rest
-      No _ -> walk rest
-
-  #[recursion("bounded(3)")]
-  down: Int -> Int -> Int
-  down 3 x = case decide (x < 5) of
-    Yes _ -> case decide (x < 3) of
-      Yes _ -> down 2 x
-      No _ -> down 2 x
-    No _ -> down 2 x
-  down 2 x = down 1 x
-  down 1 x = x
-  down _ x = x
-
-  main: Int
-  main = case 2 + 2 of
-    n -> case decide (n < 5) of
-      Yes _ -> case decide (n < 3) of
-        Yes _ -> 1
-        No _ -> 2
-      No _ -> 3
-"#
-    );
+    let src = common::cinch_corpus::fill(&common::cinch_corpus::source("safety", "jpl_profile_reports_the_whole_program_summary"), &[("JPL_CHECKED", &(jpl_checked_src()).to_string())]);
     let report = check_jpl_report(&src).expect("the rule numbers must pass");
     let JplSummary {
         modules,
@@ -1193,10 +739,7 @@ fn jpl_rule_cases() {
     // Rule 4: complexity 10.
     expect_err_jpl(
         "jpl-complexity",
-        r#"
-busy: Int -> Int
-busy x = if x == 0 then 0 else if x == 1 then 1 else if x == 2 then 2 else if x == 3 then 3 else if x == 4 then 4 else if x == 5 then 5 else if x == 6 then 6 else if x == 7 then 7 else if x == 8 then 8 else if x == 9 then 9 else if x == 10 then 10 else 11
-"#,
+        common::cinch_corpus::source("safety", "jpl_rule_cases"),
         &[
             "the `jpl` profile mandates complexity 10",
             "the body's cyclomatic complexity (branches + 1) is 12, above 10",
@@ -1205,72 +748,7 @@ busy x = if x == 0 then 0 else if x == 1 then 1 else if x == 2 then 2 else if x 
     // Rule 4: 60 source lines.
     expect_err_jpl(
         "jpl-lines",
-        r#"
-long: Int -> Int
-long x =
-  let a1 = x + 1 in
-  let a2 = a1 + 1 in
-  let a3 = a2 + 1 in
-  let a4 = a3 + 1 in
-  let a5 = a4 + 1 in
-  let a6 = a5 + 1 in
-  let a7 = a6 + 1 in
-  let a8 = a7 + 1 in
-  let a9 = a8 + 1 in
-  let a10 = a9 + 1 in
-  let a11 = a10 + 1 in
-  let a12 = a11 + 1 in
-  let a13 = a12 + 1 in
-  let a14 = a13 + 1 in
-  let a15 = a14 + 1 in
-  let a16 = a15 + 1 in
-  let a17 = a16 + 1 in
-  let a18 = a17 + 1 in
-  let a19 = a18 + 1 in
-  let a20 = a19 + 1 in
-  let a21 = a20 + 1 in
-  let a22 = a21 + 1 in
-  let a23 = a22 + 1 in
-  let a24 = a23 + 1 in
-  let a25 = a24 + 1 in
-  let a26 = a25 + 1 in
-  let a27 = a26 + 1 in
-  let a28 = a27 + 1 in
-  let a29 = a28 + 1 in
-  let a30 = a29 + 1 in
-  let a31 = a30 + 1 in
-  let a32 = a31 + 1 in
-  let a33 = a32 + 1 in
-  let a34 = a33 + 1 in
-  let a35 = a34 + 1 in
-  let a36 = a35 + 1 in
-  let a37 = a36 + 1 in
-  let a38 = a37 + 1 in
-  let a39 = a38 + 1 in
-  let a40 = a39 + 1 in
-  let a41 = a40 + 1 in
-  let a42 = a41 + 1 in
-  let a43 = a42 + 1 in
-  let a44 = a43 + 1 in
-  let a45 = a44 + 1 in
-  let a46 = a45 + 1 in
-  let a47 = a46 + 1 in
-  let a48 = a47 + 1 in
-  let a49 = a48 + 1 in
-  let a50 = a49 + 1 in
-  let a51 = a50 + 1 in
-  let a52 = a51 + 1 in
-  let a53 = a52 + 1 in
-  let a54 = a53 + 1 in
-  let a55 = a54 + 1 in
-  let a56 = a55 + 1 in
-  let a57 = a56 + 1 in
-  let a58 = a57 + 1 in
-  let a59 = a58 + 1 in
-  let a60 = a59 + 1 in
-  let a61 = a60 + 1 in
-  a61
-"#,
+        common::cinch_corpus::source("safety", "jpl_rule_cases_2"),
         &[
             "the `jpl` profile mandates at most 60 source lines",
             "the body spans 62 source lines, above 60",
@@ -1279,10 +757,7 @@ long x =
     // Rule 5: two runtime checks on exported functions.
     expect_err_jpl(
         "jpl-assert-min",
-        r#"
-thin: Int -> Int
-thin x = x + 1
-"#,
+        common::cinch_corpus::source("safety", "jpl_rule_cases_3"),
         &[
             "the `jpl` profile mandates 2 runtime checks on exported functions",
             "below 2",
@@ -1291,14 +766,7 @@ thin x = x + 1
     // Rule 1: a static recursion bound for every definition.
     expect_err_jpl(
         "jpl-recursion",
-        r#"
-climb: Nat -> Nat
-climb x = case decide (x < 5) of
-  Yes _ -> case decide (x < 3) of
-    Yes _ -> 1
-    No _ -> 2
-  No _ -> 1 + climb (x + 1)
-"#,
+        common::cinch_corpus::source("safety", "jpl_rule_cases_4"),
         &[
             "the `jpl` profile requires a static recursion bound for every definition",
             "Main.climb establishes none",
@@ -1307,14 +775,7 @@ climb x = case decide (x < 5) of
     // Rule 3: no allocation outside initialization.
     expect_err_jpl(
         "jpl-no-alloc",
-        r#"
-wrap: Int -> List Nat -> List Nat
-wrap x xs = case decide (x < 5) of
-  Yes _ -> case decide (x < 3) of
-    Yes _ -> Cons 1 xs
-    No _ -> xs
-  No _ -> Cons 2 xs
-"#,
+        common::cinch_corpus::source("safety", "jpl_rule_cases_5"),
         &[
             "the `jpl` profile admits no allocation outside initialization",
             "the constructor `Cons` is constructed here",
@@ -1324,19 +785,7 @@ wrap x xs = case decide (x < 5) of
     // Rule 8: no macro expansion inside a definition.
     expect_err_jpl(
         "jpl-no-macros",
-        r#"
-macro mkGen: Syntax -> Declarations
-macro mkGen arg = quoteDecls where
-  gen: Nat -> Nat
-  gen x = case decide (x < 5) of
-    Yes _ -> case decide (x < 3) of
-      Yes _ -> 1
-      No _ -> 2
-    No _ -> 3
-
-generate do
-  emit (mkGen!(z))
-"#,
+        common::cinch_corpus::source("safety", "jpl_rule_cases_6"),
         &[
             "the `jpl` profile forbids macro expansion inside a definition",
             "a macro expansion occurred at this site",
@@ -1345,14 +794,7 @@ generate do
     // Rule 9: no raw pointers.
     expect_err_jpl(
         "jpl-no-raw-ptr",
-        r#"
-ptrFn: RawPtr U8 -> Nat -> Nat
-ptrFn p x = case decide (x < 5) of
-  Yes _ -> case decide (x < 3) of
-    Yes _ -> 1
-    No _ -> 2
-  No _ -> 3
-"#,
+        common::cinch_corpus::source("safety", "jpl_rule_cases_7"),
         &[
             "the `jpl` profile forbids raw pointers and opaque types",
             "RawPtr appears in the signature",
@@ -1361,20 +803,13 @@ ptrFn p x = case decide (x < 5) of
     // Rule 10: warnings are errors under the profile.
     expect_err_jpl(
         "jpl-deny-warnings",
-        r#"
-weighted: Int -> Int
-weighted a = if a == 0 then #[weight(2)] 1 else 2
-"#,
+        common::cinch_corpus::source("safety", "jpl_rule_cases_8"),
         &["partly annotated with weights", "denied by `#[deny-warnings]`"],
     );
     // A definition's own attributes may be stricter, never looser.
     expect_err_jpl(
         "jpl-never-looser",
-        r#"
-#[max-complexity(20)]
-loose: Int -> Int
-loose x = x + 1
-"#,
+        common::cinch_corpus::source("safety", "jpl_rule_cases_9"),
         &[
             "`#[max-complexity 20]` is looser than the `jpl` profile's rule (complexity 10)",
             "never looser",
@@ -1388,25 +823,7 @@ loose x = x + 1
 fn manifest_records_the_safety_summary_without_paths() {
     let dir = write_project(&[(
         "Main.cinch",
-        r#"
-#[recursion("bounded(xs)")]
-walk: List Nat -> Nat
-walk xs = case xs of
-  Nil -> 0
-  Cons x rest -> case decide (x < 5) of
-    Yes _ -> case decide (x < 3) of
-      Yes _ -> x + walk rest
-      No _ -> walk rest
-    No _ -> walk rest
-
-main: Int
-main = case 2 + 2 of
-  n -> case decide (n < 5) of
-    Yes _ -> case decide (n < 3) of
-      Yes _ -> 1
-      No _ -> 2
-    No _ -> 3
-"#,
+        common::cinch_corpus::source("safety", "manifest_records_the_safety_summary_without_paths"),
     )]);
     common::drive_with_profile(
         Mode::Check,
@@ -1451,13 +868,7 @@ main = case 2 + 2 of
 fn result_must_use_rejects_the_bare_discard() {
     expect_err(
         "must-use-discard",
-        r#"
-mightFail: Int -> Result Int Int
-mightFail x = if x == 0 then Ok 1 else Err 2
-
-main: Int
-main = let _ = mightFail 1 in 0
-"#,
+        common::cinch_corpus::source("safety", "result_must_use_rejects_the_bare_discard"),
         &[
             "discarding a `Result`-typed expression without `ignore`",
             "return-value discipline of JPL rule 7",
@@ -1466,13 +877,7 @@ main = let _ = mightFail 1 in 0
     // The purposeful discard passes and runs.
     expect_ok(
         "must-use-ignore",
-        r#"
-mightFail: Int -> Result Int Int
-mightFail x = if x == 0 then Ok 1 else Err 2
-
-main: Int
-main = let _ = ignore (mightFail 1) in 0
-"#,
+        common::cinch_corpus::source("safety", "result_must_use_rejects_the_bare_discard_2"),
         0,
     );
 }

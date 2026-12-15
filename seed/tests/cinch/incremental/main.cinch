@@ -1,0 +1,6 @@
+import Base
+import Lib
+show-count: Count -> Int
+show-count c = total-count c
+main: Int
+main = if show-count (Mk-Count 41) == 42 then 0 else 1

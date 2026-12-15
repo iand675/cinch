@@ -1,0 +1,86 @@
+import data/big-decimal
+import data/machine
+
+unwrap: Result BigDecimalError BigDecimal -> BigDecimal
+unwrap r = case r of
+  Ok x -> x
+  Err _ -> from-int 0
+
+lit: String -> BigDecimal
+lit s = unwrap (from-string s)
+
+ord-tag: Ordering -> Int
+ord-tag o = case o of
+  LT -> 0
+  EQ -> 1
+  GT -> 2
+
+render-of: String -> String
+render-of s = case from-string s of
+  Err e -> render-big-decimal-error e
+  Ok _ -> "no-error"
+
+refused: String -> Bool
+refused s = case from-string s of
+  Err _ -> True
+  Ok _ -> False
+
+refused-all: List String -> Bool
+refused-all ss = case ss of
+  Nil -> True
+  Cons s rest -> if refused s then refused-all rest else False
+
+round-trips: List String -> Bool
+round-trips ss = case ss of
+  Nil -> True
+  Cons s rest -> if lit (to-string (lit s)) == lit s then round-trips rest else False
+
+sign-of: BigDecimal -> Int
+sign-of x = if unscaled x < 0 then 0 else if unscaled x == 0 then 1 else 2
+
+sign-ord: Int -> Ordering
+sign-ord n = if n == 0 then LT else if n == 1 then EQ else GT
+
+agree-sign: BigDecimal -> BigDecimal -> Bool
+agree-sign x y = ord-tag (cmp x y) == ord-tag (sign-ord (sign-of (sub x y)))
+
+antisym: BigDecimal -> BigDecimal -> Bool
+antisym x y = ord-tag (cmp x y) + ord-tag (cmp y x) == 2
+
+lt-ok: BigDecimal -> BigDecimal -> Bool
+lt-ok x y = (x < y) == (ord-tag (cmp x y) == 0)
+
+le-ok: BigDecimal -> BigDecimal -> Bool
+le-ok x y = (x <= y) == (ord-tag (cmp x y) <= 1)
+
+gt-ok: BigDecimal -> BigDecimal -> Bool
+gt-ok x y = (x > y) == (ord-tag (cmp x y) == 2)
+
+ge-ok: BigDecimal -> BigDecimal -> Bool
+ge-ok x y = (x >= y) == (ord-tag (cmp x y) >= 1)
+
+eq-ok: BigDecimal -> BigDecimal -> Bool
+eq-ok x y = (x == y) == (ord-tag (cmp x y) == 1)
+
+rows: (BigDecimal -> BigDecimal -> Bool) -> List BigDecimal -> List BigDecimal -> Bool
+rows p xs ys = case xs of
+  Nil -> True
+  Cons x rest -> if row p x ys then rows p rest ys else False
+
+row: (BigDecimal -> BigDecimal -> Bool) -> BigDecimal -> List BigDecimal -> Bool
+row p x ys = case ys of
+  Nil -> True
+  Cons y rest -> if p x y then row p x rest else False
+
+ascending: List BigDecimal -> Bool
+ascending xs = case xs of
+  Nil -> True
+  Cons x rest -> case rest of
+    Nil -> True
+    Cons y more -> if ord-tag (cmp x y) == 0 then ascending rest else False
+
+samples: List BigDecimal
+samples = Cons (lit "-2.5") (Cons (lit "-1") (Cons (lit "-0.5") (Cons (lit "0") (Cons (lit "0.1") (Cons (lit "0.10") (Cons (lit "1") (Cons (lit "2.5") (Cons (lit "1000000000000000000000") Nil))))))))
+
+ordered: List BigDecimal
+ordered = Cons (lit "-2.5") (Cons (lit "-1") (Cons (lit "0") (Cons (lit "0.1") (Cons (lit "2.5") (Cons (from-int 1000000000000000000000) Nil)))))

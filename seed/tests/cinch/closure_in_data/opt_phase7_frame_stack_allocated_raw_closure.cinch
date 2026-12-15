@@ -1,0 +1,25 @@
+foreign import ccall "cinch.runtime.arrayReplicate"
+  arr-fill: forall a. Nat -> a -> Array a
+foreign import ccall "cinch.runtime.arrayGet"
+  arr-get: forall a. Array a -> Nat -> Option a
+apply-mixed: I64 -> (I64 -> I64) -> I64 -> I64
+apply-mixed n f x =
+  if n <= 0 then x
+  else
+    let res = f x in
+    wrapping-add-i64 0 (apply-mixed (wrapping-sub-i64 n 1) (\z -> z) res)
+call-with-msg: I64 -> String -> I64 -> I64 -> I64
+call-with-msg steps msg extra k =
+  if steps <= 0 then 0
+  else
+    let slen = string-length msg in
+    let g = (\y -> wrapping-add-i64 y (wrapping-add-i64 (if slen <= 1000 then nat-to-i64 slen else 0) extra)) in
+    let r = apply-mixed steps g k in
+    wrapping-add-i64 (wrapping-add-i64 r 1) (call-with-msg (wrapping-sub-i64 steps 1) msg extra k)
+main: Int
+main =
+  let dyn = case arr-get (arr-fill 1 (1: I64)) 0 of Some v -> v; None -> 0 in
+  let arr = arr-fill 1 (\y -> wrapping-add-i64 y 5) in
+  let fallback = case arr-get arr 0 of Some h -> apply-mixed dyn h 5; None -> 0 in
+  let s = string-concat "hello" "world!" in
+  int-from-i64 (wrapping-add-i64 (call-with-msg dyn s 10 10) fallback)

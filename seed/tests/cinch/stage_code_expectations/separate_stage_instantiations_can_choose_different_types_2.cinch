@@ -1,0 +1,6 @@
+  stage declarations: Declarations
+  stage declarations = let make ignored = identity in quoteDecls where
+    main: Int
+    main = if $(make ()) True then $(make ()) (42: Int) else 0
+  generate do
+    emit declarations

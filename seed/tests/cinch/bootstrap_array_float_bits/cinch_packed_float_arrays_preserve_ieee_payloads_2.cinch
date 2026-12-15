@@ -1,0 +1,19 @@
+import data/core
+import FloatBits (float{{width}}-from-bits as from-bits, float{{width}}-bits as bits-of)
+foreign import ccall "cinch.runtime.arrayFromListF{{width}}" packed: List F{{width}} -> Array F{{width}}
+foreign import ccall "cinch.runtime.arrayGet" get: forall a. Array a -> Nat -> Option a
+foreign import ccall "cinch.runtime.arraySet" set: forall a. Array a -> Nat -> a -> Option (Array a)
+foreign import ccall "cinch.runtime.arraySlice" slice: forall a. Array a -> Nat -> Nat -> Option (Array a)
+foreign import ccall "cinch.runtime.arrayAppend" append: forall a. Array a -> Array a -> Array a
+foreign import ccall "cinch.runtime.arrayReplicate" repeat: forall a. Nat -> a -> Array a
+same-at: U{{width}} -> Array F{{width}} -> Nat -> [Global] Bool
+same-at bits values index = case get values index of None -> False; Some value -> bits-of value == bits
+check: U{{width}} -> [Global] Bool
+check bits = let value = from-bits bits in let original = packed (Cons value (Cons (from-bits {{sentinel}}) Nil)) in
+  case set original 0 (from-bits {{sentinel}}) of
+    None -> False
+    Some updated -> case slice original 0 1 of
+      None -> False
+      Some cut -> same-at bits original 0 && same-at {{sentinel}} original 1 && same-at {{sentinel}} updated 0 && same-at bits cut 0 && same-at bits (append original (repeat 1 value)) 2
+main: [Global] Int
+main = if {{checks}} then 42 else 1

@@ -1,0 +1,7 @@
+
+#[checked-params]
+raw: Int -> Int
+raw x = x + 1
+
+main: Int
+main = 0

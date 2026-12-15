@@ -1,0 +1,57 @@
+
+import data/machine
+import data/option
+import relation/eq
+import data/time/date
+import data/time/weekday (to-sunday-zero)
+
+wday: I64 -> I64 -> I64 -> I64
+wday y m d = case date y m d of
+  None -> 99
+  Some x -> to-sunday-zero (weekday x)
+
+doy: I64 -> I64 -> I64 -> I64
+doy y m d = case date y m d of
+  None -> 999
+  Some x -> day-of-year x
+
+check-today: Int
+check-today = if wday 2026 10 29 == 4 then 0 else 1
+
+check-epoch-anchor: Int
+check-epoch-anchor = if wday 1970 1 1 == 4 then 0 else 2
+
+check-pre-epoch-anchors: Int
+check-pre-epoch-anchors =
+  if wday 1969 12 31 == 3 then
+    if wday 2000 1 1 == 6 then 0 else 4
+  else 4
+
+check-leap-day-anchors: Int
+check-leap-day-anchors =
+  if wday 2024 2 29 == 4 then
+    if wday 2023 3 1 == 3 then 0 else 8
+  else 8
+
+check-year-start: Int
+check-year-start =
+  if doy 2024 1 1 == 1 then
+    if doy 2023 1 1 == 1 then 0 else 16
+  else 16
+
+check-year-end: Int
+check-year-end =
+  if doy 2024 12 31 == 366 then
+    if doy 2023 12 31 == 365 then 0 else 32
+  else 32
+
+check-march-first: Int
+check-march-first =
+  if doy 2024 3 1 == 61 then
+    if doy 2023 3 1 == 60 then
+      if doy 2024 2 29 == 60 then 0 else 64
+    else 64
+  else 64
+
+main: Int
+main = check-today + check-epoch-anchor + check-pre-epoch-anchors + check-leap-day-anchors + check-year-start + check-year-end + check-march-first

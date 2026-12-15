@@ -1,0 +1,16 @@
+  q: Option BigDecimal -> String
+  q o = case o of
+    Some x -> to-string x
+    None -> "none"
+
+  main: Int
+  main =
+    let c1 = if q (div 10 RoundHalfUp (from-int 1) (from-int 3)) == "0.3333333333" then 0 else 1 in
+    let c2 = if q (div 10 RoundHalfEven (from-int 2) (from-int 3)) == "0.6666666667" then 0 else 2 in
+    let c3 = if q (div 30 RoundHalfUp (from-int 1) (from-int 7)) == "0.142857142857142857142857142857" then 0 else 4 in
+    let c4 = if q (div 0 RoundHalfUp (from-int 10000000000000000000) (from-int 3)) == "3333333333333333333" then 0 else 8 in
+    let c5 = if q (div 2 RoundHalfUp (from-int 1) (from-int 8)) == "0.13" then (if q (div 2 RoundHalfEven (from-int 1) (from-int 8)) == "0.12" then 0 else 16) else 16 in
+    let c6 = if q (div 5 RoundDown (from-int 1) (from-int 2)) == "0.5" then 0 else 32 in
+    let c7 = if to-string (round 2 RoundHalfUp (lit "9.999")) == "10" then (if to-string (round 2 RoundHalfUp (lit "-9.999")) == "-10" then 0 else 64) else 64 in
+    let c8 = if q (div 0 RoundUp (from-int 1) (lit "0.001")) == "1000" then (if q (div 1 RoundUp (from-int 1) (from-int 3)) == "0.4" then 0 else 128) else 128 in
+    c1 + c2 + c3 + c4 + c5 + c6 + c7 + c8

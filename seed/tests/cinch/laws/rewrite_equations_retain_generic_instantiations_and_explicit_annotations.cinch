@@ -1,0 +1,22 @@
+echo: forall a. a -> a
+echo value = value
+through: (Int -> Int) -> Int -> Int
+through function value = function value
+word: U32 -> U32
+word x = (echo: U32 -> U32) (x: U32)
+integer: Int -> Int
+integer x = (echo: Int -> Int) (x: Int)
+via-lambda: Int -> Int
+via-lambda x = through (\y -> echo y) x
+
+#[rewrite]
+proof word-echo: (x: U32) -> word x == echo x
+word-echo x = refl
+#[rewrite]
+proof integer-echo: (x: Int) -> integer x == echo x
+integer-echo x = refl
+#[rewrite]
+proof lambda-echo: (x: Int) -> via-lambda x == through (\y -> echo y) x
+lambda-echo x = refl
+main: Int
+main = 42

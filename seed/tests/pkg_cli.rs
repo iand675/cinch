@@ -119,75 +119,29 @@ fn gathered_commands_dispatch_through_cli_app() {
     run_suite("app_test");
 }
 
-const CONSUMER_MANIFEST: &str = r#"schema = 2
-name = "acme/calc"
-version = "0.1.0"
-
-modules = [
-  { name = "main", path = "main.cinch" },
-  { name = "commands", path = "commands.cinch" },
-  { name = "commands/math", path = "commands/math.cinch" },
-  { name = "commands/db", path = "commands/db.cinch" },
-]
-"#;
-
-const GRANT: &str = r#"
-[[meta_plugins]]
-module = "cli/meta"
-allow = ["decls", "diagnostics"]
-"#;
-
-const MATH: &str = r#"import cli
-import algebra/semigroup ((<>))
-import data/string (string-to-bytes)
-
-export Operands, add
-
-data Operands deriving (CliOptions) = {
-  #[positional]
-  #[help("The first number")]
-  a: Int,
-  #[positional]
-  #[help("The second number")]
-  b: Int,
+fn consumer_manifest_src() -> &'static str {
+    common::cinch_corpus::source("pkg_cli", "consumer_manifest")
 }
 
-#[command("add", "Add two numbers")]
-add: Operands -> [IO r] Int
-add x = do
-  _ <- ioWrite (string-to-bytes (int-to-string (x.a + x.b) <> "\n"))
-  0
-"#;
-
-const DB: &str = r#"import cli
-import data/string (string-to-bytes)
-
-export Migrate, migrate
-
-data Migrate deriving (CliOptions) = {
-  #[short("n")]
-  #[help("Print the plan only")]
-  dry-run: Bool,
+fn grant_src() -> &'static str {
+    common::cinch_corpus::source("pkg_cli", "grant")
 }
 
-#[command("db migrate", "Apply pending migrations")]
-migrate: Migrate -> [IO r] Int
-migrate m = do
-  _ <- ioWrite (string-to-bytes (if m.dry-run then "would migrate\n" else "migrated\n"))
-  0
-"#;
+fn math_src() -> &'static str {
+    common::cinch_corpus::source("pkg_cli", "math")
+}
+
+fn db_src() -> &'static str {
+    common::cinch_corpus::source("pkg_cli", "db")
+}
 
 /// `main` imports `commands`, which imports the two handler modules; `main`
 /// itself imports neither.
 const COMMANDS: &str = "import commands/math\nimport commands/db\n\nexport ready\n\nready: Bool\nready = True\n";
 
-const MAIN: &str = r#"import cli
-import commands
-
-#[cli-app("calc", "A calculator")]
-main: [IO r] Int
-main = main-with cli-app
-"#;
+fn main_src() -> &'static str {
+    common::cinch_corpus::source("pkg_cli", "main")
+}
 
 /// A consumer project: its own package with `cinch/cli` vendored, the
 /// manifest `manifest`, and the handler modules `math` and `db`.
@@ -196,7 +150,7 @@ fn consumer(tag: &str, manifest: &str, math: &str, db: &str) -> PathBuf {
     copy_package(&dir.join("vendor/cli"), &["src"]);
     std::fs::create_dir_all(dir.join("commands")).unwrap();
     std::fs::write(dir.join("package.toml"), manifest).unwrap();
-    std::fs::write(dir.join("main.cinch"), MAIN).unwrap();
+    std::fs::write(dir.join("main.cinch"), main_src()).unwrap();
     std::fs::write(dir.join("commands.cinch"), COMMANDS).unwrap();
     std::fs::write(dir.join("commands/math.cinch"), math).unwrap();
     std::fs::write(dir.join("commands/db.cinch"), db).unwrap();
@@ -214,7 +168,7 @@ fn consumer_error(tag: &str, manifest: &str, math: &str, db: &str) -> String {
 
 #[test]
 fn a_consumer_package_dispatches_handlers_main_does_not_import() {
-    let dir = consumer("consumer", &format!("{CONSUMER_MANIFEST}{GRANT}"), MATH, DB);
+    let dir = consumer("consumer", &format!("{CONSUMER_MANIFEST}{GRANT}", CONSUMER_MANIFEST = consumer_manifest_src(), GRANT = grant_src()), math_src(), db_src());
     let exe = dir.join("calc");
     build(&dir, "main.cinch", &exe);
     let run = |args: &[&str]| {
@@ -242,14 +196,14 @@ fn a_consumer_package_dispatches_handlers_main_does_not_import() {
 
 #[test]
 fn a_consumer_without_the_meta_plugin_grant_is_refused() {
-    let err = consumer_error("no_grant", CONSUMER_MANIFEST, MATH, DB);
+    let err = consumer_error("no_grant", consumer_manifest_src(), math_src(), db_src());
     assert!(err.contains("E-META-CAPABILITY") && err.contains("cli/meta"), "{err}");
 }
 
 #[test]
 fn a_handler_its_module_does_not_export_is_refused() {
-    let math = MATH.replace("export Operands, add", "export Operands");
-    let err = consumer_error("private", &format!("{CONSUMER_MANIFEST}{GRANT}"), &math, DB);
+    let math = math_src().replace("export Operands, add", "export Operands");
+    let err = consumer_error("private", &format!("{CONSUMER_MANIFEST}{GRANT}", CONSUMER_MANIFEST = consumer_manifest_src(), GRANT = grant_src()), &math, db_src());
     assert!(
         err.contains("'commands/math/add") && err.contains("not exported from `commands/math`"),
         "{err}"
@@ -258,7 +212,7 @@ fn a_handler_its_module_does_not_export_is_refused() {
 
 #[test]
 fn two_handlers_with_one_name_are_an_error() {
-    let db = DB.replace("#[command(\"db migrate\",", "#[command(\"add\",");
-    let err = consumer_error("duplicate", &format!("{CONSUMER_MANIFEST}{GRANT}"), MATH, &db);
+    let db = db_src().replace("#[command(\"db migrate\",", "#[command(\"add\",");
+    let err = consumer_error("duplicate", &format!("{CONSUMER_MANIFEST}{GRANT}", CONSUMER_MANIFEST = consumer_manifest_src(), GRANT = grant_src()), math_src(), &db);
     assert!(err.contains("E-CLI-DUPLICATE-COMMAND") && err.contains("command 'add'"), "{err}");
 }

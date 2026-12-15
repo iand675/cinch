@@ -1,0 +1,122 @@
+
+import data/bool
+import data/bytes
+import data/core
+import data/machine
+import data/string
+import engine/types
+import net/http/types
+import net/http/hpack/static-table
+import net/http/hpack/huffman
+import net/http/hpack/codec
+import prim/atomic
+
+write-str-loop: Bytes -> I64 -> I64 -> I64 -> [MVar] U32
+write-str-loop b i n dst =
+  if 0 <= i && i < bytes-len-i64 b && lt-i64 i n then
+    let _ = raw-store-u8 (wrapping-add-i64 dst i) (bytes-get-u8-at b i) in
+    write-str-loop b (wrapping-add-i64 i 1) n dst
+  else wrapping-i64-to-u32 n
+
+write-str: I64 -> String -> [MVar] U32
+write-str dst s =
+  let b = string-to-bytes s in
+  write-str-loop b 0 (bytes-len-i64 b) dst
+
+-- 100% #[no-alloc] steady-state 50,000 encode+decode loop exercising:
+--   1. Static indexed (`:method: GET`, `:scheme: https`, `:path: /index.html`)
+--   2. Dynamic table reuse (`:authority: api.cinch.dev`, `x-request-id: req-00001234`)
+--   3. Huffman-compressed literal incremental indexing with ring wrap & eviction
+--   4. Automatic Never-Indexed high-entropy `authorization` header!
+#[no-alloc]
+steady-loop: HpackEncoder -> HpackDecoder
+  -> I64 -> I64 -> I64 -> I64
+  -> U32 -> U64
+  -> [MVar] U64
+steady-loop enc dec fixture wire hdrs text rem acc =
+  if eq-u32 rem 0 then acc
+  else
+    -- Fixture layout in DMA (all pre-populated before counter reset):
+    --   +0   ":method" (7)          +16  "GET" (3)
+    --   +32  ":scheme" (7)          +48  "https" (5)
+    --   +64  ":path" (5)            +80  "/index.html" (11)
+    --   +96  ":authority" (10)      +112 "api.cinch.dev" (13)
+    --   +128 "x-request-id" (12)    +144 "req-00001234" (12)
+    --   +160 "authorization" (13)   +176 "Bearer tok-abcdef0123456789" (27)
+    -- Mutate last byte of x-request-id every iteration (mod 8) to exercise
+    -- Huffman literal encodes + ring-buffer inserts + continuous evictions!
+    let tag-b = wrapping-add-u8 48 (wrapping-u32-to-u8 (bit-and-u32 rem 7)) in
+    let _ = raw-store-u8 (wrapping-add-i64 fixture 155) tag-b in
+    let w0 = hpack-encode-header enc fixture 7 (wrapping-add-i64 fixture 16) 3 wire 0 512 in
+    let w1 = hpack-encode-header enc (wrapping-add-i64 fixture 32) 7 (wrapping-add-i64 fixture 48) 5 wire w0.hw-next-pos 512 in
+    let w2 = hpack-encode-header enc (wrapping-add-i64 fixture 64) 5 (wrapping-add-i64 fixture 80) 11 wire w1.hw-next-pos 512 in
+    let w3 = hpack-encode-header enc (wrapping-add-i64 fixture 96) 10 (wrapping-add-i64 fixture 112) 13 wire w2.hw-next-pos 512 in
+    let w4 = hpack-encode-header enc (wrapping-add-i64 fixture 128) 12 (wrapping-add-i64 fixture 144) 12 wire w3.hw-next-pos 512 in
+    let w5 = hpack-encode-header enc (wrapping-add-i64 fixture 160) 13 (wrapping-add-i64 fixture 176) 27 wire w4.hw-next-pos 512 in
+    let dr = hpack-decode-block dec wire w5.hw-next-pos hdrs 16 text 1024 in
+    let h5 = hpack-header-read-at hdrs 5 in
+    let ok-bit = if eq-u32 dr.hd-status hpack-ok then 1 else 0 in
+    let step = (wrapping-add-u64
+      (wrapping-add-u64 (u32-to-u64 ok-bit) (u32-to-u64 dr.hd-header-count))
+      (wrapping-add-u64
+        (wrapping-add-u64 (u8-to-u64 h5.hh-known) (u8-to-u64 h5.hh-flags))
+        (u32-to-u64 dr.hd-bytes-written))) in
+    steady-loop enc dec fixture wire hdrs text (wrapping-sub-u32 rem 1) (wrapping-add-u64 acc step)
+
+main: [IO, MVar] Int
+main =
+  let huff = hpack-huffman-table-new () in
+  if not (hpack-huffman-table-valid huff) then 1
+  else
+    let enc = hpack-encoder-new-with-huff 256 hpack-str-huffman huff in
+    if not (hpack-encoder-valid enc) then
+      let _ = hpack-huffman-table-destroy huff in
+      2
+    else
+      let dec = hpack-decoder-new-with-huff 256 huff in
+      if not (hpack-decoder-valid dec) then
+        let _ = hpack-encoder-destroy enc in
+        let _ = hpack-huffman-table-destroy huff in
+        3
+      else
+        let slab = engine-dma-alloc 8192 4096 in
+        if eq-u64 slab 0 then
+          let _ = hpack-decoder-destroy dec in
+          let _ = hpack-encoder-destroy enc in
+          let _ = hpack-huffman-table-destroy huff in
+          4
+        else
+          let base = wrapping-u64-to-i64 slab in
+          let fixture = base in
+          let wire = wrapping-add-i64 base 1024 in
+          let hdrs = wrapping-add-i64 base 2048 in
+          let text = wrapping-add-i64 base 3072 in
+          let _ = write-str fixture ":method" in
+          let _ = write-str (wrapping-add-i64 fixture 16) "GET" in
+          let _ = write-str (wrapping-add-i64 fixture 32) ":scheme" in
+          let _ = write-str (wrapping-add-i64 fixture 48) "https" in
+          let _ = write-str (wrapping-add-i64 fixture 64) ":path" in
+          let _ = write-str (wrapping-add-i64 fixture 80) "/index.html" in
+          let _ = write-str (wrapping-add-i64 fixture 96) ":authority" in
+          let _ = write-str (wrapping-add-i64 fixture 112) "api.cinch.dev" in
+          let _ = write-str (wrapping-add-i64 fixture 128) "x-request-id" in
+          let _ = write-str (wrapping-add-i64 fixture 144) "req-00001234" in
+          let _ = write-str (wrapping-add-i64 fixture 160) "authorization" in
+          let _ = write-str (wrapping-add-i64 fixture 176) "Bearer tok-abcdef0123456789" in
+          -- Reset thread alloc & atomic RC counters immediately before 50,000 encode+decode loop!
+          let _ = engine-thread-counters-reset () in
+          let acc = steady-loop enc dec fixture wire hdrs text 50000 0 in
+          let allocs = engine-thread-alloc-count () in
+          let atomic-rcs = engine-thread-atomic-rc-count () in
+          let _ = engine-dma-free slab 8192 in
+          let _ = hpack-decoder-destroy dec in
+          let _ = hpack-encoder-destroy enc in
+          let _ = hpack-huffman-table-destroy huff in
+          -- Total bytes written per request:
+          --   (7+3) + (7+5) + (5+11) + (10+13) + (12+12) + (13+27) = 10+12+16+23+24+40 = 125
+          -- Step per iteration: 1 + 6 + 13 + 1 + 125 = 146
+          -- 50,000 * 146 = 7,300,000
+          if ne-u64 acc 7300000 then 10
+          else if ne-u64 allocs 0 then 11
+          else if ne-u64 atomic-rcs 0 then 12
+          else 0

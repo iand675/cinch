@@ -1,0 +1,23 @@
+
+data Expr
+  | Lit: Nat -> Expr
+  | Block: Stmt -> Expr
+
+data Stmt
+  | Eval: Expr -> Stmt
+  | Seq: Stmt -> Stmt -> Stmt
+  | Skip: Stmt
+
+count: Expr -> Nat
+count e = case e of
+  Lit n -> 1
+  Block s -> countStmt s
+
+countStmt: Stmt -> Nat
+countStmt s = case s of
+  Eval e -> count e
+  Seq a b -> countStmt a + countStmt b
+  Skip -> 0
+
+main: Int
+main = if count (Block (Seq (Eval (Lit 7)) Skip)) == 1 then 0 else 1

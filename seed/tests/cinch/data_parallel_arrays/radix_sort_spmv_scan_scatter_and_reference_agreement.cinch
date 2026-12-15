@@ -1,0 +1,36 @@
+import data/array
+import data/array/packed
+import data/array/compute
+import data/machine
+
+main: Int
+main =
+  -- 1. Radix sort built from map + histogram + exclusive scan + scatter-unique
+  let unsorted = array-from-u32s [300, 5, 1024, 5, 0, 65537]
+      sorted = radix-sort-u32 unsorted
+      s0 = case array-get sorted 0 of Some x -> u32-to-i64 x; None -> -1
+      s1 = case array-get sorted 1 of Some x -> u32-to-i64 x; None -> -1
+      s2 = case array-get sorted 2 of Some x -> u32-to-i64 x; None -> -1
+      s5 = case array-get sorted 5 of Some x -> u32-to-i64 x; None -> -1
+  in if s0 /= 0 || s1 /= 5 || s2 /= 5 || s5 /= 65537 then 1
+  else
+    -- 2. Direct packed tabulate (no List!) + exact-tree vs reference agreement
+    let xs = array-tabulate-f32 256 (\i -> if i <= 1000000 then i64-to-f32 (nat-to-i64 i) else 0.0)
+        ys = array-tabulate-f32 256 (\i -> 1.0)
+        _ = array-set-exec-mode 1
+        ref-dot = array-dot-f32 xs ys 10
+        _ = array-set-exec-mode 0
+        cpu-dot = array-dot-f32 xs ys 10
+    in if saturating-f32-to-i64 ref-dot /= saturating-f32-to-i64 cpu-dot || saturating-f32-to-i64 cpu-dot /= 32640 then 2
+    else
+      -- 3. CSR SpMV with empty rows (composed gather + zip-mul + segmented-reduce, fused!)
+      let vals = array-from-f32s [2.0, 3.0, 4.0, 5.0]
+          cols = array-from-i32s [0, 2, 1, 2]
+          rptr = array-from-u32s [0, 2, 2, 4, 4]
+          xv = array-from-f32s [10.0, 20.0, 30.0]
+          yv = spmv-csr-composed-f32 vals cols rptr xv FloatExactTree
+          y0 = case array-get yv 0 of Some v -> saturating-f32-to-i64 v; None -> -1
+          y1 = case array-get yv 1 of Some v -> saturating-f32-to-i64 v; None -> -1
+          y2 = case array-get yv 2 of Some v -> saturating-f32-to-i64 v; None -> -1
+          y3 = case array-get yv 3 of Some v -> saturating-f32-to-i64 v; None -> -1
+      in if y0 == 110 && y1 == 0 && y2 == 230 && y3 == 0 then 0 else 3

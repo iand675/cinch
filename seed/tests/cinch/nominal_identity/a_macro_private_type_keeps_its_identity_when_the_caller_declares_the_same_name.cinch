@@ -1,0 +1,12 @@
+module A
+  export value
+  data Token
+    | AToken: Int -> Token
+  macro value: Syntax -> Code Int
+  macro value ignored = [| let x: Token; x = AToken 42 in case x of { AToken n -> n } |]
+module main
+  import stage A
+  data Token
+    | CallerToken: Bool -> Token
+  main: Int
+  main = value!(())

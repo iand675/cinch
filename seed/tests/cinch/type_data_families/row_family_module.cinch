@@ -1,0 +1,27 @@
+import data/option
+import data/string
+
+data Nullity | Required | Optional
+data ResultCtx | ResultCtx
+data ExprCtx s | ExprCtx
+
+data ColRef s (n: Nullity) a = { column: String }
+
+type family Col (ctx: Type) (n: Nullity) (a: Type): Type {
+  Col ResultCtx Required a = a;
+  Col ResultCtx Optional a = Option a;
+  Col (ExprCtx s) n a = ColRef s n a
+}
+
+data Account ctx = {
+  id: Col ctx Required I32,
+  login: Col ctx Required String,
+  note: Col ctx Optional String,
+  balance: Col ctx Required Int,
+}
+
+data Change ctx
+  | Opened (Col ctx Required I32) (Col ctx Required String)
+  | Closed (Col ctx Required I32)
+
+export Nullity, Required, Optional, ResultCtx, ExprCtx, ColRef, Col, Account, Change, Opened, Closed

@@ -1,0 +1,82 @@
+import text/json (parse-json, print-json, canonical-json, json-eq)
+import text/parse (ParseOutcome, Parsed, Failed)
+import data/bytes
+import data/json
+import data/int
+import data/machine
+import data/nat
+import data/string
+
+first-bad: List Nat -> Nat
+first-bad xs = case xs of
+  Nil -> 0
+  Cons x rest -> if x == 0 then first-bad rest else x
+
+int-of: Nat -> Int
+int-of n = nat-to-int n
+
+-- Parse, print, parse again: the values agree and the second print
+-- is the first print byte for byte. A parse failure is `n + 50`.
+round-trip: Nat -> String -> Nat
+round-trip n text = case parse-json "<probe>" (string-to-bytes text) of
+  Failed b -> n + 50
+  Parsed v soft -> case parse-json "<probe>" (string-to-bytes (print-json v)) of
+    Failed b2 -> n + 50
+    Parsed v2 soft2 ->
+      if json-eq v v2 then
+        (if string-compare (print-json v) (print-json v2) == 0 then 0 else n)
+      else n
+
+eq-same-arr: Nat
+eq-same-arr = if json-eq (JArr (JNum 1) JArrEnd) (JArr (JNum 1) JArrEnd) then 0 else 1
+
+eq-diff-arr: Nat
+eq-diff-arr = if json-eq (JArr (JNum 1) JArrEnd) (JArr (JNum 2) JArrEnd) then 2 else 0
+
+eq-diff-key: Nat
+eq-diff-key = if json-eq (JObj "a" (JNum 1) JObjEnd) (JObj "b" (JNum 1) JObjEnd) then 3 else 0
+
+eq-same-obj: Nat
+eq-same-obj = if json-eq (JObj "a" (JNum 1) JObjEnd) (JObj "a" (JNum 1) JObjEnd) then 0 else 4
+
+eq-cross-family: Nat
+eq-cross-family = if json-eq JNull (JBool True) then 5 else 0
+
+eq-same-str: Nat
+eq-same-str = if json-eq (JStr "x") (JStr "x") then 0 else 6
+
+eq-float: Nat
+eq-float = if json-eq (JFloat (f64-from-decimal (string-to-bytes "2.5"))) (JFloat (f64-from-decimal (string-to-bytes "2.5"))) then 0 else 7
+
+rt1: Nat
+rt1 = round-trip 1 "[1, 2.5, true, null]"
+
+rt2: Nat
+rt2 = round-trip 2 "{\"b\":1,\"a\":2}"
+
+rt3: Nat
+rt3 = round-trip 3 "\"\\u00e9\\u0041\\/\\b\\f\\n\\r\\t\\\\\\\"\""
+
+rt4: Nat
+rt4 = round-trip 4 "\"\\ud834\\udd1e\""
+
+rt5: Nat
+rt5 = round-trip 5 "-1.5e-10"
+
+rt6: Nat
+rt6 = round-trip 6 "1000000000000000000000000000000000001"
+
+rt7: Nat
+rt7 = round-trip 7 "{\"a\":[1,2.5,{\"b\":\"x\"}],\"c\":null}"
+
+rt8: Nat
+rt8 = round-trip 8 "[[[]]]"
+
+rt9: Nat
+rt9 = round-trip 9 "0"
+
+rt10: Nat
+rt10 = round-trip 10 "1E2"
+
+main: Int
+main = int-of (rt1 + rt2 + rt3 + rt4 + rt5 + rt6 + rt7 + rt8 + rt9 + rt10 + eq-same-arr + eq-diff-arr + eq-diff-key + eq-same-obj + eq-cross-family + eq-same-str + eq-float)

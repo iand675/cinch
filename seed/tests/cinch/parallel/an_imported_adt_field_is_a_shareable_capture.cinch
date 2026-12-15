@@ -1,0 +1,5 @@
+
+data Span
+  | Span: Nat -> Span
+data Node
+  | Leaf: Span -> Node

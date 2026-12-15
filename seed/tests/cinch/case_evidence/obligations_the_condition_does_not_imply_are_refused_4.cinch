@@ -1,0 +1,3 @@
+
+  pick: Nat -> Nat -> Nat
+  pick a b = if a < b then below b a else 0

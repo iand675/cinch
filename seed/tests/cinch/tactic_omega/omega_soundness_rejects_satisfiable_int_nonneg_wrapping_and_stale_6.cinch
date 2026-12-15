@@ -1,0 +1,3 @@
+
+  proof bad-int-nonneg: (x: Int) -> x >= 0
+  bad-int-nonneg x = by omega

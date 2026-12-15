@@ -1,0 +1,12 @@
+
+main: Int
+main =
+  if min-bound-u8 == 0 && max-bound-u8 == 255 then
+    if min-bound-i8 == -128 && max-bound-i8 == 127 then
+      if max-bound-u32 == 4294967295 then
+        if wrapping-add-i64 max-bound-i64 1 == min-bound-i64 then
+          if min-bound-u64 == 0 then 0 else 5
+        else 4
+      else 3
+    else 2
+  else 1

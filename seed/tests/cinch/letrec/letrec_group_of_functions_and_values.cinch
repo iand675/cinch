@@ -1,0 +1,5 @@
+
+main: Int
+main =
+  letrec base: Int; twice: Int -> Int; base = 20; twice = \x -> x + x
+  in if twice base == 40 then 0 else 1

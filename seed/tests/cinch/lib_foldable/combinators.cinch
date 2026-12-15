@@ -1,0 +1,34 @@
+import category/foldable
+import category/traversable
+import category/monad
+import category/applicative
+
+same-list: List Int -> List Int -> Bool
+same-list a b = case a of
+  Nil -> case b of
+    Nil -> True
+    Cons _ _ -> False
+  Cons x xs -> case b of
+    Nil -> False
+    Cons y ys -> if x == y then same-list xs ys else False
+
+same-list-nat: List Nat -> List Nat -> Bool
+same-list-nat a b = case a of
+  Nil -> case b of
+    Nil -> True
+    Cons _ _ -> False
+  Cons x xs -> case b of
+    Nil -> False
+    Cons y ys -> if x == y then same-list-nat xs ys else False
+
+same-option: Option Int -> Option Int -> Bool
+same-option a b = case a of
+  None -> case b of
+    None -> True
+    Some _ -> False
+  Some x -> case b of
+    None -> False
+    Some y -> x == y
+
+by-desc: Int -> Int -> Ordering
+by-desc y z = if y < z then GT else if y > z then LT else EQ

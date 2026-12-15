@@ -1,0 +1,11 @@
+generate do
+  snapshot <- Stage.snapshot "billing-schema" (\io ->
+    Stage.withDatabase io (secret "CINCH_TEST_A6_DSN") ReadSchema
+      (\db -> introspectConsistently db))
+  emit (CodecGenerator.derive snapshot)
+main: Int
+main =
+  let row = BillingEvents { id = 42, active = True } in
+  case decodeBillingEvents (encodeBillingEvents row) of
+    Some r -> if r.id == 42 then if r.active then 0 else 1 else 2
+    None -> 3

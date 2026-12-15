@@ -1,0 +1,19 @@
+module Vault
+  export public
+  public: Int
+  public = 42
+  hiddenValue: Int
+  hiddenValue = 42
+module Factory
+  import Vault
+  export read
+  macro read: Name -> Code Int
+  macro read name = Syntax.definition name
+module main
+  import stage Factory
+  public: Int
+  public = 0
+  hiddenValue: Int
+  hiddenValue = 42
+  main: Int
+  main = read!(public)

@@ -1,0 +1,38 @@
+
+import algebra/semiring
+
+laws: forall a. (sa: Semiring a, ea: Eq a) => a -> a -> a -> Bool
+laws x y z =
+  add (add x y) z == add x (add y z) &&
+  add x y == add y x &&
+  add zero x == x && add x zero == x &&
+  mul (mul x y) z == mul x (mul y z) &&
+  mul one x == x && mul x one == x &&
+  mul x (add y z) == add (mul x y) (mul x z) &&
+  mul (add y z) x == add (mul y x) (mul z x) &&
+  mul zero x == zero && mul x zero == zero
+
+nat-sample: Nat -> Nat
+nat-sample t = if t == 0 then 0 else if t == 1 then 1 else if t == 2 then 2 else 5
+
+int-sample: Nat -> Int
+int-sample t = if t == 0 then 0 else if t == 1 then 1 else if t == 2 then 0 - 1 else 5
+
+run-nat: Nat -> Bool
+run-nat n =
+  if n == 0 then True
+  else
+    let m = n - 1 in
+    if laws (nat-sample (m / 16)) (nat-sample ((m / 4) % 4)) (nat-sample (m % 4)) then run-nat m
+    else False
+
+run-int: Nat -> Bool
+run-int n =
+  if n == 0 then True
+  else
+    let m = n - 1 in
+    if laws (int-sample (m / 16)) (int-sample ((m / 4) % 4)) (int-sample (m % 4)) then run-int m
+    else False
+
+main: Int
+main = if run-nat 64 then (if run-int 64 then 0 else 2) else 1

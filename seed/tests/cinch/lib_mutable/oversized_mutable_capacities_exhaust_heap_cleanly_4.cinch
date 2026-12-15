@@ -1,0 +1,6 @@
+import data/mutable/deque
+main: [Mut r] Int
+main =
+  let q = deque-with-capacity 9223372036854775808 in
+  let p = deque-push-back q (0: Int) in
+  0

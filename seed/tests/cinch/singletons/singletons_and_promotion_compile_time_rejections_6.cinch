@@ -1,0 +1,7 @@
+import data/nat
+
+bad: forall (n: Nat). Int -> Sing n
+bad _ = sing
+
+main: Int
+main = 0

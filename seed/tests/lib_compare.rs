@@ -1,5 +1,7 @@
 //! Documentation and independent fixture coverage for explicit comparison policies.
 
+mod common;
+
 #[path = "common/corpus_frontend.rs"]
 mod corpus_frontend;
 #[path = "common/corpus_runner.rs"]
@@ -12,28 +14,7 @@ fn compare_text_literal(value: &str) -> String {
 }
 
 fn compare_header() -> &'static str {
-    r#"import data/compare
-import data/machine
-import data/ordering
-import data/core
-import data/string
-
--- | Construct an exact binary32 fixture through an actual foreign object.
-foreign import ccall "compare_from_f32" from-f32: U32 -> [Global] F32
--- | Read exact binary32 result bits through an actual foreign object.
-foreign import ccall "compare_bits_f32" bits-f32: F32 -> [Global] U32
--- | Construct an exact binary64 fixture through an actual foreign object.
-foreign import ccall "compare_from_f64" from-f64: U64 -> [Global] F64
--- | Read exact binary64 result bits through an actual foreign object.
-foreign import ccall "compare_bits_f64" bits-f64: F64 -> [Global] U64
-
--- | Project a comparison to the independent reference's numeric result.
-code: Ordering -> I32
-code x = case x of
-  LT -> -1
-  EQ -> 0
-  GT -> 1
-"#
+    common::cinch_corpus::source("lib_compare", "compare_header")
 }
 
 fn compare_scalar_source(kind: &str, rows: &[serde_json::Value]) -> String {

@@ -1,0 +1,13 @@
+
+import data/array
+import data/bytes
+
+ignore: Unit -> Unit
+ignore u = u
+
+bad: forall r. Bytes -> [IO r] Int
+bad b = case parBoth (\() -> ignore (ioWrite b)) (\() -> 1) of
+  (x, y) -> 0
+
+main: Int
+main = 0

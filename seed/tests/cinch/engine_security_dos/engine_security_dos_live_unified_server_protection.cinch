@@ -1,0 +1,164 @@
+
+import data/bool
+import data/bytes
+import data/core
+import data/machine
+import data/nat
+import data/option
+import data/result
+import data/string
+import engine/reactor/darwin
+import engine/security/dos
+import engine/types
+import net/http/router
+import net/http/server
+import prim/atomic
+
+foreign import ccall "usleep" c-usleep: U32 -> [IO] I32
+
+copy-str-dma: String -> I64 -> [MVar] U32
+copy-str-dma s dst =
+  let b = string-to-bytes s in
+  let n = bytes-len b in
+  let _ = copy-bytes-loop b 0 dst n in
+  wrapping-i64-to-u32 (bytes-len-i64 b)
+
+copy-bytes-loop: Bytes -> Nat -> I64 -> Nat -> [MVar] Unit
+copy-bytes-loop b i dst n =
+  if i >= n then ()
+  else if i < bytes-len b then
+    let _ = raw-store-u8 (wrapping-add-i64 dst (nat-to-i64 i)) (bytes-get-u8 b i) in
+    copy-bytes-loop b (i + 1) dst n
+  else ()
+
+fill-byte-dma: I64 -> U32 -> U32 -> U8 -> [MVar] Unit
+fill-byte-dma dst i n b =
+  if ge-u32 i n then ()
+  else
+    let _ = raw-store-u8 (wrapping-add-i64 dst (u32-to-i64 i)) b in
+    fill-byte-dma dst (wrapping-add-u32 i 1) n b
+
+dma-contains-at: I64 -> U32 -> Bytes -> Nat -> Nat -> [MVar] Bool
+dma-contains-at hay pos needle i n =
+  if i >= n then True
+  else if i < bytes-len needle then
+    let hb = raw-load-u8 (wrapping-add-i64 hay (u32-to-i64 (wrapping-add-u32 pos (wrapping-i64-to-u32 (nat-to-i64 i))))) in
+    if ne-u8 hb (bytes-get-u8 needle i) then False
+    else dma-contains-at hay pos needle (i + 1) n
+  else False
+
+dma-contains-loop: I64 -> U32 -> U32 -> Bytes -> Nat -> [MVar] Bool
+dma-contains-loop hay pos limit needle n =
+  if gt-u32 pos limit then False
+  else if dma-contains-at hay pos needle 0 n then True
+  else dma-contains-loop hay (wrapping-add-u32 pos 1) limit needle n
+
+dma-contains-str: I64 -> U32 -> String -> [MVar] Bool
+dma-contains-str hay hlen s =
+  let nb = string-to-bytes s in
+  let n = bytes-len nb in
+  let n32 = wrapping-i64-to-u32 (bytes-len-i64 nb) in
+  if eq-u32 n32 0 then True
+  else if lt-u32 hlen n32 then False
+  else dma-contains-loop hay 0 (wrapping-sub-u32 hlen n32) nb n
+
+tcp-send-all: HttpServer -> Fd -> I64 -> U32 -> U32 -> U32 -> [IO, MVar] Bool
+tcp-send-all srv cfd src off len tries =
+  if ge-u32 off len then True
+  else if eq-u32 tries 0 then False
+  else
+    let _tk = http-server-worker-tick srv 0 0 in
+    let nw = darwin-send-dma cfd (wrapping-add-i64 src (u32-to-i64 off)) (wrapping-sub-u32 len off) in
+    if gt-i32 nw 0 then
+      tcp-send-all srv cfd src (wrapping-add-u32 off (wrapping-i32-to-u32 nw)) len tries
+    else
+      let _sl = c-usleep 1000 in
+      tcp-send-all srv cfd src off len (wrapping-sub-u32 tries 1)
+
+tcp-recv-until-close: HttpServer -> Fd -> I64 -> U32 -> U32 -> String -> U32 -> [IO, MVar] U32
+tcp-recv-until-close srv cfd dst cur cap needle tries =
+  if (gt-u32 cur 0 && dma-contains-str dst cur needle) || eq-u32 tries 0 then cur
+  else
+    let _tk = http-server-worker-tick srv 0 0 in
+    let nr = darwin-recv-dma cfd (wrapping-add-i64 dst (u32-to-i64 cur)) (saturating-sub-u32 cap cur) in
+    if gt-i32 nr 0 then
+      tcp-recv-until-close srv cfd dst (wrapping-add-u32 cur (wrapping-i32-to-u32 nr)) cap needle tries
+    else if eq-i32 nr 0 then cur
+    else
+      let _sl = c-usleep 2000 in
+      tcp-recv-until-close srv cfd dst cur cap needle (wrapping-sub-u32 tries 1)
+
+main: [IO, MVar] Int
+main =
+  let b0 = router-builder-new () in
+  case router-add b0 route-method-get "/plaintext" 1 of
+    Err _ -> 10
+    Ok b1 -> case router-freeze b1 of
+      Err _ -> 11
+      Ok router ->
+        -- Tuned strict DoS policy: 80ms header timeout, 30ms grace, 2048B max header bytes
+        let dos-pol0 = dos-with-min-header-rate 1024 2048 16 1024 (dos-policy-strict ()) in
+        let dos-pol = dos-with-header-timeout 80000000 30000000 dos-pol0 in
+        let cfg = server-config-with-dos-policy dos-pol (http-server-config-default ()) in
+        case http-server-new cfg router of
+          Err _ ->
+            let _fr = router-destroy router in
+            12
+          Ok srv ->
+            let _r1 = http-server-bind-inline-route srv 1 200 "text/plain" "Hello, World!" in
+            let port = http-server-port srv in
+            let buf-u = engine-dma-alloc 32768 4096 in
+            let tx-buf = wrapping-u64-to-i64 buf-u in
+            let rx-buf = wrapping-add-i64 tx-buf 16384 in
+
+            -- 1. Slowloris attacker: sends partial header and stalls past 80ms -> 408 Request Timeout!
+            let ok-slowloris = (case darwin-tcp-connect-nonblock ipv4-loopback port of
+              Err _ -> False
+              Ok cfd ->
+                let partial = "GET /plaintext HTTP/1.1\r\nX-Slow: a" in
+                let n = copy-str-dma partial tx-buf in
+                let _sd = tcp-send-all srv cfd tx-buf 0 n 40 in
+                let got = tcp-recv-until-close srv cfd rx-buf 0 8192 "408 Request Timeout" 120 in
+                let _cl = darwin-close-fd cfd in
+                dma-contains-str rx-buf got "HTTP/1.1 408 Request Timeout"
+                  && dma-contains-str rx-buf got "Connection: close") in
+
+            -- 2. Oversized-header attacker: sends 2500B header (> 2048B limit) -> 431!
+            let ok-bomb = (case darwin-tcp-connect-nonblock ipv4-loopback port of
+              Err _ -> False
+              Ok cfd ->
+                let pfx = "GET /plaintext HTTP/1.1\r\nHost: localhost\r\nX-Bomb: " in
+                let np = copy-str-dma pfx tx-buf in
+                let _fl = fill-byte-dma (wrapping-add-i64 tx-buf (u32-to-i64 np)) 0 2500 65 in
+                let _e = copy-str-dma "\r\n\r\n" (wrapping-add-i64 tx-buf (u32-to-i64 (wrapping-add-u32 np 2500))) in
+                let total = wrapping-add-u32 np 2504 in
+                let _sd = tcp-send-all srv cfd tx-buf 0 total 40 in
+                let got = tcp-recv-until-close srv cfd rx-buf 0 8192 "431 Request Header Fields Too Large" 120 in
+                let _cl = darwin-close-fd cfd in
+                dma-contains-str rx-buf got "HTTP/1.1 431 Request Header Fields Too Large"
+                  && dma-contains-str rx-buf got "Connection: close") in
+
+            -- 3. Legitimate client: fast valid GET /plaintext -> 200 OK ("Hello, World!")!
+            let ok-legit = (case darwin-tcp-connect-nonblock ipv4-loopback port of
+              Err _ -> False
+              Ok cfd ->
+                let req = "GET /plaintext HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n" in
+                let n = copy-str-dma req tx-buf in
+                let _sd = tcp-send-all srv cfd tx-buf 0 n 40 in
+                let got = tcp-recv-until-close srv cfd rx-buf 0 8192 "Hello, World!" 120 in
+                let _cl = darwin-close-fd cfd in
+                dma-contains-str rx-buf got "HTTP/1.1 200 OK"
+                  && dma-contains-str rx-buf got "Hello, World!") in
+
+            let tel = http-server-dos-telemetry srv in
+            let st = http-server-stats srv in
+            let _fb = engine-dma-free buf-u 32768 in
+            let _fs = http-server-destroy srv in
+            let _fr = router-destroy router in
+            if not ok-slowloris then 21
+            else if not ok-bomb then 22
+            else if not ok-legit then 23
+            else if eq-u64 tel.tel-slowloris 0 then 24
+            else if eq-u64 tel.tel-header-bomb 0 then 25
+            else if eq-u64 st.stats-h1-requests 0 then 26
+            else 0

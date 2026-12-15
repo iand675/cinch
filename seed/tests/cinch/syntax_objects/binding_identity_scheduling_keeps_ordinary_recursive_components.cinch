@@ -1,0 +1,7 @@
+export main
+even: Nat -> Int
+even n = if n == 0 then 42 else odd (n - 1)
+odd: Nat -> Int
+odd n = if n == 0 then 42 else even (n - 1)
+main: Int
+main = even 4

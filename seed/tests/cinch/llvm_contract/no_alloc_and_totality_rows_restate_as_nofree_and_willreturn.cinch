@@ -1,0 +1,14 @@
+
+#[no-alloc]
+twice: U8 -> U8
+twice x = wrapping-mul-u8 x x
+
+#[recursion("none")]
+stepper: U8 -> U8
+stepper x = wrapping-add-u8 x 1
+
+plain: U8 -> U8
+plain x = wrapping-add-u8 x 1
+
+main: Int
+main = if twice 3 == 9 then if stepper 2 == 3 then 0 else 1 else 2

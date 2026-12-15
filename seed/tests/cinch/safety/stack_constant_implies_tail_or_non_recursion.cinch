@@ -1,0 +1,11 @@
+
+#[stack("constant")]
+sum-to: Int -> Int -> Int
+sum-to acc n = if n == 0 then acc else sum-to (acc + n) (n - 1)
+
+#[stack("constant")]
+double: Int -> Int
+double x = x + x
+
+main: Int
+main = if sum-to 0 3 == 6 && double 2 == 4 then 0 else 1

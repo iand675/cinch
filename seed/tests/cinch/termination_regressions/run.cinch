@@ -1,0 +1,20 @@
+
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+data N | Z: N | S: N -> N
+
+apply-hof: forall a b (e: Row). (a -> [..e] b) -> a -> [..e] b
+apply-hof k x = k x
+
+run-bg: (Unit -> Unit) -> Int
+run-bg g = let _ = g () in 0
+
+wrap-rec-ret: ((Unit -> Unit) -> Int) -> Int
+wrap-rec-ret h =
+  letrec go = \n -> case n of Z -> h; S k -> go k in
+  apply-hof (go (S Z)) (\() -> spin ())
+
+main: [IO r] Int
+main = with-background (let _ = wrap-rec-ret run-bg in ()) 0

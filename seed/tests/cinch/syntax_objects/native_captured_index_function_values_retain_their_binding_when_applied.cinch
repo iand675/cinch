@@ -1,0 +1,10 @@
+data Tagged (n: Nat)
+  | Tag: Int -> Tagged n
+bump: Nat -> Nat
+bump n = n + 1
+macro wrap: Syntax -> Code Int
+macro wrap arg = [| let f: Nat -> Nat; f n = 0 in $(arg) |]
+use: (f: Nat -> Nat) -> (n: Nat) -> Tagged (f n) -> Int
+use f n tag = wrap!((case (tag: Tagged (f n)) of { Tag value -> value }))
+main: Int
+main = use bump 40 (Tag 42)

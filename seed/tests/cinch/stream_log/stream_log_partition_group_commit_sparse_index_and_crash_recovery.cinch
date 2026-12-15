@@ -1,0 +1,192 @@
+
+import data/bool
+import data/machine
+import data/option
+import data/result
+import engine/sim
+import engine/sim/faults
+import engine/types
+import prim/atomic
+import store/wal/format
+import store/wal/engine
+import stream/log/partition
+
+-- Deterministic 12-byte key and 80-byte value for record `off`.
+#[no-alloc]
+fill-key: I64 -> U64 -> [MVar] Unit
+fill-key dst off =
+  let _0 = raw-store-u64 dst (bit-xor-u64 (wrapping-mul-u64 off 0x9E3779B97F4A7C15) 0x4B45593030303030) in
+  raw-store-u32 (wrapping-add-i64 dst 8) (wrapping-u64-to-u32 (wrapping-add-u64 off 1337))
+
+#[no-alloc]
+fill-val: I64 -> U64 -> U32 -> U32 -> [MVar] Unit
+fill-val dst off i len =
+  if ge-u32 i len then ()
+  else
+    let b = wrapping-u64-to-u8 (bit-xor-u64 (wrapping-mul-u64 (wrapping-add-u64 off (u32-to-u64 i)) 0x517CC1B727220A95) 0xA5) in
+    let _ = raw-store-u8 (wrapping-add-i64 dst (u32-to-i64 i)) b in
+    fill-val dst off (wrapping-add-u32 i 1) len
+
+#[no-alloc]
+verify-bytes: I64 -> I64 -> U32 -> U32 -> [MVar] Bool
+verify-bytes a b i len =
+  if ge-u32 i len then eq-u32 0 0
+  else if ne-u8 (raw-load-u8 (wrapping-add-i64 a (u32-to-i64 i))) (raw-load-u8 (wrapping-add-i64 b (u32-to-i64 i))) then eq-u32 0 1
+  else verify-bytes a b (wrapping-add-u32 i 1) len
+
+-- Verify a single decoded record at `off` matches deterministic key, val, and ts.
+verify-single-fetch: forall (r: Region). WalDiskOps r -> LogPartition -> U64 -> I64 -> I64 -> I64 -> [IO, IO r, MVar, Mut r] Bool
+verify-single-fetch ops part off kbuf vbuf dst =
+  let res = partition-fetch-dma ops part off dst 4096 1 in
+  if ne-u32 res.pfr-status part-status-ok || ne-u32 res.pfr-records 1 || ne-u64 res.pfr-next-offset (wrapping-add-u64 off 1) then False
+  else
+    let view = log-record-decode-dma dst res.pfr-bytes in
+    let _fk = fill-key kbuf off in
+    let _fv = fill-val vbuf off 0 80 in
+    let exp-ts = wrapping-add-u64 1000000000 (wrapping-mul-u64 off 1000) in
+    eq-u8 view.lrv-valid 1
+      && eq-u64 view.lrv-offset off
+      && eq-u64 view.lrv-timestamp-ns exp-ts
+      && eq-u32 view.lrv-key-len 12
+      && eq-u32 view.lrv-val-len 80
+      && verify-bytes view.lrv-key-addr kbuf 0 12
+      && verify-bytes view.lrv-val-addr vbuf 0 80
+
+-- Stage `batch-n` records starting at `start-off`, checking that HWM hides
+-- uncommitted records, then commit and verify HWM advances.
+produce-batch: forall (r: Region). WalDiskOps r -> LogPartition -> I64 -> I64 -> I64 -> U64 -> U64 -> U64 -> [IO, IO r, MVar, Mut r] U32
+produce-batch ops part kbuf vbuf dst i end-off hwm-before =
+  if ge-u64 i end-off then
+    -- Before group commit: HWM MUST still equal `hwm-before`, and fetching `hwm-before` MUST return empty!
+    let hwm-mid = partition-hwm part in
+    let hidden = partition-fetch-dma ops part hwm-before dst 4096 4 in
+    let sp-hidden = partition-fetch-splice-plan part hwm-before 4096 in
+    if ne-u64 hwm-mid hwm-before || ne-u32 hidden.pfr-records 0 || ne-u8 sp-hidden.spl-valid 0 then 10
+    else
+      case partition-group-commit ops part of
+        Err _ -> 11
+        Ok new-hwm ->
+          if ne-u64 new-hwm end-off || ne-u64 (partition-hwm part) end-off then 12
+          else 0
+  else
+    let _fk = fill-key kbuf i in
+    let _fv = fill-val vbuf i 0 80 in
+    let ts = time-ns-of (wrapping-add-u64 1000000000 (wrapping-mul-u64 i 1000)) in
+    let assigned = partition-produce-stage part ts kbuf 12 vbuf 80 in
+    if ne-u64 assigned i then 13
+    else produce-batch ops part kbuf vbuf dst (wrapping-add-u64 i 1) end-off hwm-before
+
+-- Produce 500 records across 10 group-commit batches of 50 records each.
+produce-ten-batches: forall (r: Region). WalDiskOps r -> LogPartition -> I64 -> I64 -> I64 -> U64 -> [IO, IO r, MVar, Mut r] U32
+produce-ten-batches ops part kbuf vbuf dst batch-idx =
+  if ge-u64 batch-idx 10 then 0
+  else
+    let start = wrapping-mul-u64 batch-idx 50 in
+    let end-o = wrapping-add-u64 start 50 in
+    let rc = produce-batch ops part kbuf vbuf dst start end-o start in
+    if ne-u32 rc 0 then rc
+    else produce-ten-batches ops part kbuf vbuf dst (wrapping-add-u64 batch-idx 1)
+
+-- Verify every record in `[i .. end-off)` via multi-record fetches of 10 records.
+verify-all-sequential: forall (r: Region). WalDiskOps r -> LogPartition -> I64 -> I64 -> I64 -> U64 -> U64 -> [IO, IO r, MVar, Mut r] Bool
+verify-all-sequential ops part kbuf vbuf dst i end-off =
+  if ge-u64 i end-off then True
+  else if not (verify-single-fetch ops part i kbuf vbuf dst) then False
+  else verify-all-sequential ops part kbuf vbuf dst (wrapping-add-u64 i 1) end-off
+
+-- Verify random-access O(log N) sparse-index fetches across the entire 500-record log.
+verify-random-offsets: forall (r: Region). WalDiskOps r -> LogPartition -> I64 -> I64 -> I64 -> [IO, IO r, MVar, Mut r] Bool
+verify-random-offsets ops part kbuf vbuf dst =
+  verify-single-fetch ops part 0 kbuf vbuf dst
+    && verify-single-fetch ops part 1 kbuf vbuf dst
+    && verify-single-fetch ops part 17 kbuf vbuf dst
+    && verify-single-fetch ops part 49 kbuf vbuf dst
+    && verify-single-fetch ops part 50 kbuf vbuf dst
+    && verify-single-fetch ops part 123 kbuf vbuf dst
+    && verify-single-fetch ops part 249 kbuf vbuf dst
+    && verify-single-fetch ops part 250 kbuf vbuf dst
+    && verify-single-fetch ops part 387 kbuf vbuf dst
+    && verify-single-fetch ops part 499 kbuf vbuf dst
+
+main: forall (r: Region). [IO, IO r, MVar, Mut r] Int
+main =
+  let scratch-u = engine-dma-alloc 16384 4096 in
+  if eq-u64 scratch-u 0 then 90
+  else
+    let scratch = wrapping-u64-to-i64 scratch-u in
+    let kbuf = scratch in
+    let vbuf = wrapping-add-i64 scratch 256 in
+    let dst = wrapping-add-i64 scratch 4096 in
+    let torn-buf = wrapping-add-i64 scratch 8192 in
+    let w = sim-world-new 606060 faults-clean in
+    -- 64 x 4 KiB = 256 KiB virtual segment disk
+    let fd = sim-disk-open w 4096 64 in
+    let ops = wal-sim-disk-ops w 4096 64 in
+    case partition-new 0 fd 262144 32768 512 4096 7 of
+      None ->
+        let _f = engine-dma-free scratch-u 16384 in 1
+      Some part1 ->
+        let e-init = partition-init ops part1 in
+        if not (io-error-is-ok e-init) then
+          let _d = partition-destroy part1 in
+          let _f = engine-dma-free scratch-u 16384 in 2
+        else
+          -- 1. Produce 500 records across 10 group-commit batches (50/batch),
+          --    verifying HWM hides uncommitted staged records before every commit!
+          let rc-prod = produce-ten-batches ops part1 kbuf vbuf dst 0 in
+          let idx-cnt1 = sparse-index-count (partition-index part1) in
+          let dur-end1 = partition-durable-end-pos part1 in
+          let rand-ok1 = if eq-u32 rc-prod 0 then verify-random-offsets ops part1 kbuf vbuf dst else False in
+          let beyond = partition-fetch-dma ops part1 500 dst 4096 4 in
+          let sp-ok = partition-fetch-splice-plan part1 250 16384 in
+
+          -- 2. Stage 3 uncommitted records (500..502) and inject a corrupted/torn tail
+          --    block directly on disk at `dur-end1`, plus an un-fsynced crash!
+          let _fk500 = fill-key kbuf 500 in
+          let _fv500 = fill-val vbuf 500 0 80 in
+          let _st500 = partition-produce-stage part1 (time-ns-of 2000000000) kbuf 12 vbuf 80 in
+          let hwm-still500 = partition-hwm part1 in
+          -- Write a valid-looking record header for LSN 501 at `dur-end1`, then flip a byte!
+          let wal1 = partition-wal part1 in
+          let _wr = wal-write-record-raw torn-buf wal-flag-data 501 (wal-durable-chain-crc wal1) 7 vbuf 80 in
+          let _pad = wal-format-block-raw torn-buf (wal-record-total-len 80) 4096 in
+          let cptr = wrapping-add-i64 torn-buf 50 in
+          let _flip = raw-store-u8 cptr (bit-xor-u8 (raw-load-u8 cptr) 0xFF) in
+          let _tw = ops.wal-disk-pwrite-dma fd torn-buf 4096 dur-end1 in
+          let _tfs = ops.wal-disk-fsync fd in
+          let _crash = sim-disk-crash-power-loss! w fd in
+          let _d1 = partition-destroy part1 in
+
+          if ne-u32 rc-prod 0 then
+            let _f = engine-dma-free scratch-u 16384 in int-from-i64 (u32-to-i64 rc-prod)
+          else if lt-u32 idx-cnt1 10 || not rand-ok1 || ne-u32 beyond.pfr-records 0 || ne-u64 hwm-still500 500 || ne-u8 sp-ok.spl-valid 1 then
+            let _f = engine-dma-free scratch-u 16384 in 20
+          else
+            -- 3. Reopen fresh LogPartition & recover from `fd`:
+            --    must reject torn tail (`wal-status-bad-crc`), restore exact `hwm == 500`,
+            --    and rebuild exact `SparseIndex` (`prr-index-entries == idx-cnt1`)!
+            case partition-new 0 fd 262144 32768 512 4096 7 of
+              None ->
+                let _f = engine-dma-free scratch-u 16384 in 21
+              Some part2 ->
+                case partition-recover ops part2 fd of
+                  Err _ ->
+                    let _d2 = partition-destroy part2 in
+                    let _f = engine-dma-free scratch-u 16384 in 22
+                  Ok rep ->
+                    let idx-cnt2 = sparse-index-count (partition-index part2) in
+                    let all500-ok = verify-all-sequential ops part2 kbuf vbuf dst 0 500 in
+                    let beyond2 = partition-fetch-dma ops part2 500 dst 4096 4 in
+                    -- 4. Resume producing 10 new records (500..509) cleanly over torn tail!
+                    let rc-resume = produce-batch ops part2 kbuf vbuf dst 500 510 500 in
+                    let ok509 = if eq-u32 rc-resume 0 then verify-single-fetch ops part2 509 kbuf vbuf dst else False in
+                    let hwm-final = partition-hwm part2 in
+                    let _d2 = partition-destroy part2 in
+                    let _f = engine-dma-free scratch-u 16384 in
+                    if ne-u64 rep.prr-hwm 500 || ne-u64 rep.prr-record-count 500 then 23
+                    else if ne-u32 rep.prr-stop-status wal-status-bad-crc then 24
+                    else if ne-u32 rep.prr-index-entries idx-cnt1 || ne-u32 idx-cnt2 idx-cnt1 then 25
+                    else if ne-u64 rep.prr-next-write-offset dur-end1 then 26
+                    else if not all500-ok || ne-u32 beyond2.pfr-records 0 then 27
+                    else if ne-u32 rc-resume 0 || not ok509 || ne-u64 hwm-final 510 then 28
+                    else 0

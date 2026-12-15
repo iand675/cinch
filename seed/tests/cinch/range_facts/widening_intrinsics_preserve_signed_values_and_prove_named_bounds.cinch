@@ -1,0 +1,7 @@
+
+type AtMost (limit: Int) a = { n: a | n <= limit }
+foreign import ccall "cinch.prim.i32ToI64" signed: (x: I32) -> { r: I64 | r == x }
+foreign import ccall "cinch.prim.u8ToI16" unsigned: (x: U8) -> { r: I16 | AtMost 255 r && r == x }
+
+main: Int
+main = if signed (-123: I32) == (-123: I64) && unsigned (255: U8) == (255: I16) then 42 else 0

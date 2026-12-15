@@ -1,0 +1,7 @@
+
+import effect/test/mutate as Native
+#[check_mutations(mutators = [Native/not-a-plugin])]
+subject: Int -> Int
+subject x = x
+main: Unit -> Int
+main _ = 0

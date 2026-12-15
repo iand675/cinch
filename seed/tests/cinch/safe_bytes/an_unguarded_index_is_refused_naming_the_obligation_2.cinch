@@ -1,0 +1,6 @@
+-- expect: refuse "the obligation `i < (Data.Bytes.bytes-len b)`"
+poke: Bytes -> Nat -> Unit
+poke b i = bytes-set b i 1
+
+main: Int
+main = 0

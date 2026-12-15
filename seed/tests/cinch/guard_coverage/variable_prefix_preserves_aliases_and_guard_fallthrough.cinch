@@ -1,0 +1,9 @@
+
+  radius: Shape -> Int
+  radius (Circle n) = n
+  radius (Square n) = n
+
+  score: Int -> Int -> Shape -> Int -> Int
+  score bias _ whole@(Circle n) suffix | n > 0 && suffix > 0 = bias + radius whole + suffix
+  score _ fallback (Circle _) _ = fallback
+  score _ _ (Square n) suffix = n + suffix

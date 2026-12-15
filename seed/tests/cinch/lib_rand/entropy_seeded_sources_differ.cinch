@@ -1,0 +1,16 @@
+import data/rand
+import data/chacha8
+import effect/rand
+-- | The first draw of a source.
+first-draw: forall s. (src: Source s) => s -> U64
+first-draw g = case rand-uint64 g of (x, h) -> x
+-- | The first draw of an entropy-seeded ChaCha8 source, or 0.
+chacha-draw: forall r. [IO r] U64
+chacha-draw = case random-chacha8 () of Ok g -> first-draw g; Err e -> 0
+-- | 0 when both pairs differ.
+main: [IO r] Int
+main = let a = first-draw (random-pcg ()) in
+  let b = first-draw (random-pcg ()) in
+  let c = chacha-draw in
+  let d = chacha-draw in
+  (if eq-u64 a b then 1 else 0) + (if eq-u64 c d then 2 else 0)

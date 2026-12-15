@@ -1,0 +1,12 @@
+import Base
+import meta/compiler (decl)
+
+meta answer-decl: ValueDeclAst
+meta answer-decl = if pick 1 then quote-value { answer: Int; answer = 42 } else quote-value { answer: Int; answer = 17 }
+
+meta rule emit = do
+  m <- meta/modules { path = module-path "Main" }
+  insert compiler/ValueDecl (decl/here answer-decl)
+
+main: Int
+main = answer

@@ -1,0 +1,3 @@
+
+main: Int
+main = letrec x: Int; x = partial (); partial: Unit -> Int; partial = f (); f: Unit -> Unit -> Int; f u v = y + 1; y: Int; y = 41 in x

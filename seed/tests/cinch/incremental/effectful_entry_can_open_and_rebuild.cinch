@@ -1,0 +1,6 @@
+import data/path (path-from-string)
+import effect/fs (fs-write)
+main: [IO r] Int
+main = case fs-write (path-from-string "/dev/stdout") (string-to-bytes "Hello, world!\n") of
+    Ok _ -> 0
+    Err error -> 1

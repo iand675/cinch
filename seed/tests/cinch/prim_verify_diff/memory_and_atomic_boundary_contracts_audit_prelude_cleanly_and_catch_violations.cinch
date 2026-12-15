@@ -1,0 +1,26 @@
+
+prim bad-load-rel: I64 -> [STM] I64
+  unsafe llvm {
+    %p = inttoptr i64 %0 to ptr
+    %v = load atomic i64, ptr %p release, align 4
+    ret i64 %v
+  }
+prim bad-cas: I64 -> I64 -> I64 -> [STM] I64
+  unsafe llvm {
+    %p = inttoptr i64 %0 to ptr
+    %r = cmpxchg ptr %p, i64 %1, i64 %2 monotonic seq_cst
+    %ok = extractvalue { i64, i1 } %r, 1
+    %z = zext i1 %ok to i64
+    ret i64 %z
+  }
+prim bad-pure-store: I64 -> I64 -> I64
+  unsafe llvm {
+    %p = inttoptr i64 %0 to ptr
+    store atomic i64 %1, ptr %p acquire, align 8
+    ret i64 %1
+  }
+prim bad-syscall: I64 -> I64
+  unsafe llvm {
+    %r = call i64 asm sideeffect inteldialect "mov rax, 39\0A syscall\0A mov $0, rax", "={rax},~{memory}"()
+    ret i64 %r
+  }

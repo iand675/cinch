@@ -1,0 +1,32 @@
+
+  foreign import ccall "cinch.prim.eqI64" eq64: I64 -> I64 -> Bool
+  foreign import ccall "cinch.prim.wrappingSubI64" sub64: I64 -> I64 -> I64
+  foreign import ccall "cinch.prim.wrappingAddI64" add64: I64 -> I64 -> I64
+
+  data Big
+{{ctors}}
+  build: I64 -> Big -> Big
+  build n acc = case eq64 n 0 of
+    True -> acc
+    False -> build (sub64 n 1) (C299 acc)
+
+  count: Big -> I64 -> I64
+  count b k = case b of
+    C299 t -> count t (add64 k 1)
+    C0 -> k
+    _ -> sub64 0 1
+
+  rank: Big -> I64
+  rank b = case b of
+    C0 -> 0
+    C254 -> 254
+    C255 -> 255
+    C298 -> 298
+    _ -> 99
+
+  main: Unit -> Int
+  main u = case eq64 (count (build {{n}} C0) 0) {{n}} of
+    True -> case eq64 (add64 (add64 (rank C254) (rank C255)) (add64 (rank C298) (rank (C299 C1)))) 906 of
+      True -> 0
+      False -> 2
+    False -> 1

@@ -1,0 +1,11 @@
+
+  unsafe-multistale: forall region. Mut region Nat -> (k: Nat) -> (x: Nat) -> (y: Nat) -> Option (Fin 5)
+  unsafe-multistale m k x y = case decide (k == copyOut m) of
+    Yes eq -> case decide (k * x == k * y) of
+      Yes hxy -> case decide (copyOut m /= 0) of
+        Yes hnz -> case decide (x < 5) of
+          Yes hlt -> let u = refSet m 0 in Some (Fin y (by grind))
+          No _ -> None
+        No _ -> None
+      No _ -> None
+    No _ -> None

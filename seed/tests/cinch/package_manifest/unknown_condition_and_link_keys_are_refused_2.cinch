@@ -1,0 +1,6 @@
+
+schema = 2
+name = "a/b"
+version = "0.1.0"
+modules = [{ name = "M", path = "M.cinch" }]
+link = { librarys = ["x"] }

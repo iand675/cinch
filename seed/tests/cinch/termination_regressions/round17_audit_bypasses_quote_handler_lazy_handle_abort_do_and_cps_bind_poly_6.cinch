@@ -1,0 +1,17 @@
+{{common}}
+#[diverges]
+bad-handle-abort: forall (r: Region). Unit -> [Cancel r] Int
+bad-handle-abort _ =
+  let _ = handle (
+    let _ = abort () in
+    let _ = poll-cancel () in
+    0
+  ) with (handler Abort
+            return x -> x
+            abort _ resume _ -> 0) in
+  bad-handle-abort ()
+
+main: [IO r] Int
+main = case timeout 10 (bad-handle-abort ()) of
+  None -> 0
+  Some x -> x

@@ -1,0 +1,15 @@
+
+import data/list
+import data/machine
+walk: List Nat -> Nat -> Int -> I64 -> Nat
+walk xs k d w = case xs of
+  Nil -> k
+  Cons x rest -> walk rest (k + x) (d - 1) (wrapping-sub-i64 w 1)
+walkers: List (List Nat -> Nat -> Int -> I64 -> Nat)
+walkers = Cons walk Nil
+use: forall a. (a -> a) -> a -> Nat -> a
+use f x n = if n == 0 then f x else use f x (n - 1)
+main: Int
+main = case walkers of
+  Nil -> 3
+  Cons g _ -> if g (Cons 2147483648 (Cons 5 Nil)) 0 0 7 == 2147483653 then (if use (\x -> x) (2147483647: Nat) 0 == 2147483647 then 0 else 2) else 1

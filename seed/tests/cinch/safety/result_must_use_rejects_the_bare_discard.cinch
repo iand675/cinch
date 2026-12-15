@@ -1,0 +1,6 @@
+-- expect: refuse "discarding a `Result`-typed expression without `ignore`" "return-value discipline of JPL rule 7"
+mightFail: Int -> Result Int Int
+mightFail x = if x == 0 then Ok 1 else Err 2
+
+main: Int
+main = let _ = mightFail 1 in 0

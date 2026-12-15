@@ -1,0 +1,5 @@
+  misuse: forall r. Pty %1 -> [IO r] Result PtyError Bytes
+  misuse p = case pty-read p 16 of
+    (p1, Err e) -> Err e
+    (p1, Ok b) -> case pty-read p 16 of
+      (p2, r) -> r

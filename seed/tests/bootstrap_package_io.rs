@@ -4,21 +4,7 @@ mod common;
 
 #[test]
 fn package_io_reports_missing_and_empty_files_and_keeps_mapped_bytes_alive() {
-    let source = r#"import cinch/package (read-package-source)
-import data/bytes (bytes-len)
-
-#[diverges]
-main: [IO r] Int
-main = case read-package-source "missing.cpk" of
-    Ok bytes -> 1
-    Err message -> if string-compare message "cannot open interface package missing.cpk: SysNotFound" /= 0 then 2
-      else case read-package-source "empty.cpk" of
-        Ok bytes -> 3
-        Err message -> if string-compare message "interface package empty.cpk: invalid interface package length: 0" /= 0 then 4
-          else case read-package-source "payload.cpk" of
-            Err message -> 5
-            Ok bytes -> if bytes-len bytes == 3 then 0 else 6
-"#;
+    let source = common::cinch_corpus::source("bootstrap_package_io", "package_io_reports_missing_and_empty_files_and_keeps_mapped_bytes_alive");
     let dir = common::project("package_io_diagnostics", &[
         ("cinch/package.cinch", include_str!("../../compiler/cinch/package.cinch")),
         ("Main.cinch", source),

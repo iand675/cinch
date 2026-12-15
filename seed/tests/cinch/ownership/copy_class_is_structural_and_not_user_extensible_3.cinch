@@ -1,0 +1,6 @@
+-- expect: refuse "compiler-known class"
+instance Copy_Nat: Copy Nat
+  copy x = x
+
+main: Int
+main = 0

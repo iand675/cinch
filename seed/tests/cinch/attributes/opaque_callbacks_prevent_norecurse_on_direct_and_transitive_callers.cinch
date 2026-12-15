@@ -1,0 +1,11 @@
+-- | Keep reentry possible across an opaque foreign boundary.
+import data/machine
+-- | The foreign implementation may call an exported entry before returning.
+foreign import ccall "opaque_reentry" callback: forall r. I64 -> [IO r] I64
+-- | Preserve a direct caller independently of source inlining heuristics.
+#[noinline]
+forward: forall r. I64 -> [IO r] I64
+forward value = callback value
+-- | An ordinary caller inherits the same possible callback path.
+main: [IO r] Int
+main = let observed = forward 0 in 0

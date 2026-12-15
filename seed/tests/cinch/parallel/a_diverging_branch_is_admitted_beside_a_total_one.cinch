@@ -1,0 +1,12 @@
+
+import data/array
+import data/nat
+
+#[diverges]
+spin: Nat
+spin u = spin u
+
+#[diverges]
+main: Int
+main u = case parBoth (\() -> spin ()) (\() -> nat-to-int 1) of
+  (a, b) -> nat-to-int a + b

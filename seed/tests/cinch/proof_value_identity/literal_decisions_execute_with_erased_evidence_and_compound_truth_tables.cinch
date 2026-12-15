@@ -1,0 +1,6 @@
+wrap: (h: True) -> Dec True
+wrap h = Yes h
+main: Int
+main = case decide True of
+  Yes h -> case wrap h of Yes _ -> 0; No _ -> 1
+  No _ -> 2

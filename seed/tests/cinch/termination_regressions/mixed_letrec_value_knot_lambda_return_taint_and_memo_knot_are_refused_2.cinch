@@ -1,0 +1,7 @@
+
+main: Int
+main =
+  letrec
+    r: (Int, Unit -> Int)
+    r = (0, \() -> ((\() -> case r of (_, f) -> f) ()) ())
+  in case r of (_, f) -> f ()

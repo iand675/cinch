@@ -1,0 +1,12 @@
+ping: I64 -> I64 -> (I64, I64)
+ping n acc = if n == 0 then (acc, n) else pong (wrapping-sub-i64 n 1) (wrapping-add-i64 acc 1)
+pong: I64 -> I64 -> (I64, I64)
+pong n acc = if n == 0 then (acc, 0) else ping (wrapping-sub-i64 n 1) (wrapping-add-i64 acc 2)
+count-down: I64 -> I64 -> (I64, I64)
+count-down n acc = if n == 0 then (acc, n) else count-down (wrapping-sub-i64 n 1) (wrapping-add-i64 acc 3)
+start: I64 -> (I64, I64)
+start n = count-down n 0
+main: Int
+main = case ping 1000000 0 of
+  (acc, _) -> case start 1000 of
+    (c, _) -> if wrapping-add-i64 acc c == 1503000 then 42 else 1

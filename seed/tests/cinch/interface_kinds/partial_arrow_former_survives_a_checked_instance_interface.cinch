@@ -1,0 +1,9 @@
+module ArrowMapping
+  signature Mapper (f: Type -> Type)
+    map-item: forall a b. (a -> b) -> f a -> f b
+  instance MapperArrow r: Mapper ((->) r)
+    map-item f g x = f (g x)
+module main
+  import ArrowMapping
+  main: Int
+  main = 0

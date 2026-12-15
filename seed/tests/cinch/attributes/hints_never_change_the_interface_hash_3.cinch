@@ -1,0 +1,4 @@
+
+f: Bool -> Nat
+f #[cold] True = 1
+f #[likely] False = 0

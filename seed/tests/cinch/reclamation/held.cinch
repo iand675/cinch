@@ -1,0 +1,11 @@
+
+import data/path
+import effect/fs
+
+main: [IO r] Int
+main = let p = path-join (path-from-string "__DIR__") (path-from-string "held.txt") in
+  case fs-write p (string-to-bytes "held across the call") of
+    Err e -> 1
+    Ok _ -> case fs-read p of
+      Err e -> 2
+      Ok b -> 0

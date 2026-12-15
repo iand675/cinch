@@ -1,0 +1,18 @@
+
+  data-words: Array Int
+  data-words = array-from-list [0, 1, 2, 3, 4, 5]
+  dims: Array Nat
+  dims = array-from-list [2, 3]
+  main: Int
+  main = case tensor-reshape dims data-words of
+    None -> 1
+    Some matrix ->
+      if same (tensor-get matrix (array-from-list [1, 2])) 5
+        && is-none (tensor-get matrix (array-from-list [0, 3]))
+        && is-none (tensor-get matrix (array-from-list [2, 0]))
+        && is-none (tensor-get matrix (array-from-list [1]))
+      then case tensor-set matrix (array-from-list [1, 1]) 90 of
+        None -> 2
+        Some changed -> if same (tensor-get matrix (array-from-list [1, 1])) 4
+          && same (tensor-get changed (array-from-list [1, 1])) 90 then 0 else 3
+      else 4

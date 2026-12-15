@@ -1,0 +1,6 @@
+-- expect: refuse "must mention the refined binder"
+v: refined (3 < 5) Nat
+v = 3
+
+main: Int
+main = 0

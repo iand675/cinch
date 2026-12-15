@@ -1,0 +1,11 @@
+import effect/test
+import data/list
+import data/string
+
+noisy: TestCase
+noisy = TestCase "noisy" (\u -> case ioWrite (string-to-bytes "x\n") of
+  w -> Nil)
+
+main: [IO r] Int
+main = case run-suite [noisy] of
+    report -> 0

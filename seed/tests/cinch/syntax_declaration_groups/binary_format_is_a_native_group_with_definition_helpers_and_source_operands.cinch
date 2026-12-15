@@ -1,0 +1,24 @@
+module Decoy
+  export decode, encode
+  decode: Bool
+  decode = False
+  encode: Bool
+  encode = False
+module main
+  import data/bytes
+  import Decoy as Binary
+  import stage FormatSyntax
+  parsePacket: InRange 0 255 Nat
+  parsePacket = 67
+  generate do
+    emit (FormatSyntax.declare!(Packet, parsePacket, 1))
+    emit (FormatSyntax.declare!(Frame, 68, 2))
+  main: Int
+  main = let payload = bytes-from-list [10, 20, 30] in
+    case write-Packet (Packet {payload = payload}) of
+      None -> 0
+      Some bytes -> case parse-Packet bytes of
+        None -> 1
+        Some packet -> case parse-Frame bytes of
+          Some bad -> 2
+          None -> if packet.payload == payload then 42 else 3

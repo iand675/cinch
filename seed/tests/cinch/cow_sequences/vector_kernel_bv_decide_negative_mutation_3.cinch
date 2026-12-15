@@ -1,0 +1,14 @@
+import data/bool
+import data/core
+import data/machine
+
+bad-head-prepend-slot: U64 -> U64
+bad-head-prepend-slot hlen = wrapping-sub-u64 32 hlen
+
+proof bad-head-prepend-in-bounds:
+  (hlen: U64) -> (h: Eq (lt-u64 hlen 32) True) ->
+  Eq (lt-u64 (bad-head-prepend-slot hlen) 32) True
+bad-head-prepend-in-bounds hlen h = by bv_decide
+
+main: Int
+main = 0

@@ -1,0 +1,62 @@
+
+  l3: List Nat
+  l3 = Cons 3 (Cons 1 (Cons 2 Nil))
+
+  l5: List Nat
+  l5 = Cons 5 (Cons 4 (Cons 3 (Cons 2 (Cons 1 Nil))))
+
+  nil: List Nat
+  nil = Nil
+
+  runs: List Nat
+  runs = Cons 1 (Cons 1 (Cons 2 (Cons 3 (Cons 3 Nil))))
+
+  tagged: List (Nat, Nat)
+  tagged = Cons (2, 1) (Cons (1, 9) (Cons (1, 8) Nil))
+
+  tagged4: List (Nat, Nat)
+  tagged4 = Cons (3, 0) (Cons (2, 1) (Cons (2, 2) (Cons (1, 3) Nil)))
+
+  ragged: List (List Nat)
+  ragged = Cons (Cons 1 (Cons 2 (Cons 3 Nil))) (Cons (Cons 4 (Cons 5 Nil)) (Cons (Cons 6 Nil) Nil))
+
+  short: List (List Nat)
+  short = Cons (Cons 1 (Cons 2 Nil)) (Cons (Cons 3 Nil) Nil)
+
+  check1: Int
+  check1 =
+    if eq-list-nat (sort l3) (Cons 1 (Cons 2 (Cons 3 Nil))) then
+      if eq-list-nat (sort l5) (Cons 1 (Cons 2 (Cons 3 (Cons 4 (Cons 5 Nil))))) then
+        if eq-list-nat (sort nil) Nil then 0 else 1
+      else 1
+    else 1
+
+  check2: Int
+  check2 = if eq-list-nat (sort-by nat-cmp3 l3) (Cons 1 (Cons 2 (Cons 3 Nil))) then 0 else 2
+
+  check3: Int
+  check3 = if eq-list-nat (sort-by rev-cmp l3) (Cons 3 (Cons 2 (Cons 1 Nil))) then 0 else 4
+
+  check4: Int
+  check4 =
+    if eq-list-pair-nat (sort-by pair-first-cmp tagged) (Cons (1, 9) (Cons (1, 8) (Cons (2, 1) Nil))) then
+      if eq-list-pair-nat (sort-by pair-first-cmp tagged4) (Cons (1, 3) (Cons (2, 1) (Cons (2, 2) (Cons (3, 0) Nil)))) then 0 else 8
+    else 8
+
+  check5: Int
+  check5 = if eq-list-list-nat (group-by (\x y -> x == y) runs) (Cons (Cons 1 (Cons 1 Nil)) (Cons (Cons 2 Nil) (Cons (Cons 3 (Cons 3 Nil)) Nil))) then 0 else 16
+
+  check6: Int
+  check6 = if eq-list-list-nat (group-by (\x y -> x == y) nil) Nil then 0 else 32
+
+  check7: Int
+  check7 = if eq-list-list-nat (transpose ragged) (Cons (Cons 1 (Cons 4 (Cons 6 Nil))) (Cons (Cons 2 (Cons 5 Nil)) (Cons (Cons 3 Nil) Nil))) then 0 else 64
+
+  check8: Int
+  check8 =
+    if eq-list-list-nat (transpose short) (Cons (Cons 1 (Cons 3 Nil)) (Cons (Cons 2 Nil) Nil)) then
+      if eq-list-list-nat (transpose (Nil: List (List Nat))) Nil then 0 else 128
+    else 128
+
+  main: Int
+  main = check1 + check2 + check3 + check4 + check5 + check6 + check7 + check8

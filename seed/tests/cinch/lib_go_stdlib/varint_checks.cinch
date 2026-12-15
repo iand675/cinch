@@ -1,0 +1,9 @@
+  uvarint-is: Bytes -> Nat -> U64 -> Nat -> Bool
+  uvarint-is b pos expected consumed = case binary-read-uvarint b pos of
+    Err _ -> False
+    Ok (x, n) -> eq-u64 x expected && n == consumed
+
+  varint-is: Bytes -> I64 -> Nat -> Bool
+  varint-is b expected consumed = case binary-read-varint b 0 of
+    Err _ -> False
+    Ok (x, n) -> eq-i64 x expected && n == consumed

@@ -1,0 +1,6 @@
+accept: forall r. (j < m) => (m: Mut r Nat) -> (j: Nat) -> Unit -> Nat
+accept m j u = j
+use: forall r. (m: Mut r Nat) -> ( [IO r] { p: Nat | p < m }) -> ( [IO r] Unit) -> [IO r] Nat
+use m provider writer = accept m (provider) (writer)
+main: Int
+main = 0

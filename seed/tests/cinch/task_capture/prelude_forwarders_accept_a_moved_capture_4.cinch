@@ -1,0 +1,9 @@
+
+import effect/clock (timeout, Duration, Timeout)
+#[diverges]
+work: forall r. Bytes -> [Async r, IO r, Cancel r] Nat
+work x = case timeout (Duration 100) (bytes-len x) of
+  Finished n -> n
+  TimedOut -> 0
+main: Int
+main = 0

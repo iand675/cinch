@@ -1,0 +1,13 @@
+
+data Shape
+  | Circle: Int -> Shape
+  | Square: Int -> Shape
+
+f: Option Shape -> Int
+f o = case o of
+  Some (Circle r) -> 1
+  Some (Square w) -> 2
+  None | True && False -> 3
+
+main: Int
+main = f None

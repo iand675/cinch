@@ -1,0 +1,17 @@
+
+#[repr(packed)]
+data R = {
+  a: U8,
+  b: U32,
+
+}
+-- | Consume a scalar reference within the caller's scope.
+useRef: forall region. Ref region U32 -> U32
+useRef value = copyOut value
+
+-- | Attempt a locally scoped borrow of the packed field.
+borrowB: R -> U32
+borrowB r = useRef (borrow r.b)
+
+main: Int
+main = 0

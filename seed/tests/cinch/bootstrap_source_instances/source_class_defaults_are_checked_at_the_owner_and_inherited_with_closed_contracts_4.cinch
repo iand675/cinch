@@ -1,0 +1,17 @@
+signature Need a
+  support: a -> a
+signature Keep a
+  keep-value: a -> a
+  law identity: (x: a) -> Eq (keep-value x) x
+data Endo a
+  | Endo: (a -> a) -> Endo a
+instance KeepEndo a: Keep (Endo a)
+  keep-value x = x
+instance KeepPair a b: Keep (a, b)
+  keep-value x = x
+data Holder a
+  | Holder: a -> Holder a
+instance KeepHolder a: (needed: Need a) => Keep (Holder a)
+  keep-value x = x
+main: Int
+main = 0

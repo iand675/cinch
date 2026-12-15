@@ -1,0 +1,21 @@
+
+import data/wide
+
+data Tagged = {
+  n: I128,
+  label: String,
+
+}
+#[inline(never)]
+mk: I128 -> String -> Tagged
+mk n s = Tagged { n = n, label = s }
+
+#[inline(never)]
+size: Tagged -> Nat
+size t = string-length t.label
+
+main: Int
+main =
+  let a = mk (-1) "wide" in
+  let b = mk 170141183460469231731687303715884105727 "words" in
+  if size a == 4 then (if size b == 5 then (if eq-i128 b.n max-bound-i128 then 0 else 3) else 2) else 1

@@ -1,0 +1,10 @@
+
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+dispatch-branch: Bool -> (Unit -> Unit) -> Int
+dispatch-branch b = if b then (\_ -> 0) else (\f -> let _ = f () in 0)
+
+main: [IO r] Int
+main = with-background (let _ = dispatch-branch False (\() -> spin ()) in ()) 0

@@ -1,0 +1,6 @@
+
+  classify: Nat -> Nat -> Nat
+  classify a x = case a of
+    0 | x < 5 -> small x
+    _ | x >= 5 -> 0
+    _ -> small x + 10

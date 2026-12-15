@@ -1,0 +1,100 @@
+
+import data/bool
+import data/machine
+import net/http/client/policy
+
+main: Int
+main =
+  let def = ssrf-policy-default () in
+  let lo = ssrf-policy-allow-loopback () in
+  let perm = ssrf-policy-permissive () in
+
+  -- 1. IPv4 CIDR blocks under default policy
+  let ok-v4-blocked = (
+    ssrf-ipv4-is-blocked def (ssrf-ipv4-from-octets 127 0 0 1)
+      && ssrf-ipv4-is-blocked def (ssrf-ipv4-from-octets 127 255 255 254)
+      && ssrf-ipv4-is-blocked def (ssrf-ipv4-from-octets 10 0 0 1)
+      && ssrf-ipv4-is-blocked def (ssrf-ipv4-from-octets 172 16 0 1)
+      && ssrf-ipv4-is-blocked def (ssrf-ipv4-from-octets 172 31 255 255)
+      && ssrf-ipv4-is-blocked def (ssrf-ipv4-from-octets 192 168 1 1)
+      && ssrf-ipv4-is-blocked def (ssrf-ipv4-from-octets 169 254 169 254)
+      && ssrf-ipv4-is-blocked def (ssrf-ipv4-from-octets 100 64 0 1)
+      && ssrf-ipv4-is-blocked def (ssrf-ipv4-from-octets 100 127 255 254)
+      && ssrf-ipv4-is-blocked def (ssrf-ipv4-from-octets 0 0 0 0)
+      && ssrf-ipv4-is-blocked def (ssrf-ipv4-from-octets 224 0 0 1)
+      && ssrf-ipv4-is-blocked def (ssrf-ipv4-from-octets 240 0 0 1)
+      && ssrf-ipv4-is-blocked def (ssrf-ipv4-from-octets 255 255 255 255)) in
+
+  -- 2. Public IPv4 allowed under default policy (including exact CIDR boundaries)
+  let ok-v4-allowed = (
+    not (ssrf-ipv4-is-blocked def (ssrf-ipv4-from-octets 1 1 1 1))
+      && not (ssrf-ipv4-is-blocked def (ssrf-ipv4-from-octets 8 8 8 8))
+      && not (ssrf-ipv4-is-blocked def (ssrf-ipv4-from-octets 93 184 216 34))
+      && not (ssrf-ipv4-is-blocked def (ssrf-ipv4-from-octets 172 15 255 255))
+      && not (ssrf-ipv4-is-blocked def (ssrf-ipv4-from-octets 172 32 0 1))
+      && not (ssrf-ipv4-is-blocked def (ssrf-ipv4-from-octets 100 63 255 255))
+      && not (ssrf-ipv4-is-blocked def (ssrf-ipv4-from-octets 100 128 0 1))) in
+
+  -- 3. IPv6 CIDR + IPv4-mapped `::ffff:0:0/96` unwrapping (raw U64 halves)
+  let meta-v4 = ssrf-ipv4-from-octets 169 254 169 254 in
+  let lo-v4 = ssrf-ipv4-from-octets 127 0 0 1 in
+  let pub-v4 = ssrf-ipv4-from-octets 1 1 1 1 in
+  let ok-v6-raw = (
+    ssrf-ipv6-is-blocked def 0 0                                                           -- ::
+      && ssrf-ipv6-is-blocked def 0 1                                                      -- ::1
+      && ssrf-ipv6-is-blocked def 0xFC00000000000000 1                                     -- fc00::1
+      && ssrf-ipv6-is-blocked def 0xFD12345600000000 1                                     -- fd12:3456::1
+      && ssrf-ipv6-is-blocked def 0xFE80000000000000 1                                     -- fe80::1
+      && ssrf-ipv6-is-blocked def 0xFF02000000000000 1                                     -- ff02::1
+      && ssrf-ipv6-is-blocked def 0 (bit-or-u64 0x0000FFFF00000000 (u32-to-u64 lo-v4))     -- ::ffff:127.0.0.1
+      && ssrf-ipv6-is-blocked def 0 (bit-or-u64 0x0000FFFF00000000 (u32-to-u64 meta-v4))   -- ::ffff:169.254.169.254
+      && not (ssrf-ipv6-is-blocked def 0 (bit-or-u64 0x0000FFFF00000000 (u32-to-u64 pub-v4)))
+      && not (ssrf-ipv6-is-blocked def 0x2606470047000000 0x1111)) in
+
+  -- 4. String host & IP literal checks (including IPv4-mapped IPv6 bypass strings!)
+  let ok-hosts-def = (
+    not (ssrf-check-host-ip def "127.0.0.1")
+      && not (ssrf-check-host-ip def "169.254.169.254")
+      && not (ssrf-check-host-ip def "10.0.0.1")
+      && not (ssrf-check-host-ip def "192.168.0.1")
+      && not (ssrf-check-host-ip def "::1")
+      && not (ssrf-check-host-ip def "[::1]")
+      && not (ssrf-check-host-ip def "[fc00::1]")
+      && not (ssrf-check-host-ip def "[fe80::1%eth0]")
+      && not (ssrf-check-host-ip def "::ffff:127.0.0.1")
+      && not (ssrf-check-host-ip def "[::ffff:127.0.0.1]")
+      && not (ssrf-check-host-ip def "::ffff:169.254.169.254")
+      && not (ssrf-check-host-ip def "[::ffff:a9fe:a9fe]")
+      && not (ssrf-check-host-ip def "localhost")
+      && not (ssrf-check-host-ip def "LOCALHOST.")
+      && not (ssrf-check-host-ip def "api.localhost")
+      && not (ssrf-check-host-ip def "metadata.google.internal")
+      && not (ssrf-check-host-ip def "metadata.goog")
+      && not (ssrf-check-host-ip def "2130706433")
+      && not (ssrf-check-host-ip def "0x7f000001")
+      && not (ssrf-check-host-ip def "127.1")
+      && ssrf-check-host-ip def "1.1.1.1"
+      && ssrf-check-host-ip def "[::ffff:1.1.1.1]"
+      && ssrf-check-host-ip def "[2606:4700:4700::1111]"
+      && ssrf-check-host-ip def "example.com") in
+
+  -- 5. Loopback-allowed & permissive presets
+  let ok-presets = (
+    ssrf-check-host-ip lo "127.0.0.1"
+      && ssrf-check-host-ip lo "[::1]"
+      && ssrf-check-host-ip lo "::ffff:127.0.0.1"
+      && ssrf-check-host-ip lo "localhost"
+      && not (ssrf-check-host-ip lo "169.254.169.254")
+      && not (ssrf-check-host-ip lo "::ffff:169.254.169.254")
+      && not (ssrf-check-host-ip lo "10.0.0.1")
+      && not (ssrf-check-host-ip lo "metadata.google.internal")
+      && ssrf-check-host-ip perm "127.0.0.1"
+      && ssrf-check-host-ip perm "169.254.169.254"
+      && ssrf-check-host-ip perm "::ffff:169.254.169.254") in
+
+  if not ok-v4-blocked then 20
+  else if not ok-v4-allowed then 21
+  else if not ok-v6-raw then 22
+  else if not ok-hosts-def then 23
+  else if not ok-presets then 24
+  else 0

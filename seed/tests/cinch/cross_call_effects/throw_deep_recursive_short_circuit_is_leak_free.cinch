@@ -1,0 +1,53 @@
+import algebra/semigroup
+import data/result
+import data/string (String, string-length)
+import data/nat (nat-to-int)
+import effect/throw
+
+data Tree
+  | Leaf: Int -> Tree
+  | Node: Tree -> Tree -> Tree
+
+build-tree: Int -> Tree
+build-tree n =
+  if n <= 0 then Leaf 1
+  else Node (build-tree (n - 1)) (Leaf n)
+
+tree-sum: Tree -> Int
+tree-sum t = case t of
+  Leaf v -> v
+  Node l r -> tree-sum l + tree-sum r
+
+deep-walk: Int -> String -> [Throw String] Int
+deep-walk depth label =
+  let s = label <> "-x" in
+  let t = build-tree 4 in
+  if depth <= 0 then throw (s <> "-boom")
+  else
+    let sub = deep-walk (depth - 1) s in
+    sub + tree-sum t
+
+lift-step: Int -> [Throw String] Int
+lift-step n =
+  let a = try-throw (if n > 0 then Ok (n * 2) else Err ("neg" <> "!")) in
+  a + 1
+
+err-len: Result String Int -> Int
+err-len r = case r of
+  Ok _ -> 0
+  Err msg -> nat-to-int (string-length msg)
+
+ok-val: Result String Int -> Int
+ok-val r = case r of
+  Ok v -> v
+  Err _ -> 0
+
+main: Int
+main =
+  let r1 = catch (\() -> deep-walk 8 "go") in
+  let r2 = catch (\() -> lift-step 10) in
+  let r3 = catch (\() -> lift-step (0 - 3)) in
+  let a = err-len r1 in
+  let b = ok-val r2 in
+  let c = err-len r3 in
+  if a == 25 && b == 21 && c == 4 then 42 else 1

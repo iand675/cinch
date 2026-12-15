@@ -1,0 +1,41 @@
+  shows: String -> String -> String -> Bool
+  shows p t w = case parse-regex p of
+    Err _ -> False
+    Ok re -> case regex-match re t of
+      None -> False
+      Some m -> match-text m == w
+
+  shows-group: String -> String -> Nat -> String -> Bool
+  shows-group p t k w = case parse-regex p of
+    Err _ -> False
+    Ok re -> case regex-match re t of
+      None -> False
+      Some m -> case match-group m k of
+        None -> False
+        Some g -> g == w
+
+  no-match: String -> String -> Bool
+  no-match p t = case parse-regex p of
+    Err _ -> False
+    Ok re -> case regex-match re t of
+      None -> True
+      Some _ -> False
+
+  shows-span: String -> String -> Nat -> Nat -> Bool
+  shows-span p t s0 e0 = case parse-regex p of
+    Err _ -> False
+    Ok re -> case regex-match re t of
+      None -> False
+      Some m -> if match-start m == s0 then match-end m == e0 else False
+
+  group-count-is: String -> String -> Nat -> Bool
+  group-count-is p t n = case parse-regex p of
+    Err _ -> False
+    Ok re -> case regex-match re t of
+      None -> False
+      Some m -> match-group-count m == n
+
+  count-is: String -> String -> Nat -> Bool
+  count-is p t n = case parse-regex p of
+    Err _ -> False
+    Ok re -> regex-count re t == n

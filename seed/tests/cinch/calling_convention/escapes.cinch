@@ -1,0 +1,27 @@
+build: I64 -> List I64 -> List I64
+build n acc = if n == 0 then acc else build (wrapping-sub-i64 n 1) (Cons n acc)
+len: List I64 -> I64 -> I64
+len xs acc = case xs of
+  Nil -> acc
+  Cons _ r -> len r (wrapping-add-i64 acc 1)
+spread: I64 -> (List I64, I64, List I64)
+spread n = (build n Nil, n, build (wrapping-add-i64 n 1) Nil)
+swap: (List I64, I64, List I64) -> (List I64, I64, List I64)
+swap t = case t of
+  (a, n, b) -> (b, n, a)
+twice: I64 -> (List I64, I64, List I64)
+twice n = swap (spread n)
+firsts: List I64 -> List (List I64, I64, List I64)
+firsts xs = case xs of
+  Nil -> Nil
+  Cons x r -> Cons (twice x) (firsts r)
+total: List (List I64, I64, List I64) -> I64 -> I64
+total ps acc = case ps of
+  Nil -> acc
+  Cons p r -> case p of
+    (a, n, b) -> total r (wrapping-add-i64 acc (wrapping-add-i64 (len a 0) (wrapping-add-i64 n (len b 0))))
+apply-all: (I64 -> (List I64, I64, List I64)) -> I64 -> I64 -> I64
+apply-all f i acc = if i == 0 then acc else case f i of
+  (a, n, b) -> apply-all f (wrapping-sub-i64 i 1) (wrapping-add-i64 acc (wrapping-add-i64 (len a 0) (len b 0)))
+main: Int
+main = if wrapping-add-i64 (total (firsts (build 10 Nil)) 0) (apply-all spread 10 0) == 295 then 42 else 1

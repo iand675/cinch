@@ -1,0 +1,31 @@
+
+{{JPL_CHECKED}}
+
+  #[recursion("bounded(xs)")]
+  walk: List Nat -> Nat
+  walk xs = case xs of
+    Nil -> 0
+    Cons x rest -> case decide (x < 5) of
+      Yes _ -> case decide (x < 3) of
+        Yes _ -> x + walk rest
+        No _ -> walk rest
+      No _ -> walk rest
+
+  #[recursion("bounded(3)")]
+  down: Int -> Int -> Int
+  down 3 x = case decide (x < 5) of
+    Yes _ -> case decide (x < 3) of
+      Yes _ -> down 2 x
+      No _ -> down 2 x
+    No _ -> down 2 x
+  down 2 x = down 1 x
+  down 1 x = x
+  down _ x = x
+
+  main: Int
+  main = case 2 + 2 of
+    n -> case decide (n < 5) of
+      Yes _ -> case decide (n < 3) of
+        Yes _ -> 1
+        No _ -> 2
+      No _ -> 3

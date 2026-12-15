@@ -1,0 +1,11 @@
+{{common}}
+#[diverges]
+fake-cancel: Unit -> Int
+fake-cancel _ =
+  let _ = poll-cancel in
+  fake-cancel ()
+
+main: [IO r] Int
+main = case timeout 10 (fake-cancel ()) of
+  None -> 0
+  Some x -> x

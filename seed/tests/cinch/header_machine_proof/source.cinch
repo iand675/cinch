@@ -1,0 +1,52 @@
+
+import data/machine
+import data/nat
+import data/wide
+
+mix: U128 -> U128
+mix value = bit-xor-u128 value (wrapping-shl-u128 value 1)
+
+circuit: U128 -> U128
+circuit value =
+  let a = mix value in
+  let b = mix a in
+  let c = mix b in
+  let d = mix c in
+  let e = mix d in
+  let f = mix e in
+  let g = mix f in
+  let h = mix g in
+  let i = mix h in
+  let j = mix i in
+  let k = mix j in
+  mix k
+
+alias: U128 -> U128
+alias value = circuit value
+
+proof alias-definition: (value: U128) -> Eq (alias value) (circuit value)
+alias-definition value = by refl
+
+proof alias-bitvectors: (value: U128) -> Eq (alias value) (circuit value)
+alias-bitvectors value = by bv_decide
+
+proof alias-rewrite: (value: U128) -> Eq (alias value) (circuit value)
+alias-rewrite value = by simp [alias-definition]
+
+proof concrete-machine: Eq (mix 3) 5
+concrete-machine = by refl
+
+apply-word: (U128 -> U128) -> U128 -> U128
+apply-word callback value = callback value
+
+proof concrete-closure: Eq (apply-word (\value -> value) 3) 3
+concrete-closure = by refl
+
+nat-identity: Nat -> Nat
+nat-identity value = value + 0
+
+proof symbolic-nat: (value: Nat) -> Eq (nat-identity value) value
+symbolic-nat value = by refl
+
+main: Int
+main = 0

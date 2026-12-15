@@ -1,0 +1,12 @@
+
+import data/bool
+import data/machine
+import effect/test/mutate (flip-comparison, flip-boolean-branch)
+
+clamp-flag: U8 -> U8
+clamp-flag x = if eq-u8 x 1 then 1 else 0
+
+main: Unit -> Int
+main _ =
+  if eq-u8 (clamp-flag 1) 1 && eq-u8 (clamp-flag 0) 0 && eq-u8 (clamp-flag 2) 0 then 0
+  else 1

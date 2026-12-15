@@ -1,0 +1,73 @@
+
+  eq-str: String -> String -> Bool
+  eq-str a b = if string-compare a b == 0 then True else False
+
+  eq-fields: List String -> List String -> Bool
+  eq-fields xs ys = case xs of
+    Nil -> case ys of
+      Nil -> True
+      Cons y yr -> False
+    Cons x xr -> case ys of
+      Nil -> False
+      Cons y yr -> if eq-str x y then eq-fields xr yr else False
+
+  eq-rows: List (List String) -> List (List String) -> Bool
+  eq-rows xs ys = case xs of
+    Nil -> case ys of
+      Nil -> True
+      Cons y yr -> False
+    Cons x xr -> case ys of
+      Nil -> False
+      Cons y yr -> if eq-fields x y then eq-rows xr yr else False
+
+  first-row: List (List String) -> List String
+  first-row rows = case rows of
+    Nil -> Nil
+    Cons r rs -> r
+
+  second-row: List (List String) -> List (List String)
+  second-row rows = case rows of
+    Nil -> Nil
+    Cons r rs -> case rs of
+      Nil -> Nil
+      Cons r2 rs2 -> Cons r2 Nil
+
+  row-refusal: Result CsvError (List (List String)) -> Nat
+  row-refusal r = case r of
+    Ok rows -> 0
+    Err e -> case e of
+      CsvUnterminatedQuote s -> 1
+      CsvStrayQuote s -> 2
+      CsvTextAfterQuote s -> 3
+      CsvBareCarriageReturn s -> 4
+      CsvRowArity s expected actual -> 5
+
+  arity-expected: Result CsvError (List String, List (List (String, String))) -> Int
+  arity-expected r = case r of
+    Ok table -> -1
+    Err e -> case e of
+      CsvRowArity s expected actual -> expected
+      CsvUnterminatedQuote s -> -2
+      CsvStrayQuote s -> -2
+      CsvTextAfterQuote s -> -2
+      CsvBareCarriageReturn s -> -2
+
+  headers-of: Result CsvError (List String, List (List (String, String))) -> List String
+  headers-of r = case r of
+    Err e -> Nil
+    Ok pair -> case pair of
+      (hs, rows) -> hs
+
+  keyed-of: Result CsvError (List String, List (List (String, String))) -> List (List (String, String))
+  keyed-of r = case r of
+    Err e -> Nil
+    Ok pair -> case pair of
+      (hs, rows) -> rows
+
+  parse-or-empty: String -> List (List String)
+  parse-or-empty src = case csv-parse src of
+    Ok rows -> rows
+    Err e -> Nil
+
+  no-rows: List (List String)
+  no-rows = Nil

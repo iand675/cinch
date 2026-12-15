@@ -1,0 +1,6 @@
+wrap: forall (p: Prop). (h: p) -> Dec p
+wrap h = Yes h
+main: Int
+main = case decide (1 < 2) of
+  Yes h -> case wrap h of Yes _ -> 0; No _ -> 1
+  No _ -> 2

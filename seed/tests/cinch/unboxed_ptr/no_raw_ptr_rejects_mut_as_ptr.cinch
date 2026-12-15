@@ -1,0 +1,17 @@
+-- expect: refuse "no-raw-ptr" "raw pointer" "mutAsPtr"
+#[repr(value)]
+data Pair = {
+  a: U64,
+  b: U64,
+
+}
+#[no-raw-ptr]
+bad: Unit -> U64
+bad _ =
+  withLocal (Pair 1 2) (\m ->
+    let _ = mutAsPtr m in
+    0
+  )
+
+main: Unit -> Int
+main _ = 0

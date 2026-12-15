@@ -1,0 +1,6 @@
+-- expect: refuse "multiplicity %aff" "used 2 time"
+forceTwice: Thunk {} Nat %aff -> Nat
+forceTwice t = force t + force t
+
+main: Int
+main = 0

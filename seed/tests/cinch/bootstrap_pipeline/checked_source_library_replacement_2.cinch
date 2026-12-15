@@ -1,0 +1,8 @@
+signature Mapping (f: Type -> Type)
+  project: forall a b. (a -> b) -> f a -> f b
+instance Mapping_Function r: Mapping ((->) r)
+  project f g x = f (g x)
+direct: ((->) Int) Int
+direct x = x
+use-project: Int -> Int
+use-project = project (\n -> n + 1) direct

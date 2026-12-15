@@ -1,0 +1,32 @@
+
+import effect/stm
+
+wait-for: (seq: StmSequencing) => TVar Nat -> STM Nat
+wait-for t = do
+  n <- tvar-read t
+  if n == 0 then retry else pure n
+
+#[diverges]
+waiter: forall r. TVar Nat -> TVar Nat -> [STM, Cancel r] Result LoadError Nat
+waiter t seen = case atomically-or-cancel (wait-for t) of
+  Some n -> Ok n
+  None -> case atomically-or-cancel (tvar-write seen 1) of
+    Some _ -> Ok 0
+    None -> Ok 0
+
+#[diverges]
+work: forall r. TVar Nat -> TVar Nat -> [Async r, IO r, Cancel r, STM] Result LoadError (Nat, Nat)
+work t seen = withScope $ \s -> do
+  a <- spawn s (\() -> waiter t seen)
+  b <- spawn s (\() -> case ioSleep 20 of
+    _ -> Err (LoadError 2))
+  joinAllOrCancel s a b
+
+#[diverges]
+main: [Async r, IO r, Cancel r, STM] Int
+main = let t = tvar-new-io (0: Nat) in
+  let seen = tvar-new-io (0: Nat) in
+  case work t seen of
+    Ok _ -> 1
+    Err e -> (case e of
+      LoadError c -> if c == 2 then (if tvar-read-io seen == 1 then 0 else 3) else 2)

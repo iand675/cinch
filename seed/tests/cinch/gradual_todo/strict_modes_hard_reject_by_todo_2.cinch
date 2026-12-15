@@ -1,0 +1,6 @@
+#[deny-warnings]
+  proof hole: (x: Nat) -> x > 0
+  hole x = by todo
+
+  main: Int
+  main = 0

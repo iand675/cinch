@@ -1,0 +1,7 @@
+
+#[repr(C, packed(2))]
+data P = {
+  a: U8,
+  b: U32,
+  c: U16,
+}

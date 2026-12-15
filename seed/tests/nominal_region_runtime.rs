@@ -3,47 +3,9 @@
 mod common;
 
 /// Exercise actual construction and mutation with one erased identity and one payload class.
-const SOURCE: &str = r#"-- | Execute nominal runtime identities with distinct payload representations.
-import data/bytes
-import data/machine
-import data/wide
-import data/mutable/var
--- | Retain a mutable cell while erasing its runtime identity from value arguments.
-data Box (r: Region) a
-  -- | Own the cell without storing a representation argument for its identity.
-  | Boxed: Var r a -> Box r a
--- | Allocate a cell under the explicitly bound runtime identity.
-wrap: forall (r: Region) a. a -> [Mut r] Box r a
-wrap value = Boxed (var-new value)
--- | Exchange payload ownership through the nominal constructor.
-exchange: forall (r: Region) a. Box r a -> a -> [Mut r] a
-exchange boxed value = case boxed of Boxed cell -> var-swap cell value
--- | Acquire the current payload through the same erased identity.
-observe: forall (r: Region) a. Box r a -> [Mut r] a
-observe boxed = case boxed of Boxed cell -> var-read cell
--- | Fix the immediate payload representation independently from numeric defaulting.
-machine-box: forall (r: Region). I64 -> [Mut r] Box r I64
-machine-box value = wrap value
--- | Fix a two-word payload representation independently from numeric defaulting.
-wide-box: forall (r: Region). U128 -> [Mut r] Box r U128
-wide-box value = wrap value
--- | Observe moved managed owners and both scalar widths before releasing every cell.
-main: [IO r, Mut r] Int
-main = let original = bytes-new 31 in
-  let replacement = bytes-new 47 in
-  let managed = wrap original in
-  let previous = exchange managed replacement in
-  let current = observe managed in
-  let immediate = machine-box 42 in
-  let old-immediate = exchange immediate 43 in
-  let wide = wide-box 340282366920938463463374607431768211450 in
-  let old-wide = exchange wide 340282366920938463463374607431768211451 in
-  if bytes-len previous == 31 && bytes-len current == 47
-    && old-immediate == 42 && observe immediate == 43
-    && old-wide == 340282366920938463463374607431768211450
-    && observe wide == 340282366920938463463374607431768211451
-  then 0 else 1
-"#;
+fn source_src() -> &'static str {
+    common::cinch_corpus::source("nominal_region_runtime", "source")
+}
 
 /// Both optimization levels preserve actual payloads with checked RC and poisoned reclamation.
 #[test]
@@ -51,7 +13,7 @@ fn nominal_region_payload_classes_execute_without_identity_arguments() {
     for level in [0, 2] {
         let directory = tempfile::tempdir().unwrap();
         for (name, source) in [
-            ("Main.cinch", SOURCE),
+            ("Main.cinch", source_src()),
             ("data/mutable/var.cinch", include_str!("../prelude/data/mutable/var.cinch")),
             ("data/wide.cinch", include_str!("../prelude/data/wide.cinch")),
         ] {

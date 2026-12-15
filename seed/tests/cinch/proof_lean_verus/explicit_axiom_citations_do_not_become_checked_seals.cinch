@@ -1,0 +1,4 @@
+
+  proof first: (n: Nat) -> n + 1 == 0
+  first n = later n
+  axiom later: (n: Nat) -> n + 1 == 0

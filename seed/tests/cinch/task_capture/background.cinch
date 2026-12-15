@@ -1,0 +1,5 @@
+
+work: forall r. Runtime r => Bytes -> [Async r, IO r, Cancel r] Nat
+work bytes = with-background (ignore (bytes-len bytes)) 7
+main: Int
+main = 0

@@ -1,0 +1,56 @@
+
+import data/nat
+import data/result
+import data/string
+import effect/clock
+import effect/concurrent/mvar
+import effect/net
+
+deadline: forall r. [IO r] I64
+deadline = case checked-add-u64 (clock-monotonic-ns ()) 5000000000 of
+  None -> 9223372036854775807
+  Some total -> case checked-u64-to-i64 total of
+    None -> 9223372036854775807
+    Some n -> n
+
+#[diverges]
+worker: forall r. Socket -> MVar Unit -> [IO r, MVar, Cancel r] Result LoadError Nat
+worker s ready = case mvar-put ready () of
+  _ -> case net-read-until s 1 9223372036854775807 of
+    Err NetCancelled -> case net-write-deadline s (string-to-bytes "C") (deadline) of
+      Ok 1 -> case net-close s of
+        _ -> case ioWrite (string-to-bytes "C") of
+          _ -> Ok 0
+      _ -> case net-close s of
+        _ -> Err (LoadError 2)
+    _ -> case net-close s of
+      _ -> Err (LoadError 3)
+
+#[diverges]
+work: forall r. Socket -> [Async r, IO r, MVar, Cancel r] Result LoadError (Nat, Nat)
+work s = let ready = mvar-new-empty () in withScope $ \scope -> do
+  failure <- spawn scope (\() -> case mvar-take ready of
+    _ -> Err (LoadError 7))
+  reader <- spawn scope (\() -> worker s ready)
+  joinAllOrCancel scope failure reader
+
+handshake: forall r. Socket -> I64 -> [IO r, Cancel r] Int
+handshake s limit = case net-write-until s (string-to-bytes "S") limit of
+  Ok 1 -> case net-read-until s 1 limit of
+    Ok b -> case string-from-bytes b of
+      Some "R" -> 0
+      _ -> 1
+    _ -> 2
+  _ -> 3
+
+#[diverges]
+main: [Async r, IO r, MVar, Cancel r] Int
+main = let limit = deadline in
+  case net-connect-until "127.0.0.1" __PORT__ limit of
+    Err e -> 4
+    Ok s -> case handshake s limit of
+      0 -> case work s of
+        Err (LoadError 7) -> 0
+        _ -> 5
+      _ -> case net-close s of
+        _ -> 6

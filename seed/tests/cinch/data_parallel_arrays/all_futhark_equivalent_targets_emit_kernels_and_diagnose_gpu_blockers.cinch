@@ -1,0 +1,13 @@
+import data/array
+import data/array/packed
+import data/array/compute
+import data/machine
+
+main: Int
+main =
+  let xs = array-from-f32s [1.0, 2.0, 3.0, 4.0]
+      ys = array-from-f32s [5.0, 6.0, 7.0, 8.0]
+      d = case array-zip-binop-f32 xs ys 2 of
+            Some prod -> array-reduce-f32 prod 10
+            None -> 0.0
+  in if saturating-f32-to-i64 d == 70 then 0 else 1

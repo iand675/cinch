@@ -1,0 +1,12 @@
+-- expect: refuse "temporal safety" "refused" "leaves the state `x < 5`, which the checker cannot decide"
+countdown: forall region. Mut region Nat -> Nat -> Nat
+countdown m x =
+  let u = refSet m x in
+  copyOut m
+
+contract safety undecidable for countdown where
+  always = (copyOut m < 5)
+  assume = (copyOut m < 5)
+
+main: Int
+main = 0

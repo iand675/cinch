@@ -1,0 +1,11 @@
+
+data Tree
+  | Leaf: Int -> Tree
+  | Branch: Tree -> Tree -> Tree
+wrap: forall r s. Scope r s -> Tree
+wrap s = Branch (Leaf 3) (Leaf 4)
+sum: Tree -> Int
+sum tree = case tree of Leaf n -> n; Branch left right -> sum left + sum right
+#[diverges]
+main: Int
+main u = if sum (withScope (\s -> wrap s)) == 7 then 0 else 1

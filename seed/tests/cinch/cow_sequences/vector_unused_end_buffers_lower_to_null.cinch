@@ -1,0 +1,14 @@
+import data/vector
+import data/machine
+
+build-back: Int -> Int -> Vector Int -> Vector Int
+build-back i n acc = if i < n then build-back (i + 1) n (vector-push acc i) else acc
+
+build-front: Int -> Int -> Vector Int -> Vector Int
+build-front i n acc = if i < n then build-front (i + 1) n (vector-push-front acc i) else acc
+
+main: Int
+main =
+  let a = build-back 0 40 vector-empty in
+  let b = build-front 0 40 vector-empty in
+  if eq-u64 (wrapping-add-u64 (vector-length a) (vector-length b)) 80 then 80 else 0

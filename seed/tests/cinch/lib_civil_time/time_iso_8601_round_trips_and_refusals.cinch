@@ -1,0 +1,110 @@
+
+import data/machine
+import data/option
+import data/result
+import relation/eq
+import data/time/date (Date, date, min-date)
+import data/time/time-of-day as T
+import data/time/date-time as DT
+import text/time/iso
+
+mk: I64 -> I64 -> I64 -> Date
+mk y mo d = case date y mo d of
+  None -> min-date
+  Some x -> x
+
+mk-dt: I64 -> I64 -> I64 -> I64 -> DT/DateTime
+mk-dt y mo d n = case T/from-nanos-of-day n of
+  None -> DT/from-date min-date
+  Some tod -> DT/datetime (mk y mo d) tod
+
+midnight: I64 -> I64 -> I64 -> String
+midnight y mo d = datetime-to-string (mk-dt y mo d 0)
+
+nanos-text: I64 -> String
+nanos-text n = datetime-to-string (mk-dt 2024 2 29 n)
+
+round-text: String -> Bool
+round-text s = case datetime-from-string s of
+  Err _ -> False
+  Ok dt -> datetime-to-string dt == s
+
+-- 0 = Ok
+-- 1 = shape/syntax refusal
+-- 2 = time field out of range (including strict leap second)
+-- 3 = date shape refusal
+-- 4 = date field out of range
+parse-kind: String -> I64
+parse-kind s = case datetime-from-string s of
+  Ok _ -> 0
+  Err e -> case e of
+    IsoHourOutOfRange _ -> 2
+    IsoMinuteOutOfRange _ -> 2
+    IsoSecondOutOfRange _ -> 2
+    IsoLeapSecond _ -> 2
+    IsoDayOutOfRange _ -> 4
+    IsoMonthOutOfRange _ -> 4
+    IsoYearOutOfRange _ -> 4
+    IsoExpectedDigit pos -> if pos < 10 then 3 else 1
+    _ -> 1
+
+check-plain: Int
+check-plain =
+  if midnight 2024 2 29 == "2024-02-29T00:00:00" then
+    if round-text "2024-02-29T12:34:56" then 0 else 1
+  else 1
+
+check-fraction: Int
+check-fraction =
+  if nanos-text 45296123456789 == "2024-02-29T12:34:56.123456789" then
+    if round-text "2024-02-29T12:34:56.000000001" then 0 else 2
+  else 2
+
+check-padded-and-pre-epoch: Int
+check-padded-and-pre-epoch =
+  if midnight 5 1 1 == "0005-01-01T00:00:00" then
+    if round-text "1969-12-31T23:59:59.999999999" then 0 else 4
+  else 4
+
+check-z-designator: Int
+check-z-designator = case datetime-from-string "2024-02-29T12:34:56Z" of
+  Ok _ -> 8
+  Err (IsoTrailingInput _) -> (case timestamp-from-string "2024-02-29T12:34:56Z" of
+    Err _ -> 8
+    Ok ts -> if timestamp-to-string ts == "2024-02-29T12:34:56Z" then 0 else 8)
+  Err _ -> 8
+
+check-refuses-field-overflow: Int
+check-refuses-field-overflow =
+  if parse-kind "2024-02-29T24:00:00" == 2 then
+    if parse-kind "2024-02-29T00:60:00" == 2 then
+      if parse-kind "2024-02-29T00:00:60" == 2 then 0 else 16
+    else 16
+  else 16
+
+check-refuses-shapes: Int
+check-refuses-shapes =
+  if parse-kind "2024-02-29T12:34" == 0 then
+    if parse-kind "2024-02-29T12" == 1 then
+      if parse-kind "2024-02-29 12:34:56" == 1 then
+        if parse-kind "" == 1 then
+          if parse-kind "2024-02-29" == 1 then 0 else 32
+        else 32
+      else 32
+    else 32
+  else 32
+
+check-refuses-fractions: Int
+check-refuses-fractions =
+  if parse-kind "2024-02-29T12:34:56." == 1 then
+    if parse-kind "2024-02-29T12:34:56.1234567890" == 1 then 0 else 64
+  else 64
+
+check-carries-the-date-error: Int
+check-carries-the-date-error =
+  if parse-kind "2023-02-29T00:00:00" == 4 then
+    if parse-kind "2024-2-9T00:00:00" == 3 then 0 else 128
+  else 128
+
+main: Int
+main = check-plain + check-fraction + check-padded-and-pre-epoch + check-z-designator + check-refuses-field-overflow + check-refuses-shapes + check-refuses-fractions + check-carries-the-date-error

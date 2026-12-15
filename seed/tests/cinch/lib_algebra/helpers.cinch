@@ -1,0 +1,79 @@
+
+  eqListNat: List Nat -> List Nat -> Bool
+  eqListNat xs ys = case xs of
+    Nil -> case ys of
+      Nil -> True
+      Cons _ _ -> False
+    Cons a ar -> case ys of
+      Nil -> False
+      Cons b bs -> if a == b then eqListNat ar bs else False
+
+  eqOptNat: Option Nat -> Option Nat -> Bool
+  eqOptNat x y = case x of
+    None -> case y of
+      None -> True
+      Some _ -> False
+    Some a -> case y of
+      None -> False
+      Some b -> a == b
+
+  ordTag: Ordering -> Nat
+  ordTag o = case o of
+    LT -> 0
+    EQ -> 1
+    GT -> 2
+
+  eqOrd: Ordering -> Ordering -> Bool
+  eqOrd x y = nat-cmp (ordTag x) (ordTag y) == 0
+
+  fromFirst: forall a. First a -> Option a
+  fromFirst x = case x of
+    First o -> o
+
+  fromLast: forall a. Last a -> Option a
+  fromLast x = case x of
+    Last o -> o
+
+  fromDual: forall a. Dual a -> a
+  fromDual x = case x of
+    Dual p -> p
+
+  applyEndo: forall a. Endo a -> a -> a
+  applyEndo x v = case x of
+    Endo f -> f v
+
+  fromSum: Sum -> Nat
+  fromSum x = case x of
+    Sum n -> n
+
+  fromProduct: Product -> Nat
+  fromProduct x = case x of
+    Product n -> n
+
+  pfst: forall a b. (a, b) -> a
+  pfst p = case p of
+    (a, b) -> a
+
+  psnd: forall a b. (a, b) -> b
+  psnd p = case p of
+    (a, b) -> b
+
+  natByTag: Nat -> Nat
+  natByTag n = if n == 0 then 0 else if n == 1 then 1 else 7
+
+  listByTag: Nat -> List Nat
+  listByTag n = if n == 0 then Nil else if n == 1 then Cons 1 Nil else Cons 2 (Cons 3 Nil)
+
+  optByTag: Nat -> Option Nat
+  optByTag n = if n == 0 then None else if n == 1 then Some 0 else Some 1
+
+  ordByTag: Nat -> Ordering
+  ordByTag n = if n == 0 then LT else if n == 1 then EQ else GT
+
+  fromAll: All -> Bool
+  fromAll x = case x of
+    All b -> b
+
+  fromAny: Any -> Bool
+  fromAny x = case x of
+    Any b -> b

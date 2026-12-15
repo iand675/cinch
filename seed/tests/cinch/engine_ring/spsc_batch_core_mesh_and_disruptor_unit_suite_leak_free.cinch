@@ -1,0 +1,122 @@
+
+import data/list
+import data/machine
+import data/option
+import engine/types
+import engine/ring/spsc
+import engine/ring/disruptor
+
+make-msg: U64 -> MsgEnvelope
+make-msg seq =
+  msg-envelope-make 7 (core-id 1) (core-id 2) seq
+    (wrapping-mul-u64 seq 3)
+    (wrapping-add-u64 seq 11)
+    (wrapping-xor-u64 seq 0xCAFEBABE)
+    4 5 6
+
+wrapping-xor-u64: U64 -> U64 -> U64
+wrapping-xor-u64 a b = bit-xor-u64 a b
+
+test-spsc-basic: [IO, MVar] I64
+test-spsc-basic =
+  case spsc-new 3 of
+    Some _ -> 10
+    None ->
+      case spsc-new 4 of
+        None -> 11
+        Some r ->
+          if not (spsc-is-empty r) then 12
+          else if spsc-is-full r then 13
+          else
+            let p0 = spsc-try-push r (make-msg 100) in
+            let p1 = spsc-try-push r (make-msg 101) in
+            let p2 = spsc-try-push r (make-msg 102) in
+            let p3 = spsc-try-push r (make-msg 103) in
+            let p4 = spsc-try-push r (make-msg 104) in
+            if not p0 || not p1 || not p2 || not p3 || p4 then 14
+            else if not (spsc-is-full r) || ne-u64 (spsc-len r) 4 then 15
+            else
+              let r0 = spsc-try-pop-unboxed r in
+              if not (pop-envelope-is-some r0) then 16
+              else
+                if not (msg-envelope-eq (pop-envelope-msg r0) (make-msg 100)) then 17
+                else
+                  let p5 = spsc-try-push r (make-msg 104) in
+                  if not p5 then 18
+                  else
+                    let r1 = spsc-try-pop-unboxed r in
+                    let r2 = spsc-try-pop-unboxed r in
+                    let r3 = spsc-try-pop-unboxed r in
+                    let r4 = spsc-try-pop-unboxed r in
+                    let r5 = spsc-try-pop-unboxed r in
+                    let ok = pop-envelope-is-some r1 && eq-u64 r1.pop-seq 101 && pop-envelope-is-some r2 && eq-u64 r2.pop-seq 102 && pop-envelope-is-some r3 && eq-u64 r3.pop-seq 103 && pop-envelope-is-some r4 && eq-u64 r4.pop-seq 104 && not (pop-envelope-is-some r5) && spsc-is-empty r in
+                    let freed = spsc-destroy r in
+                    if ok && io-error-is-ok freed then 0 else 19
+
+test-core-mesh: [IO, MVar] I64
+test-core-mesh =
+  case core-mesh-new 4 16 of
+    None -> 20
+    Some mesh ->
+      -- Diagonal (same core) must return None
+      case core-mesh-ring-for mesh (core-id 2) (core-id 2) of
+        Some _ -> 21
+        None ->
+          let ok01 = core-mesh-send mesh (core-id 0) (core-id 1) (make-msg 10) in
+          let ok03 = core-mesh-send mesh (core-id 0) (core-id 3) (make-msg 30) in
+          let ok30 = core-mesh-send mesh (core-id 3) (core-id 0) (make-msg 300) in
+          let ok21 = core-mesh-send mesh (core-id 2) (core-id 1) (make-msg 210) in
+          let r01 = core-mesh-recv-unboxed mesh (core-id 0) (core-id 1) in
+          let r03 = core-mesh-recv-unboxed mesh (core-id 0) (core-id 3) in
+          let r30 = core-mesh-recv-unboxed mesh (core-id 3) (core-id 0) in
+          let r21 = core-mesh-recv-unboxed mesh (core-id 2) (core-id 1) in
+          let rempty = core-mesh-recv-unboxed mesh (core-id 1) (core-id 2) in
+          let ok = ok01 && ok03 && ok30 && ok21 && pop-envelope-is-some r01 && eq-u64 r01.pop-seq 10 && pop-envelope-is-some r03 && eq-u64 r03.pop-seq 30 && pop-envelope-is-some r30 && eq-u64 r30.pop-seq 300 && pop-envelope-is-some r21 && eq-u64 r21.pop-seq 210 && not (pop-envelope-is-some rempty) in
+          let freed = core-mesh-destroy mesh in
+          if ok && io-error-is-ok freed then 0 else 22
+
+write-and-pub-step: Disruptor -> MsgEnvelope -> ClaimToken %1 -> [MVar] Unit
+write-and-pub-step d msg tok =
+  let tok1 = claim-write-msg msg tok in
+  disruptor-publish d tok1
+
+#[diverges]
+test-disruptor-sp: [IO, MVar] I64
+test-disruptor-sp =
+  case disruptor-new 8 ProducerSingle of
+    None -> 30
+    Some d ->
+      case disruptor-try-claim d of
+        None -> 31
+        Some tok0 ->
+          let _p0 = disruptor-write-and-publish d (make-msg 500) tok0 in
+          case disruptor-try-claim d of
+            None -> 32
+            Some tok1 ->
+              let _p1 = write-and-pub-step d (make-msg 501) tok1 in
+              let r2 = disruptor-with-claim d (disruptor-publish d) in
+              case r2 of
+                None -> 33
+                Some _ ->
+                  let bar = barrier-new d (Cons (disruptor-published-cursor-addr d) Nil) in
+                  let hi = barrier-wait-for bar (WaitYieldSpin 4) 0 in
+                  if hi /= 2 then 34
+                  else
+                    let m0 = disruptor-read-slot d 0 in
+                    let m1 = disruptor-read-slot d 1 in
+                    let _c = disruptor-commit-consumer d 2 in
+                    let ok = msg-envelope-eq m0 (make-msg 500) && msg-envelope-eq m1 (make-msg 501) in
+                    let freed = disruptor-destroy d in
+                    if ok && io-error-is-ok freed then 0 else 35
+
+#[diverges]
+main: [IO, MVar] Int
+main =
+  let c1 = test-spsc-basic in
+  if ne-i64 c1 0 then int-from-i64 c1
+  else
+    let c2 = test-core-mesh in
+    if ne-i64 c2 0 then int-from-i64 c2
+    else
+      let c3 = test-disruptor-sp in
+      int-from-i64 c3

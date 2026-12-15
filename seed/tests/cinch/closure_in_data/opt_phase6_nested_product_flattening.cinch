@@ -1,0 +1,18 @@
+data Pair
+  | MkPair: I64 -> I64 -> Pair
+add-pair: Pair -> I64 -> I64
+add-pair p x = case p of
+  MkPair a b -> wrapping-add-i64 x (wrapping-add-i64 a b)
+build: I64 -> Pair -> List (I64 -> I64)
+build n p =
+  if n <= 0 then Nil
+  else if n == 1 then Cons (add-pair p) (build 0 p)
+  else Cons (\x -> wrapping-sub-i64 x 1) (build (wrapping-sub-i64 n 1) p)
+eval: List (I64 -> I64) -> I64 -> I64
+eval fs acc = case fs of
+  Nil -> acc
+  Cons f rest -> eval rest (wrapping-add-i64 acc (f 10))
+main: Int
+main =
+  let p = MkPair 12 11 in
+  int-from-i64 (eval (build 2 p) 0)

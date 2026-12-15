@@ -1,0 +1,16 @@
+-- expect: run 0
+import data/non-empty
+
+type Small = { n: Nat | n < 5 }
+
+ne: NonEmpty Int
+ne = NonEmpty (Cons (7: Int) (Cons 8 Nil)) (decide (NotNull (Cons (7: Int) (Cons 8 Nil))))
+
+small: Small
+small = Small 3 (decide (3 < 5))
+
+main: Int
+main =
+  case unrefine ne of
+    Nil -> 1
+    Cons h t -> if h == 7 && unrefine small == 3 then 0 else 2

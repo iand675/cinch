@@ -1,0 +1,6 @@
+-- expect: check
+import data/bytes
+keep: (n: Nat) -> { bytes: Bytes | n <= bytes-len bytes } -> { out: Bytes | n <= bytes-len out }
+keep n bytes = bytes
+main: Int
+main = 0

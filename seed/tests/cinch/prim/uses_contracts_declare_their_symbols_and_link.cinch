@@ -1,0 +1,10 @@
+
+prim allocRoundTrip: I64 -> I64
+  unsafe llvm {
+    %p = call ptr @malloc(i64 %0)
+    call void @free(ptr %p)
+    ret i64 0
+  } uses (malloc: I64 -> I64), (free: I64 -> Unit)
+
+main: Int
+main = if allocRoundTrip 16 == 0 then 0 else 1

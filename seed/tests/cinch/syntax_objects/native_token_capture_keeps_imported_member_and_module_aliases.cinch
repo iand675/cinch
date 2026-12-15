@@ -1,0 +1,19 @@
+module Helpers
+  hidden: Int
+  hidden = 40
+module Facade
+  import Helpers (hidden as exposed)
+  export exposed
+module Library
+  import Facade (exposed as chosen)
+  export outer
+  macro inner: Syntax -> Code Int
+  macro inner arg = [| $(arg) + 2 |]
+  macro outer: Syntax -> Code Int
+  macro outer ignored = inner!(chosen)
+module main
+  import Library (outer)
+  chosen: Int
+  chosen = 1
+  main: Int
+  main = outer!(0)

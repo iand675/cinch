@@ -1,0 +1,10 @@
+import data/bytes
+import data/bytes-builder
+import data/machine
+
+main: Unit -> Int
+main unit =
+  let bb = bb-reserve (bb-push-u8 (bb-new ()) 65) 9223372036854775807 in
+  let (n, bb1) = bb-len bb in
+  let out = bb-finish bb1 in
+  if eq-i64 n 0 && eq-i64 (bytes-len-i64 out) 0 then 0 else 1

@@ -1,0 +1,7 @@
+
+#[repr(C)]
+data P = {
+  a: I32,
+}
+#[diverges]
+foreign import ccall "fix_make" make: () -> [Foreign Fix] P

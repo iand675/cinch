@@ -1,0 +1,35 @@
+
+import data/array
+import data/list
+import data/string
+
+foreign import ccall "cinch.runtime.arenaEnterPhase" arena-enter-phase: I64 -> I64
+foreign import ccall "cinch.runtime.arenaExitPhase" arena-exit-phase: I64 -> I64
+
+data SharedTree
+  | Leaf: String -> Nat -> SharedTree
+  | Node: SharedTree -> SharedTree -> SharedTree
+
+tree-weight: SharedTree -> Nat
+tree-weight t = case t of
+  Leaf s n -> bytes-len (string-to-bytes s) + n
+  Node l r -> tree-weight l + tree-weight r
+
+build-tree: Nat -> SharedTree
+build-tree d =
+  if d == 0 then Leaf (string-concat "payload-" (nat-to-string d)) 7
+  else Node (build-tree (d - 1)) (build-tree (d - 1))
+
+phase-work: Unit -> Int
+phase-work u =
+  let arena = arena-enter-phase 262144 in
+  let shared = build-tree 7 in
+  let xs = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24] in
+  let out = parMap (\x -> tree-weight shared + x) xs in
+  let total = sum-list 0 out in
+  -- 128 leaves * (9 + 7) = 2048 per tree; 24 * 2048 + 300 = 49452
+  let status = if total == 49452 then 0 else 1 in
+  case arena-exit-phase arena of _ -> status
+
+main: Int
+main = phase-work ()

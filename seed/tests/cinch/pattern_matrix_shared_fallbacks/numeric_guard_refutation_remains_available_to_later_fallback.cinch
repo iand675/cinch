@@ -1,0 +1,11 @@
+
+small: (x < 5) => (x: Nat) -> Nat
+small x = x
+choose: Bool -> Bool -> Bool -> Nat -> Nat
+choose gate a b x = case (a, b) of
+  (True, _) | gate -> 10
+  (_, True) | gate -> 11
+  _ | x >= 5 -> 12
+  _ -> small x
+main: Int
+main = if choose False True True 3 == 3 && choose False True False 7 == 12 && choose False False True 4 == 4 && choose False False False 8 == 12 && choose True True True 9 == 10 && choose True False True 9 == 11 && choose True False False 2 == 2 then 0 else 1

@@ -1,0 +1,285 @@
+
+import data/bool
+import data/bytes
+import data/machine
+import data/nat
+import data/string
+import engine/reactor/linux
+import engine/sim
+import engine/sim/faults
+import engine/types
+import net/http/types
+import net/http/v1/parser
+import net/http/proxy/maglev
+import net/http/proxy/pool
+import net/http/proxy/forward
+import prim/atomic
+
+copy-str-to-dma: String -> I64 -> [MVar] U32
+copy-str-to-dma s dst =
+  let b = string-to-bytes s in
+  let n = bytes-len b in
+  let _ = copy-bytes-loop b 0 dst n in
+  wrapping-i64-to-u32 (nat-to-i64 n)
+
+copy-bytes-loop: Bytes -> Nat -> I64 -> Nat -> [MVar] Unit
+copy-bytes-loop b i dst n =
+  if i >= n then ()
+  else if i < bytes-len b then
+    let _ = raw-store-u8 (wrapping-add-i64 dst (nat-to-i64 i)) (bytes-get-u8 b i) in
+    copy-bytes-loop b (i + 1) dst n
+  else ()
+
+-- Check if DMA region `[base, base+len)` contains ASCII substring `needle`.
+dma-contains-str: I64 -> U32 -> String -> [MVar] Bool
+dma-contains-str base len needle =
+  let nb = string-to-bytes needle in
+  let nlen = wrapping-i64-to-u32 (bytes-len-i64 nb) in
+  if eq-u32 nlen 0 then True
+  else if gt-u32 nlen len then False
+  else dma-search-sub base nb 0 (wrapping-sub-u32 len nlen) nlen
+
+dma-match-at: I64 -> Bytes -> U32 -> U32 -> U32 -> [MVar] Bool
+dma-match-at base nb pos j nlen =
+  if ge-u32 j nlen then True
+  else
+    let j-nat = u32-to-nat j in
+    if j-nat < bytes-len nb then
+      let off = wrapping-add-u32 pos j in
+      let got = raw-load-u8 (wrapping-add-i64 base (u32-to-i64 off)) in
+      if eq-u8 got (bytes-get-u8 nb j-nat) then dma-match-at base nb pos (wrapping-add-u32 j 1) nlen
+      else False
+    else False
+
+dma-search-sub: I64 -> Bytes -> U32 -> U32 -> U32 -> [MVar] Bool
+dma-search-sub base nb pos max-pos nlen =
+  if gt-u32 pos max-pos then False
+  else if dma-match-at base nb pos 0 nlen then True
+  else dma-search-sub base nb (wrapping-add-u32 pos 1) max-pos nlen
+
+-- Run DST simulation tests using Engine.Sim virtual clock
+run-dst-pool-tests: forall (r: Region). UpstreamPool -> MaglevTable -> [IO r, Mut r, MVar] Int
+run-dst-pool-tests pool mt =
+  let w = sim-world-new 7777 faults-clean in
+  let t0 = sim-world-now-ns w in
+  -- A. EWMA exact math check: sample1=100_000 -> 100_000; sample2=900_000 -> (700_000+900_000)/8 = 200_000
+  let _s1 = pool-record-success pool 0 100000 t0 in
+  let ewma1 = pool-backend-ewma-ns pool 0 in
+  let _s2 = pool-record-success pool 0 900000 t0 in
+  let ewma2 = pool-backend-ewma-ns pool 0 in
+  -- Backend 1 gets low latency 10_000ns so P2C prefers backend 1 over slow backend 0
+  let _b1 = pool-record-success pool 1 10000 t0 in
+  let _b2 = pool-record-success pool 2 10000 t0 in
+  let _b3 = pool-record-success pool 3 10000 t0 in
+  -- Verify P2C score of backend 1 < backend 0
+  let ok-ewma = eq-u64 ewma1 100000 && eq-u64 ewma2 200000 && lt-u64 (pool-backend-score pool 1) (pool-backend-score pool 0) in
+
+  -- B. Circuit breaker trip on backend 0: window=8, threshold=50%, min_samples=4.
+  -- Backend 0 currently has 2 successes; inject 4 failures => 4/6 = 66% >= 50% -> Open!
+  let _f1 = pool-record-failure pool 0 t0 in
+  let _f2 = pool-record-failure pool 0 t0 in
+  let _f3 = pool-record-failure pool 0 t0 in
+  let st-open = pool-record-failure pool 0 t0 in
+  let acq-open = pool-acquire pool 0 t0 in
+  let status503 = proxy-error-to-status proxy-err-circuit-open in
+  let ok-trip = (
+    eq-u8 st-open cb-state-open
+      && eq-u8 acq-open.par-status pool-acq-circuit-open
+      && eq-u16 status503 503
+      && not (pool-backend-allow-request pool 0 t0)) in
+
+  -- C. Verify pool-select-backend NEVER picks open backend 0 (automatic failover!)
+  let sel-a = pool-select-backend pool mt 111 1 t0 in
+  let sel-b = pool-select-backend pool mt 222 2 t0 in
+  let sel-c = pool-select-backend pool mt 333 3 t0 in
+  let ok-failover = ne-u16 sel-a 0 && ne-u16 sel-b 0 && ne-u16 sel-c 0 && ne-u16 sel-a pool-no-backend in
+
+  -- D. Advance virtual clock past 5s cooldown -> transitions Open -> HalfOpen!
+  let _adv1 = sim-world-advance-to w (time-ns-of 6000000000) in
+  let t1 = sim-world-now-ns w in
+  let st-ho = pool-backend-circuit-state pool 0 t1 in
+  -- Single-probe gating: first acquire succeeds with par-is-probe == 1; second fails fast!
+  let acq-p1 = pool-acquire pool 0 t1 in
+  let acq-p2 = pool-acquire pool 0 t1 in
+  -- Probe fails -> re-opens circuit!
+  let _rel-p1 = pool-release-close pool 0 acq-p1.par-slot in
+  let st-reopen = pool-record-failure pool 0 t1 in
+  let ok-ho-fail = (
+    eq-u8 st-ho cb-state-half-open
+      && eq-u8 acq-p1.par-status pool-acq-need-connect
+      && eq-u8 acq-p1.par-is-probe 1
+      && eq-u8 acq-p2.par-status pool-acq-circuit-open
+      && eq-u8 st-reopen cb-state-open) in
+
+  -- E. Second cooldown -> HalfOpen -> probe succeeds -> Closed!
+  let _adv2 = sim-world-advance-to w (time-ns-of 12000000000) in
+  let t2 = sim-world-now-ns w in
+  let acq-p3 = pool-acquire pool 0 t2 in
+  let _att3 = pool-attach-fd pool 0 acq-p3.par-slot (fd-of 42) pool-proto-h1 in
+  let _rel3 = pool-release-idle pool 0 acq-p3.par-slot t2 in
+  let st-rec = pool-record-success pool 0 25000 t2 in
+  -- Reuse idle keep-alive fd=42 immediately at t2 + 1s (within 10s TTL)
+  let _adv3 = sim-world-advance-to w (time-ns-of 13000000000) in
+  let t3 = sim-world-now-ns w in
+  let acq-reuse = pool-acquire pool 0 t3 in
+  let _rel4 = pool-release-idle pool 0 acq-reuse.par-slot t3 in
+  -- Advance past 10s idle TTL -> idle connection expires cleanly and hands fd=42 back!
+  let _adv4 = sim-world-advance-to w (time-ns-of 25000000000) in
+  let t4 = sim-world-now-ns w in
+  let acq-exp = pool-acquire pool 0 t4 in
+  -- Verify max-conns (2) limit enforcement on backend 1
+  let m1 = pool-acquire pool 1 t4 in
+  let m2 = pool-acquire pool 1 t4 in
+  let m3 = pool-acquire pool 1 t4 in
+  let _rm1 = pool-release-close pool 1 m1.par-slot in
+  let _rm2 = pool-release-close pool 1 m2.par-slot in
+  let ok-recover-ttl = (
+    eq-u8 acq-p3.par-is-probe 1
+      && eq-u8 st-rec cb-state-closed
+      && eq-u8 acq-reuse.par-status pool-acq-reused
+      && eq-i32 acq-reuse.par-fd 42
+      && eq-u8 acq-exp.par-status pool-acq-expired
+      && eq-i32 acq-exp.par-fd 42
+      && eq-u8 m1.par-status pool-acq-need-connect
+      && eq-u8 m2.par-status pool-acq-need-connect
+      && eq-u8 m3.par-status pool-acq-full) in
+
+  if not ok-ewma then 10
+  else if not ok-trip then 11
+  else if not ok-failover then 12
+  else if not ok-ho-fail then 13
+  else if not ok-recover-ttl then 14
+  else 0
+
+main: forall (r: Region). [IO r, IO, Mut r, MVar] Int
+main =
+  -- 1. DST Circuit Breaker, EWMA, P2C Failover & Idle TTL tests
+  let cfg = PoolConfig 4 2 10000000000 8 50 4 0 5000000000 0 in
+  let pool = pool-new cfg in
+  let mt = maglev-table-new maglev-size257 4 in
+  let _r0 = pool-register-backend pool 0 0x7F000001 8001 in
+  let _r1 = pool-register-backend pool 1 0x7F000001 8002 in
+  let _r2 = pool-register-backend pool 2 0x7F000001 8003 in
+  let _r3 = pool-register-backend pool 3 0x7F000001 8004 in
+  let _m0 = maglev-set-backend mt 0 1001 1 True in
+  let _m1 = maglev-set-backend mt 1 1002 1 True in
+  let _m2 = maglev-set-backend mt 2 1003 1 True in
+  let _m3 = maglev-set-backend mt 3 1004 1 True in
+  let _mb = maglev-rebuild mt in
+  let dst-rc = run-dst-pool-tests pool mt in
+  let _dp = pool-destroy pool in
+  let _dm = maglev-table-destroy mt in
+  if dst-rc /= 0 then dst-rc
+  else
+    -- 2. L7 Hop-by-Hop Stripping, XFF/XFP/Via Injection, 502/503/504, Backpressure & Linux SPLICE SQE check
+    let dma = engine-dma-alloc 32768 4096 in
+    if eq-u64 dma 0 then 20
+    else
+      let slab = wrapping-u64-to-i64 dma in
+      let rx-buf = slab in
+      let hdrs-buf = wrapping-add-i64 slab 4096 in
+      let tx-buf = wrapping-add-i64 slab 8192 in
+      let ip-buf = wrapping-add-i64 slab 12288 in
+      let ring-meta = wrapping-add-i64 slab 12544 in
+      let ring-data = wrapping-add-i64 slab 12800 in
+      let scratch-io = wrapping-add-i64 slab 16384 in
+      let sq-ring = wrapping-add-i64 slab 20480 in
+      let sqes-buf = wrapping-add-i64 slab 24576 in
+      let st-buf = wrapping-add-i64 slab 28672 in
+
+      let ip-len = copy-str-to-dma "192.0.2.42" ip-buf in
+      let req-len = copy-str-to-dma "GET /v1/users?active=1 HTTP/1.1\r\nHost: api.example.com\r\nConnection: keep-alive, X-Custom-Hop\r\nKeep-Alive: timeout=15\r\nProxy-Connection: keep-alive\r\nTE: trailers\r\nTrailer: X-Sig\r\nUpgrade: h2c\r\nX-Custom-Hop: drop-me\r\nX-Forwarded-For: 10.1.2.3\r\nX-Request-Id: req-99\r\n\r\n" rx-buf in
+      let rv = h1-parse-request-dma rx-buf 0 req-len 0 hdrs-buf in
+      -- Rewrite with is-tls=True, allow-upgrade=False (so Upgrade MUST be stripped)
+      let out-len = proxy-rewrite-request-dma rv rx-buf tx-buf 0 4096 ip-buf ip-len True False in
+      let ok-l7-req = (
+        eq-u8 rv.rv-status h1-ok
+          && gt-u32 out-len 0
+          && le-u32 out-len 4096
+          && dma-contains-str tx-buf out-len "GET /v1/users?active=1 HTTP/1.1\r\n"
+          && dma-contains-str tx-buf out-len "Host: api.example.com\r\n"
+          && dma-contains-str tx-buf out-len "X-Request-Id: req-99\r\n"
+          && dma-contains-str tx-buf out-len "X-Forwarded-For: 10.1.2.3, 192.0.2.42\r\n"
+          && dma-contains-str tx-buf out-len "X-Forwarded-Proto: https\r\n"
+          && dma-contains-str tx-buf out-len "Via: 1.1 cinch-proxy\r\n"
+          && not (dma-contains-str tx-buf out-len "Keep-Alive:")
+          && not (dma-contains-str tx-buf out-len "Proxy-Connection:")
+          && not (dma-contains-str tx-buf out-len "TE:")
+          && not (dma-contains-str tx-buf out-len "Trailer:")
+          && not (dma-contains-str tx-buf out-len "Upgrade:")
+          && not (dma-contains-str tx-buf out-len "X-Custom-Hop:")) in
+
+      -- Explicit WebSocket upgrade preservation (allow-upgrade=True)
+      let ws-len = copy-str-to-dma "GET /chat HTTP/1.1\r\nHost: ws.example.com\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n" rx-buf in
+      let rv-ws = h1-parse-request-dma rx-buf 0 ws-len 0 hdrs-buf in
+      let ws-out = proxy-rewrite-request-dma rv-ws rx-buf tx-buf 0 4096 ip-buf ip-len False True in
+      let ok-ws = (
+        dma-contains-str tx-buf ws-out "Upgrade: websocket\r\n"
+          && dma-contains-str tx-buf ws-out "Connection: Upgrade\r\n"
+          && dma-contains-str tx-buf ws-out "X-Forwarded-Proto: http\r\n") in
+
+      -- Error responses: 502, 503, 504
+      let n502 = proxy-write-error-response-dma tx-buf 0 512 (proxy-error-to-status proxy-err-upstream-fail) in
+      let ok502 = dma-contains-str tx-buf n502 "HTTP/1.1 502 Bad Gateway\r\n" && dma-contains-str tx-buf n502 "Via: 1.1 cinch-proxy\r\n" in
+      let n503 = proxy-write-error-response-dma tx-buf 0 512 (proxy-error-to-status proxy-err-circuit-open) in
+      let ok503 = dma-contains-str tx-buf n503 "HTTP/1.1 503 Service Unavailable\r\n" in
+      let n504 = proxy-write-error-response-dma tx-buf 0 512 (proxy-error-to-status proxy-err-timeout) in
+      let ok504 = dma-contains-str tx-buf n504 "HTTP/1.1 504 Gateway Timeout\r\n" in
+
+      -- Backpressure ring hysteresis test: cap=64, high_water=48, low_water=16
+      let _ri = proxy-ring-init ring-meta ring-data 64 48 16 in
+      let _w1 = proxy-ring-write-dma ring-meta scratch-io 32 in
+      let p-before = proxy-ring-is-paused ring-meta in -- 32 < 48 => False
+      let _w2 = proxy-ring-write-dma ring-meta scratch-io 20 in
+      let p-hit-hw = proxy-ring-is-paused ring-meta in -- 52 >= 48 => True
+      -- Attempt to write 100 more bytes: must clamp cleanly to 12 free bytes (no overflow/OOM!)
+      let w-clamped = proxy-ring-write-dma ring-meta scratch-io 100 in
+      let _r1 = proxy-ring-read-dma ring-meta scratch-io 32 in
+      let p-still-paused = proxy-ring-is-paused ring-meta in -- 32 > 16 => still True (hysteresis!)
+      let _r2 = proxy-ring-read-dma ring-meta scratch-io 16 in
+      let p-resumed = proxy-ring-is-paused ring-meta in -- 16 <= 16 => False (resumed!)
+      let ok-bp = (
+        not p-before && p-hit-hw && eq-u32 w-clamped 12 && eq-u32 (proxy-ring-buffered ring-meta) 16
+          && p-still-paused && not p-resumed) in
+
+      -- Linux io_uring SPLICE linked pair descriptor test (host-portable in-memory SQ ring!)
+      let lrx = linux-reactor-from-raw-rings (-1) sq-ring 0 4 8 64 sqes-buf sq-ring 128 132 8 192 st-buf in
+      let tok0 = io-token-pack op-code-splice 1 10 in
+      let tok1 = io-token-pack op-code-splice 1 11 in
+      let sp-rc = proxy-l4-splice-step lrx (fd-of 10) (fd-of 11) (fd-of 12) (fd-of 13) 65536 tok0 tok1 in
+      -- Inspect SQE 0 and SQE 1 exact Linux UAPI fields:
+      --   +0 opcode=29, +1 flags=IOSQE_IO_LINK(4) on SQE0 / 0 on SQE1, +4 fd_out, +24 len, +28 splice_flags=3, +32 user_data, +44 splice_fd_in
+      let s0-w0 = raw-load-u32 sqes-buf in
+      let s0-fd-out = wrapping-u32-to-i32 (raw-load-u32 (wrapping-add-i64 sqes-buf 4)) in
+      let s0-len = raw-load-u32 (wrapping-add-i64 sqes-buf 24) in
+      let s0-sflags = raw-load-u32 (wrapping-add-i64 sqes-buf 28) in
+      let s0-udata = raw-load-u64 (wrapping-add-i64 sqes-buf 32) in
+      let s0-fd-in = wrapping-u32-to-i32 (raw-load-u32 (wrapping-add-i64 sqes-buf 44)) in
+      let sqe1 = wrapping-add-i64 sqes-buf 64 in
+      let s1-w0 = raw-load-u32 sqe1 in
+      let s1-fd-out = wrapping-u32-to-i32 (raw-load-u32 (wrapping-add-i64 sqe1 4)) in
+      let s1-fd-in = wrapping-u32-to-i32 (raw-load-u32 (wrapping-add-i64 sqe1 44)) in
+      let s1-udata = raw-load-u64 (wrapping-add-i64 sqe1 32) in
+      let plan = proxy-l4-splice-plan (fd-of 10) (fd-of 11) (fd-of 12) (fd-of 13) 65536 tok0 tok1 in
+      let ok-splice = (
+        eq-u8 sp-rc l4-splice-ok
+          && eq-u32 (linux-reactor-pending-sqes lrx) 2
+          && eq-u8 (wrapping-u32-to-u8 s0-w0) 29
+          && eq-u8 (wrapping-u32-to-u8 (wrapping-shr-u32 s0-w0 8)) iosqe-io-link
+          && eq-i32 s0-fd-in 10 && eq-i32 s0-fd-out 11
+          && eq-u32 s0-len 65536 && eq-u32 s0-sflags 3
+          && eq-u64 s0-udata tok0.io-token-raw
+          && eq-u8 (wrapping-u32-to-u8 s1-w0) 29
+          && eq-u8 (wrapping-u32-to-u8 (wrapping-shr-u32 s1-w0 8)) 0
+          && eq-i32 s1-fd-in 12 && eq-i32 s1-fd-out 13
+          && eq-u64 s1-udata tok1.io-token-raw
+          && eq-u8 plan.sp-sqe-in.sqe-flags iosqe-io-link
+          && eq-u32 plan.sp-chunk-len 65536) in
+
+      let _fr = engine-dma-free dma 32768 in
+      if not ok-l7-req then 21
+      else if not ok-ws then 22
+      else if not (ok502 && ok503 && ok504) then 23
+      else if not ok-bp then 24
+      else if not ok-splice then 25
+      else 0

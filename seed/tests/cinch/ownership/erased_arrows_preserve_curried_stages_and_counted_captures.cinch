@@ -1,0 +1,21 @@
+
+data Packet
+  | Packet: Nat -> Packet
+
+hold: Packet -> Unit %0 -> Nat -> Packet
+hold packet _ value = case packet of
+  Packet stored -> Packet (stored + value)
+
+read-packet: Packet -> Nat
+read-packet (Packet n) = n
+
+replay: (Unit %0 -> Nat -> Packet) -> Nat
+replay call = read-packet (call () 2) + read-packet (call () 3)
+
+make: Unit %0 -> Nat -> Nat
+make = \_ n -> n + 1
+
+main: Unit %0 -> Int
+main () = if replay (hold (Packet 10)) == 25
+            then if make () 5 == 6 then 0 else 1
+            else 2

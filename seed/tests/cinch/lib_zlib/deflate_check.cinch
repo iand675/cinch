@@ -1,0 +1,15 @@
+
+  -- `bit` when `deflate`'s stream for `plain` cannot be written to `out`
+  -- or does not inflate back to `plain`, 0 when both hold.
+  check-round: forall r. Int -> String -> String -> [IO r] Int
+  check-round bit plain out = case read-bytes plain of
+    None -> bit
+    Some b ->
+      let s = deflate b in
+      case fs-write (path-from-string out) s of
+        Err e -> bit
+        Ok _ -> case inflate s of
+          Err e -> bit
+          Ok got -> case bytes-same got b of
+            True -> 0
+            False -> bit

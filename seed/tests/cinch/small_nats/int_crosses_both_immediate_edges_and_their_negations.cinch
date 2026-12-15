@@ -1,0 +1,55 @@
+
+  -- A runtime divisor is decided before it divides (see the `Nat` edges).
+  int-quot-is: Int -> Int -> Int -> Bool
+  int-quot-is a d q = case decide (NonZero d) of
+    Yes w -> int-div a (NonZero d w) == q
+    No _ -> False
+
+  int-rem-is: Int -> Int -> Int -> Bool
+  int-rem-is a d r = case decide (NonZero d) of
+    Yes w -> int-rem a (NonZero d w) == r
+    No _ -> False
+
+  checks: Nat -> List Bool
+  checks z =
+    let zi = nat-to-int z in
+    let imax = 4611686018427387903 + zi in
+    let imin = (0 - 4611686018427387904) + zi in
+    let above = imax + 1 in
+    let below = imin - 1 in
+    let minus-one = zi - 1 in
+    [ int-round-trips imax "4611686018427387903"
+    , int-round-trips imin "-4611686018427387904"
+    , int-round-trips above "4611686018427387904"
+    , int-round-trips below "-4611686018427387905"
+    , int-round-trips zi "0"
+    , int-round-trips (zi - 18446744073709551616) "-18446744073709551616"
+    , above == 4611686018427387904
+    , below == 0 - 4611686018427387905
+    , above - 1 == imax
+    , below + 1 == imin
+    , int-neg imin == above
+    , int-neg above == imin
+    , int-neg imax == imin + 1
+    , int-neg below == above + 1
+    , int-quot-is imin minus-one above
+    , int-rem-is imin minus-one zi
+    , above * minus-one == imin
+    , imax * minus-one == imin + 1
+    , (zi - 7) / 2 == 0 - 3
+    , (zi - 7) % 2 == 0 - 1
+    , (zi + 7) / (-2) == 0 - 3
+    , (zi + 7) % (-2) == 1
+    , int-quot-is (above * above) above above
+    , below < imin
+    , imin < imax
+    , above > imax
+    , below < above
+    , int-cmp below (0 - 4611686018427387905) == 0
+    , int-to-i64 (int-from-i64 max-bound-i64) == max-bound-i64
+    , int-to-i64 (int-from-i64 min-bound-i64) == min-bound-i64
+    , int-from-i64 min-bound-i64 == 0 - 9223372036854775808
+    , int-from-i64 max-bound-i64 + 1 == 9223372036854775808
+    , i64-of above == wrapping-add-i64 (i64-of imax) 1
+    , i64-of imin == wrapping-sub-i64 0 (i64-of above)
+    ]

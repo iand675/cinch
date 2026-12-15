@@ -1,0 +1,9 @@
+
+#[profile("jpl")]
+  #[trust-contract("external promise")]
+  #[diverges]
+  foreign import ccall "fix_nz" c-nz: I64 -> [Foreign Fix] NonZero I64
+
+  #[diverges]
+  main: [Foreign Fix] Int
+  main = if unrefine (c-nz 1) == 1 then 0 else 1

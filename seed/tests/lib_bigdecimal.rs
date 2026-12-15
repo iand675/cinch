@@ -47,95 +47,12 @@ const BIGDECIMAL: &str = include_str!("../prelude/data/big-decimal.cinch");
 /// machine-scalar helpers `to-f64`'s checks need, the `Result`
 /// unwrapper, and the comparison helpers the order checks run over the
 /// sample set.
-const PREFIX: &str = r#"import data/big-decimal
-import data/machine
-
-unwrap: Result BigDecimalError BigDecimal -> BigDecimal
-unwrap r = case r of
-  Ok x -> x
-  Err _ -> from-int 0
-
-lit: String -> BigDecimal
-lit s = unwrap (from-string s)
-
-ord-tag: Ordering -> Int
-ord-tag o = case o of
-  LT -> 0
-  EQ -> 1
-  GT -> 2
-
-render-of: String -> String
-render-of s = case from-string s of
-  Err e -> render-big-decimal-error e
-  Ok _ -> "no-error"
-
-refused: String -> Bool
-refused s = case from-string s of
-  Err _ -> True
-  Ok _ -> False
-
-refused-all: List String -> Bool
-refused-all ss = case ss of
-  Nil -> True
-  Cons s rest -> if refused s then refused-all rest else False
-
-round-trips: List String -> Bool
-round-trips ss = case ss of
-  Nil -> True
-  Cons s rest -> if lit (to-string (lit s)) == lit s then round-trips rest else False
-
-sign-of: BigDecimal -> Int
-sign-of x = if unscaled x < 0 then 0 else if unscaled x == 0 then 1 else 2
-
-sign-ord: Int -> Ordering
-sign-ord n = if n == 0 then LT else if n == 1 then EQ else GT
-
-agree-sign: BigDecimal -> BigDecimal -> Bool
-agree-sign x y = ord-tag (cmp x y) == ord-tag (sign-ord (sign-of (sub x y)))
-
-antisym: BigDecimal -> BigDecimal -> Bool
-antisym x y = ord-tag (cmp x y) + ord-tag (cmp y x) == 2
-
-lt-ok: BigDecimal -> BigDecimal -> Bool
-lt-ok x y = (x < y) == (ord-tag (cmp x y) == 0)
-
-le-ok: BigDecimal -> BigDecimal -> Bool
-le-ok x y = (x <= y) == (ord-tag (cmp x y) <= 1)
-
-gt-ok: BigDecimal -> BigDecimal -> Bool
-gt-ok x y = (x > y) == (ord-tag (cmp x y) == 2)
-
-ge-ok: BigDecimal -> BigDecimal -> Bool
-ge-ok x y = (x >= y) == (ord-tag (cmp x y) >= 1)
-
-eq-ok: BigDecimal -> BigDecimal -> Bool
-eq-ok x y = (x == y) == (ord-tag (cmp x y) == 1)
-
-rows: (BigDecimal -> BigDecimal -> Bool) -> List BigDecimal -> List BigDecimal -> Bool
-rows p xs ys = case xs of
-  Nil -> True
-  Cons x rest -> if row p x ys then rows p rest ys else False
-
-row: (BigDecimal -> BigDecimal -> Bool) -> BigDecimal -> List BigDecimal -> Bool
-row p x ys = case ys of
-  Nil -> True
-  Cons y rest -> if p x y then row p x rest else False
-
-ascending: List BigDecimal -> Bool
-ascending xs = case xs of
-  Nil -> True
-  Cons x rest -> case rest of
-    Nil -> True
-    Cons y more -> if ord-tag (cmp x y) == 0 then ascending rest else False
-
-samples: List BigDecimal
-samples = Cons (lit "-2.5") (Cons (lit "-1") (Cons (lit "-0.5") (Cons (lit "0") (Cons (lit "0.1") (Cons (lit "0.10") (Cons (lit "1") (Cons (lit "2.5") (Cons (lit "1000000000000000000000") Nil))))))))
-
-ordered: List BigDecimal
-ordered = Cons (lit "-2.5") (Cons (lit "-1") (Cons (lit "0") (Cons (lit "0.1") (Cons (lit "2.5") (Cons (from-int 1000000000000000000000) Nil)))))"#;
+fn prefix_src() -> &'static str {
+    common::cinch_corpus::source("lib_bigdecimal", "prefix")
+}
 
 fn program(body: &str) -> String {
-    format!("{PREFIX}\n{body}\n")
+    format!("{PREFIX}\n{body}\n", PREFIX = prefix_src())
 }
 
 fn run_main(name: &str, main_src: &str) -> i32 {
@@ -172,22 +89,7 @@ fn expect_ok(name: &str, body: &str) {
 fn exact_add_and_mul_over_values_binary_floats_cannot_represent() {
     expect_ok(
         "exact-add-mul",
-        r#"  main: Int
-  main =
-    let tenth = lit "0.1" in
-    let two-tenths = lit "0.2" in
-    let three-tenths = lit "0.3" in
-    let sum = add tenth two-tenths in
-    let product = mul tenth three-tenths in
-    let c1 = if unscaled sum == 3 then 0 else 1 in
-    let c2 = if exponent sum == -1 then 0 else 2 in
-    let c3 = if to-string sum == "0.3" then 0 else 4 in
-    let c4 = if sum == three-tenths then 0 else 8 in
-    let c5 = if to-string product == "0.03" then 0 else 16 in
-    let c6 = if unscaled product == 3 then 0 else 32 in
-    let c7 = if to-string (add (lit "0.7") tenth) == "0.8" then 0 else 64 in
-    let c8 = if to-string (mul (lit "123456789012345678901234567890.5") (from-int 2)) == "246913578024691357802469135781" then 0 else 128 in
-    c1 + c2 + c3 + c4 + c5 + c6 + c7 + c8"#,
+        common::cinch_corpus::source("lib_bigdecimal", "exact_add_and_mul_over_values_binary_floats_cannot_represent"),
     );
 }
 
@@ -199,21 +101,7 @@ fn exact_add_and_mul_over_values_binary_floats_cannot_represent() {
 fn normalisation_makes_equal_values_equal() {
     expect_ok(
         "normalisation",
-        r#"  main: Int
-  main =
-    let a = lit "0.1" in
-    let b = lit "0.10" in
-    let x = lit "2.50" in
-    let zero-difference = add x (neg x) in
-    let c1 = if a == b then 0 else 1 in
-    let c2 = if unscaled b == 1 then (if exponent b == -1 then 0 else 2) else 2 in
-    let c3 = if to-string (big-decimal 100 (-2)) == "1" then 0 else 4 in
-    let c4 = if unscaled (big-decimal 0 (-3)) == 0 then (if exponent (big-decimal 0 (-3)) == 0 then 0 else 8) else 8 in
-    let c5 = if to-string x == "2.5" then 0 else 16 in
-    let c6 = if to-string (neg x) == "-2.5" then (if abs (neg x) == x then (if abs (lit "-2.5") == x then 0 else 32) else 32) else 32 in
-    let c7 = if unscaled zero-difference == 0 then (if exponent zero-difference == 0 then 0 else 64) else 64 in
-    let c8 = if to-string (lit "0.000") == "0" then (if exponent (lit "-0") == 0 then 0 else 128) else 128 in
-    c1 + c2 + c3 + c4 + c5 + c6 + c7 + c8"#,
+        common::cinch_corpus::source("lib_bigdecimal", "normalisation_makes_equal_values_equal"),
     );
 }
 
@@ -226,17 +114,7 @@ fn normalisation_makes_equal_values_equal() {
 fn rounding_modes_at_the_units_place() {
     expect_ok(
         "round-units",
-        r#"  main: Int
-  main =
-    let c1 = if to-string (round 0 RoundHalfUp (lit "2.5")) == "3" then (if to-string (round 0 RoundHalfUp (lit "-2.5")) == "-3" then 0 else 1) else 1 in
-    let c2 = if to-string (round 0 RoundHalfDown (lit "2.5")) == "2" then (if to-string (round 0 RoundHalfDown (lit "-2.5")) == "-2" then 0 else 2) else 2 in
-    let c3 = if to-string (round 0 RoundHalfEven (lit "2.5")) == "2" then (if to-string (round 0 RoundHalfEven (lit "3.5")) == "4" then (if to-string (round 0 RoundHalfEven (lit "-2.5")) == "-2" then 0 else 4) else 4) else 4 in
-    let c4 = if to-string (round 0 RoundDown (lit "2.7")) == "2" then (if to-string (round 0 RoundDown (lit "-2.7")) == "-2" then (if to-string (round 0 RoundDown (lit "2.0")) == "2" then 0 else 8) else 8) else 8 in
-    let c5 = if to-string (round 0 RoundUp (lit "2.1")) == "3" then (if to-string (round 0 RoundUp (lit "-2.1")) == "-3" then (if to-string (round 0 RoundUp (lit "2.0")) == "2" then 0 else 16) else 16) else 16 in
-    let c6 = if to-string (round 0 RoundCeiling (lit "2.1")) == "3" then (if to-string (round 0 RoundCeiling (lit "-2.1")) == "-2" then (if to-string (round 0 RoundCeiling (lit "-2.0")) == "-2" then 0 else 32) else 32) else 32 in
-    let c7 = if to-string (round 0 RoundFloor (lit "2.9")) == "2" then (if to-string (round 0 RoundFloor (lit "-2.1")) == "-3" then (if to-string (round 0 RoundFloor (lit "2.0")) == "2" then 0 else 64) else 64) else 64 in
-    let c8 = if to-string (round 0 RoundHalfUp (lit "9.5")) == "10" then (if to-string (round 0 RoundHalfDown (lit "9.5")) == "9" then 0 else 128) else 128 in
-    c1 + c2 + c3 + c4 + c5 + c6 + c7 + c8"#,
+        common::cinch_corpus::source("lib_bigdecimal", "rounding_modes_at_the_units_place"),
     );
 }
 
@@ -247,17 +125,7 @@ fn rounding_modes_at_the_units_place() {
 fn rounding_modes_at_fractional_precision() {
     expect_ok(
         "round-precision",
-        r#"  main: Int
-  main =
-    let c1 = if to-string (round 1 RoundHalfUp (lit "1.25")) == "1.3" then 0 else 1 in
-    let c2 = if to-string (round 1 RoundHalfEven (lit "1.25")) == "1.2" then 0 else 2 in
-    let c3 = if to-string (round 1 RoundHalfUp (lit "-1.25")) == "-1.3" then 0 else 4 in
-    let c4 = if to-string (round 1 RoundHalfEven (lit "1.35")) == "1.4" then 0 else 8 in
-    let c5 = if to-string (round 1 RoundDown (lit "1.29")) == "1.2" then (if to-string (round 1 RoundUp (lit "1.29")) == "1.3" then 0 else 16) else 16 in
-    let c6 = if to-string (round 3 RoundUp (lit "1.1005")) == "1.101" then (if to-string (round 3 RoundUp (lit "1.1")) == "1.1" then 0 else 32) else 32 in
-    let c7 = if to-string (round 2 RoundFloor (lit "-1.001")) == "-1.01" then (if to-string (round 2 RoundCeiling (lit "-1.001")) == "-1" then 0 else 64) else 64 in
-    let c8 = if to-string (round 2 RoundHalfEven (lit "1.005")) == "1" then (if to-string (round 1 RoundHalfEven (lit "0.05")) == "0" then 0 else 128) else 128 in
-    c1 + c2 + c3 + c4 + c5 + c6 + c7 + c8"#,
+        common::cinch_corpus::source("lib_bigdecimal", "rounding_modes_at_fractional_precision"),
     );
 }
 
@@ -271,22 +139,7 @@ fn rounding_modes_at_fractional_precision() {
 fn division_takes_an_explicit_precision_and_carries() {
     expect_ok(
         "division",
-        r#"  q: Option BigDecimal -> String
-  q o = case o of
-    Some x -> to-string x
-    None -> "none"
-
-  main: Int
-  main =
-    let c1 = if q (div 10 RoundHalfUp (from-int 1) (from-int 3)) == "0.3333333333" then 0 else 1 in
-    let c2 = if q (div 10 RoundHalfEven (from-int 2) (from-int 3)) == "0.6666666667" then 0 else 2 in
-    let c3 = if q (div 30 RoundHalfUp (from-int 1) (from-int 7)) == "0.142857142857142857142857142857" then 0 else 4 in
-    let c4 = if q (div 0 RoundHalfUp (from-int 10000000000000000000) (from-int 3)) == "3333333333333333333" then 0 else 8 in
-    let c5 = if q (div 2 RoundHalfUp (from-int 1) (from-int 8)) == "0.13" then (if q (div 2 RoundHalfEven (from-int 1) (from-int 8)) == "0.12" then 0 else 16) else 16 in
-    let c6 = if q (div 5 RoundDown (from-int 1) (from-int 2)) == "0.5" then 0 else 32 in
-    let c7 = if to-string (round 2 RoundHalfUp (lit "9.999")) == "10" then (if to-string (round 2 RoundHalfUp (lit "-9.999")) == "-10" then 0 else 64) else 64 in
-    let c8 = if q (div 0 RoundUp (from-int 1) (lit "0.001")) == "1000" then (if q (div 1 RoundUp (from-int 1) (from-int 3)) == "0.4" then 0 else 128) else 128 in
-    c1 + c2 + c3 + c4 + c5 + c6 + c7 + c8"#,
+        common::cinch_corpus::source("lib_bigdecimal", "division_takes_an_explicit_precision_and_carries"),
     );
 }
 
@@ -300,17 +153,7 @@ fn division_takes_an_explicit_precision_and_carries() {
 fn cmp_agrees_with_the_sign_of_subtraction() {
     expect_ok(
         "cmp-sign",
-        r#"  main: Int
-  main =
-    let c1 = if rows agree-sign samples samples then 0 else 1 in
-    let c2 = if rows antisym samples samples then 0 else 2 in
-    let c3 = if ord-tag (cmp (lit "0.1") (lit "0.10")) == 1 then (if ord-tag (cmp (lit "0") (lit "-0")) == 1 then (if ord-tag (cmp (big-decimal 1 3) (from-int 1000)) == 1 then 0 else 4) else 4) else 4 in
-    let c4 = if rows lt-ok samples samples then (if rows le-ok samples samples then (if rows gt-ok samples samples then (if rows ge-ok samples samples then 0 else 8) else 8) else 8) else 8 in
-    let c5 = if rows eq-ok samples samples then 0 else 16 in
-    let c6 = if ascending ordered then 0 else 32 in
-    let c7 = if ord-tag (cmp (lit "0.2") (lit "0.10")) == 2 then (if ord-tag (cmp (lit "-0.0001") (from-int 0)) == 0 then 0 else 64) else 64 in
-    let c8 = if unscaled (sub (lit "2.5") (lit "2.4")) == 1 then (if exponent (sub (lit "2.5") (lit "2.4")) == -1 then 0 else 128) else 128 in
-    c1 + c2 + c3 + c4 + c5 + c6 + c7 + c8"#,
+        common::cinch_corpus::source("lib_bigdecimal", "cmp_agrees_with_the_sign_of_subtraction"),
     );
 }
 
@@ -323,20 +166,7 @@ fn cmp_agrees_with_the_sign_of_subtraction() {
 fn text_round_trip_and_plain_decimal_rendering() {
     expect_ok(
         "text",
-        r#"  literals: List String
-  literals = Cons "0" (Cons "0.1" (Cons "-0.1" (Cons "123" (Cons "-123.456" (Cons "0.0000001" (Cons "1000000000000000000000.000001" (Cons "-0.10" (Cons ".5" (Cons "10.0" (Nil))))))))))
-
-  main: Int
-  main =
-    let c1 = if round-trips literals then 0 else 1 in
-    let c2 = if to-string (lit "10.0") == "10" then 0 else 2 in
-    let c3 = if to-string (lit ".5") == "0.5" then 0 else 4 in
-    let c4 = if to-string (lit "-0.10") == "-0.1" then 0 else 8 in
-    let c5 = if to-string (from-int 12345) == "12345" then (if to-string (from-int 0) == "0" then 0 else 16) else 16 in
-    let c6 = if to-string (big-decimal 1 3) == "1000" then 0 else 32 in
-    let c7 = if to-string (big-decimal 1 21) == "1000000000000000000000" then 0 else 64 in
-    let c8 = if to-string (lit "0.0000000001") == "0.0000000001" then (if to-string (big-decimal 25 (-3)) == "0.025" then 0 else 128) else 128 in
-    c1 + c2 + c3 + c4 + c5 + c6 + c7 + c8"#,
+        common::cinch_corpus::source("lib_bigdecimal", "text_round_trip_and_plain_decimal_rendering"),
     );
 }
 
@@ -350,24 +180,7 @@ fn text_round_trip_and_plain_decimal_rendering() {
 fn malformed_literals_are_named_errors_never_a_silent_zero() {
     expect_ok(
         "malformed",
-        r#"  main: Int
-  main =
-    let signs = Cons "" (Cons "+" (Cons "-" Nil)) in
-    let points = Cons "." (Cons "1." (Cons "+." Nil)) in
-    let exponents = Cons "e10" (Cons "1e10" (Cons "1E5" Nil)) in
-    let junk = Cons "1.5x" (Cons "x" (Cons "1 2" (Cons " 1" (Cons "1 " Nil)))) in
-    let structure = Cons "1.2.3" (Cons "--1" (Cons "1-" (Cons "1,5" (Cons "++1" Nil)))) in
-    let specials = Cons "NaN" (Cons "Infinity" (Cons "-Infinity" Nil)) in
-    let c1 = if refused-all signs then 0 else 1 in
-    let c2 = if refused-all points then 0 else 2 in
-    let c3 = if refused-all exponents then 0 else 4 in
-    let c4 = if refused-all junk then 0 else 8 in
-    let c5 = if refused-all structure then 0 else 16 in
-    let c6 = if refused-all specials then 0 else 32 in
-    let good = Cons "007" (Cons "0" (Cons "+0.0" (Cons "-0" Nil))) in
-    let c7 = if to-string (lit "007") == "7" then (if lit "-0" == from-int 0 then (if lit "+0.0" == from-int 0 then 0 else 64) else 64) else 64 in
-    let c8 = if render-of "1x" == "malformed-literal: 1x is not a decimal literal (the accepted form is [+-]? digits? ( . digits )?)" then (if render-of "NaN" == render-of "1x" then 128 else 0) else 128 in
-    c1 + c2 + c3 + c4 + c5 + c6 + c7 + c8"#,
+        common::cinch_corpus::source("lib_bigdecimal", "malformed_literals_are_named_errors_never_a_silent_zero"),
     );
 }
 
@@ -379,24 +192,7 @@ fn malformed_literals_are_named_errors_never_a_silent_zero() {
 fn to_f64_is_the_correctly_rounded_conversion() {
     expect_ok(
         "to-f64",
-        r#"  main: Int
-  main =
-    let half = div-f64 (i64-to-f64 1) (i64-to-f64 2) in
-    let eighth = div-f64 (i64-to-f64 1) (i64-to-f64 8) in
-    let three-tenths = div-f64 (i64-to-f64 3) (i64-to-f64 10) in
-    let tenth = div-f64 (i64-to-f64 1) (i64-to-f64 10) in
-    let two-tenths = div-f64 (i64-to-f64 2) (i64-to-f64 10) in
-    let quarter = div-f64 (i64-to-f64 1) (i64-to-f64 4) in
-    let billion = i64-to-f64 10000000000 in
-    let c1 = if feq-f64 (to-f64 (lit "0.5")) half then 0 else 1 in
-    let c2 = if feq-f64 (to-f64 (lit "0.125")) eighth then 0 else 2 in
-    let c3 = if feq-f64 (to-f64 (add (lit "0.1") (lit "0.2"))) three-tenths then 0 else 4 in
-    let c4 = if feq-f64 (add-f64 tenth two-tenths) three-tenths then 8 else 0 in
-    let c5 = if feq-f64 (to-f64 (lit "-0.25")) (neg-f64 quarter) then 0 else 16 in
-    let c6 = if feq-f64 (to-f64 (from-int 1000000000000000000000)) (mul-f64 (i64-to-f64 1000000000000000000) (i64-to-f64 1000)) then 0 else 32 in
-    let c7 = if feq-f64 (to-f64 (from-int 0)) (i64-to-f64 0) then 0 else 64 in
-    let c8 = if feq-f64 (to-f64 (lit "0.0000000001")) (div-f64 (i64-to-f64 1) billion) then 0 else 128 in
-    c1 + c2 + c3 + c4 + c5 + c6 + c7 + c8"#,
+        common::cinch_corpus::source("lib_bigdecimal", "to_f64_is_the_correctly_rounded_conversion"),
     );
 }
 
@@ -406,9 +202,6 @@ fn to_f64_is_the_correctly_rounded_conversion() {
 fn division_by_zero_is_none() {
     expect_ok(
         "division-by-zero",
-        r#"  main: Int
-  main = case div 2 RoundHalfUp (from-int 1) (from-int 0) of
-    None -> 0
-    Some _ -> 1"#,
+        common::cinch_corpus::source("lib_bigdecimal", "division_by_zero_is_none"),
     );
 }

@@ -1,0 +1,5 @@
+#[repr(niche, C)]
+data BadCombo
+  | One: BadCombo
+main: Int
+main = 0

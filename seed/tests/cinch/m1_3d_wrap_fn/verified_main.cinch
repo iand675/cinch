@@ -1,0 +1,35 @@
+
+data Option a | None | Some a
+data Step | S0 | S1
+data Counter = { val: Step }
+
+inc: Counter -> Option Counter
+inc s = case s.val of
+  S0 -> Some (Counter { val = S1 })
+  S1 -> None
+
+machine CounterM
+  state = Counter
+  init = Counter { val = S0 }
+  max_states = 8
+  actions = [inc]
+
+with-bump: Symbol -> (Counter -> Option Counter) -> Counter -> Option Counter
+with-bump m proceed x = proceed x
+
+meta rule wrap-inc = do
+  f <- package/meta/functions
+  guard (f.symbol == 'Main/inc)
+  insert (compiler/WrapFn {
+    target = 'Main/inc,
+    wrapper = 'Main/with-bump,
+    mode = 'Around,
+    priority = 0,
+    exclusive = False,
+    scope = 'Package,
+    static_meta = DynSymbol 'Main/span,
+    span = f.span
+  })
+
+main: Int
+main = 0

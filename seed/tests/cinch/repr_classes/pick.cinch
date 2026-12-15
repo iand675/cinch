@@ -1,0 +1,18 @@
+
+pick: forall a. Nat -> a -> a -> a
+pick n x y = if n == 0 then x else pick (n - 1) y x
+
+atI64: I64
+atI64 = pick 40 7 9
+
+atNat: Nat
+atNat = pick 41 7 9
+
+atStr: String
+atStr = pick 40 "seven" "nine"
+
+unused: forall a. a -> a -> a
+unused x y = y
+
+main: Int
+main = if atI64 == 7 then (if atNat == 9 then (if atStr == "seven" then 0 else 3) else 2) else 1

@@ -1,0 +1,132 @@
+import text/toml
+import data/json
+import data/string
+import data/int
+import data/nat
+import data/machine
+import data/list
+import data/result
+import data/bool
+
+same: Json -> Json -> Bool
+same a b = case a of
+  JNull -> case b of
+    JNull -> True
+    _ -> False
+  JBool x -> case b of
+    JBool y -> if x == y then True else False
+    _ -> False
+  JNum x -> case b of
+    JNum y -> eq-i64 (int-cmp x y) 0
+    _ -> False
+  JFloat x -> case b of
+    JFloat y -> if is-na-nf64 x && is-na-nf64 y then True else feq-f64 x y
+    _ -> False
+  JStr x -> case b of
+    JStr y -> eq-i64 (string-compare x y) 0
+    _ -> False
+  JArr x xs -> case b of
+    JArr y ys -> if same x y then same xs ys else False
+    _ -> False
+  JObj k x xs -> case b of
+    JObj l y ys -> if eq-i64 (string-compare k l) 0 then (if same x y then same xs ys else False) else False
+    _ -> False
+  JArrEnd -> case b of
+    JArrEnd -> True
+    _ -> False
+  JObjEnd -> case b of
+    JObjEnd -> True
+    _ -> False
+
+#[diverges]
+same-tv: TomlValue -> TomlValue -> Bool
+same-tv a b = case a of
+  TString x -> case b of
+    TString y -> eq-i64 (string-compare x y) 0
+    _ -> False
+  TInteger x -> case b of
+    TInteger y -> eq-i64 (int-cmp x y) 0
+    _ -> False
+  TFloat x -> case b of
+    TFloat y -> if is-na-nf64 x && is-na-nf64 y then True else feq-f64 x y
+    _ -> False
+  TBool x -> case b of
+    TBool y -> if x == y then True else False
+    _ -> False
+  TDateTime x -> case b of
+    TDateTime y -> eq-i64 (string-compare x y) 0
+    _ -> False
+  TDate x -> case b of
+    TDate y -> eq-i64 (string-compare x y) 0
+    _ -> False
+  TTime x -> case b of
+    TTime y -> eq-i64 (string-compare x y) 0
+    _ -> False
+  TArray xs -> case b of
+    TArray ys -> same-tv-list xs ys
+    _ -> False
+  TTable xs -> case b of
+    TTable ys -> same-tv-kvs xs ys
+    _ -> False
+
+#[diverges]
+same-tv-list: List TomlValue -> List TomlValue -> Bool
+same-tv-list xs ys = case xs of
+  Nil -> case ys of
+    Nil -> True
+    Cons _ _ -> False
+  Cons a a-rest -> case ys of
+    Nil -> False
+    Cons b b-rest -> if same-tv a b then same-tv-list a-rest b-rest else False
+
+#[diverges]
+same-tv-kvs: List (String, TomlValue) -> List (String, TomlValue) -> Bool
+same-tv-kvs xs ys = case xs of
+  Nil -> case ys of
+    Nil -> True
+    Cons _ _ -> False
+  Cons p ps -> case ys of
+    Nil -> False
+    Cons q qs -> case (p, q) of
+      ((k1, v1), (k2, v2)) ->
+        if eq-i64 (string-compare k1 k2) 0 then
+          (if same-tv v1 v2 then same-tv-kvs ps qs else False)
+        else False
+
+arr-of: List Json -> Json
+arr-of xs = case xs of
+  Nil -> JArrEnd
+  Cons y ys -> JArr y (arr-of ys)
+
+obj-of: List (String, Json) -> Json
+obj-of xs = case xs of
+  Nil -> JObjEnd
+  Cons p ps -> case p of
+    (k, v) -> JObj k v (obj-of ps)
+
+flt: String -> F64
+flt s = f64-from-decimal (string-to-bytes s)
+
+expect-parse: String -> Json -> Int -> Int
+expect-parse src want bit = case toml-parse src of
+  Err _ -> bit
+  Ok got -> if same got want then 0 else bit
+
+expect-decode: String -> TomlValue -> Int -> Int
+expect-decode src want bit = case toml-decode src of
+  Err _ -> bit
+  Ok got -> if same-tv got want then 0 else bit
+
+expect-decode-dup: String -> Int -> Int
+expect-decode-dup src bit = case toml-decode src of
+  Err e -> case e of
+    TomlDuplicateKey _ -> 0
+    _ -> bit
+  Ok _ -> bit
+
+expect-decode-syn: String -> Int -> Int
+expect-decode-syn src bit = case toml-decode src of
+  Err e -> case e of
+    TomlSyntax _ _ -> 0
+    _ -> bit
+  Ok _ -> bit

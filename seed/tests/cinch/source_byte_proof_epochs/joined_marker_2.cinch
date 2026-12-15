@@ -1,0 +1,6 @@
+
+  staleJoined: Bool -> (left: Bytes) -> (right: Bytes) -> Eq (bytes-compare left right) 0 -> ByteClaim
+  staleJoined flag left right h | flag = ByteClaim left right (by simp [h])
+  staleJoined _ left right h =
+    let written = bytes-set-u8 left 0 7 in
+    ByteClaim left right (by simp [h])

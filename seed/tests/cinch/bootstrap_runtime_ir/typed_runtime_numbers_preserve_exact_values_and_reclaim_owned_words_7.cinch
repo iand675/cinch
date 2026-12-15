@@ -1,0 +1,11 @@
+  data Signal (n: Nat)
+    | Mono: Nat -> Signal 1
+    | Stereo: Nat -> Nat -> Signal 2
+  make: Nat -> Signal 1
+  make = Mono
+  apply: forall a b. (a -> b) -> a -> b
+  apply function value = function value
+  readMono: Signal 1 -> Nat
+  readMono value = case value of Mono sample -> sample
+  main: Int
+  main = if readMono (apply make 42) == 42 then 0 else 1

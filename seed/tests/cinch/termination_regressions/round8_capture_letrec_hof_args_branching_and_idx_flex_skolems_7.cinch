@@ -1,0 +1,18 @@
+
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+signature Runner a
+  run-item: a -> (Unit -> Unit) -> Int
+
+data BadRunner | BadRunner0: BadRunner
+
+instance Runner_Bad: Runner BadRunner
+  run-item _ g = let _ = g () in 0
+
+apply-to-spin: ((Unit -> Unit) -> Int) -> Int
+apply-to-spin h = h (\() -> spin ())
+
+main: [IO r] Int
+main = with-background (let _ = apply-to-spin (\f -> run-item BadRunner0 f) in ()) 0

@@ -1,0 +1,9 @@
+
+run-row: (forall (e: Row). (Unit -> [..e] Unit) -> Unit) -> Unit
+run-row _ = ()
+
+badRowSkolem: Unit -> Unit
+badRowSkolem _ = (\f -> run-row (\g -> let _ = f g in ())) (\_ -> ())
+
+main: Int
+main = 0

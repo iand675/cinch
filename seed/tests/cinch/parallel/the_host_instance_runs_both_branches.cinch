@@ -1,0 +1,9 @@
+
+import data/nat
+
+pair: (Nat, Nat)
+pair = parBoth (\() -> 1) (\() -> 2)
+
+main: Int
+main = case pair of
+  (a, b) -> if nat-to-int (a + b) == 3 then 0 else 1

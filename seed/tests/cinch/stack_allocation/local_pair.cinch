@@ -1,0 +1,14 @@
+
+data Pair a b
+  | MkPair: a -> b -> Pair a b
+
+sumPair: Pair Int Int -> Int
+sumPair p = case p of
+  MkPair a b -> a * 10 + b
+
+#[inline(never)]
+local: Int -> Int
+local x = sumPair (MkPair x 2)
+
+main: Int
+main = local 4

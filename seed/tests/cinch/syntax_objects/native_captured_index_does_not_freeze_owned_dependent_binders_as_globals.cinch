@@ -1,0 +1,10 @@
+limit: Nat
+limit = 40
+data Tagged (n: Nat)
+  | Tag: Int -> Tagged n
+unpack: (Sigma (n: Nat). Tagged n) -> Int
+unpack pair = case pair of { (n, Tag value) -> value }
+macro wrap: Syntax -> Code Int
+macro wrap arg = [| $(arg) |]
+main: Int
+main = wrap!(unpack ((40, Tag 42): Sigma (limit: Nat). Tagged limit))

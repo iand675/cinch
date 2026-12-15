@@ -1,0 +1,55 @@
+import algebra/semigroup
+import data/result
+import data/string (String, string-length)
+import data/nat (nat-to-int)
+import effect/throw
+
+data StrList
+  | SNil: StrList
+  | SCons: String -> StrList -> StrList
+
+map-str: forall (r: Row). (String -> [..r] String) -> StrList -> [..r] StrList
+map-str f xs = case xs of
+  SNil -> SNil
+  SCons h t ->
+    let h2 = f h in
+    let t2 = map-str f t in
+    SCons h2 t2
+
+fold-str: forall a (r: Row). (a -> String -> [..r] a) -> a -> StrList -> [..r] a
+fold-str f acc xs = case xs of
+  SNil -> acc
+  SCons h t ->
+    let acc2 = f acc h in
+    fold-str f acc2 t
+
+check-nonempty: String -> [Throw String] String
+check-nonempty s =
+  if nat-to-int (string-length s) == 0 then throw ("empty" <> "-item")
+  else s <> "!"
+
+sum-checked: Int -> String -> [Throw String] Int
+sum-checked acc s =
+  let n = nat-to-int (string-length s) in
+  if n > 4 then throw ("too-long:" <> s)
+  else acc + n
+
+err-len-list: Result String StrList -> Int
+err-len-list r = case r of
+  Ok _ -> 0
+  Err msg -> nat-to-int (string-length msg)
+
+err-len-int: Result String Int -> Int
+err-len-int r = case r of
+  Ok _ -> 0
+  Err msg -> nat-to-int (string-length msg)
+
+main: Int
+main =
+  let xs = SCons ("a" <> "b") (SCons ("c" <> "d") (SCons "" (SCons ("e" <> "f") SNil))) in
+  let ys = SCons ("hi" <> "") (SCons ("ok" <> "") (SCons ("toolong" <> "!") (SCons "z" SNil))) in
+  let r1 = catch (\() -> map-str check-nonempty xs) in
+  let r2 = catch (\() -> fold-str sum-checked 0 ys) in
+  let v1 = err-len-list r1 in
+  let v2 = err-len-int r2 in
+  if v1 == 10 && v2 == 17 then 42 else 1

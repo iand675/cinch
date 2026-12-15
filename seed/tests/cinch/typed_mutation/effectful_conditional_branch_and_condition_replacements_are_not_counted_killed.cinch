@@ -1,0 +1,18 @@
+
+module UnsafeConditional
+  import data/bool
+  import data/list
+  import effect/test/mutate
+  #[mutator]
+  unsafe: MutateCtx -> CoreExpr -> List Mutant
+  unsafe _ expression = case expression of
+    CIf ty condition yes no -> [mutant "must retain the actual checked effect branches" ({{replacement}})]
+    _ -> []
+module ConditionalTarget
+  import data/bool
+  import UnsafeConditional
+  #[diverges]
+  loop: Bool -> Bool
+  loop condition = if condition then True else loop True
+  main: Unit -> Int
+  main _ = 0

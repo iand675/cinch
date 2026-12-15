@@ -1,0 +1,13 @@
+import data/sorted
+signature Combiner a
+  combine: a -> a -> a
+instance CombinerList: (Sorted xs) => Combiner (List Nat)
+  combine a b = a
+collect: List Nat -> List Nat -> List (List Nat)
+collect a b = case decide (Ordered a) of
+  Yes wa -> case decide (Ordered b) of
+    Yes wb -> [{{elements}}]
+    No _ -> []
+  No _ -> []
+main: Int
+main = 0

@@ -1,0 +1,228 @@
+
+import data/bool
+import data/machine
+import data/string
+import engine/types
+import net/http/types
+import net/http/hpack/codec
+import net/http/v2/frame
+import net/http/v2/stream
+import net/http/v2/conn
+import prim/atomic
+
+copy-str-to-dma: String -> I64 -> [MVar] U32
+copy-str-to-dma s dst =
+  let n = string-byte-length-i64 s in
+  let _ = copy-str-loop s dst 0 n in
+  wrapping-i64-to-u32 n
+
+copy-str-loop: String -> I64 -> I64 -> I64 -> [MVar] Unit
+copy-str-loop s dst i len =
+  if ge-i64 i len then ()
+  else
+    let _ = raw-store-u8 (wrapping-add-i64 dst i) (string-get-u8-at s i) in
+    copy-str-loop s dst (wrapping-add-i64 i 1) len
+
+#[no-alloc]
+dma-eq: I64 -> I64 -> U32 -> [MVar] Bool
+dma-eq a b len =
+  if eq-u32 len 0 then eq-u32 0 0
+  else if eq-u8 (raw-load-u8 a) (raw-load-u8 b) then
+    dma-eq (wrapping-add-i64 a 1) (wrapping-add-i64 b 1) (wrapping-sub-u32 len 1)
+  else eq-u32 0 1
+
+-- Zero-alloc steady-state loop: 100 rounds x 3 concurrent streams (1 GET w/ extra headers,
+-- 1 POST w/ multi-chunk DATA body, 1 DELETE reset by server) between real client & server H2Conns!
+#[no-alloc]
+run-h2-exchange-loop: H2Conn -> H2Conn
+  -> I64 -> I64 -> I64
+  -> I64 -> U32 -> I64 -> U32 -> I64 -> U32 -> I64 -> U32 -> I64 -> U32
+  -> I64 -> U32 -> I64
+  -> I64 -> U32 -> I64 -> U32 -> I64 -> U32
+  -> U32 -> U32
+  -> [MVar] U32
+run-h2-exchange-loop cli srv c2s s2c ack sch-a sch-l auth-a auth-l p1-a p1-l p2-a p2-l p3-a p3-l htxt-a htxt-l hpairs-a b1-a b1-l b2-a b2-l rb-a rb-l iter limit =
+  if ge-u32 iter limit then iter
+  else
+    -- Allocate 3 monotonic odd stream IDs
+    let s1 = h2-conn-next-client-stream-id cli in
+    let s3 = h2-conn-next-client-stream-id cli in
+    let s5 = h2-conn-next-client-stream-id cli in
+    if eq-u32 s1 0 then 0
+    else if ne-u32 s3 (wrapping-add-u32 s1 2) then 0
+    else if ne-u32 s5 (wrapping-add-u32 s3 2) then 0
+    else
+      -- Client sends multiplexed requests on s1 (GET + 2 headers), s3 (POST + 2 DATA chunks), s5 (DELETE)
+      let w1 = h2-conn-send-request cli s1 method-code-get sch-a sch-l auth-a auth-l p1-a p1-l htxt-a htxt-l hpairs-a 2 (eq-u32 0 0) c2s 0 4096 in
+      let w2 = h2-conn-send-request cli s3 method-code-post sch-a sch-l auth-a auth-l p2-a p2-l htxt-a htxt-l hpairs-a 0 (eq-u32 0 1) c2s w1.wr-tx-pos 4096 in
+      let w3 = h2-conn-send-request-data cli s3 b1-a b1-l (eq-u32 0 1) c2s w2.wr-tx-pos 4096 in
+      let w4 = h2-conn-send-request-data cli s3 b2-a b2-l (eq-u32 0 0) c2s w3.wr-tx-pos 4096 in
+      let w5 = h2-conn-send-request cli s5 method-code-delete sch-a sch-l auth-a auth-l p3-a p3-l htxt-a htxt-l hpairs-a 0 (eq-u32 0 0) c2s w4.wr-tx-pos 4096 in
+      if ne-u32 w1.wr-error h2-err-no-error then 0
+      else if ne-u32 w2.wr-error h2-err-no-error then 0
+      else if ne-u32 w3.wr-bytes-sent b1-l then 0
+      else if ne-u32 w4.wr-bytes-sent b2-l then 0
+      else if ne-u32 w5.wr-error h2-err-no-error then 0
+      else
+        let total-c2s = w5.wr-tx-pos in
+        -- Server feeds all 5 client frames!
+        let sf1 = h2-conn-feed srv c2s 0 total-c2s ack 0 256 in
+        let o1 = sf1.fr-consumed in
+        let sf2 = h2-conn-feed srv c2s o1 total-c2s ack 0 256 in
+        let o2 = wrapping-add-u32 o1 sf2.fr-consumed in
+        let sf3 = h2-conn-feed srv c2s o2 total-c2s ack 0 256 in
+        let o3 = wrapping-add-u32 o2 sf3.fr-consumed in
+        let sf4 = h2-conn-feed srv c2s o3 total-c2s ack 0 256 in
+        let o4 = wrapping-add-u32 o3 sf4.fr-consumed in
+        let sf5 = h2-conn-feed srv c2s o4 total-c2s ack 0 256 in
+        -- Verify decoded header count on s1 (4 pseudo-headers + 2 custom headers = 6) and DATA payloads on s3
+        if ne-u32 sf1.fr-status h2-feed-headers-ready then 0
+        else if ne-u32 sf1.fr-stream-id s1 then 0
+        else if ne-u32 sf1.fr-aux 6 then 0
+        else if ne-u32 sf2.fr-status h2-feed-headers-ready then 0
+        else if ne-u32 sf3.fr-status h2-feed-data-ready then 0
+        else if ne-u32 sf3.fr-aux b1-l then 0
+        else if ne-u32 sf4.fr-status h2-feed-data-ready then 0
+        else if ne-u32 sf4.fr-aux b2-l then 0
+        else if ne-u32 sf5.fr-status h2-feed-headers-ready then 0
+        else if ne-u32 (h2-stream-table-active-count (h2-conn-streams srv)) 3 then 0
+        else
+          -- Server writes:
+          --   * Interim 100 Continue HEADERS on s1 (no END_STREAM) + final 200 OK + DATA on s1
+          --   * 201 Created + DATA on s3
+          --   * RST_STREAM(CANCEL) on s5 (and closes s5 on server)
+          let p-h100 = h2-frame-write-header-dma s2c 0 4096 (H2FrameHeader 5 h2-frame-headers h2-flag-end-headers 0 s1) in
+          let p-b100 = wrapping-add-i64 s2c (u32-to-i64 p-h100) in
+          let _ = raw-store-u8 p-b100 8 in -- literal :status without indexing
+          let _ = raw-store-u8 (wrapping-add-i64 p-b100 1) 3 in
+          let _ = raw-store-u8 (wrapping-add-i64 p-b100 2) 49 in -- '1'
+          let _ = raw-store-u8 (wrapping-add-i64 p-b100 3) 48 in -- '0'
+          let _ = raw-store-u8 (wrapping-add-i64 p-b100 4) 48 in -- '0'
+          let sr1 = h2-conn-send-response srv s1 200 rb-a rb-l s2c (wrapping-add-u32 p-h100 5) 4096 in
+          let sr3 = h2-conn-send-response srv s3 201 rb-a rb-l s2c sr1.wr-tx-pos 4096 in
+          let sr5-pos = h2-write-rst-stream-dma s2c sr3.wr-tx-pos 4096 s5 h2-err-cancel in
+          let _ = h2-stream-close (h2-conn-streams srv) s5 in
+          if ne-u32 sr1.wr-error h2-err-no-error then 0
+          else if ne-u32 sr3.wr-error h2-err-no-error then 0
+          else
+            -- Client feeds all server frames: 100 HEADERS(s1), 200 HEADERS(s1), DATA(s1), 201 HEADERS(s3), DATA(s3), RST_STREAM(s5)
+            let cf1 = h2-conn-feed cli s2c 0 sr5-pos ack 0 256 in
+            let co1 = cf1.fr-consumed in
+            let cf2 = h2-conn-feed cli s2c co1 sr5-pos ack 0 256 in
+            let co2 = wrapping-add-u32 co1 cf2.fr-consumed in
+            let cf3 = h2-conn-feed cli s2c co2 sr5-pos ack 0 256 in
+            let d1-off = h2-conn-last-data-off cli in
+            let d1-len = h2-conn-last-data-len cli in
+            let d1-es = h2-conn-last-end-stream cli in
+            let d1-ok = dma-eq (wrapping-add-i64 s2c (u32-to-i64 d1-off)) rb-a d1-len in
+            let co3 = wrapping-add-u32 co2 cf3.fr-consumed in
+            let cf4 = h2-conn-feed cli s2c co3 sr5-pos ack 0 256 in
+            let co4 = wrapping-add-u32 co3 cf4.fr-consumed in
+            let cf5 = h2-conn-feed cli s2c co4 sr5-pos ack 0 256 in
+            let d3-es = h2-conn-last-end-stream cli in
+            let co5 = wrapping-add-u32 co4 cf5.fr-consumed in
+            let cf6 = h2-conn-feed cli s2c co5 sr5-pos ack 0 256 in
+            -- Refill client RST & server/client ctrl budgets + replenish send windows for 100 rounds
+            let _ = h2-conn-refill-budgets cli 1 2 in
+            let _ = h2-conn-refill-budgets srv 1 2 in
+            if ne-u32 cf1.fr-status h2-feed-headers-ready then 0
+            else if ne-u32 cf2.fr-status h2-feed-headers-ready then 0
+            else if ne-u32 cf3.fr-status h2-feed-data-ready then 0
+            else if ne-u32 d1-len rb-l then 0
+            else if not d1-ok then 0
+            else if not d1-es then 0
+            else if ne-u32 cf4.fr-status h2-feed-headers-ready then 0
+            else if ne-u32 cf5.fr-status h2-feed-data-ready then 0
+            else if not d3-es then 0
+            else if ne-u32 cf6.fr-status h2-feed-stream-reset then 0
+            else if ne-u32 cf6.fr-stream-id s5 then 0
+            else if ne-u32 cf6.fr-error h2-err-cancel then 0
+            else if ne-u32 (h2-stream-table-active-count (h2-conn-streams cli)) 0 then 0
+            else if ne-u32 (h2-stream-table-active-count (h2-conn-streams srv)) 0 then 0
+            else
+              run-h2-exchange-loop cli srv c2s s2c ack sch-a sch-l auth-a auth-l p1-a p1-l p2-a p2-l p3-a p3-l htxt-a htxt-l hpairs-a b1-a b1-l b2-a b2-l rb-a rb-l (wrapping-add-u32 iter 1) limit
+
+main: [IO, MVar] Int
+main =
+  let cli = h2-conn-new h2-role-client 32 in
+  let srv = h2-conn-new h2-role-server 32 in
+  let dma = engine-dma-alloc 32768 4096 in
+  if not (h2-conn-valid cli) || not (h2-conn-valid srv) || eq-u64 dma 0 then 99
+  else
+    let c2s = wrapping-u64-to-i64 dma in
+    let s2c = wrapping-add-i64 c2s 8192 in
+    let ack = wrapping-add-i64 s2c 8192 in
+    let str-pool = wrapping-add-i64 ack 1024 in
+    let sch-a = str-pool in
+    let sch-l = copy-str-to-dma "https" sch-a in
+    let auth-a = wrapping-add-i64 str-pool 64 in
+    let auth-l = copy-str-to-dma "api.cinch.dev" auth-a in
+    let p1-a = wrapping-add-i64 str-pool 128 in
+    let p1-l = copy-str-to-dma "/hello" p1-a in
+    let p2-a = wrapping-add-i64 str-pool 192 in
+    let p2-l = copy-str-to-dma "/upload" p2-a in
+    let p3-a = wrapping-add-i64 str-pool 256 in
+    let p3-l = copy-str-to-dma "/item/5" p3-a in
+    let b1-a = wrapping-add-i64 str-pool 320 in
+    let b1-l = copy-str-to-dma "chunk-one-" b1-a in
+    let b2-a = wrapping-add-i64 str-pool 384 in
+    let b2-l = copy-str-to-dma "chunk-two" b2-a in
+    let rb-a = wrapping-add-i64 str-pool 448 in
+    let rb-l = copy-str-to-dma "ok-from-h2-server" rb-a in
+
+    -- Extra headers text buffer & 2 contiguous 20-byte HeaderPairs:
+    --   0: `x-client: cinch`
+    --   1: `authorization: Bearer secret` (encoded Never-Indexed by HPACK auto mode!)
+    let htxt-a = wrapping-add-i64 str-pool 512 in
+    let htxt-l = copy-str-to-dma "x-clientcinchauthorizationBearer secret" htxt-a in
+    let hpairs-a = wrapping-add-i64 str-pool 1024 in
+    let _ = hpack-header-write-at hpairs-a 0 (HpackHeader hdr-unknown 0 0 0 8 8 5) in
+    let _ = hpack-header-write-at hpairs-a 1 (HpackHeader hdr-authorization 0 0 13 13 26 13) in
+
+    -- 1. Handshake: Client emits 24-byte preface + 4-entry SETTINGS (57 bytes)
+    let pw = h2-conn-write-client-preface cli c2s 0 4096 in
+    let sh0 = h2-conn-feed srv c2s 0 pw.wr-tx-pos s2c 0 4096 in
+    let sh1 = h2-conn-feed srv c2s sh0.fr-consumed pw.wr-tx-pos s2c 0 4096 in
+    let sp1 = h2-conn-write-initial-settings srv s2c sh1.fr-tx-pos 4096 in
+    let ch0 = h2-conn-feed cli s2c 0 sp1 ack 0 512 in
+    let ch1 = h2-conn-feed cli s2c ch0.fr-consumed sp1 ack 0 512 in
+    let sh2 = h2-conn-feed srv ack 0 ch1.fr-tx-pos s2c 0 512 in
+    let ok-hs = (
+      eq-u32 pw.wr-error h2-err-no-error
+        && eq-u32 pw.wr-bytes-sent 57
+        && eq-u32 sh0.fr-status h2-feed-ok && eq-u32 sh0.fr-consumed 24
+        && eq-u32 sh1.fr-status h2-feed-ok
+        && eq-u32 ch0.fr-status h2-feed-ok
+        && eq-u32 ch1.fr-status h2-feed-ok
+        && eq-u32 sh2.fr-status h2-feed-ok
+        && eq-u8 (h2-conn-state cli) h2-conn-open
+        && eq-u8 (h2-conn-state srv) h2-conn-open) in
+
+    -- 2. Steady-state zero-alloc, zero-atomic-RC multiplexed exchange (100 rounds = 300 streams!)
+    let _ = engine-thread-counters-reset () in
+    let rounds = run-h2-exchange-loop cli srv c2s s2c ack sch-a sch-l auth-a auth-l p1-a p1-l p2-a p2-l p3-a p3-l htxt-a htxt-l hpairs-a b1-a b1-l b2-a b2-l rb-a rb-l 0 100 in
+    let allocs = engine-thread-alloc-count () in
+    let atomic-rcs = engine-thread-atomic-rc-count () in
+
+    -- 3. Server sends GOAWAY -> client transitions to GOAWAY and refuses all new stream IDs & requests!
+    let go-len = h2-write-goaway-dma s2c 0 256 599 h2-err-no-error in
+    let cg = h2-conn-feed cli s2c 0 go-len ack 0 256 in
+    let refused-sid = h2-conn-next-client-stream-id cli in
+    let refused-req = h2-conn-send-request cli 601 method-code-get sch-a sch-l auth-a auth-l p1-a p1-l htxt-a htxt-l hpairs-a 0 True c2s 0 4096 in
+    let ok-goaway = (
+      eq-u32 cg.fr-status h2-feed-goaway
+        && eq-u32 cg.fr-stream-id 599
+        && eq-u32 (h2-conn-peer-goaway-sid cli) 599
+        && eq-u32 refused-sid 0
+        && eq-u32 refused-req.wr-error h2-err-refused-stream) in
+
+    let _ = engine-dma-free dma 32768 in
+    let _ = h2-conn-destroy cli in
+    let _ = h2-conn-destroy srv in
+
+    if not ok-hs then 40
+    else if ne-u32 rounds 100 then 41
+    else if ne-u64 allocs 0 then 42
+    else if ne-u64 atomic-rcs 0 then 43
+    else if not ok-goaway then 44
+    else 0

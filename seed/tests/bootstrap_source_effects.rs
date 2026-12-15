@@ -18,11 +18,7 @@ fn source_effect_declarations_and_calls_retain_checked_contracts() {
         ("direct do shadowing", "effect Marker\n    marker: [Marker] Unit\n  value: Int\n  value = do { x <- 1; x <- x + 1; x }", 0),
         ("direct do effects retained", "effect Marker\n    marker: [Marker] Unit\n  value: [Marker] Int\n  value = do { marker; 42 }", 0),
         ("direct do effects cannot escape", "effect Marker\n    marker: [Marker] Unit\n  value: Unit -> Int\n  value u = do { marker u; 42 }", 4),
-        ("blocking foreign effect cannot escape", r#"effect Marker
-    marker: [Marker] Unit
-  foreign import ccall "fix_block_inc" blockingInc: I64 -> [IO, Blocking] I64
-  work: I64 -> [IO] I64
-  work value = blockingInc value"#, 4),
+        ("blocking foreign effect cannot escape", common::cinch_corpus::source("bootstrap_source_effects", "source_effect_declarations_and_calls_retain_checked_contracts"), 4),
         ("direct do pure let polymorphism", "effect Marker\n    marker: [Marker] Unit\n  value: Int\n  value = do { let { identity x = x }; if identity True then identity 42 else 0 }", 0),
         ("direct do binding is monomorphic", "effect Marker\n    marker: [Marker] Unit\n  value: Int\n  value = do { identity <- (\\x -> x); if identity True then identity 42 else 0 }", 4),
         ("direct do let remains pure", "effect Marker\n    marker: [Marker] Unit\n  value: [Marker] Int\n  value = do { let { ignored = marker }; 42 }", 4),

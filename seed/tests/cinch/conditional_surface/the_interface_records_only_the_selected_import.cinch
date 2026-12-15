@@ -1,0 +1,7 @@
+
+
+import prim/sys/darwin
+import prim/sys/linux
+
+main: [IO r] Int
+main = 0

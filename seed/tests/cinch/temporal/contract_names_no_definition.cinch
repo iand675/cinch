@@ -1,0 +1,7 @@
+-- expect: refuse "the temporal contract `orphan` names no definition `Main.missing`"
+contract safety orphan for missing where
+  always = (1 < 5)
+  assume = (1 < 5)
+
+main: Int
+main = 0

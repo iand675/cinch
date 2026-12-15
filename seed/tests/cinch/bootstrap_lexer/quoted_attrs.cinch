@@ -1,0 +1,5 @@
+#[tag="déjà ] vu"]
+#[ignore="quote: \" then ] and slash: \\" ]
+#[test(tag="still inside ) ]")]
+sample: Unit -> Int
+sample _ = 0

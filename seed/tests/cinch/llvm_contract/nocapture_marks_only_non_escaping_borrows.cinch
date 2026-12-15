@@ -1,0 +1,8 @@
+
+#[diverges]
+foreign import ccall "fix_borrow" borrowPtr: Borrowed (RawPtr U8) -> [Foreign Fix] Unit
+#[diverges]
+foreign import ccall "fix_take" takePtr: RawPtr U8 -> [Foreign Fix] Unit
+
+main: Int
+main = 0

@@ -1,0 +1,9 @@
+
+data A
+  | AHere: A
+  | AToR: R -> A
+
+type R = { x: A | x == x }
+
+main: Int
+main = 0

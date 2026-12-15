@@ -1,0 +1,32 @@
+
+import Rt (shared_slot, tls_slot)
+
+prim loadG: RawPtr U64 -> [Global] U64
+  unsafe llvm {
+    %v = load i64, ptr %0, align 8
+    ret i64 %v
+  }
+
+prim storeG: RawPtr U64 -> U64 -> [Global] Unit
+  unsafe llvm {
+    store i64 %1, ptr %0, align 8
+    ret void
+  }
+
+prim loadT: RawPtr U64 -> [ThreadAffine] U64
+  unsafe llvm {
+    %v = load i64, ptr %0, align 8
+    ret i64 %v
+  }
+
+prim storeT: RawPtr U64 -> U64 -> [ThreadAffine] Unit
+  unsafe llvm {
+    store i64 %1, ptr %0, align 8
+    ret void
+  }
+
+main: [Global, ThreadAffine] Int
+main =
+  let _ = storeG (shared_slot ()) 19 in
+  let _ = storeT (tls_slot ()) 23 in
+  if wrapping-add-u64 (loadG (shared_slot ())) (loadT (tls_slot ())) == 42 then 42 else 1

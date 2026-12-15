@@ -1,0 +1,7 @@
+
+#[no-raw-ptr]
+arith: Int -> Int
+arith x = x * x
+
+main: Int
+main = if arith 3 == 9 then 0 else 1

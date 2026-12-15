@@ -1,0 +1,4 @@
+{{HELPERS}}
+  -- x = 2 satisfies 2*x <= 4 && 2*x >= 2, so f x == f 1 does NOT hold.
+  proof bad-sat-interval: (x: Nat) -> (h1: 2 * x <= 4) -> (h2: 2 * x >= 2) -> f x == f 1
+  bad-sat-interval x h1 h2 = by grind

@@ -1,0 +1,50 @@
+
+  import prim/machine (bit-and-u64, bit-or-u64, wrapping-shl-u64, wrapping-shr-u64, eq-u64, ne-u64, eq-i64, lt-i64, wrapping-add-i64, wrapping-sub-i64)
+  import data/list (length, head, tail, take, reverse, map)
+
+  -- Packed bit list: up to 64 booleans per U64 word (8 booleans per byte).
+  data BitList
+    | BEmpty: BitList
+    | BChunk: Int -> U64 -> I64 -> BitList -> BitList
+
+  data BitStep
+    | StepEmpty: BitStep
+    | StepCons: Bool -> BitList -> BitStep
+
+  bit-list-empty: BitList
+  bit-list-empty = BEmpty
+
+  bit-list-cons: Bool -> BitList -> BitList
+  bit-list-cons b xs =
+    let bit = if b then (1: U64) else (0: U64) in
+    case xs of
+      BEmpty -> BChunk 1 bit 1 BEmpty
+      BChunk n w k rest ->
+        if lt-i64 k 64 then
+          BChunk (n + 1) (bit-or-u64 (wrapping-shl-u64 w 1) bit) (wrapping-add-i64 k 1) rest
+        else
+          BChunk (n + 1) bit 1 xs
+
+  bit-list-uncons: BitList -> BitStep
+  bit-list-uncons xs = case xs of
+    BEmpty -> StepEmpty
+    BChunk n w k rest ->
+      let b = ne-u64 (bit-and-u64 w 1) 0 in
+      let tl = if eq-i64 k 1 then rest else BChunk (n - 1) (wrapping-shr-u64 w 1) (wrapping-sub-i64 k 1) rest in
+      StepCons b tl
+
+  bit-list-length: BitList -> Int
+  bit-list-length xs = case xs of
+    BEmpty -> 0
+    BChunk n _ _ _ -> n
+
+  bit-list-reconstruct: BitList -> BitList
+  bit-list-reconstruct xs = case bit-list-uncons xs of
+    StepEmpty -> bit-list-empty
+    StepCons b bs -> bit-list-cons b bs
+
+  signature BitListLaws p
+    law empty-uncons: Eq (bit-list-uncons bit-list-empty) StepEmpty
+    law cons-uncons: (b: Bool) -> (bs: BitList) -> Eq (bit-list-uncons (bit-list-cons b bs)) (StepCons b bs)
+    law uncons-reconstruct: (xs: BitList) -> Eq (bit-list-reconstruct xs) xs
+    law length-hom: (r: Represent (List Bool) BitList) => (xs: BitList) -> Eq (list/length (represent-from xs)) (bit-list-length xs)

@@ -1,0 +1,55 @@
+-- | Verify all 18 invalid gob wire streams are rejected by Text.Gob and Effect.Gob.
+import data/bool
+import data/bytes
+import data/list
+import data/machine
+import data/result
+import data/string
+import effect/gob
+import effect/stream
+import text/gob
+import text/hex
+
+-- | Decode hex literal.
+must-hex: String -> Bytes
+must-hex s = case hex-decode s of
+  Ok bs -> bs
+  Err _ -> bytes-new 0
+
+-- | Match GobError constructor against expected reason tag.
+matches-reason: GobError -> String -> Bool
+matches-reason err reason = case err of
+  GobTruncated -> eq-i64 (string-compare reason "truncated") 0
+  GobOverflow -> eq-i64 (string-compare reason "overflow") 0
+  GobUnknownTypeId _ -> eq-i64 (string-compare reason "unknown_type") 0
+  GobMalformedWire _ -> eq-i64 (string-compare reason "malformed") 0
+  GobDepthLimit -> eq-i64 (string-compare reason "depth_limit") 0
+  GobTypeMismatch _ -> eq-i64 (string-compare reason "type_mismatch") 0
+
+-- | Verify both pure Text.Gob and streaming Effect.Gob reject the invalid wire bytes.
+check-invalid: forall r. String -> String -> [IO r] Bool
+check-invalid hex-wire reason =
+  let wire = must-hex hex-wire in
+  let pure-ok = case gob-decode wire of
+        Ok _ -> False
+        Err e -> matches-reason e reason in
+  let dec = gob-stream-decoder (reader-from-bytes wire) in
+  let stream-ok = case gob-stream-decode dec of
+        (Ok _, _) -> False
+        (Err se, _) -> case se of
+          GobStreamEndOfInput -> bytes-len wire == 0 && eq-i64 (string-compare reason "truncated") 0
+          GobStreamFormatFailure ge -> matches-reason ge reason
+          _ -> False in
+  pure-ok && stream-ok
+
+-- | Evaluate checks in order, returning 200 on full pass or 1-based failing index.
+run-all: List Bool -> Int -> Int
+run-all xs idx = case xs of
+  Nil -> 200
+  Cons ok rest -> if ok then run-all rest (idx + 1) else idx
+
+-- | Run all 18 invalid wire rejection tests.
+main: [IO r] Int
+main = run-all [
+  {{_p0}}
+] 1

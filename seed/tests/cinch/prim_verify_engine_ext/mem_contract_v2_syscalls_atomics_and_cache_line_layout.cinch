@@ -1,0 +1,20 @@
+
+prim linux-io-uring-setup: I64 -> I64 -> [IO] I64
+  unsafe llvm {
+    %r = call i64 asm sideeffect "mov x0, $1\0A mov x1, $2\0A mov x8, #425\0A svc #0\0A mov $0, x0", "={x0},{x1},{x2},~{x8},~{memory}"(i64 %0, i64 %1)
+    ret i64 %r
+  } when arch aarch64
+  unsafe llvm {
+    %r = call i64 asm sideeffect inteldialect "mov rax, 425\0A mov rdi, $1\0A mov rsi, $2\0A syscall\0A mov $0, rax", "={rax},{rdi},{rsi},~{rcx},~{r11},~{memory}"(i64 %0, i64 %1)
+    ret i64 %r
+  } when arch x86_64
+
+prim linux-socket: I64 -> I64 -> I64 -> [IO] I64
+  unsafe llvm {
+    %r = call i64 asm sideeffect "mov x0, $1\0A mov x1, $2\0A mov x2, $3\0A mov x8, #198\0A svc #0\0A mov $0, x0", "={x0},{x1},{x2},{x3},~{x8},~{memory}"(i64 %0, i64 %1, i64 %2)
+    ret i64 %r
+  } when arch aarch64
+  unsafe llvm {
+    %r = call i64 asm sideeffect inteldialect "mov rax, 41\0A mov rdi, $1\0A mov rsi, $2\0A mov rdx, $3\0A syscall\0A mov $0, rax", "={rax},{rdi},{rsi},{rdx},~{rcx},~{r11},~{memory}"(i64 %0, i64 %1, i64 %2)
+    ret i64 %r
+  } when arch x86_64

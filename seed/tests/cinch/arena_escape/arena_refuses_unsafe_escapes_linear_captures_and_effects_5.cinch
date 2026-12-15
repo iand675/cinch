@@ -1,0 +1,13 @@
+import data/result
+import effect/arena
+
+effect Ping
+  ping: [Ping] Int
+
+bad: [Ping] Int
+bad = case with-arena (\tok -> ping) of
+  Ok v -> v
+  Err _ -> 0
+
+main: Int
+main = 0

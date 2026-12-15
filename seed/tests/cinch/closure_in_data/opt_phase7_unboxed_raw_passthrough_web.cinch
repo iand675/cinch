@@ -1,0 +1,10 @@
+step-loop: I64 -> I64 -> (I64 -> I64)
+step-loop n k =
+  if n == 0 then (\x -> wrapping-add-i64 x k)
+  else step-loop (wrapping-sub-i64 n 1) (wrapping-add-i64 k n)
+apply-twice: (I64 -> I64) -> I64 -> I64
+apply-twice f x = f (f x)
+main: Int
+main =
+  let f = step-loop 4 11 in
+  int-from-i64 (apply-twice f 0)

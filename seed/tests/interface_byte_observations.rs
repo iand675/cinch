@@ -9,22 +9,7 @@ fn quote(text:&str)->String {
 #[test]
 fn private_observations_close_over_the_kernel_and_actual_buffer_identity() {
     let source=common::project("observation_contract_producer",&[
-        ("A.cinch",r#"export take-at, copy-size, make-positive, read-positive, not-portable
-foreign import ccall "cinch.runtime.bytesLen" extent: Bytes -> Nat
-take-at: (i < extent b) => (b: Bytes) -> (i: Nat) -> Nat
-take-at b i = i
-copy-size: (b: Bytes) -> { r: Nat | r == extent b }
-copy-size b = extent b
-type PositiveBytes = { b: Bytes | extent b > 0 }
-make-positive: (extent b > 0) => (b: Bytes) -> PositiveBytes
-make-positive b = b
-read-positive: PositiveBytes -> { r: Nat | r > 0 }
-read-positive b = extent b
-bytes-len: Nat -> Nat
-bytes-len n = n
-not-portable: (bytes-len n > 0) => (n: Nat) -> Nat
-not-portable n = n
-"#),
+        ("A.cinch",common::cinch_corpus::source("interface_byte_observations", "private_observations_close_over_the_kernel_and_actual_buffer_identity")),
         ("Facade.cinch","import A (take-at as at, copy-size, make-positive, read-positive)\nexport at, copy-size, make-positive, read-positive\n"),
         ("Main.cinch","import Facade\nmain: Int\nmain = 0\n"),
     ]);

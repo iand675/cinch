@@ -1,0 +1,8 @@
+data Pair a b
+  | Pair: a -> b -> Pair a b
+identity: forall a b. Pair a b -> Pair a b
+identity value = value
+inspect: forall r s. Scope r s -> Int
+inspect token = 7
+pending: forall s e a. Unit -> Task s e a
+pending unit = pending unit

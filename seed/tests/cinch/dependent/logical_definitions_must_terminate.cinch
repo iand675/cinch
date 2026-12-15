@@ -1,0 +1,12 @@
+
+data Three
+  | Z: Three
+  | S: Three -> Three
+
+spec size: Three -> Nat
+size t = case t of
+  Z -> 0
+  S u -> 1 + size u
+
+main: Int
+main = 0

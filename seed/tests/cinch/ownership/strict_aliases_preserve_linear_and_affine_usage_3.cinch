@@ -1,0 +1,5 @@
+
+choose: Bool -> Nat %1 -> Nat
+choose flag value = let alias = value in if flag then alias else alias
+main: Int
+main = if choose True 42 == 42 then 0 else 1

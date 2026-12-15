@@ -1,0 +1,6 @@
+
+  succ-positive: Nat -> Nat
+  succ-positive i = positive (i + 1)
+
+  from-zero: Nat -> Nat
+  from-zero n = upto 0 n

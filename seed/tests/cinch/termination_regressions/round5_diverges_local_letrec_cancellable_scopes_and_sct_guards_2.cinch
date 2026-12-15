@@ -1,0 +1,18 @@
+
+#![profile "jpl"]
+export main
+
+#[diverges]
+#[recursion "tail"]
+#[stack "constant"]
+spin-local: Runtime r => Nat -> [Cancel r] Int
+spin-local n =
+  let _ = poll-cancel ()
+  in letrec go u = go u
+  in go ()
+
+main: Nat -> Nat
+main x =
+  let _ = decide (x < 100)
+  in let _ = decide (0 < x)
+  in 0

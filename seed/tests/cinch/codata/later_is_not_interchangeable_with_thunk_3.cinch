@@ -1,0 +1,6 @@
+
+f: Later {IO} Int -> Int
+f t = force t
+
+main: Int
+main = 0

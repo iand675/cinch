@@ -1,3 +1,5 @@
+mod common;
+
 use cinch::analysis::Analysis;
 
 fn position(source: &str, needle: &str) -> (u32, u32) {
@@ -11,13 +13,7 @@ fn position(source: &str, needle: &str) -> (u32, u32) {
 
 #[test]
 fn captured_global_navigation_survives_a_generated_same_spelled_binder() {
-    let source = r#"greeting: Int
-greeting = 42
-macro shadow: Syntax -> Name -> Code Int
-macro shadow source name = let binding = Syntax.newBinding name in Syntax.letIn binding [| False |] (Syntax.capture source)
-main: Int
-main = shadow!(greeting, greeting)
-"#;
+    let source = common::cinch_corpus::source("syntax_navigation", "captured_global_navigation_survives_a_generated_same_spelled_binder");
     let mut analysis = Analysis::new(std::env::temp_dir());
     analysis.set_document("Main.cinch", source);
     let report = analysis.update();
@@ -35,20 +31,8 @@ main = shadow!(greeting, greeting)
 
 #[test]
 fn definition_site_capture_navigates_to_its_owner_after_insertion_elsewhere() {
-    let library = r#"export outer
-hidden: Int
-hidden = 42
-macro capture: forall a. Syntax -> Code a
-macro capture source = Syntax.capture source
-macro outer: Syntax -> Code Int
-macro outer source = capture!(hidden)
-"#;
-    let main = r#"import stage Library
-hidden: Bool
-hidden = False
-main: Int
-main = outer!(0)
-"#;
+    let library = common::cinch_corpus::source("syntax_navigation", "definition_site_capture_navigates_to_its_owner_after_insertion_elsewhere");
+    let main = common::cinch_corpus::source("syntax_navigation", "definition_site_capture_navigates_to_its_owner_after_insertion_elsewhere_2");
     let mut analysis = Analysis::new(std::env::temp_dir());
     analysis.set_document("Library.cinch", library);
     analysis.set_document("Main.cinch", main);
@@ -67,12 +51,7 @@ main = outer!(0)
 
 #[test]
 fn generated_api_uses_checked_types_and_navigates_to_its_emission_site() {
-    let library = r#"export answer
-macro declare: Unit -> Declarations
-macro declare unit = quoteDecls where { answer: Int; answer = 42 }
-generate do
-  emit (declare!(()))
-"#;
+    let library = common::cinch_corpus::source("syntax_navigation", "generated_api_uses_checked_types_and_navigates_to_its_emission_site");
     let main = "import Library\nmain: Int\nmain = answer\n";
     let mut analysis = Analysis::new(std::env::temp_dir());
     analysis.set_document("Library.cinch", library);

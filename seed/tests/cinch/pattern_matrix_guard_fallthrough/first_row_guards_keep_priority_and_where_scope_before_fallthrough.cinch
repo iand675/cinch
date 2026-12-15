@@ -1,0 +1,10 @@
+
+score: Bool -> Int -> Bool -> Int
+score True value _ | positive = answer
+  where
+    positive = value > 0
+    answer = value + 10
+score _ 0 True = 99
+score _ value _ = value - 1
+main: Int
+main = if score True 3 True == 13 && score True 3 False == 13 && score False 3 True == 2 && score True 0 True == 99 && score True 0 False == -1 && score True (-1) True == -2 then 0 else 1

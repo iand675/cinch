@@ -1,0 +1,7 @@
+
+  unsafe-mono-stale: forall region. Mut region Nat -> (rows: Nat) -> (cols: Nat) -> (j: Nat) -> Option (Fin (rows * cols))
+  unsafe-mono-stale m rows cols j = case decide (copyOut m < rows) of
+    Yes hi -> case decide (j < cols) of
+      Yes hj -> let u = refSet m 9 in Some (Fin (copyOut m * cols + j) (by grind))
+      No _ -> None
+    No _ -> None

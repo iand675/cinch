@@ -41,54 +41,7 @@ fn refused_any(tag: &str, source: &str, needles: &[&str]) {
 fn multi_reader_local_and_with_reader() {
     run_leak_checked(
         "reader-multi",
-        r#"import data/string (String, string-length)
-import data/nat (nat-to-int)
-import effect/reader
-
-data AppConfig = {
-  base: Int,
-  db-port: Int,
-
-}
-data DbConfig = {
-  port: Int,
-
-}
-data Primary
-  | Primary: Primary
-
-data Secondary
-  | Secondary: Secondary
-
-read-db: (db: Read DbConfig) => Int
-read-db = asks (\d -> d.port)
-
-read-primary: (p: TaggedRead Primary Int) => Int
-read-primary = ask-tagged
-
-read-secondary: (s: TaggedRead Secondary Int) => Int
-read-secondary = ask-tagged
-
-compute: (cfg: Read AppConfig, label: Read String, p: TaggedRead Primary Int, s: TaggedRead Secondary Int) => Int
-compute =
-  let x = asks (\c -> c.base) in
-  let y = nat-to-int (string-length ask) in
-  let inner-base = local (\c -> AppConfig { base = c.base + 10, db-port = c.db-port }) (\() -> asks (\c -> c.base)) in
-  let after-local = asks (\c -> c.base) in
-  let port = with-reader (\c -> DbConfig { port = c.db-port }) (\() -> read-db) in
-  let tagged = local-tagged (\n -> n + 3) (\() -> read-primary + read-secondary) in
-  let after-tagged = read-primary in
-  -- 2 + 3 + 12 + 2 + 5 + 20 + 7 = 51; 51 - 9 = 42
-  x + y + inner-base + after-local + port + tagged + after-tagged - 9
-
-main: Int
-main =
-  run-reader (AppConfig { base = 2, db-port = 5 }) (\() ->
-    run-reader "abc" (\() ->
-      with (p = (TaggedRead 7: TaggedRead Primary Int)) in
-      with (s = (TaggedRead 10: TaggedRead Secondary Int)) in
-        compute))
-"#,
+        common::cinch_corpus::source("reader_capabilities", "multi_reader_local_and_with_reader"),
     );
 }
 
@@ -96,27 +49,7 @@ main =
 fn explicit_capability_supply_and_transparent_capability() {
     run_leak_checked(
         "reader-explicit",
-        r#"import effect/reader
-
-#[capability]
-#[repr(transparent)]
-data TokenCap
-  | TokenCap: Int -> TokenCap
-
-reveal: (s: TokenCap) => Int
-reveal = case s of
-  TokenCap n -> n
-
-apply-cap: ((r: Read Int) => Int -> Int) -> Int
-apply-cap f = f @{r = Read 20} 22
-
-main: Int
-main =
-  let a = reveal @{s = TokenCap 10} in
-  let b = apply-cap (\x -> ask + x) in
-  -- a=10, b=42 => b + a - 10 = 42
-  b + a - 10
-"#,
+        common::cinch_corpus::source("reader_capabilities", "explicit_capability_supply_and_transparent_capability"),
     );
 }
 
@@ -124,23 +57,7 @@ main =
 fn reader_with_counted_strings_and_purity() {
     run_leak_checked(
         "reader-strings",
-        r#"import algebra/semigroup
-import data/string (String, string-length)
-import data/nat (nat-to-int)
-import effect/reader
-
-greet-len: (prefix: Read String) => String -> Int
-greet-len name = nat-to-int (string-length (ask <> name))
-
-main: Int
-main =
-  run-reader "hello-" (\() ->
-    let a = greet-len "world" in
-    let b = local (\p -> p <> "extra-") (\() -> greet-len "cinch") in
-    let c = greet-len "world" in
-    -- a=11, b=17, c=11 => 39 + 3 = 42
-    a + b + c + 3)
-"#,
+        common::cinch_corpus::source("reader_capabilities", "reader_with_counted_strings_and_purity"),
     );
 }
 
@@ -148,36 +65,11 @@ main =
 fn reader_with_borrowed_ref_and_region_escape_refused() {
     run_leak_checked(
         "reader-ref-ok",
-        r#"import effect/reader
-
-read-ref: forall r. (cap: Read (Ref r Int)) => Int
-read-ref =
-  let ref = (ask: Ref r Int) in
-  copyOut ref
-
-run-with-ref: forall r. Ref r Int -> Int
-run-with-ref ref = with (c = Read ref) in read-ref
-
-main: Int
-main =
-  let cfg = 42 in
-  run-with-ref (borrow cfg)
-"#,
+        common::cinch_corpus::source("reader_capabilities", "reader_with_borrowed_ref_and_region_escape_refused"),
     );
     refused_any(
         "reader-ref-escape",
-        r#"import effect/reader
-
-data List2 a
-  | Nil2: List2 a
-  | Cons2: a -> List2 a -> List2 a
-
-bad: forall region. Ref region (List2 Nat)
-bad = with (c = Read (borrow (Cons2 1 Nil2))) in ask
-
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("reader_capabilities", "reader_with_borrowed_ref_and_region_escape_refused_2"),
         &["escape", "region", "borrow", "signature"],
     );
 }
@@ -186,11 +78,7 @@ main = 0
 fn missing_capability_is_refused() {
     refused_any(
         "reader-missing",
-        r#"import effect/reader
-
-main: Int
-main = ask
-"#,
+        common::cinch_corpus::source("reader_capabilities", "missing_capability_is_refused"),
         &["capability in scope", "no Read"],
     );
 }
@@ -199,12 +87,7 @@ main = ask
 fn ordinary_data_is_refused_in_with() {
     refused_any(
         "reader-ordinary-refused",
-        r#"data Plain
-  | Plain: Int -> Plain
-
-main: Int
-main = with (p = Plain 1) in 0
-"#,
+        common::cinch_corpus::source("reader_capabilities", "ordinary_data_is_refused_in_with"),
         &["checked signature", "cannot supply"],
     );
 }

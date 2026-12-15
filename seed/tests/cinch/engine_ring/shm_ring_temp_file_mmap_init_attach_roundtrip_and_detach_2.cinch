@@ -1,0 +1,88 @@
+
+import data/machine
+import data/option
+import engine/types
+import engine/ring/spsc
+import engine/ring/shm
+import prim/atomic
+import prim/sys/io
+
+foreign import ccall "test_open_shm_file" openShmFd: forall r. [IO r] I32
+foreign import ccall "test_close_shm_fd" closeShmFd: forall r. I32 -> [IO r] I32
+
+make-ipc-msg: U64 -> MsgEnvelope
+make-ipc-msg seq =
+  msg-envelope-make 99 (core-id 3) (core-id 7) seq
+    (wrapping-add-u64 seq 1000)
+    (wrapping-mul-u64 seq 13)
+    0x1122334455667788
+    0xAABBCCDDEEFF0011
+    0x0102030405060708
+    0xF0E0D0C0B0A09080
+
+push-n: ShmRing -> U64 -> U64 -> [MVar] Bool
+push-n r i n =
+  if ge-u64 i n then True
+  else if shm-ring-try-push r (make-ipc-msg i) then push-n r (wrapping-add-u64 i 1) n
+  else False
+
+pop-verify-n: ShmRing -> U64 -> U64 -> [MVar] Bool
+pop-verify-n r i n =
+  if ge-u64 i n then True
+  else
+    let pop = shm-ring-try-pop-unboxed r in
+    if not (pop-envelope-is-some pop) then False
+    else if not (msg-envelope-eq (pop-envelope-msg pop) (make-ipc-msg i)) then False
+    else pop-verify-n r (wrapping-add-u64 i 1) n
+
+run-shm-test: forall r. [IO r, MVar] I64
+run-shm-test =
+  let raw-fd = openShmFd () in
+  if lt-i32 raw-fd 0 then 1
+  else
+    let fd = fd-of raw-fd in
+    let region-bytes = 16384 in
+    -- 1. Attaching BEFORE init must fail (magic is 0, not "CINCHRIN")
+    case shm-ring-map-fd fd region-bytes 0 False of
+      Some bad ->
+        let _ = shm-ring-detach bad in
+        let _ = closeShmFd raw-fd in 2
+      None ->
+        -- 2. Producer maps + initializes SHM ring (cap = 128)
+        case shm-ring-map-fd fd region-bytes 128 True of
+          None ->
+            let _ = closeShmFd raw-fd in 3
+          Some prod-ring ->
+            -- 3. Consumer maps the SAME file independently at a distinct virtual address and attaches!
+            case shm-ring-map-fd fd region-bytes 0 False of
+              None ->
+                let _ = shm-ring-detach prod-ring in
+                let _ = closeShmFd raw-fd in 4
+              Some cons-ring ->
+                -- Verify two distinct virtual mappings backed by the same shared file
+                if eq-i64 prod-ring.shm-base cons-ring.shm-base then
+                  let _ = shm-ring-detach cons-ring in
+                  let _ = shm-ring-detach prod-ring in
+                  let _ = closeShmFd raw-fd in 5
+                else if ne-u64 (shm-ring-capacity cons-ring) 128 then
+                  let _ = shm-ring-detach cons-ring in
+                  let _ = shm-ring-detach prod-ring in
+                  let _ = closeShmFd raw-fd in 6
+                else
+                  -- 4. Push 100 messages via mapping #1, pop & verify bit-exact via mapping #2
+                  let ok-p1 = push-n prod-ring 0 100 in
+                  let len1 = shm-ring-len cons-ring in
+                  let ok-c1 = pop-verify-n cons-ring 0 100 in
+                  -- 5. Wrap around the 128-slot ring: push 100 more (indices 100..199)
+                  let ok-p2 = push-n prod-ring 100 200 in
+                  let ok-c2 = pop-verify-n cons-ring 100 200 in
+                  let empty-after = not (pop-envelope-is-some (shm-ring-try-pop-unboxed cons-ring)) in
+                  let d1 = shm-ring-detach cons-ring in
+                  let d2 = shm-ring-detach prod-ring in
+                  let _cl = closeShmFd raw-fd in
+                  if ok-p1 && eq-u64 len1 100 && ok-c1 && ok-p2 && ok-c2 && empty-after && io-error-is-ok d1 && io-error-is-ok d2
+                  then 0
+                  else 7
+
+main: [IO r, MVar] Int
+main = int-from-i64 (run-shm-test)

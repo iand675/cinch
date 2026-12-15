@@ -1,0 +1,28 @@
+
+.text
+.p2align 2
+.globl clean_leaf
+.type clean_leaf, %function
+clean_leaf:
+    stp x29, x30, [sp, #-16]!
+    str q0, [x0, #16]
+    ldp x29, x30, [sp], #16
+    ret
+.size clean_leaf, .-clean_leaf
+.globl spilling_leaf
+.type spilling_leaf, %function
+spilling_leaf:
+    sub sp, sp, #32
+    str q0, [sp]
+    ldr q1, [sp]
+    str x19, [sp, #16]
+    ldr x20, [sp, #16]
+    bl clean_leaf
+    add sp, sp, #32
+    ret
+.size spilling_leaf, .-spilling_leaf
+.globl "Audit.hot.shared0"
+.type "Audit.hot.shared0", %function
+"Audit.hot.shared0":
+    ret
+.size "Audit.hot.shared0", .-"Audit.hot.shared0"

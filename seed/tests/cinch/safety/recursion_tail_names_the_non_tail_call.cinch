@@ -1,0 +1,7 @@
+
+#[recursion("tail")]
+notail: Int -> Int
+notail n = if n == 0 then 0 else 1 + notail (n - 1)
+
+main: Int
+main = notail 2

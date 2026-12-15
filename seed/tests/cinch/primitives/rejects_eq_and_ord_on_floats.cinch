@@ -1,0 +1,6 @@
+
+f: F64 -> F64 -> Bool
+f x y = x == y
+
+main: Int
+main = 0

@@ -1,0 +1,5 @@
+  macro plain: Name -> Syntax -> Declarations
+  macro plain name fields = Syntax.recordDeclaration name fields
+  generate do
+    emit (declare!(Envelope))
+    emit (plain!(Leak, {payload: Library.Token}))

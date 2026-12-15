@@ -1,0 +1,6 @@
+
+acceptFlag: (f: Flag) -> Eq f f -> Int
+acceptFlag _ _ = 1
+
+forward: (b: Bool) -> Eq (Flagged b) (Flagged b) -> Int
+forward b h = acceptFlag (Flagged b) h

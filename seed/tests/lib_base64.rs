@@ -14,57 +14,9 @@ const BASE64: &str = include_str!("../prelude/text/base64.cinch");
 /// error tag (a `Nat` naming which named variant a decode reported, 0
 /// for `Ok`), and the two decode predicates. Kept top-level so a `case`
 /// never sits in a `let` binder's right-hand side.
-const HELPERS: &str = r#"
-  list-count: forall a. List a -> Nat
-  list-count xs = case xs of
-    Nil -> 0
-    Cons _ ys -> 1 + list-count ys
-
-  bytes-equal-from: Bytes -> Bytes -> Nat -> Bool
-  bytes-equal-from a b i =
-    if i >= bytes-len a then i >= bytes-len b
-    else if i >= bytes-len b then False
-    else if bytes-get a i == bytes-get b i then bytes-equal-from a b (i + 1)
-    else False
-
-  bytes-equal: Bytes -> Bytes -> Bool
-  bytes-equal a b = bytes-equal-from a b 0
-
-  -- The bytes from `i` up to 255: every value a byte can hold, so the
-  -- bound is the byte range itself.
-  bytes-upward: Nat -> List (InRange 0 255 Nat)
-  bytes-upward i = if i < 256 then Cons i (bytes-upward (i + 1)) else Nil
-
-  err-tag: Result Base64Error Bytes -> Nat
-  err-tag r = case r of
-    Ok _ -> 0
-    Err e -> case e of
-      InvalidBase64Character _ -> 1
-      InvalidBase64Length _ -> 2
-      InvalidBase64Padding -> 3
-
-  enc-is: List (InRange 0 255 Nat) -> String -> Bool
-  enc-is xs expected = base64-encode (bytes-from-list xs) == expected
-
-  dec-ok: String -> List (InRange 0 255 Nat) -> Bool
-  dec-ok input expected = case base64-decode input of
-    Err _ -> False
-    Ok bs -> bytes-equal bs (bytes-from-list expected)
-
-  url-dec-ok: String -> List (InRange 0 255 Nat) -> Bool
-  url-dec-ok input expected = case base64-url-decode input of
-    Err _ -> False
-    Ok bs -> bytes-equal bs (bytes-from-list expected)
-
-  lenient-is: String -> List (InRange 0 255 Nat) -> Bool
-  lenient-is input expected = bytes-equal (base64-decode-lenient input) (bytes-from-list expected)
-
-  foobar: List (InRange 0 255 Nat)
-  foobar = Cons 102 (Cons 111 (Cons 111 (Cons 98 (Cons 97 (Cons 114 Nil)))))
-
-  all-bytes: Bytes
-  all-bytes = bytes-from-list (bytes-upward 0)
-"#;
+fn helpers_src() -> &'static str {
+    common::cinch_corpus::source("lib_base64", "helpers")
+}
 
 /// The `Main` module: the standard imports around the shared helpers and
 /// the test body.
@@ -72,7 +24,7 @@ fn main_module(body: &str) -> String {
     let mut src = String::from(
         "\nimport text/base64\nimport data/bool\nimport data/bytes\nimport data/list\nimport data/nat\nimport data/result\n",
     );
-    src.push_str(HELPERS);
+    src.push_str(helpers_src());
     src.push('\n');
     src.push_str(body);
     src.push('\n');

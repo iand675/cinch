@@ -1,0 +1,25 @@
+
+step3: Nat -> Step Nat Nat
+step3 k = case k of
+  0 -> Yield 3 1
+  1 -> Yield 5 2
+  _ -> Done
+
+srcP: Producer Nat Nat
+srcP = Producer step3 0
+
+trace: Nat
+trace =
+  let log = bytes-new 1 in
+  let bump m = bytes-set log 0 (nat-rem (nat-add (nat-mul (bytes-get log 0) 4) m) 256) in
+  let g x = let _r = bump 1 in nat-add x (nat-add x x) in
+  let f x = let _q = bump 2 in nat-add x x in
+  let k acc x = let _p = bump 3 in nat-add acc x in
+  let _v = prod-fold 0 k (prod-map f (prod-map g srcP)) in
+  bytes-get log 0
+
+main: Int
+-- Per element the callbacks run inner-map (1), outer-map (2), fold
+-- (3): the log records 1,2,3 then 1,2,3 (order preserved under
+-- fusion), which is 219 under the `*4 + m` accumulator.
+main = if trace == 219 then 0 else 1

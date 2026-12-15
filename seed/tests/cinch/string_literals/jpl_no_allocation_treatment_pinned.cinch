@@ -1,0 +1,11 @@
+
+#[no-alloc]
+greet: String
+greet = "hello"
+
+#[no-alloc]
+shout: String -> String
+shout s = string-concat s "!"
+
+main: Int
+main = 0

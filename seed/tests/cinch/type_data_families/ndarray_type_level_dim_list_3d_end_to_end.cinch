@@ -1,0 +1,98 @@
+import data/array
+import data/array/packed
+import data/array/compute
+import data/array/nd
+import data/machine
+
+-- Compile-time shape algebra over `[(10, Int32), (20, Int32), (30, Int32)]`
+-- AND `[2, 3, 4]` without any `Dim ... Z` chaining!
+check-list-algebra:
+  (
+    Rank [(10, Int32), (20, Int32), (30, Int32)] == 3,
+    Size [(10, Int32), (20, Int32), (30, Int32)] == 6000,
+    HeadDim [(10, Int32), (20, Int32), (30, Int32)] == 10,
+    LastDim [(10, Int32), (20, Int32), (30, Int32)] == 30,
+    Rank [2, 3, 4] == 3,
+    Size [2, 3, 4] == 24
+  ) => Int -> Int
+check-list-algebra x = x
+
+-- Explicitly typed 3D array: `NDArray [(10, Int32), (20, Int32), (30, Int32)]`!
+mk-cube: Unit -> NDArray [(10, Int32), (20, Int32), (30, Int32)]
+mk-cube _ =
+  let w = DWAxis 10 (DWAxis 20 (DWAxis 30 DWEmpty))
+  in ndarray-tabulate-i32 w (\k -> if k <= 1000000 then wrapping-i64-to-i32 (nat-to-i64 k) else 0)
+
+-- Transpose swaps the two outer axes in the type: `[(10, Int32), (20, Int32), (30, Int32)]`
+-- -> `[(20, Int32), (10, Int32), (30, Int32)]`.
+swap-cube: NDArray [(10, Int32), (20, Int32), (30, Int32)] -> NDArray [(20, Int32), (10, Int32), (30, Int32)]
+swap-cube a = ndarray-transpose a
+
+-- Compile-time size-checked reshape: `10 x 20 x 30` (6000) -> `200 x 30` (6000).
+flatten-outer: NDArray [(10, Int32), (20, Int32), (30, Int32)] -> Option (NDArray [(200, Int32), (30, Int32)])
+flatten-outer a =
+  let w2 = DWAxis 200 (DWAxis 30 DWEmpty)
+  in ndarray-reshape a w2
+
+-- Reduce innermost axis: `[(10, Int32), (20, Int32), (30, Int32)]` -> `[(10, Int32), (20, Int32)]`.
+sum-last: NDArray [(10, Int32), (20, Int32), (30, Int32)] -> NDArray [(10, Int32), (20, Int32)]
+sum-last a = ndarray-reduce-last-i32 a ReduceAddWrap
+
+-- Convert `NDArray [(10, Int32), (20, Int32), (30, Int32)]` -> `NDView [10, 20, 30] I32`.
+as-view: NDArray [(10, Int32), (20, Int32), (30, Int32)] -> NDView [10, 20, 30] I32
+as-view a = ndarray-to-view a
+
+-- Also exercise `NDView [2, 3, 4] F32` directly with promoted list shape!
+mk-f32-list-view: Unit -> NDView [2, 3, 4] F32
+mk-f32-list-view _ =
+  let w = SWCons 2 (SWCons 3 (SWCons 4 SWNil))
+  in nd-tabulate-f32 w (\k -> if k <= 1000 then i64-to-f32 (nat-to-i64 (k + 1)) else 0.0)
+
+transpose-list-view: NDView [2, 3, 4] F32 -> NDView [3, 2, 4] F32
+transpose-list-view v = nd-transpose v
+
+main: Int
+main =
+  let cube = mk-cube ()
+      swapped = swap-cube cube
+      reduced = sum-last cube
+      view3 = as-view cube
+      fview = transpose-list-view (mk-f32-list-view ())
+  in if ndarray-rank cube /= 3 || ndarray-size cube /= 6000 then 1
+     else if ndarray-rank swapped /= 3 || ndarray-size swapped /= 6000 then 2
+     else if ndarray-rank reduced /= 2 || ndarray-size reduced /= 200 then 3
+     else if nd-rank view3 /= 3 || nd-size view3 /= 6000 then 4
+     else if nd-rank fview /= 3 || nd-size fview /= 24 then 5
+     else case flatten-outer cube of
+       None -> 6
+       Some mat ->
+         if ndarray-rank mat /= 2 || ndarray-size mat /= 6000 then 7
+         else case decide (2 < 10) of
+           No _ -> 8
+           Yes b2 -> case decide (3 < 20) of
+             No _ -> 9
+             Yes b3 -> case decide (5 < 30) of
+               No _ -> 10
+               Yes b5 ->
+                 -- Original (2, 3, 5) = 2*600 + 3*30 + 5 = 1295;
+                 -- In swapped (3, 2, 5) it must read the exact same element 1295!
+                 let c-orig = DCoordCons (Fin 2 b2) (DCoordCons (Fin 3 b3) (DCoordCons (Fin 5 b5) DCoordEmpty))
+                     c-swap = DCoordCons (Fin 3 b3) (DCoordCons (Fin 2 b2) (DCoordCons (Fin 5 b5) DCoordEmpty))
+                 in case ndarray-get cube c-orig of
+                   None -> 11
+                   Some v1 -> case ndarray-get swapped c-swap of
+                     None -> 12
+                     Some v2 ->
+                       -- First row of `reduced` sums 0..29 = 435!
+                       case decide (0 < 10) of
+                         No _ -> 13
+                         Yes b010 -> case decide (0 < 20) of
+                           No _ -> 14
+                           Yes b020 ->
+                             let c00 = DCoordCons (Fin 0 b010) (DCoordCons (Fin 0 b020) DCoordEmpty)
+                             in case ndarray-get reduced c00 of
+                               None -> 15
+                               Some row0 ->
+                                 if i32-to-i64 v1 == 1295 && i32-to-i64 v2 == 1295 && i32-to-i64 row0 == 435
+                                 then check-list-algebra 0
+                                 else 16

@@ -1,0 +1,9 @@
+-- expect: refuse "RawPtr"
+prog: forall region. RawPtr U8 -> Option (Fin 5)
+prog p =
+  case decide (copyOut p < 5) of
+    Yes bound -> Some (Fin (copyOut p) bound)
+    No _ -> None
+
+main: Int
+main = 0

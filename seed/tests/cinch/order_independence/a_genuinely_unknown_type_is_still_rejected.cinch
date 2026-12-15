@@ -1,0 +1,5 @@
+bogus: NoSuchType -> Nat
+bogus x = 0
+
+main: Int
+main = 0

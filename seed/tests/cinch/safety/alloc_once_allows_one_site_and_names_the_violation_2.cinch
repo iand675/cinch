@@ -1,0 +1,7 @@
+
+#[alloc("once")]
+two: List Nat -> List Nat
+two xs = Cons 1 (Cons 2 xs)
+
+main: Int
+main = 0

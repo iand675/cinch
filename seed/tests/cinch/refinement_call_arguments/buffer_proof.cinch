@@ -1,0 +1,9 @@
+import data/bytes
+
+rd0: Bytes -> Nat
+rd0 b = if 0 < bytes-len b then bytes-get b 0 else 0
+
+need-rd-proof: (b: Bytes) -> (w: rd0 b <= 3) -> Nat
+need-rd-proof b w = 0
+
+prop Small (b: Bytes) = rd0 b <= 3

@@ -1,0 +1,3 @@
+
+  proof bad-parity: (x: Int) -> (y: Int) -> (h: 2 * x + 2 * y == 4) -> False
+  bad-parity x y h = by omega

@@ -1,0 +1,19 @@
+module evidence
+  generic: forall (p: Prop). (h: p) -> Dec p
+  generic h = Yes h
+  refute: forall (p: Prop). (h: Not p) -> Dec p
+  refute h = No h
+  literal: False -> Int
+  literal h = 0
+  compound: (True && Not False) -> Int
+  compound h = 0
+  effectful: forall {r}. False -> [IO r] Int
+  effectful h = 0
+module Shadow
+  data Dec
+    | ShadowDec: Dec
+  keep: Shadow.Dec -> Shadow.Dec
+  keep value = value
+module main
+  main: Int
+  main = 0

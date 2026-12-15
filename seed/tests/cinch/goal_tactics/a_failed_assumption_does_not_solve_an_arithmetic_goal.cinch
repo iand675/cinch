@@ -1,0 +1,3 @@
+
+  safe: (i: Nat) -> (n: Nat) -> Option (Fin n)
+  safe i n = if i + 1 <= n then Some (Fin i (Proof.search "assumption")) else None

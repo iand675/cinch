@@ -1,0 +1,6 @@
+-- expect: run 0
+average: Nat -> Nat -> Nat
+average total count = if count == 0 then 0 else nat-div total count
+
+main: Int
+main = if average 10 3 == 3 && average 10 0 == 0 then 0 else 1

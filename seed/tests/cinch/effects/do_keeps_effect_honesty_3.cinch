@@ -1,0 +1,13 @@
+
+effect Poke
+  poke: [Poke] Int
+
+handled: Int -> Int
+handled n = handle (do
+    x <- poke
+    pure (x + n)) with Poke
+  return x -> x
+  poke resume k -> k 4
+
+main: Int
+main = handled 1

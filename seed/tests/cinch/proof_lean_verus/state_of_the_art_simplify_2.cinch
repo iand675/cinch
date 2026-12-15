@@ -1,0 +1,12 @@
+
+  clamp-pos: Int -> Int
+  clamp-pos x = if x > 0 then x else 0
+
+  axiom ax-clamp-pos: (x: Int) -> (x > 0) -> clamp-pos x == x
+
+  #[simplify]
+  proof clamp-pos-gt-zero: (x: Int) -> (x > 0) -> clamp-pos x == x
+  clamp-pos-gt-zero x h = by simplify [ax-clamp-pos]
+
+  proof bad-cond: (x: Int) -> clamp-pos x == x
+  bad-cond x = by simplify

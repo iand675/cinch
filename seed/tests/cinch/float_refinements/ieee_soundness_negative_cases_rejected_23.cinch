@@ -1,0 +1,5 @@
+
+bad: NonZero F64
+bad = -0.0
+main: Int
+main = 0

@@ -1,0 +1,8 @@
+
+  immutable-range-reading: Bool -> Nat -> (bound: Nat) -> { out: Nat | out <= bound }
+  immutable-range-reading choose value bound =
+    if choose && value < bound then value else bound
+  immutable-reading-result: (choose: Bool) -> (value: Nat) -> (bound: Nat) -> { out: Nat | out == immutable-range-reading choose value bound }
+  immutable-reading-result choose value bound =
+    let selected = immutable-range-reading choose value bound in
+    selected

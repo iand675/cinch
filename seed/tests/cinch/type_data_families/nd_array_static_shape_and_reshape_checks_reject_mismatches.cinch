@@ -1,0 +1,5 @@
+import data/array/nd
+bad: NDView (Shape3 2 3 4) F32 -> Option (NDView (Shape2 5 5) F32)
+bad v = nd-reshape v (SWDim 5 (SWDim 5 SWZ))
+main: Int
+main = 0

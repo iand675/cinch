@@ -1,0 +1,9 @@
+
+prim leak: U32 -> U32
+  llvm {
+    %v = call i32 @sneaky(i32 %0)
+    ret i32 %v
+  }
+
+main: Int
+main = 0

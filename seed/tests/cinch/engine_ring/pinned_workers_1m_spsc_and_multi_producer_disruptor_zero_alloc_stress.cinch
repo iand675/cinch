@@ -1,0 +1,325 @@
+
+import data/list
+import data/machine
+import data/option
+import engine/types
+import engine/ring/spsc
+import engine/ring/disruptor
+import prim/atomic
+
+foreign import ccall "ring_get_clo_spsc_prod" getCloSpscProd: [IO] I64
+foreign import ccall "ring_get_clo_spsc_cons" getCloSpscCons: [IO] I64
+foreign import ccall "ring_get_clo_batch_prod" getCloBatchProd: [IO] I64
+foreign import ccall "ring_get_clo_batch_cons" getCloBatchCons: [IO] I64
+foreign import ccall "ring_get_clo_mp_prod_a" getCloMpProdA: [IO] I64
+foreign import ccall "ring_get_clo_mp_prod_b" getCloMpProdB: [IO] I64
+foreign import ccall "ring_get_clo_mp_cons" getCloMpCons: [IO] I64
+
+-- =======================================================================
+-- Part A: 1,000,000 single-item MsgEnvelopes over SpscRing (0 alloc, 0 atomic RC)
+-- =======================================================================
+
+total-one-m: U64
+total-one-m = 1000000
+
+#[diverges]
+push-one-m-loop: SpscRing -> U64 -> [MVar] Unit
+push-one-m-loop r seq =
+  if ge-u64 seq total-one-m then ()
+  else
+    let msg = MsgEnvelope 1 0 1 seq (wrapping-mul-u64 seq 7) (bit-xor-u64 seq 0x5A5A5A5A) 0 0 0 0 in
+    if spsc-try-push r msg then
+      push-one-m-loop r (wrapping-add-u64 seq 1)
+    else
+      let _ = cpu-pause () in
+      push-one-m-loop r seq
+
+#[diverges]
+worker-spsc-prod-one-m: I64 -> [IO, MVar] I64
+worker-spsc-prod-one-m base =
+  let r = spsc-from-raw base in
+  let _ = engine-thread-counters-reset () in
+  let _ = push-one-m-loop r 0 in
+  let allocs = engine-thread-alloc-count () in
+  let rcs = engine-thread-atomic-rc-count () in
+  if ne-u64 allocs 0 then -100
+  else if ne-u64 rcs 0 then -101
+  else 1000000
+
+#[diverges]
+pop-one-m-loop: SpscRing -> U64 -> U64 -> [MVar] I64
+pop-one-m-loop r expected checksum =
+  if ge-u64 expected total-one-m then wrapping-u64-to-i64 checksum
+  else
+    let pop = spsc-try-pop-unboxed r in
+    if pop-envelope-is-some pop then
+      if ne-u64 pop.pop-seq expected then -201
+      else if ne-u64 pop.pop-w0 (wrapping-mul-u64 expected 7) then -202
+      else if ne-u64 pop.pop-w1 (bit-xor-u64 expected 0x5A5A5A5A) then -203
+      else pop-one-m-loop r (wrapping-add-u64 expected 1) (wrapping-add-u64 checksum pop.pop-seq)
+    else
+      let _ = cpu-pause () in
+      pop-one-m-loop r expected checksum
+
+#[diverges]
+worker-spsc-cons-one-m: I64 -> [IO, MVar] I64
+worker-spsc-cons-one-m base =
+  let r = spsc-from-raw base in
+  let _ = engine-thread-counters-reset () in
+  let sum = pop-one-m-loop r 0 0 in
+  let allocs = engine-thread-alloc-count () in
+  let rcs = engine-thread-atomic-rc-count () in
+  if lt-i64 sum 0 then sum
+  else if ne-u64 allocs 0 then -210
+  else if ne-u64 rcs 0 then -211
+  else sum
+
+foreign export ccall "ring_spsc_prod_1m" worker-spsc-prod-one-m: I64 -> [IO, MVar, Diverge] I64
+foreign export ccall "ring_spsc_cons_1m" worker-spsc-cons-one-m: I64 -> [IO, MVar, Diverge] I64
+
+-- =======================================================================
+-- Part B: 1,000,000 batched MsgEnvelopes (batch=64) over SpscRing (0 alloc, 0 atomic RC)
+-- =======================================================================
+
+fill-batch-buf: I64 -> U64 -> U64 -> U64 -> [MVar] Unit
+fill-batch-buf buf base-seq i n =
+  if ge-u64 i n then ()
+  else
+    let s = wrapping-add-u64 base-seq i in
+    let addr = wrapping-add-i64 buf (wrapping-shl-i64 (wrapping-u64-to-i64 i) 6) in
+    let msg = MsgEnvelope 2 0 1 s (wrapping-add-u64 s 42) 0 0 0 0 0 in
+    let _ = store-msg-envelope addr msg in
+    fill-batch-buf buf base-seq (wrapping-add-u64 i 1) n
+
+#[diverges]
+push-batch-exact: SpscRing -> I64 -> U64 -> [MVar] Unit
+push-batch-exact r buf rem =
+  if eq-u64 rem 0 then ()
+  else
+    let pushed = spsc-try-push-batch r buf rem in
+    if eq-u64 pushed 0 then
+      let _ = cpu-pause () in
+      push-batch-exact r buf rem
+    else
+      let next-buf = wrapping-add-i64 buf (wrapping-shl-i64 (wrapping-u64-to-i64 pushed) 6) in
+      push-batch-exact r next-buf (wrapping-sub-u64 rem pushed)
+
+#[diverges]
+batch-prod-loop: SpscRing -> I64 -> U64 -> [MVar] Unit
+batch-prod-loop r scratch seq =
+  if ge-u64 seq total-one-m then ()
+  else
+    let rem = wrapping-sub-u64 total-one-m seq in
+    let chunk = if lt-u64 rem 64 then rem else 64 in
+    let _f = fill-batch-buf scratch seq 0 chunk in
+    let _p = push-batch-exact r scratch chunk in
+    batch-prod-loop r scratch (wrapping-add-u64 seq chunk)
+
+#[diverges]
+worker-batch-prod-one-m: I64 -> [IO, MVar] I64
+worker-batch-prod-one-m base =
+  let r = spsc-from-raw base in
+  let scratch-u = engine-dma-alloc 4096 4096 in
+  if eq-u64 scratch-u 0 then -300
+  else
+    let scratch = wrapping-u64-to-i64 scratch-u in
+    let _ = engine-thread-counters-reset () in
+    let _ = batch-prod-loop r scratch 0 in
+    let allocs = engine-thread-alloc-count () in
+    let rcs = engine-thread-atomic-rc-count () in
+    let _fr = engine-dma-free scratch-u 4096 in
+    if ne-u64 allocs 0 then -301
+    else if ne-u64 rcs 0 then -302
+    else 1000000
+
+verify-batch-buf: I64 -> U64 -> U64 -> U64 -> U64 -> [MVar] I64
+verify-batch-buf buf expected i n acc =
+  if ge-u64 i n then wrapping-u64-to-i64 acc
+  else
+    let addr = wrapping-add-i64 buf (wrapping-shl-i64 (wrapping-u64-to-i64 i) 6) in
+    let m = load-msg-envelope addr in
+    let want = wrapping-add-u64 expected i in
+    if ne-u64 m.msg-seq want then -310
+    else if ne-u64 m.msg-w0 (wrapping-add-u64 want 42) then -311
+    else verify-batch-buf buf expected (wrapping-add-u64 i 1) n (wrapping-add-u64 acc m.msg-seq)
+
+#[diverges]
+batch-cons-loop: SpscRing -> I64 -> U64 -> U64 -> [MVar] I64
+batch-cons-loop r scratch expected acc =
+  if ge-u64 expected total-one-m then wrapping-u64-to-i64 acc
+  else
+    let rem = wrapping-sub-u64 total-one-m expected in
+    let want = if lt-u64 rem 64 then rem else 64 in
+    let popped = spsc-try-pop-batch r scratch want in
+    if eq-u64 popped 0 then
+      let _ = cpu-pause () in
+      batch-cons-loop r scratch expected acc
+    else
+      let res = verify-batch-buf scratch expected 0 popped acc in
+      if lt-i64 res 0 then res
+      else batch-cons-loop r scratch (wrapping-add-u64 expected popped) (wrapping-i64-to-u64 res)
+
+#[diverges]
+worker-batch-cons-one-m: I64 -> [IO, MVar] I64
+worker-batch-cons-one-m base =
+  let r = spsc-from-raw base in
+  let scratch-u = engine-dma-alloc 4096 4096 in
+  if eq-u64 scratch-u 0 then -320
+  else
+    let scratch = wrapping-u64-to-i64 scratch-u in
+    let _ = engine-thread-counters-reset () in
+    let sum = batch-cons-loop r scratch 0 0 in
+    let allocs = engine-thread-alloc-count () in
+    let rcs = engine-thread-atomic-rc-count () in
+    let _fr = engine-dma-free scratch-u 4096 in
+    if lt-i64 sum 0 then sum
+    else if ne-u64 allocs 0 then -321
+    else if ne-u64 rcs 0 then -322
+    else sum
+
+foreign export ccall "ring_batch_prod_1m" worker-batch-prod-one-m: I64 -> [IO, MVar, Diverge] I64
+foreign export ccall "ring_batch_cons_1m" worker-batch-cons-one-m: I64 -> [IO, MVar, Diverge] I64
+
+-- =======================================================================
+-- Part C: Multi-Producer Disruptor (2 pinned producers -> 1 pinned consumer)
+--   Each producer claims 100,000 slots with `atomic-fetch-add-acqrel-i64`,
+--   writes `(producer_id, item_id, claimed_seq)` into the slot, and publishes.
+--   Consumer uses `SequenceBarrier` + `WaitAdaptivePark 32` to read all
+--   200,000 slots in strict sequence order `0..199,999`, verifying every
+--   sequence matches its slot, both producers delivered exact sums, and
+--   0 heap allocs / 0 atomic RC ops occurred!
+-- =======================================================================
+
+mp-per-prod: U64
+mp-per-prod = 100000
+
+mp-total: I64
+mp-total = 200000
+
+#[diverges]
+mp-prod-loop: Disruptor -> U32 -> U64 -> [MVar] Unit
+mp-prod-loop d pid i =
+  if ge-u64 i mp-per-prod then ()
+  else
+    let seq = disruptor-claim-seq-blocking d WaitBusySpin in
+    let addr = disruptor-slot-addr d seq in
+    let msg = MsgEnvelope pid 0 2 (wrapping-i64-to-u64 seq) i 0 0 0 0 0 in
+    let _w = store-msg-envelope addr msg in
+    let _p = disruptor-publish-seq d seq in
+    mp-prod-loop d pid (wrapping-add-u64 i 1)
+
+#[diverges]
+worker-mp-prod: I64 -> U32 -> [IO, MVar] I64
+worker-mp-prod base pid =
+  let d = disruptor-from-raw base in
+  let _ = engine-thread-counters-reset () in
+  let _ = mp-prod-loop d pid 0 in
+  let allocs = engine-thread-alloc-count () in
+  let rcs = engine-thread-atomic-rc-count () in
+  if ne-u64 allocs 0 then -400
+  else if ne-u64 rcs 0 then -401
+  else 100000
+
+#[diverges]
+worker-mp-prod-a: I64 -> [IO, MVar] I64
+worker-mp-prod-a base = worker-mp-prod base 1
+
+#[diverges]
+worker-mp-prod-b: I64 -> [IO, MVar] I64
+worker-mp-prod-b base = worker-mp-prod base 2
+
+mp-drain-range: Disruptor -> I64 -> I64 -> U64 -> U64 -> [MVar] I64
+mp-drain-range d cur hi sum-a sum-b =
+  if gt-i64 cur hi then
+    -- Pack combined verification checksum `(sum-a + sum-b)`
+    wrapping-u64-to-i64 (wrapping-add-u64 sum-a sum-b)
+  else
+    let m = disruptor-read-slot d cur in
+    if ne-u64 m.msg-seq (wrapping-i64-to-u64 cur) then -410
+    else if eq-u32 m.msg-kind 1 then
+      mp-drain-range d (wrapping-add-i64 cur 1) hi (wrapping-add-u64 sum-a m.msg-w0) sum-b
+    else if eq-u32 m.msg-kind 2 then
+      mp-drain-range d (wrapping-add-i64 cur 1) hi sum-a (wrapping-add-u64 sum-b m.msg-w0)
+    else -411
+
+#[diverges]
+mp-cons-loop: SequenceBarrier -> Disruptor -> WaitStrategy -> I64 -> U64 -> [MVar] I64
+mp-cons-loop bar d strat next-seq total-payload =
+  if ge-i64 next-seq mp-total then wrapping-u64-to-i64 total-payload
+  else
+    let avail = barrier-wait-for bar strat next-seq in
+    let last = if lt-i64 avail mp-total then avail else wrapping-sub-i64 mp-total 1 in
+    let delta = mp-drain-range d next-seq last 0 0 in
+    if lt-i64 delta 0 then delta
+    else
+      let _c = disruptor-commit-consumer d last in
+      mp-cons-loop bar d strat (wrapping-add-i64 last 1) (wrapping-add-u64 total-payload (wrapping-i64-to-u64 delta))
+
+#[diverges]
+worker-mp-cons: I64 -> [IO, MVar] I64
+worker-mp-cons base =
+  let d = disruptor-from-raw base in
+  let bar = barrier-new d Nil in
+  let strat = WaitAdaptivePark 32 in
+  let _ = engine-thread-counters-reset () in
+  let total = mp-cons-loop bar d strat 0 0 in
+  let allocs = engine-thread-alloc-count () in
+  let rcs = engine-thread-atomic-rc-count () in
+  if lt-i64 total 0 then total
+  else if ne-u64 allocs 0 then -420
+  else if ne-u64 rcs 0 then -421
+  else total
+
+foreign export ccall "ring_mp_prod_a" worker-mp-prod-a: I64 -> [IO, MVar, Diverge] I64
+foreign export ccall "ring_mp_prod_b" worker-mp-prod-b: I64 -> [IO, MVar, Diverge] I64
+foreign export ccall "ring_mp_cons" worker-mp-cons: I64 -> [IO, MVar, Diverge] I64
+
+-- Expected sum(0..999_999) = 499_999_500_000
+expected-sum-one-m: I64
+expected-sum-one-m = 499999500000
+
+-- Expected 2 * sum(0..99_999) = 2 * 4_999_950_000 = 9_999_900_000
+expected-mp-sum: I64
+expected-mp-sum = 9999900000
+
+main: [IO, MVar] Int
+main =
+  -- 1. Single-item 1M SPSC stress
+  case spsc-new 4096 of
+    None -> 1
+    Some r1 ->
+      let wp1 = engine-spawn-pinned (core-id 0) (wrapping-i64-to-u64 (getCloSpscProd ())) (spsc-base-addr r1) in
+      let wc1 = engine-spawn-pinned (core-id 1) (wrapping-i64-to-u64 (getCloSpscCons ())) (spsc-base-addr r1) in
+      let rp1 = engine-join wp1 in
+      let rc1 = engine-join wc1 in
+      let _f1 = spsc-destroy r1 in
+      if ne-i64 rp1 1000000 then 2
+      else if ne-i64 rc1 expected-sum-one-m then 3
+      else
+        -- 2. Batched 1M SPSC stress
+        case spsc-new 4096 of
+          None -> 4
+          Some r2 ->
+            let wp2 = engine-spawn-pinned (core-id 0) (wrapping-i64-to-u64 (getCloBatchProd ())) (spsc-base-addr r2) in
+            let wc2 = engine-spawn-pinned (core-id 1) (wrapping-i64-to-u64 (getCloBatchCons ())) (spsc-base-addr r2) in
+            let rp2 = engine-join wp2 in
+            let rc2 = engine-join wc2 in
+            let _f2 = spsc-destroy r2 in
+            if ne-i64 rp2 1000000 then 5
+            else if ne-i64 rc2 expected-sum-one-m then 6
+            else
+              -- 3. Multi-producer Disruptor stress (2 producers -> 1 consumer, WaitAdaptivePark)
+              case disruptor-new 4096 ProducerMulti of
+                None -> 7
+                Some d ->
+                  let wpa = engine-spawn-pinned (core-id 0) (wrapping-i64-to-u64 (getCloMpProdA ())) d.dis-base in
+                  let wpb = engine-spawn-pinned (core-id 1) (wrapping-i64-to-u64 (getCloMpProdB ())) d.dis-base in
+                  let wmc = engine-spawn-pinned (core-id 2) (wrapping-i64-to-u64 (getCloMpCons ())) d.dis-base in
+                  let rpa = engine-join wpa in
+                  let rpb = engine-join wpb in
+                  let rmc = engine-join wmc in
+                  let _fd = disruptor-destroy d in
+                  if ne-i64 rpa 100000 then 8
+                  else if ne-i64 rpb 100000 then 9
+                  else if ne-i64 rmc expected-mp-sum then 10
+                  else 0

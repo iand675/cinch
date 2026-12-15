@@ -1,0 +1,7 @@
+
+  f: Shape -> Int
+  f s = case s of
+    Circle r | r > 0 -> 1
+    Circle r -> 2
+    Square w | w > 9 -> 3
+    Square w -> 4

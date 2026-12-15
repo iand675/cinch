@@ -1,0 +1,41 @@
+
+import data/machine
+import net/aeron/protocol
+import net/aeron/transport
+
+#[no-alloc]
+probe-protocol-no-alloc: I64 -> I64 -> [MVar] U32
+probe-protocol-no-alloc buf pl =
+  let dh = aeron-data-header-make 16 aeron-flag-unfragmented 0 100 1 7 0 in
+  let n1 = aeron-encode-data-frame buf 256 dh pl 16 (eq-u32 0 0) in
+  let v1 = aeron-validate-data-frame buf n1 (eq-u32 0 0) in
+  let sm = aeron-sm-header-make 100 1 7 64 16384 999 in
+  let n2 = aeron-encode-sm buf 256 sm in
+  let nak = aeron-nak-header-make 100 1 7 64 128 in
+  let n3 = aeron-encode-nak buf 256 nak in
+  let stp = aeron-setup-header-make 100 1 7 7 65536 1408 in
+  let n4 = aeron-encode-setup buf 256 stp in
+  wrapping-add-u32 (wrapping-add-u32 n1 v1) (wrapping-add-u32 (wrapping-add-u32 n2 n3) n4)
+
+#[no-alloc]
+probe-transport-no-alloc: AeronPublication -> AeronSubscription -> I64 -> U32 -> U64 -> [MVar] U32
+probe-transport-no-alloc pub sub buf len now =
+  let _p = aeron-pub-offer pub buf len in
+  let tx = aeron-pub-poll-tx pub buf 2048 now in
+  let _rx = aeron-sub-on-datagram sub buf tx.tx-len now in
+  let pol = aeron-sub-poll sub buf 2048 in
+  let ctrl = aeron-sub-poll-control sub buf 256 now in
+  let _pc = aeron-pub-on-control pub buf ctrl.ctrl-len in
+  wrapping-add-u32 tx.tx-len pol.poll-len
+
+main: Int
+main =
+  let dh = aeron-data-header-make 0 aeron-flag-unfragmented 0 1 1 1 0 in
+  let sm = aeron-sm-header-make 1 1 1 0 4096 1 in
+  let nak = aeron-nak-header-make 1 1 1 0 64 in
+  let stp = aeron-setup-header-make 1 1 1 1 65536 1408 in
+  if eq-i32 dh.data-frame-length 32
+    && eq-i32 sm.sm-frame-length 36
+    && eq-i32 nak.nak-frame-length 28
+    && eq-i32 stp.setup-frame-length 32
+  then 0 else 1

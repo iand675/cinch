@@ -1,0 +1,11 @@
+{{common}}
+#[diverges]
+bad-letrec-lazy: forall (r: Region). Unit -> [Cancel r] Int
+bad-letrec-lazy _ =
+  letrec ~unused = (let _ = poll-cancel () in 0) in
+  bad-letrec-lazy ()
+
+main: [IO r] Int
+main = case timeout 10 (bad-letrec-lazy ()) of
+  None -> 0
+  Some x -> x

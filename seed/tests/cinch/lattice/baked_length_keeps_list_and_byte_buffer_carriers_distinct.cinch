@@ -1,0 +1,19 @@
+-- expect: run 0
+type TwoChars = { xs: List Char | length xs == 2 }
+type TwoBytes = { bs: Bytes | length bs == 2 }
+chars: List Char -> Option TwoChars
+chars xs = case decide (length xs == 2) of
+  Yes w -> Some (TwoChars xs w)
+  No _ -> None
+bytes: Bytes -> Option TwoBytes
+bytes bs = case decide (length bs == 2) of
+  Yes w -> Some (TwoBytes bs w)
+  No _ -> None
+main: Int
+main = case chars (Cons 'a' (Cons 'b' Nil)) of
+  None -> 1
+  Some xs -> case bytes (bytes-new 2) of
+    None -> 2
+    Some bs -> case decide (length (unrefine xs) == length (unrefine bs)) of
+      Yes _ -> 0
+      No _ -> 3

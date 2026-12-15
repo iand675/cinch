@@ -1,0 +1,5 @@
+
+  unsafe: forall region. Mut region Nat -> (y: Nat) -> Option (Fin 3)
+  unsafe m y = case decide (2 * copyOut m + (copyOut m * y) * 0 <= 5) of
+    Yes h -> let u = refSet m 9 in Some (Fin (copyOut m) (by { simp; omega }))
+    No _ -> None

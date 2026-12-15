@@ -1,0 +1,20 @@
+macro keep: forall a. Syntax -> Code a
+macro keep source = Syntax.capture source
+data Decoy
+  | Constructor: Bool -> Decoy
+maker: Bool
+maker = False
+stage family: Declarations
+stage family = quoteDecls where {
+  data Local
+    | Constructor: Int -> Local
+  maker: Int -> Local;
+  maker value = Constructor value;
+  result: Local;
+  result = keep!((maker 42: Local)) }
+generate do
+  emit (Syntax.renameDeclarations (sym-to-name 'Constructor) (sym-to-name 'Kept)
+    (Syntax.renameDeclarations (sym-to-name 'Local) (sym-to-name 'Actual)
+      (Syntax.renameDeclarations (sym-to-name 'maker) (sym-to-name 'build) family)))
+main: Int
+main = case result of Kept value -> value

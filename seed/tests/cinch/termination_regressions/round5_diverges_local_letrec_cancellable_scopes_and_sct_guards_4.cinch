@@ -1,0 +1,14 @@
+
+#[diverges]
+spin: Unit -> Int
+spin u = spin u
+
+bad: Runtime r => Unit -> [IO r, Async r, Cancel r] Result Int (Int, Int)
+bad _ = withScope (\sc ->
+  let f = \() -> Ok (spin ())
+  in let t1 = spawn sc f
+  in let t2 = spawn sc (\() -> Ok 0)
+  in joinAllOrCancel sc t1 t2)
+
+main: Int
+main = 0

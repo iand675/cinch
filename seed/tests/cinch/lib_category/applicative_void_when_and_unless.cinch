@@ -1,0 +1,32 @@
+check1: Int
+check1 = case void (Some (3: Int)) of
+  Some _ -> 0
+  None -> 1
+
+check2: Int
+check2 = case void (None: Option Int) of
+  None -> 0
+  Some _ -> 2
+
+check3: Int
+check3 = case when True (None: Option Unit) of
+  None -> 0
+  Some _ -> 4
+
+check4: Int
+check4 = case when False (None: Option Unit) of
+  Some _ -> 0
+  None -> 8
+
+check5: Int
+check5 = case unless True (None: Option Unit) of
+  Some _ -> 0
+  None -> 16
+
+check6: Int
+check6 = case unless False (None: Option Unit) of
+  None -> 0
+  Some _ -> 32
+
+main: Int
+main = check1 + check2 + check3 + check4 + check5 + check6

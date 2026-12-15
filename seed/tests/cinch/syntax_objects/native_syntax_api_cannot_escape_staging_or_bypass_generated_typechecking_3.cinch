@@ -1,0 +1,4 @@
+data SyntaxBinding a
+  | Forge: SyntaxBinding a
+main: Int
+main = 0

@@ -1,0 +1,8 @@
+-- expect: refuse "the obligation `NonZero d` needs"
+pos: Nat -> Nat -> Nat
+pos n d = case comparing (\v -> v) d 0 of
+  LT -> 0
+  _ -> nat-div n d
+
+main: Int
+main = 0

@@ -1,0 +1,14 @@
+
+
+import text/regex
+
+main: Int
+main =
+  let plain = regex-escape "abc" in
+  let dotted = regex-escape "a.b" in
+  let empty = regex-escape "" in
+  let c1 = plain == "abc" in
+  let c2 = dotted == "a\\.b" in
+  let c3 = nat-cmp (string-byte-length dotted) 4 == 0 in
+  let c4 = empty == empty-string in
+  if c1 then (if c2 then (if c3 then (if c4 then 0 else 4) else 3) else 2) else 1

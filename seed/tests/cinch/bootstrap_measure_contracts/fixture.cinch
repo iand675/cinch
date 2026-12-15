@@ -1,0 +1,19 @@
+module A
+  import algebra/arithmetic (InRange)
+  export width, cap, same-argument, previous
+  hidden: Nat -> InRange 1 4 Nat
+  hidden n = if n < 128 then 1 else 4
+  width: Nat -> InRange 1 4 Nat
+  width n = hidden n
+  cap: (hidden n <= 4) => (n: Nat) -> Nat
+  cap actual = actual
+  same-argument: (width a <= 2) => (a: Nat) -> (b: Nat) -> Nat
+  same-argument a b = b
+  previous: (n > 0) => (n: Nat) -> Nat
+  previous actual = actual - 1
+module Facade
+  import A (width as measure, cap, same-argument, previous)
+  export measure, cap, same-argument, previous
+module main
+  main: Int
+  main = 0

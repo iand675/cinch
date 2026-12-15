@@ -1,0 +1,7 @@
+import Left as L
+import Right as R
+import Facade
+pair: forall a. (left: L/Choice a, right: R/Choice a) => a -> a
+pair x = x
+main: Int
+main = 0

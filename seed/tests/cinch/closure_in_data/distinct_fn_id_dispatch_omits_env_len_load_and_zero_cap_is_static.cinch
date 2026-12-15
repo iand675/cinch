@@ -1,0 +1,14 @@
+pick-zero-cap: I64 -> (I64 -> I64)
+pick-zero-cap k =
+  if k == 0 then (\x -> wrapping-add-i64 x 1)
+  else (\x -> wrapping-add-i64 x 2)
+build-zero-ops: I64 -> List (I64 -> I64)
+build-zero-ops n =
+  if n == 0 then Nil
+  else Cons (pick-zero-cap (wrapping-sub-i64 n 1)) (build-zero-ops (wrapping-sub-i64 n 1))
+apply-all: List (I64 -> I64) -> I64 -> I64
+apply-all fs acc = case fs of
+  Nil -> acc
+  Cons f rest -> apply-all rest (f acc)
+main: Int
+main = int-from-i64 (apply-all (build-zero-ops 4) 35)

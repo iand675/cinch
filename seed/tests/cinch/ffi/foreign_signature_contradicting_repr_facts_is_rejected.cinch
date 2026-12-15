@@ -1,0 +1,5 @@
+
+data R = {
+  x: I32,
+}
+foreign import ccall "fix_take" take: R -> [Foreign Fix, IO] Unit

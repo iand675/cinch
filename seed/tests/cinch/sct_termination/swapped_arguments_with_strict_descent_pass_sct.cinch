@@ -1,0 +1,10 @@
+data Count
+  | Z: Count
+  | S: Count -> Count
+
+spec rot: Count -> Count -> Count
+rot Z y = y
+rot (S x) y = rot y x
+
+main: Int
+main = 42

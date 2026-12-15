@@ -1,0 +1,12 @@
+stage captureAs: forall a. ARGUMENT %aff -> Syntax -> Code a
+stage captureAs ignored source = Syntax.capture source
+stage buildDecls: forall a. ARGUMENT %aff -> Syntax -> Declarations
+stage buildDecls marker source =
+  let code = captureAs marker source in
+  quoteDecls where
+    main: Int
+    main = if $(code) then 42 else 0
+macro project: Syntax -> Declarations
+macro project source = buildDecls MARKER source
+generate do
+  emit (project!(True))

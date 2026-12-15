@@ -1,0 +1,17 @@
+import data/result
+import effect/arena
+
+data Handle
+  | Handle: Int -> Handle
+
+consume: (%1 h: Handle) -> Int
+consume h = case h of
+  Handle n -> n
+
+bad: (%1 h: Handle) -> Int
+bad h = case with-arena (\tok -> consume h) of
+  Ok v -> v
+  Err _ -> 0
+
+main: Int
+main = 0

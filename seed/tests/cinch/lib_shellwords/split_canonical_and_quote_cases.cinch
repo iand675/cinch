@@ -1,0 +1,26 @@
+  c1: Int
+  c1 = if ok-words (shellwords-split "foo bar\\ baz") (Cons "foo" (Cons "bar baz" Nil)) then 0 else 1
+
+  c2: Int
+  c2 = if ok-words (shellwords-split "three blind \"mice\"") (Cons "three" (Cons "blind" (Cons "mice" Nil))) then 0 else 2
+
+  c3: Int
+  c3 = if ok-words (shellwords-split "here are \"two words\"") (Cons "here" (Cons "are" (Cons "two words" Nil))) then 0 else 4
+
+  c4: Int
+  c4 = if ok-words (shellwords-split "ruby my_prog.rb | less") (Cons "ruby" (Cons "my_prog.rb" (Cons "|" (Cons "less" Nil)))) then 0 else 8
+
+  c5: Int
+  c5 = if ok-words (shellwords-split "one two 'three four'") (Cons "one" (Cons "two" (Cons "three four" Nil))) then 0 else 16
+
+  c6: Int
+  c6 = if ok-words (shellwords-split "a\"b\"c") (Cons "abc" Nil) then 0 else 32
+
+  c7: Int
+  c7 = if ok-words (shellwords-split "a\\ b c") (Cons "a b" (Cons "c" Nil)) then 0 else 64
+
+  c8: Int
+  c8 = if ok-words (shellwords-split "\"back\\`tick\"") (Cons "back`tick" Nil) then 0 else 128
+
+  main: Int
+  main = c1 + c2 + c3 + c4 + c5 + c6 + c7 + c8

@@ -1,0 +1,20 @@
+signature Score a
+  score: a -> I64
+  double-score: a -> I64
+
+instance Score_I64: Score I64
+  score x = wrapping-add-i64 x 1
+  double-score x = wrapping-add-i64 (score x) (score x)
+
+instance Score_Option a: (sa: Score a) => Score (Option a)
+  score opt = case opt of
+    None -> 0
+    Some v -> wrapping-add-i64 (score v) 10
+  double-score opt = wrapping-add-i64 (score opt) (score opt)
+
+#[inline(never)]
+compute: I64 -> I64
+compute x = double-score (Some x)
+
+main: Int
+main = int-from-i64 (compute 10)

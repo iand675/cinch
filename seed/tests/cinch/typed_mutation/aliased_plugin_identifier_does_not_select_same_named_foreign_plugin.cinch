@@ -1,0 +1,28 @@
+
+module First
+  import data/list
+  import effect/test/mutate
+  export choose
+  #[mutator]
+  choose: MutateCtx -> CoreExpr -> List Mutant
+  choose _ expression = case expression of
+    CIf _ _ yes _ -> [mutant "first defining plugin" yes]
+    _ -> []
+module Second
+  import data/list
+  import effect/test/mutate
+  export choose
+  #[mutator]
+  choose: MutateCtx -> CoreExpr -> List Mutant
+  choose _ expression = case expression of
+    CIf _ _ _ no -> [mutant "second defining plugin" no]
+    _ -> []
+module AliasTarget
+  import data/bool
+  import First as Chosen
+  import Second as Unchosen
+  #[check_mutations(mutators = [Chosen/choose])]
+  subject: Bool -> Int
+  subject condition = if condition then 1 else 0
+  main: Unit -> Int
+  main _ = 0

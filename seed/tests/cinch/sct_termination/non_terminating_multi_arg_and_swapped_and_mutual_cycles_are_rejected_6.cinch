@@ -1,0 +1,9 @@
+data Count
+  | Z: Count
+  | S: Count -> Count
+
+proof bad-proof: (m: Count) -> (n: Count) -> Eq 1 1
+bad-proof m n = bad-proof n m
+
+main: Int
+main = 0

@@ -1,0 +1,29 @@
+
+import data/option
+import data/list
+import function/combinators
+
+inc: Int -> Int
+inc x = x + 1
+
+double: Int -> Int
+double x = x * 2
+
+apply-both: (Int -> Int) -> (Int -> Int) -> Int -> Int
+apply-both f g x = ($) f (($) g x)
+
+main: Int
+main =
+  let
+    a = inc $ inc $ 40
+    b = inc $ case Some 41 of
+      Some n -> n
+      None -> 0
+    c = ($) inc 41
+    d = flip ($) 41 inc
+    e = apply-both inc double 20
+    fs = map (flip ($) 20) [inc, double]
+    f-ok = case fs of
+      [21, 40] -> True
+      _ -> False
+  in if a == 42 && b == 42 && c == 42 && d == 42 && e == 41 && f-ok then 0 else 1

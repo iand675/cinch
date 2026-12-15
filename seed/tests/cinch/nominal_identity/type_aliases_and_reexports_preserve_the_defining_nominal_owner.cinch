@@ -1,0 +1,12 @@
+module A
+  data Token
+    | AToken: Int -> Token
+module Facade
+  import A (Token as Public, AToken as Make)
+  export Public, Make
+module main
+  import Facade as F
+  read: F/Public -> Int
+  read (F/Make n) = n
+  main: Int
+  main = read (F/Make 42)

@@ -1,0 +1,5 @@
+
+duplicate: Nat {{multiplicity}} -> Nat
+duplicate value = let temporary = value in let alias = temporary in alias + alias
+main: Int
+main = 0

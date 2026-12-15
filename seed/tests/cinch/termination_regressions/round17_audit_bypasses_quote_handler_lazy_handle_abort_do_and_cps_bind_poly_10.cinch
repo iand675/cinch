@@ -1,0 +1,25 @@
+{{common}}
+#[diverges]
+safe-outer-before-handle: forall (r: Region). Unit -> [Cancel r] Int
+safe-outer-before-handle _ =
+  let _ = poll-cancel () in
+  let _ = handle (let _ = abort () in 0) with (handler Abort
+                                                return x -> x
+                                                abort _ resume _ -> 0) in
+  safe-outer-before-handle ()
+
+#[diverges]
+safe-outer-before-do: forall (r: Region). (seq: OptionSequencing) => Unit -> [Cancel r] Int
+safe-outer-before-do _ =
+  let _ = poll-cancel () in
+  let _ = (do
+    _ <- none-unit
+    pure ()) in
+  safe-outer-before-do ()
+
+main: [IO r] Int
+main =
+  let _ = timeout 10 (safe-outer-before-handle ()) in
+  case timeout 10 (safe-outer-before-do ()) of
+    None -> 0
+    Some x -> x

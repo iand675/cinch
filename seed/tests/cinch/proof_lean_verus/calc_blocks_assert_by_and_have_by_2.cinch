@@ -1,0 +1,6 @@
+
+  proof bad-calc: (x: Nat) -> x <= x + 1
+  bad-calc x = calc {
+    x <= x - 1 by omega;
+    _ <= x + 1 by omega
+  }

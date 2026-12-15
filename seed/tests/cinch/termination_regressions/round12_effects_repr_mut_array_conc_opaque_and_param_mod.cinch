@@ -1,0 +1,26 @@
+
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+data FnBox
+  | FnBoxOf: (Unit -> Unit) -> FnBox
+
+#[repr(niche)]
+data OptFnBox
+  | YesFnBox: FnBox -> OptFnBox
+  | NoFnBox: OptFnBox
+
+#[repr(unboxed)]
+data Wrap
+  | WrapOf: OptFnBox -> Wrap
+
+unwrap-fn: Wrap -> (Unit -> Unit)
+unwrap-fn (WrapOf o) = case o of
+  NoFnBox -> (\() -> ())
+  YesFnBox (FnBoxOf f) -> f
+
+main: [IO r] Int
+main =
+  let w = WrapOf (YesFnBox (FnBoxOf (\() -> spin ()))) in
+  with-background ((unwrap-fn w) ()) 0

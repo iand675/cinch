@@ -1,0 +1,13 @@
+
+refined-ops: (Finite x, Finite y, NonZero y) => (x: F64) -> (y: F64) -> F64
+refined-ops x y =
+  let a = add-f64 x y in
+  let b = sub-f64 x y in
+  let c = mul-f64 x y in
+  let d = div-f64 x y in
+  add-f64 (add-f64 a b) (add-f64 c d)
+
+main: Int
+main =
+  let r = refined-ops 6.0 2.0 in
+  if feq-f64 r 27.0 then 0 else 1

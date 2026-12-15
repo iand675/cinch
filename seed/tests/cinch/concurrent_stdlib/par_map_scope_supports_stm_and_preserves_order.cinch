@@ -1,0 +1,32 @@
+
+import effect/concurrent
+import effect/stm
+import effect/stm/tmap
+import data/list
+import data/result
+
+#[diverges]
+mk-tasks: TMap Nat Nat -> Nat -> Nat -> List ( [STM] Result LoadError Nat)
+mk-tasks tbl cur end =
+  if cur >= end then Nil
+  else Cons (\() ->
+    let _ = atomically (tmap-insert tbl cur (cur * 2)) in
+    Ok (cur * 2)) (mk-tasks tbl (cur + 1) end)
+
+check-doubled: Nat -> List Nat -> Bool
+check-doubled cur xs = case xs of
+  Nil -> cur == 32
+  Cons y rest -> if y == cur * 2 then check-doubled (cur + 1) rest else False
+
+#[diverges]
+run-par: forall r. TMap Nat Nat -> [Async r, Cancel r, STM] Result LoadError (List Nat)
+run-par tbl = par-map-scope (mk-tasks tbl 0 32)
+
+#[diverges]
+main: [Async r, Cancel r, STM] Int
+main = let tbl = tmap-new-io () in
+  case run-par tbl of
+    Err _ -> 1
+    Ok ys ->
+      let sz = atomically (tmap-size tbl) in
+      if sz == 32 && check-doubled 0 ys then 0 else 2

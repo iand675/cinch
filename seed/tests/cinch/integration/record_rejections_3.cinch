@@ -1,0 +1,8 @@
+
+data P = {
+  x: Int,
+  y: Int,
+}
+main: Int
+main = case P { x = 1, y = 2 } of
+  P { x = a } -> a

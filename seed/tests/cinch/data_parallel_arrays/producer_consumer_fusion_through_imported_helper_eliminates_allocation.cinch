@@ -1,0 +1,7 @@
+import data/core
+import data/array
+import data/array/compute
+export mul-vecs
+
+mul-vecs: Array F32 -> Array F32 -> Option (Array F32)
+mul-vecs a b = array-zip-binop-f32 a b 2

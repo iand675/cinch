@@ -4,6 +4,8 @@
 //! Every case runs the built CLI against `tests/fixtures/meta-cli/routes.cinch`
 //! and asserts on concrete output, including the error paths.
 
+mod common;
+
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::LazyLock;
@@ -16,16 +18,7 @@ static BASE_DIR: LazyLock<PathBuf> = LazyLock::new(|| {
     std::fs::create_dir_all(&dir).expect("create base dir");
     std::fs::write(
         dir.join("package.toml"),
-        r#"schema = 2
-name = "cinch/stdlib"
-version = "0.1.0"
-
-[[modules]]
-name = "prelude"
-path = "prelude.cinch"
-facade = true
-exposed = true
-"#,
+        common::cinch_corpus::source("meta_cli", "case"),
     )
     .unwrap();
     std::fs::write(dir.join("prelude.cinch"), "export id-base\nid-base: a -> a\nid-base x = x\n")
@@ -59,14 +52,7 @@ fn project_with(module_file: &str) -> PathBuf {
     std::fs::copy(src.join(module_file), dir.join(module_file)).expect("copy fixture");
     std::fs::write(
         dir.join("package.toml"),
-        format!(
-            r#"schema = 2
-name = "acme/meta-cli-fixture"
-version = "0.1.0"
-prelude = "none"
-modules = [ {{ path = "{module_file}", name = "Main", exposed = true }} ]
-"#
-        ),
+        common::cinch_corpus::fill(&common::cinch_corpus::source("meta_cli", "project_with"), &[("module_file", &(module_file).to_string())]),
     )
     .unwrap();
     dir
@@ -374,11 +360,7 @@ fn git_project(base_source: &str, head_source: &str) -> PathBuf {
     git(&["init", "-q", "."]);
     std::fs::write(
         dir.join("package.toml"),
-        r#"schema = 2
-name = "acme/meta-diff-fixture"
-version = "0.1.0"
-modules = [ { path = "routes.cinch", name = "Main", exposed = true } ]
-"#,
+        common::cinch_corpus::source("meta_cli", "git_project"),
     )
     .unwrap();
     let commit = |source: &str, message: &str| {

@@ -1,0 +1,12 @@
+
+prim probe: U32 -> U32
+  unsafe asm {
+    linuxmarker
+  } when os linux
+  unsafe asm {
+    darwinmarker
+  } when os darwin
+
+main: Int
+main =
+  if probe 3 == 0 then 0 else 0

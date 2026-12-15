@@ -1,0 +1,12 @@
+
+import data/array
+import data/nat
+
+total: Array Nat -> Nat
+total a = array-length a
+
+table: Array Nat -> Nat
+table a = array-length (parTabulate 1 (\i -> total a))
+
+main: Int
+main = if table (array-replicate 3 7) == 1 then 0 else 1

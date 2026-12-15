@@ -1,0 +1,151 @@
+
+import data/bool
+import data/bytes
+import data/core
+import data/machine
+import data/nat
+import data/option
+import data/result
+import data/string
+import engine/reactor/darwin
+import engine/types
+import net/http/client
+import net/http/client/policy
+import net/http/router
+import net/http/server
+import net/http/types
+import net/http/web-socket/frame
+import prim/atomic
+
+foreign import ccall "usleep" c-usleep: U32 -> [IO] I32
+
+copy-str-dma: String -> I64 -> [MVar] U32
+copy-str-dma s dst =
+  let b = string-to-bytes s in
+  let n = bytes-len b in
+  let _ = copy-bytes-loop b 0 dst n in
+  wrapping-i64-to-u32 (bytes-len-i64 b)
+
+copy-bytes-loop: Bytes -> Nat -> I64 -> Nat -> [MVar] Unit
+copy-bytes-loop b i dst n =
+  if i >= n then ()
+  else if i < bytes-len b then
+    let _ = raw-store-u8 (wrapping-add-i64 dst (nat-to-i64 i)) (bytes-get-u8 b i) in
+    copy-bytes-loop b (i + 1) dst n
+  else ()
+
+dma-eq-str: I64 -> U32 -> String -> [MVar] Bool
+dma-eq-str addr len s =
+  let b = string-to-bytes s in
+  let n32 = wrapping-i64-to-u32 (bytes-len-i64 b) in
+  if ne-u32 len n32 then False
+  else dma-eq-bytes addr b 0 (bytes-len b)
+
+dma-eq-bytes: I64 -> Bytes -> Nat -> Nat -> [MVar] Bool
+dma-eq-bytes addr b i n =
+  if i >= n then True
+  else if i < bytes-len b then
+    if ne-u8 (raw-load-u8 (wrapping-add-i64 addr (nat-to-i64 i))) (bytes-get-u8 b i) then False
+    else dma-eq-bytes addr b (i + 1) n
+  else False
+
+recv-loop: HttpServer -> Fd -> I64 -> U32 -> U32 -> U32 -> U32 -> [IO, MVar] U32
+recv-loop srv fd dst cur cap min-bytes tries =
+  if ge-u32 cur min-bytes || eq-u32 tries 0 then cur
+  else
+    let _tk = http-server-worker-tick srv 0 0 in
+    let nr = darwin-recv-dma fd (wrapping-add-i64 dst (u32-to-i64 cur)) (saturating-sub-u32 cap cur) in
+    if gt-i32 nr 0 then
+      recv-loop srv fd dst (wrapping-add-u32 cur (wrapping-i32-to-u32 nr)) cap min-bytes tries
+    else
+      let _sl = c-usleep 400 in
+      recv-loop srv fd dst cur cap min-bytes (wrapping-sub-u32 tries 1)
+
+send-all: HttpServer -> Fd -> I64 -> U32 -> U32 -> U32 -> [IO, MVar] Bool
+send-all srv fd src off len tries =
+  if ge-u32 off len then True
+  else if eq-u32 tries 0 then False
+  else
+    let _tk = http-server-worker-tick srv 0 0 in
+    let nw = darwin-send-dma fd (wrapping-add-i64 src (u32-to-i64 off)) (wrapping-sub-u32 len off) in
+    if gt-i32 nw 0 then
+      send-all srv fd src (wrapping-add-u32 off (wrapping-i32-to-u32 nw)) len tries
+    else
+      let _sl = c-usleep 400 in
+      send-all srv fd src off len (wrapping-sub-u32 tries 1)
+
+main: [IO, MVar] Int
+main =
+  let b0 = router-builder-new () in
+  case router-add b0 route-method-get "/ws" 1 of
+    Err _ -> 10
+    Ok b1 -> case router-freeze b1 of
+      Err _ -> 11
+      Ok router ->
+        case http-server-new (http-server-config-default ()) router of
+          Err _ ->
+            let _fr = router-destroy router in
+            12
+          Ok srv ->
+            let _r1 = http-server-bind-ws-route srv 1 0 in
+            let port = http-server-port srv in
+            let ccfg = http-client-config-with-ssrf (ssrf-policy-allow-loopback ()) (http-client-config-default ()) in
+            case http-client-new ccfg of
+              Err _ ->
+                let _fs = http-server-destroy srv in
+                let _fr = router-destroy router in
+                13
+              Ok hc ->
+                let slab = engine-dma-alloc 16384 4096 in
+                let base = wrapping-u64-to-i64 slab in
+                let path-buf = base in
+                let path-len = copy-str-dma "/ws" path-buf in
+                let bad-path = wrapping-add-i64 base 32 in
+                let bad-plen = copy-str-dma "/ws\r\nX-Inject: 1" bad-path in
+                let host-buf = wrapping-add-i64 base 64 in
+                let host-len = copy-str-dma "localhost" host-buf in
+                let key-buf = wrapping-add-i64 base 128 in
+                let key-len = copy-str-dma "dGhlIHNhbXBsZSBub25jZQ==" key-buf in
+                let tx-buf = wrapping-add-i64 base 512 in
+                let rx-buf = wrapping-add-i64 base 4096 in
+                let msg-buf = wrapping-add-i64 base 8192 in
+                let bad-resp = wrapping-add-i64 base 12288 in
+
+                -- 1. Injection guard on upgrade builder must reject CRLF in path
+                let bad-u = http-client-ws-build-upgrade-dma tx-buf 0 1024 bad-path bad-plen host-buf host-len port key-buf key-len in
+                let ok-inj = gt-u32 bad-u 1024 in
+
+                -- 2. Tampered Sec-WebSocket-Accept must be rejected
+                let bad-rlen = copy-str-dma "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: AAAAAAAAAAAAAAAAAAAAAAAAAAA=\r\n\r\n" bad-resp in
+                let ok-tamper-rej = not (http-client-ws-verify-accept hc bad-resp bad-rlen key-buf key-len) in
+
+                -- 3. Live RFC 6455 handshake + SIMD masked frame roundtrip against Net.Http.Server
+                let ok-live = (
+                  case darwin-tcp-connect-nonblock ipv4-loopback port of
+                    Err _ -> False
+                    Ok cfd ->
+                      let ulen = http-client-ws-build-upgrade-dma tx-buf 0 1024 path-buf path-len host-buf host-len port key-buf key-len in
+                      let _sd1 = send-all srv cfd tx-buf 0 ulen 60 in
+                      let got1 = recv-loop srv cfd rx-buf 0 4096 129 100 in
+                      let accept-ok = http-client-ws-verify-accept hc rx-buf got1 key-buf key-len in
+                      -- Send client masked frame using Engine.Simd.Mask via http-client-ws-mask-frame-dma
+                      let mlen = copy-str-dma "cinch-ws-client-simd-ok" msg-buf in
+                      let flen = http-client-ws-mask-frame-dma tx-buf 1024 True ws-op-text 0xCAFEBABE msg-buf mlen in
+                      let _sd2 = send-all srv cfd tx-buf 0 flen 60 in
+                      let got2 = recv-loop srv cfd rx-buf 0 4096 (wrapping-add-u32 mlen 2) 100 in
+                      let _cl = darwin-close-fd cfd in
+                      let ps = ws-parser-init-client ws-default-max-frame-size in
+                      let fr = http-client-ws-decode-server-frame-dma ps rx-buf 0 got2 in
+                      accept-ok
+                        && eq-u8 fr.wfr-status ws-parse-ok
+                        && eq-u8 fr.wfr-opcode ws-op-text
+                        && dma-eq-str (wrapping-add-i64 rx-buf (u32-to-i64 fr.wfr-payload-off)) fr.wfr-payload-len "cinch-ws-client-simd-ok") in
+
+                let _fsb = engine-dma-free slab 16384 in
+                let _fhc = http-client-destroy hc in
+                let _fsrv = http-server-destroy srv in
+                let _frot = router-destroy router in
+                if not ok-inj then 20
+                else if not ok-tamper-rej then 21
+                else if not ok-live then 22
+                else 0

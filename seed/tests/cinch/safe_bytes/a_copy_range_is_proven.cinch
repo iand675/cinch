@@ -1,0 +1,23 @@
+-- expect: run 0
+-- `bytes-new` gives `bytes-len out == bytes-len a + bytes-len b`, so
+-- both pieces land inside `out`.
+join: Bytes -> Bytes -> Bytes
+join a b =
+  let out = bytes-new (bytes-len a + bytes-len b) in
+  let u = bytes-copy-range out a 0 0 (bytes-len a) in
+  let v = bytes-copy-range out b (bytes-len a) 0 (bytes-len b) in
+  out
+
+-- A guarded prefix copy.
+prefix: Bytes -> Bytes -> Nat -> Unit
+prefix dst src n =
+  if n <= bytes-len dst && n <= bytes-len src then bytes-copy-range dst src 0 0 n else ()
+
+main: Int
+main =
+  let a = bytes-new 2 in
+  let b = bytes-new 3 in
+  let u = bytes-set b 2 9 in
+  let j = join a b in
+  let v = prefix a b 9 in
+  if bytes-len j == 5 && bytes-get j 4 == 9 then 0 else 1

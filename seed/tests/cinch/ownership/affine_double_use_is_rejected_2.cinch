@@ -1,0 +1,6 @@
+
+atMost: Bool -> Nat %aff -> Nat
+atMost b x = if b then x else 0
+
+main: Int
+main = if atMost True 3 == 3 then 0 else 1

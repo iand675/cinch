@@ -1,0 +1,7 @@
+
+f: String -> Int
+f s = case s of
+  "ab" -> 7
+  _ -> 2
+main: Int
+main = f (string-concat "a" "b") + f "a"

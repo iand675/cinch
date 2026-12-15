@@ -1,0 +1,4 @@
+import Classy
+import Use
+main: Int
+main = if ticket-value (bump-ticket (Ticket 41)) == 42 then 0 else 1

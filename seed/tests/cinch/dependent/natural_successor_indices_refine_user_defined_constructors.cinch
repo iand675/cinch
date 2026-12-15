@@ -1,0 +1,13 @@
+
+data Chain (n: Nat)
+  | Empty: Chain 0
+  | Step: forall (k: Nat). Chain k -> Chain (k + 1)
+
+empty: Chain 0 -> Int
+empty chain = case chain of Empty -> 42
+
+one: Chain 1 -> Int
+one chain = case chain of Step tail -> empty tail
+
+main: Int
+main = one (Step Empty)

@@ -68,13 +68,7 @@ fn group_mark(name: &str, src: &str, member: &str) -> String {
 /// lowering's own word, `marked`.
 #[test]
 fn self_tail_recursion_runs_a_million_deep_in_constant_stack() {
-    let src = r#"
-sum-to: Int -> Int -> Int
-sum-to acc n = if n == 0 then acc else sum-to (acc + n) (n - 1)
-
-main: Int
-main = if sum-to 0 1000000 == 500000500000 then 0 else 1
-"#;
+    let src = common::cinch_corpus::source("tail_calls", "self_tail_recursion_runs_a_million_deep_in_constant_stack");
     expect_ok("self-tail-1m", src, 0);
     assert_eq!(
         group_mark("self-tail-1m", src, "Main.sum-to"),
@@ -88,16 +82,7 @@ main = if sum-to 0 1000000 == 500000500000 then 0 else 1
 /// case and the group's tail mark is `marked`.
 #[test]
 fn mutual_tail_recursion_runs_a_million_deep_in_constant_stack() {
-    let src = r#"
-ping: Int -> Int
-ping n = if n == 0 then 0 else pong (n - 1)
-
-pong: Int -> Int
-pong n = if n == 0 then 1 else ping (n - 1)
-
-main: Int
-main = if ping 1000001 == 1 then 0 else 1
-"#;
+    let src = common::cinch_corpus::source("tail_calls", "mutual_tail_recursion_runs_a_million_deep_in_constant_stack");
     expect_ok("mutual-tail-1m", src, 0);
     assert_eq!(
         group_mark("mutual-tail-1m", src, "Main.ping"),
@@ -113,16 +98,7 @@ main = if ping 1000001 == 1 then 0 else 1
 /// `Text.Lex`'s layout loop, whose depth is the token count.
 #[test]
 fn mixed_arity_mutual_tail_recursion_runs_a_million_deep_in_constant_stack() {
-    let src = r#"
-walk: Int -> Int -> Int
-walk n acc = if n == 0 then acc else step (n - 1)
-
-step: Int -> Int
-step n = if n == 0 then 7 else walk n 0
-
-main: Int
-main = if walk 1000001 5 == 7 then 0 else 1
-"#;
+    let src = common::cinch_corpus::source("tail_calls", "mixed_arity_mutual_tail_recursion_runs_a_million_deep_in_constant_stack");
     expect_ok("mixed-arity-tail-1m", src, 0);
     assert_eq!(
         group_mark("mixed-arity-tail-1m", src, "Main.step"),
@@ -138,13 +114,7 @@ main = if walk 1000001 5 == 7 then 0 else 1
 /// run here would mean the tests above proved nothing about depth.
 #[test]
 fn deep_recursion_without_a_tail_call_exhausts_the_stack() {
-    let src = r#"
-deep: Int -> Int
-deep n = if n == 0 then 0 else 1 + deep (n - 1)
-
-main: Int
-main = if deep 1000000 == 1000000 then 0 else 1
-"#;
+    let src = common::cinch_corpus::source("tail_calls", "deep_recursion_without_a_tail_call_exhausts_the_stack");
     match run_on_8mib("deep-recursion-control", src) {
         Some(0) => panic!(
             "deep-recursion-control: the non-tail descent ran 1,000,000 deep to completion: \
@@ -204,32 +174,6 @@ fn saved_partial_arguments_keep_their_original_strict_position() {
 /// a shared input must survive a map and when an owned input can be reused.
 #[test]
 fn trmc_source_build_and_map_preserve_stack_and_shared_inputs() {
-    let source = r#"
-data Chain
-  | End: Chain
-  | Link: Nat -> Chain -> Chain
-
-build: Nat -> Chain
-build n = if n == 0 then End else Link n (build (n - 1))
-
-bump: Chain -> Chain
-bump xs = case xs of
-  End -> End
-  Link x rest -> Link (x + 1) (bump rest)
-
-total: Chain -> Nat -> Nat
-total xs acc = case xs of
-  End -> acc
-  Link x rest -> total rest (acc + x)
-
-main: Int
-main =
-  let xs = build 500000 in
-  let ys = bump xs in
-  if total xs 0 == 125000250000
-      && total ys 0 == 125000750000
-      && total (bump (build 500000)) 0 == 125000750000
-  then 0 else 1
-"#;
+    let source = common::cinch_corpus::source("tail_calls", "trmc_source_build_and_map_preserve_stack_and_shared_inputs");
     expect_ok("trmc-source-shared-and-owned", source, 0);
 }

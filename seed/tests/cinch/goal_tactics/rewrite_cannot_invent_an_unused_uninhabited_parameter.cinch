@@ -1,0 +1,7 @@
+
+  data Empty
+  proof vacuous: (never: Empty) -> (x: Nat) -> (y: Nat) -> Eq x y
+  vacuous never x y = case never of {}
+
+  proof invented: (x: Nat) -> (y: Nat) -> Eq x y
+  invented x y = by simp [vacuous]

@@ -1,0 +1,4 @@
+empty?: List Int -> Bool
+empty? xs = case xs of Nil -> True; Cons _ _ -> False
+main: Int
+main = 0

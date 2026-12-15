@@ -1,0 +1,6 @@
+
+import data/bool
+subject: Bool -> Int
+subject condition = if condition then 1 else 0
+main: Unit -> Int
+main _ = 0

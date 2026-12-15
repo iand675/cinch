@@ -1,0 +1,12 @@
+
+import data/machine
+
+bad-ws-pack-b0: U8 -> U8 -> U8
+bad-ws-pack-b0 fin opcode =
+  bit-or-u8 (wrapping-shl-u8 (bit-and-u8 fin 1) 6) (bit-and-u8 opcode 15)
+
+proof bad-ws-fin: (fin: U8) -> (op: U8) -> (h1: Eq (le-u8 fin 1) True) -> (h2: Eq (lt-u8 op 16) True) -> Eq (wrapping-shr-u8 (bad-ws-pack-b0 fin op) 7) fin
+bad-ws-fin fin op h1 h2 = by bv_decide
+
+main: Int
+main = 0

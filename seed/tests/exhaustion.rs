@@ -45,15 +45,14 @@ fn assert_exhausted(out: &Output, line: &str) {
 }
 
 /// Non-tail recursion: each call keeps its frame while `1 + _` waits.
-const DEEP: &str = r#"
-  deep: Int -> Int
-  deep n = if n == 0 then 0 else 1 + deep (n - 1)
-"#;
+fn deep_src() -> &'static str {
+    common::cinch_corpus::source("exhaustion", "deep")
+}
 
 fn deep_main(depth: &str) -> String {
     format!(
         "{DEEP}\n  main: Int\n  main = if deep {depth} == {depth} then 0 else 1\n"
-    )
+    , DEEP = deep_src())
 }
 
 #[test]
@@ -90,22 +89,7 @@ fn deep_recursion_inside_a_task_exits_exhausted_stack() {
     // task is a fiber: the fault is recognised on whichever thread is
     // running it, a worker by default and the program's own thread when
     // the budget is one thread.
-    let src = format!(
-        r#"
-{DEEP}
-  #[diverges]
-  work: forall r. [Async r, Cancel r] Result LoadError Int
-  work = withScope $ \s -> do
-    h <- spawn s (\() -> Ok (deep 1000000000000))
-    joinAllOrCancel s h
-
-  #[diverges]
-  main: [Async r, Cancel r] Int
-  main = case work () of
-    Ok n -> 0
-    Err e -> 2
-"#
-    );
+    let src = common::cinch_corpus::fill(&common::cinch_corpus::source("exhaustion", "deep_recursion_inside_a_task_exits_exhausted_stack"), &[("DEEP", &(deep_src()).to_string())]);
     let (dir, exe) = built("exh_task", &src);
     let out = run_with(&exe, &[]);
     assert_exhausted(&out, "cinch: exhausted: stack");
@@ -116,15 +100,7 @@ fn deep_recursion_inside_a_task_exits_exhausted_stack() {
 
 #[test]
 fn unbounded_allocation_exits_exhausted_heap() {
-    let src = r#"
-import data/list
-
-grow: Int -> List Int -> Int
-grow n acc = grow (n + 1) (Cons n acc)
-
-main: Unit -> Int
-main u = grow 0 Nil
-"#;
+    let src = common::cinch_corpus::source("exhaustion", "unbounded_allocation_exits_exhausted_heap");
     let (dir, exe) = built("exh_heap", src);
     let out = run_with(&exe, &[("CINCH_HEAP_LIMIT", "32M")]);
     let stderr = String::from_utf8_lossy(&out.stderr);

@@ -1,0 +1,13 @@
+import data/array/nd
+import data/core
+import data/nat
+
+-- Extend open type family `AccumType` from another module!
+type instance AccumType Int = Int
+
+-- Extend open data family across module boundaries!
+data family Boxed a
+data instance Boxed Int
+  | BoxInt: Int -> Boxed Int
+
+export Boxed, BoxInt

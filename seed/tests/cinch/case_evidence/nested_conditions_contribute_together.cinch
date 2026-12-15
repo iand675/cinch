@@ -1,0 +1,3 @@
+
+  both: Nat -> Nat -> Nat
+  both i n = if i < n then (if i < 4 then below i n + small i else 0) else 0

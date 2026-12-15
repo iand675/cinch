@@ -1,0 +1,12 @@
+module Library
+  export outer
+  macro inner: Syntax -> Code Int
+  macro inner arg = [| $(arg) |]
+  macro outer: Syntax -> Code Int
+  macro outer ignored = inner!(missing)
+module main
+  import Library (outer)
+  missing: Int
+  missing = 42
+  main: Int
+  main = outer!(0)

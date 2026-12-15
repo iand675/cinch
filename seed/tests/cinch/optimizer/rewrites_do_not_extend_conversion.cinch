@@ -1,0 +1,9 @@
+
+{{EAGER_LIB}}
+  rewrite mapMap forall (f: U32 -> U32) (g: U32 -> U32) (xs: List U32). where
+    match mapL f (mapL g xs)
+    replace mapLC f g xs
+    justify OptLaws.mapPair f g xs
+
+  bogus: (f: U32 -> U32) -> (g: U32 -> U32) -> (xs: List U32) -> Eq (mapL f (mapL g xs)) (mapLC f g xs)
+  bogus f g xs = refl

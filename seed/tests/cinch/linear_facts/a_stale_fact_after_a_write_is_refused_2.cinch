@@ -1,0 +1,3 @@
+
+  probe: forall region. Mut region Nat -> Nat -> Nat
+  probe m n = if copyOut m < n then upto (copyOut m + 1) n else 0

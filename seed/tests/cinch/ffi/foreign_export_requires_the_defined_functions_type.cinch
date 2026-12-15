@@ -1,0 +1,4 @@
+
+identity: I32 -> I32
+identity x = x
+foreign export ccall "fix_identity" identity: I64 -> I64

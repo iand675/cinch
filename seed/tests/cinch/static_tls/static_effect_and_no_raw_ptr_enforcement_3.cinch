@@ -1,0 +1,8 @@
+-- expect: refuse "ThreadAffine" "parallel" "effect"
+#[thread_local]
+static t: U64
+
+bad: [ThreadAffine] Int
+bad =
+  let pair = parBoth (\() -> let _ = t () in 1) (\() -> 2) in
+  case pair of (a, b) -> a + b

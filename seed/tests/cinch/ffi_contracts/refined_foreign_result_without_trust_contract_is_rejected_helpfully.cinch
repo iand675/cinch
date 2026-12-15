@@ -1,0 +1,7 @@
+
+#[diverges]
+foreign import ccall "cinch_clock_monotonic_ns" mono-ns: () -> [Foreign Lib] InRange 0 9223372036854775807 I64
+
+#[diverges]
+main: [Foreign Lib] Int
+main = if unrefine (mono-ns ()) >= 0 then 0 else 1

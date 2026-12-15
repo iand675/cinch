@@ -1,0 +1,6 @@
+
+badForce: forall k. Later k Nat -> Nat
+badForce lx = forceClock lx
+
+main: Int
+main = 0

@@ -1,0 +1,8 @@
+stage answerCode: Code Int
+stage answerCode = let binding = Syntax.newBinding (sym-to-name 'answer) in Syntax.letIn binding [| 42 |] (Syntax.reference binding)
+generate do
+  emit (quoteDecls where
+    answer: Int
+    answer = $(answerCode))
+main: Int
+main = answer

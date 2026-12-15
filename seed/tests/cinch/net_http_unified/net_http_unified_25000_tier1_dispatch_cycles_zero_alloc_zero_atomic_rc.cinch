@@ -1,0 +1,153 @@
+
+import data/bool
+import data/bytes
+import data/core
+import data/machine
+import data/nat
+import data/option
+import data/result
+import data/string
+import engine/types
+import net/http/hpack/codec
+import net/http/router
+import net/http/server
+import net/http/types
+import net/http/v1/conn
+import net/http/v2/conn
+import net/http/v2/frame
+import net/http/v2/stream
+import net/http/v3/conn
+import prim/atomic
+
+copy-str-dma: String -> I64 -> [MVar] U32
+copy-str-dma s dst =
+  let b = string-to-bytes s in
+  let n = bytes-len b in
+  let _ = copy-bytes-loop b 0 dst n in
+  wrapping-i64-to-u32 (bytes-len-i64 b)
+
+copy-bytes-loop: Bytes -> Nat -> I64 -> Nat -> [MVar] Unit
+copy-bytes-loop b i dst n =
+  if i >= n then ()
+  else if i < bytes-len b then
+    let _ = raw-store-u8 (wrapping-add-i64 dst (nat-to-i64 i)) (bytes-get-u8 b i) in
+    copy-bytes-loop b (i + 1) dst n
+  else ()
+
+-- Build a single H2 GET /plaintext HEADERS frame with stream-id `sid` directly in DMA (`#[no-alloc]`).
+#[no-alloc]
+write-h2-get-frame: I64 -> U32 -> I64 -> U32 -> [MVar] U32
+write-h2-get-frame dst sid path-addr path-len =
+  let hstart = h2-frame-header-len in
+  let r1 = hpack-encode-indexed dst hstart 256 2 in -- :method GET
+  let r2 = hpack-encode-indexed dst r1.hw-next-pos 256 6 in -- :scheme http
+  let r3 = hpack-encode-int-raw dst r2.hw-next-pos 256 4 0 4 in -- :path literal
+  let r4 = hpack-encode-int-raw dst r3.hw-next-pos 256 7 0 (u32-to-u64 path-len) in
+  let _cp = copy-dma-raw (wrapping-add-i64 dst (u32-to-i64 r4.hw-next-pos)) path-addr path-len in
+  let hend = wrapping-add-u32 r4.hw-next-pos path-len in
+  let hlen = wrapping-sub-u32 hend hstart in
+  let _fh = h2-frame-write-headroom-raw (wrapping-add-i64 dst (u32-to-i64 hstart)) h2-frame-headers (bit-or-u8 h2-flag-end-headers h2-flag-end-stream) sid hlen in
+  hend
+
+#[no-alloc]
+copy-dma-raw: I64 -> I64 -> U32 -> [MVar] Unit
+copy-dma-raw dst src rem =
+  if eq-u32 rem 0 then ()
+  else
+    let _ = raw-store-u8 dst (raw-load-u8 src) in
+    copy-dma-raw (wrapping-add-i64 dst 1) (wrapping-add-i64 src 1) (wrapping-sub-u32 rem 1)
+
+-- Steady-state #[no-alloc] loop executing 25,000 unified Tier-1 dispatch cycles
+-- covering HTTP/1.1 + HTTP/2 + HTTP/3 routing and response serialization!
+#[no-alloc]
+tier1-bench-loop: HttpServer -> H2Conn -> H3Conn
+  -> I64 -> I64 -> U32 -> I64 -> I64
+  -> I64 -> I64 -> U32
+  -> I64 -> U32
+  -> I64
+  -> U32 -> U32 -> U64 -> [MVar] U64
+tier1-bench-loop srv h2 h3 h1-slot h1-rx h1-rx-len hdrs rv h2-rx path-addr path-len h3-rx h3-rx-len tx i n acc =
+  if ge-u32 i n then acc
+  else
+    -- 1. HTTP/1.1 Tier-1 parse + route + Date + Alt-Svc + serialize
+    let _hi = h1-conn-slot-init h1-slot 16 in
+    let w1 = http-server-dispatch-h1-dma srv h1-slot h1-rx 0 h1-rx-len hdrs rv tx 0 2048 in
+    -- 2. HTTP/2 Tier-1 frame feed + HPACK decode + route + HEADERS+DATA encode
+    let sid2 = wrapping-add-u32 (wrapping-shl-u32 i 1) 1 in
+    let f2-len = write-h2-get-frame h2-rx sid2 path-addr path-len in
+    let fr2 = http-server-dispatch-h2-dma srv h2 h2-rx 0 f2-len tx 0 2048 in
+    -- 3. HTTP/3 Tier-1 frame feed + QPACK decode + route + zero-HOL HEADERS+DATA encode
+    let sid3 = wrapping-shl-u64 (u32-to-u64 i) 2 in
+    let w3 = http-server-dispatch-h3-dma srv h3 sid3 h3-rx h3-rx-len 1 tx 0 2048 in
+    let step-sum = wrapping-add-u64 (u32-to-u64 w1) (wrapping-add-u64 (u32-to-u64 fr2.fr-tx-pos) (u32-to-u64 w3)) in
+    tier1-bench-loop srv h2 h3 h1-slot h1-rx h1-rx-len hdrs rv h2-rx path-addr path-len h3-rx h3-rx-len tx (wrapping-add-u32 i 1) n (wrapping-add-u64 acc step-sum)
+
+main: [IO, MVar] Int
+main =
+  let b0 = router-builder-new () in
+  case router-add b0 route-method-get "/plaintext" 1 of
+    Err _ -> 10
+    Ok b1 -> case router-add b1 route-method-get "/users/:id" 2 of
+      Err _ -> 11
+      Ok b2 -> case router-freeze b2 of
+        Err _ -> 12
+        Ok router ->
+          let cfg = http-server-config-with-port 8443 (http-server-config-default ()) in
+          case http-server-new-embedded cfg router of
+            Err _ ->
+              let _fr = router-destroy router in
+              13
+            Ok srv ->
+              let _r1 = http-server-bind-inline-route srv 1 200 "text/plain" "Hello, World!" in
+              let _r2 = http-server-bind-param-route srv 2 200 "text/plain" "user:" "" in
+              let _rc = http-server-refresh-clock srv 1795800000 in
+              let h2 = h2-conn-new h2-role-server 16 in
+              case h3-conn-new h3-role-server of
+                None ->
+                  let _fh2 = h2-conn-destroy h2 in
+                  let _fs = http-server-destroy srv in
+                  let _fr = router-destroy router in
+                  14
+                Some h3 ->
+                  let slab = engine-dma-alloc 32768 4096 in
+                  let base = wrapping-u64-to-i64 slab in
+                  let h1-slot = base in
+                  let hdrs = wrapping-add-i64 base 256 in
+                  let rv = wrapping-add-i64 base 2048 in
+                  let h1-rx = wrapping-add-i64 base 4096 in
+                  let h2-rx = wrapping-add-i64 base 8192 in
+                  let h3-rx = wrapping-add-i64 base 12288 in
+                  let path-buf = wrapping-add-i64 base 16384 in
+                  let auth-buf = wrapping-add-i64 base 16640 in
+                  let qtmp = wrapping-add-i64 base 17408 in
+                  let tx = wrapping-add-i64 base 20480 in
+                  -- Pre-populate H1 request, H2 preface + open state, and H3 request frame
+                  let h1-len = copy-str-dma "GET /users/42 HTTP/1.1\r\nHost: bench\r\n\r\n" h1-rx in
+                  let plen = copy-str-dma "/plaintext" path-buf in
+                  let alen = copy-str-dma "bench" auth-buf in
+                  -- Advance server H2Conn past 24-byte preface into Open state
+                  let pref-len = h2-preface-write-dma h2-rx 0 256 in
+                  let _pf = h2-conn-feed h2 h2-rx 0 pref-len tx 0 2048 in
+                  -- Raise H2 connection send window to sustain 25,000 responses without stalling
+                  let wu-len = h2-write-window-update-dma h2-rx 0 256 0 1000000000 in
+                  let _wu = h2-conn-feed h2 h2-rx 0 wu-len tx 0 2048 in
+                  -- Pre-encode zero-HOL H3 request frame
+                  let h3-len = h3-encode-request-raw h3-rx 0 2048 method-code-get path-buf plen auth-buf alen 0 0 qtmp 1024 in
+                  -- Reset thread allocation & atomic RC counters immediately before the 25,000-cycle hot loop
+                  let _rst = engine-thread-counters-reset () in
+                  let total-bytes = tier1-bench-loop srv h2 h3 h1-slot h1-rx h1-len hdrs rv h2-rx path-buf plen h3-rx h3-len tx 0 25000 0 in
+                  let allocs = engine-thread-alloc-count () in
+                  let atomic-rcs = engine-thread-atomic-rc-count () in
+                  let st = http-server-stats srv in
+                  let _fsb = engine-dma-free slab 32768 in
+                  let _fh3 = h3-conn-destroy h3 in
+                  let _fh2 = h2-conn-destroy h2 in
+                  let _fs = http-server-destroy srv in
+                  let _fr = router-destroy router in
+                  if ne-u64 allocs 0 then 41
+                  else if ne-u64 atomic-rcs 0 then 42
+                  else if ne-u64 st.stats-h1-requests 25000 then 43
+                  else if ne-u64 st.stats-h2-requests 25000 then 44
+                  else if ne-u64 st.stats-h3-requests 25000 then 45
+                  else if eq-u64 total-bytes 0 then 46
+                  else 0

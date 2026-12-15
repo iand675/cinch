@@ -1,4 +1,6 @@
 //! SDK-free gates for the isolated Region-carrier and both-effect candidate.
+mod common;
+
 #[path = "common/corpus_frontend.rs"]
 mod corpus_frontend;
 #[path = "common/corpus_runner.rs"]
@@ -164,21 +166,7 @@ fn promo_build_fixture_objects(
         std::fs::write(&mp_path, mp_src).unwrap();
         std::fs::write(
             probe.join("Main.cinch"),
-            r#"-- | Root pure-Cinch Text.Multipart SIMD kernel for foreign-object oracle verification.
-import data/bytes
-import data/machine
-import data/wide
-import text/multipart
--- | Non-inlinable wrapper around Text.Multipart.equal-sixteen-mask.
-#[noinline]
-probe-equal: U128 -> U8 -> I64 -> U32
-probe-equal v m k = if lt-i64 k 0 then probe-equal v m (wrapping-add-i64 k 1) else equal-sixteen-mask v m
--- | Keep pure-Cinch equal-sixteen-mask reachable in emitted LLVM IR.
-main: Int
-main =
-  let b = bytes-new 16 in
-  int-from-i64 (u32-to-i64 (probe-equal (bytes-load-u128-at b 0) (bytes-get-u8-at b 0) 0))
-"#,
+            common::cinch_corpus::source("lib_multipart_promotion", "promo_build_fixture_objects"),
         )
         .unwrap();
     } else {
@@ -189,21 +177,7 @@ main =
         std::fs::write(&mp_path, mp_src).unwrap();
         std::fs::write(
             probe.join("Main.cinch"),
-            r#"-- | Root Text.Multipart equal-sixteen kernel for foreign-object oracle verification.
-import data/bytes
-import data/bytes/word
-import data/machine
-import text/multipart
--- | Non-inlinable wrapper around Text.Multipart.equal-sixteen.
-#[noinline]
-probe-equal: U64 -> U64 -> U8 -> I64 -> U32
-probe-equal lo hi m k = if lt-i64 k 0 then probe-equal lo hi m (wrapping-add-i64 k 1) else equal-sixteen lo hi m
--- | Keep equal-sixteen reachable in emitted LLVM IR.
-main: Int
-main =
-  let b = bytes-new 16 in
-  int-from-i64 (u32-to-i64 (probe-equal (bytes-read-le64 b 0) (bytes-read-le64 b 8) (bytes-get-u8-at b 0) 0))
-"#,
+            common::cinch_corpus::source("lib_multipart_promotion", "promo_build_fixture_objects_2"),
         )
         .unwrap();
     }

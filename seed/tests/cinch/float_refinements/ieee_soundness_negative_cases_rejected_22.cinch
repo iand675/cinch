@@ -1,0 +1,7 @@
+
+need: (NonZero x) => (x: F64) -> F64
+need x = x
+bad: F64 -> F64
+bad x = if fne-f64 x 0.0 then need x else 0.0
+main: Int
+main = 0

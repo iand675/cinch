@@ -1,0 +1,76 @@
+
+-- InRange -> Finite -> NotNaN
+inrange-to-finite: InRange (-10) 10 F64 -> Finite F64
+inrange-to-finite x = x
+
+finite-to-not-nan: Finite F64 -> NotNaN F64
+finite-to-not-nan x = x
+
+inrange-to-not-nan: InRange (-10) 10 F64 -> NotNaN F64
+inrange-to-not-nan x = x
+
+-- Positive -> NonNegative, NonZero, NotNaN
+pos-to-nonneg: { x: F64 | Positive x } -> { r: F64 | NonNegative r } 
+pos-to-nonneg x = x
+
+pos-to-nonzero: { x: F64 | Positive x } -> NonZero F64
+pos-to-nonzero x = x
+
+pos-to-not-nan: { x: F64 | Positive x } -> NotNaN F64
+pos-to-not-nan x = x
+
+-- NonNegative -> NotNaN, NonZero -> NotNaN
+nonneg-to-not-nan: { x: F64 | NonNegative x } -> NotNaN F64
+nonneg-to-not-nan x = x
+
+nonzero-to-not-nan: NonZero F64 -> NotNaN F64
+nonzero-to-not-nan x = x
+
+-- Positive/NonNegative/NonZero from InRange bounds
+inrange-pos: InRange 1 10 F64 -> { r: F64 | Positive r } 
+inrange-pos x = x
+
+inrange-nonneg: InRange 0 10 F64 -> { r: F64 | NonNegative r } 
+inrange-nonneg x = x
+
+inrange-neg-nonzero: InRange (-10) (-1) F64 -> NonZero F64
+inrange-neg-nonzero x = x
+
+-- Interval containment (real-line bounds)
+widen-f64: InRange 2 8 F64 -> InRange 0 10 F64
+widen-f64 x = x
+
+widen-f32: InRange 2 8 F32 -> InRange 0 10 F32
+widen-f32 x = x
+
+-- F32 lattice parity
+f32-inrange-to-pos: InRange 1 5 F32 -> { r: F32 | Positive r } 
+f32-inrange-to-pos x = x
+
+f32-pos-to-nonzero: { x: F32 | Positive x } -> NonZero F32
+f32-pos-to-nonzero x = x
+
+f32-finite-to-not-nan: Finite F32 -> NotNaN F32
+f32-finite-to-not-nan x = x
+
+-- Float literals statically checked against refined float types
+lit-inrange: InRange 1 2 F64
+lit-inrange = 1.5
+
+lit-positive: { r: F64 | Positive r }
+lit-positive = 0.25
+
+lit-nonneg-zero: { r: F64 | NonNegative r }
+lit-nonneg-zero = 0.0
+
+lit-finite: Finite F64
+lit-finite = -3.5
+
+lit-nonzero: NonZero F64
+lit-nonzero = -0.5
+
+lit-f32-range: InRange 0 1 F32
+lit-f32-range = 0.5
+
+main: Int
+main = 0

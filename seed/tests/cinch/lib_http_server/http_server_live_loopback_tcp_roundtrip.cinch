@@ -1,0 +1,52 @@
+-- | Live loopback HTTP/1.1 server tests over Effect.Net.
+import data/bytes
+import data/option
+import data/result
+import data/string
+import effect/http/server
+import effect/http-test
+import text/http
+
+-- | Build the test ServeMux handler.
+build-handler: forall r. Unit -> HttpHandler r
+build-handler u =
+  let m0 = mux-empty in
+  let h-get-item = http-handler-pure (\req ->
+    let id = case req-path-value req "id" of Some v -> v; None -> "" in
+    let lang = case req-query-param req "lang" of Some v -> v; None -> "" in
+    http-response-text status-ok (string-concat-all ["item=", id, "&lang=", lang])) in
+  let h-del-item = http-handler-pure (\req -> http-response-text status-no-content "") in
+  let h-echo = http-handler-pure (\req ->
+    let body-txt = case string-from-bytes (req-body req) of Some s -> s; None -> "" in
+    http-response-text status-ok (string-concat "echo:" body-txt)) in
+  let h-docs = http-handler-pure (\req -> http-response-text status-ok "docs-root") in
+  case mux-handle "GET /items/{id}" h-get-item m0 of
+    Err _ -> http-not-found-handler
+    Ok m1 -> case mux-handle "DELETE /items/{id}" h-del-item m1 of
+      Err _ -> http-not-found-handler
+      Ok m2 -> case mux-handle "POST /echo" h-echo m2 of
+        Err _ -> http-not-found-handler
+        Ok m3 -> case mux-handle "GET /docs/" h-docs m3 of
+          Err _ -> http-not-found-handler
+          Ok m4 -> http-mux-handler m4
+
+-- | Run all three loopback server sessions.
+main: [IO r] Int
+main = let h = build-handler () in
+  let c1 = (case httptest-serve-loopback "127.0.0.1" {{port1}} h of
+    Ok n -> if n == 5 then 0 else 10
+    Err _ -> 11) in
+  let small-cfg = http-server-config-with-limits 4096 16 http-server-config-default in
+  let c2 = (case httptest-serve-loopback-with small-cfg "127.0.0.1" {{port2}} h of
+    Err (ServerProtoError (HttpProtoTooLarge _)) -> 0
+    _ -> 20) in
+  let c3 = (case httptest-serve-loopback "127.0.0.1" {{port3}} h of
+    Err (ServerProtoError (HttpProtoBadRequestLine _)) -> 0
+    _ -> 30) in
+  let r-wire = httptest-serve-wire h (httptest-new-request "GET" "/items/7?lang=ok" (bytes-new 0)) in
+  let c4 = (case r-wire of
+    Ok resp ->
+      let txt = case string-from-bytes (resp-body resp) of Some s -> s; None -> "" in
+      if resp-status resp == 200 && txt == "item=7&lang=ok" then 0 else 40
+    Err _ -> 41) in
+  if c1 + c2 + c3 + c4 == 0 then 200 else c1 + c2 + c3 + c4

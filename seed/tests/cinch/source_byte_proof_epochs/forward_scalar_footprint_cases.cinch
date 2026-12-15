@@ -1,0 +1,17 @@
+
+zLater: Nat -> InRange 1 4 Nat
+aCaller: Nat -> Nat
+aCaller saved =
+  let bytes = bytes-new 1 in
+  if bytes-len bytes == zLater saved then
+    let written = bytes-set bytes 0 7 in
+    sink bytes saved
+  else 0
+
+sink: (bytes-len bytes == zLater saved) => (bytes: Bytes) -> (saved: Nat) -> Nat
+sink bytes saved = saved
+
+zLater saved = BODY
+
+main: Int
+main = 0

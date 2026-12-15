@@ -1,0 +1,3 @@
+
+  deep: Int -> Int
+  deep n = if n == 0 then 0 else 1 + deep (n - 1)

@@ -1,0 +1,21 @@
+
+import text/show (show)
+
+data Color | Red: Color | Green: Color
+  deriving (Eq, Show)
+
+data Point = { x: Int, y: Int }
+  deriving (Eq, Show)
+
+data Pair a | Pair: a -> a -> Pair a
+  deriving (Eq, Show)
+
+main: Int
+main =
+  if not (show Red == "Red" && show Green == "Green") then 1
+  else if not (Red == Red && not (Red == Green)) then 2
+  else if not (show (Point 1 2) == "Point { x = 1, y = 2 }") then 3
+  else if not (Point 1 2 == Point 1 2 && not (Point 1 2 == Point 2 1)) then 4
+  else if not (show (Pair 1 2) == "(Pair 1 2)" && show (Pair Red Green) == "(Pair Red Green)") then 5
+  else if not (Pair 1 2 == Pair 1 2 && not (Pair Red Red == Pair Red Green)) then 6
+  else 42

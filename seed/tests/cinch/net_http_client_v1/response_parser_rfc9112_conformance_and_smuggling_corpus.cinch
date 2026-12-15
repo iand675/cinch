@@ -1,0 +1,265 @@
+
+import data/bool
+import data/bytes
+import data/machine
+import data/nat
+import data/string
+import engine/types
+import net/http/types
+import net/http/v1/parser
+import net/http/v1/conn
+import prim/atomic
+
+copy-bytes-to-dma: Bytes -> Nat -> I64 -> Nat -> [MVar] Unit
+copy-bytes-to-dma b i dst n =
+  if i >= n then ()
+  else if i < bytes-len b then
+    let _ = raw-store-u8 (wrapping-add-i64 dst (nat-to-i64 i)) (bytes-get-u8 b i) in
+    copy-bytes-to-dma b (i + 1) dst n
+  else ()
+
+copy-str-to-dma: String -> I64 -> [MVar] U32
+copy-str-to-dma s dst =
+  let b = string-to-bytes s in
+  let n = bytes-len b in
+  let _ = copy-bytes-to-dma b 0 dst n in
+  wrapping-i64-to-u32 (nat-to-i64 n)
+
+dma-eq-bytes: I64 -> U32 -> Bytes -> Nat -> Nat -> [MVar] Bool
+dma-eq-bytes base off b i n =
+  if i >= n then True
+  else if i < bytes-len b then
+    let got = raw-load-u8 (wrapping-add-i64 base (wrapping-add-i64 (u32-to-i64 off) (nat-to-i64 i))) in
+    let exp = bytes-get-u8 b i in
+    if eq-u8 got exp then dma-eq-bytes base off b (i + 1) n
+    else False
+  else False
+
+dma-eq-str: I64 -> U32 -> U32 -> String -> [MVar] Bool
+dma-eq-str base off len expected =
+  let b = string-to-bytes expected in
+  if u32-to-nat len /= bytes-len b then False
+  else dma-eq-bytes base off b 0 (bytes-len b)
+
+expect-resp-err: I64 -> I64 -> String -> U8 -> [MVar] Bool
+expect-resp-err buf hdrs wire want =
+  let n = copy-str-to-dma wire buf in
+  let rv = h1-parse-response-dma buf n hdrs 64 False in
+  eq-u8 rv.respv-status want
+
+-- Check byte-by-byte H1NeedMore on every prefix 0..n-1, then H1Ok at n.
+check-resp-incremental: I64 -> I64 -> U32 -> U32 -> Bool -> [MVar] Bool
+check-resp-incremental buf hdrs prefix full-len is-head =
+  if ge-u32 prefix full-len then
+    let rv = h1-parse-response-dma buf full-len hdrs 64 is-head in
+    eq-u8 rv.respv-status h1-ok && eq-u32 rv.respv-consumed full-len
+  else
+    let rv = h1-parse-response-dma buf prefix hdrs 64 is-head in
+    if ne-u8 rv.respv-status h1-need-more then False
+    else check-resp-incremental buf hdrs (wrapping-add-u32 prefix 1) full-len is-head
+
+main: [IO, MVar] Int
+main =
+  let dma = engine-dma-alloc 32768 4096 in
+  if eq-u64 dma 0 then 99
+  else
+    let buf = wrapping-u64-to-i64 dma in
+    let hdrs = wrapping-add-i64 buf 8192 in
+
+    -- === Part A: Valid responses across fast & slow paths ===
+    -- A1: Fast-path HTTP/1.1 200 OK with rich response headers
+    let s1 = "HTTP/1.1 200 OK\r\nDate: Fri, 28 Nov 2025 14:00:00 GMT\r\nServer: cinch/1.0\r\nContent-Type: application/json\r\nContent-Length: 42\r\nContent-Encoding: gzip\r\nSet-Cookie: sid=abc\r\nLocation: /next\r\nRetry-After: 5\r\nAlt-Svc: h3=\":443\"\r\nETag: \"v1\"\r\nVary: Accept-Encoding\r\nCache-Control: max-age=60\r\nX-Req-Id: r99\r\nConnection: keep-alive\r\n\r\n" in
+    let n1 = copy-str-to-dma s1 buf in
+    let rv1 = h1-parse-response-dma buf n1 hdrs 64 False in
+    let hp0 = response-view-header-at rv1 0 in
+    let rspan1 = response-view-reason-span rv1 in
+    let a1-ok = (
+      eq-u8 rv1.respv-status h1-ok
+        && eq-u8 rv1.respv-version version-code-http11
+        && eq-u16 rv1.respv-status-code 200
+        && eq-u8 rv1.respv-body-kind resp-body-kind-fixed
+        && eq-u64 rv1.respv-content-length 42
+        && eq-u16 rv1.respv-header-count 14
+        && eq-u32 rv1.respv-consumed n1
+        && dma-eq-str buf rspan1.span-off rspan1.span-len "OK"
+        && eq-u8 hp0.hp-known hdr-date
+        && response-view-has-header rv1 hdr-server
+        && response-view-has-header rv1 hdr-content-type
+        && response-view-has-header rv1 hdr-etag
+        && response-view-has-header rv1 hdr-vary
+        && response-view-has-header rv1 hdr-cache-control
+        && response-view-has-flag rv1 resp-flag-keep-alive
+        && response-view-has-flag rv1 resp-flag-has-cl
+        && response-view-has-flag rv1 resp-flag-has-location
+        && response-view-has-flag rv1 resp-flag-has-alt-svc
+        && response-view-has-flag rv1 resp-flag-has-retry-after
+        && response-view-has-flag rv1 resp-flag-has-content-encoding
+        && response-view-has-flag rv1 resp-flag-has-set-cookie
+        && not (response-view-has-flag rv1 resp-flag-bodyless)
+        && not (response-view-has-flag rv1 resp-flag-eof-body)
+        && check-resp-incremental buf hdrs 0 n1 False) in
+
+    -- A2: 404 Not Found with chunked encoding + Bytes wrapper
+    let s2 = "HTTP/1.1 404 Not Found\r\nTransfer-Encoding: chunked\r\nConnection: keep-alive\r\n\r\n" in
+    let rv2 = h1-parse-response-bytes (string-to-bytes s2) hdrs 64 False in
+    let a2-ok = (
+      eq-u8 rv2.respv-status h1-ok
+        && eq-u16 rv2.respv-status-code 404
+        && eq-u8 rv2.respv-body-kind resp-body-kind-chunked
+        && response-view-has-flag rv2 resp-flag-chunked
+        && response-view-has-flag rv2 resp-flag-keep-alive) in
+
+    -- A3: 204 No Content & 304 Not Modified (inherently bodyless even with CL!)
+    let n3a = copy-str-to-dma "HTTP/1.1 204 No Content\r\nDate: Fri, 28 Nov 2025 14:00:00 GMT\r\n\r\n" buf in
+    let rv3a = h1-parse-response-dma buf n3a hdrs 64 False in
+    let n3b = copy-str-to-dma "HTTP/1.1 304 Not Modified\r\nContent-Length: 999\r\nETag: \"abc\"\r\n\r\n" buf in
+    let rv3b = h1-parse-response-dma buf n3b hdrs 64 False in
+    let a3-ok = (
+      eq-u8 rv3a.respv-status h1-ok
+        && eq-u16 rv3a.respv-status-code 204
+        && eq-u8 rv3a.respv-body-kind resp-body-kind-none
+        && response-view-has-flag rv3a resp-flag-bodyless
+        && response-view-has-flag rv3a resp-flag-keep-alive
+        && eq-u8 rv3b.respv-status h1-ok
+        && eq-u16 rv3b.respv-status-code 304
+        && eq-u8 rv3b.respv-body-kind resp-body-kind-none
+        && eq-u64 rv3b.respv-content-length 999
+        && response-view-has-flag rv3b resp-flag-bodyless
+        && response-view-has-flag rv3b resp-flag-has-cl
+        && response-view-has-flag rv3b resp-flag-keep-alive) in
+
+    -- A4: HEAD request with Content-Length: 4096 (MUST be bodyless!)
+    let n4 = copy-str-to-dma "HTTP/1.1 200 OK\r\nContent-Length: 4096\r\n\r\n" buf in
+    let rv4 = h1-parse-response-dma buf n4 hdrs 64 True in
+    let a4-ok = (
+      eq-u8 rv4.respv-status h1-ok
+        && eq-u16 rv4.respv-status-code 200
+        && eq-u8 rv4.respv-body-kind resp-body-kind-none
+        && eq-u64 rv4.respv-content-length 4096
+        && response-view-has-flag rv4 resp-flag-bodyless
+        && response-view-has-flag rv4 resp-flag-keep-alive) in
+
+    -- A5: Close-delimited EOF body (no CL, no TE -> resp-body-kind-eof & keep-alive FORCED False!)
+    let n5 = copy-str-to-dma "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n" buf in
+    let rv5 = h1-parse-response-dma buf n5 hdrs 64 False in
+    let a5-ok = (
+      eq-u8 rv5.respv-status h1-ok
+        && eq-u8 rv5.respv-body-kind resp-body-kind-eof
+        && response-view-has-flag rv5 resp-flag-eof-body
+        && not (response-view-has-flag rv5 resp-flag-keep-alive)) in
+
+    -- A6: HTTP/1.0 default close vs HTTP/1.0 with Connection: keep-alive + CL,
+    -- plus empty reason-phrase ("HTTP/1.1 200\r\n" and "HTTP/1.1 200 \r\n")
+    let n6a = copy-str-to-dma "HTTP/1.0 200 OK\r\nContent-Length: 5\r\n\r\n" buf in
+    let rv6a = h1-parse-response-dma buf n6a hdrs 64 False in
+    let n6b = copy-str-to-dma "HTTP/1.0 200 OK\r\nContent-Length: 5\r\nConnection: keep-alive\r\n\r\n" buf in
+    let rv6b = h1-parse-response-dma buf n6b hdrs 64 False in
+    let n6c = copy-str-to-dma "HTTP/1.1 200\r\nContent-Length: 0\r\n\r\n" buf in
+    let rv6c = h1-parse-response-dma buf n6c hdrs 64 False in
+    let n6d = copy-str-to-dma "HTTP/1.1 200 \r\nContent-Length: 0\r\n\r\n" buf in
+    let rv6d = h1-parse-response-dma buf n6d hdrs 64 False in
+    let a6-ok = (
+      eq-u8 rv6a.respv-status h1-ok
+        && eq-u8 rv6a.respv-version version-code-http10
+        && not (response-view-has-flag rv6a resp-flag-keep-alive)
+        && eq-u8 rv6b.respv-status h1-ok
+        && response-view-has-flag rv6b resp-flag-keep-alive
+        && eq-u8 rv6c.respv-status h1-ok
+        && eq-u32 rv6c.respv-reason-len 0
+        && eq-u8 rv6d.respv-status h1-ok
+        && eq-u32 rv6d.respv-reason-len 0) in
+
+    -- === Part B: 28+ adversarial smuggling & response-splitting attack vectors ===
+    -- 1. CL + TE smuggling
+    let e01 = expect-resp-err buf hdrs "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nTransfer-Encoding: chunked\r\n\r\n" h1-err-smuggling-te-cl in
+    -- 2. TE + CL smuggling
+    let e02 = expect-resp-err buf hdrs "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: 5\r\n\r\n" h1-err-smuggling-te-cl in
+    -- 3. Duplicate conflicting Content-Length
+    let e03 = expect-resp-err buf hdrs "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nContent-Length: 10\r\n\r\n" h1-err-duplicate-cl in
+    -- 4. Duplicate identical Content-Length
+    let e04 = expect-resp-err buf hdrs "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nContent-Length: 5\r\n\r\n" h1-err-duplicate-cl in
+    -- 5. Comma-separated Content-Length
+    let e05 = expect-resp-err buf hdrs "HTTP/1.1 200 OK\r\nContent-Length: 5, 5\r\n\r\n" h1-err-bad-cl in
+    -- 6. Negative Content-Length
+    let e06 = expect-resp-err buf hdrs "HTTP/1.1 200 OK\r\nContent-Length: -1\r\n\r\n" h1-err-bad-cl in
+    -- 7. Plus-signed Content-Length
+    let e07 = expect-resp-err buf hdrs "HTTP/1.1 200 OK\r\nContent-Length: +5\r\n\r\n" h1-err-bad-cl in
+    -- 8. Non-digit Content-Length
+    let e08 = expect-resp-err buf hdrs "HTTP/1.1 200 OK\r\nContent-Length: 12a\r\n\r\n" h1-err-bad-cl in
+    -- 9. U64 overflow Content-Length
+    let e09 = expect-resp-err buf hdrs "HTTP/1.1 200 OK\r\nContent-Length: 18446744073709551616\r\n\r\n" h1-err-bad-cl in
+    -- 10. Duplicate Transfer-Encoding: chunked
+    let e10 = expect-resp-err buf hdrs "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: chunked\r\n\r\n" h1-err-bad-te in
+    -- 11. Non-final Transfer-Encoding: chunked, gzip
+    let e11 = expect-resp-err buf hdrs "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked, gzip\r\n\r\n" h1-err-bad-te in
+    -- 12. Unknown Transfer-Encoding
+    let e12 = expect-resp-err buf hdrs "HTTP/1.1 200 OK\r\nTransfer-Encoding: bogus\r\n\r\n" h1-err-bad-te in
+    -- 13. HTTP/1.0 with Transfer-Encoding: chunked
+    let e13 = expect-resp-err buf hdrs "HTTP/1.0 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n" h1-err-bad-te in
+    -- 14. Bare LF in status line
+    let e14 = expect-resp-err buf hdrs "HTTP/1.1 200 OK\nContent-Length: 0\r\n\r\n" h1-err-bare-lf in
+    -- 15. Bare CR in status line
+    let e15 = expect-resp-err buf hdrs "HTTP/1.1 200 OK\rContent-Length: 0\r\n\r\n" h1-err-bare-cr in
+    -- 16. Bare LF in header line
+    let e16 = expect-resp-err buf hdrs "HTTP/1.1 200 OK\r\nX-A: 1\n\r\n" h1-err-bare-lf in
+    -- 17. Bare CR in header line
+    let e17 = expect-resp-err buf hdrs "HTTP/1.1 200 OK\r\nX-A: 1\rX-B: 2\r\n\r\n" h1-err-bare-cr in
+    -- 18. obs-fold with SP
+    let e18 = expect-resp-err buf hdrs "HTTP/1.1 200 OK\r\nX-A: 1\r\n folded\r\n\r\n" h1-err-obs-fold in
+    -- 19. obs-fold with HTAB
+    let e19 = expect-resp-err buf hdrs "HTTP/1.1 200 OK\r\nX-A: 1\r\n\tfolded\r\n\r\n" h1-err-obs-fold in
+    -- 20. Space before colon
+    let e20 = expect-resp-err buf hdrs "HTTP/1.1 200 OK\r\nX-A : 1\r\n\r\n" h1-err-space-before-colon in
+    -- 21. HTAB before colon
+    let e21 = expect-resp-err buf hdrs "HTTP/1.1 200 OK\r\nX-A\t: 1\r\n\r\n" h1-err-space-before-colon in
+    -- 22. Bad header name (non-tchar)
+    let e22 = expect-resp-err buf hdrs "HTTP/1.1 200 OK\r\nX(A): 1\r\n\r\n" h1-err-bad-header-name in
+    -- 23. Bad status codes: 20, 2000, 099, 600, abc
+    let e23a = expect-resp-err buf hdrs "HTTP/1.1 20 OK\r\n\r\n" h1-err-bad-status-code in
+    let e23b = expect-resp-err buf hdrs "HTTP/1.1 2000 OK\r\n\r\n" h1-err-bad-status-code in
+    let e23c = expect-resp-err buf hdrs "HTTP/1.1 099 Low\r\n\r\n" h1-err-bad-status-code in
+    let e23d = expect-resp-err buf hdrs "HTTP/1.1 600 High\r\n\r\n" h1-err-bad-status-code in
+    let e23e = expect-resp-err buf hdrs "HTTP/1.1 abc Bad\r\n\r\n" h1-err-bad-status-code in
+    -- 24. Bad HTTP version
+    let e24a = expect-resp-err buf hdrs "HTTP/2.0 200 OK\r\n\r\n" h1-err-bad-version in
+    let e24b = expect-resp-err buf hdrs "HTTP/0.9 200 OK\r\n\r\n" h1-err-bad-version in
+    -- 25. NUL & CTL & DEL in header value
+    let n25 = copy-str-to-dma "HTTP/1.1 200 OK\r\nX-A: ab_cd\r\n\r\n" buf in
+    let _z1 = raw-store-u8 (wrapping-add-i64 buf 25) 0 in
+    let e25a = eq-u8 (h1-parse-response-dma buf n25 hdrs 64 False).respv-status h1-err-bad-header-value in
+    let _z2 = raw-store-u8 (wrapping-add-i64 buf 25) 7 in
+    let e25b = eq-u8 (h1-parse-response-dma buf n25 hdrs 64 False).respv-status h1-err-bad-header-value in
+    let _z3 = raw-store-u8 (wrapping-add-i64 buf 25) 127 in
+    let e25c = eq-u8 (h1-parse-response-dma buf n25 hdrs 64 False).respv-status h1-err-bad-header-value in
+    -- 26. NUL & CTL & DEL in reason phrase
+    let n26 = copy-str-to-dma "HTTP/1.1 200 O_K\r\n\r\n" buf in
+    let _r1 = raw-store-u8 (wrapping-add-i64 buf 14) 0 in
+    let e26a = eq-u8 (h1-parse-response-dma buf n26 hdrs 64 False).respv-status h1-err-bad-reason in
+    let _r2 = raw-store-u8 (wrapping-add-i64 buf 14) 1 in
+    let e26b = eq-u8 (h1-parse-response-dma buf n26 hdrs 64 False).respv-status h1-err-bad-reason in
+    let _r3 = raw-store-u8 (wrapping-add-i64 buf 14) 127 in
+    let e26c = eq-u8 (h1-parse-response-dma buf n26 hdrs 64 False).respv-status h1-err-bad-reason in
+    -- 27. Too many headers (caller max-headers = 2, response has 3)
+    let n27 = copy-str-to-dma "HTTP/1.1 200 OK\r\nX-A: 1\r\nX-B: 2\r\nX-C: 3\r\n\r\n" buf in
+    let e27 = eq-u8 (h1-parse-response-dma buf n27 hdrs 2 False).respv-status h1-err-too-many-headers in
+    -- 28. Chunk hex overflow, bad chunk CRLF, and forbidden Content-Length trailer
+    let n28a = copy-str-to-dma "10000000000000000\r\n" buf in
+    let e28a = eq-u8 (h1-parse-chunk-size buf 0 n28a).cs-status h1-err-bad-chunk-size in
+    let n28b = copy-str-to-dma "XY" buf in
+    let e28b = eq-u8 (h1-parse-chunk-crlf buf 0 n28b) h1-err-bad-chunk-crlf in
+    let n28c = copy-str-to-dma "Content-Length: 5\r\n\r\n" buf in
+    let e28c = eq-u8 (h1-parse-trailers buf 0 n28c 8).tr-status h1-err-bad-trailer in
+
+    let _free = engine-dma-free dma 32768 in
+    if not a1-ok then 1
+    else if not a2-ok then 2
+    else if not a3-ok then 3
+    else if not a4-ok then 4
+    else if not a5-ok then 5
+    else if not a6-ok then 6
+    else if not (e01 && e02 && e03 && e04 && e05 && e06 && e07 && e08 && e09) then 10
+    else if not (e10 && e11 && e12 && e13 && e14 && e15 && e16 && e17 && e18 && e19) then 11
+    else if not (e20 && e21 && e22 && e23a && e23b && e23c && e23d && e23e) then 12
+    else if not (e24a && e24b && e25a && e25b && e25c && e26a && e26b && e26c && e27) then 13
+    else if not (e28a && e28b && e28c) then 14
+    else 0

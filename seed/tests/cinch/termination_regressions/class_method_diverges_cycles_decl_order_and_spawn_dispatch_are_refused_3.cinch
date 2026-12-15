@@ -1,0 +1,14 @@
+
+#[diverges]
+f: Runtime r => Nat -> [Cancel r] Nat
+f n = if poll-cancel () then 0 else u n
+
+u: Nat -> Nat
+u n = w n
+
+#[diverges]
+w: Nat -> Nat
+w n = w (n + 1)
+
+main: [IO r] Int
+main = with-background (let _ = f 0 in ()) 0

@@ -1,0 +1,5 @@
+
+  join-byte-no-escape: (0 < bytes-len bytes) => Bool -> (bytes: Bytes) -> { out: U64 | out == u8-to-u64 (bytes-get-u8 bytes 0) }
+  join-byte-no-escape choose bytes =
+    let selected = if choose then u8-to-u64 (bytes-get-u8 bytes 0) else 0 in
+    selected

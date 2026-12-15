@@ -1,0 +1,12 @@
+
+
+when os darwin word: I64
+when os darwin word = 1
+
+when os linux word: I64
+when os linux word = 2
+
+export word
+
+main: [IO r] Int
+main = 0

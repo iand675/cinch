@@ -1,0 +1,43 @@
+
+import data/bool
+import data/bytes
+import data/list
+import data/machine
+import data/result
+import data/string
+import net/http/client
+import net/http/client/policy
+
+rejected: String -> Bool
+rejected raw = case http-client-parse-resolved-addrs (ssrf-policy-default ()) (string-to-bytes raw) of
+  Err code -> eq-u8 code client-err-ssrf-blocked
+  Ok _ -> False
+
+accepted-v6: String -> U64 -> U64 -> Bool
+accepted-v6 raw hi lo = case http-client-parse-resolved-addrs (ssrf-policy-default ()) (string-to-bytes raw) of
+  Ok ip -> client-ip-is-v6 ip && eq-u64 ip.cip-v6-hi hi && eq-u64 ip.cip-v6-lo lo
+  Err _ -> False
+
+all: List Bool -> Bool
+all values = case values of
+  Nil -> True
+  Cons first rest -> first && all rest
+
+main: Int
+main =
+  let valid = all [
+        accepted-v6 "2001:4860::abcd:1234\n" 0x2001486000000000 0xABCD1234,
+        accepted-v6 "[2001:4860::abcd:1234]:443\r\n" 0x2001486000000000 0xABCD1234,
+        accepted-v6 "[2001:4860::abcd:1234]:65535\n" 0x2001486000000000 0xABCD1234,
+        accepted-v6 "[2001:4860::abcd:1234]\n" 0x2001486000000000 0xABCD1234,
+        accepted-v6 "::ffff:93.184.216.34\n" 0 0x0000FFFF5DB8D822] in
+  let refused = all [
+        rejected "::ffff:127.0.0.1\n", rejected "::ffff:169.254.169.254\n",
+        rejected "[::1]:443\n", rejected "[fe80::1]:443\n",
+        rejected "[2001:4860::1]junk\n", rejected "[2001:4860::1]:\n",
+        rejected "[2001:4860::1]:65536\n", rejected "[2001:4860::1]:443extra\n",
+        rejected "[2001:4860::1]:-1\n", rejected "[2001:4860::1\n",
+        rejected "2001::4860::1\n", rejected "2001:4860::xyz\n",
+        rejected "93.184.216.34:65536\n", rejected "93.184.216.34:https\n",
+        rejected "93.184.216.34:443\n::ffff:127.0.0.1\n"] in
+  if valid && refused then 0 else 1

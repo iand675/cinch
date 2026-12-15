@@ -1,0 +1,79 @@
+
+import text/json/aeson
+import category/alternative
+import category/applicative
+import category/functor
+import category/monad
+import algebra/semigroup
+
+data Item = {
+  title: String,
+  qty: Int,
+  note: Option String,
+  deriving (Generic),
+
+}
+opt-str-eq: Option String -> Option String -> Bool
+opt-str-eq a b = case (a, b) of
+  (None, None) -> True
+  (Some x, Some y) -> x == y
+  _ -> False
+
+item-eq: Item -> Item -> Bool
+item-eq a b = a.title == b.title && a.qty == b.qty && opt-str-eq a.note b.note
+
+items-eq: List Item -> List Item -> Bool
+items-eq xs ys = case (xs, ys) of
+  (Nil, Nil) -> True
+  (Cons a at, Cons b bt) -> if item-eq a b then items-eq at bt else False
+  _ -> False
+
+instance ToJSON_Item: ToJSON Item
+  to-json it = object [ "title" := it.title, "qty" := it.qty, "note" := it.note ]
+  to-encoding it = pairs ("title" %= it.title <> "qty" %= it.qty <> "note" %= it.note)
+
+instance FromJSON_Item: FromJSON Item
+  parse-json = with-object "Item" (\o ->
+    Item <$> (o @: "title") <*> ((o @:? "qty") @!= 1) <*> (o @:? "note"))
+
+data Order = {
+  items: List Item,
+  deriving (Generic, ToJSON, FromJSON),
+
+}
+main: Int
+main =
+  let it1 = Item { title = "book", qty = 3, note = Some "gift" } in
+  let it2 = Item { title = "pen", qty = 1, note = None } in
+  let ord = Order { items = [it1, it2] } in
+  -- Streaming Encoding must decode to the exact same JSON Value as `to-json`
+  let enc-bytes = encode ord in
+  case decode-value enc-bytes of
+    Err _ -> 1
+    Ok enc-val ->
+      if enc-val /= to-json ord then 11
+      -- Pretty printing roundtrips back to the exact same value
+      else case (either-decode-string (encode-pretty-string ord): Result String Order) of
+        Err _ -> 2
+        Ok ord2 ->
+          if not (items-eq ord.items ord2.items) then 3
+          -- `@:?` with `@!=` default when field is omitted
+          else case (either-decode-string "{\"title\":\"mug\"}": Result String Item) of
+            Err _ -> 4
+            Ok mug ->
+              if not (item-eq mug (Item { title = "mug", qty = 1, note = None })) then 5
+              -- Exact JSONPath error reporting (`Error in $.items[1].qty: ...`)
+              else case (either-decode-string "{\"items\":[{\"title\":\"a\",\"qty\":2},{\"title\":\"b\",\"qty\":\"bad\"}]}": Result String Order) of
+                Ok _ -> 6
+                Err msg ->
+                  -- Verify path starts with `Error in $.items[1].qty: `
+                  let expected-prefix = "Error in $.items[1].qty: " in
+                  let plen = string-length expected-prefix in
+                  if string-length msg < plen then 7
+                  else if string-slice msg 0 plen /= expected-prefix then 8
+                  -- Parser fallback (`parser-alt`) + Monad `>>=`
+                  else
+                    let p = with-object "Alt" (\o -> parser-alt (o @: "primary") (o @: "fallback") >>= (\x -> pure (x + 1))) in
+                    case parse-either p (object ["fallback" := (98: Int)]) of
+                      Ok n -> if n == 99 then 0 else 9
+                      Err _ -> 10

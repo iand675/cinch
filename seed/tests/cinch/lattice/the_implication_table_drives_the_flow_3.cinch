@@ -1,0 +1,12 @@
+-- expect: check
+import data/non-empty
+
+type NonNullish = { xs: List Int | length xs > 0 }
+
+down: NonNullish -> Int
+down v =
+  let w = v: NonEmpty Int in
+  0
+
+main: Int
+main = 0

@@ -1,0 +1,8 @@
+generate do
+  emit (quoteDecls where
+    proof equal: Eq (2 + 3) 5
+    equal = refl
+    consume: Eq (2 + 3) 5 -> Int
+    consume evidence = 42)
+main: Int
+main = consume equal

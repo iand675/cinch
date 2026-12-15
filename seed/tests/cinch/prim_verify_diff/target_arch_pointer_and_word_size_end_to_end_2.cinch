@@ -1,0 +1,26 @@
+
+#[repr(C)]
+data PtrPair = {
+  tag: U8,
+  len: Usize,
+  buf: RawPtr U8,
+
+}
+foreign import ccall "c_touch" c-touch: forall r . RawPtr U8 -> Usize -> Isize -> [IO r] Usize
+
+prim add-usize-word: Usize -> Usize -> Usize
+  llvm {
+    %r = add i32 %0, %1
+    ret i32 %r
+  } justify verify
+
+rewrite usize-xor-cancel forall (x: Usize) (y: Usize). where
+  match (bit-xor-usize (bit-xor-usize x y) y)
+  replace x
+  justify verify
+
+dbl-usize: Usize -> Usize
+dbl-usize x = add-usize-word x x
+
+main: Int
+main = if dbl-usize 21 == 42 then 0 else 1

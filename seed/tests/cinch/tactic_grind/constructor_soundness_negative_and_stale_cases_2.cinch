@@ -1,0 +1,6 @@
+
+  data Pair a b
+    | MkPair: a -> b -> Pair a b
+
+  proof bad-pair: (a: Nat) -> (b: Nat) -> (c: Nat) -> (h: Eq (MkPair a b) (MkPair a c)) -> a == c
+  bad-pair a b c h = by grind

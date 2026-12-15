@@ -1,0 +1,8 @@
+
+import net/aeron/protocol
+
+proof unknown-aeron-field: OffsetOf AeronDataHeader nonexistent-field == 0
+unknown-aeron-field = by decide
+
+main: Int
+main = 0

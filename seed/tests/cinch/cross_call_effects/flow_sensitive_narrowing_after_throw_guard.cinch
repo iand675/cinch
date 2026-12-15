@@ -1,0 +1,26 @@
+import data/result
+import effect/throw
+
+only-pos: (0 < x) => (x: Int) -> Int
+only-pos x = x + 1
+
+checked-pos: Int -> [Throw Int] Int
+checked-pos n =
+  let _ = if n <= 0 then throw 99 else () in
+  only-pos n
+
+ok-val: Result Int Int -> Int
+ok-val r = case r of
+  Ok v -> v
+  Err _ -> 0
+
+err-val: Result Int Int -> Int
+err-val r = case r of
+  Err e -> e
+  Ok _ -> 0
+
+main: Int
+main =
+  let a = ok-val (catch (\() -> checked-pos 41)) in
+  let b = err-val (catch (\() -> checked-pos 0)) in
+  if a == 42 && b == 99 then 42 else 1

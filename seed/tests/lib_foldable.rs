@@ -470,45 +470,13 @@ fn sequence_short_circuits_on_first_error() {
 /// `case` in a `let` binder's right-hand side must indent past the
 /// binder's column under the layout rules, and each returns 0 or its bit
 /// so a nonzero exit code names the failing check.
-const COMBINATORS: &str = r#"import category/foldable
-import category/traversable
-import category/monad
-import category/applicative
-
-same-list: List Int -> List Int -> Bool
-same-list a b = case a of
-  Nil -> case b of
-    Nil -> True
-    Cons _ _ -> False
-  Cons x xs -> case b of
-    Nil -> False
-    Cons y ys -> if x == y then same-list xs ys else False
-
-same-list-nat: List Nat -> List Nat -> Bool
-same-list-nat a b = case a of
-  Nil -> case b of
-    Nil -> True
-    Cons _ _ -> False
-  Cons x xs -> case b of
-    Nil -> False
-    Cons y ys -> if x == y then same-list-nat xs ys else False
-
-same-option: Option Int -> Option Int -> Bool
-same-option a b = case a of
-  None -> case b of
-    None -> True
-    Some _ -> False
-  Some x -> case b of
-    None -> False
-    Some y -> x == y
-
-by-desc: Int -> Int -> Ordering
-by-desc y z = if y < z then GT else if y > z then LT else EQ
-"#;
+fn combinators_src() -> &'static str {
+    common::cinch_corpus::source("lib_foldable", "combinators")
+}
 
 /// Run `COMBINATORS` plus a body that ends in `main`, asserting exit 0.
 fn expect_combinators(name: &str, body: &str) {
-    expect_ok(name, &format!("{COMBINATORS}\n{body}\n"));
+    expect_ok(name, &format!("{COMBINATORS}\n{body}\n", COMBINATORS = combinators_src()));
 }
 
 /// The Foldable free combinators over `List`: `fold-map`, `sum` and
@@ -519,38 +487,7 @@ fn expect_combinators(name: &str, body: &str) {
 fn foldable_free_combinators_over_list() {
     expect_combinators(
         "foldable-free-list",
-        r#"  xs: List Int
-  xs = Cons 1 (Cons 2 (Cons 3 Nil))
-
-  big: List Int
-  big = Cons 3 (Cons 1 (Cons 2 Nil))
-
-  check1: Int
-  check1 = if same-list (fold-map (\y -> Cons y Nil) xs) xs then 0 else 1
-
-  check2: Int
-  check2 = if sum xs == 6 then 0 else 2
-
-  check3: Int
-  check3 = if sum (Nil: List Int) == 0 then 0 else 4
-
-  check4: Int
-  check4 = if product xs == 6 then 0 else 8
-
-  check5: Int
-  check5 = if product (Nil: List Int) == 1 then 0 else 16
-
-  check6: Int
-  check6 = if concat (Cons "ab" (Cons "cd" Nil)) == "abcd" then 0 else 32
-
-  check7: Int
-  check7 = if same-list-nat (concat (Cons (Cons 1 (Cons 2 Nil)) (Cons (Cons 3 Nil) Nil))) (Cons 1 (Cons 2 (Cons 3 Nil))) then 0 else 64
-
-  check8: Int
-  check8 = if same-option (maximum big) (Some 3) then 0 else 128
-
-  main: Int
-  main = check1 + check2 + check3 + check4 + check5 + check6 + check7 + check8"#,
+        common::cinch_corpus::source("lib_foldable", "foldable_free_combinators_over_list"),
     );
 }
 
@@ -562,32 +499,7 @@ fn foldable_free_combinators_over_list() {
 fn foldable_free_combinators_over_option_and_the_partials() {
     expect_combinators(
         "foldable-free-option-partials",
-        r#"  check1: Int
-  check1 = if same-list (fold-map (\y -> Cons y Nil) (Some (7: Int))) (Cons 7 Nil) then 0 else 1
-
-  check2: Int
-  check2 = if same-list (fold-map (\y -> Cons y Nil) (None: Option Int)) (Nil: List Int) then 0 else 2
-
-  check3: Int
-  check3 = if sum (Some (4: Int)) == 4 then 0 else 4
-
-  check4: Int
-  check4 = if sum (None: Option Int) == 0 then 0 else 8
-
-  check5: Int
-  check5 = if same-option (fold-right1 (\y acc -> y + acc) (Some (5: Int))) (Some 5) then 0 else 16
-
-  check6: Int
-  check6 = if same-option (fold-right1 (\y acc -> y + acc) (None: Option Int)) None then 0 else 32
-
-  check7: Int
-  check7 = if same-option (fold-left1 (\acc y -> acc + y) (Some (5: Int))) (Some 5) then 0 else 64
-
-  check8: Int
-  check8 = if same-option (fold-left1 (\acc y -> acc + y) (None: Option Int)) None then 0 else 128
-
-  main: Int
-  main = check1 + check2 + check3 + check4 + check5 + check6 + check7 + check8"#,
+        common::cinch_corpus::source("lib_foldable", "foldable_free_combinators_over_option_and_the_partials"),
     );
 }
 
@@ -598,35 +510,7 @@ fn foldable_free_combinators_over_option_and_the_partials() {
 fn foldable_fold_direction_and_search_combinators() {
     expect_combinators(
         "foldable-direction-search",
-        r#"  xs: List Int
-  xs = Cons 1 (Cons 2 (Cons 3 Nil))
-
-  check1: Int
-  check1 = if same-option (fold-right1 (\y acc -> y - acc) xs) (Some 2) then 0 else 1
-
-  check2: Int
-  check2 = if same-option (fold-left1 (\acc y -> acc - y) xs) (Some (0 - 4)) then 0 else 2
-
-  check3: Int
-  check3 = if elem 3 xs then 0 else 4
-
-  check4: Int
-  check4 = if elem 9 xs then 8 else 0
-
-  check5: Int
-  check5 = if not-elem 9 xs then 0 else 16
-
-  check6: Int
-  check6 = if not-elem 3 xs then 32 else 0
-
-  check7: Int
-  check7 = if same-option (find (\y -> y > 1) xs) (Some 2) then 0 else 64
-
-  check8: Int
-  check8 = if same-option (find (\y -> y > 9) xs) None then 0 else 128
-
-  main: Int
-  main = check1 + check2 + check3 + check4 + check5 + check6 + check7 + check8"#,
+        common::cinch_corpus::source("lib_foldable", "foldable_fold_direction_and_search_combinators"),
     );
 }
 
@@ -638,32 +522,7 @@ fn foldable_fold_direction_and_search_combinators() {
 fn foldable_ordering_combinators() {
     expect_combinators(
         "foldable-ordering",
-        r#"  xs: List Int
-  xs = Cons 1 (Cons 2 (Cons 3 Nil))
-
-  big: List Int
-  big = Cons 3 (Cons 1 (Cons 2 Nil))
-
-  check1: Int
-  check1 = if same-option (maximum big) (Some 3) then 0 else 1
-
-  check2: Int
-  check2 = if same-option (minimum big) (Some 1) then 0 else 2
-
-  check3: Int
-  check3 = if same-option (maximum (Nil: List Int)) None then 0 else 4
-
-  check4: Int
-  check4 = if same-option (minimum (Nil: List Int)) None then 0 else 8
-
-  check5: Int
-  check5 = if same-option (maximum-by by-desc xs) (Some 1) then 0 else 16
-
-  check6: Int
-  check6 = if same-option (minimum-by by-desc xs) (Some 3) then 0 else 32
-
-  main: Int
-  main = check1 + check2 + check3 + check4 + check5 + check6"#,
+        common::cinch_corpus::source("lib_foldable", "foldable_ordering_combinators"),
     );
 }
 
@@ -673,29 +532,7 @@ fn foldable_ordering_combinators() {
 fn foldable_boolean_combinators() {
     expect_combinators(
         "foldable-boolean",
-        r#"  xs: List Int
-  xs = Cons 1 (Cons 2 (Cons 3 Nil))
-
-  check1: Int
-  check1 = if any (\y -> y > 9) (Nil: List Int) then 1 else 0
-
-  check2: Int
-  check2 = if all (\y -> y > 9) (Nil: List Int) then 0 else 2
-
-  check3: Int
-  check3 = if any (\y -> y == 2) xs then 0 else 4
-
-  check4: Int
-  check4 = if any (\y -> y > 9) xs then 8 else 0
-
-  check5: Int
-  check5 = if all (\y -> y < 4) xs then 0 else 16
-
-  check6: Int
-  check6 = if all (\y -> y < 3) xs then 32 else 0
-
-  main: Int
-  main = check1 + check2 + check3 + check4 + check5 + check6"#,
+        common::cinch_corpus::source("lib_foldable", "foldable_boolean_combinators"),
     );
 }
 
@@ -708,53 +545,6 @@ fn foldable_boolean_combinators() {
 fn traversable_free_combinators_sequence_in_order() {
     expect_combinators(
         "traversable-free",
-        r#"  xs: List Int
-  xs = Cons 1 (Cons 2 (Cons 3 Nil))
-
-  double: Int -> Int
-  double y = y * 10
-
-  check1: Int
-  check1 = case (for (Cons (1: Int) (Cons (2: Int) Nil)) (\y -> Err y): Result Int (List Int)) of
-    Err e -> if e == 1 then 0 else 1
-    Ok _ -> 1
-
-  check2: Int
-  check2 = case (for xs (\y -> Ok (double y)): Result Int (List Int)) of
-    Ok ys -> if same-list ys (Cons 10 (Cons 20 (Cons 30 Nil))) then 0 else 2
-    Err _ -> 2
-
-  check3: Int
-  check3 = case (map-m (\y -> Ok (double y)) xs: Result Int (List Int)) of
-    Ok ys -> if same-list ys (Cons 10 (Cons 20 (Cons 30 Nil))) then 0 else 4
-    Err _ -> 4
-
-  check4: Int
-  check4 = case (map-m (\y -> Some (double y)) xs: Option (List Int)) of
-    Some ys -> if same-list ys (Cons 10 (Cons 20 (Cons 30 Nil))) then 0 else 8
-    None -> 8
-
-  check5: Int
-  check5 = case (map-m (\y -> if y == 2 then None else Some y) xs: Option (List Int)) of
-    None -> 0
-    Some _ -> 16
-
-  check6: Int
-  check6 = case (for-m xs (\y -> Ok (double y)): Result Int (List Int)) of
-    Ok ys -> if same-list ys (Cons 10 (Cons 20 (Cons 30 Nil))) then 0 else 32
-    Err _ -> 32
-
-  check7: Int
-  check7 = case (sequence-a (Cons (Ok 1) (Cons (Ok 2) Nil)): Result Int (List Int)) of
-    Ok ys -> if same-list ys (Cons 1 (Cons 2 Nil)) then 0 else 64
-    Err _ -> 64
-
-  check8: Int
-  check8 = case (sequence-a (Cons (Ok 1) (Cons (Err 7) (Cons (Err 9) Nil))): Result Int (List Int)) of
-    Err e -> if e == 7 then 0 else 128
-    Ok _ -> 128
-
-  main: Int
-  main = check1 + check2 + check3 + check4 + check5 + check6 + check7 + check8"#,
+        common::cinch_corpus::source("lib_foldable", "traversable_free_combinators_sequence_in_order"),
     );
 }

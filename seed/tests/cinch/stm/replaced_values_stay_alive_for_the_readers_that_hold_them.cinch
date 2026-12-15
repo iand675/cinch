@@ -1,0 +1,37 @@
+
+import effect/stm
+import data/machine
+import data/list
+
+fresh: I64 -> List Nat
+fresh k = if bit-and-i64 k 1 == 0 then [10, 20, 30, 40] else [40, 30, 20, 5, 5]
+
+#[decreases(n)]
+writer: forall r. TVar (List Nat) -> I64 -> [STM, Cancel r] Result LoadError Nat
+writer t n = if n < 1 then Ok 0 else case atomically-or-cancel (tvar-write t (fresh n)) of
+  Some _ -> writer t (wrapping-sub-i64 n 1)
+  None -> Ok 0
+
+#[decreases(n)]
+reader: forall r. TVar (List Nat) -> I64 -> Nat -> [STM, Cancel r] Result LoadError Nat
+reader t n bad = if n < 1 then Ok bad else
+  case atomically-or-cancel (tvar-read t) of
+    Some xs -> reader t (wrapping-sub-i64 n 1) (if sum-list 0 xs == 100 then bad else bad + 1)
+    None -> Ok bad
+
+#[diverges]
+work: forall r. TVar (List Nat) -> [Async r, IO r, Cancel r, STM] Result LoadError (Nat, Nat, Nat, Nat)
+work t = withScope $ \s -> do
+  a <- spawn s (\() -> writer t 20000)
+  b <- spawn s (\() -> writer t 20000)
+  c <- spawn s (\() -> reader t 20000 0)
+  d <- spawn s (\() -> reader t 20000 0)
+  joinAllOrCancel s a b c d
+
+#[diverges]
+main: [Async r, IO r, Cancel r, STM] Int
+main = let t = tvar-new-io (fresh 0) in
+  case work t of
+    Ok p -> (case p of
+      (_, _, bad1, bad2) -> if bad1 + bad2 == 0 then 0 else 1)
+    Err _ -> 2

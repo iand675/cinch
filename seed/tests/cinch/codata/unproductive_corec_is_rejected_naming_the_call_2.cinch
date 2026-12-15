@@ -1,0 +1,7 @@
+
+{{STREAM}}
+  corec bad: Int -> Stream Int
+  corec bad n = Stream { head = bad n, tail = delay (\() -> bad (n + 1)) }
+
+  main: Int
+  main = 0

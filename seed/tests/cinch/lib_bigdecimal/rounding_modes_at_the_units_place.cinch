@@ -1,0 +1,11 @@
+  main: Int
+  main =
+    let c1 = if to-string (round 0 RoundHalfUp (lit "2.5")) == "3" then (if to-string (round 0 RoundHalfUp (lit "-2.5")) == "-3" then 0 else 1) else 1 in
+    let c2 = if to-string (round 0 RoundHalfDown (lit "2.5")) == "2" then (if to-string (round 0 RoundHalfDown (lit "-2.5")) == "-2" then 0 else 2) else 2 in
+    let c3 = if to-string (round 0 RoundHalfEven (lit "2.5")) == "2" then (if to-string (round 0 RoundHalfEven (lit "3.5")) == "4" then (if to-string (round 0 RoundHalfEven (lit "-2.5")) == "-2" then 0 else 4) else 4) else 4 in
+    let c4 = if to-string (round 0 RoundDown (lit "2.7")) == "2" then (if to-string (round 0 RoundDown (lit "-2.7")) == "-2" then (if to-string (round 0 RoundDown (lit "2.0")) == "2" then 0 else 8) else 8) else 8 in
+    let c5 = if to-string (round 0 RoundUp (lit "2.1")) == "3" then (if to-string (round 0 RoundUp (lit "-2.1")) == "-3" then (if to-string (round 0 RoundUp (lit "2.0")) == "2" then 0 else 16) else 16) else 16 in
+    let c6 = if to-string (round 0 RoundCeiling (lit "2.1")) == "3" then (if to-string (round 0 RoundCeiling (lit "-2.1")) == "-2" then (if to-string (round 0 RoundCeiling (lit "-2.0")) == "-2" then 0 else 32) else 32) else 32 in
+    let c7 = if to-string (round 0 RoundFloor (lit "2.9")) == "2" then (if to-string (round 0 RoundFloor (lit "-2.1")) == "-3" then (if to-string (round 0 RoundFloor (lit "2.0")) == "2" then 0 else 64) else 64) else 64 in
+    let c8 = if to-string (round 0 RoundHalfUp (lit "9.5")) == "10" then (if to-string (round 0 RoundHalfDown (lit "9.5")) == "9" then 0 else 128) else 128 in
+    c1 + c2 + c3 + c4 + c5 + c6 + c7 + c8

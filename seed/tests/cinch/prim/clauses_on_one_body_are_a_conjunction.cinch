@@ -1,0 +1,12 @@
+
+prim probe: U32 -> U32
+  unsafe asm {
+    linuxarmmarker
+  } when os linux when arch aarch64
+  llvm {
+    ret i32 %0
+  }
+
+main: Int
+main =
+  if probe 3 == 0 then 0 else 0

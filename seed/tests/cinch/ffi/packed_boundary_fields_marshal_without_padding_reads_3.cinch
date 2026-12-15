@@ -1,0 +1,12 @@
+
+#[repr(C, packed(2))]
+data P = {
+  a: U8,
+  b: U32,
+  c: U16,
+
+}
+foreign import ccall "fix_take_p" takeP: P -> [Foreign Fix, IO] I64
+
+main: [Foreign Fix, IO] Int
+main = let p = P { a = 1, b = 300, c = 7 } in if takeP p == 1030007 then 0 else 1

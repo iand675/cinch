@@ -63,49 +63,28 @@ fn expect_ok(name: &str, main_src: &str) {
 
 /// Structural equality on `List Nat` (no `Eq` instance for containers
 /// ships, so every program carries its own observer).
-const EQ_LIST_NAT: &str = r#"
-  eq-list-nat: List Nat -> List Nat -> Bool
-  eq-list-nat a b = case a of
-    Nil -> case b of
-      Nil -> True
-      Cons _ _ -> False
-    Cons x xs -> case b of
-      Nil -> False
-      Cons y ys -> if x == y then eq-list-nat xs ys else False
-"#;
+fn eq_list_nat_src() -> &'static str {
+    common::cinch_corpus::source("lib_map_set_ops", "eq_list_nat")
+}
 
 /// Structural equality on `List (Nat, Nat)`.
-const EQ_ENTRIES: &str = r#"
-  eq-entries: List (Nat, Nat) -> List (Nat, Nat) -> Bool
-  eq-entries a b = case a of
-    Nil -> case b of
-      Nil -> True
-      Cons _ _ -> False
-    Cons e es -> case e of
-      (k1, v1) -> case b of
-        Nil -> False
-        Cons f fs -> case f of
-          (k2, v2) -> if k1 == k2 && v1 == v2 then eq-entries es fs else False
-"#;
+fn eq_entries_src() -> &'static str {
+    common::cinch_corpus::source("lib_map_set_ops", "eq_entries")
+}
 
 /// The keys of an entry list, in the list's own order: this is how a
 /// program observes `map-to-list`'s order without pinning a whole
 /// (key, value) listing.
-const ENTRY_KEYS: &str = r#"
-  entry-keys: List (Nat, Nat) -> List Nat
-  entry-keys es = case es of
-    Nil -> Nil
-    Cons e rest -> case e of
-      (k, _) -> Cons k (entry-keys rest)
-"#;
+fn entry_keys_src() -> &'static str {
+    common::cinch_corpus::source("lib_map_set_ops", "entry_keys")
+}
 
 /// Order-independent comparison for the hash map's views: collect a
 /// `List Nat` into a `Set Nat` and read it back ascending. Valid only
 /// for lists of DISTINCT values, which is how the hash checks use it.
-const NAT_SET_LIST: &str = r#"
-  nat-set-list: List Nat -> List Nat
-  nat-set-list xs = set-to-list (set-from-list xs)
-"#;
+fn nat_set_list_src() -> &'static str {
+    common::cinch_corpus::source("lib_map_set_ops", "nat_set_list")
+}
 
 // ----------------------------------------------------------------
 // Data.Map
@@ -151,7 +130,7 @@ fn map_views_and_delete() {
          \x20 main: Int\n\
          \x20 main = check1 + check2 + check3 + check4 + check5 + check6 + check7 + check8\n\
          "
-    );
+    , ENTRY_KEYS = entry_keys_src(), EQ_ENTRIES = eq_entries_src(), EQ_LIST_NAT = eq_list_nat_src());
     expect_ok("map-views-delete", &src);
 }
 
@@ -213,7 +192,7 @@ fn map_union_and_transforms() {
          \x20 main: Int\n\
          \x20 main = check1 + check2 + check3 + check4 + check5 + check6 + check7 + check8\n\
          "
-    );
+    , EQ_ENTRIES = eq_entries_src(), EQ_LIST_NAT = eq_list_nat_src());
     expect_ok("map-union-transforms", &src);
 }
 
@@ -271,7 +250,7 @@ fn hash_map_views_and_delete() {
          \x20 main: Int\n\
          \x20 main = check1 + check2 + check3 + check4 + check5 + check6 + check7 + check8\n\
          "
-    );
+    , EQ_LIST_NAT = eq_list_nat_src(), NAT_SET_LIST = nat_set_list_src());
     expect_ok("hash-map-views-delete", &src);
 }
 
@@ -337,7 +316,7 @@ fn hash_map_union_and_transforms() {
          \x20 main: Int\n\
          \x20 main = check1 + check2 + check3 + check4 + check5 + check6 + check7 + check8\n\
          "
-    );
+    , EQ_ENTRIES = eq_entries_src(), EQ_LIST_NAT = eq_list_nat_src(), NAT_SET_LIST = nat_set_list_src());
     expect_ok("hash-map-union-transforms", &src);
 }
 
@@ -387,7 +366,7 @@ fn set_views_delete_and_subset() {
          \x20 main: Int\n\
          \x20 main = check1 + check2 + check3 + check4 + check5 + check6 + check7 + check8\n\
          "
-    );
+    , EQ_LIST_NAT = eq_list_nat_src());
     expect_ok("set-views-delete-subset", &src);
 }
 
@@ -436,7 +415,7 @@ fn set_union_intersection_difference() {
          \x20 main: Int\n\
          \x20 main = check1 + check2 + check3 + check4 + check5 + check6 + check7 + check8\n\
          "
-    );
+    , EQ_LIST_NAT = eq_list_nat_src());
     expect_ok("set-union-intersection-difference", &src);
 }
 
@@ -473,61 +452,12 @@ fn set_map_filter_fold() {
          \x20 main: Int\n\
          \x20 main = check1 + check2 + check3 + check4 + check5 + check6\n\
          "
-    );
+    , EQ_LIST_NAT = eq_list_nat_src());
     expect_ok("set-map-filter-fold", &src);
 }
 
 #[test]
 fn set_ascending_inserts_maintain_avl_balance() {
-    let src = r#"
-import data/machine
-import data/set
-
-ins-asc: Nat -> Nat -> Set Nat -> Set Nat
-ins-asc i n acc =
-  if i <= n then ins-asc (i + 1) n (set-insert i acc)
-  else acc
-
-actual-height: forall a. Set a -> U64
-actual-height s = case s of
-  Tip -> 0
-  Bin _ _ l r ->
-    let hl = actual-height l in
-    let hr = actual-height r in
-    wrapping-add-u64 1 (if lt-u64 hl hr then hr else hl)
-
-is-avl-balanced: forall a. Set a -> Bool
-is-avl-balanced s = case s of
-  Tip -> True
-  Bin h _ l r ->
-    let hl = actual-height l in
-    let hr = actual-height r in
-    let max-h = if lt-u64 hl hr then hr else hl in
-    let diff = if lt-u64 hl hr then wrapping-sub-u64 hr hl else wrapping-sub-u64 hl hr in
-    eq-u64 h (wrapping-add-u64 1 max-h) && le-u64 diff 1 && is-avl-balanced l && is-avl-balanced r
-
-all-members: Nat -> Nat -> Set Nat -> Bool
-all-members i n s =
-  if i <= n then if set-member i s then all-members (i + 1) n s else False
-  else True
-
-s7: Set Nat
-s7 = ins-asc 1 7 set-empty
-
-s100: Set Nat
-s100 = ins-asc 1 100 set-empty
-
-check1: Int
-check1 = if eq-u64 (actual-height s7) 3 && is-avl-balanced s7 && eq-u64 (set-size s7) 7 then 0 else 1
-
-check2: Int
-check2 = if le-u64 (actual-height s100) 8 && is-avl-balanced s100 && eq-u64 (set-size s100) 100 then 0 else 2
-
-check3: Int
-check3 = if all-members 1 100 s100 then 0 else 4
-
-main: Int
-main = check1 + check2 + check3
-"#;
+    let src = common::cinch_corpus::source("lib_map_set_ops", "set_ascending_inserts_maintain_avl_balance");
     expect_ok("set-ascending-avl-balance", src);
 }

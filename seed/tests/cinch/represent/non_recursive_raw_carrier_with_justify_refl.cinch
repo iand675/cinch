@@ -1,0 +1,36 @@
+import prim/machine (bit-and-u8, bit-or-u8, eq-u8, ne-u8)
+
+data BoolPair
+  | BP: Bool -> Bool -> BoolPair
+
+data PairStep
+  | PS: Bool -> Bool -> PairStep
+
+pack-pair: Bool -> Bool -> U8
+pack-pair a b =
+  bit-or-u8 (if a then (1: U8) else (0: U8)) (if b then (2: U8) else (0: U8))
+
+unpack-pair: U8 -> PairStep
+unpack-pair w = PS (ne-u8 (bit-and-u8 w 1) 0) (ne-u8 (bit-and-u8 w 2) 0)
+
+repack-pair: U8 -> U8
+repack-pair w = case unpack-pair w of
+  PS a b -> pack-pair a b
+
+signature PairLaws p
+  law bp-sec: (a: Bool) -> (b: Bool) -> Eq (unpack-pair (pack-pair a b)) (PS a b)
+  law bp-ret: (w: U8) -> Eq (repack-pair w) w
+
+instance PackedPair: Represent BoolPair U8
+  BP a b = pack-pair a b
+  view w = case unpack-pair w of
+    PS a b -> BP a b
+  justify BP a b = PairLaws.bp-sec a b
+  justify view w = PairLaws.bp-ret w
+
+score: BoolPair -> Int
+score p = case p of
+  BP a b -> (if a then 10 else 0) + (if b then 3 else 0)
+
+main: Int
+main = score (BP True True) + score (BP True False) + score (BP False True)

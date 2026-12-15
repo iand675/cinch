@@ -1,0 +1,7 @@
+
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+main: [IO r] Int
+main = race 0 ((\f -> let _ = f () in 0) (\() -> spin ()))

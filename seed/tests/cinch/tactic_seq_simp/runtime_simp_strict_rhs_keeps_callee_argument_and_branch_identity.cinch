@@ -1,0 +1,10 @@
+
+  rec-f: Nat -> Nat
+  rec-f x = case x of
+    0 -> 1
+    n -> rec-f (n - 1) + 2
+  #[simp]
+  proof rec-f-zero: Eq (rec-f 0) 1
+  rec-f-zero = by refl
+  through-let: (n: Nat) -> Option (Fin n)
+  through-let n = if 1 < n then let actual = rec-f 0 in Some (Fin actual (by simp)) else None

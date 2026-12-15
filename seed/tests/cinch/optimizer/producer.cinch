@@ -1,0 +1,18 @@
+
+  step3: Nat -> Step Nat Nat
+  step3 k = case k of
+    0 -> Yield 3 1
+    1 -> Yield 5 2
+    _ -> Done
+
+  srcP: Producer Nat Nat
+  srcP = Producer step3 0
+
+  doubleN: Nat -> Nat
+  doubleN x = nat-add x x
+
+  tripleN: Nat -> Nat
+  tripleN x = nat-add x (nat-add x x)
+
+  sumP: Nat
+  sumP = prod-fold 0 nat-add (prod-map doubleN (prod-map tripleN srcP))

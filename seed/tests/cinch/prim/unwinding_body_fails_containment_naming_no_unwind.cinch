@@ -1,0 +1,9 @@
+
+prim raises: U32 -> U32
+  llvm {
+    %v = invoke i32 @f(i32 %0) to label %ok unwind label %bad
+    ret i32 %v
+  }
+
+main: Int
+main = 0

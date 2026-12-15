@@ -6,16 +6,7 @@ use cinch::interface::{Iface, SCHEMA_VERSION};
 
 #[test]
 fn partial_arrow_former_survives_a_checked_instance_interface() {
-    let source = r#"module ArrowMapping
-  signature Mapper (f: Type -> Type)
-    map-item: forall a b. (a -> b) -> f a -> f b
-  instance MapperArrow r: Mapper ((->) r)
-    map-item f g x = f (g x)
-module main
-  import ArrowMapping
-  main: Int
-  main = 0
-"#;
+    let source = common::cinch_corpus::source("interface_kinds", "partial_arrow_former_survives_a_checked_instance_interface");
     let dir = common::project("arrow_instance", &[("Main.cinch", source)]);
     let interfaces = common::check_interfaces(&dir, "Main.cinch").expect("emit the arrow instance contract");
     cinch::interface::verify_chain(&interfaces).unwrap();
@@ -53,20 +44,7 @@ fn ordering_instances_publish_definition_owned_headers() {
 #[test]
 fn interfaces_preserve_indexed_constructors_and_method_visibility() {
     let dir = common::project("interface_kinds", &[
-        ("Contract.cinch", r#"export Vec, VNil, VCons, Empty, Handle, Mapper, reveal, lift
-data Vec (n: Nat) a
-  | VNil: Vec 0 a
-  | VCons: forall (k: Nat). a -> Vec k a -> Vec (k + 1) a
-data Empty {a: Type}
-opaque type Handle a: Type
-lift: forall (f: Type -> Type) a. f a -> f a
-lift x = x
-signature Mapper (f: Type -> Type)
-  map-item: forall a b. (a -> b) -> f a -> f b
-signature Hidden a
-  reveal: a -> a
-  private-method: a -> a
-"#),
+        ("Contract.cinch", common::cinch_corpus::source("interface_kinds", "interfaces_preserve_indexed_constructors_and_method_visibility")),
         ("Facade.cinch", "import Contract (Vec as Sequence, VNil as EmptySeq, VCons as Push, Mapper as Transform, reveal as expose)\nexport Sequence, EmptySeq, Push, Transform, expose\n"),
         ("Host.cinch", "export Handle, read-handle\nopaque type Handle: Type\nforeign import ccall \"h_read\" read-handle: Borrowed Handle -> [Foreign Host, IO] I64\n"),
         ("Main.cinch", "import Facade\nimport Host\nmain: Int\nmain = 0\n"),
@@ -133,22 +111,7 @@ signature Hidden a
 
 #[test]
 fn opaque_parameter_kinds_survive_checked_interfaces_and_facades() {
-    let source = r#"module A
-  export Mark, Wrap, keep-mark, keep-wrap
-  opaque type Mark (n: Nat): Type
-  opaque type Wrap (f: Type -> Type): Type
-  keep-mark: forall (n: Nat). Mark n -> Mark n
-  keep-mark x = x
-  keep-wrap: forall (f: Type -> Type). Wrap f -> Wrap f
-  keep-wrap x = x
-module Facade
-  import A (Mark as M, Wrap as W, keep-mark, keep-wrap)
-  export M, W, keep-mark, keep-wrap
-module main
-  import Facade
-  main: Int
-  main = 0
-"#;
+    let source = common::cinch_corpus::source("interface_kinds", "opaque_parameter_kinds_survive_checked_interfaces_and_facades");
     let dir = common::project("opaque_kinds", &[("Main.cinch", source)]);
     let interfaces = common::check_interfaces(&dir, "Main.cinch").expect("emit the opaque and facade contracts");
     let a = interfaces.iter().find(|i| i.module == "A").unwrap();

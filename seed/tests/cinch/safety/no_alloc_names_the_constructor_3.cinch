@@ -1,0 +1,7 @@
+
+#[no-alloc]
+lam: Int -> Int
+lam x = let g = \y -> y + x in g x
+
+main: Int
+main = 0

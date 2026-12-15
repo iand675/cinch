@@ -1,0 +1,20 @@
+type SmallNat = { n: Nat | n < 1000 }
+
+#[repr(niche)]
+data SmallOpt
+  | SNone: SmallOpt
+  | STimeout: SmallOpt
+  | SVal: SmallNat -> SmallOpt
+
+make: Nat -> SmallOpt
+make n = if n < 1000 then SVal n else STimeout
+
+read: SmallOpt -> Nat
+read o = case o of
+  SNone -> 2
+  STimeout -> 10
+  SVal n -> n
+
+main: Int
+main =
+  if read SNone + read (make 2000) + read (make 30) == 42 then 42 else 1

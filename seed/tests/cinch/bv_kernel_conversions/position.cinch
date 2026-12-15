@@ -1,0 +1,15 @@
+
+compute: I32 -> U32 -> U32 -> I32 -> U64
+compute term-id term-offset pos-bits initial-term-id =
+  let term-count = u32-to-u64 (wrapping-i32-to-u32 (wrapping-sub-i32 term-id initial-term-id)) in
+  wrapping-add-u64 (wrapping-shl-u64 term-count pos-bits) (u32-to-u64 term-offset)
+
+decode: U64 -> U32 -> I32 -> I32
+decode pos pos-bits initial-term-id =
+  let term-count = wrapping-u64-to-u32 (wrapping-shr-u64 pos pos-bits) in
+  wrapping-add-i32 initial-term-id (wrapping-u32-to-i32 term-count)
+
+offset: U64 -> U32 -> U32
+offset pos term-length =
+  let mask = wrapping-sub-u32 term-length 1 in
+  bit-and-u32 (wrapping-u64-to-u32 pos) mask

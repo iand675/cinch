@@ -1,0 +1,14 @@
+  import data/core (Result, Err, Ok)
+  #[diverges]
+  helper: forall r s. Scope r s -> [Async r, Cancel r] Result Int Nat
+  helper s = do
+    h <- spawn s (\() -> Ok 7)
+    joinAllOrCancel s h
+  #[diverges]
+  work: forall r. [Async r, Cancel r] Result Int Nat
+  work = withScope (\s -> helper s)
+  #[diverges]
+  main: [Async r, Cancel r] Int
+  main = case work () of
+    Ok n -> if n == 7 then 219 else 1
+    Err e -> 2

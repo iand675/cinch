@@ -1,0 +1,4 @@
+export bounded, Positive
+type Positive = { x: I64 | 0 < x }
+bounded: (0 <= x, x < y) => (x: I64) -> (y: I64) -> I64
+bounded x y = x

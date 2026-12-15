@@ -1,0 +1,8 @@
+
+{{STREAM_PRELUDE}}
+
+  proof bad-coerce: (xs: Stream Nat) -> (ys: Stream Nat) -> Bisim xs ys -> Eq xs ys
+  bad-coerce xs ys h = h
+
+  main: Int
+  main = 0

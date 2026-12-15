@@ -1,0 +1,35 @@
+
+data Vec3 = {
+  x: F64,
+  y: F64,
+  z: F64,
+
+}
+data Ray = {
+  origin: Vec3,
+  dir: Vec3,
+
+}
+#[noinline]
+make-ray: F64 -> F64 -> Ray
+make-ray a b = Ray { origin = Vec3 a b 1.0, dir = Vec3 2.0 a b }
+
+#[noinline]
+sum-ray: Ray -> F64
+sum-ray r = case r of
+  Ray (Vec3 ox oy oz) (Vec3 dx dy dz) ->
+    add-f64 (add-f64 (add-f64 ox oy) (add-f64 oz dx)) (add-f64 dy dz)
+
+loop-ray: I64 -> I64 -> I64
+loop-ray i acc =
+  if i == 0 then acc
+  else
+    let r = make-ray 3.0 4.0 in
+    let s = sum-ray r in
+    let step = if feq-f64 s 17.0 then 1 else 0 in
+    loop-ray (wrapping-sub-i64 i 1) (wrapping-add-i64 acc step)
+
+main: Int
+main =
+  let total = loop-ray 1000 0 in
+  if total == 1000 then 42 else 1

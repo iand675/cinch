@@ -1,0 +1,17 @@
+
+data T
+  | A: T
+  | B: T
+  | C: T
+
+f: Bool -> Nat
+f a = if #[weight(2000)] a then 1 else 0
+
+g: T -> Nat
+g t = case t of
+  #[weight(0)] A -> 0
+  #[weight(2000)] B -> 1
+  #[weight(1)] C -> 2
+
+main: Int
+main = if g A == 0 then 0 else 1

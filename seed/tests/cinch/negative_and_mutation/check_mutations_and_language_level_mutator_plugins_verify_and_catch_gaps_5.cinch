@@ -1,0 +1,21 @@
+
+import data/bool
+import data/list
+import data/machine
+import data/string
+import effect/test/mutate
+
+#[mutator]
+drop-u8-increment: MutateCtx -> CoreExpr -> List Mutant
+drop-u8-increment _ expr = case expr of
+  CCall _ (CGlobal _ operator) [a, _] -> case core-value wrapping-add-u8 of
+    CGlobal _ expected -> if symbol-equal operator expected then [mutant "drop u8 increment" a] else Nil
+    _ -> Nil
+  _ -> Nil
+
+#[check_mutations(mutators = [drop-u8-increment])]
+bump-epoch: U8 -> U8
+bump-epoch e = wrapping-add-u8 e 1
+
+main: Unit -> Int
+main _ = 0

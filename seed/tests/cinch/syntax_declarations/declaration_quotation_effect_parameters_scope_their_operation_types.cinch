@@ -1,0 +1,6 @@
+generate do
+  emit (quoteDecls where
+    effect Sample r
+      sample: [Sample r] Int)
+main: Int
+main = 42

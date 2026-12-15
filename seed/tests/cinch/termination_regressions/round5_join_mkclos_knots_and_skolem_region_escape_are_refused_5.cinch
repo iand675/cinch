@@ -1,0 +1,17 @@
+
+data Wrap | Wrap (Unit -> Int)
+
+effect Yield
+  yield: Int -> [Yield] Int
+
+badPerformKnot: Int
+badPerformKnot =
+  letrec
+    t = Wrap (\() -> handle yield (go ()) with (handler Yield
+      return x -> x
+      yield x resume k -> k x))
+    go u = case t of Wrap h -> h ()
+  in go ()
+
+main: Int
+main = badPerformKnot

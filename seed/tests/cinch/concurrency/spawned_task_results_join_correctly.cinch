@@ -1,0 +1,14 @@
+
+#[diverges]
+work: forall r. [Async r, Cancel r] Result LoadError (Nat, Nat)
+work = withScope $ \s -> do
+  h <- spawn s (\() -> Ok 20)
+  h2 <- spawn s (\() -> Ok 2)
+  joinAllOrCancel s h h2
+
+#[diverges]
+main: [Async r, Cancel r] Int
+main = case work () of
+  Ok p -> case p of
+    (a, b) -> if a * 10 + b == 202 then 0 else 1
+  Err e -> 2

@@ -1,0 +1,26 @@
+  xs: List Int
+  xs = Cons 1 (Cons 2 (Cons 3 Nil))
+
+  big: List Int
+  big = Cons 3 (Cons 1 (Cons 2 Nil))
+
+  check1: Int
+  check1 = if same-option (maximum big) (Some 3) then 0 else 1
+
+  check2: Int
+  check2 = if same-option (minimum big) (Some 1) then 0 else 2
+
+  check3: Int
+  check3 = if same-option (maximum (Nil: List Int)) None then 0 else 4
+
+  check4: Int
+  check4 = if same-option (minimum (Nil: List Int)) None then 0 else 8
+
+  check5: Int
+  check5 = if same-option (maximum-by by-desc xs) (Some 1) then 0 else 16
+
+  check6: Int
+  check6 = if same-option (minimum-by by-desc xs) (Some 3) then 0 else 32
+
+  main: Int
+  main = check1 + check2 + check3 + check4 + check5 + check6

@@ -1,0 +1,21 @@
+
+
+import data/bytes
+import Prims
+
+-- Buffers of different lengths differ; a scan index within both
+-- lengths proves both reads.
+differs-at: (i <= bytes-len a) => (a: Bytes) -> (b: Bytes) -> (i: Nat) -> Bool
+differs-at a b i = case i == bytes-len a of
+  True -> False
+  False -> if i < bytes-len b then (if bytes-get a i == bytes-get b i then differs-at a b (i + 1) else True) else True
+
+main: Int
+main =
+  let r1 = random-bytes 16 in
+  let r2 = random-bytes 16 in
+  let c1 = if bytes-len r1 == 16 then 0 else 1 in
+  let c2 = if bytes-len r2 == 16 then 0 else 2 in
+  let c3 = if differs-at r1 r2 0 then 0 else 4 in
+  let c4 = if bytes-len (random-bytes 0) == 0 then 0 else 8 in
+  c1 + c2 + c3 + c4

@@ -175,21 +175,7 @@ fn a_failed_check_is_named_by_its_bit() {
     // the same length but not the same span.
     expect_exit(
         "bit-names-the-failed-check",
-        r#"
-import data/time/span
-
-check-a: Int
-check-a = 0
-
-check-b: Int
-check-b = 0
-
-check-c: Int
-check-c = if span-fieldwise-eq (span-of-hours 2) (span-of-minutes 120) then 0 else 4
-
-main: Int
-main = check-a + check-b + check-c
-"#,
+        common::cinch_corpus::source("lib_time_d", "a_failed_check_is_named_by_its_bit"),
         4,
     );
 }

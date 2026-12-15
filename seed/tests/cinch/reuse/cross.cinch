@@ -1,0 +1,22 @@
+
+import data/nat
+
+foreign import ccall "cinch.prim.eqI64" eq64: I64 -> I64 -> Bool
+foreign import ccall "cinch.prim.wrappingAddI64" add64: I64 -> I64 -> I64
+
+-- Two one-constructor types of one payload word each, so a dying `A` can
+-- hold the cell a fresh `B` is built in.
+data A
+  | MkA: I64 -> A
+data B
+  | MkB: I64 -> B
+
+swap: A -> B
+swap a = case a of
+  MkA n -> MkB (add64 n 1)
+
+main: Unit -> Int
+main u = case swap (MkA 41) of
+  MkB n -> case eq64 n 42 of
+    True -> 0
+    False -> 1

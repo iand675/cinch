@@ -39,10 +39,9 @@ fn build_compiler_sources(with_array: bool) -> Vec<(String, String)> {
 /// The probe maps the manifest survey records in their defining module of the
 /// compiler, with `Data.Array` imported so the lowering's two conversions
 /// resolve by their bare names, as `Cinch.Infer` calls them.
-const PROBE: &str = r#"
-  probe: List ManifestSurvey -> List ManifestSurvey
-  probe rows = parMap (\row -> row) rows
-"#;
+fn probe_src() -> &'static str {
+    common::cinch_corpus::source("par_map_in_compiler_sources", "probe")
+}
 
 fn with_probe(sources: Vec<(String, String)>) -> Vec<(String, String)> {
     sources
@@ -56,7 +55,7 @@ fn with_probe(sources: Vec<(String, String)>) -> Vec<(String, String)> {
             let src = src.replacen("  import data/bool\n", "  import data/array\n  import data/bool\n", 1);
             let src = src.replacen(
                 "  export manifest-field, manifest-items\n",
-                &format!("{PROBE}\n  export manifest-field, manifest-items, probe\n"),
+                &format!("{PROBE}\n  export manifest-field, manifest-items, probe\n", PROBE = probe_src()),
                 1,
             );
             assert!(src.contains("probe rows"), "the probe did not land in Cinch.Manifest");

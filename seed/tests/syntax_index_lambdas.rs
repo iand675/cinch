@@ -6,16 +6,7 @@ use common::source_frontend::{check_sources, run_source};
 fn program(body: &str, captured: bool) -> String {
     let body = format!("congr ({body}) (same next)");
     let body = if captured { format!("wrap!(({body}))") } else { body };
-    format!(r#"macro wrap: forall a. Syntax -> Code a
-macro wrap source = Syntax.capture source
-data Count
-  | Z: Count
-  | S: Count -> Count
-same: (value: Count) -> Eq value value
-same value = case value of Z -> refl; S next -> {body}
-main: Int
-main = 42
-"#)
+    common::cinch_corpus::fill(&common::cinch_corpus::source("syntax_index_lambdas", "program"), &[("body", &(body).to_string())])
 }
 
 #[test]
@@ -48,22 +39,18 @@ fn nested_captured_index_lambdas_keep_distinct_same_spelled_binders() {
     }
 }
 
-const OUTER: &str = r#"macro constant: Syntax -> Name -> Code (Nat -> Nat)
-macro constant source name = let binding = Syntax.newBinding name in Syntax.lambda binding (Syntax.capture source)
-same: (point: Nat) -> Eq point point
-same point = congr (constant!((point), point)) refl
-main: Int
-main = 42
-"#;
+fn outer_src() -> &'static str {
+    common::cinch_corpus::source("syntax_index_lambdas", "outer")
+}
 
 #[test]
 fn an_index_lambda_cannot_capture_an_existing_outer_subject_by_spelling() {
-    assert_eq!(run_source(OUTER).unwrap(), 42);
+    assert_eq!(run_source(outer_src()).unwrap(), 42);
 }
 
 #[test]
 fn an_introduced_index_binder_cannot_retarget_an_outer_proof_goal() {
-    let source = OUTER.replace("(point :: Nat) -> Eq point point", "(point :: Nat) -> (other :: Nat) -> Eq point other")
+    let source = outer_src().replace("(point :: Nat) -> Eq point point", "(point :: Nat) -> (other :: Nat) -> Eq point other")
         .replace("same point =", "same point other =");
     let error = check_sources(&source, "index-lambda-retarget.cinch")
         .err().expect("a captured outer subject is not the new lambda parameter").to_string();
@@ -72,15 +59,7 @@ fn an_introduced_index_binder_cannot_retarget_an_outer_proof_goal() {
 
 #[test]
 fn index_lambdas_in_captured_type_annotations_retain_their_handles() {
-    let source = r#"macro wrap: Syntax -> Code Int
-macro wrap source = Syntax.capture source
-data Tagged (index: Nat)
-  | Tag: Int -> Tagged index
-use: Tagged 0 -> Int
-use token = BODY
-main: Int
-main = use (Tag 42)
-"#;
+    let source = common::cinch_corpus::source("syntax_index_lambdas", "index_lambdas_in_captured_type_annotations_retain_their_handles");
     let body = "case (token :: Tagged ((\\index -> index) 0)) of Tag value -> value";
     for captured in [false, true] {
         let body = if captured { format!("wrap!(({body}))") } else { body.to_string() };

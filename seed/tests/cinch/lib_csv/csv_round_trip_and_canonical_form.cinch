@@ -1,0 +1,21 @@
+
+  doc: List (List String)
+  doc = Cons (Cons "a,b" (Cons "" (Cons "plain" Nil))) (Cons (Cons "quote\"inside" (Cons "line1\nline2" (Cons "cr\rhere" Nil))) Nil)
+
+  reprinted: String
+  reprinted = csv-print doc
+
+  round: List (List String)
+  round = parse-or-empty reprinted
+
+  simple: List (List String)
+  simple = Cons (Cons "a,b" (Cons "plain" (Cons "" Nil))) Nil
+
+  check1: Int
+  check1 = if eq-rows round doc && eq-str (csv-print round) reprinted then 0 else 1
+
+  check2: Int
+  check2 = if eq-str (csv-print simple) "\"a,b\",plain,\n" then 0 else 2
+
+  main: Int
+  main = check1 + check2

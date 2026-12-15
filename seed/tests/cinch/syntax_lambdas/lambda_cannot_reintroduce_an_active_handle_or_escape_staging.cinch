@@ -1,0 +1,4 @@
+macro bad: Name -> Code (Int -> Int -> Int)
+macro bad name = let binding = Syntax.newBinding name in Syntax.lambda binding (Syntax.lambda binding (Syntax.reference binding))
+main: Int
+main = bad!(x) 0 42

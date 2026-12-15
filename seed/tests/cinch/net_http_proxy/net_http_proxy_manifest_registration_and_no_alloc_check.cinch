@@ -1,0 +1,42 @@
+
+import data/bool
+import data/machine
+import engine/reactor/linux
+import engine/types
+import net/http/types
+import net/http/v1/parser
+import net/http/proxy/maglev
+import net/http/proxy/pool
+import net/http/proxy/forward
+
+#[no-alloc]
+audit-proxy-hot-path: MaglevEpochRouter
+  -> UpstreamPool
+  -> LinuxReactor
+  -> I64
+  -> I64
+  -> I64
+  -> I64
+  -> I64
+  -> [MVar] U32
+audit-proxy-hot-path rtr pool lrx rx-buf hdrs-buf tx-buf ring-meta ip-buf =
+  let tbl = maglev-router-active-table rtr in
+  let b0 = maglev-lookup tbl 123456789 in
+  let b1 = maglev-lookup-healthy tbl 123456789 in
+  let b2 = maglev-router-lookup rtr 987654321 in
+  let b3 = pool-select-backend pool tbl 123456789 42 1000000 in
+  let acq = pool-acquire pool b3 1000000 in
+  let _rel = pool-release-idle pool b3 acq.par-slot 1000500 in
+  let _ok = pool-record-success pool b3 50000 1000500 in
+  let rv = h1-parse-request-dma rx-buf 0 64 0 hdrs-buf in
+  let n-req = proxy-rewrite-request-dma rv rx-buf tx-buf 0 2048 ip-buf 9 (eq-u32 0 1) (eq-u32 0 1) in
+  let n-err = proxy-write-error-response-dma tx-buf 0 256 (proxy-error-to-status proxy-err-circuit-open) in
+  let w = proxy-ring-write-dma ring-meta rx-buf 16 in
+  let r = proxy-ring-read-dma ring-meta tx-buf 16 in
+  let sp = proxy-l4-splice-step lrx (fd-of 3) (fd-of 4) (fd-of 5) (fd-of 6) 4096 (io-token-pack 12 1 1) (io-token-pack 12 1 2) in
+  wrapping-add-u32
+    (wrapping-add-u32 (u16-to-u32 b0) (u16-to-u32 b1))
+    (wrapping-add-u32 (wrapping-add-u32 (u16-to-u32 b2) n-req) (wrapping-add-u32 (wrapping-add-u32 n-err w) (wrapping-add-u32 r (u8-to-u32 sp))))
+
+main: Int
+main = 0

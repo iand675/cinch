@@ -1,0 +1,30 @@
+check1: Int
+check1 = if ap (Some (\y -> y + 1)) (Some (2: Int)) == Some 3 then 0 else 1
+
+check2: Int
+check2 = case ap (None: Option (Int -> Int)) (Some (2: Int)) of
+  None -> 0
+  Some _ -> 2
+
+check3: Int
+check3 = case replicate-m 0 (None: Option Int) of
+  Some ys -> if same-list ys (Nil: List Int) then 0 else 4
+  None -> 4
+
+check4: Int
+check4 = case replicate-m 3 (Some (7: Int)) of
+  Some ys -> if same-list ys (Cons 7 (Cons 7 (Cons 7 Nil))) then 0 else 8
+  None -> 8
+
+check5: Int
+check5 = case replicate-m 3 (None: Option Int) of
+  None -> 0
+  Some _ -> 16
+
+check6: Int
+check6 = case replicate-m 1 (Some (7: Int)) of
+  Some ys -> if same-list ys (Cons 7 Nil) then 0 else 32
+  None -> 32
+
+main: Int
+main = check1 + check2 + check3 + check4 + check5 + check6

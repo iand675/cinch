@@ -1,0 +1,15 @@
+schema = 2
+name = "acme/frames"
+version = "0.1.0"
+
+[[modules]]
+name = "Main"
+path = "Main.cinch"
+
+[[select]]
+when = { os = ["{{os}}"] }
+modules = [{ name = "Frame.Host", path = "host/Frame.cinch" }]
+
+[[select]]
+when = { os = ["{{other}}"] }
+modules = [{ name = "Frame.Cross", path = "cross/Frame.cinch" }]

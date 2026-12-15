@@ -1,0 +1,117 @@
+
+import prim/atomic
+
+foreign import ccall "cinch_engine_dma_alloc" dmaAlloc: I64 -> I64 -> [IO] I64
+foreign import ccall "cinch_engine_dma_free" dmaFree: I64 -> I64 -> [IO] I64
+foreign import ccall "cinch_engine_spawn_pinned" spawnPinned: I64 -> I64 -> I64 -> [IO] I64
+foreign import ccall "cinch_engine_join" joinPinned: I64 -> [IO] I64
+foreign import ccall "atomic_get_inc_closure" getIncClosure: [IO] I64
+foreign import ccall "atomic_get_prod_closure" getProdClosure: [IO] I64
+foreign import ccall "atomic_get_cons_closure" getConsClosure: [IO] I64
+
+-- 100k atomic fetch-add loop on shared DMA address
+incLoop: I64 -> I64 -> [MVar] I64
+incLoop addr rem =
+  if rem <= 0 then 1
+  else
+    let _ = atomic-fetch-add-acqrel-i64 addr 1 in
+    incLoop addr (wrapping-sub-i64 rem 1)
+
+workerIncCounter: I64 -> [IO, MVar] I64
+workerIncCounter page = incLoop page 100000
+
+foreign export ccall "worker_inc_counter" workerIncCounter: I64 -> [IO, MVar] I64
+
+-- Acquire/release SPSC ping-pong across 128-byte-isolated cache lines:
+--   page + 128: head (producer release -> consumer acquire)
+--   page + 256: tail (consumer release -> producer acquire)
+--   page + 384: payload slot (plain raw-store-i64 / raw-load-i64)
+#[diverges]
+waitEqual: I64 -> I64 -> [MVar] Unit
+waitEqual addr want =
+  if atomic-load-acquire-i64 addr == want then ()
+  else
+    let _ = cpu-pause () in
+    waitEqual addr want
+
+#[diverges]
+produceRounds: I64 -> I64 -> I64 -> I64 -> I64 -> [MVar] I64
+produceRounds headAddr tailAddr slotAddr seq limit =
+  if seq > limit then seq
+  else
+    let _ = waitEqual tailAddr (wrapping-sub-i64 seq 1) in
+    let _ = raw-store-i64 slotAddr seq in
+    let _ = atomic-store-release-i64 headAddr seq in
+    produceRounds headAddr tailAddr slotAddr (wrapping-add-i64 seq 1) limit
+
+#[diverges]
+consumeRounds: I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> [MVar] I64
+consumeRounds headAddr tailAddr slotAddr seq limit acc =
+  if seq > limit then acc
+  else
+    let _ = waitEqual headAddr seq in
+    let v = raw-load-i64 slotAddr in
+    let _ = atomic-store-release-i64 tailAddr seq in
+    consumeRounds headAddr tailAddr slotAddr (wrapping-add-i64 seq 1) limit (wrapping-add-i64 acc v)
+
+#[diverges]
+workerSpscProducer: I64 -> [IO, MVar] I64
+workerSpscProducer page =
+  produceRounds
+    (wrapping-add-i64 page 128)
+    (wrapping-add-i64 page 256)
+    (wrapping-add-i64 page 384)
+    1
+    10000
+
+#[diverges]
+workerSpscConsumer: I64 -> [IO, MVar] I64
+workerSpscConsumer page =
+  consumeRounds
+    (wrapping-add-i64 page 128)
+    (wrapping-add-i64 page 256)
+    (wrapping-add-i64 page 384)
+    1
+    10000
+    0
+
+foreign export ccall "worker_spsc_producer" workerSpscProducer: I64 -> [IO, MVar, Diverge] I64
+foreign export ccall "worker_spsc_consumer" workerSpscConsumer: I64 -> [IO, MVar, Diverge] I64
+
+main: [IO, MVar] Int
+main =
+  let page = dmaAlloc 4096 4096 in
+  if page == 0 then 1
+  else
+    -- Part A: 2 pinned OS workers x 100,000 atomic-fetch-add-acqrel-i64 == 200,000
+    let _ = atomic-store-release-i64 page 0 in
+    let incClo = getIncClosure () in
+    let w0 = spawnPinned 0 incClo page in
+    let w1 = spawnPinned 1 incClo page in
+    if w0 <= 0 || w1 <= 0 then 2
+    else
+      let r0 = joinPinned w0 in
+      let r1 = joinPinned w1 in
+      if r0 /= 1 || r1 /= 1 then 3
+      else
+        let total = atomic-load-acquire-i64 page in
+        if total /= 200000 then 4
+        else
+          -- Part B: 2 pinned OS workers acquire/release ping-pong for 10,000 rounds
+          let _ = atomic-store-release-i64 (wrapping-add-i64 page 128) 0 in
+          let _ = atomic-store-release-i64 (wrapping-add-i64 page 256) 0 in
+          let _ = raw-store-i64 (wrapping-add-i64 page 384) 0 in
+          let prodClo = getProdClosure () in
+          let consClo = getConsClosure () in
+          let wp = spawnPinned 0 prodClo page in
+          let wc = spawnPinned 1 consClo page in
+          if wp <= 0 || wc <= 0 then 5
+          else
+            let rp = joinPinned wp in
+            let rc = joinPinned wc in
+            if rp /= 10001 then 6
+            else if rc /= 50005000 then 7
+            else
+              let freed = dmaFree page 4096 in
+              if freed /= 0 then 8
+              else 0

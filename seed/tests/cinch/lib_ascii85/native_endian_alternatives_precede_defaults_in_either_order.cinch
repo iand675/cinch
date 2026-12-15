@@ -1,0 +1,41 @@
+import data/machine
+-- | Observe the native target without touching memory.
+prim first-byte: U32 -> U8
+  llvm {
+    %bytes = bitcast i32 %0 to <4 x i8>
+    %first = extractelement <4 x i8> %bytes, i32 0
+    ret i8 %first
+  }
+-- | Select the specific body even with a later generic fallback.
+prim later-fallback: U32 -> U32
+  llvm {
+    %out = add i32 %0, 1
+    ret i32 %out
+  } when endian little
+  llvm {
+    %out = add i32 %0, 2
+    ret i32 %out
+  } when endian big
+  llvm {
+    %out = add i32 %0, 99
+    ret i32 %out
+  }
+-- | Select the specific body even with an earlier generic fallback.
+prim earlier-fallback: U32 -> U32
+  llvm {
+    %out = add i32 %0, 99
+    ret i32 %out
+  }
+  llvm {
+    %out = add i32 %0, 1
+    ret i32 %out
+  } when endian little
+  llvm {
+    %out = add i32 %0, 2
+    ret i32 %out
+  } when endian big
+-- | Compare selection with the actual executable's native byte order.
+main: Int
+main =
+  let expected = if eq-u8 (first-byte 1) 1 then (41: U32) else (42: U32) in
+  if eq-u32 (later-fallback 40) expected && eq-u32 (earlier-fallback 40) expected then 0 else 1

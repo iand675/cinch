@@ -1,0 +1,14 @@
+import data/upgrade
+data StateV1 = {
+  value: Nat,
+}
+data StateV2 = {
+  value: Int,
+  extra: Option Nat,
+}
+widen: StateV1 %1 -> StateV2
+widen s = StateV2 { value = nat-to-int s.value, extra = None }
+instance Upgrade StateV1 StateV2
+  migrate = widen
+main: Int
+main = 0

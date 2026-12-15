@@ -1,0 +1,12 @@
+
+#[repr(packed)]
+data R = {
+  a: U8,
+  b: U32,
+
+}
+copyB: R -> U32
+copyB r = r.b
+
+main: Int
+main = if copyB (R { a = 1, b = 7 }) == 7 then 0 else 1

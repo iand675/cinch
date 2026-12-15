@@ -56,18 +56,7 @@ fn derive_then_mutate_then_use_rejects_naming_both_sites() {
     // is used: rejected, naming the derivation and the write.
     expect_err(
         "derive-mutate-use",
-        r#"
-prog: forall region. Mut region Nat -> Option (Fin 5)
-prog m =
-  case decide (copyOut m < 5) of
-    Yes bound ->
-      let u = refSet m 9 in
-      Some (Fin (copyOut m) bound)
-    No _ -> None
-
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("evidence_invalidation", "derive_then_mutate_then_use_rejects_naming_both_sites"),
         &["stale evidence", "invalidated by the write"],
     );
 }
@@ -77,16 +66,7 @@ fn derive_use_before_mutate_checks() {
     // The evidence is used before any write to the location: valid.
     expect_checks(
         "derive-use-before-mutate",
-        r#"
-prog: forall region. Mut region Nat -> Option (Fin 5)
-prog m =
-  case decide (copyOut m < 5) of
-    Yes bound -> Some (Fin (copyOut m) bound)
-    No _ -> None
-
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("evidence_invalidation", "derive_use_before_mutate_checks"),
     );
 }
 
@@ -97,20 +77,7 @@ fn re_derive_after_mutate_checks() {
     // item existed.
     expect_checks(
         "re-derive-after-mutate",
-        r#"
-prog: forall region. Mut region Nat -> Option (Fin 5)
-prog m =
-  case decide (copyOut m < 5) of
-    Yes _ ->
-      let u = refSet m 3 in
-      case decide (copyOut m < 5) of
-        Yes bound2 -> Some (Fin (copyOut m) bound2)
-        No _ -> None
-    No _ -> None
-
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("evidence_invalidation", "re_derive_after_mutate_checks"),
     );
 }
 
@@ -123,24 +90,7 @@ fn ref_evidence_survives_its_region() {
     // region and never goes stale there.
     expect_checks(
         "ref-survives",
-        r#"
-prog: forall region. Ref region Nat -> Option (Fin 5)
-prog m =
-  case decide (copyOut m < 5) of
-    Yes bound -> Some (Fin (copyOut m) bound)
-    No _ -> None
-
-useTwice: forall region. Ref region Nat -> Option (Fin 5)
-useTwice m =
-  case decide (copyOut m < 5) of
-    Yes bound ->
-      let one = Fin (copyOut m) bound in
-      Some (Fin (copyOut m) bound)
-    No _ -> None
-
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("evidence_invalidation", "ref_evidence_survives_its_region"),
     );
 }
 
@@ -153,21 +103,7 @@ fn call_with_mut_argument_invalidates() {
     // survive the call.
     expect_err(
         "mut-arg-call",
-        r#"
-writer: forall region. Mut region Nat -> Nat
-writer m = copyOut m
-
-prog: forall region. Mut region Nat -> Option (Fin 5)
-prog m =
-  case decide (copyOut m < 5) of
-    Yes bound ->
-      let u = writer m in
-      Some (Fin (copyOut m) bound)
-    No _ -> None
-
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("evidence_invalidation", "call_with_mut_argument_invalidates"),
         &["stale evidence", "invalidated by the write"],
     );
 }
@@ -179,21 +115,7 @@ fn call_with_write_effect_invalidates() {
     // about it, even without a `Mut` argument.
     expect_err(
         "effect-row-write",
-        r#"
-writer: forall region. (io: Io region) => Nat -> [IO region] Nat
-writer n = n
-
-prog: forall region. (io: Io region) => Mut region Nat -> [IO region] Option (Fin 5)
-prog m =
-  case decide (copyOut m < 5) of
-    Yes bound ->
-      let u = writer 7 in
-      Some (Fin (copyOut m) bound)
-    No _ -> None
-
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("evidence_invalidation", "call_with_write_effect_invalidates"),
         &["stale evidence", "invalidated by the write"],
     );
 }
@@ -204,21 +126,7 @@ fn call_with_no_write_does_not_invalidate() {
     // the region, no `Mut` argument) leaves the evidence valid.
     expect_checks(
         "pure-call-no-invalidate",
-        r#"
-pureFn: Nat -> Nat
-pureFn n = n
-
-prog: forall region. Mut region Nat -> Option (Fin 5)
-prog m =
-  case decide (copyOut m < 5) of
-    Yes bound ->
-      let u = pureFn 7 in
-      Some (Fin (copyOut m) bound)
-    No _ -> None
-
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("evidence_invalidation", "call_with_no_write_does_not_invalidate"),
     );
 }
 
@@ -230,18 +138,7 @@ fn immutable_evidence_never_invalidates() {
     // mutable footprint: a write to a location cannot make it stale.
     expect_checks(
         "immutable-survives",
-        r#"
-prog: forall region. Mut region Nat -> Nat -> Option (Fin 5)
-prog m x =
-  case decide (x < 5) of
-    Yes bound ->
-      let u = refSet m 9 in
-      Some (Fin x bound)
-    No _ -> None
-
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("evidence_invalidation", "immutable_evidence_never_invalidates"),
     );
 }
 
@@ -253,16 +150,7 @@ fn rawptr_targets_carry_no_evidence() {
     // cannot be the subject of derived location evidence.
     expect_err(
         "rawptr-no-evidence",
-        r#"
-prog: forall region. RawPtr U8 -> Option (Fin 5)
-prog p =
-  case decide (copyOut p < 5) of
-    Yes bound -> Some (Fin (copyOut p) bound)
-    No _ -> None
-
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("evidence_invalidation", "rawptr_targets_carry_no_evidence"),
         &["RawPtr"],
     );
 }
@@ -275,19 +163,7 @@ fn rawptr_writes_invalidate_mutable_evidence() {
     // evidence item derived before it.
     expect_err(
         "rawptr-write-invalidate",
-        r#"
-prog: forall region. Mut region Nat -> Option (Fin 5)
-prog m =
-  case decide (copyOut m < 5) of
-    Yes bound ->
-      let b = bytes-new 4 in
-      let u = bytes-set b 0 7 in
-      Some (Fin (copyOut m) bound)
-    No _ -> None
-
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("evidence_invalidation", "rawptr_writes_invalidate_mutable_evidence"),
         &["stale evidence", "invalidated by the write"],
     );
 }
@@ -302,21 +178,7 @@ fn erased_proofs_are_not_resurrected_after_invalidation() {
     // usable evidence.
     expect_err(
         "erased-not-resurrected",
-        r#"
-consume: (n: Nat) -> (i: Nat) -> (bound: i < n) -> Nat
-consume n i bound = 0
-
-prog: forall region. Mut region Nat -> Nat
-prog m =
-  case decide (copyOut m < 5) of
-    Yes bound ->
-      let u = refSet m 9 in
-      consume 5 (copyOut m) bound
-    No _ -> 0
-
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("evidence_invalidation", "erased_proofs_are_not_resurrected_after_invalidation"),
         &["stale evidence", "invalidated by the write"],
     );
 }
@@ -330,20 +192,7 @@ fn mutation_is_observable_through_the_borrow() {
     // new contents (9 is not < 5, so the second `decide` is `No`).
     expect_run(
         "mutation-observable",
-        r#"
-prog: forall region. Mut region Nat -> Int
-prog m =
-  case decide (copyOut m < 5) of
-    Yes _ ->
-      let u = refSet m 9 in
-      case decide (copyOut m < 5) of
-        Yes _ -> 1
-        No _ -> 0
-    No _ -> 0
-
-main: Int
-main = prog (mutBorrow 3)
-"#,
+        common::cinch_corpus::source("evidence_invalidation", "mutation_is_observable_through_the_borrow"),
         0,
     );
 }
@@ -352,25 +201,7 @@ main = prog (mutBorrow 3)
 fn mutation_is_observable_after_passing_the_borrow_to_a_callee() {
     expect_run(
         "mutation-through-call",
-        r#"
-overwrite: forall region. Mut region Nat -> Unit
-overwrite m = refSet m 18446744073709551617
-
-preserve: forall region. Mut region Nat -> Unit
-preserve m = refSet m (copyOut m)
-
-through: forall region. Mut region Nat -> Nat
-through m = let first = overwrite m in let second = preserve m in copyOut m
-
-overwriteRaw: forall region. Mut region I64 -> Unit
-overwriteRaw m = refSet m (7: I64)
-
-throughRaw: forall region. Mut region I64 -> I64
-throughRaw m = let u = overwriteRaw m in copyOut m
-
-main: Int
-main = if through (mutBorrow 18446744073709551615) == 18446744073709551617 && throughRaw (mutBorrow (3: I64)) == (7: I64) then 0 else 1
-"#,
+        common::cinch_corpus::source("evidence_invalidation", "mutation_is_observable_after_passing_the_borrow_to_a_callee"),
         0,
     );
 }

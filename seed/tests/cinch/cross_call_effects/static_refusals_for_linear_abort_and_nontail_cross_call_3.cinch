@@ -1,0 +1,13 @@
+effect Ask
+  ask: [Ask] Int
+
+consume: Int %1 -> Int
+consume x = x
+
+bad: Int %1 -> [Ask] Int
+bad lin =
+  let v = ask in
+  v + consume lin
+
+main: Int
+main = 0

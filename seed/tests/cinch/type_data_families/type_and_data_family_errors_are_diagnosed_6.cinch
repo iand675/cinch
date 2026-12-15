@@ -1,0 +1,7 @@
+type family Loop a {
+  Loop a = Loop a;
+}
+bad: Loop Int -> Int
+bad x = x
+main: Int
+main = 0

@@ -1,0 +1,15 @@
+export take-at, copy-size, make-positive, read-positive, not-portable
+foreign import ccall "cinch.runtime.bytesLen" extent: Bytes -> Nat
+take-at: (i < extent b) => (b: Bytes) -> (i: Nat) -> Nat
+take-at b i = i
+copy-size: (b: Bytes) -> { r: Nat | r == extent b }
+copy-size b = extent b
+type PositiveBytes = { b: Bytes | extent b > 0 }
+make-positive: (extent b > 0) => (b: Bytes) -> PositiveBytes
+make-positive b = b
+read-positive: PositiveBytes -> { r: Nat | r > 0 }
+read-positive b = extent b
+bytes-len: Nat -> Nat
+bytes-len n = n
+not-portable: (bytes-len n > 0) => (n: Nat) -> Nat
+not-portable n = n

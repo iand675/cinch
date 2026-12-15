@@ -1,0 +1,13 @@
+module Library
+  export family
+  helper: Int
+  helper = 42
+  macro family: Name -> Declarations
+  macro family function = Syntax.renameDeclarations (sym-to-name 'helper) function
+    (quoteDecls where { answer: Int; answer = helper })
+module main
+  import stage Library
+  generate do
+    emit (family!(result))
+  main: Int
+  main = 42

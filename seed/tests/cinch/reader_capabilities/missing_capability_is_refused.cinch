@@ -1,0 +1,4 @@
+import effect/reader
+
+main: Int
+main = ask

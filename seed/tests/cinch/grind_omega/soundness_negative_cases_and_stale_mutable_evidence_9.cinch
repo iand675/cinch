@@ -1,0 +1,10 @@
+{{HELPERS}}
+  need-eq: (x: Nat) -> (y: Nat) -> (h: f x == f y) -> Int
+  need-eq x y h = 0
+
+  unsafe-grind-gcd-to-cc: forall region. Mut region Nat -> Int
+  unsafe-grind-gcd-to-cc m = case decide (2 * copyOut m <= 3) of
+    Yes hi -> case decide (2 * copyOut m >= 2) of
+      Yes lo -> let u = refSet m 9 in need-eq (copyOut m) 1 (by grind)
+      No _ -> 0
+    No _ -> 0

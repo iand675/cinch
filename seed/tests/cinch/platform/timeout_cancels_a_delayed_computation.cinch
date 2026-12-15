@@ -1,0 +1,44 @@
+
+
+import data/bytes
+import effect/clock
+
+-- One-byte buffer: binding `bytes-new 1` gives `bytes-len b == 1`,
+-- which proves index 0; the value is typed as a byte.
+fill: InRange 0 255 Nat -> Bytes
+fill v = let b = bytes-new 1 in case bytes-set b 0 v of
+  _ -> b
+
+putByte: forall r. InRange 0 255 Nat -> [IO r] Unit
+putByte v = ioWrite (fill v)
+
+-- A quick delayed computation at the worked row: it runs to its
+-- value well within the deadline.
+quick: forall r. [IO r, Cancel r] Nat
+quick = case pollCancel () of
+  True -> 0
+  False -> case ioSleep 1 of
+    _ -> 7
+
+-- The long delayed computation: it spins until cancellation and
+-- writes `C` (the cleanup marker) at its `pollCancel` point.
+spin: forall r. [IO r, Cancel r] Nat
+spin = case pollCancel () of
+  True -> case putByte 67 of
+    _ -> 0
+  False -> case ioSleep 5 of
+    _ -> spin
+
+#[diverges]
+main: [Async r, IO r, Cancel r] Int
+main = let t0 = clock-monotonic-ns () in
+  case timeout (duration-from-millis 2000) (\v -> quick v) of
+    TimedOut -> 1
+    Finished x -> case x == 7 of
+      False -> 2
+      True -> case timeout (duration-from-millis 50) (\v -> spin v) of
+        Finished y -> 3
+        TimedOut -> let t1 = clock-monotonic-ns () in
+          case duration-millis (monotonic-elapsed t0 t1) < 2000 of
+            False -> 4
+            True -> 0

@@ -4,52 +4,23 @@
 //! where the operations went in its IR, and runs leak-free both plainly
 //! and from a `rc_debug` build under `CINCH_RC_DEBUG=1`.
 
+mod common;
+
 use cinch::check::StageMode;
 use cinch::core::TargetProfile;
 use cinch::driver::{driver_with_profile, driver_with_profile_opts, DriverOptions, Mode};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const PROGRAM: &str = r#"
-import data/list
-
-signature Size a
-  size: a -> Int
-
-instance SizeInt: Size Int
-  size x = 1
-
-build: Int -> List Int -> List Int
-build n acc = if n == 0 then acc else build (n - 1) (Cons n acc)
-
-count: List Int -> Int
-count xs = case xs of
-  Nil -> 0
-  Cons h t -> size h + count t
-
-lastOr: Int -> List Int -> Int
-lastOr d xs = case xs of
-  Nil -> d
-  Cons h t -> lastOr h t
-
-bump: List Int -> List Int
-bump xs = case xs of
-  Nil -> xs
-  Cons h t -> Cons (h + 1) (bump t)
-
-main: Int
-main =
-  let xs = build 200 Nil in
-  let ys = bump xs in
-  let zs = bump (build 50 Nil) in
-  if count xs == 200 then (if count ys == 200 then (if count zs == 50 then (if lastOr 0 ys == 201 then 0 else 4) else 3) else 2) else 1
-"#;
+fn program_src() -> &'static str {
+    common::cinch_corpus::source("rc_specialisation", "program")
+}
 
 fn project(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("cinch_rc_spec_{tag}_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("project directory");
-    std::fs::write(dir.join("Main.cinch"), PROGRAM).expect("write source");
+    std::fs::write(dir.join("Main.cinch"), program_src()).expect("write source");
     dir
 }
 
@@ -163,22 +134,13 @@ fn borrowed_parameters_release_and_static_dictionaries_free_everything() {
 /// which is the build alone. The spine is allocated exactly once.
 #[test]
 fn accumulator_rebuild_reuses_the_cell_in_a_call_argument() {
-    const PROGRAM: &str = r#"
-import data/list
-
-build: Int -> List Int -> List Int
-build n acc = if n == 0 then acc else build (n - 1) (Cons n acc)
-
-main: Int
-main =
-  let xs = build 1000 Nil in
-  let ys = reverse xs in
-  if length ys == 1000 then 0 else 1
-"#;
+    fn program_src() -> &'static str {
+    common::cinch_corpus::source("rc_specialisation", "program_2")
+}
     let dir = std::env::temp_dir().join(format!("cinch_reuse_arg_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("project directory");
-    std::fs::write(dir.join("Main.cinch"), PROGRAM).expect("write source");
+    std::fs::write(dir.join("Main.cinch"), program_src()).expect("write source");
     let exe = dir.join("prog");
     drive(Mode::Build, &dir, &exe, false);
     let out = Command::new(&exe)
@@ -218,28 +180,13 @@ main =
 /// allocates.
 #[test]
 fn accumulator_rebuild_copies_a_shared_tail() {
-    const PROGRAM: &str = r#"
-import data/list
-
-build: Int -> List Int -> List Int
-build n acc = if n == 0 then acc else build (n - 1) (Cons n acc)
-
-pair: Int -> (Int, Int)
-pair n =
-  let xs = build n Nil in
-  let ys = Cons 0 xs in
-  let rs = reverse xs in
-  (length rs, length ys)
-
-main: Int
-main =
-  let (a, b) = pair 1000 in
-  if a == 1000 then (if b == 1001 then 0 else 2) else 1
-"#;
+    fn program_src() -> &'static str {
+    common::cinch_corpus::source("rc_specialisation", "program_3")
+}
     let dir = std::env::temp_dir().join(format!("cinch_reuse_shared_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("project directory");
-    std::fs::write(dir.join("Main.cinch"), PROGRAM).expect("write source");
+    std::fs::write(dir.join("Main.cinch"), program_src()).expect("write source");
     let exe = dir.join("prog");
     drive(Mode::Build, &dir, &exe, false);
     let out = Command::new(&exe)
@@ -272,28 +219,13 @@ main =
 /// head keeps the release; only the reuse moves into the arms.
 #[test]
 fn a_branch_keeps_its_release_at_the_head_and_reuses_in_the_arms() {
-    const PROGRAM: &str = r#"
-import data/list
-
-len: List Int -> Int
-len xs = case xs of
-  Nil -> 0
-  Cons h t -> 1 + len t
-
-step: Option (List Int) -> Option (List Int)
-step w = case w of
-  None -> None
-  Some x -> if len x == 1 then Some (Cons 9 x) else Some (Cons 8 x)
-
-main: Int
-main = case step (Some (Cons 1 Nil)) of
-  Some v -> if len v == 2 then 0 else 1
-  None -> 2
-"#;
+    fn program_src() -> &'static str {
+    common::cinch_corpus::source("rc_specialisation", "program_4")
+}
     let dir = std::env::temp_dir().join(format!("cinch_reuse_branch_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("project directory");
-    std::fs::write(dir.join("Main.cinch"), PROGRAM).expect("write source");
+    std::fs::write(dir.join("Main.cinch"), program_src()).expect("write source");
     let core = owned_core(&dir);
     let step = core_unit(&core, "Main.step");
     // Exactly one release of the dying block, at the head of the branch,
@@ -339,28 +271,13 @@ main = case step (Some (Cons 1 Nil)) of
 /// condition runs.
 #[test]
 fn a_branch_whose_head_consumes_a_field_drops_it_once() {
-    const PROGRAM: &str = r#"
-import data/list
-
-len: List Int -> Int
-len xs = case xs of
-  Nil -> 0
-  Cons h t -> 1 + len t
-
-pick: Option (List Int) -> Bool -> Option (List Int)
-pick w flag = case w of
-  None -> None
-  Some x -> if flag && len x == 1 then Some (Cons 7 x) else Some (Cons 8 x)
-
-main: Int
-main = case pick (Some (Cons 1 Nil)) True of
-  Some v -> if len v == 2 then 0 else 1
-  None -> 2
-"#;
+    fn program_src() -> &'static str {
+    common::cinch_corpus::source("rc_specialisation", "program_5")
+}
     let dir = std::env::temp_dir().join(format!("cinch_reuse_head_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("project directory");
-    std::fs::write(dir.join("Main.cinch"), PROGRAM).expect("write source");
+    std::fs::write(dir.join("Main.cinch"), program_src()).expect("write source");
     let core = owned_core(&dir);
     let pick = core_unit(&core, "Main.pick");
     // The head consumed one of the dying block's fields, so the release
@@ -479,24 +396,13 @@ fn core_unit<'a>(text: &'a str, name: &str) -> &'a str {
 /// reports, so it is asserted too.
 #[test]
 fn a_branch_with_one_reusing_arm_frees_the_cell_on_the_other() {
-    const PROGRAM: &str = r#"
-import data/list
-
-step: List Int -> List Int
-step xs = case xs of
-  Nil -> Nil
-  Cons h t -> if h > 0 then Cons h t else Nil
-
-spin: Int -> Int -> Int
-spin n k = if n == 0 then 0 else spin (n - 1) (length (step (Cons k Nil)))
-
-main: Int
-main = if spin 3 0 == 0 then 0 else 1
-"#;
+    fn program_src() -> &'static str {
+    common::cinch_corpus::source("rc_specialisation", "program_6")
+}
     let dir = std::env::temp_dir().join(format!("cinch_reuse_onesided_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("project directory");
-    std::fs::write(dir.join("Main.cinch"), PROGRAM).expect("write source");
+    std::fs::write(dir.join("Main.cinch"), program_src()).expect("write source");
     let core = owned_core(&dir);
     let step = core_unit(&core, "Main.step");
     // One release, at the head of the branch, binding the token the reuse
@@ -584,98 +490,30 @@ fn reusing_arms(dir: &Path, name: &str) -> usize {
     unit.matches(&format!("(reuse {token} ")).count()
 }
 
-const IF_SHAPED: &str = r#"
-import data/list
+fn if_shaped_src() -> &'static str {
+    common::cinch_corpus::source("rc_specialisation", "if_shaped")
+}
 
-rebuild: List Int -> List Int
-rebuild xs = case xs of
-  Nil -> Nil
-  Cons y ys -> if y == 0 then Cons 1 (rebuild ys) else Cons y (rebuild ys)
-
-build: Int -> List Int -> List Int
-build n acc = if n == 0 then acc else build (n - 1) (Cons n acc)
-
-count: List Int -> Int
-count xs = case xs of
-  Nil -> 0
-  Cons _ t -> 1 + count t
-
-main: Int
-main = if count (rebuild (build 1000 Nil)) == 1000 then 0 else 1
-"#;
-
-const CASE_SHAPED: &str = r#"
-import data/list
-
-rebuild: List Int -> List Int
-rebuild xs = case xs of
-  Nil -> Nil
-  Cons y ys -> case y == 0 of
-    True -> Cons 1 (rebuild ys)
-    False -> Cons y (rebuild ys)
-
-build: Int -> List Int -> List Int
-build n acc = if n == 0 then acc else build (n - 1) (Cons n acc)
-
-count: List Int -> Int
-count xs = case xs of
-  Nil -> 0
-  Cons _ t -> 1 + count t
-
-main: Int
-main = if count (rebuild (build 1000 Nil)) == 1000 then 0 else 1
-"#;
+fn case_shaped_src() -> &'static str {
+    common::cinch_corpus::source("rc_specialisation", "case_shaped")
+}
 
 /// One arm reuses the cell. The arm returning the tail must free the unused cell.
-const MIXED_ARMS: &str = r#"
-import data/list
-
-mixed: List Int -> List Int
-mixed xs = case xs of
-  Nil -> Nil
-  Cons y ys -> case y == 0 of
-    True -> Cons 1 (mixed ys)
-    False -> ys
-
-build: Int -> List Int -> List Int
-build n acc = if n == 0 then acc else build (n - 1) (Cons n acc)
-
-count: List Int -> Int
-count xs = case xs of
-  Nil -> 0
-  Cons _ t -> 1 + count t
-
-main: Int
-main = if count (mixed (build 1000 Nil)) >= 0 then 0 else 1
-"#;
+fn mixed_arms_src() -> &'static str {
+    common::cinch_corpus::source("rc_specialisation", "mixed_arms")
+}
 
 /// A self-recursive rebuild whose allocation is inside a branch on every
 /// path: the rule has to survive recursion, which is what the borrow-mode
 /// fixed point is for (a recursive callee's own modes are derived with its
 /// recursive call in view).
-const RECURSIVE_BRANCHED: &str = r#"
-import data/list
-
-rebuild: List Int -> List Int
-rebuild xs = case xs of
-  Nil -> Nil
-  Cons y ys -> if y == 0 then Cons (count (rebuild ys)) Nil else Cons y (rebuild ys)
-
-build: Int -> List Int -> List Int
-build n acc = if n == 0 then acc else build (n - 1) (Cons n acc)
-
-count: List Int -> Int
-count xs = case xs of
-  Nil -> 0
-  Cons _ t -> 1 + count t
-
-main: Int
-main = if count (rebuild (build 1000 Nil)) >= 0 then 0 else 1
-"#;
+fn recursive_branched_src() -> &'static str {
+    common::cinch_corpus::source("rc_specialisation", "recursive_branched")
+}
 
 #[test]
 fn an_if_shaped_rebuild_reuses_one_pair_per_branch() {
-    let dir = source_project("if", IF_SHAPED);
+    let dir = source_project("if", if_shaped_src());
     assert_eq!(reusing_arms(&dir, "Main.rebuild"), 2);
     let (code, err) = build_and_run(&dir, "prog", false);
     assert_eq!(code, Some(0), "{err}");
@@ -688,7 +526,7 @@ fn an_if_shaped_rebuild_reuses_one_pair_per_branch() {
 
 #[test]
 fn a_case_shaped_rebuild_reuses_one_pair_per_alternative() {
-    let dir = source_project("case", CASE_SHAPED);
+    let dir = source_project("case", case_shaped_src());
     assert_eq!(reusing_arms(&dir, "Main.rebuild"), 2);
     let (code, err) = build_and_run(&dir, "prog", false);
     assert_eq!(code, Some(0), "{err}");
@@ -701,7 +539,7 @@ fn a_case_shaped_rebuild_reuses_one_pair_per_alternative() {
 
 #[test]
 fn a_nonallocating_arm_frees_the_dying_cell() {
-    let dir = source_project("mixed", MIXED_ARMS);
+    let dir = source_project("mixed", mixed_arms_src());
     assert_eq!(reusing_arms(&dir, "Main.mixed"), 1);
     let (code, err) = build_and_run(&dir, "prog", false);
     assert_eq!(code, Some(0), "{err}");
@@ -714,7 +552,7 @@ fn a_nonallocating_arm_frees_the_dying_cell() {
 
 #[test]
 fn a_recursive_branched_rebuild_is_leak_free_in_both_builds() {
-    let dir = source_project("rec", RECURSIVE_BRANCHED);
+    let dir = source_project("rec", recursive_branched_src());
     // The property the rule has to survive: a recursive unit whose
     // allocation is inside a branch on every path. Both a plain build and
     // an `rc_debug` build must run leak-free, because the debug profile

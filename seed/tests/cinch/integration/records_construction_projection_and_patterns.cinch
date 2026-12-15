@@ -1,0 +1,27 @@
+
+data Point = {
+  x: Int,
+  y: Int,
+
+}
+data Box a = {
+  value: a,
+  weight: Int,
+
+}
+sumP: Point -> Int
+sumP p = p.x + p.y
+
+flip: Point -> Point
+flip p = case p of
+  Point { y = b, x = a } -> Point { y = a, x = b }
+
+main: Int
+main = case flip (Point { y = 2, x = 1 }) of
+  Point { x = a, y = b } ->
+    if sumP (Point { x = 3, y = 4 }) == 7 && a == 2 && b == 1
+          && (Point { x = 5, y = 6 }).y == 6
+    then
+      case Box { weight = 9, value = 33 } of
+        Box { value = l, weight = r } -> if l == 33 && r == 9 then 0 else 1
+    else 1

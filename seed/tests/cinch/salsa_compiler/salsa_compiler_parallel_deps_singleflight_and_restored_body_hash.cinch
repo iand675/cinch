@@ -1,0 +1,90 @@
+import algebra/semigroup
+import cinch/lowering-scope (LoweringLocal)
+import cinch/query/types (DurLow, QueryOutcome, QueryHitFast, QueryHitGreen, QueryBackdated, QueryRecomputed)
+import cinch/query/compiler
+import data/option (Option, Some, None)
+import data/result (Result, Ok, Err)
+import effect/concurrent (par-map-scope)
+import effect/concurrent/atomic (SeqCst, atomic-new, atomic-load, atomic-fetch-add)
+
+outcome-ok: forall a. QueryOutcome a -> Bool
+outcome-ok out = case out of
+  QueryHitFast _ -> True
+  QueryHitGreen _ -> True
+  QueryBackdated _ -> True
+  QueryRecomputed _ -> True
+  _ -> False
+
+burn: Nat -> Nat -> Nat
+burn n acc = if n == 0 then acc else burn (n - 1) (acc + n)
+
+#[diverges]
+run-all: forall r. [Async r, Cancel r, MVar] Int
+run-all =
+  let db = compiler-db-new 256 in
+  let deps = ["D0", "D1", "D2", "D3", "D4", "D5", "D6", "D7"] in
+  let _ = compiler-db-set-file db "D0" "fn0: Int -> Int\nfn0 x = x + 1\n\n" DurLow in
+  let _ = compiler-db-set-file db "D1" "fn1: Int -> Int\nfn1 x = x + 1\n\n" DurLow in
+  let _ = compiler-db-set-file db "D2" "fn2: Int -> Int\nfn2 x = x + 2\n\n" DurLow in
+  let _ = compiler-db-set-file db "D3" "fn3: Int -> Int\nfn3 x = x + 3\n\n" DurLow in
+  let _ = compiler-db-set-file db "D4" "fn4: Int -> Int\nfn4 x = x + 4\n\n" DurLow in
+  let _ = compiler-db-set-file db "D5" "fn5: Int -> Int\nfn5 x = x + 5\n\n" DurLow in
+  let _ = compiler-db-set-file db "D6" "fn6: Int -> Int\nfn6 x = x + 6\n\n" DurLow in
+  let _ = compiler-db-set-file db "D7" "fn7: Int -> Int\nfn7 x = x + 7\n\n" DurLow in
+  let _ = compiler-db-set-file db "Entry" "main-e: Int\nmain-e = 0\n\n" DurLow in
+  let _ = compiler-db-set-file db "Shared" "sh: Int -> Int\nsh x = x + 1\n\n" DurLow in
+
+  -- 1. Cold check with 8 parallel deps (exercises parMap dep parsing)
+  let checks = atomic-new (0: U64) in
+  let r0 = compiler-db-check-module db "Entry" deps (\s _ -> let _ = atomic-fetch-add checks (1: U64) SeqCst in Ok ("ok:" <> s)) in
+  if not (outcome-ok r0) then 10 else
+  let st0 = compiler-db-stats db in
+  if atomic-load checks SeqCst /= (1: U64) then 11 else
+  if st0.stats-reparse-count /= (9: U64) then 12 else
+
+  -- 2. No-op set-file must NOT bump revision or dirty flag
+  let _ = compiler-db-clear-dirty db in
+  let rev-before = compiler-db-revision db in
+  let noop = compiler-db-set-file db "D0" "fn0: Int -> Int\nfn0 x = x + 1\n\n" DurLow in
+  if noop || compiler-db-revision db /= rev-before || compiler-db-is-dirty db then 20 else
+
+  -- 3. Opaque body edit in D0 ONLY -> ONLY D0 re-parses (+1), D1..D7 untouched, Entry stays GREEN!
+  let _ = compiler-db-set-file db "D0" "fn0: Int -> Int\nfn0 x = x + 999\n\n" DurLow in
+  let r1 = compiler-db-check-module db "Entry" deps (\s _ -> let _ = atomic-fetch-add checks (1: U64) SeqCst in Ok ("ok:" <> s)) in
+  if not (outcome-ok r1) then 30 else
+  let st1 = compiler-db-stats db in
+  if atomic-load checks SeqCst /= (1: U64) then 31 else
+  if st1.stats-reparse-count /= (10: U64) then 32 else
+
+  -- 4. 4-thread singleflight deduplication on cold module "Shared"
+  let sf-checks = atomic-new (0: U64) in
+  let mk-task: [MVar, Diverge] Result String String
+      mk-task _ =
+        case compiler-db-check-module db "Shared" [] (\s _ ->
+               let _ = burn 50000 0 in
+               let _ = atomic-fetch-add sf-checks (1: U64) SeqCst in
+               Ok ("shared:" <> s)) of
+          QueryRecomputed v -> Ok v
+          QueryHitFast v -> Ok v
+          QueryHitGreen v -> Ok v
+          QueryBackdated v -> Ok v
+          _ -> Err "unexpected" in
+  let tasks: List ( [MVar, Diverge] Result String String)
+      tasks = [mk-task, mk-task, mk-task, mk-task] in
+  case par-map-scope tasks of
+    Err _ -> 40
+    Ok _ ->
+      if atomic-load sf-checks SeqCst /= (1: U64) then 41 else
+
+      -- 5. Snapshot + restore: projs starts empty, compiler-db-body-hash must re-project on demand!
+      let snap = compiler-db-snapshot db in
+      let db2 = compiler-db-restore 256 snap in
+      let _ = compiler-db-set-file db2 "D0" "fn0: Int -> Int\nfn0 x = x + 999\n\n" DurLow in
+      if compiler-db-is-dirty db2 then 50 else
+      case compiler-db-body-hash db2 "D0" "fn0" of
+        QueryHitFast (Some _) -> 0
+        _ -> 51
+
+#[diverges]
+main: [Async r, Cancel r, MVar] Int
+main = run-all

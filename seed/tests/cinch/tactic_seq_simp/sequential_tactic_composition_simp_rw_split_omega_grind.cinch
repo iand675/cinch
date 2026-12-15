@@ -1,0 +1,66 @@
+
+  rec-f: Nat -> Nat
+  rec-f x = case x of
+    0 -> 1
+    n -> rec-f (n - 1) + 2
+
+  rec-g: Nat -> Nat
+  rec-g x = case x of
+    0 -> 3
+    n -> rec-g (n - 1) + 1
+
+  #[simp]
+  proof rec-f-zero: Eq (rec-f 0) 1
+  rec-f-zero = by refl
+
+  proof rec-g-zero: Eq (rec-g 0) 3
+  rec-g-zero = by refl
+
+  -- 1. `by { simp; omega }`: neither `simp` alone (Presburger division `2*x <= 5 -> x <= 2`)
+  --    nor `omega` alone (nonlinear `x * y - y * x`) can discharge this goal!
+  proof simp-then-omega-nonlinear: (x: Int) -> (y: Int) -> (h: 2 * x + (x * y - y * x) <= 5) -> x <= 2
+  simp-then-omega-nonlinear x y h = by { simp; omega }
+
+  -- 2. `by { simp; omega }` using a `#[simp]` lemma on an opaque recursive function.
+  proof simp-lemma-then-omega: (x: Nat) -> (h: 2 * x <= 5) -> x + rec-f 0 <= 3
+  simp-lemma-then-omega x h = by { simp; omega }
+
+  -- 3. `by { simp [rec-g-zero]; omega }` using an explicit non-`#[simp]` lemma.
+  proof explicit-simp-then-omega: (x: Nat) -> (h: 2 * x <= 5) -> x + rec-g 0 <= 5
+  explicit-simp-then-omega x h = by { simp [rec-g-zero]; omega }
+
+  -- 4. `by { rw [h]; omega }` and `by { rw [<- h]; omega }`.
+  proof rw-then-omega: (a: Nat) -> (b: Nat) -> (h: Eq a (2 * b)) -> (hb: b <= 3) -> a <= 6
+  rw-then-omega a b h hb = by { rw [h]; omega }
+
+  proof rw-rev-then-omega: (a: Nat) -> (b: Nat) -> (h: Eq (2 * b) a) -> (hb: b <= 3) -> a <= 6
+  rw-rev-then-omega a b h hb = by { rw [<- h]; omega }
+
+  -- 5. `by { simp; grind }`: `simp` cancels nonlinear noise + applies `#[simp]`,
+  --    then `grind` finishes via congruence closure + arithmetic!
+  proof simp-then-grind: (a: Nat) -> (b: Nat) -> (c: Nat) -> (h1: a + (b * c) * 0 == b) -> (h2: rec-g b + 1 <= c) -> rec-g a < c
+  simp-then-grind a b c h1 h2 = by { simp; grind }
+
+  -- 6. `by { split; omega; simp }`:
+  --    First conjunct needs `omega` (Presburger division),
+  --    second conjunct needs `simp` (nonlinear polynomial congruence)!
+  proof split-omega-simp: (a: Nat) -> (b: Nat) -> (heq: a == b) -> (hb: 2 * a <= 5) -> (a <= 2) && Eq ((a + 1) * (a + 1)) ((b + 1) * (b + 1))
+  split-omega-simp a b heq hb = by { split; omega; simp }
+
+  -- 7. `by { split; rw [h]; omega; simp }`: multi-step first branch + second branch!
+  proof split-rw-omega-simp: (a: Nat) -> (b: Nat) -> (h: Eq a (2 * b)) -> (hb: b <= 3) -> (a <= 6) && Eq (rec-f 0 + b) (b + 1)
+  split-rw-omega-simp a b h hb = by { split; rw [h]; omega; simp }
+
+  -- 8. `by { split; omega }`: single closing tactic discharges both subgoals.
+  proof split-both-omega: (x: Nat) -> (h: 2 * x <= 5) -> (x <= 2) && (x + 1 <= 3)
+  split-both-omega x h = by { split; omega }
+
+  -- 9. Runtime `Fin` functions exercising Core re-verification of sequential `plan:` witnesses!
+  fin-seq-simp-omega: (x: Nat) -> (y: Nat) -> Option (Fin 3)
+  fin-seq-simp-omega x y =
+    if 2 * x + (x * y) * 0 <= 5 then Some (Fin x (by { simp; omega })) else None
+
+  fin-seq-rw-omega: (a: Nat) -> (b: Nat) -> Option (Fin 7)
+  fin-seq-rw-omega a b = case decide (a == 2 * b) of
+    Yes h -> if b <= 3 then Some (Fin a (by { rw [h]; omega })) else None
+    No _ -> None

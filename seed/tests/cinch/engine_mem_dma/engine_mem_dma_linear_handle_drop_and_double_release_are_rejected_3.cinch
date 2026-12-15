@@ -1,0 +1,10 @@
+
+import engine/mem/dma-pool
+
+double-release: DmaPool -> DmaBufHandle %1 -> [MVar] Unit
+double-release pool h =
+  let _ = dma-pool-release pool h in
+  dma-pool-release pool h
+
+main: Int
+main = 0

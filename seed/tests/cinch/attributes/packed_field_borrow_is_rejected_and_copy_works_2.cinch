@@ -1,0 +1,17 @@
+
+#[repr(packed)]
+data R = {
+  a: U8,
+  b: U32,
+
+}
+-- | Consume a scalar mutable reference within the caller's scope.
+useMut: forall region. Mut region U32 -> U32
+useMut value = copyOut value
+
+-- | Attempt a locally scoped mutable borrow of the packed field.
+mutBorrowB: R -> U32
+mutBorrowB r = useMut (mutBorrow r.b)
+
+main: Int
+main = 0

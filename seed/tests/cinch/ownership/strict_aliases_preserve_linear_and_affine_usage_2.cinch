@@ -1,0 +1,5 @@
+-- expect: refuse "multiplicity %1" "never used"
+discard: Nat %1 -> Nat
+discard value = let alias = value in 0
+main: Int
+main = 0

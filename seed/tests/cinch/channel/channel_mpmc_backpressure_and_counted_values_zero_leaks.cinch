@@ -1,0 +1,37 @@
+
+import effect/channel
+import data/list
+import data/machine
+
+#[diverges]
+produce: Sender (List Nat) -> I64 -> Nat -> [Channel] Nat
+produce tx n x = if n == 0 then 0 else case sender-send tx [x, x + 1] of
+  Ok () -> produce tx (wrapping-sub-i64 n 1) (x + 1)
+  Err _ -> 999999
+
+#[diverges]
+consume: Receiver (List Nat) -> I64 -> Nat -> [Channel] Nat
+consume rx n acc = if n == 0 then acc else case receiver-recv rx of
+  Ok xs -> consume rx (wrapping-sub-i64 n 1) (acc + sum-list 0 xs)
+  Err _ -> acc
+
+#[diverges]
+work: forall r. Sender (List Nat) -> Receiver (List Nat) -> [Async r, Cancel r, Channel] Result LoadError (Nat, Nat, Nat, Nat)
+work tx rx = withScope $ \s -> do
+  c1 <- spawn s (\() -> Ok (consume rx 500 0))
+  c2 <- spawn s (\() -> Ok (consume rx 500 0))
+  p1 <- spawn s (\() -> Ok (produce tx 500 1))
+  p2 <- spawn s (\() -> Ok (produce tx 500 501))
+  joinAllOrCancel s c1 c2 p1 p2
+
+#[diverges]
+main: [Async r, Cancel r, Channel] Int
+main = do
+  pair <- channel-pair 8
+  case pair of
+    (tx, rx) -> do
+      res <- work tx rx
+      pure (case res of
+        -- Sum of (2*x + 1) for x in 1..1000 = 1000*1001 + 1000 = 1002000
+        Ok (a, b, p1, p2) -> if p1 == 0 && p2 == 0 && a + b == 1002000 then 0 else 1
+        Err _ -> 2)

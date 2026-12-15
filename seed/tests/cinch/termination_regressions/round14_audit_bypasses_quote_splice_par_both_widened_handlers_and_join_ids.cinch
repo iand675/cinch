@@ -1,0 +1,19 @@
+
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+ok: Unit -> Unit
+ok _ = ()
+
+unused: Unit -> Unit
+unused _ = spin ()
+
+effect GetFn
+  get-fn: Unit -> [GetFn] (Unit -> Unit)
+
+rec-get: Int -> [GetFn] Int
+rec-get n =
+  let f = get-fn () in
+  let _ = f () in
+  if n <= 0 then 0 else rec-get (n - 1)

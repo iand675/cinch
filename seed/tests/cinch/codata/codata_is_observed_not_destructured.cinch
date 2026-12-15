@@ -1,0 +1,8 @@
+
+{{STREAM}}
+  peek: Stream Int -> Int
+  peek s = case s of
+    Stream { head = h } -> h
+
+  main: Int
+  main = 0

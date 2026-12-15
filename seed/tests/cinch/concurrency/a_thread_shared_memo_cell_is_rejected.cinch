@@ -1,0 +1,6 @@
+
+#[diverges]
+bad: forall r. [Async r, Cancel r] Result LoadError Nat
+bad = let ~y = bytes-len (bytes-new 2) in withScope $ \s -> do
+  h <- spawn s (\() -> Ok (copyOut (demand y)))
+  joinAllOrCancel s h

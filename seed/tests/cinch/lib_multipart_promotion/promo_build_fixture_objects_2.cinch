@@ -1,0 +1,14 @@
+-- | Root Text.Multipart equal-sixteen kernel for foreign-object oracle verification.
+import data/bytes
+import data/bytes/word
+import data/machine
+import text/multipart
+-- | Non-inlinable wrapper around Text.Multipart.equal-sixteen.
+#[noinline]
+probe-equal: U64 -> U64 -> U8 -> I64 -> U32
+probe-equal lo hi m k = if lt-i64 k 0 then probe-equal lo hi m (wrapping-add-i64 k 1) else equal-sixteen lo hi m
+-- | Keep equal-sixteen reachable in emitted LLVM IR.
+main: Int
+main =
+  let b = bytes-new 16 in
+  int-from-i64 (u32-to-i64 (probe-equal (bytes-read-le64 b 0) (bytes-read-le64 b 8) (bytes-get-u8-at b 0) 0))

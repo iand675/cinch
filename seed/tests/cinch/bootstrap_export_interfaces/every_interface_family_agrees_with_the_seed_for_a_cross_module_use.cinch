@@ -1,0 +1,11 @@
+export Box, Wrapped, Pos, Handle, Mapper
+data Box a
+  | Box: a -> Box a
+data Wrapped = {
+  n: Nat,
+  b: Box Nat,
+}
+type Pos = { n: Nat | n > 0 }
+opaque type Handle: Type
+signature Mapper (f: Type -> Type)
+  map-item: forall a b. (a -> b) -> f a -> f b

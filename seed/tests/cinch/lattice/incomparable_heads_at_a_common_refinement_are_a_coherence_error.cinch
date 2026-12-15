@@ -1,0 +1,15 @@
+-- expect: refuse "Combiner_Long" "Combiner_Ascii" "incomparable"
+signature Combiner a
+  combine: a -> a -> a
+
+instance Combiner_Long: Combiner ({ xs: (List Char) | length xs > 1 })
+  combine a b = a
+
+instance Combiner_Ascii: Combiner ({ xs: (List Char) | Ascii xs })
+  combine a b = b
+
+use-it: { xs: (List Char) | length xs > 1 && Ascii xs } -> { xs: (List Char) | length xs > 1 && Ascii xs }
+use-it v = combine v v
+
+main: Int
+main = 0

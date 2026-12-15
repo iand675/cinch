@@ -1,0 +1,10 @@
+
+  rec-f: Nat -> Nat
+  rec-f x = case x of
+    0 -> 1
+    n -> rec-f (n - 1) + 2
+  #[simp]
+  proof rec-f-zero: Eq (rec-f 0) 1
+  rec-f-zero = by refl
+  wrong-argument: (n: Nat) -> Option (Fin n)
+  wrong-argument n = if 1 < n then Some (Fin (rec-f 1) (by simp)) else None

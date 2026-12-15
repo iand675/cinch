@@ -1,0 +1,14 @@
+    let z0 = evoFeat 6 0 in
+    let m = evoNew 0 in
+    let v1 = evoVer m 0 0 in
+    let b = evoBeg m v1 in
+    let z1 = evoAdd b 0 v1 in
+    let z2 = evoCmp b 1 0 in
+    let z3 = evoAct b in
+    let v2 = evoVer m 1 64 in
+    let u = evoBeg m v2 in
+    let z4 = evoAdd u 1 v2 in
+    let z5 = evoCmp u 1 0 in
+    let act = evoAct u in
+    let cur = evoCur m in
+    if act == -3 then (if cur == v1 then 0 else 1) else 2

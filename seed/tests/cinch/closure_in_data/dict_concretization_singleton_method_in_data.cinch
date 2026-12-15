@@ -1,0 +1,20 @@
+signature Scorer a
+  score: a -> I64 -> I64
+data ConstScorer
+  | MkConst: I64 -> ConstScorer
+instance Scorer_ConstScorer: Scorer ConstScorer
+  score s x = case s of
+    MkConst k -> wrapping-add-i64 k x
+data List a
+  | Nil: List a
+  | Cons: a -> List a -> List a
+build-scorers: I64 -> ConstScorer -> List (I64 -> I64)
+build-scorers n c =
+  if n == 0 then Nil
+  else Cons (\x -> score c x) (build-scorers (wrapping-sub-i64 n 1) c)
+apply-all: List (I64 -> I64) -> I64 -> I64
+apply-all fs acc = case fs of
+  Nil -> acc
+  Cons f rest -> apply-all rest (f acc)
+main: Int
+main = int-from-i64 (apply-all (build-scorers 3 (MkConst 14)) 0)

@@ -1,0 +1,7 @@
+
+#[recursion("none")]
+double: Int -> Int
+double x = x + x
+
+main: Int
+main = if double 2 == 4 then 0 else 1

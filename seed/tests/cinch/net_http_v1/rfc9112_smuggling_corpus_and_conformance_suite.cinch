@@ -1,0 +1,302 @@
+
+import data/bool
+import data/bytes
+import data/machine
+import data/nat
+import data/option
+import data/string
+import engine/timer
+import engine/types
+import net/http/types
+import net/http/v1/parser
+import net/http/v1/conn
+import prim/atomic
+
+copy-str-to-dma: String -> I64 -> [MVar] U32
+copy-str-to-dma s dst =
+  let b = string-to-bytes s in
+  let n = bytes-len b in
+  let _ = copy-bytes-to-dma b 0 dst n in
+  wrapping-i64-to-u32 (nat-to-i64 n)
+
+copy-bytes-to-dma: Bytes -> Nat -> I64 -> Nat -> [MVar] Unit
+copy-bytes-to-dma b i dst n =
+  if i >= n then ()
+  else if i < bytes-len b then
+    let _ = raw-store-u8 (wrapping-add-i64 dst (nat-to-i64 i)) (bytes-get-u8 b i) in
+    copy-bytes-to-dma b (i + 1) dst n
+  else ()
+
+dma-eq-str: I64 -> U32 -> U32 -> String -> [MVar] Bool
+dma-eq-str base off len expected =
+  let b = string-to-bytes expected in
+  if u32-to-nat len /= bytes-len b then False
+  else dma-eq-bytes base off b 0 (bytes-len b)
+
+dma-eq-bytes: I64 -> U32 -> Bytes -> Nat -> Nat -> [MVar] Bool
+dma-eq-bytes base off b i n =
+  if i >= n then True
+  else if i < bytes-len b then
+    let got = raw-load-u8 (wrapping-add-i64 base (wrapping-add-i64 (u32-to-i64 off) (nat-to-i64 i))) in
+    let exp = bytes-get-u8 b i in
+    if eq-u8 got exp then dma-eq-bytes base off b (i + 1) n
+    else False
+  else False
+
+expect-req-err: I64 -> I64 -> String -> U8 -> [MVar] Bool
+expect-req-err buf hdrs wire want =
+  let n = copy-str-to-dma wire buf in
+  let rv = h1-parse-request-dma buf 0 n 0 hdrs in
+  eq-u8 rv.rv-status want
+
+-- Build a request with `k` valid X-H headers (to test > 64 header cap).
+build-many-headers: I64 -> U32 -> U32 -> U32 -> [MVar] U32
+build-many-headers buf pos i total =
+  if ge-u32 i total then
+    let _0 = raw-store-u8 (wrapping-add-i64 buf (u32-to-i64 pos)) 13 in
+    let _1 = raw-store-u8 (wrapping-add-i64 buf (u32-to-i64 (wrapping-add-u32 pos 1))) 10 in
+    wrapping-add-u32 pos 2
+  else
+    -- "X-A: 1\r\n" (8 bytes)
+    let p = wrapping-add-i64 buf (u32-to-i64 pos) in
+    let _0 = raw-store-u8 p 88 in
+    let _1 = raw-store-u8 (wrapping-add-i64 p 1) 45 in
+    let _2 = raw-store-u8 (wrapping-add-i64 p 2) 65 in
+    let _3 = raw-store-u8 (wrapping-add-i64 p 3) 58 in
+    let _4 = raw-store-u8 (wrapping-add-i64 p 4) 32 in
+    let _5 = raw-store-u8 (wrapping-add-i64 p 5) 49 in
+    let _6 = raw-store-u8 (wrapping-add-i64 p 6) 13 in
+    let _7 = raw-store-u8 (wrapping-add-i64 p 7) 10 in
+    build-many-headers buf (wrapping-add-u32 pos 8) (wrapping-add-u32 i 1) total
+
+-- Verify byte-by-byte incremental H1NeedMore on every prefix 0..n-1, then H1Ok at n.
+check-incremental-need-more: I64 -> I64 -> U32 -> U32 -> [MVar] Bool
+check-incremental-need-more buf hdrs prefix full-len =
+  if ge-u32 prefix full-len then
+    let rv = h1-parse-request-dma buf 0 full-len 7 hdrs in
+    eq-u8 rv.rv-status h1-ok && eq-u32 rv.rv-consumed full-len
+  else
+    let rv = h1-parse-request-dma buf 0 prefix 7 hdrs in
+    if ne-u8 rv.rv-status h1-need-more then False
+    else check-incremental-need-more buf hdrs (wrapping-add-u32 prefix 1) full-len
+
+-- Check all 17 pre-rendered status lines match Net.Http.Types.http-status-line byte-for-byte.
+check-status-match: I64 -> U16 -> [MVar] Bool
+check-status-match tx code =
+  let st = status-of code in
+  let n = h1-write-status-line-dma tx 0 128 st in
+  dma-eq-str tx 0 n (http-status-line st)
+
+main: [IO, MVar] Int
+main =
+  let dma = engine-dma-alloc 32768 4096 in
+  if eq-u64 dma 0 then 99
+  else
+    let buf = wrapping-u64-to-i64 dma in
+    let hdrs = wrapping-add-i64 buf 8192 in
+    let conn = wrapping-add-i64 buf 12288 in
+    let req-slot = wrapping-add-i64 buf 12544 in
+    let tx = wrapping-add-i64 buf 16384 in
+
+    -- === Part A: 30+ RFC 9112 smuggling & malformed attack vectors ===
+    -- 1. CL + TE smuggling
+    let ok01 = expect-req-err buf hdrs "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\nTransfer-Encoding: chunked\r\n\r\n" h1-err-smuggling-te-cl in
+    -- 2. TE + CL smuggling
+    let ok02 = expect-req-err buf hdrs "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\nContent-Length: 5\r\n\r\n" h1-err-smuggling-te-cl in
+    -- 3. Duplicate conflicting Content-Length
+    let ok03 = expect-req-err buf hdrs "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\nContent-Length: 10\r\n\r\n" h1-err-duplicate-cl in
+    -- 4. Duplicate identical Content-Length
+    let ok04 = expect-req-err buf hdrs "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\nContent-Length: 5\r\n\r\n" h1-err-duplicate-cl in
+    -- 5. Comma-separated Content-Length
+    let ok05 = expect-req-err buf hdrs "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 5, 5\r\n\r\n" h1-err-bad-cl in
+    -- 6. Negative Content-Length
+    let ok06 = expect-req-err buf hdrs "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: -1\r\n\r\n" h1-err-bad-cl in
+    -- 7. Plus-signed Content-Length
+    let ok07 = expect-req-err buf hdrs "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: +5\r\n\r\n" h1-err-bad-cl in
+    -- 8. Non-digit Content-Length
+    let ok08 = expect-req-err buf hdrs "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 12x\r\n\r\n" h1-err-bad-cl in
+    -- 9. U64 overflow in Content-Length
+    let ok09 = expect-req-err buf hdrs "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 18446744073709551616\r\n\r\n" h1-err-bad-cl in
+    -- 10. obs-fold with SP
+    let ok10 = expect-req-err buf hdrs "GET / HTTP/1.1\r\nHost: a\r\n folded\r\n\r\n" h1-err-obs-fold in
+    -- 11. obs-fold with HTAB
+    let ok11 = expect-req-err buf hdrs "GET / HTTP/1.1\r\nHost: a\r\n\tfolded\r\n\r\n" h1-err-obs-fold in
+    -- 12. Space before colon
+    let ok12 = expect-req-err buf hdrs "GET / HTTP/1.1\r\nHost : a\r\n\r\n" h1-err-space-before-colon in
+    -- 13. HTAB before colon
+    let ok13 = expect-req-err buf hdrs "GET / HTTP/1.1\r\nHost\t: a\r\n\r\n" h1-err-space-before-colon in
+    -- 14. Bare LF in request-line
+    let ok14 = expect-req-err buf hdrs "GET / HTTP/1.1\nHost: a\r\n\r\n" h1-err-bare-lf in
+    -- 15. Bare CR in request-line
+    let ok15 = expect-req-err buf hdrs "GET / HTTP/1.1\rHost: a\r\n\r\n" h1-err-bare-cr in
+    -- 16. Bare LF in header value
+    let ok16 = expect-req-err buf hdrs "GET / HTTP/1.1\r\nHost: a\nX-Y: 1\r\n\r\n" h1-err-bare-lf in
+    -- 17. Bare CR in header value
+    let ok17 = expect-req-err buf hdrs "GET / HTTP/1.1\r\nHost: a\rX-Y: 1\r\n\r\n" h1-err-bare-cr in
+    -- 18. NUL byte in header value
+    let n18 = copy-str-to-dma "GET / HTTP/1.1\r\nHost: a\r\nX-B: aXb\r\n\r\n" buf in
+    let _nul = raw-store-u8 (wrapping-add-i64 buf 32) 0 in
+    let ok18 = eq-u8 (h1-parse-request-dma buf 0 n18 0 hdrs).rv-status h1-err-bad-header-value in
+    -- 19. DEL (0x7F) byte in header value
+    let n19 = copy-str-to-dma "GET / HTTP/1.1\r\nHost: a\r\nX-B: aXb\r\n\r\n" buf in
+    let _del = raw-store-u8 (wrapping-add-i64 buf 32) 127 in
+    let ok19 = eq-u8 (h1-parse-request-dma buf 0 n19 0 hdrs).rv-status h1-err-bad-header-value in
+    -- 20. Non-tchar in method
+    let ok20 = expect-req-err buf hdrs "G@T / HTTP/1.1\r\nHost: a\r\n\r\n" h1-err-bad-method in
+    -- 21. Bad HTTP version (HTTP/2.0)
+    let ok21 = expect-req-err buf hdrs "GET / HTTP/2.0\r\nHost: a\r\n\r\n" h1-err-bad-version in
+    -- 22. Missing Host in HTTP/1.1
+    let ok22 = expect-req-err buf hdrs "GET / HTTP/1.1\r\nUser-Agent: x\r\n\r\n" h1-err-missing-host in
+    -- 23. Duplicate Host in HTTP/1.1
+    let ok23 = expect-req-err buf hdrs "GET / HTTP/1.1\r\nHost: a\r\nHost: b\r\n\r\n" h1-err-duplicate-host in
+    -- 24. Transfer-Encoding: gzip without final chunked
+    let ok24 = expect-req-err buf hdrs "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: gzip\r\n\r\n" h1-err-bad-te in
+    -- 25. Duplicate chunked in Transfer-Encoding
+    let ok25 = expect-req-err buf hdrs "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked, chunked\r\n\r\n" h1-err-bad-te in
+    -- 26. Obfuscated Transfer-Encoding: xchunked
+    let ok26 = expect-req-err buf hdrs "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: xchunked\r\n\r\n" h1-err-bad-te in
+    -- 27. Non-final chunked (chunked, gzip)
+    let ok27 = expect-req-err buf hdrs "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked, gzip\r\n\r\n" h1-err-bad-te in
+    -- 28. Whitespace inside Host value
+    let ok28 = expect-req-err buf hdrs "GET / HTTP/1.1\r\nHost: good.com evil.com\r\n\r\n" h1-err-bad-header-value in
+    -- 29. Empty header name
+    let ok29 = expect-req-err buf hdrs "GET / HTTP/1.1\r\n: val\r\nHost: a\r\n\r\n" h1-err-bad-header-name in
+    -- 30. > 64 headers (65 headers total including Host)
+    let pfx30 = copy-str-to-dma "GET / HTTP/1.1\r\nHost: a\r\n" buf in
+    let len30 = build-many-headers buf pfx30 0 64 in
+    let ok30 = eq-u8 (h1-parse-request-dma buf 0 len30 0 hdrs).rv-status h1-err-too-many-headers in
+    -- 31. Chunk size U64 overflow
+    let n31 = copy-str-to-dma "10000000000000000\r\n" buf in
+    let ok31 = eq-u8 (h1-parse-chunk-size buf 0 n31).cs-status h1-err-bad-chunk-size in
+    -- 32. Chunk size with trailing space without semicolon
+    let n32 = copy-str-to-dma "5 \r\n" buf in
+    let ok32 = eq-u8 (h1-parse-chunk-size buf 0 n32).cs-status h1-err-bad-chunk-size in
+    -- 33. Missing CRLF after chunk data (trailing garbage)
+    let n33 = copy-str-to-dma "XY" buf in
+    let ok33 = eq-u8 (h1-parse-chunk-crlf buf 0 n33) h1-err-bad-chunk-crlf in
+    -- 34. Bare LF after chunk data
+    let n34 = copy-str-to-dma "\n" buf in
+    let ok34 = eq-u8 (h1-parse-chunk-crlf buf 0 n34) h1-err-bare-lf in
+    -- 35. Forbidden Content-Length inside chunked trailers
+    let n35 = copy-str-to-dma "Content-Length: 99\r\n\r\n" buf in
+    let ok35 = eq-u8 (h1-parse-trailers buf 0 n35 16).tr-status h1-err-bad-trailer in
+
+    if not (ok01 && ok02 && ok03 && ok04 && ok05 && ok06 && ok07 && ok08 && ok09 && ok10) then
+      let _ = engine-dma-free dma 32768 in 10
+    else if not (ok11 && ok12 && ok13 && ok14 && ok15 && ok16 && ok17 && ok18 && ok19 && ok20) then
+      let _ = engine-dma-free dma 32768 in 11
+    else if not (ok21 && ok22 && ok23 && ok24 && ok25 && ok26 && ok27 && ok28 && ok29 && ok30) then
+      let _ = engine-dma-free dma 32768 in 12
+    else if not (ok31 && ok32 && ok33 && ok34 && ok35) then
+      let _ = engine-dma-free dma 32768 in 13
+    else
+      -- === Part B: Incremental H1NeedMore byte-by-byte without copying ===
+      let n-inc = copy-str-to-dma "GET /api/v1/items?limit=10&sort=asc HTTP/1.1\r\nHost: api.cinch.dev\r\nAccept: application/json\r\n\r\n" buf in
+      let ok-inc = check-incremental-need-more buf hdrs 0 n-inc in
+      let rv-inc = h1-parse-request-dma buf 0 n-inc 7 hdrs in
+      let p-span = request-view-path-span rv-inc in
+      let q-span = request-view-query-span rv-inc in
+      let h0 = request-view-header-at rv-inc 0 in
+      let h1 = request-view-header-at rv-inc 1 in
+      let ok-spans = (
+        eq-u8 rv-inc.rv-method method-code-get
+          && eq-u8 rv-inc.rv-version version-code-http11
+          && eq-u16 rv-inc.rv-header-count 2
+          && request-view-has-header rv-inc hdr-host
+          && request-view-has-header rv-inc hdr-accept
+          && request-view-has-flag rv-inc req-flag-keep-alive
+          && eq-u32 p-span.span-buf 7
+          && dma-eq-str buf p-span.span-off p-span.span-len "/api/v1/items"
+          && dma-eq-str buf q-span.span-off q-span.span-len "limit=10&sort=asc"
+          && eq-u8 h0.hp-known hdr-host
+          && dma-eq-str buf h0.hp-val-off h0.hp-val-len "api.cinch.dev"
+          && eq-u8 h1.hp-known hdr-accept
+          && dma-eq-str buf h1.hp-val-off h1.hp-val-len "application/json") in
+
+      -- === Part C: Pipelined fixed-body + chunked + 100-continue + Upgrade ===
+      let pipe-len = copy-str-to-dma "POST /upload HTTP/1.1\r\nHost: a\r\nExpect: 100-continue\r\nContent-Length: 5\r\n\r\nhelloPOST /chunks HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: gzip, chunked\r\n\r\n5;ext=1\r\nworld\r\n0\r\nX-Done: yes\r\n\r\nGET /ws HTTP/1.1\r\nHost: a\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n" buf in
+      let _ci = h1-conn-slot-init conn 8 in
+      -- Step 1: POST /upload head (Expect: 100-continue, CL=5)
+      let e1 = h1-conn-step-dma conn buf 0 pipe-len 0 hdrs req-slot in
+      let off1 = e1.ev-consumed in
+      let ok-e1 = (
+        eq-u8 e1.ev-kind h1-ev-request-head
+          && eq-u8 e1.ev-next-state h1-state-reading-fixed-body
+          && ne-u8 (bit-and-u8 e1.ev-flags h1-ev-flag-expect-continue) 0
+          && ne-u8 (bit-and-u8 e1.ev-flags h1-ev-flag-keep-alive) 0) in
+      -- Step 2: Fixed body "hello" (5 bytes)
+      let e2 = h1-conn-step-dma conn buf off1 pipe-len 0 hdrs req-slot in
+      let off2 = wrapping-add-u32 off1 e2.ev-consumed in
+      let ok-e2 = (
+        eq-u8 e2.ev-kind h1-ev-body-chunk
+          && eq-u8 e2.ev-next-state h1-state-reading-head
+          && eq-u32 e2.ev-data-len 5
+          && dma-eq-str buf e2.ev-data-off e2.ev-data-len "hello") in
+      -- Step 3: Pipelined POST /chunks head (TE: gzip, chunked)
+      let e3 = h1-conn-step-dma conn buf off2 pipe-len 0 hdrs req-slot in
+      let off3 = wrapping-add-u32 off2 e3.ev-consumed in
+      let ok-e3 = eq-u8 e3.ev-kind h1-ev-request-head && eq-u8 e3.ev-next-state h1-state-reading-chunk-size in
+      -- Step 4: Chunk size "5;ext=1\r\n"
+      let e4 = h1-conn-step-dma conn buf off3 pipe-len 0 hdrs req-slot in
+      let off4 = wrapping-add-u32 off3 e4.ev-consumed in
+      let ok-e4 = eq-u8 e4.ev-next-state h1-state-reading-chunk-data in
+      -- Step 5: Chunk data "world"
+      let e5 = h1-conn-step-dma conn buf off4 pipe-len 0 hdrs req-slot in
+      let off5 = wrapping-add-u32 off4 e5.ev-consumed in
+      let ok-e5 = eq-u8 e5.ev-next-state h1-state-reading-chunk-crlf && dma-eq-str buf e5.ev-data-off e5.ev-data-len "world" in
+      -- Step 6: Chunk CRLF
+      let e6 = h1-conn-step-dma conn buf off5 pipe-len 0 hdrs req-slot in
+      let off6 = wrapping-add-u32 off5 e6.ev-consumed in
+      let ok-e6 = eq-u8 e6.ev-next-state h1-state-reading-chunk-size in
+      -- Step 7: Final 0 chunk size
+      let e7 = h1-conn-step-dma conn buf off6 pipe-len 0 hdrs req-slot in
+      let off7 = wrapping-add-u32 off6 e7.ev-consumed in
+      let ok-e7 = eq-u8 e7.ev-next-state h1-state-reading-trailers in
+      -- Step 8: Trailers "X-Done: yes\r\n\r\n"
+      let e8 = h1-conn-step-dma conn buf off7 pipe-len 0 hdrs req-slot in
+      let off8 = wrapping-add-u32 off7 e8.ev-consumed in
+      let ok-e8 = eq-u8 e8.ev-kind h1-ev-request-complete && eq-u8 e8.ev-next-state h1-state-reading-head in
+      -- Step 9: Upgrade request GET /ws
+      let e9 = h1-conn-step-dma conn buf off8 pipe-len 0 hdrs req-slot in
+      let off9 = wrapping-add-u32 off8 e9.ev-consumed in
+      let c-pre-upg = h1-conn-load-dma conn in
+      let c-upg = h1-conn-accept-upgrade c-pre-upg in
+      let ok-e9 = (
+        eq-u8 e9.ev-kind h1-ev-request-head
+          && eq-u32 off9 pipe-len
+          && eq-u32 c-pre-upg.conn-requests-parsed 3
+          && eq-u16 c-pre-upg.conn-in-flight 3
+          && h1-conn-upgrade-requested c-pre-upg
+          && eq-u8 c-upg.conn-state h1-state-upgraded) in
+
+      -- === Part D: HTTP/1.0 keep-alive default (close unless Connection: keep-alive) ===
+      let n10a = copy-str-to-dma "GET /old HTTP/1.0\r\n\r\n" buf in
+      let rv10a = h1-parse-request-dma buf 0 n10a 0 hdrs in
+      let n10b = copy-str-to-dma "GET /old HTTP/1.0\r\nConnection: keep-alive\r\n\r\n" buf in
+      let rv10b = h1-parse-request-dma buf 0 n10b 0 hdrs in
+      let n11c = copy-str-to-dma "GET /bye HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n" buf in
+      let rv11c = h1-parse-request-dma buf 0 n11c 0 hdrs in
+      let ok-ka = (
+        eq-u8 rv10a.rv-status h1-ok && not (request-view-has-flag rv10a req-flag-keep-alive)
+          && eq-u8 rv10b.rv-status h1-ok && request-view-has-flag rv10b req-flag-keep-alive
+          && eq-u8 rv11c.rv-status h1-ok && not (request-view-has-flag rv11c req-flag-keep-alive)) in
+
+      -- === Part E: Response status-line parity + 100-continue + 101-upgrade + chunked frame ===
+      let ok-st = (
+        check-status-match tx 200 && check-status-match tx 201 && check-status-match tx 204
+          && check-status-match tx 206 && check-status-match tx 301 && check-status-match tx 304
+          && check-status-match tx 400 && check-status-match tx 401 && check-status-match tx 403
+          && check-status-match tx 404 && check-status-match tx 405 && check-status-match tx 413
+          && check-status-match tx 429 && check-status-match tx 500 && check-status-match tx 502
+          && check-status-match tx 503 && check-status-match tx 101) in
+      let n100 = h1-write-continue-dma tx 0 128 in
+      let ok100 = dma-eq-str tx 0 n100 "HTTP/1.1 100 Continue\r\n\r\n" in
+      let proto-len = copy-str-to-dma "websocket" buf in
+      let n101 = h1-write-upgrade-dma tx 0 256 buf proto-len in
+      let ok101 = dma-eq-str tx 0 n101 "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n" in
+      let _ = engine-dma-free dma 32768 in
+      if not (ok-inc && ok-spans) then 20
+      else if not (ok-e1 && ok-e2 && ok-e3 && ok-e4 && ok-e5 && ok-e6 && ok-e7 && ok-e8 && ok-e9) then 21
+      else if not ok-ka then 22
+      else if not (ok-st && ok100 && ok101) then 23
+      else 0

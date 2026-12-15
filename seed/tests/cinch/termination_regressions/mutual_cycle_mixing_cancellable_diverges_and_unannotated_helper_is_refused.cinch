@@ -1,0 +1,18 @@
+
+#![profile "jpl"]
+export main
+
+#[diverges]
+#[recursion "tail"]
+#[stack "constant"]
+f: Nat -> Nat
+f n = g n
+
+g: Nat -> Nat
+g n = 1 + f n
+
+main: Nat -> Nat
+main x =
+  let _ = decide (x < 100)
+  in let _ = decide (0 < x)
+  in 0

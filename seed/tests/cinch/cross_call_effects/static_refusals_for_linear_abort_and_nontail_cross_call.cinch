@@ -1,0 +1,12 @@
+import effect/throw
+
+consume: Int %1 -> Int
+consume x = x
+
+bad: Int %1 -> [Throw Int] Int
+bad lin =
+  let _ = throw 1 in
+  consume lin
+
+main: Int
+main = 0

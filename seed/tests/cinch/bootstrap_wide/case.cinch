@@ -1,0 +1,4 @@
+  main: Int
+  main = let top = (170141183460469231731687303715884105727: I128) in
+    let bottom = plus top 1 in
+    if equal bottom (-170141183460469231731687303715884105728) && equal (minus bottom 1) top && equal (plus (-1) 1) 0 && differ top bottom then 201 else 1

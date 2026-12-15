@@ -6,39 +6,13 @@ mod common;
 
 use std::process::Command;
 
-const OPAQUE_MOD: &str = r#"import data/bytes
-export Vault, Mixed, PublicCtor, NonShare, make-vault, read-vault, make-non-share
-
-data Leaf
-  | MkLeaf: Int -> Leaf
-
-data Branch
-  | MkBranch: Leaf -> Branch
-
-data Vault
-  | MkVault: Int -> Branch -> Vault
-
-data Mixed
-  | PublicCtor: Int -> Mixed
-  | SecretCtor: Int -> Mixed
-
-data NonShare
-  | MkNonShare: Bytes -> NonShare
-
-make-vault: Int -> Vault
-make-vault n = MkVault n (MkBranch (MkLeaf n))
-
-read-vault: Vault -> Int
-read-vault v = case v of
-  MkVault a (MkBranch (MkLeaf b)) -> a + b
-
-make-non-share: Unit -> NonShare
-make-non-share _ = MkNonShare (bytes-new 0)
-"#;
+fn opaque_mod_src() -> &'static str {
+    common::cinch_corpus::source("private_constructor_interfaces", "opaque_mod")
+}
 
 #[test]
 fn private_constructors_emitted_in_interface_and_hidden_from_surface() {
-    let dir = common::project("private_ctor_iface", &[("OpaqueMod.cinch", OPAQUE_MOD)]);
+    let dir = common::project("private_ctor_iface", &[("OpaqueMod.cinch", opaque_mod_src())]);
     common::check(&dir, "OpaqueMod.cinch").expect("check OpaqueMod");
     let iface = common::project_interface(&dir, "OpaqueMod.cinch", "OpaqueMod");
 
@@ -116,33 +90,20 @@ fn private_constructors_emitted_in_interface_and_hidden_from_surface() {
     for (tag, main_src) in [
         (
             "call_private_ctor",
-            r#"import OpaqueMod
-main: Int
-main = read-vault (MkVault 1 (MkBranch (MkLeaf 1)))
-"#,
+            common::cinch_corpus::source("private_constructor_interfaces", "private_constructors_emitted_in_interface_and_hidden_from_surface"),
         ),
         (
             "pattern_private_ctor",
-            r#"import OpaqueMod
-inspect: Mixed -> Int
-inspect m = case m of
-  PublicCtor n -> n
-  SecretCtor n -> n
-main: Int
-main = inspect (PublicCtor 1)
-"#,
+            common::cinch_corpus::source("private_constructor_interfaces", "private_constructors_emitted_in_interface_and_hidden_from_surface_2"),
         ),
         (
             "explicit_import_private_ctor",
-            r#"import OpaqueMod (Vault, MkVault)
-main: Int
-main = 0
-"#,
+            common::cinch_corpus::source("private_constructor_interfaces", "private_constructors_emitted_in_interface_and_hidden_from_surface_3"),
         ),
     ] {
         let cdir = common::project(
             tag,
-            &[("OpaqueMod.cinch", OPAQUE_MOD), ("Main.cinch", main_src)],
+            &[("OpaqueMod.cinch", opaque_mod_src()), ("Main.cinch", main_src)],
         );
         let outcome = common::check(&cdir, "Main.cinch");
         assert!(
@@ -157,24 +118,10 @@ main = 0
 fn private_constructor_and_nested_helpers_drive_structural_share() {
     // Positive case: Vault has a private constructor referencing nested unexported
     // helpers (Branch -> Leaf -> Int), so the compiler proves `Share Vault` for `parMap`.
-    let pos_main = r#"import data/array
-import data/list
-import OpaqueMod
-
-sum-ints: List Int -> Int
-sum-ints xs = case xs of
-  [] -> 0
-  x : rest -> x + sum-ints rest
-
-main: Unit -> Int
-main _ =
-  let vs = [make-vault 3, make-vault 7, make-vault 11] in
-  let totals = parMap read-vault vs in
-  if sum-ints totals == 42 then 0 else 1
-"#;
+    let pos_main = common::cinch_corpus::source("private_constructor_interfaces", "private_constructor_and_nested_helpers_drive_structural_share");
     let pos_dir = common::project(
         "private_ctor_share_ok",
-        &[("OpaqueMod.cinch", OPAQUE_MOD), ("Main.cinch", pos_main)],
+        &[("OpaqueMod.cinch", opaque_mod_src()), ("Main.cinch", pos_main)],
     );
     let exe = common::build(&pos_dir, "Main.cinch", "vault_par")
         .expect("opaque type with Share private constructors + helpers must compile with parMap");
@@ -195,22 +142,10 @@ main _ =
 
     // Negative case: NonShare hides a Bytes field inside its private constructor,
     // so `parMap` must reject passing `NonShare` across threads.
-    let neg_main = r#"import data/array
-import data/list
-import OpaqueMod
-
-touch: NonShare -> Int
-touch _ = 1
-
-main: Unit -> Int
-main _ =
-  let xs = [make-non-share ()] in
-  let _ = parMap touch xs in
-  0
-"#;
+    let neg_main = common::cinch_corpus::source("private_constructor_interfaces", "private_constructor_and_nested_helpers_drive_structural_share_2");
     let neg_dir = common::project(
         "private_ctor_nonshare_err",
-        &[("OpaqueMod.cinch", OPAQUE_MOD), ("Main.cinch", neg_main)],
+        &[("OpaqueMod.cinch", opaque_mod_src()), ("Main.cinch", neg_main)],
     );
     let neg_outcome = common::check(&neg_dir, "Main.cinch");
     assert!(

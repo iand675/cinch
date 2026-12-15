@@ -1,0 +1,6 @@
+
+import Api
+import Target (Api/BadRunner) as Bad
+
+main: [IO r] Int
+main = Bad/run-target ()

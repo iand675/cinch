@@ -24,19 +24,9 @@ use std::process::Command;
 /// The Cinch program: a chain whose deepest frame faults through a foreign
 /// call. `id3` is a real foreign call so the unit that calls it cannot be
 /// folded into its caller.
-const PROGRAM: &str = r#"
-import data/int
-import data/machine
-
-foreign import ccall "fault_now" fault-now: forall r. [IO r] Unit
-foreign import ccall "id3" id3: forall r. I64 -> [IO r] I64
-
-deep: forall r. I64 -> [IO r] I64
-deep n = let a = id3 n in let v = fault-now () in a
-
-main: [IO r] Int
-main = let v = deep 0 in int-from-i64 v
-"#;
+fn program_src() -> &'static str {
+    common::cinch_corpus::source("trace", "program")
+}
 
 /// The C half: a foreign callee that faults through the runtime's own
 /// defined fault path, which is exactly what a C library does when it
@@ -59,7 +49,7 @@ fn project(tag: &str) -> PathBuf {
 
 /// Build the program and its foreign object into one executable.
 fn build(dir: &Path) -> PathBuf {
-    std::fs::write(dir.join("Trace.cinch"), PROGRAM).expect("write program");
+    std::fs::write(dir.join("Trace.cinch"), program_src()).expect("write program");
     let c = dir.join("fault.c");
     std::fs::write(&c, FOREIGN).expect("write foreign source");
     let o = dir.join("fault.o");
@@ -74,7 +64,7 @@ fn build(dir: &Path) -> PathBuf {
     assert!(status.success(), "the foreign object did not compile");
     let exe = dir.join("prog");
     let out = exe.clone();
-    let src = PROGRAM.to_string();
+    let src = program_src().to_string();
     let objects = vec![o.to_str().unwrap().to_string()];
     std::thread::Builder::new()
         .stack_size(64 * 1024 * 1024)
@@ -199,7 +189,7 @@ fn a_trace_names_the_cinch_frames_at_a_foreign_fault() {
 /// and restored but never set, so `[x29]` is not a chain.
 #[test]
 fn every_native_unit_asks_for_a_frame_pointer() {
-    let program = cinch::driver::check_sources(PROGRAM, "<test>").expect("check");
+    let program = cinch::driver::check_sources(program_src(), "<test>").expect("check");
     let ir = cinch::codegen::emit(&program).expect("emit");
     let groups: Vec<&str> = ir
         .lines()

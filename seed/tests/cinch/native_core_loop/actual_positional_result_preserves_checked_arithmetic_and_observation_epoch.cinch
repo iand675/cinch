@@ -1,0 +1,7 @@
+
+  foreign import ccall "loop_control_mutate" control-mutate: Bytes -> [MVar] Unit
+  control-keep: (saved: I64) -> Unit -> { out: I64 | out == saved }
+  control-keep saved ignored = saved
+  control-stale: (left: Bytes) -> (right: Bytes) -> [MVar] { out: I64 | out == bytes-compare left right }
+  control-stale left right =
+    control-keep (bytes-compare left right) (control-mutate left)

@@ -1,0 +1,15 @@
+module A
+  data Token
+    | AToken: Token
+  keep: Token -> Token
+  keep x = x
+module B
+  data Token
+    | BToken: Token
+module main
+  import A (keep)
+  import B
+  wrong: b/Token
+  wrong = keep BToken
+  main: Int
+  main = 0

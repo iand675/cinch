@@ -1,0 +1,9 @@
+
+  data Tag
+    | MkA: Nat -> Tag
+    | MkB: Nat -> Tag
+
+  unsafe-ctor-stale: forall region. Mut region Nat -> (a: Nat) -> (h: Eq (MkA a) (MkA 3)) -> Option (Fin 5)
+  unsafe-ctor-stale m a h = case decide (copyOut m == a) of
+    Yes eq -> let u = refSet m 9 in Some (Fin (copyOut m) (by grind))
+    No _ -> None

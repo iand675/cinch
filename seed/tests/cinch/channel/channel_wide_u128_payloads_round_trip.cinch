@@ -1,0 +1,18 @@
+
+import effect/channel
+import data/wide
+
+#[diverges]
+main: [Channel] Int
+main = do
+  ch <- channel-new 2
+  s1 <- channel-send ch (18446744073709551617: U128)
+  s2 <- channel-send ch max-bound-u128
+  a <- channel-recv ch
+  b <- channel-try-recv ch
+  _ <- channel-close ch
+  c <- channel-send ch (0: U128)
+  pure (case (s1, s2, a, b, c) of
+    (Ok (), Ok (), Ok v1, Ok v2, Err (SendClosed v3)) ->
+      if eq-u128 v1 18446744073709551617 && eq-u128 v2 max-bound-u128 && eq-u128 v3 0 then 0 else 1
+    _ -> 2)

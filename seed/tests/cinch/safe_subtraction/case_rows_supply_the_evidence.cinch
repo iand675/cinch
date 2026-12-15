@@ -1,0 +1,21 @@
+-- expect: run 0
+-- A literal row's default branch knows `n /= 0`, so `n - 1` holds.
+down: Nat -> Nat
+down n = case n of
+  0 -> 0
+  m -> m - 1
+
+-- A guard on a row carries its comparison into the row.
+gap: Nat -> Nat -> Nat
+gap a b = case a of
+  x | b < x -> x - b
+  _ -> 0
+
+-- A comparison scrutinee binds each row's fact.
+spread: Nat -> Nat -> Nat
+spread a b = case b <= a of
+  True -> a - b
+  False -> b - a
+
+main: Int
+main = if down 0 == 0 && down 5 == 4 && gap 9 2 == 7 && gap 2 9 == 0 && spread 3 8 == 5 && spread 8 3 == 5 then 0 else 1

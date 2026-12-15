@@ -60,59 +60,7 @@ fn expect_err(name: &str, src: &str, needles: &[&str]) {
 
 #[test]
 fn static_mut_scalar_struct_and_fixed_array_with_align() {
-    let src = r#"
-#[repr(value)]
-data Slab = {
-  head: U64,
-  count: U64,
-
-}
-#[static_mut]
-static counter: U64
-
-#[static_mut]
-#[align(64)]
-static slab: Slab
-
-#[static_mut(align(32))]
-static ring: FixedArray 4 U64
-
-prim loadU64: forall a. RawPtr a -> Isize -> [Global] U64
-  unsafe llvm {
-    %p = getelementptr i8, ptr %0, i64 %1
-    %v = load i64, ptr %p, align 8
-    ret i64 %v
-  }
-
-prim storeU64: forall a. RawPtr a -> Isize -> U64 -> [Global] Unit
-  unsafe llvm {
-    %p = getelementptr i8, ptr %0, i64 %1
-    store i64 %2, ptr %p, align 8
-    ret void
-  }
-
-prim atomicAddU64: RawPtr U64 -> U64 -> [Global] U64
-  unsafe llvm {
-    %old = atomicrmw add ptr %0, i64 %1 seq_cst
-    ret i64 %old
-  }
-
-#[no-alloc]
-bumpAll: [Global] U64
-bumpAll =
-  let c0 = atomicAddU64 (counter ()) 10 in
-  let c1 = atomicAddU64 (counter ()) 5 in
-  let s0 = loadU64 (slab ()) 0 in
-  let _ = storeU64 (slab ()) 0 (wrapping-add-u64 (wrapping-add-u64 c0 c1) (wrapping-add-u64 s0 7)) in
-  let _ = storeU64 (slab ()) 8 20 in
-  let _ = storeU64 (ring ()) 24 3 in
-  wrapping-add-u64
-    (wrapping-add-u64 (loadU64 (slab ()) 0) (loadU64 (slab ()) 8))
-    (wrapping-add-u64 (loadU64 (ring ()) 24) (loadU64 (counter ()) 0))
-
-main: [Global] Int
-main = if bumpAll () == 55 then 55 else 1
-"#;
+    let src = common::cinch_corpus::source("static_tls", "static_mut_scalar_struct_and_fixed_array_with_align");
 
     let ir = emit_ir(src).expect("emit native IR");
     assert!(
@@ -161,44 +109,7 @@ main = if bumpAll () == 55 then 55 else 1
 
 #[test]
 fn thread_local_native_ir_wasm32_ir_and_runtime() {
-    let src = r#"
-#[repr(value)]
-data TlsState = {
-  cursor: U64,
-  limit: U64,
-
-}
-#[thread_local]
-static tlsCounter: U64
-
-#[thread_local(align(64))]
-static tlsState: TlsState
-
-prim tlsLoadU64: forall a. RawPtr a -> Isize -> [ThreadAffine] U64
-  unsafe llvm {
-    %p = getelementptr i8, ptr %0, i64 %1
-    %v = load i64, ptr %p, align 8
-    ret i64 %v
-  }
-
-prim tlsStoreU64: forall a. RawPtr a -> Isize -> U64 -> [ThreadAffine] Unit
-  unsafe llvm {
-    %p = getelementptr i8, ptr %0, i64 %1
-    store i64 %2, ptr %p, align 8
-    ret void
-  }
-
-#[no-alloc]
-stepTls: [ThreadAffine] U64
-stepTls =
-  let a = tlsLoadU64 (tlsCounter ()) 0 in
-  let _ = tlsStoreU64 (tlsCounter ()) 0 (wrapping-add-u64 a 11) in
-  let _ = tlsStoreU64 (tlsState ()) 8 31 in
-  wrapping-add-u64 (tlsLoadU64 (tlsCounter ()) 0) (tlsLoadU64 (tlsState ()) 8)
-
-main: [ThreadAffine] Int
-main = if stepTls () == 42 then 42 else 1
-"#;
+    let src = common::cinch_corpus::source("static_tls", "thread_local_native_ir_wasm32_ir_and_runtime");
 
     let native_ir = emit_ir(src).expect("emit native TLS IR");
     assert!(
@@ -234,73 +145,35 @@ fn static_effect_and_no_raw_ptr_enforcement() {
     // 1. Pure function calling #[static_mut] must fail (missing Global).
     expect_err(
         "pure_calls_static_mut",
-        r#"
-#[static_mut]
-static g: U64
-
-bad: Unit -> RawPtr U64
-bad () = g ()
-"#,
+        common::cinch_corpus::source("static_tls", "static_effect_and_no_raw_ptr_enforcement"),
         &["Global", "effect"],
     );
 
     // 2. Pure function calling #[thread_local] must fail (missing ThreadAffine).
     expect_err(
         "pure_calls_thread_local",
-        r#"
-#[thread_local]
-static t: U64
-
-bad: Unit -> RawPtr U64
-bad () = t ()
-"#,
+        common::cinch_corpus::source("static_tls", "static_effect_and_no_raw_ptr_enforcement_2"),
         &["ThreadAffine", "effect"],
     );
 
     // 3. parBoth callback calling #[thread_local] must fail (ThreadAffine forbidden in parallel work).
     expect_err(
         "par_both_forbids_thread_local",
-        r#"
-#[thread_local]
-static t: U64
-
-bad: [ThreadAffine] Int
-bad =
-  let pair = parBoth (\() -> let _ = t () in 1) (\() -> 2) in
-  case pair of (a, b) -> a + b
-"#,
+        common::cinch_corpus::source("static_tls", "static_effect_and_no_raw_ptr_enforcement_3"),
         &["ThreadAffine", "parallel", "effect"],
     );
 
     // 4. #[no-raw-ptr] calling #[static_mut] must fail.
     expect_err(
         "no_raw_ptr_rejects_static_mut",
-        r#"
-#[static_mut]
-static g: U64
-
-#[no-raw-ptr]
-bad: [Global] Int
-bad =
-  let _ = g () in
-  0
-"#,
+        common::cinch_corpus::source("static_tls", "static_effect_and_no_raw_ptr_enforcement_4"),
         &["no-raw-ptr", "RawPtr", "pointer"],
     );
 
     // 5. #[no-raw-ptr] calling #[thread_local] must fail.
     expect_err(
         "no_raw_ptr_rejects_thread_local",
-        r#"
-#[thread_local]
-static t: U64
-
-#[no-raw-ptr]
-bad: [ThreadAffine] Int
-bad =
-  let _ = t () in
-  0
-"#,
+        common::cinch_corpus::source("static_tls", "static_effect_and_no_raw_ptr_enforcement_5"),
         &["no-raw-ptr", "RawPtr", "pointer"],
     );
 }
@@ -366,39 +239,7 @@ static shared_slot: U64
 #[thread_local]
 static tls_slot: U64
 "#;
-    let main_src = r#"
-import Rt (shared_slot, tls_slot)
-
-prim loadG: RawPtr U64 -> [Global] U64
-  unsafe llvm {
-    %v = load i64, ptr %0, align 8
-    ret i64 %v
-  }
-
-prim storeG: RawPtr U64 -> U64 -> [Global] Unit
-  unsafe llvm {
-    store i64 %1, ptr %0, align 8
-    ret void
-  }
-
-prim loadT: RawPtr U64 -> [ThreadAffine] U64
-  unsafe llvm {
-    %v = load i64, ptr %0, align 8
-    ret i64 %v
-  }
-
-prim storeT: RawPtr U64 -> U64 -> [ThreadAffine] Unit
-  unsafe llvm {
-    store i64 %1, ptr %0, align 8
-    ret void
-  }
-
-main: [Global, ThreadAffine] Int
-main =
-  let _ = storeG (shared_slot ()) 19 in
-  let _ = storeT (tls_slot ()) 23 in
-  if wrapping-add-u64 (loadG (shared_slot ())) (loadT (tls_slot ())) == 42 then 42 else 1
-"#;
+    let main_src = common::cinch_corpus::source("static_tls", "static_cross_module_export_and_import");
 
     let dir = std::env::temp_dir().join(format!("cinch-static-cross-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

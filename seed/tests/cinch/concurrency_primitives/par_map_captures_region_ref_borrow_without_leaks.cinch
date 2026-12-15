@@ -1,0 +1,28 @@
+
+import data/array
+import data/list
+
+data Env
+  | MkEnv: Nat -> List Nat -> Env
+
+sum-ref-list: forall r. Nat -> Ref r (List Nat) -> Nat
+sum-ref-list acc xs = case xs of
+  Nil -> acc
+  Cons x rest -> sum-ref-list (acc + copyOut x) rest
+
+score: forall r. Ref r Env -> Nat -> Nat
+score env x = case env of
+  MkEnv tag weights -> copyOut tag + sum-ref-list 0 weights + x
+
+run-with-ref: forall r. Ref r Env -> Nat
+run-with-ref ref =
+  let xs = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16] in
+  let ys = parMap (\x -> score ref x) xs in
+  sum-list 0 ys
+
+main: Int
+main =
+  let env = MkEnv 5 [10, 20, 30] in
+  let total = run-with-ref (borrow env) in
+  -- Each of 16 items adds 5 + 60 = 65; sum(1..16) = 136; 16*65 + 136 = 1176
+  if total == 1176 then 0 else 1

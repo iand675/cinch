@@ -1,0 +1,9 @@
+generate do
+  emit (quoteDecls where
+    data Envelope = {
+      payload: Int),
+    }
+make: Int -> Envelope
+make value = Envelope {payload = value}
+main: Int
+main = (make 42).payload

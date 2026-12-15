@@ -34,23 +34,7 @@ fn literal_divisors_compile_unchanged_and_compute() {
     // Each failed check sets its own bit, so the exit code names it.
     expect_run(
         "literals",
-        r#"
-bit: Bool -> Int -> Int
-bit ok b = if ok then 0 else b
-after-remainder: Nat -> Int
-after-remainder i = nat-to-int (1 + nat-rem i 250)
-
-main: Int
-main =
-  bit (after-remainder 291 == 42 && nat-div 100 10 == 10) 1
-    + bit (nat-rem 103 10 == 3) 2
-    + bit (int-div (-17) 5 == -3) 4
-    + bit (int-rem (-17) 5 == -2) 8
-    + bit ((100: Nat) / 7 == 14) 16
-    + bit ((100: Nat) % 7 == 2) 32
-    + bit ((-17: Int) / 5 == -3) 64
-    + bit (int-div 7 (-1) == -7) 128
-"#,
+        common::cinch_corpus::source("safe_division", "literal_divisors_compile_unchanged_and_compute"),
         0,
     );
 }
@@ -59,10 +43,7 @@ main =
 fn a_zero_literal_divisor_is_refused() {
     expect_err(
         "zero-literal",
-        r#"
-main: Int
-main = if nat-div 7 0 == 0 then 0 else 1
-"#,
+        common::cinch_corpus::source("safe_division", "a_zero_literal_divisor_is_refused"),
         &["integer literal 0 is not a NonZero Nat", "NonZero"],
     );
 }
@@ -71,13 +52,7 @@ main = if nat-div 7 0 == 0 then 0 else 1
 fn an_unrefined_variable_divisor_is_refused_naming_the_evidence() {
     expect_err(
         "unrefined-variable",
-        r#"
-per: Nat -> Nat -> Nat
-per n d = nat-div n d
-
-main: Int
-main = if per 10 2 == 5 then 0 else 1
-"#,
+        common::cinch_corpus::source("safe_division", "an_unrefined_variable_divisor_is_refused_naming_the_evidence"),
         &["NonZero"],
     );
 }
@@ -86,13 +61,7 @@ main = if per 10 2 == 5 then 0 else 1
 fn the_carrier_must_be_a_number() {
     expect_err(
         "non-numeric-carrier",
-        r#"
-f: NonZero Bool -> Int
-f b = 0
-
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("safe_division", "the_carrier_must_be_a_number"),
         &["`NonZero` decides", "Bool"],
     );
 }
@@ -101,21 +70,7 @@ main = 0
 fn a_decided_divisor_runs_both_branches() {
     expect_run(
         "decided",
-        r#"
-per: Nat -> Nat -> Nat
-per n d = case decide (NonZero d) of
-  Yes w -> nat-div n (NonZero d w)
-  No _ -> 999
-
-per-int: Int -> Int -> Int
-per-int n d = case decide (NonZero d) of
-  Yes w -> int-rem n (NonZero d w)
-  No _ -> 999
-
-main: Int
-main =
-  if per 100 4 == 25 && per 100 0 == 999 && per-int (-7) 2 == -1 && per-int 5 0 == 999 then 0 else 1
-"#,
+        common::cinch_corpus::source("safe_division", "a_decided_divisor_runs_both_branches"),
         0,
     );
 }
@@ -124,13 +79,7 @@ main =
 fn a_threaded_divisor_needs_no_check_at_its_use() {
     expect_run(
         "threaded",
-        r#"
-share: Nat -> NonZero Nat -> Nat
-share total parts = nat-div total parts + nat-rem total parts
-
-main: Int
-main = if share 17 5 == 5 then 0 else 1
-"#,
+        common::cinch_corpus::source("safe_division", "a_threaded_divisor_needs_no_check_at_its_use"),
         0,
     );
 }
@@ -139,23 +88,7 @@ main = if share 17 5 == 5 then 0 else 1
 fn checked_division_is_none_on_zero() {
     expect_run(
         "checked",
-        r#"
-is-none: Option Nat -> Bool
-is-none o = case o of
-  None -> True
-  Some _ -> False
-
-is-some: Nat -> Option Nat -> Bool
-is-some v o = case o of
-  None -> False
-  Some x -> x == v
-
-main: Int
-main =
-  if is-none (checked-div 7 0) && is-none (checked-rem 7 0)
-    && is-some 3 (checked-div 7 2) && is-some 1 (checked-rem 7 2)
-  then 0 else 1
-"#,
+        common::cinch_corpus::source("safe_division", "checked_division_is_none_on_zero"),
         0,
     );
 }

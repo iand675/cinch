@@ -1,0 +1,16 @@
+stage base: Declarations
+stage base = quoteDecls where
+  data Packet = {
+    payload: Int,
+  }
+  inspect: Packet -> Int
+  inspect packet = packet.payload
+stage family: Name -> Name -> Declarations -> Declarations
+stage family tag function group = Syntax.renameDeclarations (sym-to-name 'inspect) function
+  (Syntax.renameDeclarations (sym-to-name 'Packet) tag group)
+generate do
+  let group = base
+  emit (family (sym-to-name 'Envelope) (sym-to-name 'readEnvelope) group)
+  emit (family (sym-to-name 'Frame) (sym-to-name 'readFrame) group)
+main: Int
+main = readEnvelope (Envelope {payload = 20}) + readFrame (Frame {payload = 22})

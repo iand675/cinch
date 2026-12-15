@@ -1,0 +1,4 @@
+macro keep: Name -> Syntax -> Code (Bool -> Int)
+macro keep name body = let binding = Syntax.newBinding name in Syntax.lambda binding (Syntax.capture body)
+main: Int
+main = let x = 40 in keep!(x, x + 2) False

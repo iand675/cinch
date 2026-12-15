@@ -1,0 +1,7 @@
+export outer
+hidden: Int
+hidden = 42
+macro capture: forall a. Syntax -> Code a
+macro capture source = Syntax.capture source
+macro outer: Syntax -> Code Int
+macro outer source = capture!(hidden)

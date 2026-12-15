@@ -1,0 +1,8 @@
+import prim/wide
+import prim/machine
+#[multiversion]
+#[no-alloc]
+exercise: I64 -> U64 -> U32 -> [MVar] U64
+exercise p n k = let _ = wide-xor-mask-dma p n k in n
+main: [MVar] Int
+main = let r = exercise 0 0 0 in if eq-u64 r 0 then 0 else 1

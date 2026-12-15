@@ -1,0 +1,10 @@
+import data/array
+import data/array/packed
+import data/array/compute
+import data/machine
+
+bad: View1 3 F32 -> View1 4 F32 -> F32
+bad a b = dot-view1-f32 a b FloatExactTree
+
+main: Int
+main = 0

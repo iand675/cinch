@@ -1,0 +1,11 @@
+schema = 2
+name = "acme/app"
+version = "0.1.0"
+
+[[modules]]
+name = "Main"
+path = "Main.cinch"
+
+[[select]]
+when = { arch = ["{{other_arch}}"] }
+modules = [{ name = "Target.Only", path = "platform/Target.cinch" }]

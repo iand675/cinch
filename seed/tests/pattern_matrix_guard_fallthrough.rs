@@ -48,17 +48,7 @@ fn a_ready_guard_body_is_not_copied_into_later_column_combinations() {
 
 #[test]
 fn first_row_guards_keep_priority_and_where_scope_before_fallthrough() {
-    let source = r#"
-score: Bool -> Int -> Bool -> Int
-score True value _ | positive = answer
-  where
-    positive = value > 0
-    answer = value + 10
-score _ 0 True = 99
-score _ value _ = value - 1
-main: Int
-main = if score True 3 True == 13 && score True 3 False == 13 && score False 3 True == 2 && score True 0 True == 99 && score True 0 False == -1 && score True (-1) True == -2 then 0 else 1
-"#;
+    let source = common::cinch_corpus::source("pattern_matrix_guard_fallthrough", "first_row_guards_keep_priority_and_where_scope_before_fallthrough");
     assert_eq!(run_source(source).expect("compile and run real guarded equations"), 0);
 }
 
@@ -93,39 +83,12 @@ fn guard_fallthrough_preserves_linear_parameter_usage() {
 
 #[test]
 fn effectful_guards_keep_scrutinees_strict_once_and_run_only_after_a_match() {
-    let source = r#"
-write-false: forall r. Mut r Nat -> Bool
-write-false cell = let written = refSet cell 1 in False
-pick: forall r. Mut r Nat -> Bool -> Int
-pick cell flag = case (flag, copyOut cell) of
-  (True, _) | write-false cell -> 0
-  (_, 0) -> 1
-  _ -> 2
-exercise: forall r. Mut r Nat -> Int
-exercise cell = let first = pick cell False in let before = copyOut cell in let second = pick cell True in let after = copyOut cell in if first == 1 && before == 0 && second == 1 && after == 1 then 0 else 1
-main: Int
-main = exercise (mutBorrow 0)
-"#;
+    let source = common::cinch_corpus::source("pattern_matrix_guard_fallthrough", "effectful_guards_keep_scrutinees_strict_once_and_run_only_after_a_match");
     assert_eq!(run_source(source).expect("compile and run an actual mutable guard"), 0);
 }
 
 #[test]
 fn guarded_inner_case_survives_case_of_case_push() {
-    let source = r#"
-data Tag
-  | A: Int -> Tag
-  | B: Tag
-loop: Int -> Int -> Int
-loop n acc = if n <= 0 then acc else
-  let t = if n == 3 then B else A n in
-  let r = (case (case t of
-            A k | k > 2 -> Some k
-            _ -> None) of
-            Some v -> v + 1
-            None -> 0) in
-  loop (n - 1) (acc + r)
-main: Int
-main = if loop 10 0 == 56 then 0 else 1
-"#;
+    let source = common::cinch_corpus::source("pattern_matrix_guard_fallthrough", "guarded_inner_case_survives_case_of_case_push");
     assert_eq!(run_source(source).expect("compile and run guarded case-of-case"), 0);
 }

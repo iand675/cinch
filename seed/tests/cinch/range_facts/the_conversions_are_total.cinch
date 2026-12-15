@@ -1,0 +1,16 @@
+-- expect: run 0
+big: Nat
+big = nat-mul 9223372036854775807 9223372036854775807
+
+is-none: forall a. Option a -> Bool
+is-none o = case o of
+  None -> True
+  Some _ -> False
+
+main: Int
+main =
+  let a = is-none (checked-nat-from-i64 min-bound-i64) in
+  let b = is-none (checked-nat-to-i64 big) in
+  let c = is-none (checked-int-to-i64 (nat-to-int big)) in
+  let d = nat-from-int (nat-to-int big) == big in
+  if a && b && c && d then 0 else 1

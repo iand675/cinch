@@ -1,0 +1,50 @@
+
+import data/machine
+import data/option
+import data/result
+import engine/mem/dma-pool
+import engine/reactor/linux
+import engine/types
+
+main: [IO r, IO, MVar] Int
+main =
+  case linux-reactor-new 256 of
+    Err _ -> 1
+    Ok rx ->
+      let _rfiles = linux-reactor-register-files rx 0 0 in
+      let _pbuf = (case dma-pool-new 4096 16 of
+        None -> ()
+        Some pool ->
+          let _reg = (case linux-reactor-register-pbuf-ring rx pool 1 16 of
+            Err _ -> ()
+            Ok ring-addr ->
+              let _u = linux-reactor-unregister-pbuf-ring rx ring-addr 1 16 in
+              ()) in
+          dma-pool-destroy pool) in
+      let tok = io-token-pack 1 1 7 in
+      let fd = fd-of 5 in
+      let _a = linux-sqe-prep-accept-multishot rx fd 0 tok in
+      let _b = linux-sqe-prep-recv rx fd 0 128 0 tok in
+      let _c = linux-sqe-prep-recv-multishot rx fd 1 0 tok in
+      let _d = linux-sqe-prep-send rx fd 0 128 0 tok in
+      let _e = linux-sqe-prep-send-zc rx fd 0 128 0 0 tok in
+      let _f = linux-sqe-prep-sendmsg-gso rx fd 0 0 tok in
+      let _g = linux-sqe-prep-recvmsg-gro rx fd 0 0 tok in
+      let _h = linux-sqe-prep-splice rx fd 0 (fd-of 6) 0 4096 0 tok in
+      let _i = linux-sqe-prep-read-direct rx fd 0 4096 0 tok in
+      let _j = linux-sqe-prep-write-direct rx fd 0 4096 0 tok in
+      let _k = linux-sqe-prep-fsync rx fd ioring-fsync-datasync tok in
+      let _l = linux-sqe-prep-timeout rx 0 1 0 tok in
+      let _m = linux-sqe-prep-cancel rx tok 0 tok in
+      let _n = linux-sqe-prep-close rx fd tok in
+      let _o = linux-reactor-submit-sqe rx (IoSqe op-code-send-zc 0 0 fd.fd-raw 0 64 0 0 tok.io-token-raw) in
+      let _t = linux-reactor-tick rx 1 0 16 in
+      let _tcp = linux-tcp-listen-reuseport 8080 128 in
+      let _udp = (case linux-udp-bind-reuseport-gro 4433 of
+        Err _ -> ()
+        Ok ufd ->
+          let _bpf = linux-attach-quic-cid-ebpf ufd 8 in
+          let _ebpf = linux-attach-reuseport-ebpf-fd ufd (fd-of 9) in
+          ()) in
+      let _d2 = linux-reactor-destroy rx in
+      0

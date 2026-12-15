@@ -1,0 +1,3 @@
+
+  share: Nat -> Nat -> Nat -> Nat
+  share total i n = if i < n then nat-div total (n - i) else 0

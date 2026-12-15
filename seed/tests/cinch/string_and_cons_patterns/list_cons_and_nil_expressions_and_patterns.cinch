@@ -1,0 +1,33 @@
+import algebra/semigroup
+
+sum-all: List Int -> Int
+sum-all xs = case xs of
+  [] -> 0
+  x : rest -> x + sum-all rest
+
+first-two: List Int -> Int
+first-two xs = case xs of
+  a : b : _ -> a * 10 + b
+  [a] -> a
+  [] -> 0
+
+match-param: List Int -> Int
+match-param [] = 0
+match-param (x : xs) = x + match-param xs
+
+nested-cons: Option (List String) -> Int
+nested-cons opt = case opt of
+  Some ("head" : "second" : _) -> 1
+  Some ("head" : []) -> 2
+  Some [] -> 3
+  _ -> 4
+
+main: Int
+main =
+  let xs = 1 : 2 : 3 : [] in
+  let ys = (1 + 2) : (4 : []) <> [5] in
+  let c1 = if sum-all xs == 6 then 0 else 1 in
+  let c2 = if first-two xs == 12 && first-two [7] == 7 && first-two [] == 0 then 0 else 2 in
+  let c3 = if match-param ys == 12 then 0 else 4 in
+  let c4 = if nested-cons (Some ("head" : "second" : [])) == 1 && nested-cons (Some ("head" : [])) == 2 && nested-cons (Some []) == 3 && nested-cons None == 4 then 0 else 8 in
+  c1 + c2 + c3 + c4

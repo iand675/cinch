@@ -1,0 +1,17 @@
+
+check1: Int
+check1 = expect-parse "a = \"\\u0041\"\n" (obj-of [("a", JStr "A")]) 1
+check2: Int
+check2 = expect-parse "a = \"\\U00000041\"\n" (obj-of [("a", JStr "A")]) 2
+check3: Int
+check3 = expect-parse "a = \"x\\ty\"\n" (obj-of [("a", JStr "x\ty")]) 4
+check4: Int
+check4 = expect-parse "a = \"x\\\"y\"\n" (obj-of [("a", JStr "x\"y")]) 8
+check5: Int
+check5 = expect-parse "a = \"\"\"\none \\\n   two\"\"\"\n" (obj-of [("a", JStr "one two")]) 16
+check6: Int
+check6 = expect-decode "a = \"\\x41\"\n" (TTable [("a", TString "A")]) 32
+check7: Int
+check7 = expect-decode "a = {\n  x = 1,\n  y = 2,\n}\n" (TTable [("a", TTable [("x", TInteger 1), ("y", TInteger 2)])]) 64
+main: Int
+main = check1 + check2 + check3 + check4 + check5 + check6 + check7

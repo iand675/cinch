@@ -1,0 +1,49 @@
+import data/core
+import data/int
+import data/array
+import data/array/packed
+import data/array/compute
+import data/machine
+import data/nat
+import data/bool
+import data/ad
+
+approx: F32 -> F32 -> F32 -> Bool
+approx a b tol = flt-f32 (abs-f32 (sub-f32 a b)) tol
+
+get-f32: Array F32 -> Nat -> F32
+get-f32 a i = case array-get a i of
+  Some v -> v
+  None -> 0.0
+
+-- Nonlinear scalar loss over a packed F32 array:
+-- L(x) = sum(map (\t -> t^3 + sin(t)) x) + dot(x * x, w)
+array-loss: Array F32 -> Array F32 -> F32
+array-loss w x =
+  let mapped = array-map-f32 (\t -> add-f32 (mul-f32 t (mul-f32 t t)) (sin-f32 t)) x
+      s1 = array-reduce-f32 mapped 10
+      sq = array-map-unary-f32 x 3 0.0
+      s2 = array-dot-f32 sq w 10
+  in add-f32 s1 s2
+
+-- Exact analytical gradient: dL/dx_i = 3*x_i^2 + cos(x_i) + 2*x_i*w_i
+exact-grad-at: F32 -> F32 -> F32
+exact-grad-at xi wi =
+  add-f32 (add-f32 (mul-f32 3.0 (mul-f32 xi xi)) (cos-f32 xi)) (mul-f32 2.0 (mul-f32 xi wi))
+
+main: Int
+main =
+  let x = array-from-f32s (Cons 0.5 (Cons 1.0 (Cons 1.5 (Cons (neg-f32 0.75) Nil))))
+      w = array-from-f32s (Cons 2.0 (Cons (neg-f32 1.0) (Cons 0.5 (Cons 3.0 Nil))))
+      v = array-from-f32s (Cons 0.25 (Cons (neg-f32 0.5) (Cons 1.0 (Cons 0.75 Nil))))
+  in case value-and-grad-f32 (\a -> array-loss w a) x of
+    (loss-v, gx) -> case jvp2 (\a -> array-loss w a) x v of
+      (loss-j, dloss-j) ->
+        let dloss-v = array-dot-f32 gx v 10
+            ok-loss = approx loss-v loss-j 0.0001
+            ok-adj = approx dloss-j dloss-v 0.0005
+            ok-g0 = approx (get-f32 gx 0) (exact-grad-at 0.5 2.0) 0.0005
+            ok-g1 = approx (get-f32 gx 1) (exact-grad-at 1.0 (neg-f32 1.0)) 0.0005
+            ok-g2 = approx (get-f32 gx 2) (exact-grad-at 1.5 0.5) 0.0005
+            ok-g3 = approx (get-f32 gx 3) (exact-grad-at (neg-f32 0.75) 3.0) 0.0005
+        in if ok-loss && ok-adj && ok-g0 && ok-g1 && ok-g2 && ok-g3 then 0 else 1

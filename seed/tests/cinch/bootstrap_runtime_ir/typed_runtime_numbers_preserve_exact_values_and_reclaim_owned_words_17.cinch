@@ -1,0 +1,12 @@
+  import data/core (Result, Err, Ok)
+  #[diverges]
+  work: forall r. [Async r, Cancel r] Result Int (Nat, Bool)
+  work = withScope $ \s -> do
+    h <- spawn s (\() -> Ok 18446744073709551616)
+    k <- spawn s (\() -> Ok True)
+    joinAllOrCancel s h k
+  #[diverges]
+  main: [Async r, Cancel r] Int
+  main = case work () of
+    Ok n -> if (case n of (a, b) -> a == 18446744073709551616 && b) then 209 else 1
+    Err e -> 2

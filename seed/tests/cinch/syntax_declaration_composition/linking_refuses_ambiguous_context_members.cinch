@@ -1,0 +1,8 @@
+generate do
+  let context = (Syntax.appendDeclarations
+    (quoteDecls where { data Destination where { Destination: Int -> Destination } })
+    (quoteDecls where { data Destination where { Destination: Bool -> Destination } }))
+  let template = quoteDecls where { data Placeholder where { Placeholder: Int -> Placeholder } }
+  emit (Syntax.linkDeclarations (sym-to-name 'Placeholder) (sym-to-name 'Destination) context template)
+main: Int
+main = 42

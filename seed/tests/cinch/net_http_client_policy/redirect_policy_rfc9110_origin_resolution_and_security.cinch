@@ -1,0 +1,146 @@
+
+import data/bool
+import data/machine
+import data/option
+import data/string
+import net/http/types
+import net/http/client/policy
+
+str-eq: String -> String -> Bool
+str-eq a b = eq-i64 (string-compare a b) 0
+
+expect-url: Option ClientUrl -> String -> Bool
+expect-url opt expected = case opt of
+  None -> False
+  Some u -> str-eq (client-url-to-string u) expected
+
+main: Int
+main =
+  let rdef = redirect-policy-default () in
+  let sdef = ssrf-policy-default () in
+  -- 1. Pure RFC 9110 §15.4 method & body rewrite rules
+  let ok-s301 = (
+    eq-u8 (client-redirect-rewrite-method 301 method-code-post) method-code-get
+      && client-redirect-drops-body 301 method-code-post
+      && eq-u8 (client-redirect-rewrite-method 301 method-code-put) method-code-put
+      && not (client-redirect-drops-body 301 method-code-put)
+      && eq-u8 (client-redirect-rewrite-method 301 method-code-delete) method-code-delete) in
+  let ok-s302 = (
+    eq-u8 (client-redirect-rewrite-method 302 method-code-post) method-code-get
+      && client-redirect-drops-body 302 method-code-post
+      && eq-u8 (client-redirect-rewrite-method 302 method-code-head) method-code-head
+      && not (client-redirect-drops-body 302 method-code-head)) in
+  let ok-s303 = (
+    eq-u8 (client-redirect-rewrite-method 303 method-code-post) method-code-get
+      && client-redirect-drops-body 303 method-code-post
+      && eq-u8 (client-redirect-rewrite-method 303 method-code-put) method-code-get
+      && client-redirect-drops-body 303 method-code-put
+      && eq-u8 (client-redirect-rewrite-method 303 method-code-delete) method-code-get
+      && client-redirect-drops-body 303 method-code-delete
+      && eq-u8 (client-redirect-rewrite-method 303 method-code-head) method-code-head
+      && not (client-redirect-drops-body 303 method-code-head)
+      && eq-u8 (client-redirect-rewrite-method 303 method-code-get) method-code-get
+      && not (client-redirect-drops-body 303 method-code-get)) in
+  let ok-s307-s308 = (
+    eq-u8 (client-redirect-rewrite-method 307 method-code-post) method-code-post
+      && not (client-redirect-drops-body 307 method-code-post)
+      && eq-u8 (client-redirect-rewrite-method 308 method-code-post) method-code-post
+      && not (client-redirect-drops-body 308 method-code-post)
+      && eq-u8 (client-redirect-rewrite-method 308 method-code-patch) method-code-patch
+      && not (client-redirect-drops-body 308 method-code-patch)) in
+
+  -- 2. Origin equality & cross-origin sensitive header stripping
+  let ok-origin = (
+    client-same-origin "http" "Example.COM" 80 "HTTP" "example.com" 0
+      && client-same-origin "https" "api.example.com" 0 "HTTPS" "API.EXAMPLE.COM" 443
+      && not (client-same-origin "http" "example.com" 80 "https" "example.com" 443)
+      && not (client-same-origin "https" "example.com" 443 "https" "example.com" 8443)
+      && not (client-same-origin "https" "a.example.com" 443 "https" "b.example.com" 443)) in
+
+  let ok-strip = (
+    client-should-strip-header rdef False "Authorization"
+      && client-should-strip-header rdef False "proxy-authorization"
+      && client-should-strip-header rdef False "COOKIE"
+      && not (client-should-strip-header rdef False "Accept")
+      && not (client-should-strip-header rdef True "Authorization")
+      && not (client-should-strip-header rdef True "Cookie")
+      && client-should-strip-known-header rdef False hdr-authorization
+      && client-should-strip-known-header rdef False hdr-proxy-authorization
+      && client-should-strip-known-header rdef False hdr-cookie
+      && not (client-should-strip-known-header rdef False hdr-user-agent)
+      && not (client-should-strip-known-header rdef True hdr-cookie)) in
+
+  -- 3. Relative & absolute Location resolution + dangerous scheme & CRLF rejection
+  let base-opt = client-parse-url "https://Example.COM:443/api/v1/items?page=1#top" in
+  let ok-resolve = (
+    case base-opt of
+      None -> False
+      Some base ->
+        str-eq (client-url-to-string base) "https://example.com/api/v1/items?page=1"
+          && expect-url (client-resolve-location base "/v2/docs?k=1") "https://example.com/v2/docs?k=1"
+          && expect-url (client-resolve-location base "//cdn.example.org/a/b.png") "https://cdn.example.org/a/b.png"
+          && expect-url (client-resolve-location base "sub/child") "https://example.com/api/v1/sub/child"
+          && expect-url (client-resolve-location base "../v2/other?q=9") "https://example.com/api/v2/other?q=9"
+          && expect-url (client-resolve-location base "?page=2") "https://example.com/api/v1/items?page=2"
+          && expect-url (client-resolve-location base "http://other.example.net:8080/x") "http://other.example.net:8080/x"
+          && (case client-resolve-location base "file:///etc/passwd" of None -> True; Some _ -> False)
+          && (case client-resolve-location base "gopher://127.0.0.1:6379/_INFO" of None -> True; Some _ -> False)
+          && (case client-resolve-location base "javascript:alert(1)" of None -> True; Some _ -> False)
+          && (case client-resolve-location base "https://example.com/ok\r\nX-Injected: evil" of None -> True; Some _ -> False)
+          && (case client-resolve-location base "https://example.com/ok\nBad: 1" of None -> True; Some _ -> False)
+          && (case client-resolve-location base "" of None -> True; Some _ -> False)) in
+
+  -- 4. End-to-end client-step-redirect checks (downgrade, max hops, same-origin, SSRF, loop)
+  let ok-step = (
+    case base-opt of
+      None -> False
+      Some base ->
+        -- 303 cross-origin: follows, rewrites POST->GET, drops body, strips sensitive headers
+        let r-cross = client-step-redirect rdef sdef base method-code-post 303 "https://cdn.example.org/done" 0 in
+        -- https -> http downgrade blocked by default
+        let r-down = client-step-redirect rdef sdef base method-code-get 302 "http://example.com/insecure" 0 in
+        -- https -> http allowed when explicitly configured
+        let allow-down = redirect-policy-with-https-downgrade rdef True in
+        let r-down-ok = client-step-redirect allow-down sdef base method-code-get 302 "http://example.com/insecure" 0 in
+        -- SameOriginOnly blocks cross-origin redirect
+        let r-same-blk = client-step-redirect (redirect-policy-same-origin ()) sdef base method-code-get 302 "https://other.example.org/x" 0 in
+        -- RedirectOff stops without error
+        let r-off = client-step-redirect (redirect-policy-off ()) sdef base method-code-get 302 "/next" 0 in
+        -- Max hops exceeded (hops-done == 10 >= 10)
+        let r-hops = client-step-redirect rdef sdef base method-code-get 302 "/next" 10 in
+        -- SSRF redirect to cloud metadata & userinfo bypass `https://public.example@169.254.169.254/`
+        let r-ssrf-meta = client-step-redirect rdef sdef base method-code-get 302 "https://169.254.169.254/latest/meta-data/" 0 in
+        let r-ssrf-uinfo = client-step-redirect rdef sdef base method-code-get 302 "https://example.com@127.0.0.1/admin" 0 in
+        let r-ssrf-v6map = client-step-redirect rdef sdef base method-code-get 302 "https://[::ffff:169.254.169.254]/meta" 0 in
+        -- Bad Location (CRLF & gopher://)
+        let r-bad-crlf = client-step-redirect rdef sdef base method-code-get 302 "/ok\r\nEvil: 1" 0 in
+        let r-bad-scheme = client-step-redirect rdef sdef base method-code-get 302 "gopher://example.com/" 0 in
+        -- Loop detection via client-url-eq
+        let r-self = client-step-redirect rdef sdef base method-code-get 307 "/api/v1/items?page=1" 0 in
+        let is-loop = case r-self.ro-next-url of None -> False; Some u -> client-url-eq base u in
+        redirect-decision-eq r-cross.ro-decision RedirectFollow
+          && eq-u8 r-cross.ro-next-method method-code-get
+          && r-cross.ro-drop-body
+          && not r-cross.ro-same-origin
+          && r-cross.ro-strip-sensitive
+          && redirect-decision-eq r-down.ro-decision RedirectErrorDowngrade
+          && redirect-decision-eq r-down-ok.ro-decision RedirectFollow
+          && redirect-decision-eq r-same-blk.ro-decision RedirectErrorCrossOriginBlocked
+          && redirect-decision-eq r-off.ro-decision RedirectStop
+          && redirect-decision-eq r-hops.ro-decision RedirectErrorTooManyHops
+          && redirect-decision-eq r-ssrf-meta.ro-decision RedirectErrorSsrfBlocked
+          && redirect-decision-eq r-ssrf-uinfo.ro-decision RedirectErrorSsrfBlocked
+          && redirect-decision-eq r-ssrf-v6map.ro-decision RedirectErrorSsrfBlocked
+          && redirect-decision-eq r-bad-crlf.ro-decision RedirectErrorBadLocation
+          && redirect-decision-eq r-bad-scheme.ro-decision RedirectErrorBadLocation
+          && is-loop) in
+
+  if not ok-s301 then 10
+  else if not ok-s302 then 11
+  else if not ok-s303 then 12
+  else if not ok-s307-s308 then 13
+  else if not ok-origin then 14
+  else if not ok-strip then 15
+  else if not ok-resolve then 16
+  else if not ok-step then 17
+  else 0

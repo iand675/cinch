@@ -1,0 +1,4 @@
+import data/array/nd
+type instance AccumType F32 = F64
+main: Int
+main = 0

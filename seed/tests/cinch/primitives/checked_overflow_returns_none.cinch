@@ -1,0 +1,23 @@
+
+main: Int
+main =
+  case checked-add-u8 255 1 of
+    None ->
+      case checked-add-u8 254 1 of
+        Some v ->
+          if v == 255 then
+            case checked-sub-u8 0 1 of
+              None ->
+                case checked-mul-i8 127 2 of
+                  None ->
+                    case checked-neg-i8 min-bound-i8 of
+                      None ->
+                        case checked-sub-i8 min-bound-i8 1 of
+                          None -> 0
+                          Some _ -> 9
+                      Some _ -> 8
+                  Some _ -> 7
+              Some _ -> 6
+          else 5
+        None -> 4
+    Some _ -> 3

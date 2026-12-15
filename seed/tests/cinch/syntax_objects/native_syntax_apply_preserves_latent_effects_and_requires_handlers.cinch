@@ -1,0 +1,12 @@
+effect Answer
+  answer: [Answer] Int
+macro operation: Syntax -> Code ( [Answer] Int)
+macro operation source = Syntax.capture source
+stage apply: Code ( [Answer] Int) -> Code Unit -> Code Int
+stage apply function value = Syntax.apply function value
+generate do
+  emit (quoteDecls where
+    main: Int
+    main = handle $(apply (operation!(answer)) [| () |]) with (handler Answer
+      return value -> value
+      answer unit resume next -> next 42))

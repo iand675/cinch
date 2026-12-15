@@ -1,0 +1,17 @@
+
+  import data/machine
+
+  #[repr(C, value)]
+  data SplitU64 = {
+    split-lo: U32,
+    split-hi: U32,
+
+  }
+  split-u64: U64 -> SplitU64
+  split-u64 x = SplitU64 (wrapping-u64-to-u32 x) (wrapping-u64-to-u32 (wrapping-shr-u64 x 31))
+
+  join-u64: SplitU64 -> U64
+  join-u64 s = bit-or-u64 (u32-to-u64 s.split-lo) (wrapping-shl-u64 (u32-to-u64 s.split-hi) 32)
+
+  proof broken-split-join: (x: U64) -> Eq (join-u64 (split-u64 x)) x
+  broken-split-join x = by bv_decide

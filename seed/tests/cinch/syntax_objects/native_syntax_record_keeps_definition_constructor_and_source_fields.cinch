@@ -1,0 +1,32 @@
+module Operators
+  infixr 6 <#>
+  (<#>): Int -> Int -> Int
+  (<#>) left right = left - right
+module Factory
+  export create
+  macro inc: Syntax -> Code Int
+  macro inc ignored = [| 0 |]
+  infixl 6 <#>
+  (<#>): Int -> Int -> Int
+  (<#>) left right = 0
+  payload: Int
+  payload = 0
+  data ItemProps = {
+    value: Int,
+  }
+  inspect-Item: ItemProps -> Int
+  inspect-Item props = props.value
+  macro create: Name -> Syntax -> Code Int
+  macro create tag fields = Syntax.apply (Syntax.definition (Name.prefix "inspect-" tag)) (Syntax.recordValue (Name.append tag (sym-to-name 'Props)) fields)
+module main
+  import Operators
+  import stage Factory
+  macro inc: Syntax -> Code Int
+  macro inc source = Syntax.capture source
+  data ItemProps = {
+    value: Bool,
+  }
+  inspect-Item: ItemProps -> Int
+  inspect-Item props = 0
+  main: Int
+  main = let payload = 33 in create!(Item, { value = inc!(payload + (10 <#> 3 <#> 2)) })

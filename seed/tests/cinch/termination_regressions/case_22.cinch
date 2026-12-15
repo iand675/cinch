@@ -1,0 +1,10 @@
+{{common}}
+main: [IO r] Int
+main = with-background (
+  let q = [| ok |] in
+  let _ = (eval [| $(q) |]) () in
+  let (h, _) = parBoth (\() -> ok) (\() -> ()) in
+  let _ = h () in
+  let _ = handle (rec-get 1) with (handler GetFn
+        return x -> x
+        get-fn _ resume k -> k ok) in ()) 0

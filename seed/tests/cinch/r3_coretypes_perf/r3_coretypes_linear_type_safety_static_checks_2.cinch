@@ -1,0 +1,8 @@
+import data/bytes
+import data/option
+
+bad-drop: Bool -> Bytes %1 -> Option Bytes
+bad-drop keep b = if keep then Some b else None
+
+main: Int
+main = 0

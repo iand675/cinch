@@ -1,0 +1,10 @@
+data Tagged (n: Nat)
+  | Tag: Int -> Tagged n
+read: (payload: Bytes) -> Tagged (length payload) -> Int
+read payload tag = case tag of { Tag value -> value }
+macro wrap: Syntax -> Code Int
+macro wrap arg = [| $(arg) |]
+use: (payload: Bytes) -> Tagged (length payload) -> Int
+use payload tag = wrap!((let length: Bytes -> Nat; length ignored = 0 in read payload (tag: Tagged (length payload))))
+main: Int
+main = let payload = bytes-new 3 in use payload (Tag 42)

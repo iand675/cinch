@@ -1,0 +1,16 @@
+
+stepF: (0 < bytes-len log) => (log: Bytes) -> Nat -> Step Nat Nat
+stepF log k = case k of
+  0 -> Yield 3 1
+  1 -> Yield 5 2
+  _ -> let _p = bytes-set log 0 1 in Done
+
+doubleN: Nat -> Nat
+doubleN x = nat-add x x
+
+main: Int
+main =
+  let log = bytes-new 1 in
+  let s = Producer (stepF log) 0 in
+  let taken = prod-take 2 (prod-map doubleN s) in
+  if prod-fold 0 nat-add taken == 16 && bytes-get log 0 == 0 then 0 else 1

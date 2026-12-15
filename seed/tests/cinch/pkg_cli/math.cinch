@@ -1,0 +1,20 @@
+import cli
+import algebra/semigroup ((<>))
+import data/string (string-to-bytes)
+
+export Operands, add
+
+data Operands deriving (CliOptions) = {
+  #[positional]
+  #[help("The first number")]
+  a: Int,
+  #[positional]
+  #[help("The second number")]
+  b: Int,
+}
+
+#[command("add", "Add two numbers")]
+add: Operands -> [IO r] Int
+add x = do
+  _ <- ioWrite (string-to-bytes (int-to-string (x.a + x.b) <> "\n"))
+  0

@@ -1,0 +1,16 @@
+module Library
+  export outer
+  hidden: Int
+  hidden = 1
+  macro inner: Syntax -> Code Int
+  macro inner ignored = [| 3 |]
+  macro outer: Syntax -> Code Int
+  macro outer arg = [| $(arg) |]
+module main
+  import Library (outer)
+  hidden: Int
+  hidden = 40
+  macro inner: Syntax -> Code Int
+  macro inner arg = [| $(arg) + 2 |]
+  main: Int
+  main = outer!(inner!(hidden))

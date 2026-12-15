@@ -1,0 +1,3 @@
+
+  proof bad-split: (x: Nat) -> x <= x
+  bad-split x = by { split; omega }

@@ -1,0 +1,7 @@
+import OpaqueMod
+inspect: Mixed -> Int
+inspect m = case m of
+  PublicCtor n -> n
+  SecretCtor n -> n
+main: Int
+main = inspect (PublicCtor 1)

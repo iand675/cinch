@@ -1,0 +1,34 @@
+
+  import data/machine
+
+  rot8: U32 -> U32
+  rot8 x = bit-or-u32 (wrapping-shl-u32 x 8) (wrapping-shr-u32 x 24)
+
+  rot16: U32 -> U32
+  rot16 x = bit-or-u32 (wrapping-shl-u32 x 16) (wrapping-shr-u32 x 16)
+
+  proof rot8-sq: (x: U32) -> Eq (rot8 (rot8 x)) (rot16 x)
+  rot8-sq x = by bv_decide
+
+  proof rot16-inv: (x: U32) -> Eq (rot16 (rot16 x)) x
+  rot16-inv x = by bv_decide
+
+  -- Composed order-4 proof via `by simp [rot8-sq, rot16-inv]` (zero SAT calls!).
+  proof rot8-order-four: (x: U32) -> Eq (rot8 (rot8 (rot8 (rot8 x)))) x
+  rot8-order-four x = by simp [rot8-sq, rot16-inv]
+
+  -- `by rewrite [...] |> bv_decide` chains a lemma rewrite into SAT/LRAT.
+  proof rot8-twice-xor: (x: U32) -> Eq (bit-xor-u32 (rot8 (rot8 x)) (rot16 x)) 0
+  rot8-twice-xor x = by rewrite [rot8-sq] |> bv_decide
+
+  -- `by rewrite [h1, <- h2]` with scoped hypotheses and reverse `<-` orientation.
+  proof hyp-chain: (a: Nat) -> (b: Nat) -> (c: Nat) -> (h1: Eq a b) -> (h2: Eq c b) -> Eq a c
+  hyp-chain a b c h1 h2 = by rewrite [h1, <- h2]
+
+  -- `by rw [h] |> refl` alias + chaining.
+  proof rw-alias: (a: Nat) -> (b: Nat) -> (h: Eq a b) -> Eq (a + 1) (b + 1)
+  rw-alias a b h = by rw [h] |> refl
+
+  -- Explicit applied lemma inside `by rewrite [...]`.
+  proof applied-lemma: (x: U32) -> Eq (rot8 (rot8 x)) (rot16 x)
+  applied-lemma x = by rewrite [rot8-sq x]

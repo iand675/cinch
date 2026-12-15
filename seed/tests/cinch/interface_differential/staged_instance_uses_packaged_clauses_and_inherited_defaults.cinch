@@ -1,0 +1,14 @@
+module main
+import text/util
+import meta/compiler (decl)
+private-step: Int -> Int
+private-step _ = 0
+meta selected: ValueDeclAst
+meta selected = if score (Square 39) == 40 && bonus (Circle 1) == 2 && score (Circle 1) == 0
+  then quote-value { total: Int; total = score (Square 39) + bonus (Circle 1) }
+  else quote-value { total: Int; total = 1 }
+meta rule emit = do
+  m <- meta/modules { path = module-path "main" }
+  insert compiler/ValueDecl (decl/here selected)
+main: Int
+main = total

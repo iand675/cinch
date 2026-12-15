@@ -1,0 +1,5 @@
+
+  unsafe-eq-arith: forall region. Mut region Nat -> Option (Fin 5)
+  unsafe-eq-arith m = case decide (copyOut m == 3) of
+    Yes eq -> let u = refSet m 9 in Some (Fin (copyOut m) (by grind))
+    No _ -> None

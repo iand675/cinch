@@ -1,0 +1,33 @@
+
+import data/machine
+import consensus/vsr/protocol
+import consensus/vsr/replica
+
+#[no-alloc]
+probe-protocol: I64 -> I64 -> [MVar] U32
+probe-protocol wire pl =
+  let q = vsr-quorum-size 5 in
+  let p = vsr-primary-for-view 7 5 in
+  let pc = vsr-popcount-u32 0x15 in
+  let hdr = vsr-header-make vsr-kind-prepare 42 p 7 1 0 7 16 0 in
+  let n = vsr-encode-msg-raw wire 256 hdr pl 16 in
+  let st = vsr-validate-msg-raw wire n in
+  let dec = vsr-decode-msg-raw wire n in
+  wrapping-add-u32 (wrapping-add-u32 q pc) (wrapping-add-u32 st (if vsr-header-is-valid dec then n else 0))
+
+#[no-alloc]
+probe-replica: VsrReplica -> I64 -> U32 -> U64 -> [MVar] U32
+probe-replica rep buf len tick =
+  let _op = vsr-replica-on-client-op rep buf len in
+  let _tk = vsr-replica-on-tick rep tick in
+  let out = vsr-replica-poll-outbox rep buf 256 in
+  let _rx = vsr-replica-on-msg rep buf out.out-len tick in
+  out.out-len
+
+main: Int
+main =
+  if eq-u32 (vsr-quorum-size 3) 2
+    && eq-u32 (vsr-quorum-size 5) 3
+    && eq-u32 (vsr-primary-for-view 5 3) 2
+    && eq-u32 (vsr-popcount-u32 0x00FF0F05) 14
+  then 0 else 1

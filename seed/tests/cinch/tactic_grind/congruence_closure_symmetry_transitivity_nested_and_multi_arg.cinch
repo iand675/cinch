@@ -1,0 +1,30 @@
+{{HELPERS}}
+  proof eq-chain: (a: Nat) -> (b: Nat) -> (c: Nat) -> (hab: a == b) -> (hbc: b == c) -> c == a
+  eq-chain a b c hab hbc = by grind
+
+  proof eq-prop-chain: (a: Nat) -> (b: Nat) -> (c: Nat) -> (h: Eq a b && Eq b c) -> Eq c a
+  eq-prop-chain a b c h = by grind
+
+  proof unary-congr: (a: Nat) -> (b: Nat) -> (hab: a == b) -> f a == f b
+  unary-congr a b hab = by grind
+
+  proof nested-congr: (a: Nat) -> (b: Nat) -> (hab: a == b) -> f (g a) == f (g b)
+  nested-congr a b hab = by grind
+
+  proof nested-congr-chain: (a: Nat) -> (b: Nat) -> (c: Nat) -> (h: a == b && g b == c) -> f (g a) == f c
+  nested-congr-chain a b c h = by grind
+
+  proof multi-arg-congr: (a: Nat) -> (b: Nat) -> (c: Nat) -> (d: Nat) -> (hac: a == c) -> (hbd: b == d) -> h a b == h c d
+  multi-arg-congr a b c d hac hbd = by grind
+
+  proof const-arith-congr: (a: Nat) -> (b: Nat) -> (ha: a == 2) -> (hb: b == 3) -> f (a + b) == f 5
+  const-arith-congr a b ha hb = by grind
+
+  proof zero-id-congr: (a: Nat) -> (b: Nat) -> (hab: a == b) -> f (a + 0) == f b
+  zero-id-congr a b hab = by grind
+
+  proof same-const-congr: (a: Nat) -> (b: Nat) -> (ha: a == 3) -> (hb: b == 3) -> f a == f b
+  same-const-congr a b ha hb = Proof.search "grind"
+
+  proof str-len-congr: (s1: String) -> (s2: String) -> (heq: Eq s1 s2) -> string-length s1 == string-length s2
+  str-len-congr s1 s2 heq = by grind

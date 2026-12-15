@@ -1,0 +1,14 @@
+module Helpers
+  helper: Int
+  helper = 2
+module Library
+  import Helpers (helper as renamed)
+  export wrap
+  macro wrap: Syntax -> Code Int
+  macro wrap arg = [| $(arg) + renamed |]
+module main
+  import stage Library
+  renamed: Int
+  renamed = 40
+  main: Int
+  main = wrap!(renamed)

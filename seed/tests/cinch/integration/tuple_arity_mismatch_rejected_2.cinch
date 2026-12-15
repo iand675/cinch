@@ -1,0 +1,6 @@
+
+f: (Int, Int, Int) -> Int
+f (a, b) = a
+
+main: Int
+main = 0

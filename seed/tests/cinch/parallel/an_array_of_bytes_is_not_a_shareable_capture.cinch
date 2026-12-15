@@ -1,0 +1,13 @@
+
+import data/array
+import data/bytes
+import data/nat
+
+total: Array Bytes -> Nat
+total a = array-length a
+
+bad: Array Bytes -> Nat
+bad a = array-length (parTabulate 1 (\i -> total a))
+
+main: Int
+main = 0

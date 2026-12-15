@@ -1,0 +1,40 @@
+
+import algebra/semigroup
+import algebra/commutative
+import data/bool
+import data/finite
+import data/list
+import relation/eq
+import effect/test/mutate
+import effect/test/property
+data Side
+  | Left: Side
+  | Right: Side
+instance Eq_Side: Eq Side
+  (==) a b = case (a, b) of
+    (Left, Left) -> True
+    (Right, Right) -> True
+    _ -> False
+  (/=) a b = case (a, b) of
+    (Left, Left) -> False
+    (Right, Right) -> False
+    _ -> True
+instance Finite_Side: Finite Side
+  enumerate _ = [Left, Right]
+instance Sample_Side: Sample Side
+  sample = gen-pure Left
+left-op: Side -> Side -> Side
+left-op a _ = a
+precondition-only: (Eq (left-op x y) (left-op y x)) => (x: Side) -> (y: Side) -> Unit
+precondition-only _ _ = ()
+instance Semigroup_Side: Semigroup Side
+  (<>) a b = left-op a b
+instance Commutative_Side: Commutative Side
+  comm-witness _ = let { witness: Eq (left-op Left Left) (left-op Left Left); witness = refl } in
+    case Yes witness of
+      Yes fact -> precondition-only Left Left
+      No _ -> ()
+subject: Side -> Side -> Side
+subject a b = a <> b
+main: Unit -> Int
+main _ = 0

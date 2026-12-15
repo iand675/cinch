@@ -1,0 +1,7 @@
+-- expect: refuse "bounds" "FixedArray" "<"
+bad: Unit -> U64
+bad _ =
+  let a = fixedArrayRepeat 4 (0: U64) in
+  fixedArrayGet a 4
+main: Unit -> Int
+main _ = 0

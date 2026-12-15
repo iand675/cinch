@@ -1,0 +1,336 @@
+
+import data/bool
+import data/bytes
+import data/machine
+import data/nat
+import data/option
+import data/string
+import engine/types
+import net/http/types
+import net/http/qpack/static-table
+import net/http/qpack/codec
+import prim/atomic
+
+str-eq: String -> String -> Bool
+str-eq a b = eq-i64 (string-compare a b) 0
+
+put-str: I64 -> String -> [MVar] U32
+put-str dst s =
+  let b = string-to-bytes s in
+  let n = bytes-len b in
+  let _ = copy-b2d b dst 0 n in
+  wrapping-i64-to-u32 (nat-to-i64 n)
+
+copy-b2d: Bytes -> I64 -> Nat -> Nat -> [MVar] Unit
+copy-b2d b dst i n =
+  if i < n && i < bytes-len b then
+    let _ = raw-store-u8 (wrapping-add-i64 dst (nat-to-i64 i)) (bytes-get-u8 b i) in
+    copy-b2d b dst (i + 1) n
+  else ()
+
+copy-d2b: I64 -> Bytes -> Nat -> Nat -> [MVar] Unit
+copy-d2b src dst i n =
+  if i < n && i < bytes-len dst then
+    let _ = bytes-set-u8 dst i (raw-load-u8 (wrapping-add-i64 src (nat-to-i64 i))) in
+    copy-d2b src dst (i + 1) n
+  else ()
+
+dma-to-str: I64 -> U32 -> [MVar] String
+dma-to-str addr len =
+  let n = u32-to-nat len in
+  let b = bytes-new n in
+  let _ = copy-d2b addr b 0 n in
+  case string-from-bytes b of
+    Some s -> s
+    None -> ""
+
+hex-nibble: U8 -> U8
+hex-nibble c =
+  if ge-u8 c 48 && le-u8 c 57 then wrapping-sub-u8 c 48
+  else if ge-u8 c 97 && le-u8 c 102 then wrapping-add-u8 (wrapping-sub-u8 c 97) 10
+  else if ge-u8 c 65 && le-u8 c 70 then wrapping-add-u8 (wrapping-sub-u8 c 65) 10
+  else 0
+
+hex-to-dma-loop: Bytes -> I64 -> Nat -> U32 -> [MVar] U32
+hex-to-dma-loop b dst i out =
+  if i + 1 < bytes-len b then
+    let hi = hex-nibble (bytes-get-u8 b i) in
+    let lo = hex-nibble (bytes-get-u8 b (i + 1)) in
+    let byte = bit-or-u8 (wrapping-shl-u8 hi 4) lo in
+    let _ = raw-store-u8 (wrapping-add-i64 dst (u32-to-i64 out)) byte in
+    hex-to-dma-loop b dst (i + 2) (wrapping-add-u32 out 1)
+  else out
+
+put-hex: I64 -> String -> [MVar] U32
+put-hex dst h =
+  let b = string-to-bytes h in
+  hex-to-dma-loop b dst 0 0
+
+dma-eq-loop: I64 -> I64 -> U32 -> U32 -> [MVar] Bool
+dma-eq-loop a b i n =
+  if ge-u32 i n then True
+  else if eq-u8 (raw-load-u8 (wrapping-add-i64 a (u32-to-i64 i))) (raw-load-u8 (wrapping-add-i64 b (u32-to-i64 i))) then
+    dma-eq-loop a b (wrapping-add-u32 i 1) n
+  else False
+
+dma-eq-hex: I64 -> U32 -> I64 -> String -> [MVar] Bool
+dma-eq-hex actual actual-len tmp-hex hex-str =
+  let exp-len = put-hex tmp-hex hex-str in
+  eq-u32 actual-len exp-len && dma-eq-loop actual tmp-hex 0 exp-len
+
+check-pair: I64 -> I64 -> U32 -> String -> String -> [MVar] Bool
+check-pair pairs txt idx exp-name exp-val =
+  let hp = qpack-pair-load pairs idx in
+  let n = dma-to-str (wrapping-add-i64 txt (u32-to-i64 hp.hp-name-off)) hp.hp-name-len in
+  let v = dma-to-str (wrapping-add-i64 txt (u32-to-i64 hp.hp-val-off)) hp.hp-val-len in
+  str-eq n exp-name && str-eq v exp-val
+
+-- Test RFC 7541 Appendix C.4 Huffman vectors + full 256-byte round-trip!
+test-huffman: I64 -> [MVar] Int
+test-huffman base =
+  let src = base in
+  let enc = wrapping-add-i64 base 512 in
+  let dec = wrapping-add-i64 base 2048 in
+  let tmp = wrapping-add-i64 base 3072 in
+  -- "www.example.com" -> f1e3c2e5f23a6ba0ab90f4ff
+  let l1 = put-str src "www.example.com" in
+  let e1 = qpack-huffman-encode src l1 enc 0 256 in
+  let d1 = qpack-huffman-decode enc 0 e1.qe-written dec 0 256 in
+  if ne-u8 e1.qe-err qpack-ok || not (dma-eq-hex enc e1.qe-written tmp "f1e3c2e5f23a6ba0ab90f4ff") then 201
+  else if ne-u8 d1.qs-err qpack-ok || not (str-eq (dma-to-str dec d1.qs-out-len) "www.example.com") then 202
+  else
+    -- "no-cache" -> a8eb10649cbf
+    let l2 = put-str src "no-cache" in
+    let e2 = qpack-huffman-encode src l2 enc 0 256 in
+    let d2 = qpack-huffman-decode enc 0 e2.qe-written dec 0 256 in
+    if ne-u8 e2.qe-err qpack-ok || not (dma-eq-hex enc e2.qe-written tmp "a8eb10649cbf") then 203
+    else if ne-u8 d2.qs-err qpack-ok || not (str-eq (dma-to-str dec d2.qs-out-len) "no-cache") then 204
+    else
+      -- "custom-key" -> 25a849e95ba97d7f
+      let l3 = put-str src "custom-key" in
+      let e3 = qpack-huffman-encode src l3 enc 0 256 in
+      let d3 = qpack-huffman-decode enc 0 e3.qe-written dec 0 256 in
+      if ne-u8 e3.qe-err qpack-ok || not (dma-eq-hex enc e3.qe-written tmp "25a849e95ba97d7f") then 205
+      else if ne-u8 d3.qs-err qpack-ok || not (str-eq (dma-to-str dec d3.qs-out-len) "custom-key") then 206
+      else
+        -- All 256 byte values 0..255 round-trip!
+        let _ = fill-bytes256 src 0 in
+        let e4 = qpack-huffman-encode src 256 enc 0 1024 in
+        let d4 = qpack-huffman-decode enc 0 e4.qe-written dec 0 512 in
+        if ne-u8 e4.qe-err qpack-ok || ne-u8 d4.qs-err qpack-ok || ne-u32 d4.qs-out-len 256 then 207
+        else if not (dma-eq-loop src dec 0 256) then 208
+        else 0
+
+fill-bytes256: I64 -> U32 -> [MVar] Unit
+fill-bytes256 dst i =
+  if ge-u32 i 256 then ()
+  else
+    let _ = raw-store-u8 (wrapping-add-i64 dst (u32-to-i64 i)) (wrapping-u32-to-u8 i) in
+    fill-bytes256 dst (wrapping-add-u32 i 1)
+
+-- Test RFC 9204 §4.5.1.1 wraparound example:
+-- max_table_cap = 100 (MaxEntries=3, FullRange=6), total_inserts=10, enc_ric=4 -> ric=9;
+-- S=1, delta=2 -> base=6.
+test-prefix-wraparound: I64 -> [MVar] Int
+test-prefix-wraparound buf =
+  let er = qpack-encode-prefix buf 0 32 100 9 6 in
+  if ne-u8 er.qe-err qpack-ok || ne-u32 er.qe-written 2 then 220
+  else if ne-u8 (raw-load-u8 buf) 4 || ne-u8 (raw-load-u8 (wrapping-add-i64 buf 1)) 130 then 221
+  else
+    let dr = qpack-decode-prefix buf 0 2 100 10 in
+    if ne-u8 dr.qp-err qpack-ok || ne-u64 dr.qp-req-insert-count 9 || ne-u64 dr.qp-base 6 then 222
+    else 0
+
+-- Test RFC 9204 Appendix B.1..B.5 exact wire bytes!
+test-appendix-b: I64 -> [MVar] Int
+test-appendix-b base =
+  let wire = base in
+  let txt = wrapping-add-i64 base 1024 in
+  let pairs = wrapping-add-i64 base 2048 in
+  let tmp = wrapping-add-i64 base 3072 in
+  let src = wrapping-add-i64 base 3584 in
+
+  -- =====================================================================
+  -- B.1: Literal Field Line with Name Reference (Static, Zero-HOL)
+  -- Wire: 0000 510b 2f696e6465782e68746d6c  (:path = /index.html)
+  -- =====================================================================
+  let n0-len = put-str src ":path" in
+  let v0-len = put-str (wrapping-add-i64 src 32) "/index.html" in
+  let _ = qpack-pair-store pairs 0 (header-pair-make hdr-path 0 n0-len 32 v0-len) in
+  let b1-enc = qpack-encode-section-zero-hol pairs 1 src qpack-huff-never wire 256 in
+  if ne-u8 b1-enc.qe-err qpack-ok then 10
+  else if not (dma-eq-hex wire b1-enc.qe-written tmp "0000510b2f696e6465782e68746d6c") then 11
+  else
+    let b1-dec = qpack-decode-section-zero-hol wire b1-enc.qe-written txt 512 pairs 16 in
+    if ne-u8 b1-dec.qd-err qpack-ok || ne-u32 b1-dec.qd-header-count 1 then 12
+    else if not (check-pair pairs txt 0 ":path" "/index.html") then 13
+    else
+      -- Also test Zero-HOL N=1 sensitivity protection for Authorization / Cookie / Set-Cookie
+      let na = put-str src "authorization" in
+      let va = put-str (wrapping-add-i64 src 32) "Bearer s3cr3t" in
+      let _ = qpack-pair-store pairs 0 (header-pair-make hdr-authorization 0 na 32 va) in
+      let ns-enc = qpack-encode-section-zero-hol pairs 1 src qpack-huff-never wire 256 in
+      -- Byte 2 must have 01 N=1 T=1 prefix: (b2 & 0xF0) == 0x70 (112)
+      let b2 = raw-load-u8 (wrapping-add-i64 wire 2) in
+      let ns-dec = qpack-decode-section-zero-hol wire ns-enc.qe-written txt 512 pairs 16 in
+      let hp-auth = qpack-pair-load pairs 0 in
+      if ne-u8 ns-enc.qe-err qpack-ok || ne-u8 (bit-and-u8 b2 240) 112 then 14
+      else if ne-u8 ns-dec.qd-err qpack-ok || ne-u8 hp-auth.hp-pad0 1 then 15
+      else if not (check-pair pairs txt 0 "authorization" "Bearer s3cr3t") then 16
+      else 0
+
+test-appendix-b-dynamic: QpackDynamicTable -> I64 -> [MVar] Int
+test-appendix-b-dynamic tbl base =
+  let wire = base in
+  let txt = wrapping-add-i64 base 1024 in
+  let pairs = wrapping-add-i64 base 2048 in
+  let tmp = wrapping-add-i64 base 3072 in
+  let src = wrapping-add-i64 base 3584 in
+
+  -- =====================================================================
+  -- B.2: Dynamic Table (Set Capacity=220, Insert Static 0 & 1, Stream 4, Ack)
+  -- Encoder stream exact bytes:
+  --   3fbd01 + c00f7777772e6578616d706c652e636f6d + c10c2f73616d706c652f70617468
+  -- =====================================================================
+  let r0 = qpack-enc-set-capacity wire 0 256 220 in
+  let l-host = put-str src "www.example.com" in
+  let r1 = qpack-enc-insert-name-ref wire r0.qe-written 256 1 0 qpack-huff-never src l-host in
+  let l-path = put-str (wrapping-add-i64 src 64) "/sample/path" in
+  let r2 = qpack-enc-insert-name-ref wire r1.qe-written 256 1 1 qpack-huff-never (wrapping-add-i64 src 64) l-path in
+  if ne-u8 r0.qe-err qpack-ok || ne-u8 r1.qe-err qpack-ok || ne-u8 r2.qe-err qpack-ok then 20
+  else if not (dma-eq-hex wire r2.qe-written tmp "3fbd01c00f7777772e6578616d706c652e636f6dc10c2f73616d706c652f70617468") then 21
+  else
+    let p2 = qpack-process-encoder-stream tbl wire 0 r2.qe-written in
+    if ne-u8 p2.qe-err qpack-ok || ne-u64 (qpack-table-capacity tbl) 220
+      | ne-u64 (qpack-table-size tbl) 106 || ne-u64 (qpack-table-insert-count tbl) 2 then 22
+    else
+      -- Stream 4: 0381 10 11 (RIC=2, Base=0, Post-Base 0 & 1)
+      let s0 = qpack-encode-prefix wire 0 256 220 2 0 in
+      let s1 = qpack-encode-indexed-post-base wire s0.qe-written 256 0 in
+      let s2 = qpack-encode-indexed-post-base wire s1.qe-written 256 1 in
+      if ne-u8 s2.qe-err qpack-ok || not (dma-eq-hex wire s2.qe-written tmp "03811011") then 23
+      else
+        let d2 = qpack-decode-section tbl wire s2.qe-written txt 512 pairs 16 in
+        if ne-u8 d2.qd-err qpack-ok || ne-u32 d2.qd-header-count 2
+          | ne-u64 d2.qd-req-insert-count 2 || ne-u64 d2.qd-base 0 then 24
+        else if not (check-pair pairs txt 0 ":authority" "www.example.com") then 25
+        else if not (check-pair pairs txt 1 ":path" "/sample/path") then 26
+        else
+          -- Decoder stream: 84 (Section Acknowledgment stream=4)
+          let ack-e = qpack-dec-section-ack wire 0 32 4 in
+          let ack-d = qpack-decode-decoder-inst wire 0 ack-e.qe-written in
+          let ack-a = qpack-table-ack-ric tbl d2.qd-req-insert-count in
+          if ne-u8 ack-e.qe-err qpack-ok || not (dma-eq-hex wire ack-e.qe-written tmp "84") then 27
+          else if ne-u8 ack-d.qdi-err qpack-ok || ne-u8 ack-d.qdi-kind qpack-dinst-section-ack
+            | ne-u64 ack-d.qdi-val 4 || ne-u8 ack-a qpack-ok
+            | ne-u64 (qpack-table-known-received tbl) 2 then 28
+          else
+            -- =============================================================
+            -- B.3: Speculative Insert (Literal Name) + Insert Count Increment
+            -- Encoder: 4a637573746f6d2d6b65790c637573746f6d2d76616c7565
+            -- Decoder: 01
+            -- =============================================================
+            let lk = put-str src "custom-key" in
+            let lv = put-str (wrapping-add-i64 src 64) "custom-value" in
+            let b3-e = qpack-enc-insert-literal wire 0 256 qpack-huff-never src lk qpack-huff-never (wrapping-add-i64 src 64) lv in
+            if ne-u8 b3-e.qe-err qpack-ok
+              | not (dma-eq-hex wire b3-e.qe-written tmp "4a637573746f6d2d6b65790c637573746f6d2d76616c7565") then 30
+            else
+              let b3-p = qpack-process-encoder-stream tbl wire 0 b3-e.qe-written in
+              if ne-u8 b3-p.qe-err qpack-ok || ne-u64 (qpack-table-size tbl) 160
+                | ne-u64 (qpack-table-insert-count tbl) 3 then 31
+              else
+                let inc-e = qpack-dec-insert-count-inc wire 0 32 1 in
+                let inc-d = qpack-decode-decoder-inst wire 0 inc-e.qe-written in
+                let inc-a = qpack-apply-decoder-inst tbl inc-d in
+                if ne-u8 inc-e.qe-err qpack-ok || not (dma-eq-hex wire inc-e.qe-written tmp "01") then 32
+                else if ne-u8 inc-d.qdi-err qpack-ok || ne-u8 inc-d.qdi-kind qpack-dinst-insert-inc
+                  | ne-u64 inc-d.qdi-val 1 || ne-u8 inc-a qpack-ok
+                  | ne-u64 (qpack-table-known-received tbl) 3 then 33
+                else
+                  -- Also verify Literal Field Line With Post-Base Name Reference (0000Nxxx, §4.5.5)!
+                  -- With RIC=3, Base=2, post-base 0 -> abs=2 ("custom-key"), val="pb-val", N=1
+                  let lpv = put-str src "pb-val" in
+                  let pb0 = qpack-encode-prefix wire 0 256 220 3 2 in
+                  let pb1 = qpack-encode-literal-post-base-ref wire pb0.qe-written 256 1 0 qpack-huff-never src lpv in
+                  let pb-dec = qpack-decode-section tbl wire pb1.qe-written txt 512 pairs 16 in
+                  let hp-pb = qpack-pair-load pairs 0 in
+                  if ne-u8 pb1.qe-err qpack-ok || ne-u8 pb-dec.qd-err qpack-ok
+                    | ne-u32 pb-dec.qd-header-count 1 || ne-u8 hp-pb.hp-pad0 1
+                    | not (check-pair pairs txt 0 "custom-key" "pb-val") then 34
+                  else
+                    -- =====================================================
+                    -- B.4: Duplicate (02) + Stream 8 (0500 80 c1 81) + Cancel (48)
+                    -- =====================================================
+                    let dup-e = qpack-enc-duplicate wire 0 32 2 in
+                    if ne-u8 dup-e.qe-err qpack-ok || not (dma-eq-hex wire dup-e.qe-written tmp "02") then 40
+                    else
+                      let dup-p = qpack-process-encoder-stream tbl wire 0 dup-e.qe-written in
+                      if ne-u8 dup-p.qe-err qpack-ok || ne-u64 (qpack-table-size tbl) 217
+                        | ne-u64 (qpack-table-insert-count tbl) 4 then 41
+                      else
+                        let t0 = qpack-encode-prefix wire 0 256 220 4 4 in
+                        let t1 = qpack-encode-indexed-dynamic wire t0.qe-written 256 0 in
+                        let t2 = qpack-encode-indexed-static wire t1.qe-written 256 1 in
+                        let t3 = qpack-encode-indexed-dynamic wire t2.qe-written 256 1 in
+                        if ne-u8 t3.qe-err qpack-ok || not (dma-eq-hex wire t3.qe-written tmp "050080c181") then 42
+                        else
+                          let d4 = qpack-decode-section tbl wire t3.qe-written txt 512 pairs 16 in
+                          if ne-u8 d4.qd-err qpack-ok || ne-u32 d4.qd-header-count 3
+                            | ne-u64 d4.qd-req-insert-count 4 || ne-u64 d4.qd-base 4 then 43
+                          else if not (check-pair pairs txt 0 ":authority" "www.example.com") then 44
+                          else if not (check-pair pairs txt 1 ":path" "/") then 45
+                          else if not (check-pair pairs txt 2 "custom-key" "custom-value") then 46
+                          else
+                            let can-e = qpack-dec-stream-cancel wire 0 32 8 in
+                            let can-d = qpack-decode-decoder-inst wire 0 can-e.qe-written in
+                            if ne-u8 can-e.qe-err qpack-ok || not (dma-eq-hex wire can-e.qe-written tmp "48") then 47
+                            else if ne-u8 can-d.qdi-err qpack-ok || ne-u8 can-d.qdi-kind qpack-dinst-stream-cancel
+                              | ne-u64 can-d.qdi-val 8 then 48
+                            else
+                              -- ===========================================
+                              -- B.5: Dynamic Name Ref Insert + Eviction!
+                              -- Wire: 810d 637573746f6d2d76616c756532
+                              -- Evicts abs=0, Size=215, InsertCount=5, Dropped=1
+                              -- ===========================================
+                              let lv2 = put-str src "custom-value2" in
+                              let b5-e = qpack-enc-insert-name-ref wire 0 256 0 1 qpack-huff-never src lv2 in
+                              if ne-u8 b5-e.qe-err qpack-ok
+                                | not (dma-eq-hex wire b5-e.qe-written tmp "810d637573746f6d2d76616c756532") then 50
+                              else
+                                let b5-p = qpack-process-encoder-stream tbl wire 0 b5-e.qe-written in
+                                if ne-u8 b5-p.qe-err qpack-ok
+                                  | ne-u64 (qpack-table-dropped-count tbl) 1
+                                  | ne-u64 (qpack-table-insert-count tbl) 5
+                                  | ne-u64 (qpack-table-size tbl) 215 then 51
+                                else
+                                  -- Verify newly inserted entry abs=4 decodes as custom-key=custom-value2
+                                  let u0 = qpack-encode-prefix wire 0 256 220 5 5 in
+                                  let u1 = qpack-encode-indexed-dynamic wire u0.qe-written 256 0 in
+                                  let d5 = qpack-decode-section tbl wire u1.qe-written txt 512 pairs 16 in
+                                  if ne-u8 d5.qd-err qpack-ok || ne-u32 d5.qd-header-count 1 then 52
+                                  else if not (check-pair pairs txt 0 "custom-key" "custom-value2") then 53
+                                  else 0
+
+main: [IO, MVar] Int
+main =
+  let dma-u64 = engine-dma-alloc 8192 4096 in
+  if eq-u64 dma-u64 0 then 1
+  else
+    let base = wrapping-u64-to-i64 dma-u64 in
+    let r1 = test-huffman base in
+    if r1 /= 0 then let _ = engine-dma-free dma-u64 8192 in r1
+    else
+      let r2 = test-prefix-wraparound base in
+      if r2 /= 0 then let _ = engine-dma-free dma-u64 8192 in r2
+      else
+        let r3 = test-appendix-b base in
+        if r3 /= 0 then let _ = engine-dma-free dma-u64 8192 in r3
+        else
+          case qpack-table-new 220 of
+            None -> let _ = engine-dma-free dma-u64 8192 in 2
+            Some tbl ->
+              let r4 = test-appendix-b-dynamic tbl base in
+              let _ = qpack-table-destroy tbl in
+              let _ = engine-dma-free dma-u64 8192 in
+              r4

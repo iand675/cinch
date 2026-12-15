@@ -1,0 +1,4 @@
+  main: Int
+  main = case div 2 RoundHalfUp (from-int 1) (from-int 0) of
+    None -> 0
+    Some _ -> 1

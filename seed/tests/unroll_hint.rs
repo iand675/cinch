@@ -221,13 +221,6 @@ fn the_hint_never_changes_the_result() {
 
 #[test]
 fn hinted_tail_loop_transfers_shared_heap_arguments_before_dropping_the_frame() {
-    let src = r#"#[unroll(2)]
-rotate: Nat -> List Nat -> List Nat -> Nat
-rotate n xs ys = if n == 0 then
-  case ys of Cons value _ -> value; Nil -> 0
-  else rotate (n - 1) (Cons n ys) xs
-main: Int
-main = if rotate 4 (Cons 11 Nil) (Cons 22 Nil) == 2 then 0 else 1
-"#;
+    let src = common::cinch_corpus::source("unroll_hint", "hinted_tail_loop_transfers_shared_heap_arguments_before_dropping_the_frame");
     assert_eq!(run_source(src).expect("run a hinted loop with live heap arguments"), 0);
 }

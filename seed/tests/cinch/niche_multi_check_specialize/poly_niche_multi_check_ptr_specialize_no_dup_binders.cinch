@@ -1,0 +1,80 @@
+data PolySeg a
+  | PLit: a -> PolySeg a
+  | PWild: a -> PolySeg a
+  | PEnd: PolySeg a
+  | PMulti: a -> PolySeg a
+
+data Rel
+  | RelEq: Rel
+  | RelMore: Rel
+  | RelLess: Rel
+  | RelDisjoint: Rel
+
+combine: Rel -> Rel -> Rel
+combine a b = case a of
+  RelEq -> b
+  RelDisjoint -> RelDisjoint
+  RelMore -> case b of
+    RelLess -> RelDisjoint
+    RelDisjoint -> RelDisjoint
+    _ -> RelMore
+  RelLess -> case b of
+    RelMore -> RelDisjoint
+    RelDisjoint -> RelDisjoint
+    _ -> RelLess
+
+cmp-one: PolySeg String -> PolySeg String -> Rel
+cmp-one a b = case a of
+  PLit sa -> case b of
+    PLit sb -> if sa == sb then RelEq else RelDisjoint
+    PWild _ -> RelMore
+    PEnd -> RelDisjoint
+    PMulti _ -> RelMore
+  PWild _ -> case b of
+    PWild _ -> RelEq
+    PLit _ -> RelLess
+    PEnd -> RelDisjoint
+    PMulti _ -> RelMore
+  PEnd -> case b of
+    PEnd -> RelEq
+    _ -> RelDisjoint
+  PMulti _ -> case b of
+    PMulti _ -> RelEq
+    _ -> RelLess
+
+cmp-acc: List (PolySeg String) -> List (PolySeg String) -> Rel -> Rel
+cmp-acc s1 s2 acc = case s1 of
+  Nil -> case s2 of
+    Nil -> acc
+    Cons _ _ -> RelDisjoint
+  Cons x xs -> case s2 of
+    Nil -> RelDisjoint
+    Cons y ys -> case x of
+      PMulti _ -> case y of
+        PMulti _ -> acc
+        _ -> combine acc RelLess
+      _ -> case y of
+        PMulti _ -> combine acc RelMore
+        _ ->
+          let step = cmp-one x y in
+          case step of
+            RelDisjoint -> RelDisjoint
+            _ -> cmp-acc xs ys (combine acc step)
+
+rel-code: Rel -> Int
+rel-code r = case r of
+  RelEq -> 10
+  RelMore -> 20
+  RelLess -> 30
+  RelDisjoint -> 40
+
+main: Int
+main =
+  let a = [PLit "api", PWild "id", PEnd] in
+  let b = [PLit "api", PLit "42", PEnd] in
+  let c = [PLit "api", PMulti "rest"] in
+  let r1 = rel-code (cmp-acc a b RelEq) in
+  let r2 = rel-code (cmp-acc b a RelEq) in
+  let r3 = rel-code (cmp-acc b c RelEq) in
+  let r4 = rel-code (cmp-acc a a RelEq) in
+  if r1 + r2 + r3 + r4 == 80 then 42 else 1

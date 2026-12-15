@@ -1,0 +1,14 @@
+
+data Tri
+  | A: Tri
+  | B: Tri
+  | C: Tri
+
+pushed: Bool -> Tri -> Nat
+pushed b x = case (if b then x else x) of
+  #[weight(5)] A -> 1
+  #[weight(7)] B -> 2
+  #[weight(11)] C -> 3
+
+main: Int
+main = if pushed True A == 1 then 0 else 1

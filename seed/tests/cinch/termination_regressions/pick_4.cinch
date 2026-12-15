@@ -1,0 +1,17 @@
+
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+apply-hof: forall a b (e: Row). (a -> [..e] b) -> a -> [..e] b
+apply-hof k x = k x
+
+data BoxRec2 = {
+  run2: Int -> (Unit -> Unit) -> Int,
+}
+
+make-rec2: Unit -> BoxRec2
+make-rec2 _ = BoxRec2 { run2 = \_ g -> let _ = g () in 0 }
+
+main: [IO r] Int
+main = with-background (let _ = apply-hof ((make-rec2 ()).run2 0) (\() -> spin ()) in ()) 0

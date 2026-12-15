@@ -1,0 +1,249 @@
+-- | Consumer harness for Effect.Test.Io reference vectors.
+import algebra/semigroup
+import data/bool
+import data/bytes
+import data/list
+import data/machine
+import data/nat
+import data/option
+import data/result
+import data/string
+import effect/stream
+import effect/test/io
+
+-- | Expected outcome for a single TimeoutReader step.
+data TimeoutExpect
+  -- | Request size, expected data, timeout flag, EOF flag.
+  | TimeoutExpect: U64 -> String -> Bool -> Bool -> TimeoutExpect
+
+-- | Compare a Bytes buffer against a UTF-8 String.
+bytes-eq-str: Bytes -> String -> Bool
+bytes-eq-str b s = eq-i64 (bytes-compare b (string-to-bytes s)) 0
+
+-- | Drain a reader using 8-byte requests and verify the chunk sequence.
+drain-chunks: forall r. ByteReader r -> List String -> [IO r] Bool
+drain-chunks r expected =
+  case stream-read r 8 of
+    (Err _, _) -> False
+    (Ok chunk, next) ->
+      if bytes-len chunk == 0 then
+        case expected of
+          Nil -> True
+          _ -> False
+      else
+        case expected of
+          Nil -> False
+          Cons want rest ->
+            if bytes-eq-str chunk want then drain-chunks next rest
+            else False
+
+-- | Verify OneByteReader vector.
+check-one-byte: forall r. String -> List String -> [IO r] Bool
+check-one-byte inp chunks = drain-chunks (one-byte-reader (reader-from-string inp)) chunks
+
+-- | Verify HalfReader vector against exact request and chunk sequences.
+check-half-loop: forall r. ByteReader r -> List U64 -> List String -> [IO r] Bool
+check-half-loop r reqs wants = case (reqs, wants) of
+  (Nil, Nil) -> True
+  (Cons req rrest, Cons want wrest) ->
+    case stream-read r req of
+      (Err _, _) -> False
+      (Ok got, next) ->
+        if bytes-eq-str got want then check-half-loop next rrest wrest
+        else False
+  _ -> False
+
+-- | Verify HalfReader vector.
+check-half: forall r. String -> List U64 -> List String -> [IO r] Bool
+check-half inp reqs wants = check-half-loop (half-reader (reader-from-string inp)) reqs wants
+
+-- | Verify TimeoutReader steps.
+check-timeout-loop: forall r. ByteReader r -> List TimeoutExpect -> [IO r] Bool
+check-timeout-loop r steps = case steps of
+  Nil -> True
+  Cons st rest -> case st of
+    TimeoutExpect req want-data want-to want-eof ->
+      case stream-read r req of
+        (Err e, next) ->
+          if want-to && is-timeout-error e then check-timeout-loop next rest
+          else False
+        (Ok got, next) ->
+          if want-to then False
+          else if want-eof then
+            if bytes-len got == 0 then check-timeout-loop next rest else False
+          else
+            if bytes-eq-str got want-data then check-timeout-loop next rest else False
+
+-- | Verify TimeoutReader vector.
+check-timeout: forall r. String -> List TimeoutExpect -> [IO r] Bool
+check-timeout inp steps = check-timeout-loop (timeout-reader (reader-from-string inp)) steps
+
+-- | Verify DataErrReader vector with plain, one_byte, or half wrapper.
+check-data-err: forall r. String -> String -> String -> [IO r] Bool
+check-data-err inp wrapper expected =
+  let base = reader-from-string inp in
+  let wrapped =
+        if wrapper == "one_byte" then one-byte-reader base
+        else if wrapper == "half" then half-reader base
+        else base in
+  case stream-read-all 4 (data-err-reader wrapped) of
+    (Ok got, _) -> bytes-eq-str got expected
+    (Err _, _) -> False
+
+-- | Write chunks into a writer and verify reported write counts and final buffer.
+check-truncate-loop: forall r. ByteWriter r -> List String -> List U64 -> String -> [IO r] Bool
+check-truncate-loop w chunks wants expected = case (chunks, wants) of
+  (Nil, Nil) -> True
+  (Cons ch crest, Cons want wrest) ->
+    case stream-write w (string-to-bytes ch) of
+      (Err _, _) -> False
+      (Ok n, next) ->
+        if eq-u64 n want then check-truncate-loop next crest wrest expected
+        else False
+  _ -> False
+
+-- | Capture written bytes using a side-channel preallocated buffer and length slot.
+buf-capture-writer: forall r. Bytes -> Bytes -> ByteWriter r
+buf-capture-writer cap-len cap-buf = stream-writer (\chunk ->
+  let n = bytes-len chunk in
+  let pos = if 0 < bytes-len cap-len then bytes-get cap-len 0 else 0 in
+  let written =
+        if pos + n <= bytes-len cap-buf && 0 < bytes-len cap-len && pos + n < 256 then
+          let c = bytes-copy-range cap-buf chunk pos 0 n in
+          bytes-set cap-len 0 (pos + n)
+        else () in
+  (Ok (wrapping-i64-to-u64 (bytes-len-i64 chunk)), buf-capture-writer cap-len cap-buf))
+
+-- | Verify TruncateWriter vector.
+check-truncate: forall r. List String -> U64 -> List U64 -> String -> [IO r] Bool
+check-truncate chunks limit reported expected =
+  let cap-len = bytes-new 1 in
+  let cap-buf = bytes-new 64 in
+  let sink = truncate-writer (buf-capture-writer cap-len cap-buf) limit in
+  if not (check-truncate-loop sink chunks reported expected) then False
+  else
+    let total = if 0 < bytes-len cap-len then bytes-get cap-len 0 else 0 in
+    let want = string-to-bytes expected in
+    if total /= bytes-len want then False
+    else if total <= bytes-len cap-buf then
+      let actual = bytes-new total in
+      let c = bytes-copy-range actual cap-buf 0 0 total in
+      eq-i64 (bytes-compare actual want) 0
+    else False
+
+-- | Verify TestReader vector.
+check-test-reader: forall r. String -> String -> String -> Bool -> [IO r] Bool
+check-test-reader kind inp expected should-pass =
+  let base = reader-from-string inp in
+  let r =
+        if kind == "one_byte" then one-byte-reader base
+        else if kind == "half" then half-reader base
+        else if kind == "one_byte_half" then one-byte-reader (half-reader base)
+        else if kind == "data_err" then data-err-reader base
+        else if kind == "timeout" then timeout-reader base
+        else if kind == "err" then err-reader (StreamEncodingError "test" 0 "boom")
+        else base in
+  case test-reader r (string-to-bytes expected) of
+    Ok _ -> should-pass
+    Err _ -> not should-pass
+
+-- | Verify DataErrReader surfaces underlying errors after delivering preceding data.
+check-data-err-propagates-error: forall r. [IO r] Bool
+check-data-err-propagates-error =
+  let r = data-err-reader (timeout-reader (one-byte-reader (reader-from-string "abcd"))) in
+  case stream-read r 1 of
+    (Ok b1, r1) ->
+      if not (bytes-eq-str b1 "a") then False
+      else case stream-read r1 1 of
+        (Err e, _) -> is-timeout-error e
+        _ -> False
+    _ -> False
+
+-- | Verify err-reader behavior on zero and positive reads.
+check-err-reader: forall r. [IO r] Bool
+check-err-reader =
+  let custom = StreamClosed "custom" in
+  let r = err-reader custom in
+  case stream-read r 0 of
+    (Ok z, r1) ->
+      if bytes-len z /= 0 then False
+      else case stream-read r1 4 of
+        (Err (StreamClosed tag), r2) ->
+          if tag /= "custom" then False
+          else case stream-read r2 1 of
+            (Err (StreamClosed tag2), _) -> tag2 == "custom"
+            _ -> False
+        _ -> False
+    _ -> False
+
+-- | Append prefix and bytes into a capture buffer (slot 0 holds byte count).
+log-into: Bytes -> Bytes -> String -> Bytes -> Unit
+log-into cap-len cap-buf prefix payload =
+  let pb = string-to-bytes prefix in
+  let plen = bytes-len pb in
+  let dlen = bytes-len payload in
+  let pos = if 0 < bytes-len cap-len then bytes-get cap-len 0 else 0 in
+  let total = pos + plen + dlen in
+  if total <= bytes-len cap-buf && total < 256 && 0 < bytes-len cap-len then
+    let c1 = bytes-copy-range cap-buf pb pos 0 plen in
+    let c2 = bytes-copy-range cap-buf payload (pos + plen) 0 dlen in
+    bytes-set cap-len 0 total
+  else ()
+
+-- | Check captured log bytes against an expected string.
+captured-eq: Bytes -> Bytes -> String -> Bool
+captured-eq cap-len cap-buf expected =
+  let total = if 0 < bytes-len cap-len then bytes-get cap-len 0 else 0 in
+  let want = string-to-bytes expected in
+  if total /= bytes-len want then False
+  else if total <= bytes-len cap-buf then
+    let actual = bytes-new total in
+    let c = bytes-copy-range actual cap-buf 0 0 total in
+    eq-i64 (bytes-compare actual want) 0
+  else False
+
+-- | Verify read-logger invokes callback with prefix and read chunks.
+check-read-logger: forall r. [IO r] Bool
+check-read-logger =
+  let cap-len = bytes-new 1 in
+  let cap-buf = bytes-new 128 in
+  let r = read-logger "R:" (\p b -> log-into cap-len cap-buf p b) (one-byte-reader (reader-from-string "hi")) in
+  case stream-read-all 4 r of
+    (Ok got, _) -> bytes-eq-str got "hi" && captured-eq cap-len cap-buf "R:hR:iR:"
+    _ -> False
+
+-- | Verify write-logger invokes callback with prefix and written chunks.
+check-write-logger: forall r. [IO r] Bool
+check-write-logger =
+  let cap-len = bytes-new 1 in
+  let cap-buf = bytes-new 128 in
+  let w = write-logger "W:" (\p b -> log-into cap-len cap-buf p b) writer-buffer in
+  case stream-write w (string-to-bytes "ab") of
+    (Ok n1, w1) ->
+      if n1 /= 2 then False
+      else case stream-write w1 (string-to-bytes "cd") of
+        (Ok n2, _) -> n2 == 2 && captured-eq cap-len cap-buf "W:abW:cd"
+        _ -> False
+    _ -> False
+
+-- | A faulty reader that emits data after signaling EOF once.
+extra-after-eof-reader: forall r. Nat -> ByteReader r
+extra-after-eof-reader step = stream-reader (\n ->
+  if step == 0 then (Ok (string-to-bytes "a"), extra-after-eof-reader 1)
+  else if step == 1 then (Ok (bytes-new 0), extra-after-eof-reader 2)
+  else (Ok (string-to-bytes "!"), extra-after-eof-reader 3))
+
+-- | Verify IoTestExtraData detection, is-timeout-error, and io-test-error-message coverage.
+check-extra-data-and-messages: forall r. [IO r] Bool
+check-extra-data-and-messages =
+  let extra-ok = case test-reader (extra-after-eof-reader 0) (string-to-bytes "a") of
+        Err (IoTestExtraData b) -> bytes-eq-str b "!"
+        _ -> False in
+  let to-ok = is-timeout-error err-timeout && not (is-timeout-error (StreamClosed "x")) in
+  let msgs-ok =
+        io-test-error-message (IoTestStreamError err-timeout) /= "" &&
+        io-test-error-message (IoTestContentMismatch (bytes-new 0) (bytes-new 0)) /= "" &&
+        io-test-error-message (IoTestShortRead 5 2) /= "" &&
+        io-test-error-message (IoTestExtraData (bytes-new 1)) /= "" &&
+        io-test-error-message (IoTestZeroReadNonEmpty (bytes-new 1)) /= "" in
+  extra-ok && to-ok && msgs-ok

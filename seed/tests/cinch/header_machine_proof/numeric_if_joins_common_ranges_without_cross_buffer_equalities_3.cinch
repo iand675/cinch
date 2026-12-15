@@ -1,0 +1,8 @@
+
+import data/bytes
+keep: (n: Nat) -> Bool -> { bytes: Bytes | n <= bytes-len bytes } -> { out: Bytes | n + 1 <= bytes-len out }
+keep n pick bytes =
+  let out = if pick then bytes else bytes in
+  out
+main: Int
+main = 0

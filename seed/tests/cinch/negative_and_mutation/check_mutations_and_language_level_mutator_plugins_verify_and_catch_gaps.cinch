@@ -1,0 +1,21 @@
+
+import data/bool
+import data/machine
+import effect/test/mutate (flip-comparison, flip-boolean-branch)
+
+#[check_mutations(mutators = [flip-comparison, flip-boolean-branch])]
+is-valid-code: U8 -> U8
+is-valid-code x = if eq-u8 x 1 then 1 else 0
+
+#[skip_mutations]
+untested-debug-helper: U8 -> U8
+untested-debug-helper x = x
+
+proof spec-one: Eq (is-valid-code 1) 1
+spec-one = by bv_decide
+
+proof spec-not-one: (x: U8) -> (h: Eq (ne-u8 x 1) True) -> Eq (is-valid-code x) 0
+spec-not-one x h = by bv_decide
+
+main: Unit -> Int
+main _ = if eq-u8 (is-valid-code 1) 1 then 0 else 1

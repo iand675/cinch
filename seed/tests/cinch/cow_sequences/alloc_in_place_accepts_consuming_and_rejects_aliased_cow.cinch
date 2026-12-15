@@ -1,0 +1,12 @@
+import data/array
+import data/array/edit
+import data/option
+
+#[alloc("in-place")]
+bump-first: Array Int -> Option (Array Int)
+bump-first a = array-set a 0 42
+
+main: Int
+main = case bump-first (array-from-list [1, 2, 3]) of
+  Some a -> case array-get a 0 of Some x -> x; None -> 1
+  None -> 2

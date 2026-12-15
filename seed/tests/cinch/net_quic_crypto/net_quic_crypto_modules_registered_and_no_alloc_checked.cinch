@@ -1,0 +1,20 @@
+
+import data/machine
+import engine/types
+import net/quic/types
+import net/quic/varint
+import net/quic/frame
+import net/quic/packet
+
+#[no-alloc]
+check-no-alloc-chain: I64 -> U32 -> QuicCryptoKey -> [MVar] U32
+check-no-alloc-chain buf cap key =
+  let cid = quic-cid-encode-core (core-id 7) 12345 0 8 in
+  let hlen = quic-encode-short-header buf cap cid 0 0 42 2 in
+  let flen = quic-frame-encode-ping buf hlen cap in
+  let _v = quic-varint-len 15293 in
+  let _pn = quic-pn-decode 0xa82f30ea 0x9b32 16 in
+  quic-packet-protect-in-place key buf 9 hlen flen 42
+
+main: Int
+main = 0

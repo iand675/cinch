@@ -1,0 +1,30 @@
+
+import data/machine
+export helper, caller, sum-down, pair-sum, main
+
+#[inline(never)]
+helper: U64 -> U64
+helper x = wrapping-add-u64 x x
+
+caller: U64 -> U64
+caller x = wrapping-add-u64 (helper x) 1
+
+sum-down: U64 -> U64 -> U64
+sum-down n acc =
+  if eq-u64 n 0 then acc
+  else sum-down (wrapping-sub-u64 n 1) (wrapping-add-u64 acc n)
+
+#[repr(C)]
+data Pair
+  | MkPair: U64 -> U64 -> Pair
+
+#[inline(never)]
+pair-sum: Pair -> U64
+pair-sum p = case p of
+  MkPair x y -> wrapping-add-u64 x y
+
+main: Int
+main =
+  let p = MkPair 1 2 in
+  let s = wrapping-add-u64 (caller 3) (wrapping-add-u64 (sum-down 5 0) (pair-sum p)) in
+  if eq-u64 s 0 then 1 else 0

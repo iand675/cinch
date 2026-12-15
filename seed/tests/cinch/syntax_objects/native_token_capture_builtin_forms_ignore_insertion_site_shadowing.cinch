@@ -1,0 +1,14 @@
+module Library
+  export outer
+  macro inner: Syntax -> Code Int
+  macro inner arg = [| $(arg) |]
+  macro outer: Syntax -> Code Int
+  macro outer ignored = inner!(force (delay (\() -> 42)))
+module main
+  import Library (outer)
+  force: Int -> Int
+  force ignored = 1
+  delay: (Unit -> Int) -> Int
+  delay ignored = 1
+  main: Int
+  main = outer!(0)

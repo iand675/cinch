@@ -1,0 +1,49 @@
+
+  step: Nat -> Nat
+  step n = n + 1
+
+  double: Nat -> Nat
+  double n = n * 2
+
+  plus3: Nat -> Nat
+  plus3 n = n + 3
+
+  endoByTag: Nat -> Endo Nat
+  endoByTag n = if n == 0 then Endo step else if n == 1 then Endo double else Endo plus3
+
+  -- Agreement is observed by applying the endomorphism at sample
+  -- points (its only consumer-visible behavior).
+  endoEq: Endo Nat -> Endo Nat -> Bool
+  endoEq x y =
+    if nat-cmp (applyEndo x 0) (applyEndo y 0) == 0 then
+      if nat-cmp (applyEndo x 5) (applyEndo y 5) == 0 then
+        nat-cmp (applyEndo x 9) (applyEndo y 9) == 0
+      else False
+    else False
+
+  assoc: Nat -> Bool
+  assoc n =
+    if n == 0 then True
+    else
+      let m = n - 1 in
+      let x = endoByTag (m / 9) in
+      let y = endoByTag ((m / 3) % 3) in
+      let z = endoByTag (m % 3) in
+      if endoEq ((x <> y) <> z) (x <> (y <> z)) then assoc m else False
+
+  units: Nat -> Bool
+  units n =
+    if n == 0 then True
+    else
+      let x = endoByTag (n - 1) in
+      if endoEq (mempty <> x) x then
+        if endoEq (x <> mempty) x then units (n - 1) else False
+      else False
+
+  main: Int
+  main =
+    let c1 = assoc 27 in
+    let c2 = units 3 in
+    let c3 = nat-cmp (applyEndo (Endo step <> Endo double) 5) 11 == 0 in
+    let c4 = nat-cmp (applyEndo (mempty) 7) 7 == 0 in
+    if c1 then (if c2 then (if c3 then (if c4 then 0 else 4) else 3) else 2) else 1

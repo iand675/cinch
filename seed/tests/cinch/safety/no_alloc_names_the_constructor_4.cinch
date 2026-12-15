@@ -1,0 +1,8 @@
+
+#[no-alloc]
+memo: Int -> Int
+memo x = y
+  where ~y = x + 1
+
+main: Int
+main = 0

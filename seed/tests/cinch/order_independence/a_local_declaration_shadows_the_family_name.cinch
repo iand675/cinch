@@ -1,0 +1,5 @@
+map: Nat -> Nat
+map n = 42
+
+main: Int
+main = if map 7 == 42 then 0 else 1

@@ -1,0 +1,9 @@
+
+import effect/concurrent (par-both-scope)
+consume: forall r. Bytes %1 -> [IO r] Nat
+consume b = bytes-len b
+#[diverges]
+work: forall r. Bytes %1 -> [Async r, IO r, Cancel r] Result Int (Nat, Nat)
+work x = par-both-scope (Ok (consume x)) (Ok 1)
+main: Int
+main = 0

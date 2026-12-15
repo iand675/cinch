@@ -1,0 +1,6 @@
+
+foreign import ccall "cinch.runtime.bytesLen" extent: Bytes -> Nat
+first: Bytes -> Nat
+first b = if extent b > 0 then bytes-get b 0 else 0
+main: Int
+main = let b = bytes-new 1 in let u = bytes-set b 0 7 in if first b == 7 then 0 else 1

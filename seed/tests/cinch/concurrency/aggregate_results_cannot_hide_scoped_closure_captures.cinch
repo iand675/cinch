@@ -1,0 +1,12 @@
+
+#[diverges]
+hide: forall r s. Scope r s -> [Async r, Cancel r] Result Int Nat
+hide s = do
+  h <- spawn s (\() -> Ok 7)
+  joinAllOrCancel s h
+#[diverges]
+pack: forall r s. Scope r s -> ( [Async r, Cancel r] Result Int Nat, Int)
+pack s = (hide s, 0)
+#[diverges]
+bad: forall r. ( [Async r, Cancel r] Result Int Nat, Int)
+bad u = withScope (\s -> pack s)

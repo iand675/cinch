@@ -1,0 +1,6 @@
+
+bad: Finite F64 -> Finite F64 -> Finite F64
+bad x y = add-finite-f64 x y
+
+main: Int
+main = 0

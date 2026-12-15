@@ -1,0 +1,24 @@
+#![hotpatch(strategy = "drain", version = 2)]
+import data/upgrade
+#[hotpatch(state = 1)]
+data StateV1 = {
+  value: Nat,
+}
+#[hotpatch(state = 2)]
+data StateV2 = {
+  base: Nat,
+  delta: Nat,
+}
+migrate-v1: StateV1 %1 -> StateV2
+migrate-v1 s = StateV2 { base = s.value, delta = 0 }
+rollback-v2: StateV2 %1 -> StateV1
+rollback-v2 s = StateV1 { value = s.base + s.delta }
+instance Upgrade StateV1 StateV2
+  migrate = migrate-v1
+  rollback = Some rollback-v2
+  strategy = Coexist
+#[hotpatch(slot = "step_v2")]
+step: StateV2 -> Nat
+step s = s.base + s.delta
+main: Int
+main = 0

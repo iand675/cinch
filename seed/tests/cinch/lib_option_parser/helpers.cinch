@@ -1,0 +1,70 @@
+  str-eq: String -> String -> Bool
+  str-eq a b = string-compare a b == 0
+
+  parsed: List String -> ParsedOptions
+  parsed xs = case parse-options specs xs of
+    Ok opts -> opts
+    Err _ -> ParsedOptions Nil Nil
+
+  value-of: ParsedOptions -> String -> String
+  value-of opts n = case option-value opts n of
+    Some v -> value-to-string v
+    None -> "<unset>"
+
+  int-of: ParsedOptions -> String -> Int
+  int-of opts n = case option-value opts n of
+    Some v -> case value-int v of
+      Some k -> k
+      None -> 0 - 1
+    None -> 0 - 1
+
+  float-of: ParsedOptions -> String -> String
+  float-of opts n = case option-value opts n of
+    Some v -> case value-float v of
+      Some f -> value-to-string (VFloat f)
+      None -> "<not-float>"
+    None -> "<unset>"
+
+  eq-list-str: List String -> List String -> Bool
+  eq-list-str xs ys = case xs of
+    Nil -> case ys of
+      Nil -> True
+      Cons _ _ -> False
+    Cons a xs2 -> case ys of
+      Nil -> False
+      Cons b ys2 -> if str-eq a b then eq-list-str xs2 ys2 else False
+
+  is-unknown: Result OptionParseError ParsedOptions -> Bool
+  is-unknown r = case r of
+    Ok _ -> False
+    Err e -> case e of
+      UnknownOption _ -> True
+      _ -> False
+
+  is-missing: Result OptionParseError ParsedOptions -> Bool
+  is-missing r = case r of
+    Ok _ -> False
+    Err e -> case e of
+      MissingArgument _ -> True
+      _ -> False
+
+  is-invalid: Result OptionParseError ParsedOptions -> Bool
+  is-invalid r = case r of
+    Ok _ -> False
+    Err e -> case e of
+      InvalidValue _ _ -> True
+      _ -> False
+
+  is-unexpected: Result OptionParseError ParsedOptions -> Bool
+  is-unexpected r = case r of
+    Ok _ -> False
+    Err e -> case e of
+      UnexpectedValue _ -> True
+      _ -> False
+
+  ambiguous-candidates: Result OptionParseError ParsedOptions -> List String
+  ambiguous-candidates r = case r of
+    Ok _ -> Nil
+    Err e -> case e of
+      AmbiguousOption _ cs -> cs
+      _ -> Nil

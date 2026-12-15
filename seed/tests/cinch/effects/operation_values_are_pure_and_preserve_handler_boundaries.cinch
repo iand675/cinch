@@ -1,0 +1,6 @@
+effect Poke
+  poke: [Poke] Int
+ignore: forall e. ( [..e] Int) -> Int
+ignore f = 43
+main: Int
+main = ignore poke

@@ -1,0 +1,43 @@
+
+check1: Int
+check1 = case toml-parse "a = 1\na = 2\n" of
+  Err e -> case e of
+    TomlDuplicateKey k -> if eq-i64 (string-compare k "a") 0 then 0 else 1
+    _ -> 1
+  Ok _ -> 1
+
+check2: Int
+check2 = expect-decode-syn "a = \n" 2
+
+check3: Int
+check3 = case toml-parse "d = 1979-05-27T07:32:00Z\n" of
+  Err e -> case e of
+    TomlDateTime _ -> 0
+    _ -> 4
+  Ok _ -> 4
+
+check4: Int
+check4 = case toml-print JNull of
+  Err e -> case e of
+    TomlNotRepresentable _ -> 0
+    _ -> 8
+  Ok _ -> 8
+
+check5: Int
+check5 = case toml-print (JNum 1) of
+  Err e -> case e of
+    TomlNotRepresentable _ -> 0
+    _ -> 16
+  Ok _ -> 16
+
+check6: Int
+check6 = expect-decode-dup "a = { x = 1, x = 2 }\n" 32
+
+check7: Int
+check7 = expect-decode-dup "[a]\nx = 1\n[a]\ny = 2\n" 64
+
+check8: Int
+check8 = expect-decode-dup "a = { x = 1 }\n[a.b]\ny = 2\n" 128
+
+main: Int
+main = check1 + check2 + check3 + check4 + check5 + check6 + check7 + check8

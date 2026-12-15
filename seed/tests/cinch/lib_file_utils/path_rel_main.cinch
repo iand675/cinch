@@ -1,0 +1,30 @@
+
+
+import data/path
+
+r: String -> String -> String
+r t bs = path-to-string (path-relative-to (path-from-string t) (path-from-string bs))
+
+n: String -> String
+n s = path-to-string (path-normalize (path-from-string s))
+
+b: String -> String
+b s = path-basename (path-from-string s)
+
+d: String -> String
+d s = path-dirname (path-from-string s)
+
+e: String -> String
+e s = path-extname (path-from-string s)
+
+main: Int
+main =
+  let c1 = if r "/a/b/c" "/a/b" == "c" then 0 else 1 in
+  let c2 = if r "/a/b" "/a/b/c" == ".." then 0 else 2 in
+  let c3 = if r "/a/c" "/a/b" == "../c" then 0 else 4 in
+  let c4 = if n "a/.." == "." then 0 else 8 in
+  let c5 = if n "" == "." then 0 else 16 in
+  let c6 = if e "b." == "." then 0 else 32 in
+  let c7 = if d "/" == "/" then 0 else 64 in
+  let c8 = if b "" == "" then 0 else 128 in
+  c1 + c2 + c3 + c4 + c5 + c6 + c7 + c8

@@ -372,33 +372,8 @@ fn source_interfaces_preserve_private_nominals_and_defining_fixities() {
 /// test compared the two producers across families.
 #[test]
 fn every_interface_family_agrees_with_the_seed_for_a_cross_module_use() {
-    let dep = r#"export Box, Wrapped, Pos, Handle, Mapper
-data Box a
-  | Box: a -> Box a
-data Wrapped = {
-  n: Nat,
-  b: Box Nat,
-}
-type Pos = { n: Nat | n > 0 }
-opaque type Handle: Type
-signature Mapper (f: Type -> Type)
-  map-item: forall a b. (a -> b) -> f a -> f b
-"#;
-    let use_site = r#"import Dep
-export take-box, wrap-one, unbox, one, use-handle, poke
-effect Notice
-  poke: Nat -> [Notice] Nat
-take-box: Box Nat -> Nat
-take-box b = case b of Box n -> n
-wrap-one: Wrapped
-wrap-one = Wrapped { n = 1, b = Box 2 }
-unbox: Wrapped -> Nat
-unbox w = case w of Wrapped { n = n, b = b } -> n
-one: Pos
-one = 1
-use-handle: Handle -> Handle
-use-handle h = h
-"#;
+    let dep = common::cinch_corpus::source("bootstrap_export_interfaces", "every_interface_family_agrees_with_the_seed_for_a_cross_module_use");
+    let use_site = common::cinch_corpus::source("bootstrap_export_interfaces", "every_interface_family_agrees_with_the_seed_for_a_cross_module_use_2");
     // The seed's contracts for the same two sources.
     let seed_dir = common::project("family_oracle_seed", &[
         ("Dep.cinch", dep),

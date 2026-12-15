@@ -1,0 +1,11 @@
+effect Amb
+  #[multishot]
+  choose: [Amb] Bool
+
+bad: [Amb] Int
+bad =
+  let ~x = 1 + 2 in
+  if choose () then force x else 0
+
+main: Int
+main = 0

@@ -1,0 +1,17 @@
+
+import data/concurrent/lru
+import data/option
+
+#[diverges]
+main: [MVar] Int
+main =
+  let cache = lru-new 2 in
+  let _ = lru-insert cache "a" 1 in
+  let _ = lru-insert cache "b" 2 in
+  -- Touch "a" so "b" becomes least-recently-used.
+  let hit-a = lru-get cache "a" in
+  let _ = lru-insert cache "c" 3 in
+  let sz = lru-size cache in
+  case (hit-a, lru-get cache "a", lru-get cache "b", lru-get cache "c") of
+    (Some 1, Some 1, None, Some 3) -> if sz == 2 then 0 else 2
+    _ -> 3

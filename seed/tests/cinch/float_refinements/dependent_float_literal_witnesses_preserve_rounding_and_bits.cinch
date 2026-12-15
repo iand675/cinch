@@ -1,0 +1,35 @@
+
+finite64: (Finite x) => (x: F64) -> F64
+finite64 x = x
+finite32: (Finite x) => (x: F32) -> F32
+finite32 x = x
+not-nan64: (NotNaN x) => (x: F64) -> F64
+not-nan64 x = x
+not-nan32: (NotNaN x) => (x: F32) -> F32
+not-nan32 x = x
+positive64: (Positive x) => (x: F64) -> F64
+positive64 x = x
+nonzero32: (NonZero x) => (x: F32) -> F32
+nonzero32 x = x
+nonnegative32: (NonNegative x) => (x: F32) -> F32
+nonnegative32 x = x
+unit64: (0 <= x && x <= 1) => (x: F64) -> F64
+unit64 x = x
+negative-unit32: (-1 <= x && x <= 0) => (x: F32) -> F32
+negative-unit32 x = x
+rounded32: (16777216 <= x && x <= 16777216) => (x: F32) -> F32
+rounded32 x = x
+finite-any: forall a. (Finite x) => (x: a) -> a
+finite-any x = x
+main: Int
+main =
+  let fractional = feq-f64 (finite64 0.5) 0.5 && feq-f32 (finite32 (-0.25)) (-0.25) && feq-f64 (finite-any 0.125) 0.125 && feq-f32 (finite-any 0.125) 0.125 in
+  let ranges = feq-f64 (unit64 0.5) 0.5 && feq-f32 (negative-unit32 (-0.25)) (-0.25) in
+  let rounded = eq-u32 (f32-bits (rounded32 16777217.0)) 1266679808 in
+  let zeros = eq-u64 (f64-bits (finite64 (-0.0))) 9223372036854775808 && eq-u32 (f32-bits (nonnegative32 (-1e-46))) 2147483648 in
+  let subnormals = eq-u64 (f64-bits (positive64 5e-324)) 1 && eq-u32 (f32-bits (nonzero32 1e-45)) 1 in
+  let infinity64 = f64-from-bits 9218868437227405312 in
+  let infinity32 = f32-from-bits 2139095040 in
+  let infinite64 = if fne-f64 infinity64 infinity64 then False else not (is-finite-f64 (not-nan64 infinity64)) in
+  let infinite32 = if fne-f32 infinity32 infinity32 then False else not (is-finite-f32 (not-nan32 infinity32)) in
+  if fractional && ranges && rounded && zeros && subnormals && infinite64 && infinite32 then 0 else 1

@@ -1,0 +1,30 @@
+
+copy-out: Int
+copy-out =
+  let s = "ab" in
+  let b = string-to-bytes s in
+  -- "ab" is two bytes; the length checks prove the write and the read
+  -- (a wrong length is its own failure code, never skipped silently).
+  if bytes-len b == 2 then
+    let u = bytes-set b 0 120 in
+    if string-compare s "ab" == 0 then
+      let c = string-to-bytes s in
+      if bytes-len c == 2 then
+        if bytes-get c 0 == 97 then 0 else 2
+      else 4
+    else 1
+  else 4
+
+copy-in: Int
+copy-in =
+  let b = bytes-new 2 in
+  let u1 = bytes-set b 0 97 in
+  let u2 = bytes-set b 1 98 in
+  case string-from-bytes b of
+    None -> 5
+    Some s ->
+      let u3 = bytes-set b 0 120 in
+      if string-compare s "ab" == 0 then 0 else 3
+
+main: Int
+main = copy-out + copy-in

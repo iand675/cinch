@@ -1,0 +1,24 @@
+
+import engine/types
+
+#[no-alloc]
+#[inline(never)]
+id-span: ByteSpan -> ByteSpan
+id-span s = s
+
+#[no-alloc]
+#[inline(never)]
+id-cqe: Completion -> Completion
+id-cqe c = c
+
+#[no-alloc]
+#[inline(never)]
+id-env: MsgEnvelope -> MsgEnvelope
+id-env m = m
+
+main: Int
+main =
+  let s = id-span (byte-span-make 1 2 3 4) in
+  let c = id-cqe (completion-make (io-token-pack 1 2 3) 64 0) in
+  let m = id-env (msg-envelope-make 9 (core-id 1) (core-id 2) 100 1 2 3 4 5 6) in
+  if eq-u32 s.span-len 3 && eq-i32 c.cqe-res 64 && eq-u64 m.msg-seq 100 then 0 else 1

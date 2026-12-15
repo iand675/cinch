@@ -1,0 +1,9 @@
+compute: I64 -> I64
+compute n =
+  let f = \x y -> wrapping-add-i64 (wrapping-mul-i64 x 2) y in
+  let immediate = (\a b -> wrapping-add-i64 a b) 4 6 in
+  letrec sum-n = \k -> if k == 0 then 0 else wrapping-add-i64 k (sum-n (wrapping-sub-i64 k 1)) in
+  wrapping-add-i64 (f (sum-n n) immediate) 2
+
+main: Int
+main = int-from-i64 (compute 5)

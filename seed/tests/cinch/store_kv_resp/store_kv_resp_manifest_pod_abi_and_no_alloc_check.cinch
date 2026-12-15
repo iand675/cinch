@@ -1,0 +1,124 @@
+
+import data/bool
+import data/machine
+import engine/types
+import prim/atomic
+import store/kv/resp
+
+#[no-alloc]
+audit-no-alloc-hot-path: I64 -> I64 -> I64 -> I64 -> I64 -> [MVar] U32
+audit-no-alloc-hot-path rx-base cmds-out args-out tx-base enc-addr =
+  let _e0 = resp-cmd-view-empty () in
+  let _e1 = resp-batch-empty () in
+  let _e2 = resp-value-empty () in
+  let cv = resp-parse-command rx-base 0 32 1 args-out 0 16 in
+  let br = resp-extract-pipeline-batch rx-base 0 64 1 cmds-out 16 args-out 64 16 in
+  let rv = resp-parse-value rx-base 0 32 1 in
+  let _rvh = resp-parse-value-head rx-base 0 32 1 in
+  let _sp0 = resp-value-span rv in
+  let _sp1 = resp-value-verbatim-enc-span rv in
+  let _cm = resp-match-cmd-dma rx-base 0 3 in
+  let _sa = resp-store-arg args-out 0 (byte-span-make 1 2 3 0) in
+  let _la = resp-load-arg args-out 0 in
+  let _sc = resp-store-cmd cmds-out 0 cv in
+  let _lc = resp-load-cmd cmds-out 0 in
+  let p0 = resp-write-ok tx-base 0 512 in
+  let p1 = resp-write-pong tx-base p0 512 in
+  let p2 = resp-write-null-v2 tx-base p1 512 in
+  let p3 = resp-write-null-v3 tx-base p2 512 in
+  let p4 = resp-write-zero tx-base p3 512 in
+  let p5 = resp-write-one tx-base p4 512 in
+  let p6 = resp-write-null-array tx-base p5 512 in
+  let p7 = resp-write-simple-str tx-base p6 512 enc-addr 3 in
+  let p8 = resp-write-error tx-base p7 512 enc-addr 3 in
+  let p9 = resp-write-int tx-base p8 512 (-42) in
+  let p10 = resp-write-bool tx-base p9 512 (eq-u32 0 0) in
+  let p11 = resp-write-bulk-raw tx-base p10 512 enc-addr 3 in
+  let p12 = resp-write-bulk-error tx-base p11 512 enc-addr 3 in
+  let p13 = resp-write-verbatim tx-base p12 512 enc-addr enc-addr 3 in
+  let p14 = resp-write-double-raw tx-base p13 512 enc-addr 3 in
+  let p15 = resp-write-bignum-raw tx-base p14 512 enc-addr 3 in
+  let p16 = resp-write-array-header tx-base p15 512 2 in
+  let p17 = resp-write-map-header tx-base p16 512 1 in
+  let p18 = resp-write-set-header tx-base p17 512 1 in
+  let p19 = resp-write-push-header tx-base p18 512 1 in
+  wrapping-add-u32 br.rb-bytes-consumed p19
+
+check-status-rt: U8 -> Bool
+check-status-rt c =
+  if gt-u8 c 17 then True
+  else
+    let st = resp-status-from-u8 c in
+    if eq-u8 (resp-status-to-u8 st) c && resp-status-eq st st then
+      check-status-rt (wrapping-add-u8 c 1)
+    else False
+
+check-kind-rt: U8 -> Bool
+check-kind-rt c =
+  if gt-u8 c 15 then True
+  else
+    let k = resp-val-kind-from-u8 c in
+    if eq-u8 (resp-val-kind-to-u8 k) c && resp-val-kind-eq k k then
+      check-kind-rt (wrapping-add-u8 c 1)
+    else False
+
+check-cmd-rt: U8 -> Bool
+check-cmd-rt c =
+  if gt-u8 c 15 then True
+  else
+    let k = resp-cmd-kind-from-u8 c in
+    if eq-u8 (resp-cmd-kind-to-u8 k) c && resp-cmd-kind-eq k k then
+      check-cmd-rt (wrapping-add-u8 c 1)
+    else False
+
+main: [IO, MVar] Int
+main =
+  let dma = engine-dma-alloc 8192 4096 in
+  if eq-u64 dma 0 then 99
+  else
+    let base = wrapping-u64-to-i64 dma in
+    let cmds = wrapping-add-i64 base 1024 in
+    let args = wrapping-add-i64 base 2048 in
+    let tx = wrapping-add-i64 base 3072 in
+    let enc = wrapping-add-i64 base 4096 in
+    let _0 = raw-store-u8 enc 116 in
+    let _1 = raw-store-u8 (wrapping-add-i64 enc 1) 120 in
+    let _2 = raw-store-u8 (wrapping-add-i64 enc 2) 116 in
+    let _run = audit-no-alloc-hot-path base cmds args tx enc in
+
+    -- Verify DMA POD slot round-trips and non-overlapping strides
+    let _sa0 = resp-store-arg args 0 (byte-span-make 11 22 33 44) in
+    let _sa1 = resp-store-arg args 1 (byte-span-make 55 66 77 88) in
+    let la0 = resp-load-arg args 0 in
+    let la1 = resp-load-arg args 1 in
+    let ok-arg = (
+      eq-u32 resp-arg-stride 16
+        && byte-span-eq la0 (byte-span-make 11 22 33 44)
+        && byte-span-eq la1 (byte-span-make 55 66 77 88)) in
+
+    let cv0 = RespCmdView resp-ok cmd-set 0 0 3 0 25 7 0 in
+    let cv1 = RespCmdView resp-ok cmd-get 1 0 2 3 12 7 0 in
+    let _sc0 = resp-store-cmd cmds 0 cv0 in
+    let _sc1 = resp-store-cmd cmds 1 cv1 in
+    let lc0 = resp-load-cmd cmds 0 in
+    let lc1 = resp-load-cmd cmds 1 in
+    let ok-cmd-slot = (
+      eq-u32 resp-cmd-stride 24
+        && eq-u8 lc0.rc-status resp-ok && eq-u8 lc0.rc-cmd cmd-set && eq-u8 lc0.rc-is-inline 0
+        && eq-u32 lc0.rc-argc 3 && eq-u32 lc0.rc-arg-offset 0 && eq-u32 lc0.rc-consumed 25 && eq-u32 lc0.rc-buf-id 7
+        && eq-u8 lc1.rc-status resp-ok && eq-u8 lc1.rc-cmd cmd-get && eq-u8 lc1.rc-is-inline 1
+        && eq-u32 lc1.rc-argc 2 && eq-u32 lc1.rc-arg-offset 3 && eq-u32 lc1.rc-consumed 12 && eq-u32 lc1.rc-buf-id 7) in
+
+    let ok-enums = (
+      check-status-rt 0 && check-kind-rt 0 && check-cmd-rt 0
+        && resp-status-is-ok resp-ok
+        && resp-status-is-need-more resp-need-more
+        && resp-status-is-err resp-err-bad-bulk-len
+        && not (resp-status-is-err resp-ok)
+        && not (resp-status-is-err resp-need-more)) in
+
+    let _ = engine-dma-free dma 8192 in
+    if not ok-arg then 1
+    else if not ok-cmd-slot then 2
+    else if not ok-enums then 3
+    else 0

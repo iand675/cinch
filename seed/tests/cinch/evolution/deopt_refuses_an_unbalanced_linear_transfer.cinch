@@ -1,0 +1,12 @@
+    let m = evoNew 0 in
+    let g = evoVer m 0 0 in
+    let s = evoVer m 0 0 in
+    let b = evoBeg m g in
+    let z1 = evoAdd b 0 g in
+    let z2 = evoCmp b 1 0 in
+    let z3 = evoAct b in
+    let v = evoVInst m g s 1 in
+    let f = evoVEnt v in
+    let d = evoDeopt f 3 in
+    let fv = evoFVer f in
+    if d == -7 then (if fv == s then 0 else 1) else 2

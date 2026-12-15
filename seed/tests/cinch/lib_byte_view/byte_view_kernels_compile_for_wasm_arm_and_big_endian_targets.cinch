@@ -1,0 +1,32 @@
+-- | Root complete public byte-view search, count, equality and comparison kernels in portable objects.
+import data/bytes
+import data/bytes/view
+import data/bool
+import data/machine
+import data/option
+
+-- | Observe an optional relative byte offset.
+is-at: Option U64 -> U64 -> Bool
+is-at found expected = case found of
+  None -> False
+  Some at -> eq-u64 at expected
+
+-- | Exercise SIMD forward/backward search, endpoint filtering, count, equality and comparison.
+main: Int
+main =
+  let raw = bytes-from-u8s [97,97,97,97,97,97,97,97,97,98,97,97,97,97,97,97,97,0,1] in
+  let needle = bytes-from-u8s [97,98] in
+  let single = bytes-from-u8s [98] in
+  let view = bytes-view raw in
+  let pat = bytes-compile-pattern needle in
+  let one = bytes-compile-pattern single in
+  let first = byte-view-index-pattern view pat in
+  let last = byte-view-last-index-pattern view pat in
+  let last-one = byte-view-last-index-pattern view one in
+  let count = byte-view-count-pattern view pat in
+  let count-one = byte-view-count-pattern view one in
+  let found-byte = byte-view-index-byte view 98 in
+  let same = byte-view-equal view view in
+  let cmp = byte-view-compare view (bytes-view needle) in
+  if is-at first 8 && is-at last 8 && is-at last-one 9 && eq-u64 count 1 && eq-u64 count-one 1
+    && is-at found-byte 9 && same && eq-i64 cmp (-1) then 0 else 1

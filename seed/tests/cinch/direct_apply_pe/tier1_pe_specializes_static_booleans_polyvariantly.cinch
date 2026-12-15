@@ -1,0 +1,10 @@
+#[inline(never)]
+loop-mode: Bool -> I64 -> I64 -> I64
+loop-mode fast n acc =
+  if n == 0 then acc
+  else
+    let step = if fast then 3 else 1 in
+    loop-mode fast (wrapping-sub-i64 n 1) (wrapping-add-i64 acc step)
+
+main: Int
+main = int-from-i64 (wrapping-add-i64 (loop-mode True 10 0) (loop-mode False 12 0))

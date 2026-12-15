@@ -1,0 +1,9 @@
+build-ops: I64 -> I64 -> List (I64 -> I64)
+build-ops n d =
+  if n == 0 then Nil else Cons (\x -> wrapping-add-i64 x d) (build-ops (wrapping-sub-i64 n 1) d)
+apply-all: List (I64 -> I64) -> I64 -> I64
+apply-all fs acc = case fs of
+  Nil -> acc
+  Cons f rest -> apply-all rest (f acc)
+main: Int
+main = int-from-i64 (apply-all (build-ops 10 4) 2)

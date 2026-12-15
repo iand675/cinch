@@ -1,0 +1,9 @@
+import data/mutable
+import data/machine
+
+main: Int
+main =
+  let n = run-mut (\u ->
+    let mb = mut-bytes-new 9223372036854775808 in
+    mut-bytes-len mb) in
+  if eq-u64 n 0 then 1 else 2

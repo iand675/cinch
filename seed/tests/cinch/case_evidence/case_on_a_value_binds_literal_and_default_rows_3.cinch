@@ -1,0 +1,5 @@
+
+  by: Int -> Int -> Int
+  by n d = case d of
+    0 | n > 5 -> 0
+    _ -> scaled n d

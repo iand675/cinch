@@ -1,0 +1,5 @@
+
+rewrite everything forall (x: U32) (y: U32). where
+  match x
+  replace y
+  justify refl

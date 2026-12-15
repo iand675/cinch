@@ -1,0 +1,12 @@
+-- expect: refuse "length index operand needs Bytes or a list-shaped carrier"
+data Wrong a
+  | Empty: Wrong a
+  | Node: a -> Wrong a -> Wrong a
+  | Other: Wrong a
+type Sized = { xs: Wrong Char | length xs > 0 }
+wrap: Wrong Char -> Option Sized
+wrap xs = case decide (length xs > 0) of
+  Yes w -> Some (Sized xs w)
+  No _ -> None
+main: Int
+main = 0

@@ -1,0 +1,74 @@
+{{BITLIST_DEFS}}
+  instance Bits: Represent (List Bool) BitList
+    Nil = bit-list-empty
+    Cons b bs = bit-list-cons b bs
+    view xs = case bit-list-uncons xs of
+      StepEmpty -> Nil
+      StepCons b bs -> Cons b bs
+    justify Nil = BitListLaws.empty-uncons
+    justify Cons b bs = BitListLaws.cons-uncons b bs
+    justify view xs = BitListLaws.uncons-reconstruct xs
+    specialize length = bit-list-length justify BitListLaws.length-hom
+
+  build-alternating: Int -> List Bool
+  build-alternating n =
+    if n <= 0 then Nil
+    else Cons (if n == (n / 2) * 2 then True else False) (build-alternating (n - 1))
+
+  count-true: List Bool -> Int
+  count-true xs = case xs of
+    Nil -> 0
+    Cons b bs -> (if b then 1 else 0) + count-true bs
+
+  bool-to-int: Bool -> Int
+  bool-to-int b = if b then 1 else 0
+
+  sum-ints: List Int -> Int
+  sum-ints xs = case xs of
+    Nil -> 0
+    Cons x xs' -> x + sum-ints xs'
+
+  opt-bool-to-int: Option Bool -> Int
+  opt-bool-to-int o = case o of
+    None -> 0
+    Some b -> if b then 1 else 0
+
+  poly-head: forall a. List a -> Option a
+  poly-head xs = case xs of
+    Nil -> None
+    Cons x _ -> Some x
+
+  poly-take: forall a. Int -> List a -> List a
+  poly-take n xs =
+    if n <= 0 then Nil
+    else case xs of
+      Nil -> Nil
+      Cons x rest -> Cons x (poly-take (n - 1) rest)
+
+  poly-rev-go: forall a. List a -> List a -> List a
+  poly-rev-go acc xs = case xs of
+    Nil -> acc
+    Cons x rest -> poly-rev-go (Cons x acc) rest
+
+  poly-reverse: forall a. List a -> List a
+  poly-reverse xs = poly-rev-go Nil xs
+
+  poly-map: forall a b. (a -> b) -> List a -> List b
+  poly-map f xs = case xs of
+    Nil -> Nil
+    Cons x rest -> Cons (f x) (poly-map f rest)
+
+  main: Int
+  main =
+    -- 130 booleans spans 3 packed U64 chunks (64 + 64 + 2)
+    let xs = build-alternating 130 in
+    let len = length xs in
+    let trues = count-true xs in
+    let first-ok = opt-bool-to-int (poly-head xs) in
+    let taken = poly-take 5 xs in
+    let taken-len = length taken in
+    let rev-first = opt-bool-to-int (poly-head (poly-reverse taken)) in
+    let mapped-sum = sum-ints (poly-map bool-to-int taken) in
+    -- len=130, trues=65, first-ok=1 (130 is even -> True), taken-len=5, rev-first=1 (126 is even -> True), mapped-sum=3
+    -- Total: 130 + 65 + 1 + 5 + 1 + 3 = 205 (fits in exit code 0..255!)
+    len + trues + first-ok + taken-len + rev-first + mapped-sum

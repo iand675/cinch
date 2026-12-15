@@ -1,0 +1,3 @@
+
+main: Int
+main = let x = ('\u{D800}': Char) in 0

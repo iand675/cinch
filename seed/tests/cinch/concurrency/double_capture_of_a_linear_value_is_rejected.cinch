@@ -1,0 +1,10 @@
+
+consume: forall r. Bytes %1 -> [IO r] Nat
+consume b = bytes-len b
+
+#[diverges]
+work: forall r. Bytes %1 -> [Async r, IO r, Cancel r] Result LoadError (Nat, Nat)
+work x = withScope $ \s -> do
+  h <- spawn s (\() -> Ok (consume x))
+  h2 <- spawn s (\() -> Ok (consume x))
+  joinAllOrCancel s h h2

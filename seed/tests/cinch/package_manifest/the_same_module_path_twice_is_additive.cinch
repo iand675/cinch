@@ -1,0 +1,13 @@
+
+schema = 2
+name = "acme/add"
+version = "0.1.0"
+
+[[modules]]
+name = "M"
+path = "one.cinch"
+
+[[select]]
+when = {}
+modules = [{ name = "M", path = "one.cinch" }]
+link = { libs = ["only-once"] }

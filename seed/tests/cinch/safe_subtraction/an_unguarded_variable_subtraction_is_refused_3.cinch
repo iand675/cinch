@@ -1,0 +1,6 @@
+-- expect: refuse "the obligation `b <= a`"
+f: Nat -> Nat -> Nat
+f a b = if a <= b then a - b else 0
+
+main: Int
+main = 0

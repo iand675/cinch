@@ -1,0 +1,4 @@
+export T, MkT
+
+data T a
+  | MkT: a -> T a

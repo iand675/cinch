@@ -1,0 +1,13 @@
+data Pair
+  | BitsOf: Bool -> Bool -> Pair
+
+data Switch = {
+  #[unpack] bits: Pair,
+
+}
+signature Toggle a
+  toggle: a -> a
+  law involution: (x: a) -> Eq (toggle (toggle x)) x
+
+instance ToggleSwitch: Toggle Switch
+  toggle (Switch (BitsOf a b)) = Switch (BitsOf (not a) b)

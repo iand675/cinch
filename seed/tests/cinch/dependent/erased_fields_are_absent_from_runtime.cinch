@@ -1,0 +1,11 @@
+
+data Tagged = {
+  erased ok: Eq 3 3,
+  val: Nat,
+
+}
+get: Tagged -> Nat
+get t = t.val
+
+main: Int
+main = if get (Tagged { val = 4, ok = refl }) == 4 then 0 else 1

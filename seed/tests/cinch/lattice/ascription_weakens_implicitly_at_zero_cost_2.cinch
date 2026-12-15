@@ -1,0 +1,8 @@
+{{SIZED_ASCII_PRELUDE}}
+  up: refined (Ascii) (List Char) -> Int
+  up a =
+    let s = a: SizedAscii in
+    0
+
+  main: Int
+  main = 0

@@ -1,0 +1,29 @@
+  xs: List Int
+  xs = Cons 1 (Cons 2 (Cons 3 Nil))
+
+  check1: Int
+  check1 = if same-option (fold-right1 (\y acc -> y - acc) xs) (Some 2) then 0 else 1
+
+  check2: Int
+  check2 = if same-option (fold-left1 (\acc y -> acc - y) xs) (Some (0 - 4)) then 0 else 2
+
+  check3: Int
+  check3 = if elem 3 xs then 0 else 4
+
+  check4: Int
+  check4 = if elem 9 xs then 8 else 0
+
+  check5: Int
+  check5 = if not-elem 9 xs then 0 else 16
+
+  check6: Int
+  check6 = if not-elem 3 xs then 32 else 0
+
+  check7: Int
+  check7 = if same-option (find (\y -> y > 1) xs) (Some 2) then 0 else 64
+
+  check8: Int
+  check8 = if same-option (find (\y -> y > 9) xs) None then 0 else 128
+
+  main: Int
+  main = check1 + check2 + check3 + check4 + check5 + check6 + check7 + check8

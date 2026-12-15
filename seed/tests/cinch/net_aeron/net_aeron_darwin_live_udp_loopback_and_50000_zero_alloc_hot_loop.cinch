@@ -1,0 +1,235 @@
+
+import data/bool
+import data/machine
+import data/result
+import engine/reactor/darwin
+import engine/types
+import net/aeron/protocol
+import net/aeron/transport
+import prim/atomic
+
+#[no-alloc]
+fill-live: I64 -> U32 -> U32 -> U32 -> [MVar] Unit
+fill-live buf seq i n =
+  if ge-u32 i n then ()
+  else
+    let v = wrapping-u32-to-u8 (bit-xor-u32 (wrapping-mul-u32 (wrapping-add-u32 seq 1) 73) (wrapping-mul-u32 i 19)) in
+    let _ = raw-store-u8 (wrapping-add-i64 buf (u32-to-i64 i)) v in
+    fill-live buf seq (wrapping-add-u32 i 1) n
+
+#[no-alloc]
+verify-live: I64 -> U32 -> U32 -> U32 -> [MVar] Bool
+verify-live buf seq i n =
+  if ge-u32 i n then eq-u32 0 0
+  else
+    let got = raw-load-u8 (wrapping-add-i64 buf (u32-to-i64 i)) in
+    let exp = wrapping-u32-to-u8 (bit-xor-u32 (wrapping-mul-u32 (wrapping-add-u32 seq 1) 73) (wrapping-mul-u32 i 19)) in
+    if ne-u8 got exp then eq-u32 0 1
+    else verify-live buf seq (wrapping-add-u32 i 1) n
+
+-- Drain all queued UDP datagrams on `sfd` into `sub`.
+drain-udp-sub: Fd -> AeronSubscription -> I64 -> I64 -> I64 -> U64 -> U32 -> [IO, MVar] U32
+drain-udp-sub sfd sub rx-wire src-sa src-len now lim =
+  if eq-u32 lim 0 then 0
+  else
+    let nr = darwin-udp-recvfrom-dma sfd rx-wire 2048 src-sa src-len in
+    if gt-i32 nr 0 then
+      let _ = aeron-sub-on-datagram sub rx-wire (wrapping-i32-to-u32 nr) now in
+      wrapping-add-u32 1 (drain-udp-sub sfd sub rx-wire src-sa src-len now (wrapping-sub-u32 lim 1))
+    else 0
+
+-- Drain all queued control UDP datagrams on `pfd` into `pub`.
+drain-udp-pub: Fd -> AeronPublication -> I64 -> I64 -> I64 -> U32 -> [IO, MVar] U32
+drain-udp-pub pfd pub rx-wire src-sa src-len lim =
+  if eq-u32 lim 0 then 0
+  else
+    let nr = darwin-udp-recvfrom-dma pfd rx-wire 256 src-sa src-len in
+    if gt-i32 nr 0 then
+      let _ = aeron-pub-on-control pub rx-wire (wrapping-i32-to-u32 nr) in
+      wrapping-add-u32 1 (drain-udp-pub pfd pub rx-wire src-sa src-len (wrapping-sub-u32 lim 1))
+    else 0
+
+-- Send up to `lim` outbound frames from `pub` directly over live loopback UDP (zero-copy from `tx.tx-frame-addr`!).
+send-udp-pub: Fd -> I64 -> AeronPublication -> U64 -> U32 -> [IO, MVar] U32
+send-udp-pub pfd dst-sub pub now lim =
+  if eq-u32 lim 0 then 0
+  else
+    let r = aeron-pub-poll-tx pub 0 0 now in
+    if eq-u32 r.tx-len 0 then 0
+    else
+      let _ns = darwin-udp-sendto-dma pfd r.tx-frame-addr r.tx-len dst-sub in
+      wrapping-add-u32 1 (send-udp-pub pfd dst-sub pub now (wrapping-sub-u32 lim 1))
+
+-- Send outbound control frames (NAK/SM) from `sub` over live loopback UDP.
+send-udp-ctrl: Fd -> I64 -> AeronSubscription -> I64 -> U64 -> U32 -> [IO, MVar] U32
+send-udp-ctrl sfd dst-pub sub ctrl-buf now lim =
+  if eq-u32 lim 0 then 0
+  else
+    let c = aeron-sub-poll-control sub ctrl-buf 256 now in
+    if eq-u32 c.ctrl-len 0 then 0
+    else
+      let _ns = darwin-udp-sendto-dma sfd ctrl-buf c.ctrl-len dst-pub in
+      wrapping-add-u32 1 (send-udp-ctrl sfd dst-pub sub ctrl-buf now (wrapping-sub-u32 lim 1))
+
+-- Drive 200 variable-size messages (crossing multiple 8 KiB term rotations + fragmentation)
+-- over live macOS loopback UDP sockets with kqueue readiness polling!
+live-udp-loop: DarwinReactor -> Fd -> Fd -> AeronPublication -> AeronSubscription -> I64
+  -> U32 -> U32 -> U32 -> U32 -> [IO, MVar] I32
+live-udp-loop rx pfd sfd pub sub slab offered delivered total budget =
+  if ge-u32 delivered total then 0
+  else if eq-u32 budget 0 then 40
+  else
+    -- Slab offsets:
+    --   +0    : tx payload (2048B)
+    --   +2048 : rx payload (2048B)
+    --   +4096 : rx wire (2048B)
+    --   +6144 : ctrl wire (256B)
+    --   +6400 : dst-sub sockaddr (16B)
+    --   +6432 : dst-pub sockaddr (16B)
+    --   +6464 : src sockaddr (16B)
+    --   +6496 : src-len (4B)
+    --   +6656 : cqe-buf (256B)
+    let tx-pl = slab in
+    let rx-pl = wrapping-add-i64 slab 2048 in
+    let rx-wire = wrapping-add-i64 slab 4096 in
+    let ctrl-wire = wrapping-add-i64 slab 6144 in
+    let dst-sub = wrapping-add-i64 slab 6400 in
+    let dst-pub = wrapping-add-i64 slab 6432 in
+    let src-sa = wrapping-add-i64 slab 6464 in
+    let src-len = wrapping-add-i64 slab 6496 in
+    let cqe-buf = wrapping-add-i64 slab 6656 in
+    let now = darwin-clock-monotonic-ns () in
+    let _pc = drain-udp-pub pfd pub rx-wire src-sa src-len 16 in
+    let next-off = (if lt-u32 offered total then
+        let mlen = wrapping-add-u32 48 (rem-u32 (wrapping-mul-u32 offered 137) 640) in
+        let _f = fill-live tx-pl offered 0 mlen in
+        let pos = aeron-pub-offer pub tx-pl mlen in
+        if ge-i64 pos 0 then wrapping-add-u32 offered 1 else offered
+      else offered) in
+    let _st = send-udp-pub pfd dst-sub pub now 16 in
+    let _sr = drain-udp-sub sfd sub rx-wire src-sa src-len now 32 in
+    let pol = aeron-sub-poll sub rx-pl 2048 in
+    let next-del = (if eq-u8 pol.poll-ok 1 then
+        let exp-len = wrapping-add-u32 48 (rem-u32 (wrapping-mul-u32 delivered 137) 640) in
+        if ne-u32 pol.poll-len exp-len then 0xFFFFFFFF
+        else if not (verify-live rx-pl delivered 0 exp-len) then 0xFFFFFFFF
+        else wrapping-add-u32 delivered 1
+      else delivered) in
+    if eq-u32 next-del 0xFFFFFFFF then 41
+    else
+      let _sc = send-udp-ctrl sfd dst-pub sub ctrl-wire now 8 in
+      let _pl = if eq-u32 next-del delivered then darwin-reactor-poll rx 1000000 cqe-buf 16 else 0 in
+      live-udp-loop rx pfd sfd pub sub slab next-off next-del total (wrapping-sub-u32 budget 1)
+
+test-live-darwin-udp: I64 -> [IO, MVar] I32
+test-live-darwin-udp slab =
+  case darwin-reactor-new 128 of
+    Err _ -> 1
+    Ok rx ->
+      case darwin-udp-bind-reuseport 0 of
+        Err _ ->
+          let _ = darwin-reactor-destroy rx in 2
+        Ok (pfd, pport) ->
+          case darwin-udp-bind-reuseport 0 of
+            Err _ ->
+              let _ = darwin-close-fd pfd in
+              let _ = darwin-reactor-destroy rx in 3
+            Ok (sfd, sport) ->
+              let dst-sub = wrapping-add-i64 slab 6400 in
+              let dst-pub = wrapping-add-i64 slab 6432 in
+              let cqe-buf = wrapping-add-i64 slab 6656 in
+              let _sa1 = darwin-sockaddr-write-dma dst-sub ipv4-loopback sport in
+              let _sa2 = darwin-sockaddr-write-dma dst-pub ipv4-loopback pport in
+              let _a1 = darwin-reactor-arm-read rx pfd (io-token-pack op-code-recv-msg 1 1) in
+              let _a2 = darwin-reactor-arm-read rx sfd (io-token-pack op-code-recv-msg 1 2) in
+              let _p0 = darwin-reactor-poll rx 0 cqe-buf 16 in
+              let now0 = darwin-clock-monotonic-ns () in
+              let pub = aeron-pub-new 5050 2 1 8192 512 4096 1 0 now0 in
+              let sub = aeron-sub-new 5050 2 1 8192 4096 8080 1 now0 in
+              let _t1 = aeron-sub-set-nak-timers sub 200000 2000000 in
+              let _t2 = aeron-sub-set-sm-interval sub 2000000 in
+              let _t3 = aeron-pub-set-heartbeat-interval pub 2000000 in
+              let rc = live-udp-loop rx pfd sfd pub sub slab 0 0 200 20000 in
+              let rots = aeron-pub-term-rotations pub in
+              let deliv = aeron-sub-msgs-delivered sub in
+              let _dp = aeron-pub-destroy pub in
+              let _ds = aeron-sub-destroy sub in
+              let _c1 = darwin-close-fd sfd in
+              let _c2 = darwin-close-fd pfd in
+              let _dr = darwin-reactor-destroy rx in
+              if ne-i32 rc 0 then rc
+              else if ne-u64 deliv 200 || lt-u32 rots 5 then 42
+              else 0
+
+-- Steady-state 50,000-message #[no-alloc] hot loop exercising:
+--   aeron-pub-offer -> aeron-pub-poll-tx (zero-copy!) -> aeron-sub-on-datagram ->
+--   aeron-sub-poll -> aeron-sub-poll-control (SM) -> aeron-pub-on-control
+-- across > 70 term rotations with 0 heap allocations and 0 atomic RC ops!
+#[no-alloc]
+drain-tx-hot: AeronPublication -> AeronSubscription -> U64 -> U32 -> [MVar] U32
+drain-tx-hot pub sub now lim =
+  if eq-u32 lim 0 then 0
+  else
+    let r = aeron-pub-poll-tx pub 0 0 now in
+    if eq-u32 r.tx-len 0 then 0
+    else
+      let _rx = aeron-sub-on-datagram sub r.tx-frame-addr r.tx-len now in
+      wrapping-add-u32 1 (drain-tx-hot pub sub now (wrapping-sub-u32 lim 1))
+
+#[no-alloc]
+hot-fifty-k-loop: AeronPublication -> AeronSubscription -> I64 -> I64 -> I64 -> U32 -> U32 -> U64 -> [MVar] U64
+hot-fifty-k-loop pub sub tx-pl rx-pl ctrl-buf iter limit ok-cnt =
+  if ge-u32 iter limit then ok-cnt
+  else
+    let now = wrapping-mul-u64 (u32-to-u64 iter) 1000 in
+    let _w = raw-store-u64 tx-pl (u32-to-u64 iter) in
+    let _w2 = raw-store-u64 (wrapping-add-i64 tx-pl 8) (bit-xor-u64 (u32-to-u64 iter) 0xA5A55A5A12345678) in
+    let pos = aeron-pub-offer pub tx-pl 64 in
+    let _tx = drain-tx-hot pub sub now 4 in
+    let pol = aeron-sub-poll sub rx-pl 256 in
+    let ctrl = aeron-sub-poll-control sub ctrl-buf 256 now in
+    let _pc = if gt-u32 ctrl.ctrl-len 0 then aeron-pub-on-control pub ctrl-buf ctrl.ctrl-len else 0 in
+    let match-ok = (if ge-i64 pos 0 then
+        if eq-u8 pol.poll-ok 1 then
+          if eq-u32 pol.poll-len 64 then eq-u64 (raw-load-u64 rx-pl) (u32-to-u64 iter)
+          else eq-u32 0 1
+        else eq-u32 0 1
+      else eq-u32 0 1) in
+    let next-ok = if match-ok then wrapping-add-u64 ok-cnt 1 else ok-cnt in
+    hot-fifty-k-loop pub sub tx-pl rx-pl ctrl-buf (wrapping-add-u32 iter 1) limit next-ok
+
+test-fifty-k-zero-alloc: I64 -> [IO, MVar] I32
+test-fifty-k-zero-alloc slab =
+  let tx-pl = slab in
+  let rx-pl = wrapping-add-i64 slab 2048 in
+  let ctrl-buf = wrapping-add-i64 slab 4096 in
+  let pub = aeron-pub-new 999 1 0 65536 1408 32768 1 0 0 in
+  let sub = aeron-sub-new 999 1 0 65536 32768 12345 1 0 in
+  -- Complete initial SETUP + SM outside hot loop
+  let _tx0 = drain-tx-hot pub sub 0 4 in
+  let c0 = aeron-sub-poll-control sub ctrl-buf 256 0 in
+  let _pc0 = if gt-u32 c0.ctrl-len 0 then aeron-pub-on-control pub ctrl-buf c0.ctrl-len else 0 in
+  -- Reset thread counters right before 50,000 steady-state cycles!
+  let _rst = engine-thread-counters-reset () in
+  let ok-cnt = hot-fifty-k-loop pub sub tx-pl rx-pl ctrl-buf 0 50000 0 in
+  let allocs = engine-thread-alloc-count () in
+  let atomic-rcs = engine-thread-atomic-rc-count () in
+  let rots = aeron-pub-term-rotations pub in
+  let _dp = aeron-pub-destroy pub in
+  let _ds = aeron-sub-destroy sub in
+  if ne-u64 ok-cnt 50000 then 50
+  else if ne-u64 allocs 0 then 51
+  else if ne-u64 atomic-rcs 0 then 52
+  else if lt-u32 rots 50 then 53
+  else 0
+
+main: [IO, MVar] Int
+main =
+  let dma = engine-dma-alloc 16384 4096 in
+  if eq-u64 dma 0 then 99
+  else
+    let slab = wrapping-u64-to-i64 dma in
+    let r1 = test-live-darwin-udp slab in
+    let r2 = if eq-i32 r1 0 then test-fifty-k-zero-alloc slab else r1 in
+    let _f = engine-dma-free dma 16384 in
+    int-from-i64 (i32-to-i64 r2)

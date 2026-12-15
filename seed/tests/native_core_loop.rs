@@ -1,3 +1,5 @@
+mod common;
+
 #[path = "common/numeric_provider.rs"]
 mod numeric_provider;
 
@@ -11,14 +13,9 @@ use cinch::prim_verify::{Policy, VerificationStatus, VerifierEngine};
 use cinch::source_carriers::CheckedSourceProgram;
 
 const CONTROL_MODULE: &str = "import data/bool\nimport data/bytes\nimport prim/machine\nimport data/nat\nimport prim/atomic\n";
-const LOOP: &str = r#"
-  induction-control: I64 -> U32 -> U32 -> [MVar] Unit
-  induction-control pointer left secret =
-    if eq-u32 left 0 then () else
-      let old = raw-load-u8 pointer in
-      let _ = raw-store-u8 pointer (bit-xor-u8 old (wrapping-u32-to-u8 secret)) in
-      induction-control (wrapping-add-i64 pointer 1) (wrapping-sub-u32 left 1) (rotate-right-u32 secret 8)
-"#;
+fn loop_src() -> &'static str {
+    common::cinch_corpus::source("native_core_loop", "loop")
+}
 
 fn proof_thread(run: impl FnOnce() + Send) {
     std::thread::scope(|scope| {
@@ -44,26 +41,7 @@ fn checked(extra: &str) -> CheckedSourceProgram {
 // The original complete SDK consumers below and in wire.rs remain separate.
 fn checked_tiny_raw_loop(body: &str) -> CheckedSourceProgram {
     let family = numeric_provider::family().expect("checked numeric source provider");
-    let declarations = r#"
-foreign import ccall "cinch.prim.eqU32" eq-u32: U32 -> U32 -> Bool
-foreign import ccall "cinch.prim.wrappingAddI64" wrapping-add-i64: I64 -> I64 -> I64
-foreign import ccall "cinch.prim.wrappingSubU32" wrapping-sub-u32: U32 -> U32 -> U32
-foreign import ccall "cinch.prim.rotateRightU32" rotate-right-u32: U32 -> U32 -> U32
-foreign import ccall "cinch.prim.wrappingU32ToU8" wrapping-u32-to-u8: U32 -> U8
-foreign import ccall "cinch.prim.bitXorU8" bit-xor-u8: U8 -> U8 -> U8
-prim raw-load-u8: I64 -> [MVar] U8
-  unsafe llvm {
-    %address = inttoptr i64 %0 to ptr
-    %byte = load i8, ptr %address, align 1
-    ret i8 %byte
-  }
-prim raw-store-u8: I64 -> U8 -> [MVar] Unit
-  unsafe llvm {
-    %address = inttoptr i64 %0 to ptr
-    store i8 %1, ptr %address, align 1
-    ret void
-  }
-"#;
+    let declarations = common::cinch_corpus::source("native_core_loop", "checked_tiny_raw_loop");
     let source = format!("{declarations}\n{body}");
     let user = cinch::driver::parse_source(&source, "actual-core-loop-control.cinch",
         &family.base, &family.exported_fixities).expect("complete tiny loop source");
@@ -77,7 +55,7 @@ prim raw-store-u8: I64 -> U8 -> [MVar] Unit
 #[test]
 fn actual_core_loop_entry_step_exit_frame_and_progress() {
     proof_thread(|| {
-        let source = checked_tiny_raw_loop(LOOP);
+        let source = checked_tiny_raw_loop(loop_src());
         let context = source.context();
         let goals = build_core_loop_prefix_obligations_with_context(&context, "NativeLoopControl.induction-control")
             .expect("borrowed actual loop must produce induction obligations");
@@ -98,8 +76,8 @@ fn actual_core_loop_rejects_progress_guard_and_body_mutants() {
             ("if eq-u32 left 0", "if eq-u32 left 1"),
             ("bit-xor-u8 old (wrapping-u32-to-u8 secret)", "bit-xor-u8 old 0"),
         ] {
-            assert_eq!(LOOP.matches(from).count(), 1);
-            let source = checked_tiny_raw_loop(&LOOP.replacen(from, to, 1));
+            assert_eq!(loop_src().matches(from).count(), 1);
+            let source = checked_tiny_raw_loop(&loop_src().replacen(from, to, 1));
             let context = source.context();
             let goals = build_core_loop_prefix_obligations_with_context(&context, "NativeLoopControl.induction-control")
                 .expect("mutant must still lower its actual entry/step/exit, not disappear as unsupported");
@@ -114,18 +92,7 @@ fn actual_core_loop_rejects_progress_guard_and_body_mutants() {
 #[test]
 fn actual_all_nat_clamp_handles_beyond_word_inputs_and_addition() {
     proof_thread(|| {
-        let source = checked(r#"
-  natural-clamp-all: Bytes -> Nat -> Nat -> Bool
-  natural-clamp-all bytes off count =
-    let bound = bytes-len bytes in
-    let start = if off < bound then off else bound in
-    let finish = start + count in
-    let end = if finish < bound then finish else bound in
-    start <= bound && end <= bound
-
-  natural-huge-literal: Bool
-  natural-huge-literal = (18446744073709551616 + 1) > (0: Nat)
-"#);
+        let source = checked(common::cinch_corpus::source("native_core_loop", "actual_all_nat_clamp_handles_beyond_word_inputs_and_addition"));
         let context = source.context();
         for name in ["natural-clamp-all", "natural-huge-literal"] {
             let goal = build_core_assertion_obligation_with_context(&context, &format!("NativeLoopControl.{name}"))
@@ -139,10 +106,7 @@ fn actual_all_nat_clamp_handles_beyond_word_inputs_and_addition() {
 #[test]
 fn actual_distinct_big_comparison_fails_closed_without_a_fake_countermodel() {
     proof_thread(|| {
-        let source = checked(r#"
-  natural-unsupported-order: Nat -> Nat -> Bool
-  natural-unsupported-order a b = if a < b then True else True
-"#);
+        let source = checked(common::cinch_corpus::source("native_core_loop", "actual_distinct_big_comparison_fails_closed_without_a_fake_countermodel"));
         let context = source.context();
         let error = build_core_assertion_obligation_with_context(&context,
             "NativeLoopControl.natural-unsupported-order")
@@ -154,33 +118,21 @@ fn actual_distinct_big_comparison_fails_closed_without_a_fake_countermodel() {
 #[test]
 fn actual_positional_result_preserves_checked_arithmetic_and_observation_epoch() {
     proof_thread(|| {
-        const COPY: &str = r#"
-  allocation-copy-control: Bytes -> Unit
-  allocation-copy-control src =
-    let out = bytes-new (bytes-len src + 1) in
-    let copied = bytes-copy-range out src 0 0 (bytes-len src) in
-    let terminated = bytes-set out (bytes-len src) 0 in
-    ()
-"#;
-        checked(COPY);
-        let short = COPY.replace("bytes-new (bytes-len src + 1)", "bytes-new 0");
+        fn copy_src() -> &'static str {
+    common::cinch_corpus::source("native_core_loop", "copy")
+}
+        checked(copy_src());
+        let short = copy_src().replace("bytes-new (bytes-len src + 1)", "bytes-new 0");
         let error = checked_with_edits(&short, &[]).err().expect("a too-short actual allocation cannot satisfy the copy bound");
         assert!(error.message.contains("needs `Dec` evidence"), "{error:?}");
         let nat = include_str!("../prelude/data/nat.cinch");
         let arithmetic = "(+) x y = nat-add x y";
         assert_eq!(nat.matches(arithmetic).count(), 1);
         let false_arithmetic = nat.replacen(arithmetic, "(+) x y = 0", 1);
-        let error = checked_with_edits(COPY, &[("Data/Nat.cinch", false_arithmetic)])
+        let error = checked_with_edits(copy_src(), &[("Data/Nat.cinch", false_arithmetic)])
             .err().expect("a selected false arithmetic body is not a mathematical equation");
         assert!(error.message.contains("arithmetic") || error.message.contains("needs `Dec` evidence"), "{error:?}");
-        let error = checked_with_edits(r#"
-  foreign import ccall "loop_control_mutate" control-mutate: Bytes -> [MVar] Unit
-  control-keep: (saved: I64) -> Unit -> { out: I64 | out == saved }
-  control-keep saved ignored = saved
-  control-stale: (left: Bytes) -> (right: Bytes) -> [MVar] { out: I64 | out == bytes-compare left right }
-  control-stale left right =
-    control-keep (bytes-compare left right) (control-mutate left)
-"#, &[]).err().expect("a saved argument must not acquire its observer's post-mutation reading");
+        let error = checked_with_edits(common::cinch_corpus::source("native_core_loop", "actual_positional_result_preserves_checked_arithmetic_and_observation_epoch"), &[]).err().expect("a saved argument must not acquire its observer's post-mutation reading");
         assert!(error.message.contains("needs `Dec` evidence") || error.message.contains("stale evidence"), "{error:?}");
     });
 }
@@ -188,11 +140,7 @@ fn actual_positional_result_preserves_checked_arithmetic_and_observation_epoch()
 #[test]
 fn actual_beyond_word_counterexample_has_a_real_mathematical_witness() {
     proof_thread(|| {
-        let source = checked(r#"
-  natural-big-false: Nat -> Bool
-  natural-big-false value =
-    if value > (18446744073709551615: Nat) then value == 0 else True
-"#);
+        let source = checked(common::cinch_corpus::source("native_core_loop", "actual_beyond_word_counterexample_has_a_real_mathematical_witness"));
         let context = source.context();
         let goal = build_core_assertion_obligation_with_context(&context, "NativeLoopControl.natural-big-false")
             .expect("actual arbitrary Nat producer and guarded observations");
@@ -210,23 +158,15 @@ fn actual_beyond_word_counterexample_has_a_real_mathematical_witness() {
 #[test]
 fn actual_numeric_if_join_preserves_ranges_without_escaping_private_equations() {
     proof_thread(|| {
-        const JOIN: &str = r#"
-  join-byte-read: Bool -> Bytes -> U64
-  join-byte-read choose bytes =
-    let selected = if choose && 0 < bytes-len bytes then u8-to-u64 (bytes-get-u8 bytes 0) else 0 in
-    selected
-"#;
-        checked(JOIN);
-        let out_of_range = JOIN.replace("else 0 in", "else 256 in");
+        fn join_src() -> &'static str {
+    common::cinch_corpus::source("native_core_loop", "join")
+}
+        checked(join_src());
+        let out_of_range = join_src().replace("else 0 in", "else 256 in");
         let error = checked_with_edits(&out_of_range, &[]).err()
             .expect("projecting a private equality must preserve the actual 0..255 range");
         assert!(error.message.contains("255"), "{error:?}");
-        let error = checked_with_edits(r#"
-  join-byte-no-escape: (0 < bytes-len bytes) => Bool -> (bytes: Bytes) -> { out: U64 | out == u8-to-u64 (bytes-get-u8 bytes 0) }
-  join-byte-no-escape choose bytes =
-    let selected = if choose then u8-to-u64 (bytes-get-u8 bytes 0) else 0 in
-    selected
-"#, &[]).err().expect("the false branch cannot inherit the true branch's saved byte equation");
+        let error = checked_with_edits(common::cinch_corpus::source("native_core_loop", "actual_numeric_if_join_preserves_ranges_without_escaping_private_equations"), &[]).err().expect("the false branch cannot inherit the true branch's saved byte equation");
         assert!(error.message.contains("needs `Dec` evidence"), "{error:?}");
     });
 }
@@ -234,16 +174,11 @@ fn actual_numeric_if_join_preserves_ranges_without_escaping_private_equations() 
 #[test]
 fn actual_checked_result_uses_saved_postcondition_and_parent_natural_domain() {
     proof_thread(|| {
-        const RESULT: &str = r#"
-  keep-natural-result: (value: Nat) -> { out: Nat | out == value }
-  keep-natural-result value = value
-  forward-natural-result: (start: Nat) -> (advance: Nat) -> { out: Nat | start <= out }
-  forward-natural-result start advance =
-    let shifted = start + advance in
-    keep-natural-result shifted
-"#;
-        checked(RESULT);
-        let false_result = RESULT.replace("{ out: Nat | start <= out }", "{ out: Nat | start + advance + 1 <= out }");
+        fn result_src() -> &'static str {
+    common::cinch_corpus::source("native_core_loop", "result")
+}
+        checked(result_src());
+        let false_result = result_src().replace("{ out: Nat | start <= out }", "{ out: Nat | start + advance + 1 <= out }");
         let error = checked_with_edits(&false_result, &[]).err()
             .expect("saving an actual result must not strengthen its checked postcondition");
         assert!(error.message.contains("needs `Dec` evidence") || error.message.contains("disproved"), "{error:?}");
@@ -253,17 +188,11 @@ fn actual_checked_result_uses_saved_postcondition_and_parent_natural_domain() {
 #[test]
 fn actual_immutable_result_retains_only_its_checked_reading_identity() {
     proof_thread(|| {
-        const READING: &str = r#"
-  immutable-range-reading: Bool -> Nat -> (bound: Nat) -> { out: Nat | out <= bound }
-  immutable-range-reading choose value bound =
-    if choose && value < bound then value else bound
-  immutable-reading-result: (choose: Bool) -> (value: Nat) -> (bound: Nat) -> { out: Nat | out == immutable-range-reading choose value bound }
-  immutable-reading-result choose value bound =
-    let selected = immutable-range-reading choose value bound in
-    selected
-"#;
-        checked(READING);
-        let stronger = READING.replace(
+        fn reading_src() -> &'static str {
+    common::cinch_corpus::source("native_core_loop", "reading")
+}
+        checked(reading_src());
+        let stronger = reading_src().replace(
             "out == immutable-range-reading choose value bound",
             "out == (immutable-range-reading choose value bound) + 1");
         assert!(checked_with_edits(&stronger, &[]).is_err(),
@@ -297,19 +226,7 @@ fn with_native_runtime(source: CheckedSourceProgram, output_name: &str) -> Check
 #[test]
 fn actual_owned_bytes_call_consumes_same_journal_local_induction() {
     proof_thread(|| {
-        let source = checked(r#"
-  import engine/simd/mask
-  owned-prefix-roundtrip: U8 -> U8 -> U64 -> U64 -> U32 -> U32 -> Nat -> Bool
-  owned-prefix-roundtrip first second off count key phase watch =
-    let bytes = bytes-new 2 in
-    let _ = bytes-set-u8 bytes 0 first in
-    let _ = bytes-set-u8 bytes 1 second in
-    let before = if watch < 2 then bytes-get-u8 bytes watch else 0 in
-    let _ = ws-mask-bytes-in-place-at-phase bytes off count key phase in
-    let _ = ws-mask-bytes-in-place-at-phase bytes off count key phase in
-    let after = if watch < 2 then bytes-get-u8 bytes watch else 0 in
-    eq-u8 before after
-"#);
+        let source = checked(common::cinch_corpus::source("native_core_loop", "actual_owned_bytes_call_consumes_same_journal_local_induction"));
         let source = with_native_runtime(source, "native-loop-scoped-runtime");
         let goal = build_core_assertion_obligation_with_context(&source.context(),
             "NativeLoopControl.owned-prefix-roundtrip").expect("actual closed producer and caller journal");
@@ -321,31 +238,7 @@ fn actual_owned_bytes_call_consumes_same_journal_local_induction() {
 #[test]
 fn actual_tiny_owned_bytes_private_induction() {
     proof_thread(|| {
-        let source = checked_tiny_raw_loop(r#"
-  foreign import ccall "cinch.runtime.bytesLen" control-len: Bytes -> InRange 0 9223372036854775807 Nat
-  foreign import ccall "cinch.runtime.bytesLenI64" control-len-i64: (bytes: Bytes) -> { r: I64 | 0 <= r && r == control-len bytes }
-  foreign import ccall "cinch.runtime.bytesNew" control-new: (n: Nat) -> { out: Bytes | control-len out == n }
-  foreign import ccall "cinch.runtime.bytesGetU8At" control-get: (0 <= index, index < control-len-i64 bytes) => (bytes: Bytes) -> (index: I64) -> U8
-  foreign import ccall "cinch.runtime.bytesSetU8At" control-set: (0 <= index, index < control-len-i64 bytes) => (bytes: Bytes) -> (index: I64) -> U8 -> Unit
-  foreign import ccall "cinch.prim.leI64" control-le: I64 -> I64 -> Bool
-  foreign import ccall "cinch.prim.ltI64" control-lt: I64 -> I64 -> Bool
-  foreign import ccall "cinch.prim.eqU8" control-eq: U8 -> U8 -> Bool
-  induction-owned: (end == control-len bytes) => (bytes: Bytes) -> I64 -> (end: Nat) -> U32 -> Unit
-  induction-owned bytes index end key =
-    if control-le 0 index then
-      if control-lt index (control-len-i64 bytes) then
-        let byte = bit-xor-u8 (control-get bytes index) (wrapping-u32-to-u8 key) in
-        let _ = control-set bytes index byte in
-        induction-owned bytes (wrapping-add-i64 index 1) end (rotate-right-u32 key 8)
-      else ()
-    else ()
-  owned-control-root: U32 -> Bool
-  owned-control-root key =
-    let bytes = control-new 2 in
-    let _ = induction-owned bytes 0 2 key in
-    let _ = induction-owned bytes 0 2 key in
-    control-eq (control-get bytes 0) 0
-"#);
+        let source = checked_tiny_raw_loop(common::cinch_corpus::source("native_core_loop", "actual_tiny_owned_bytes_private_induction"));
         let source = with_native_runtime(source, "native-loop-tiny-scoped-runtime");
         let goal = build_core_assertion_obligation_with_context(&source.context(),
             "NativeLoopControl.owned-control-root").expect("real tiny checked owned caller");

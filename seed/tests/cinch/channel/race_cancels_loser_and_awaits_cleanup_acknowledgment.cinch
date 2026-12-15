@@ -1,0 +1,24 @@
+
+import effect/channel
+
+-- Losing branch loops until cancellation arrives, then sends `99` on
+-- `cleanup-ch` before returning. `race` MUST NOT return until `99` has
+-- already been sent (cleanup acknowledged)!
+#[diverges]
+slow-with-cleanup: forall r. Channel Nat -> [IO r, Cancel r, Channel] Nat
+slow-with-cleanup cleanup-ch = case pollCancel () of
+  True -> case channel-send cleanup-ch 99 of
+    _ -> 0
+  False -> case ioSleep 5 of
+    _ -> slow-with-cleanup cleanup-ch
+
+#[diverges]
+main: [Async r, IO r, Cancel r, Channel] Int
+main = do
+  cleanup-ch <- channel-new (1: U64)
+  winner <- race (\() -> (42: Nat)) (\() -> slow-with-cleanup cleanup-ch)
+  -- Non-blocking check immediately after `race` returns: cleanup MUST already be done!
+  cleaned <- channel-try-recv cleanup-ch
+  pure (case (winner, cleaned) of
+    (SelectFirst 42, Ok 99) -> 0
+    _ -> 1)

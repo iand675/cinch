@@ -1,0 +1,21 @@
+
+import data/hash
+import data/hash-map
+import data/bytes
+
+key: Bytes
+key = bytes-from-list (Cons 4 (Cons 2 Nil))
+
+table: HashMap Bytes Nat
+table = hash-map-insert key 7 hash-map-empty
+
+hlookup-is: Bytes -> Nat -> HashMap Bytes Nat -> Bool
+hlookup-is k v m = case hash-map-lookup k m of
+  None -> False
+  Some w -> w == v
+
+main: Int
+main =
+  if hlookup-is key 7 table then
+    (if hash-map-size table == 1 then 0 else 2)
+  else 1

@@ -1,0 +1,12 @@
+module Library
+  export outer
+  macro inner: Syntax -> Code Int
+  macro inner arg = [| $(arg) |]
+  macro outer: Syntax -> Code Int
+  macro outer ignored = inner!(pure 42)
+module main
+  import Library (outer)
+  pure: Int -> Int
+  pure ignored = 1
+  main: Int
+  main = outer!(0)

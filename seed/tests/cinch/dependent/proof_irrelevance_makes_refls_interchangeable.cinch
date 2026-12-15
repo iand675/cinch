@@ -1,0 +1,11 @@
+
+proof p1: Eq 3 3
+p1 = refl
+proof p2: Eq 3 3
+p2 = refl
+
+use: Eq 3 3 -> Nat -> Nat
+use h x = x + 1
+
+main: Int
+main = if use p1 1 == use p2 1 then 0 else 1

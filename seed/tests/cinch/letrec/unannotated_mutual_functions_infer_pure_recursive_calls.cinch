@@ -1,0 +1,9 @@
+
+main: Int
+main =
+  letrec
+    ev: Nat -> Bool -> List Bool
+    od: Nat -> Bool -> List Bool
+    ev = \k x -> if k == 0 then Nil else Cons x (od (k - 1) x)
+    od = \k x -> if k == 0 then Nil else ev (k - 1) x
+  in case ev 3 True of Nil -> 1; _ -> 0

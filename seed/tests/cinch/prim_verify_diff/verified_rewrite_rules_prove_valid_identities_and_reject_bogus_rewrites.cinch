@@ -1,0 +1,16 @@
+
+rewrite xor-cancel forall (x: U32) (y: U32). where
+  match (bit-xor-u32 (bit-xor-u32 x y) y)
+  replace x
+  justify verify
+
+rewrite double-shift forall (x: U32). where
+  match (wrapping-add-u32 x x)
+  replace (wrapping-shl-u32 x 1)
+  justify verify
+
+main: Int
+main =
+  let a = bit-xor-u32 (bit-xor-u32 123 456) 456 in
+  let b = wrapping-add-u32 21 21 in
+  if a == 123 && b == 42 then 0 else 1

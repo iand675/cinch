@@ -1,0 +1,32 @@
+  xs: List Int
+  xs = Cons 1 (Cons 2 (Cons 3 Nil))
+
+  big: List Int
+  big = Cons 3 (Cons 1 (Cons 2 Nil))
+
+  check1: Int
+  check1 = if same-list (fold-map (\y -> Cons y Nil) xs) xs then 0 else 1
+
+  check2: Int
+  check2 = if sum xs == 6 then 0 else 2
+
+  check3: Int
+  check3 = if sum (Nil: List Int) == 0 then 0 else 4
+
+  check4: Int
+  check4 = if product xs == 6 then 0 else 8
+
+  check5: Int
+  check5 = if product (Nil: List Int) == 1 then 0 else 16
+
+  check6: Int
+  check6 = if concat (Cons "ab" (Cons "cd" Nil)) == "abcd" then 0 else 32
+
+  check7: Int
+  check7 = if same-list-nat (concat (Cons (Cons 1 (Cons 2 Nil)) (Cons (Cons 3 Nil) Nil))) (Cons 1 (Cons 2 (Cons 3 Nil))) then 0 else 64
+
+  check8: Int
+  check8 = if same-option (maximum big) (Some 3) then 0 else 128
+
+  main: Int
+  main = check1 + check2 + check3 + check4 + check5 + check6 + check7 + check8

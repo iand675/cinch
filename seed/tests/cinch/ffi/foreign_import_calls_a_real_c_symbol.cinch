@@ -1,0 +1,11 @@
+
+#[diverges]
+foreign import ccall "fix_add3" add3: I64 -> I64 -> I64 -> [Foreign Fix, IO] I64
+foreign import ccall "fix_neg" neg: CInt -> [Foreign Fix, Fail] CInt
+
+#[diverges]
+main: [Foreign Fix, IO, Fail] Int
+main =
+  let s = add3 1000000000 2000000000 3000000000 in
+  let n = neg 7 in
+  if s == 6000000000 then if n == 14 then 0 else 1 else 2

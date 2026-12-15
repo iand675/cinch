@@ -1,0 +1,26 @@
+
+import data/wide
+
+main: Int
+main =
+  let big = wrapping-mul-u128 18446744073709551616 18446744073709551616 in
+  let sq = wrapping-mul-u128 18446744073709551617 18446744073709551617 in
+  if eq-u128 big 0 then
+    (if eq-u128 sq 36893488147419103233 then
+      (if eq-i128 (wrapping-add-i128 max-bound-i128 1) min-bound-i128 then
+        (if eq-i128 (saturating-add-i128 max-bound-i128 1) max-bound-i128 then
+          (if eq-u128 (saturating-sub-u128 0 1) 0 then
+            (if eq-i128 (saturating-mul-i128 max-bound-i128 (-2)) min-bound-i128 then
+              (if eq-i128 (saturating-neg-i128 min-bound-i128) max-bound-i128 then
+                (if lt-i128 (-1) 0 then
+                  (if gt-u128 max-bound-u128 0 then
+                    (if eq-u128 (bit-not-u128 0) max-bound-u128 then 0 else 10)
+                  else 9)
+                else 8)
+              else 7)
+            else 6)
+          else 5)
+        else 4)
+      else 3)
+    else 2)
+  else 1

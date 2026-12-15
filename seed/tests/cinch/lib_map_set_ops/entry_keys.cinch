@@ -1,0 +1,6 @@
+
+  entry-keys: List (Nat, Nat) -> List Nat
+  entry-keys es = case es of
+    Nil -> Nil
+    Cons e rest -> case e of
+      (k, _) -> Cons k (entry-keys rest)

@@ -1,0 +1,12 @@
+stage family: Declarations
+stage family = quoteDecls where {
+  foreign import ccall "cinch_syntax_scale" helper: I64 -> [Foreign Syntax] I64;
+  apply: I64 -> [Foreign Syntax] I64;
+  apply value = helper value }
+generate do
+  emit (Syntax.renameDeclarations (sym-to-name 'apply) (sym-to-name 'first)
+    (Syntax.renameDeclarations (sym-to-name 'helper) (sym-to-name 'native-first) family))
+  emit (Syntax.renameDeclarations (sym-to-name 'apply) (sym-to-name 'second)
+    (Syntax.renameDeclarations (sym-to-name 'helper) (sym-to-name 'native-second) family))
+main: [Foreign Syntax] Int
+main = if first 21 == 42 && second 21 == 42 then 42 else 0

@@ -1,0 +1,19 @@
+addp: (Int, Int) -> Int
+addp p = case p of
+  (a, b) -> a + b
+
+add: Int -> Int -> Int
+add a b = a + b
+
+main: Int
+main =
+  let p = (1: Int, 2: Int) in
+  let c1 = if fst p == 1 then 0 else 1 in
+  let c2 = if snd p == 2 then 0 else 2 in
+  let c3 = if fst (swap p) == 2 then 0 else 4 in
+  let c4 = if snd (swap p) == 1 then 0 else 8 in
+  let c5 = if curry addp 3 4 == addp (3, 4) then 0 else 16 in
+  let c6 = if uncurry add (3, 4) == add 3 4 then 0 else 32 in
+  let c7 = if uncurry (curry addp) (5, 6) == addp (5, 6) then 0 else 64 in
+  let c8 = if curry (uncurry add) 7 8 == add 7 8 then 0 else 128 in
+  c1 + c2 + c3 + c4 + c5 + c6 + c7 + c8

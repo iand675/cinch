@@ -1,0 +1,8 @@
+
+import data/wide
+
+probe: U128 -> U128 -> { r: U128 | r <= 170141183460469231731687303715884105727 }
+probe x y = if x < y then y else 0
+
+main: Int
+main = 0

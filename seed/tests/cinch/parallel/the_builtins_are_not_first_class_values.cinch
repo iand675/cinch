@@ -1,0 +1,8 @@
+
+import data/array
+
+alias: forall a b. (a -> b) -> List a -> List b
+alias = parMap
+
+main: Int
+main = 0

@@ -1,0 +1,77 @@
+import data/array/compute
+import data/array/nd
+import data/core
+import data/list
+import data/machine
+import data/nat
+import data/sing
+
+data Layout
+  | RowMajor: Layout
+  | ColMajor: Layout
+
+-- Direct singleton-lifted calls to promoted functions — NO `sDimsAppend` or `sDimsProduct`!
+combine-and-measure: forall (s1: List Nat) (s2: List Nat).
+  Sing s1 -> Sing s2 -> (Sing (dims-append s1 s2), Sing (dims-product (dims-append s1 s2)))
+combine-and-measure a b =
+  let combined = dims-append a b
+      total    = dims-product combined
+  in (combined, total)
+
+-- Direct singleton-lifted arithmetic & constructors (`sa + sb`, `Cons sa rest`)!
+add-sings: forall (m: Nat) (n: Nat). Sing m -> Sing n -> Sing (m + n)
+add-sings a b = a + b
+
+cons-sing: forall (h: Nat) (t: List Nat). Sing h -> Sing t -> Sing (Cons h t)
+cons-sing h t = Cons h t
+
+same-sings: forall (x: List Nat). Sing x -> Sing x -> Bool
+same-sings a b = from-sing (dims-product a) == from-sing (dims-product b)
+
+-- Runtime dynamic shapes bridged into type-level shapes via zero-copy `with-sing` + `sing-eq` + `Refl`!
+-- Also validates `sing-eq` on user `data Layout` WITHOUT an `Eq` instance!
+check-dynamic: List Nat -> List Nat -> Layout -> Layout -> Bool
+check-dynamic sh1 sh2 l1 l2 =
+  with-sing sh1 (\s1 ->
+    with-sing sh2 (\s2 ->
+      let (comb, prod) = combine-and-measure s1 s2
+          eq-sh = case sing-eq s1 s2 of
+            Some Refl ->
+              -- Inside `Some Refl`, the existential shapes of `s1` and `s2` are refined equal,
+              -- so `dims-append s1 s2` and `dims-append s1 s1` unify at the SAME `Sing x`!
+              same-sings (dims-append s1 s2) (dims-append s1 s1)
+            None -> False
+          eq-l = with-sing l1 (\sl1 ->
+            with-sing l2 (\sl2 ->
+              case sing-eq sl1 sl2 of
+                Some Refl -> True
+                None -> False))
+      in eq-sh && eq-l && from-sing prod == 36 && dims-rank (from-sing comb) == 4))
+
+-- Use `sing-eq` + `Refl` to unify two `NDView` shapes and run a real `nd-dot-f32`!
+safe-dot: forall (s1: List Nat) (s2: List Nat).
+  Sing s1 -> Sing s2 -> NDView s1 F32 -> NDView s2 F32 -> Option F32
+safe-dot k1 k2 v1 v2 = case sing-eq k1 k2 of
+  Some Refl -> Some (nd-dot-f32 v1 v2 FloatExactTree)
+  None -> None
+
+main: Int
+main =
+  let ok-dyn = check-dynamic [2, 3] [2, 3] RowMajor RowMajor
+      diff-l = check-dynamic [2, 3] [2, 3] RowMajor ColMajor
+      sum-s  = add-sings (sing: Sing 10) (sing: Sing 32)
+      list-s = cons-sing (sing: Sing 5) (sing: Sing [6, 7])
+      w23    = SWCons 2 (SWCons 3 SWNil)
+      v1     = nd-tabulate-f32 w23 (\i -> if i + 1 <= 1000000 then i64-to-f32 (nat-to-i64 (i + 1)) else 0.0)
+      v2     = nd-tabulate-f32 w23 (\_ -> 2.0)
+      dot-ok = case safe-dot (sing: Sing [2, 3]) (sing: Sing [2, 3]) v1 v2 of
+        Some d -> saturating-f32-to-i64 d == 42
+        None -> False
+      w32    = SWCons 3 (SWCons 2 SWNil)
+      v3     = nd-tabulate-f32 w32 (\_ -> 1.0)
+      dot-no = case safe-dot (sing: Sing [2, 3]) (sing: Sing [3, 2]) v1 v3 of
+        Some _ -> False
+        None -> True
+  in if ok-dyn && not diff-l && from-sing sum-s == 42 && dims-product (from-sing list-s) == 210 && dot-ok && dot-no
+     then 0
+     else 1

@@ -1,0 +1,25 @@
+#![profile("jpl")]
+export main
+
+-- Argument-swapping structural descent (no single column strictly decreases).
+rot: List Nat -> List Nat -> Nat
+rot xs ys = case xs of
+  Nil -> case ys of
+    Nil -> 0
+    Cons _ _ -> 1
+  Cons _ xrest -> rot ys xrest
+
+-- Guarded Nat Ackermann-style lexicographic descent (zero allocation).
+nat-lex: Nat -> Nat -> Nat
+nat-lex m n =
+  if m == 0 then n
+  else if n == 0 then nat-lex (m - 1) 1
+  else nat-lex (m - 1) (nat-lex m (n - 1))
+
+main: Int
+main = case 2 + 2 of
+  n -> case decide (n < 5) of
+    Yes _ -> case decide (n < 3) of
+      Yes _ -> 1
+      No _ -> 2
+    No _ -> 3

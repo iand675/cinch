@@ -1,0 +1,36 @@
+
+  nil: List Nat
+  nil = Nil
+
+  count-up: Nat -> Option (Nat, Nat)
+  count-up s = if s > 2 then None else Some (s, s + 1)
+
+  never: Nat -> Option (Nat, Nat)
+  never _ = None
+
+  check1: Int
+  check1 = if eq-list-nat (iterate 0 (\n -> n + 1) 0) Nil then 0 else 1
+
+  check2: Int
+  check2 = if eq-list-nat (iterate 4 (\n -> n + 1) 0) (Cons 0 (Cons 1 (Cons 2 (Cons 3 Nil)))) then 0 else 2
+
+  check3: Int
+  check3 = if eq-list-nat (cycle 0 (Cons 1 (Cons 2 Nil))) Nil then 0 else 4
+
+  check4: Int
+  check4 = if eq-list-nat (cycle 2 (Cons 1 (Cons 2 Nil))) (Cons 1 (Cons 2 (Cons 1 (Cons 2 Nil)))) then 0 else 8
+
+  check5: Int
+  check5 = if eq-list-nat (cycle 3 nil) Nil then 0 else 16
+
+  check6: Int
+  check6 = if eq-list-nat (unfold count-up 0) (Cons 0 (Cons 1 (Cons 2 Nil))) then 0 else 32
+
+  check7: Int
+  check7 = if eq-list-nat (unfold never 0) Nil then 0 else 64
+
+  check8: Int
+  check8 = if eq-list-list-nat (subsequences (Cons 1 (Cons 2 Nil))) (Cons Nil (Cons (Cons 1 Nil) (Cons (Cons 2 Nil) (Cons (Cons 1 (Cons 2 Nil)) Nil)))) then 0 else 128
+
+  main: Int
+  main = check1 + check2 + check3 + check4 + check5 + check6 + check7 + check8

@@ -1,0 +1,11 @@
+
+data Tree
+  | Leaf: Int -> Tree
+  | Node: Tree -> Tree -> Tree
+
+sumTree: Tree -> Int
+sumTree (Leaf n) = n
+sumTree (Node l r) = sumTree l + sumTree r
+
+main: Int
+main = if sumTree (Node (Leaf 1) (Node (Leaf 2) (Leaf 3))) == 6 then 0 else 1

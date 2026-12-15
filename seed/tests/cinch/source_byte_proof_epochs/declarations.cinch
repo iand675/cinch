@@ -1,0 +1,25 @@
+
+import data/bytes
+import data/machine
+
+data ByteClaim
+  | ByteClaim: (left: Bytes) -> (right: Bytes) -> Eq (bytes-compare left right) 0 -> ByteClaim
+
+data ScalarClaim
+  | ScalarClaim: (saved: I64) -> Eq saved 0 -> ScalarClaim
+
+data IdentityClaim
+  | IdentityClaim: (left: Bytes) -> (right: Bytes) -> Eq left right -> IdentityClaim
+
+proof relay: (left: Bytes) -> (right: Bytes) -> Eq (bytes-compare left right) 0 -> Eq (bytes-compare left right) 0
+relay left right h = h
+
+write-first: Bytes -> Unit
+write-first buffer =
+  if 0 < bytes-len buffer then bytes-set-u8 buffer 0 7 else ()
+
+keep-claim: (Unit -> ByteClaim) -> (Unit -> ByteClaim)
+keep-claim callback = callback
+
+main: Int
+main = 0

@@ -1,0 +1,9 @@
+
+{{STREAM}}
+  corec filter: (Int -> Bool) -> Stream Int -> Stream Int
+  corec filter p xs = if p xs.head
+    then Stream { head = xs.head, tail = delay (\() -> filter p (force xs.tail)) }
+    else filter p (force xs.tail)
+
+  main: Int
+  main = 0

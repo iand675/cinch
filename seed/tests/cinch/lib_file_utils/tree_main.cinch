@@ -1,0 +1,119 @@
+
+
+import data/bytes
+import data/path
+import data/result
+import data/string
+import effect/fs
+import effect/file-utils
+
+root: Path
+root = path-from-string __DIR__
+
+under: Path -> String -> Path
+under p n = path-join p (path-from-string n)
+
+same-bytes: Bytes -> String -> Bool
+same-bytes b s = case string-from-bytes b of
+  Some t -> t == s
+  None -> False
+
+-- mkdir-p creates the whole missing chain and is idempotent on the
+-- existing directory.
+check-mkdir-p: forall r. [IO r] Bool
+check-mkdir-p = case mkdir-p (under root "chain/a/b") of
+  Err e -> False
+  Ok _ -> case mkdir-p (under root "chain/a/b") of
+    Err e2 -> False
+    Ok _ -> case fs-metadata (under root "chain/a/b") of
+      Err e3 -> False
+      Ok m -> case file-meta-kind m of
+        FileIsDirectory -> True
+        _ -> False
+
+-- cp copies the source file's contents to the destination.
+check-cp: forall r. [IO r] Bool
+check-cp = case fs-write (under root "src.txt") (string-to-bytes "hello") of
+  Err e -> False
+  Ok _ -> case cp (under root "src.txt") (under root "copy.txt") of
+    Err e2 -> False
+    Ok _ -> case fs-read (under root "copy.txt") of
+      Err e3 -> False
+      Ok b -> same-bytes b "hello"
+
+-- mv moves the file (the source is gone, the destination holds its
+-- contents).
+check-mv: forall r. [IO r] Bool
+check-mv = case fs-write (under root "msrc.txt") (string-to-bytes "move") of
+  Err e -> False
+  Ok _ -> case mv (under root "msrc.txt") (under root "mdst.txt") of
+    Err e2 -> False
+    Ok _ -> case fs-read (under root "mdst.txt") of
+      Err e3 -> False
+      Ok b -> case same-bytes b "move" of
+        False -> False
+        True -> case fs-metadata (under root "msrc.txt") of
+          Err e4 -> case e4 of
+            NotFound -> True
+            _ -> False
+          Ok m -> False
+
+-- rm-r removes a whole subtree (directories and the file inside).
+check-rm-r: forall r. [IO r] Bool
+check-rm-r = case mkdir-p (under root "tree/x/y") of
+  Err e -> False
+  Ok _ -> case fs-write (under root "tree/x/y/f.txt") (string-to-bytes "deep") of
+    Err e2 -> False
+    Ok _ -> case rm-r (under root "tree") of
+      Err e3 -> False
+      Ok _ -> case fs-metadata (under root "tree") of
+        Err e4 -> case e4 of
+          NotFound -> True
+          _ -> False
+        Ok m -> False
+
+-- rm-r on the symlink (constructed from the RUST side) removes the
+-- link itself, never the target directory it points at.
+check-symlink: forall r. [IO r] Bool
+check-symlink = case rm-r (under root "link") of
+  Err e -> False
+  Ok _ -> case fs-metadata (under root "link") of
+    Err e2 -> case e2 of
+      NotFound -> True
+      _ -> False
+    Ok m -> False
+
+-- temp-file creates two distinct empty regular files under the
+-- platform temp directory; their texts are recorded for Rust to
+-- inspect.
+check-temp: forall r. [IO r] Bool
+check-temp = case temp-file () of
+  Err e -> False
+  Ok p1 -> case temp-file () of
+    Err e2 -> False
+    Ok p2 -> case path-to-string p1 == path-to-string p2 of
+      True -> False
+      False -> case fs-metadata p1 of
+        Err e3 -> False
+        Ok m1 -> case file-meta-kind m1 of
+          FileIsFile -> case fs-metadata p2 of
+            Err e4 -> False
+            Ok m2 -> case file-meta-kind m2 of
+              FileIsFile -> case fs-write (under root "temp-paths.txt") (string-to-bytes (string-concat (path-to-string p1) (string-concat "\n" (path-to-string p2)))) of
+                Err e5 -> False
+                Ok _ -> True
+              _ -> False
+          _ -> False
+
+checks: forall r. [IO r] Int
+checks =
+  let c1 = if check-mkdir-p () then 0 else 1 in
+  let c2 = if check-cp () then 0 else 2 in
+  let c3 = if check-mv () then 0 else 4 in
+  let c4 = if check-rm-r () then 0 else 8 in
+  let c5 = if check-symlink () then 0 else 16 in
+  let c6 = if check-temp () then 0 else 32 in
+  c1 + c2 + c3 + c4 + c5 + c6
+
+main: [IO r] Int
+main = checks

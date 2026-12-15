@@ -1,0 +1,20 @@
+
+{{EAGER_LIB}}
+  rewrite mapMap forall (f: U32 -> U32) (g: U32 -> U32) (xs: List U32). where
+    match mapL f (mapL g xs)
+    replace mapLC f g xs
+    justify OptLaws.mapPair f g xs
+
+  traceRun: Nat
+  traceRun =
+    let log = bytes-new 1 in
+    let bump m = bytes-set log 0 (nat-rem (nat-add (nat-mul (bytes-get log 0) 4) m) 256) in
+    let g x = let _q = bump 1 in wrapping-add-u32 x 2 in
+    let f x = let _p = bump 2 in wrapping-add-u32 x 1 in
+    let _v = mapL f (mapL g (Cons 1 (Cons 2 Nil))) in
+    bytes-get log 0
+
+  main: Int
+  -- Unfused order: the inner map runs to completion (1,1) then the
+  -- outer (2,2), which is 90 under the `*4 + m` accumulator.
+  main = if traceRun == 90 then 0 else 1

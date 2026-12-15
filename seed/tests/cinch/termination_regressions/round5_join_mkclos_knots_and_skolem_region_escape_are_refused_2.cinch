@@ -1,0 +1,13 @@
+
+data Wrap | Wrap (Unit -> Int)
+
+badMkClos: Int
+badMkClos =
+  letrec
+    t = Wrap (\() -> case x of Wrap g -> g ())
+    go u = case t of Wrap h -> h ()
+    x = Wrap (\() -> go ())
+  in case x of Wrap g -> g ()
+
+main: Int
+main = 0

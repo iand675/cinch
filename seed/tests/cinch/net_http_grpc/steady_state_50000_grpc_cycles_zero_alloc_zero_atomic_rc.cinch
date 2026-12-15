@@ -1,0 +1,106 @@
+
+import data/bool
+import data/bytes
+import data/machine
+import data/nat
+import data/string
+import engine/types
+import net/http/v2/frame
+import net/http/v2/stream
+import net/http/v2/conn
+import net/http/grpc
+import prim/atomic
+
+copy-str: String -> I64 -> [MVar] U32
+copy-str s dst =
+  let b = string-to-bytes s in
+  let n = bytes-len b in
+  let _ = copy-bytes b 0 dst n in
+  wrapping-i64-to-u32 (nat-to-i64 n)
+
+copy-bytes: Bytes -> Nat -> I64 -> Nat -> [MVar] Unit
+copy-bytes b i dst n =
+  if i >= n then ()
+  else if i < bytes-len b then
+    let _ = raw-store-u8 (wrapping-add-i64 dst (nat-to-i64 i)) (bytes-get-u8 b i) in
+    copy-bytes b (i + 1) dst n
+  else ()
+
+-- 50,000 steady-state cycles:
+--   * 5B gRPC frame encode + decode (`grpc-frame-encode-raw` + `grpc-frame-decode-raw`)
+--   * `grpc-timeout` format + parse round-trip (`grpc-format-timeout-dma` + `grpc-parse-timeout-dma`)
+--   * Real `Net.Http.V2.Conn` stream open -> `grpc-send-response-headers` ->
+--     `grpc-send-message` -> `grpc-send-trailers` -> stream close!
+-- Every single call inside this loop is statically verified `#[no-alloc]`!
+#[no-alloc]
+hot-loop50000: H2Conn -> I64 -> I64 -> I64 -> I64 -> U32 -> U32 -> U32 -> U32
+  -> [MVar] U32
+hot-loop50000 srv rx tx msg-buf to-buf sid done limit acc =
+  if ge-u32 done limit then acc
+  else
+    -- 1. 5-byte gRPC frame encode + decode
+    let fw = grpc-frame-encode-raw tx 0 256 0 msg-buf 16 in
+    let fd = grpc-frame-decode-raw tx 0 fw.gfw-bytes-written grpc-default-max-message-size in
+    if ne-u8 fd.gfd-state grpc-decode-ok then 0
+    else
+      -- 2. grpc-timeout format + parse
+      let to-len = grpc-format-timeout-dma 250000000 to-buf 0 32 in
+      let tr = grpc-parse-timeout-dma to-buf to-len in
+      if eq-u8 tr.gt-ok 0 then 0
+      else
+        -- 3. Full H2 stream open (half-closed-remote) + gRPC response headers + message + trailers!
+        let st = h2-conn-streams srv in
+        let slot = h2-stream-open st sid 65535 65535 in
+        if eq-u32 slot h2-slot-none then 0
+        else
+          let _ = h2-stream-slot-set-state st slot h2-st-half-closed-remote in
+          let w0 = grpc-send-response-headers srv sid tx 0 1024 in
+          let w1 = grpc-send-message srv sid 0 msg-buf 8 0 tx w0.wr-tx-pos 1024 in
+          let w2 = grpc-send-trailers srv sid grpc-code-ok 0 0 tx w1.wr-tx-pos 1024 in
+          if ne-u32 w2.wr-error h2-err-no-error then 0
+          else
+            -- Refill connection send window periodically so 50,000 x 13B = 650 KiB never stalls
+            let _ = (
+              if lt-i64 (h2-conn-send-window srv) 16384 then
+                let wu = h2-write-window-update-dma rx 0 64 0 65536 in
+                let _ = h2-conn-feed srv rx 0 wu tx 0 256 in
+                let _ = h2-conn-refill-budgets srv 0 1 in
+                ()
+              else ()) in
+            hot-loop50000 srv rx tx msg-buf to-buf (wrapping-add-u32 sid 2) (wrapping-add-u32 done 1) limit (wrapping-add-u32 acc 1)
+
+main: [IO, MVar] Int
+main =
+  let srv = h2-conn-new h2-role-server 32 in
+  let dma = engine-dma-alloc 16384 4096 in
+  if not (h2-conn-valid srv) || eq-u64 dma 0 then 1
+  else
+    let rx = wrapping-u64-to-i64 dma in
+    let tx = wrapping-add-i64 rx 4096 in
+    let msg-buf = wrapping-add-i64 tx 4096 in
+    let to-buf = wrapping-add-i64 msg-buf 1024 in
+    let _ = copy-str "grpc-hot-payload" msg-buf in
+    -- Complete HTTP/2 preface handshake before zero-alloc steady-state measurement
+    let plen = h2-preface-write-dma rx 0 64 in
+    let fp = h2-conn-feed srv rx 0 plen tx 0 256 in
+    if ne-u32 fp.fr-status h2-feed-ok then
+      let _ = engine-dma-free dma 16384 in
+      let _ = h2-conn-destroy srv in 2
+    else
+      let _ = engine-thread-counters-reset () in
+      let completed = hot-loop50000 srv rx tx msg-buf to-buf 1 0 50000 0 in
+      let allocs = engine-thread-alloc-count () in
+      let atomic-rcs = engine-thread-atomic-rc-count () in
+      let st = h2-conn-streams srv in
+      let active = h2-stream-table-active-count st in
+      let opened = h2-stream-table-total-opened st in
+      let closed = h2-stream-table-total-closed st in
+      let _ = engine-dma-free dma 16384 in
+      let _ = h2-conn-destroy srv in
+      if ne-u32 completed 50000 then 10
+      else if ne-u64 allocs 0 then 11
+      else if ne-u64 atomic-rcs 0 then 12
+      else if ne-u32 active 0 then 13
+      else if ne-u64 opened 50000 then 14
+      else if ne-u64 closed 50000 then 15
+      else 0

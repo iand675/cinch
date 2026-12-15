@@ -1,0 +1,4 @@
+
+{{PRODUCER}}
+  main: Int
+  main = if sumP == 48 then 0 else 1

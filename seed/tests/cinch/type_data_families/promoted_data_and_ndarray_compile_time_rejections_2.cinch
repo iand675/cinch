@@ -1,0 +1,5 @@
+import data/array/nd
+bad: NDArray [(10, Int32), (20, Int32)] -> Option (NDArray [(10, Int32), (21, Int32)])
+bad a = ndarray-reshape a (DWAxis 10 (DWAxis 21 DWEmpty))
+main: Int
+main = 0

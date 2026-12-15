@@ -16,38 +16,7 @@ fn typed_runtime_numbers_preserve_exact_values_and_reclaim_owned_words() {
         ("Main.cinch", include_str!("../../compiler/programs/Run.RuntimeIr.cinch")),
     ]);
     let producer = common::project("runtime_classes", &[
-        ("RuntimeClasses.cinch", r#"export Choose, choose, Ordered, z-first, a-last, Value, value, Echo, echo, Ops, first, second, Maker, bump, make, Use, use, Shared, duplicate, stored, observe, escape-value
-export Parcel, EmptyParcel, LoadedParcel, FlagParcel, PrivateEnvelope, PublicEnvelope
-data Parcel a
-  | EmptyParcel: Parcel a
-  | LoadedParcel: a -> Parcel a
-  | FlagParcel: Bool -> Parcel a
-data PrivateEnvelope
-  | HiddenEnvelope: Int -> PrivateEnvelope
-  | PublicEnvelope: Int -> PrivateEnvelope
-signature Choose a
-  choose: a -> Int
-signature Ordered a
-  z-first: a -> a
-  a-last: a -> a
-signature Value a
-  value: a
-signature Echo a
-  echo: a -> a
-signature Ops a
-  first: a -> a
-  second: a -> a
-signature Maker a
-  bump: a -> a
-  make: a -> a -> a
-signature Use a
-  use: (extra: Echo Int) => a -> Int
-signature Shared a
-  duplicate: a
-  stored: a
-  observe: Unit -> a
-  escape-value: Unit -> Unit -> a
-"#),
+        ("RuntimeClasses.cinch", common::cinch_corpus::source("bootstrap_runtime_ir", "typed_runtime_numbers_preserve_exact_values_and_reclaim_owned_words")),
         ("Main.cinch", "import RuntimeClasses\nmain: Int\nmain = 0\n"),
     ]);
     // These are kernel/backend tests: produce genuine checked class
@@ -93,83 +62,14 @@ signature Shared a
     let tag64 = format!("  data Tag\n{}  main: Int\n  main = case C63 of\n    C63 -> 137\n    _ -> 1\n",
         (0..64).map(|i| format!("    C{i} :: Tag\n")).collect::<String>());
     let tag65 = format!("  data Tag\n{}  main: Int\n  main = case C64 of\n    C64 -> 139\n    _ -> 1\n", (0..65).map(|i| format!("    C{i} :: Tag\n")).collect::<String>());
-    let tag70 = format!(r#"  data Tag
-{}    C69: Tag -> Tag
-  data Small
-    | Small: Int -> Small
-  apply: (Tag -> Tag) -> Tag -> Tag
-  apply f value = f value
-  build: Int -> Tag -> Tag
-  build n value = if n == 0 then value else build (n - 1) (apply C69 value)
-  count: Tag -> Int
-  count value = case value of
-    C69 rest -> 1 + count rest
-    C0 -> 0
-    _ -> -1
-  rank: Tag -> Int
-  rank value = case value of
-    C0 -> 0
-    C63 -> 63
-    C64 -> 64
-    C68 -> 68
-    _ -> 99
-  main: Int
-  main = case Small 18446744073709551616 of
-    Small n -> if n == 18446744073709551616 && count (build 12 C0) == 12 && rank C63 + rank C64 + rank C68 + rank (apply C69 C1) == 294 then 141 else 1
-"#, (0..69).map(|i| format!("    C{i} :: Tag\n")).collect::<String>());
-    let generic_tag70 = format!(r#"  data Wide a
-{}  data Token where
-    Token: Int -> Token
-  recover: forall a. a -> Wide a -> a
-  recover fallback wide = case wide of
-    C64 value -> value
-    C69 value -> value
-    _ -> fallback
-  main: Int
-  main = case recover (Token 0) (C69 (Token 18446744073709551616)) of
-    Token n -> if recover False (C64 True) && recover 0 (C69 9223372036854775808) == 9223372036854775808 && n == 18446744073709551616 then 143 else 1
-"#, (0..70).map(|i| format!("    C{i} :: a -> Wide a\n")).collect::<String>());
+    let tag70 = common::cinch_corpus::fill(&common::cinch_corpus::source("bootstrap_runtime_ir", "typed_runtime_numbers_preserve_exact_values_and_reclaim_owned_words_2"), &[("_p0", &((0..69).map(|i| format!("    C{i} :: Tag\n")).collect::<String>()).to_string())]);
+    let generic_tag70 = common::cinch_corpus::fill(&common::cinch_corpus::source("bootstrap_runtime_ir", "typed_runtime_numbers_preserve_exact_values_and_reclaim_owned_words_3"), &[("_p0", &((0..70).map(|i| format!("    C{i} :: a -> Wide a\n")).collect::<String>()).to_string())]);
     let cases = [
-        ("Nat intrinsics use owned boxed words", r#"  foreign import ccall "cinch.runtime.natAdd" nat-add: Nat -> Nat -> Nat
-  foreign import ccall "cinch.runtime.natMul" nat-mul: Nat -> Nat -> Nat
-  main: Int
-  main = let add-large = nat-add 18446744073709551616 in
-    let product = nat-mul 18446744073709551616 3 in
-    if add-large 36893488147419103232 == product && product == 55340232221128654848 then 149 else 1
-"#, 149),
+        ("Nat intrinsics use owned boxed words", common::cinch_corpus::source("bootstrap_runtime_ir", "typed_runtime_numbers_preserve_exact_values_and_reclaim_owned_words_4"), 149),
         ("higher-kinded specialization", "  identity: forall (f: Type -> Type) a. f a -> f a\n  identity x = x\n  data Wrap a\n    | Wrap: a -> Wrap a\n  main: Int\n  main = case identity (Wrap 1) of Wrap n -> n\n", 1),
-        ("fixed-index-signal-constructors", r#"  data Signal (n: Nat)
-    | Mono: Nat -> Signal 1
-    | Stereo: Nat -> Nat -> Signal 2
-  readMono: Signal 1 -> Nat
-  readMono value = case value of Mono sample -> sample
-  readStereo: Signal 2 -> Nat
-  readStereo value = case value of Stereo left right -> left + right
-  main: Int
-  main = if readMono (Mono 41) == 41 && readStereo (Stereo 20 22) == 42 then 0 else 1
-"#, 0),
-        ("fixed-index-keeps-payload-representations", r#"  data Mark (n: Nat) a
-    | Mark: a -> Mark 1 a
-  data Box
-    | Box: Int -> Box
-  payload: forall a. Mark 1 a -> a
-  payload value = case value of Mark item -> item
-  main: Int
-  main = case payload (Mark (Box 18446744073709551616)) of
-    Box number -> if payload (Mark True) && payload (Mark 18446744073709551616) == 18446744073709551616 && number == 18446744073709551616 then 0 else 1
-"#, 0),
-        ("fixed-index-first-class-constructor", r#"  data Signal (n: Nat)
-    | Mono: Nat -> Signal 1
-    | Stereo: Nat -> Nat -> Signal 2
-  make: Nat -> Signal 1
-  make = Mono
-  apply: forall a b. (a -> b) -> a -> b
-  apply function value = function value
-  readMono: Signal 1 -> Nat
-  readMono value = case value of Mono sample -> sample
-  main: Int
-  main = if readMono (apply make 42) == 42 then 0 else 1
-"#, 0),
+        ("fixed-index-signal-constructors", common::cinch_corpus::source("bootstrap_runtime_ir", "typed_runtime_numbers_preserve_exact_values_and_reclaim_owned_words_5"), 0),
+        ("fixed-index-keeps-payload-representations", common::cinch_corpus::source("bootstrap_runtime_ir", "typed_runtime_numbers_preserve_exact_values_and_reclaim_owned_words_6"), 0),
+        ("fixed-index-first-class-constructor", common::cinch_corpus::source("bootstrap_runtime_ir", "typed_runtime_numbers_preserve_exact_values_and_reclaim_owned_words_7"), 0),
         ("named-polymorphic-proof", "  take: forall (p: Prop). (h: p) -> Int\n  take h = 42\n  main: Int\n  main = case decide True of Yes h -> take h; No _ -> 1\n", 42),
         ("named-owned-prefix", "  take: (n: Int) -> (h: n > 0) -> Int\n  take n h = n\n  main: Int\n  main = let large = 18446744073709551616 in case decide (large > 0) of Yes h -> if take large h == large then 42 else 1; No _ -> 1\n", 42),
         ("named-runtime-after-proof", "  take: (h: True) -> Int -> Int\n  take h n = n\n  main: Int\n  main = case decide True of Yes h -> take h 42; No _ -> 1\n", 42),
@@ -191,163 +91,20 @@ signature Shared a
         ("runtime-decision-no", "  choose: (n: Int) -> Int\n  choose n = case decide (NonZero n) of Yes _ -> 1; No _ -> 42\n  main: Int\n  main = choose 0\n", 42),
         ("runtime-decision-forward", "  forward: (n: Int) -> Dec (NonZero n)\n  forward n = case decide (NonZero n) of Yes h -> Yes h; No h -> No h\n  choose: (n: Int) -> Int\n  choose n = case forward n of Yes _ -> 42; No _ -> 1\n  main: Int\n  main = choose 7\n", 42),
         ("runtime-decision-proof-refinement", "  type Positive = { value: Int | value > 0 }\n  choose: Int -> Int\n  choose n = case decide (n > 0) of Yes h -> let value = Positive n h in if value == n then 42 else 1; No _ -> 0\n  main: Int\n  main = choose 2\n", 42),
-        ("mixed-indexed-owned-constructor", r#"  foreign import ccall "cinch.runtime.bytesLen" extent: Bytes -> Nat
-  foreign import ccall "cinch.runtime.bytesNew" allocate: Nat -> Bytes
-  data Mark (n: Nat) a
-    | Mark: a -> Mark n a
-  make: forall a. (b: Bytes) -> a -> Mark (extent b) a
-  make b value = Mark value
-  width: forall (n: Nat) a. Mark n a -> Nat
-  width value = case value of Mark payload -> n
-  main: Int
-  main = let b = allocate 3 in if width (make b 184467440737095516160) == 3 then 231 else 1
-"#, 231),
-        ("byte-index-witness-runtime", r#"  foreign import ccall "cinch.runtime.bytesLen" extent: Bytes -> Nat
-  foreign import ccall "cinch.runtime.bytesNew" allocate: Nat -> Bytes
-  data Mark (n: Nat)
-    | Mark: Mark n
-  make: (b: Bytes) -> Mark (extent b)
-  make b = Mark
-  width: forall (n: Nat). Mark n -> Nat
-  width value = n
-  main: Int
-  main = let b = allocate 3 in if width (make b) == 3 then 225 else 1
-"#, 225),
-        ("byte-index-witness-partial", r#"  foreign import ccall "cinch.runtime.bytesLen" extent: Bytes -> Nat
-  foreign import ccall "cinch.runtime.bytesNew" allocate: Nat -> Bytes
-  data Mark (n: Nat)
-    | Mark: Mark n
-  make: (b: Bytes) -> Mark (extent b)
-  make b = Mark
-  remember: forall (n: Nat). Mark n -> Unit -> Nat
-  remember value unit = n
-  main: Int
-  main = let b = allocate 3 in let f = remember (make b) in if f () == 3 then 227 else 1
-"#, 227),
-        ("owned-index-witness-closure", r#"  data Mark (n: Nat)
-    | Mark: Mark n
-  make: (n: Nat) -> Mark n
-  make n = Mark
-  remember: forall (n: Nat). Mark n -> Unit -> Nat
-  remember value = \unit -> n
-  main: Int
-  main = let f = remember (make 184467440737095516160) in if f () == 184467440737095516160 && f () == 184467440737095516160 then 229 else 1
-"#, 229),
-        ("byte-allocation-primitive-promise", r#"  foreign import ccall "cinch.runtime.bytesLen" extent: Bytes -> Nat
-  foreign import ccall "cinch.runtime.bytesNew" allocate: (n: Nat) -> { out: Bytes | extent out == n }
-  make: (n: Nat) -> { out: Bytes | extent out == n }
-  make n = allocate n
-  main: Int
-  main = if extent (make 4) == 4 then 223 else 1
-"#, 223),
-        ("byte-primitive-get-alias", r#"  foreign import ccall "cinch.runtime.bytesNew" allocate: Nat -> Bytes
-  foreign import ccall "cinch.runtime.bytesGet" read-byte: Bytes -> Nat -> { out: Nat | 0 <= out && out <= 255 }
-  main: Int
-  main = if read-byte (allocate 1) 0 == 0 then 221 else 1
-"#, 221),
-        ("task-saturated-scoped-helper", r#"  import data/core (Result, Err, Ok)
-  #[diverges]
-  helper: forall r s. Scope r s -> [Async r, Cancel r] Result Int Nat
-  helper s = do
-    h <- spawn s (\() -> Ok 7)
-    joinAllOrCancel s h
-  #[diverges]
-  work: forall r. [Async r, Cancel r] Result Int Nat
-  work = withScope (\s -> helper s)
-  #[diverges]
-  main: [Async r, Cancel r] Int
-  main = case work () of
-    Ok n -> if n == 7 then 219 else 1
-    Err e -> 2
-"#, 219),
-        ("task-empty-scope", r#"  #[diverges]
-  empty: forall r. Int
-  empty u = withScope (\s -> 205)
-  #[diverges]
-  main: Int
-  main u = empty ()
-"#, 205),
-        ("task-single-join", r#"  import data/core (Result, Err, Ok)
-  #[diverges]
-  work: forall r. [Async r, Cancel r] Result Int Nat
-  work = withScope $ \s -> do
-    h <- spawn s (\() -> Ok 7)
-    joinAllOrCancel s h
-  #[diverges]
-  main: [Async r, Cancel r] Int
-  main = case work () of
-    Ok n -> if n == 7 then 207 else 1
-    Err e -> 2
-"#, 207),
-        ("task-pair-owned-raw", r#"  import data/core (Result, Err, Ok)
-  #[diverges]
-  work: forall r. [Async r, Cancel r] Result Int (Nat, Bool)
-  work = withScope $ \s -> do
-    h <- spawn s (\() -> Ok 18446744073709551616)
-    k <- spawn s (\() -> Ok True)
-    joinAllOrCancel s h k
-  #[diverges]
-  main: [Async r, Cancel r] Int
-  main = case work () of
-    Ok n -> if (case n of (a, b) -> a == 18446744073709551616 && b) then 209 else 1
-    Err e -> 2
-"#, 209),
-        ("task-immutable-adt-capture", r#"  import data/core (Result, Err, Ok)
-  data Box
-    | Box: Nat -> Box
-  #[diverges]
-  work: forall r. [Async r, Cancel r] Result Int Nat
-  work = let value = Box 18446744073709551616 in withScope $ \s -> do
-    h <- spawn s (\() -> case value of Box n -> Ok n)
-    joinAllOrCancel s h
-  #[diverges]
-  main: [Async r, Cancel r] Int
-  main = case work () of
-    Ok n -> if n == 18446744073709551616 then 211 else 1
-    Err e -> 2
-"#, 211),
-        ("task-nested-scopes", r#"  import data/core (Result, Err, Ok)
-  #[diverges]
-  work: forall r. [Async r, Cancel r] Result Int Nat
-  work = withScope $ \outer -> do
-    h <- spawn outer (\() -> Ok 7)
-    nested <- withScope (\inner -> do
-      k <- spawn inner (\() -> Ok True)
-      joinAllOrCancel inner k)
-    case nested of
-      Ok b -> joinAllOrCancel outer h
-      Err e -> joinAllOrCancel outer h
-  #[diverges]
-  main: [Async r, Cancel r] Int
-  main = case work () of
-    Ok n -> if n == 7 then 213 else 1
-    Err e -> 2
-"#, 213),
-        ("task-failure-cancels-sibling", r#"  import data/core (Result, Err, Ok)
-  #[diverges]
-  wait: forall r. [IO r, Cancel r] Result Int Nat
-  wait = if pollCancel () then Ok 0 else case ioSleep 0 of _ -> wait
-  #[diverges]
-  work: forall r. [Async r, IO r, Cancel r] Result Int (Nat, Nat)
-  work = withScope $ \s -> do
-    h <- spawn s (\() -> Err 17)
-    k <- spawn s (\() -> wait)
-    joinAllOrCancel s h k
-  #[diverges]
-  main: [Async r, IO r, Cancel r] Int
-  main = case work () of
-    Err e -> if e == 17 then 215 else 1
-    Ok p -> 2
-"#, 215),
-        ("task-builtin-local-shadowing", r#"  withScope: Int -> Int
-  withScope n = n + 1
-  spawn: Int -> Int -> Int
-  spawn a b = a + b
-  joinAllOrCancel: Int -> Int -> Int
-  joinAllOrCancel a b = a + b
-  main: Int
-  main = joinAllOrCancel (spawn (withScope 200) 8) 8
-"#, 217),
+        ("mixed-indexed-owned-constructor", common::cinch_corpus::source("bootstrap_runtime_ir", "typed_runtime_numbers_preserve_exact_values_and_reclaim_owned_words_8"), 231),
+        ("byte-index-witness-runtime", common::cinch_corpus::source("bootstrap_runtime_ir", "typed_runtime_numbers_preserve_exact_values_and_reclaim_owned_words_9"), 225),
+        ("byte-index-witness-partial", common::cinch_corpus::source("bootstrap_runtime_ir", "typed_runtime_numbers_preserve_exact_values_and_reclaim_owned_words_10"), 227),
+        ("owned-index-witness-closure", common::cinch_corpus::source("bootstrap_runtime_ir", "typed_runtime_numbers_preserve_exact_values_and_reclaim_owned_words_11"), 229),
+        ("byte-allocation-primitive-promise", common::cinch_corpus::source("bootstrap_runtime_ir", "typed_runtime_numbers_preserve_exact_values_and_reclaim_owned_words_12"), 223),
+        ("byte-primitive-get-alias", common::cinch_corpus::source("bootstrap_runtime_ir", "typed_runtime_numbers_preserve_exact_values_and_reclaim_owned_words_13"), 221),
+        ("task-saturated-scoped-helper", common::cinch_corpus::source("bootstrap_runtime_ir", "typed_runtime_numbers_preserve_exact_values_and_reclaim_owned_words_14"), 219),
+        ("task-empty-scope", common::cinch_corpus::source("bootstrap_runtime_ir", "typed_runtime_numbers_preserve_exact_values_and_reclaim_owned_words_15"), 205),
+        ("task-single-join", common::cinch_corpus::source("bootstrap_runtime_ir", "typed_runtime_numbers_preserve_exact_values_and_reclaim_owned_words_16"), 207),
+        ("task-pair-owned-raw", common::cinch_corpus::source("bootstrap_runtime_ir", "typed_runtime_numbers_preserve_exact_values_and_reclaim_owned_words_17"), 209),
+        ("task-immutable-adt-capture", common::cinch_corpus::source("bootstrap_runtime_ir", "typed_runtime_numbers_preserve_exact_values_and_reclaim_owned_words_18"), 211),
+        ("task-nested-scopes", common::cinch_corpus::source("bootstrap_runtime_ir", "typed_runtime_numbers_preserve_exact_values_and_reclaim_owned_words_19"), 213),
+        ("task-failure-cancels-sibling", common::cinch_corpus::source("bootstrap_runtime_ir", "typed_runtime_numbers_preserve_exact_values_and_reclaim_owned_words_20"), 215),
+        ("task-builtin-local-shadowing", common::cinch_corpus::source("bootstrap_runtime_ir", "typed_runtime_numbers_preserve_exact_values_and_reclaim_owned_words_21"), 217),
         ("direct-do-effect-order-once", "  foreign import ccall \"cinch.runtime.bytesNew\" allocate: Nat -> Bytes\n  step: forall r. Nat -> [IO r] Nat\n  step n = case ioWrite (allocate n) of _ -> n + 1\n  main: [IO r] Int\n  main unit = do\n    x <- step 1\n    y <- step x\n    if y == 3 then 193 else 1\n", 193),
         ("direct-do-polymorphic-capture", "  main: Int\n  main = do { n <- 340282366920938463463374607431768211456; let { keep ignored = n }; if keep True == n && keep (0: Int) == n then 195 else 1 }\n", 195),
         ("direct-do-polymorphic-nested-alias", "  make: Unit -> Bool -> Int\n  make unit = do { n <- 18446744073709551616; let { identity x = x; alias = identity }; \\flag -> if alias flag && alias n == n then 197 else 1 }\n  main: Int\n  main = make () True\n", 197),
@@ -456,125 +213,29 @@ signature Shared a
     std::fs::write(dir.join(format!("input-{}.source", cases.len() + 1)), "import RuntimeClasses\npackage: PrivateEnvelope\npackage = PublicEnvelope 18446744073709551616\nmain: Int\nmain = case package of PublicEnvelope n -> 0; _ -> 1\n").unwrap();
     let invalid_source_signatures = [
         // task-drop
-        r#"import data/core (Result, Err, Ok)
-#[diverges]
-bad: forall r. [Async r, Cancel r] Nat
-bad = withScope $ \s -> do
-  h <- spawn s (\() -> Ok 7)
-  0
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("bootstrap_runtime_ir", "typed_runtime_numbers_preserve_exact_values_and_reclaim_owned_words_22"),
         // task-wildcard-drop
-        r#"import data/core (Result, Err, Ok)
-#[diverges]
-bad: forall r. [Async r, Cancel r] Nat
-bad = withScope $ \s -> do
-  _ <- spawn s (\() -> Ok 7)
-  0
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("bootstrap_runtime_ir", "typed_runtime_numbers_preserve_exact_values_and_reclaim_owned_words_23"),
         // task-duplicate
-        r#"import data/core (Result, Err, Ok)
-#[diverges]
-bad: forall r. [Async r, Cancel r] Result Int (Nat, Nat)
-bad = withScope $ \s -> do
-  h <- spawn s (\() -> Ok 7)
-  joinAllOrCancel s h h
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("bootstrap_runtime_ir", "typed_runtime_numbers_preserve_exact_values_and_reclaim_owned_words_24"),
         // task-branch-drop
-        r#"import data/core (Result, Err, Ok)
-#[diverges]
-bad: forall r. [Async r, Cancel r] Result Int Nat
-bad = withScope $ \s -> do
-  h <- spawn s (\() -> Ok 7)
-  if True then joinAllOrCancel s h else Ok 0
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("bootstrap_runtime_ir", "typed_runtime_numbers_preserve_exact_values_and_reclaim_owned_words_25"),
         // task-visible-escape
-        r#"import data/core (Result, Err, Ok)
-#[diverges]
-bad: forall r. [Async r, Cancel r] Nat
-bad = withScope $ \s -> spawn s (\() -> Ok 7)
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("bootstrap_runtime_ir", "typed_runtime_numbers_preserve_exact_values_and_reclaim_owned_words_26"),
         // task-wrong-scope-join
-        r#"import data/core (Result, Err, Ok)
-#[diverges]
-bad: forall r. [Async r, Cancel r] Result Int Nat
-bad = withScope $ \outer -> do
-  h <- spawn outer (\() -> Ok 7)
-  withScope (\inner -> joinAllOrCancel inner h)
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("bootstrap_runtime_ir", "typed_runtime_numbers_preserve_exact_values_and_reclaim_owned_words_27"),
         // task-inner-capture-in-outer
-        r#"import data/core (Result, Err, Ok)
-#[diverges]
-bad: forall r. [Async r, Cancel r] Result Int Nat
-bad = withScope $ \outer -> do
-  h <- withScope (\inner -> spawn outer (\() -> do
-    k <- spawn inner (\() -> Ok 7)
-    joinAllOrCancel inner k))
-  joinAllOrCancel outer h
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("bootstrap_runtime_ir", "typed_runtime_numbers_preserve_exact_values_and_reclaim_owned_words_28"),
         // task-hidden-closure-escape
-        r#"import data/core (Result, Err, Ok)
-#[diverges]
-hide: forall r s. Scope r s -> [Async r, Cancel r] Result Int Nat
-hide s = do
-  h <- spawn s (\() -> Ok 7)
-  joinAllOrCancel s h
-#[diverges]
-bad: forall r. [Async r, Cancel r] Unit -> [Async r, Cancel r] Result Int Nat
-bad u = withScope $ \s -> hide s
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("bootstrap_runtime_ir", "typed_runtime_numbers_preserve_exact_values_and_reclaim_owned_words_29"),
         // task-mutable-bytes-capture
-        r#"import data/core (Result, Err, Ok)
-#[diverges]
-bad: forall r. [Async r, Cancel r] Result Int Bytes
-foreign import ccall "cinch.runtime.bytesNew" allocate: Nat -> Bytes
-bad = let buffer = allocate 1 in withScope $ \s -> do
-  h <- spawn s (\() -> Ok buffer)
-  joinAllOrCancel s h
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("bootstrap_runtime_ir", "typed_runtime_numbers_preserve_exact_values_and_reclaim_owned_words_30"),
         // task-spawn-missing-callback
-        r#"import data/core (Result, Err, Ok)
-#[diverges]
-bad: forall r. [Async r, Cancel r] Nat
-bad = withScope $ \s -> spawn s
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("bootstrap_runtime_ir", "typed_runtime_numbers_preserve_exact_values_and_reclaim_owned_words_31"),
         // task-join-missing-handle
-        r#"import data/core (Result, Err, Ok)
-#[diverges]
-bad: forall r. [Async r, Cancel r] Nat
-bad = withScope $ \s -> joinAllOrCancel s
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("bootstrap_runtime_ir", "typed_runtime_numbers_preserve_exact_values_and_reclaim_owned_words_32"),
         // task-wrong-body-result
-        r#"import data/core (Result, Err, Ok)
-#[diverges]
-bad: forall r. [Async r, Cancel r] Result Int Nat
-bad = withScope $ \s -> do
-  h <- spawn s (\() -> 7)
-  joinAllOrCancel s h
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("bootstrap_runtime_ir", "typed_runtime_numbers_preserve_exact_values_and_reclaim_owned_words_33"),
         "data Box\n  | Box: Int -> Box\nmain: Int\nmain = case Box 1 of\n  Box -> 0\n",
         "data Pair\n  | Pair: Int -> Bool -> Pair\nbad: Bool -> Pair\nbad = Pair True\nmain: Int\nmain = 0\n",
         "missing: Int -> Int\nmissing = 0\nmain: Int\nmain = 0\n",

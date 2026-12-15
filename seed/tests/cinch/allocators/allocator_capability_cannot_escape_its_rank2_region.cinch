@@ -1,0 +1,7 @@
+import effect/allocator
+
+main: Int
+main =
+  let leaked = with-bump-allocator (\alloc -> alloc) in
+  let _ = alloc-count leaked in
+  0

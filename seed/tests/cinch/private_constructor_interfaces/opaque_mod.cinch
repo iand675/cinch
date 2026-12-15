@@ -1,0 +1,28 @@
+import data/bytes
+export Vault, Mixed, PublicCtor, NonShare, make-vault, read-vault, make-non-share
+
+data Leaf
+  | MkLeaf: Int -> Leaf
+
+data Branch
+  | MkBranch: Leaf -> Branch
+
+data Vault
+  | MkVault: Int -> Branch -> Vault
+
+data Mixed
+  | PublicCtor: Int -> Mixed
+  | SecretCtor: Int -> Mixed
+
+data NonShare
+  | MkNonShare: Bytes -> NonShare
+
+make-vault: Int -> Vault
+make-vault n = MkVault n (MkBranch (MkLeaf n))
+
+read-vault: Vault -> Int
+read-vault v = case v of
+  MkVault a (MkBranch (MkLeaf b)) -> a + b
+
+make-non-share: Unit -> NonShare
+make-non-share _ = MkNonShare (bytes-new 0)

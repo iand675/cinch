@@ -1,0 +1,15 @@
+macro family: Name -> Name -> Name -> Declarations
+macro family tag constructor function =
+  let group = quoteDecls where
+        data Packet
+          | Wrap: Int -> Packet
+        inspect: Packet -> Int
+        inspect packet = case packet of
+          Wrap value -> if value == 0 then 42 else inspect (Wrap (value - 1): Packet)
+  in Syntax.renameDeclarations (sym-to-name 'inspect) function
+    (Syntax.renameDeclarations (sym-to-name 'Wrap) constructor
+      (Syntax.renameDeclarations (sym-to-name 'Packet) tag group))
+generate do
+  emit (family!(Envelope, MkEnvelope, read))
+main: Int
+main = read (MkEnvelope 3)

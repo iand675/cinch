@@ -1,0 +1,10 @@
+  identity: forall a. a -> a
+  identity x = x
+  repeat-keep: forall a. a -> Int -> a
+  repeat-keep acc n = if n == 0 then acc else repeat-keep acc (n - 1)
+  sum-twos: I128 -> Int -> I128
+  sum-twos acc n = if n == 0 then acc else sum-twos (plus acc 2) (n - 1)
+  main: Int
+  main = if equal (identity 85070591730234615865843651857942052864) 85070591730234615865843651857942052864 && identity 3 == 3
+    && equal (repeat-keep (-7) 40) (-7) && repeat-keep 9 3 == 9
+    && equal (sum-twos 170141183460469231731687303715884105700 20) (-170141183460469231731687303715884105716) then 205 else 1

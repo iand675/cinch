@@ -210,35 +210,9 @@ fn run_project(name: &str, dir: &Path, main_src: &str) -> i32 {
 }
 
 /// The shared Cinch preamble: reading a fixture, comparing buffers.
-const PREAMBLE: &str = r#"
-import data/bytes
-import data/nat
-import data/option
-import data/result
-import data/path
-import data/string
-import data/machine
-import effect/fs
-import text/zlib
-
-read-bytes: forall r. String -> [IO r] Option Bytes
-read-bytes p = case fs-read (path-from-string p) of
-  Err e -> None
-  Ok b -> Some b
-
-bytes-same: Bytes -> Bytes -> Bool
-bytes-same a b = case bytes-len a == bytes-len b of
-  False -> False
-  True -> bytes-same-at a b 0
-
--- Called only once the lengths agree, so `b`'s reads share `a`'s bound.
-bytes-same-at: (bytes-len a == bytes-len b) => (a: Bytes) -> (b: Bytes) -> Nat -> Bool
-bytes-same-at a b i = case i >= bytes-len a of
-  True -> True
-  False -> case bytes-get a i == bytes-get b i of
-    True -> bytes-same-at a b (i + 1)
-    False -> False
-"#;
+fn preamble_src() -> &'static str {
+    common::cinch_corpus::source("lib_zlib", "preamble")
+}
 
 /// The `main` declaration that sums the checks (one bit per check, so a
 /// nonzero exit names the failed one).
@@ -292,7 +266,7 @@ fn failed_labels(code: i32, cases: &[Case]) -> Vec<String> {
 }
 
 fn inflate_program(checks: &[(u32, String, String)]) -> String {
-    let mut src = String::from(PREAMBLE);
+    let mut src = String::from(preamble_src());
     src.push_str(
         "\n\
          \x20 -- `bit` when inflating the stream in `bin` does not yield exactly the\n\
@@ -411,22 +385,9 @@ fn inflate_decodes_real_encoder_streams() {
 
 // ---------------------------------------------------------------- deflate
 
-const DEFLATE_CHECK: &str = r#"
-  -- `bit` when `deflate`'s stream for `plain` cannot be written to `out`
-  -- or does not inflate back to `plain`, 0 when both hold.
-  check-round: forall r. Int -> String -> String -> [IO r] Int
-  check-round bit plain out = case read-bytes plain of
-    None -> bit
-    Some b ->
-      let s = deflate b in
-      case fs-write (path-from-string out) s of
-        Err e -> bit
-        Ok _ -> case inflate s of
-          Err e -> bit
-          Ok got -> case bytes-same got b of
-            True -> 0
-            False -> bit
-"#;
+fn deflate_check_src() -> &'static str {
+    common::cinch_corpus::source("lib_zlib", "deflate_check")
+}
 
 #[test]
 fn deflate_streams_are_legal_and_decode_under_a_real_decoder() {
@@ -440,8 +401,8 @@ fn deflate_streams_are_legal_and_decode_under_a_real_decoder() {
     write_fixture(&dir, "empty.txt", b"");
     write_fixture(&dir, "one.txt", b"A");
 
-    let mut src = String::from(PREAMBLE);
-    src.push_str(DEFLATE_CHECK);
+    let mut src = String::from(preamble_src());
+    src.push_str(deflate_check_src());
     let pairs: Vec<(&str, &str)> = vec![
         ("words.txt", "out-words.z"),
         ("big.txt", "out-big.z"),
@@ -497,51 +458,9 @@ fn deflate_streams_are_legal_and_decode_under_a_real_decoder() {
 
 // ---------------------------------------------------------------- errors
 
-const ERROR_CHECKS: &str = r#"
-  -- `bit` when `inflate` does not refuse the stream in `p` with
-  -- `BadHeader`, 0 when it does.
-  check-bad-header: forall r. Int -> String -> [IO r] Int
-  check-bad-header bit p = case read-bytes p of
-    None -> bit
-    Some b -> case inflate b of
-      Ok _ -> bit
-      Err e -> case e of
-        BadHeader -> 0
-        _ -> bit
-
-  -- `bit` when `inflate` does not refuse the stream in `p` with
-  -- `BadChecksum`, 0 when it does.
-  check-bad-checksum: forall r. Int -> String -> [IO r] Int
-  check-bad-checksum bit p = case read-bytes p of
-    None -> bit
-    Some b -> case inflate b of
-      Ok _ -> bit
-      Err e -> case e of
-        BadChecksum -> 0
-        _ -> bit
-
-  -- `bit` when `inflate` does not refuse the stream in `p` with
-  -- `TruncatedStream`, 0 when it does.
-  check-truncated: forall r. Int -> String -> [IO r] Int
-  check-truncated bit p = case read-bytes p of
-    None -> bit
-    Some b -> case inflate b of
-      Ok _ -> bit
-      Err e -> case e of
-        TruncatedStream -> 0
-        _ -> bit
-
-  -- `bit` when `inflate` does not refuse the stream in `p` with
-  -- `InvalidCode`, 0 when it does.
-  check-invalid: forall r. Int -> String -> [IO r] Int
-  check-invalid bit p = case read-bytes p of
-    None -> bit
-    Some b -> case inflate b of
-      Ok _ -> bit
-      Err e -> case e of
-        InvalidCode -> 0
-        _ -> bit
-"#;
+fn error_checks_src() -> &'static str {
+    common::cinch_corpus::source("lib_zlib", "error_checks")
+}
 
 #[test]
 fn inflate_names_every_error_path() {
@@ -599,8 +518,8 @@ fn inflate_names_every_error_path() {
             format!("{check} {} {}", 1u32 << k, path_lit(&dir, name))
         })
         .collect();
-    let mut src = String::from(PREAMBLE);
-    src.push_str(ERROR_CHECKS);
+    let mut src = String::from(preamble_src());
+    src.push_str(error_checks_src());
     src.push_str(&main_body(&checks));
 
     let code = run_project("zlib-errors", &dir, &src);
@@ -619,35 +538,9 @@ fn inflate_names_every_error_path() {
 
 // ---------------------------------------------------------------- checksums
 
-const CHECKSUM_CHECKS: &str = r#"
-  -- `bit` when Adler-32 of the file in `p` is not `want`, 0 when it is.
-  check-adler-file: forall r. Int -> String -> U32 -> [IO r] Int
-  check-adler-file bit p want = case read-bytes p of
-    None -> bit
-    Some b -> case adler32 b == want of
-      True -> 0
-      False -> bit
-
-  -- `bit` when CRC-32 of the file in `p` is not `want`, 0 when it is.
-  check-crc-file: forall r. Int -> String -> U32 -> [IO r] Int
-  check-crc-file bit p want = case read-bytes p of
-    None -> bit
-    Some b -> case crc32 b == want of
-      True -> 0
-      False -> bit
-
-  -- `bit` when Adler-32 of the literal text is not `want`, 0 when it is.
-  check-adler-text: Int -> String -> U32 -> Int
-  check-adler-text bit s want = case adler32 (string-to-bytes s) == want of
-    True -> 0
-    False -> bit
-
-  -- `bit` when CRC-32 of the literal text is not `want`, 0 when it is.
-  check-crc-text: Int -> String -> U32 -> Int
-  check-crc-text bit s want = case crc32 (string-to-bytes s) == want of
-    True -> 0
-    False -> bit
-"#;
+fn checksum_checks_src() -> &'static str {
+    common::cinch_corpus::source("lib_zlib", "checksum_checks")
+}
 
 /// The published vectors, plus this test's own inputs (verified unconditionally
 /// against `deflate_oracle`).
@@ -765,8 +658,8 @@ fn checksums_match_published_vectors_and_real_checksums() {
             .enumerate()
             .map(|(k, (_, body))| body.replace("{b}", &(1u32 << k).to_string()))
             .collect();
-        let mut src = String::from(PREAMBLE);
-        src.push_str(CHECKSUM_CHECKS);
+        let mut src = String::from(preamble_src());
+        src.push_str(checksum_checks_src());
         src.push_str(&main_body(&checks));
         let code = run_project(&format!("zlib-checksums-{i}"), &dir, &src);
         for (k, (label, _)) in chunk.iter().enumerate() {
@@ -813,20 +706,8 @@ fn gzip_interoperates_with_oracle_in_both_directions() {
     let member = deflate_oracle::gzip_compress(&plain);
     write_fixture(dir, "oracle.gz", &member);
 
-    let preamble = PREAMBLE.replace("  import text/zlib", "  import text/zlib\n  import text/gzip");
-    let source = format!(r#"{preamble}
-  main: [IO r] Int
-  main = case read-bytes {plain_path} of
-    Some plain -> case read-bytes {compressed_path} of
-      Some member -> case gzip-decode member of
-        Ok decoded -> if not (bytes-same decoded plain) then 2
-          else case fs-write (path-from-string {encoded_path}) (gzip-encode plain) of
-            Ok _ -> 0
-            Err _ -> 1
-        Err _ -> 3
-      None -> 4
-    None -> 5
-"#, plain_path=path_lit(dir, "input"), compressed_path=path_lit(dir, "oracle.gz"), encoded_path=path_lit(dir, "cinch.gz"));
+    let preamble = preamble_src().replace("  import text/zlib", "  import text/zlib\n  import text/gzip");
+    let source = common::cinch_corpus::fill(&common::cinch_corpus::source("lib_zlib", "gzip_interoperates_with_oracle_in_both_directions"), &[("preamble", &(preamble).to_string()), ("plain_path", &(path_lit(dir, "input")).to_string()), ("compressed_path", &(path_lit(dir, "oracle.gz")).to_string()), ("encoded_path", &(path_lit(dir, "cinch.gz")).to_string())]);
     assert_eq!(run_project("gzip interoperability", dir, &source), 0);
     let encoded = std::fs::read(dir.join("cinch.gz")).expect("read cinch.gz");
     let output = deflate_oracle::gzip_decompress(&encoded).expect("oracle gzip_decompress");
@@ -840,15 +721,8 @@ fn gzip_run_encoder_matches_independent_decoder_and_selects_smaller_blocks() {
     gzip_sources(dir);
     let runs: Vec<u8> = (0..=300).flat_map(|n| std::iter::repeat_n(n as u8, n)).collect();
     let varied = boundary_bytes();
-    let preamble = PREAMBLE.replace("  import text/zlib", "  import text/zlib\n  import text/gzip");
-    let helper = r#"
-  encode-file: forall r. String -> String -> [IO r] Int
-  encode-file from dest = case read-bytes from of
-    None -> 1
-    Some bytes -> case fs-write (path-from-string dest) (gzip-encode-rle bytes) of
-      Ok _ -> 0
-      Err _ -> 2
-"#;
+    let preamble = preamble_src().replace("  import text/zlib", "  import text/zlib\n  import text/gzip");
+    let helper = common::cinch_corpus::source("lib_zlib", "gzip_run_encoder_matches_independent_decoder_and_selects_smaller_blocks");
     let cases = [("empty", &[][..]), ("runs", runs.as_slice()), ("varied", varied.as_slice())];
     let mut checks = Vec::new();
     for (name, input) in cases {
@@ -879,73 +753,8 @@ fn deflate_compresses_and_supports_levels_and_stored() {
     write_fixture(&dir, "words.txt", &words);
     write_fixture(&dir, "rep.txt", &rep);
 
-    let preamble = PREAMBLE.replace("  import text/zlib", "  import text/flate\n  import text/zlib");
-    let body = format!(
-        r#"{preamble}
-  write-ok: forall r. String -> Bytes -> [IO r] Bool
-  write-ok p b = case fs-write (path-from-string p) b of
-    Ok _ -> True
-    Err _ -> False
-
-  round-zlib: Bytes -> Bytes -> Bool
-  round-zlib plain stream = case inflate stream of
-    Ok got -> bytes-same got plain
-    Err _ -> False
-
-  round-raw: Bytes -> Bytes -> Bool
-  round-raw plain stream = case inflate-raw-at stream 0 of
-    Ok (got, used) -> bytes-same got plain && used == bytes-len stream
-    Err _ -> False
-
-  main: [IO r] Int
-  main unit = case read-bytes {words_p} of
-      None -> 1
-      Some words -> case read-bytes {rep_p} of
-        None -> 2
-        Some rep ->
-          let z-def = deflate words in
-          let z-best = deflate-level FlateBestCompression words in
-          let z-fast = deflate-level FlateBestSpeed words in
-          let z-l3 = deflate-level (FlateLevel 3) words in
-          let z-huff = deflate-level FlateHuffmanOnly words in
-          let z-nocomp = deflate-level FlateNoCompression words in
-          let z-bad = deflate-level (FlateLevel 99) words in
-          let z-stored = deflate-stored words in
-          let z-rep = deflate rep in
-          let r-def = deflate-raw words in
-          let r-best = deflate-raw-level FlateBestCompression words in
-          let r-stored = deflate-raw-stored words in
-          let ok-rt = round-zlib words z-def && round-zlib words z-best && round-zlib words z-fast && round-zlib words z-l3 && round-zlib words z-huff && round-zlib words z-nocomp && round-zlib words z-bad && round-zlib words z-stored && round-zlib rep z-rep && round-raw words r-def && round-raw words r-best && round-raw words r-stored in
-          let ok-ratio = bytes-len z-def < bytes-len words && bytes-len z-best < bytes-len words && bytes-len z-rep < bytes-len rep && bytes-len r-def < bytes-len words in
-          let w1 = write-ok {out_def} z-def in
-          let w2 = write-ok {out_best} z-best in
-          let w3 = write-ok {out_fast} z-fast in
-          let w4 = write-ok {out_l3} z-l3 in
-          let w5 = write-ok {out_nocomp} z-nocomp in
-          let w6 = write-ok {out_bad} z-bad in
-          let w7 = write-ok {out_stored} z-stored in
-          let w8 = write-ok {out_rep} z-rep in
-          let w9 = write-ok {out_raw} r-def in
-          let w10 = write-ok {out_raw_stored} r-stored in
-          let ok-w = w1 && w2 && w3 && w4 && w5 && w6 && w7 && w8 && w9 && w10 in
-          if not ok-rt then 3
-          else if not ok-ratio then 4
-          else if not ok-w then 5
-          else 0
-"#,
-        words_p = path_lit(&dir, "words.txt"),
-        rep_p = path_lit(&dir, "rep.txt"),
-        out_def = path_lit(&dir, "words-def.z"),
-        out_best = path_lit(&dir, "words-best.z"),
-        out_fast = path_lit(&dir, "words-fast.z"),
-        out_l3 = path_lit(&dir, "words-l3.z"),
-        out_nocomp = path_lit(&dir, "words-nocomp.z"),
-        out_bad = path_lit(&dir, "words-bad.z"),
-        out_stored = path_lit(&dir, "words-stored.z"),
-        out_rep = path_lit(&dir, "rep-def.z"),
-        out_raw = path_lit(&dir, "words-def.raw"),
-        out_raw_stored = path_lit(&dir, "words-stored.raw"),
-    );
+    let preamble = preamble_src().replace("  import text/zlib", "  import text/flate\n  import text/zlib");
+    let body = common::cinch_corpus::fill(&common::cinch_corpus::source("lib_zlib", "deflate_compresses_and_supports_levels_and_stored"), &[("preamble", &(preamble).to_string()), ("words_p", &(path_lit(&dir, "words.txt")).to_string()), ("rep_p", &(path_lit(&dir, "rep.txt")).to_string()), ("out_def", &(path_lit(&dir, "words-def.z")).to_string()), ("out_best", &(path_lit(&dir, "words-best.z")).to_string()), ("out_fast", &(path_lit(&dir, "words-fast.z")).to_string()), ("out_l3", &(path_lit(&dir, "words-l3.z")).to_string()), ("out_nocomp", &(path_lit(&dir, "words-nocomp.z")).to_string()), ("out_bad", &(path_lit(&dir, "words-bad.z")).to_string()), ("out_stored", &(path_lit(&dir, "words-stored.z")).to_string()), ("out_rep", &(path_lit(&dir, "rep-def.z")).to_string()), ("out_raw", &(path_lit(&dir, "words-def.raw")).to_string()), ("out_raw_stored", &(path_lit(&dir, "words-stored.raw")).to_string())]);
 
     assert_eq!(run_project("zlib-levels", &dir, &body), 0);
 
@@ -1006,48 +815,8 @@ fn gzip_compresses_and_supports_levels_and_stored() {
     let words = words_text();
     write_fixture(&dir, "words.txt", &words);
 
-    let preamble = PREAMBLE.replace("  import text/zlib", "  import text/flate\n  import text/zlib\n  import text/gzip");
-    let body = format!(
-        r#"{preamble}
-  write-ok: forall r. String -> Bytes -> [IO r] Bool
-  write-ok p b = case fs-write (path-from-string p) b of
-    Ok _ -> True
-    Err _ -> False
-
-  round-gz: Bytes -> Bytes -> Bool
-  round-gz plain gz = case gzip-decode gz of
-    Ok got -> bytes-same got plain
-    Err _ -> False
-
-  main: [IO r] Int
-  main unit = case read-bytes {words_p} of
-      None -> 1
-      Some words ->
-        let g-def = gzip-encode words in
-        let g-best = gzip-encode-level FlateBestCompression words in
-        let g-fast = gzip-encode-level FlateBestSpeed words in
-        let g-nocomp = gzip-encode-level FlateNoCompression words in
-        let g-stored = gzip-encode-stored words in
-        let ok-rt = round-gz words g-def && round-gz words g-best && round-gz words g-fast && round-gz words g-nocomp && round-gz words g-stored in
-        let ok-ratio = bytes-len g-def < bytes-len words && bytes-len g-best < bytes-len words in
-        let w1 = write-ok {out_def} g-def in
-        let w2 = write-ok {out_best} g-best in
-        let w3 = write-ok {out_fast} g-fast in
-        let w4 = write-ok {out_nocomp} g-nocomp in
-        let w5 = write-ok {out_stored} g-stored in
-        let ok-w = w1 && w2 && w3 && w4 && w5 in
-        if not ok-rt then 2
-        else if not ok-ratio then 3
-        else if not ok-w then 4
-        else 0
-"#,
-        words_p = path_lit(&dir, "words.txt"),
-        out_def = path_lit(&dir, "def.gz"),
-        out_best = path_lit(&dir, "best.gz"),
-        out_fast = path_lit(&dir, "fast.gz"),
-        out_nocomp = path_lit(&dir, "nocomp.gz"),
-        out_stored = path_lit(&dir, "stored.gz"),
-    );
+    let preamble = preamble_src().replace("  import text/zlib", "  import text/flate\n  import text/zlib\n  import text/gzip");
+    let body = common::cinch_corpus::fill(&common::cinch_corpus::source("lib_zlib", "gzip_compresses_and_supports_levels_and_stored"), &[("preamble", &(preamble).to_string()), ("words_p", &(path_lit(&dir, "words.txt")).to_string()), ("out_def", &(path_lit(&dir, "def.gz")).to_string()), ("out_best", &(path_lit(&dir, "best.gz")).to_string()), ("out_fast", &(path_lit(&dir, "fast.gz")).to_string()), ("out_nocomp", &(path_lit(&dir, "nocomp.gz")).to_string()), ("out_stored", &(path_lit(&dir, "stored.gz")).to_string())]);
 
     assert_eq!(run_project("gzip-levels", &dir, &body), 0);
 

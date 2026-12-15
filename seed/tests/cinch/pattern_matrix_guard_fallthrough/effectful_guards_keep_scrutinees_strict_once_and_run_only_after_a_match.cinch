@@ -1,0 +1,12 @@
+
+write-false: forall r. Mut r Nat -> Bool
+write-false cell = let written = refSet cell 1 in False
+pick: forall r. Mut r Nat -> Bool -> Int
+pick cell flag = case (flag, copyOut cell) of
+  (True, _) | write-false cell -> 0
+  (_, 0) -> 1
+  _ -> 2
+exercise: forall r. Mut r Nat -> Int
+exercise cell = let first = pick cell False in let before = copyOut cell in let second = pick cell True in let after = copyOut cell in if first == 1 && before == 0 && second == 1 && after == 1 then 0 else 1
+main: Int
+main = exercise (mutBorrow 0)

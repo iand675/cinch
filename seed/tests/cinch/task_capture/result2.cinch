@@ -1,0 +1,9 @@
+
+work: Nat -> [Async r, IO r, Cancel r] Result Int Nat
+work count = withScope $ \s -> do
+  h <- spawn s (make count)
+  joinAllOrCancel s h
+make: forall e. Concurrent e => Nat -> [] ( [..e] Result Int Nat)
+make n = Ok (n + 1)
+main: Int
+main = 0

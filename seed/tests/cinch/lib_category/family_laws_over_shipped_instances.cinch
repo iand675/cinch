@@ -1,0 +1,77 @@
+check-list: Int
+check-list =
+  let v = Cons (1: Int) (Cons 2 Nil) in
+  if functor-identity v then
+    if functor-composition (\x -> x * 2) (\x -> x + 1) v then
+      if applicative-homomorphism (\x -> x + 1) (5: Int) (Nil: List Int) then
+        if monad-left-identity (4: Int) (\x -> Cons (x + 3) Nil) then
+          if monad-right-identity v then
+            if monad-associativity v (\x -> Cons (x + 1) Nil) (\y -> Cons (y * 5) Nil) then
+              if monad-join-associativity (Cons (Cons (Cons (1: Int) Nil) Nil) Nil) then 0 else 64
+            else 32
+          else 16
+        else 8
+      else 4
+    else 2
+  else 1
+
+check-option: Int
+check-option =
+  let v = Some (1: Int) in
+  if functor-identity v then
+    if functor-composition (\x -> x * 2) (\x -> x + 1) v then
+      if applicative-homomorphism (\x -> x + 1) (5: Int) (None: Option Int) then
+        if monad-left-identity (4: Int) (\x -> Some (x + 3)) then
+          if monad-right-identity v then
+            if monad-associativity v (\x -> Some (x + 1)) (\y -> Some (y * 5)) then
+              if monad-join-associativity (Some (Some (Some (1: Int)))) then 0 else 64
+            else 32
+          else 16
+        else 8
+      else 4
+    else 2
+  else 1
+
+check-result: Int
+check-result =
+  let v = Ok (1: Int): Result Int Int in
+  if functor-identity v then
+    if functor-composition (\x -> x * 2) (\x -> x + 1) v then
+      if applicative-homomorphism (\x -> x + 1) (5: Int) (Ok 0: Result Int Int) then
+        if monad-left-identity (4: Int) (\x -> Ok (x + 3): Result Int Int) then
+          if monad-right-identity v then
+            if monad-associativity v (\x -> Ok (x + 1): Result Int Int) (\y -> Ok (y * 5): Result Int Int) then
+              if monad-join-associativity (Ok (Ok (Ok (1: Int))): Result Int (Result Int (Result Int Int))) then 0 else 64
+            else 32
+          else 16
+        else 8
+      else 4
+    else 2
+  else 1
+
+check-const: Int
+check-const =
+  let c = (Const 11: Const Int Int) in
+  if functor-identity c then
+    if functor-composition (\x -> x * 2) (\x -> x + 1) c then 0 else 2
+  else 1
+
+check-operators: Int
+check-operators =
+  let xs = (Cons (1: Int) (Cons 2 Nil)) in
+  let ys = (Cons (11: Int) (Cons 12 Nil)) in
+  let a = if same-list ((<$>) (\x -> x + 10) xs) ys then 0 else 1 in
+  let b = if same-list (lift-a2 (\x y -> x + y) xs (Cons (10: Int) Nil)) (Cons 11 (Cons 12 Nil)) then 0 else 2 in
+  let c = if same-list ((<*>) (Cons (\x -> x + 10) Nil) xs) ys then 0 else 4 in
+  a + b + c
+
+check-alternative: Int
+check-alternative =
+  let a = if same-option ((<|>) (empty: Option Int) (Some (1: Int))) (Some (1: Int)) then 0 else 1 in
+  let b = if same-option ((<|>) (Some (2: Int)) (Some (1: Int))) (Some (2: Int)) then 0 else 2 in
+  let c = if same-list ((<|>) (empty: List Int) (Cons (1: Int) Nil)) (Cons (1: Int) Nil) then 0 else 4 in
+  let d = if same-list ((<|>) (Cons (1: Int) Nil) (Cons (2: Int) Nil)) (Cons 1 (Cons 2 Nil)) then 0 else 8 in
+  a + b + c + d
+
+main: Int
+main = check-list + check-option + check-result + check-const + check-operators + check-alternative

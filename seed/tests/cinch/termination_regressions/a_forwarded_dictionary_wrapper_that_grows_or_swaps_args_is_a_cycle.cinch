@@ -1,0 +1,15 @@
+
+data Peano | Pz | Ps Peano
+signature Run a
+  run: a -> Peano -> Int
+leaf: Run a => a -> Peano -> Int
+leaf x p = run x p
+forward-grow: Run a => a -> Peano -> Int
+forward-grow x p = leaf x (Ps p)
+data T | T0: T
+instance Run_T: Run T
+  run t p = case p of
+    Pz -> 0
+    Ps q -> forward-grow t q
+main: Int
+main = run T0 (Ps Pz)

@@ -1,0 +1,6 @@
+-- expect: refuse "i + 1"
+walk: (i < bytes-len b) => (b: Bytes) -> (i: Nat) -> Nat
+walk b i = bytes-get b i + walk b (i + 1)
+
+main: Int
+main = 0

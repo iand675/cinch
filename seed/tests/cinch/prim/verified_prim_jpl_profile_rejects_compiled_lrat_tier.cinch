@@ -1,0 +1,19 @@
+
+#[profile("jpl")]
+module Main
+
+spec id-spec: U32 -> U32
+id-spec x = x
+
+prim id-u32: U32 -> U32 spec id-spec
+  llvm {
+    ret i32 %0
+  } justify verify-compiled-lrat
+
+main: Int
+main = case 2 + 2 of
+  n -> case decide (n < 5) of
+    Yes _ -> case decide (n < 3) of
+      Yes _ -> 1
+      No _ -> if id-u32 7 == 7 then 0 else 1
+    No _ -> 1

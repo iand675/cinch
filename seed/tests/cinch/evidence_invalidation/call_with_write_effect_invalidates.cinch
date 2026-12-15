@@ -1,0 +1,14 @@
+-- expect: refuse "stale evidence" "invalidated by the write"
+writer: forall region. (io: Io region) => Nat -> [IO region] Nat
+writer n = n
+
+prog: forall region. (io: Io region) => Mut region Nat -> [IO region] Option (Fin 5)
+prog m =
+  case decide (copyOut m < 5) of
+    Yes bound ->
+      let u = writer 7 in
+      Some (Fin (copyOut m) bound)
+    No _ -> None
+
+main: Int
+main = 0

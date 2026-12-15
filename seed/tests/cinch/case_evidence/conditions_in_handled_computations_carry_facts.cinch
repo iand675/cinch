@@ -1,0 +1,8 @@
+
+  effect Poke
+    poke: [Poke] Nat
+
+  probe: Nat -> Nat
+  probe x = handle (if x < 5 then small x + poke () else poke) with (handler Poke
+    return v -> v
+    poke u resume k -> k 10)

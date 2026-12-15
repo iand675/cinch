@@ -1,0 +1,14 @@
+
+import text/json/aeson
+
+export Point, Shape, Circle, Rect
+
+#[json(field_label = "snake_case")]
+data Point = { coord-x: Int, coord-y: Int }
+  deriving (Generic, Eq, Show, ToJSON, FromJSON)
+
+#[json(sum = "object_with_single_field")]
+data Shape
+  | Circle: Int -> Shape
+  | Rect: Point -> Point -> Shape
+  deriving (Generic, Eq, Show, ToJSON, FromJSON)

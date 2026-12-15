@@ -1,0 +1,5 @@
+
+bad: (x: F64) -> (y: F64) -> { v: F64 | v == x } -> { r: F64 | r == y }
+bad x y value = value
+main: Int
+main = 0

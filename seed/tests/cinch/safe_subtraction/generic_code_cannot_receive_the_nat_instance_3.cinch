@@ -1,0 +1,6 @@
+-- expect: refuse "instance `Sub_Nat`" "applied directly"
+apply: (Nat -> Nat -> Nat) -> Nat
+apply f = f 3 5
+
+main: Int
+main = if apply (-) == 0 then 0 else 1

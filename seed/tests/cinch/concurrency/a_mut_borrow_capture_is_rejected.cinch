@@ -1,0 +1,9 @@
+
+readMut: forall g. Mut g Nat -> Nat
+readMut m = copyOut m
+
+#[diverges]
+bad: forall r g. Mut g Nat -> [Async r, Cancel r] Result LoadError Nat
+bad m = withScope $ \s -> do
+  h <- spawn s (\() -> Ok (readMut m))
+  joinAllOrCancel s h

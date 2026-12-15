@@ -1,0 +1,16 @@
+
+{{STREAM_PRELUDE}}
+
+  corec proof shift-from: (n: Nat) -> Bisim (map (\x -> x + 1) (from n)) (from (n + 1))
+  corec proof shift-from n = Bisim {
+    head = refl,
+    tail = delay (\() -> shift-from (n + 1))
+  }
+
+  use-verified: (xs: Stream Nat) -> (ys: Stream Nat) -> Bisim xs ys -> Nat
+  use-verified xs ys _ = xs.head + ys.head
+
+  main: Int
+  main =
+    let r = use-verified (map (\x -> x + 1) (from 4)) (from 5) (shift-from 4) in
+    if r == 10 then 0 else 1

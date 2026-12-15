@@ -1,0 +1,50 @@
+
+.text
+.p2align 2
+.globl clean_leaf_arm64_elf
+.type clean_leaf_arm64_elf, @function
+clean_leaf_arm64_elf:
+    stp x29, x30, [sp, #-16]!
+    str q0, [x0, #16]
+    ldr q1, [x1, #32]
+    stp q2, q3, [x2, #32]
+    ldp d4, d5, [x3, #16]
+    add x0, x0, x1
+    ldp x29, x30, [sp], #16
+    ret
+.size clean_leaf_arm64_elf, .-clean_leaf_arm64_elf
+
+.p2align 2
+.globl spilling_arm64_elf
+.type spilling_arm64_elf, @function
+spilling_arm64_elf:
+    stp x29, x30, [sp, #-80]!
+    str q0, [sp, #16]
+    stp q8, q9, [sp, #32]
+    str d8, [sp, #8]
+    ldr q0, [sp, #16]
+    str x19, [sp, #64]
+    ldr x19, [sp, #64]
+    bl helper
+    ldp x29, x30, [sp], #80
+    ret
+.Lconst_pool:
+    .quad 0x1122334455667788
+.size spilling_arm64_elf, .-spilling_arm64_elf
+
+.p2align 2
+.globl unsized_arm64_elf
+unsized_arm64_elf:
+    stp x29, x30, [sp, #-32]!
+    add x0, x0, #1
+.Lmid:
+    str q1, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+.p2align 2
+.globl "MyMod.hot-fn.shared0"
+.type "MyMod.hot-fn.shared0", @function
+"MyMod.hot-fn.shared0":
+    ret
+.size "MyMod.hot-fn.shared0", .-"MyMod.hot-fn.shared0"

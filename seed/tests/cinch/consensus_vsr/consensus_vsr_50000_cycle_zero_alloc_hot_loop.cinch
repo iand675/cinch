@@ -1,0 +1,71 @@
+
+import data/bool
+import data/machine
+import engine/types
+import prim/atomic
+import consensus/vsr/protocol
+import consensus/vsr/replica
+
+-- One full 3-node Prepare -> PrepareOk -> Commit replication cycle (`#[no-alloc]`)!
+#[no-alloc]
+drain-hot-one: VsrReplica -> VsrReplica -> VsrReplica -> VsrReplica -> I64 -> U64 -> U32 -> [MVar] Unit
+drain-hot-one src r0 r1 r2 wire tick lim =
+  if eq-u32 lim 0 then ()
+  else
+    let m = vsr-replica-poll-outbox src wire 256 in
+    if eq-u8 m.out-ok 0 then ()
+    else
+      let _d = (
+        if eq-u32 m.out-dest 0 then vsr-replica-on-msg r0 wire m.out-len tick
+        else if eq-u32 m.out-dest 1 then vsr-replica-on-msg r1 wire m.out-len tick
+        else vsr-replica-on-msg r2 wire m.out-len tick) in
+      drain-hot-one src r0 r1 r2 wire tick (wrapping-sub-u32 lim 1)
+
+#[no-alloc]
+hot-cycle-loop: VsrReplica -> VsrReplica -> VsrReplica -> I64 -> I64 -> U32 -> U32 -> [MVar] U32
+hot-cycle-loop r0 r1 r2 wire cmd i total =
+  if ge-u32 i total then i
+  else
+    let tick = u32-to-u64 (wrapping-add-u32 i 1) in
+    let _w = raw-store-u64 cmd tick in
+    let op = vsr-replica-on-client-op r0 cmd 8 in
+    -- 1. Primary sends Prepare to r1 & r2 -> r1 & r2 emit PrepareOk
+    let _p0 = drain-hot-one r0 r0 r1 r2 wire tick 4 in
+    -- 2. r1 & r2 send PrepareOk to r0 -> r0 reaches quorum and emits Commit
+    let _p1 = drain-hot-one r1 r0 r1 r2 wire tick 4 in
+    let _p2 = drain-hot-one r2 r0 r1 r2 wire tick 4 in
+    -- 3. Primary sends Commit to r1 & r2
+    let _p3 = drain-hot-one r0 r0 r1 r2 wire tick 4 in
+    if ne-u64 (vsr-replica-commit-num r0) op then 0
+    else if ne-u64 (vsr-replica-commit-num r1) op then 0
+    else if ne-u64 (vsr-replica-commit-num r2) op then 0
+    else hot-cycle-loop r0 r1 r2 wire cmd (wrapping-add-u32 i 1) total
+
+main: forall (r: Region). [IO, IO r, MVar] Int
+main =
+  let dma = engine-dma-alloc 4096 4096 in
+  if eq-u64 dma 0 then 99
+  else
+    let wire = wrapping-u64-to-i64 dma in
+    let cmd = wrapping-add-i64 wire 1024 in
+    let r0 = vsr-replica-new 0 3 7 64 in
+    let r1 = vsr-replica-new 1 3 7 64 in
+    let r2 = vsr-replica-new 2 3 7 64 in
+    -- Warm up 1 cycle, then reset per-thread alloc & atomic RC telemetry counters!
+    let _wu = hot-cycle-loop r0 r1 r2 wire cmd 0 1 in
+    let _rst = engine-thread-counters-reset () in
+    let done = hot-cycle-loop r0 r1 r2 wire cmd 0 50000 in
+    let allocs = engine-thread-alloc-count () in
+    let atomic-rc = engine-thread-atomic-rc-count () in
+    let c0 = vsr-replica-commit-num r0 in
+    let c1 = vsr-replica-commit-num r1 in
+    let c2 = vsr-replica-commit-num r2 in
+    let _x0 = vsr-replica-destroy r0 in
+    let _x1 = vsr-replica-destroy r1 in
+    let _x2 = vsr-replica-destroy r2 in
+    let _fd = engine-dma-free dma 4096 in
+    if ne-u32 done 50000 then 1
+    else if ne-u64 allocs 0 then 2
+    else if ne-u64 atomic-rc 0 then 3
+    else if ne-u64 c0 50001 || ne-u64 c1 50001 || ne-u64 c2 50001 then 4
+    else 0

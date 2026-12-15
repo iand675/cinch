@@ -1,0 +1,7 @@
+
+#[no-alloc]
+buf: Bytes
+buf = [1, 2]
+
+main: Int
+main = 0

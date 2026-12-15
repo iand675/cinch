@@ -1,0 +1,14 @@
+
+  main: Int
+  main =
+    let e = coverage-new in
+    let one = coverage-hit "s" e in
+    let many = coverage-hit "s" (coverage-hit "s" (coverage-hit "t" (coverage-hit "t" (coverage-hit "t" e)))) in
+    let mixed = coverage-merge one many in
+    let k1 = if coverage-total e == total-of (coverage-counts e) then 0 else 1 in
+    let k2 = if coverage-total one == total-of (coverage-counts one) then 0 else 2 in
+    let k3 = if coverage-total many == total-of (coverage-counts many) then 0 else 4 in
+    let k4 = if coverage-total mixed == total-of (coverage-counts mixed) then 0 else 8 in
+    let k5 = if coverage-total many == 5 then 0 else 16 in
+    let k6 = if coverage-total mixed == 6 then 0 else 32 in
+    k1 + k2 + k3 + k4 + k5 + k6

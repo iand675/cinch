@@ -1,0 +1,11 @@
+type Pos = { x: Nat | x > 0 }
+type Big = { x: Nat | x > 0 && x > 10 }
+
+promote: Pos -> Big
+promote p = narrow p to Big with (by todo "assumed big")
+
+main: Int
+main =
+  let p = Pos 42 (by decide) in
+  let b = promote p in
+  if unrefine b == 42 then 0 else 1

@@ -1,0 +1,21 @@
+{{HELPERS}}
+  double: Nat -> Nat
+  double x = x + x
+
+  sq: Nat -> Nat
+  sq x = x * x
+
+  affine-mix: Int -> Int -> Int
+  affine-mix a b = 2 * a + b
+
+  proof double-add: (a: Nat) -> (b: Nat) -> double (a + b) == double a + double b
+  double-add a b = by grind
+
+  proof sq-binom: (a: Nat) -> (b: Nat) -> sq (a + b) == sq a + 2 * a * b + sq b
+  sq-binom a b = by grind
+
+  proof congruence-over-unfold: (a: Nat) -> (b: Nat) -> (h: a == b) -> f (double a) == f (b + b)
+  congruence-over-unfold a b h = by grind
+
+  proof affine-combo: (a: Int) -> (b: Int) -> affine-mix (a + 1) (2 * b) == 2 * (a + b) + 2
+  affine-combo a b = by grind

@@ -1,0 +1,13 @@
+
+export PtrPair
+
+#[repr(C, value)]
+data PtrPair = {
+  p: RawPtr U8,
+  n: Usize,
+  d: Isize,
+  tag: U32,
+
+}
+main: Unit -> Int
+main _ = 0

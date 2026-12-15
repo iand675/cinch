@@ -1,0 +1,3 @@
+
+  disj: Nat -> Bool
+  disj x = x < 5 || small x == 3

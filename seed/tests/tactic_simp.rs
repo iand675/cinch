@@ -26,266 +26,27 @@ fn refuses(body: &str, needle: &str) {
 
 #[test]
 fn algebraic_identities_cancellation_and_ac_normalization() {
-    checks(r#"
-  proof add-zero-r: (x: Nat) -> Eq (x + 0) x
-  add-zero-r x = by simp
-
-  proof add-zero-l: (x: Nat) -> Eq (0 + x) x
-  add-zero-l x = by simp
-
-  proof sub-zero: (x: Int) -> Eq (x - 0) x
-  sub-zero x = by simp
-
-  proof sub-self: (x: Int) -> Eq (x - x) 0
-  sub-self x = by simp
-
-  proof add-sub-cancel-r: (x: Int) -> (y: Int) -> Eq ((x + y) - y) x
-  add-sub-cancel-r x y = by simp
-
-  proof add-sub-cancel-l: (x: Int) -> (y: Int) -> Eq ((y + x) - y) x
-  add-sub-cancel-l x y = by simp
-
-  proof sub-add-cancel: (x: Int) -> (y: Int) -> Eq ((x - y) + y) x
-  sub-add-cancel x y = by simp
-
-  proof mul-one-r: (x: Nat) -> Eq (x * 1) x
-  mul-one-r x = by simp
-
-  proof mul-one-l: (x: Nat) -> Eq (1 * x) x
-  mul-one-l x = by simp
-
-  proof mul-zero-r: (x: Nat) -> Eq (x * 0) 0
-  mul-zero-r x = by simp
-
-  proof mul-zero-l: (x: Nat) -> Eq (0 * x) 0
-  mul-zero-l x = by simp
-
-  proof const-fold-add: (x: Nat) -> Eq ((x + 2) + 3) (x + 5)
-  const-fold-add x = by simp
-
-  proof add-comm: (x: Nat) -> (y: Nat) -> Eq (x + y) (y + x)
-  add-comm x y = by simp
-
-  proof add-assoc: (a: Nat) -> (b: Nat) -> (c: Nat) -> Eq (a + (b + c)) ((a + b) + c)
-  add-assoc a b c = by simp
-
-  proof distrib-const: (x: Nat) -> Eq (2 * (x + 1)) (2 * x + 2)
-  distrib-const x = by simp
-
-  proof mul-comm: (x: Nat) -> (y: Nat) -> Eq (x * y) (y * x)
-  mul-comm x y = by simp
-
-  proof mul-assoc: (a: Nat) -> (b: Nat) -> (c: Nat) -> Eq (a * (b * c)) ((a * b) * c)
-  mul-assoc a b c = by simp
-
-  proof double-as-add: (x: Nat) -> Eq (x + x) (2 * x)
-  double-as-add x = by simp
-
-  proof ground-cmp: (2 + 3 <= 6) && (3 * 4 > 11) && (10 - 4 == 6)
-  ground-cmp = by simp
-
-  proof offset-cmp: (x: Nat) -> x + 2 < x + 5
-  offset-cmp x = by simp
-"#);
+    checks(common::cinch_corpus::source("tactic_simp", "algebraic_identities_cancellation_and_ac_normalization"));
 }
 
 #[test]
 fn boolean_propositional_comparison_and_demorgan_laws() {
-    checks(r#"
-  proof not-false: Not False
-  not-false = by simp
-
-  proof not-not-true: Not (Not True)
-  not-not-true = by simp
-
-  proof double-neg: forall (p: Prop). (hp: p) -> Not (Not p)
-  double-neg hp = by simp
-
-  proof and-true-l: forall (p: Prop). (hp: p) -> True && p
-  and-true-l hp = by simp
-
-  proof and-true-r: forall (p: Prop). (hp: p) -> p && True
-  and-true-r hp = by simp
-
-  proof and-idem: forall (p: Prop). (hp: p) -> p && p
-  and-idem hp = by simp
-
-  proof or-true-l: forall (p: Prop). True || p
-  or-true-l = by simp
-
-  proof or-true-r: forall (p: Prop). p || True
-  or-true-r = by simp
-
-  proof or-false-l: forall (p: Prop). (hp: p) -> False || p
-  or-false-l hp = by simp
-
-  proof or-false-r: forall (p: Prop). (hp: p) -> p || False
-  or-false-r hp = by simp
-
-  proof or-idem: forall (p: Prop). (hp: p) -> p || p
-  or-idem hp = by simp
-
-  proof cmp-refl: (a: Nat) -> (a == a) && (a <= a) && (a >= a) && Not (a /= a) && Not (a < a) && Not (a > a)
-  cmp-refl a = by simp
-
-  proof neg-eq: (a: Nat) -> (b: Nat) -> (h: a /= b) -> Not (a == b)
-  neg-eq a b h = by simp
-
-  proof neg-ne: (a: Nat) -> (b: Nat) -> (h: a == b) -> Not (a /= b)
-  neg-ne a b h = by simp
-
-  proof neg-lt: (a: Nat) -> (b: Nat) -> (h: b <= a) -> Not (a < b)
-  neg-lt a b h = by simp
-
-  proof neg-le: (a: Nat) -> (b: Nat) -> (h: b < a) -> Not (a <= b)
-  neg-le a b h = by simp
-
-  proof neg-gt: (a: Nat) -> (b: Nat) -> (h: a <= b) -> Not (a > b)
-  neg-gt a b h = by simp
-
-  proof neg-ge: (a: Nat) -> (b: Nat) -> (h: a < b) -> Not (a >= b)
-  neg-ge a b h = by simp
-
-  proof neg-lt-to-ge: (a: Nat) -> (b: Nat) -> (h: Not (a < b)) -> b <= a
-  neg-lt-to-ge a b h = by simp
-
-  proof neg-ge-to-lt: (a: Nat) -> (b: Nat) -> (h: Not (a >= b)) -> a < b
-  neg-ge-to-lt a b h = by simp
-
-  proof demorgan-and: (a: Nat) -> (b: Nat) -> (c: Nat) -> (d: Nat) -> (h: a /= b) -> Not (a == b && c == d)
-  demorgan-and a b c d h = by simp
-
-  proof demorgan-or: (a: Nat) -> (b: Nat) -> (c: Nat) -> (d: Nat) -> (h1: b <= a) -> (h2: d <= c) -> Not (a < b || c < d)
-  demorgan-or a b c d h1 h2 = by simp
-
-  proof demorgan-prop: forall (p: Prop) (q: Prop). (h: Not (Not p || Not q)) -> p && q
-  demorgan-prop h = by simp
-
-  proof nonzero-ground: NonZero 5 && NonZero (2 + 3) && Not (NonZero 0)
-  nonzero-ground = by simp
-
-  proof nonzero-cancel: (x: Nat) -> Not (NonZero (x * 0))
-  nonzero-cancel x = by simp
-
-  proof nonzero-from-ne: (x: Nat) -> (h: x /= 0) -> NonZero x
-  nonzero-from-ne x h = by simp
-"#);
+    checks(common::cinch_corpus::source("tactic_simp", "boolean_propositional_comparison_and_demorgan_laws"));
 }
 
 #[test]
 fn bidirectional_oriented_equality_transitivity_and_congruence() {
-    checks(r#"
-  -- Both equality directions work inside runtime `Fin` proofs!
-  fin-forward: (a: Nat) -> (b: Nat) -> (n: Nat) -> Option (Fin n)
-  fin-forward a b n = if a == b && b < n then Some (Fin a (by simp)) else None
-
-  fin-backward: (a: Nat) -> (b: Nat) -> (n: Nat) -> Option (Fin n)
-  fin-backward a b n = if b == a && b < n then Some (Fin a (by simp)) else None
-
-  fin-backward-target: (a: Nat) -> (b: Nat) -> (n: Nat) -> Option (Fin n)
-  fin-backward-target a b n = if b == a && a < n then Some (Fin b (by simp)) else None
-
-  fin-forward-target: (a: Nat) -> (b: Nat) -> (n: Nat) -> Option (Fin n)
-  fin-forward-target a b n = if a == b && a < n then Some (Fin b (by simp)) else None
-
-  fin-chain: (a: Nat) -> (b: Nat) -> (c: Nat) -> (n: Nat) -> Option (Fin n)
-  fin-chain a b c n = if b == a && c == b && c < n then Some (Fin a (by simp)) else None
-
-  fin-diamond: (a: Nat) -> (b: Nat) -> (c: Nat) -> (n: Nat) -> Option (Fin n)
-  fin-diamond a b c n = if c == a && c == b && b < n then Some (Fin a (by simp)) else None
-
-  proof trans-fwd: (a: Nat) -> (b: Nat) -> (c: Nat) -> (hab: Eq a b) -> (hbc: Eq b c) -> Eq a c
-  trans-fwd a b c hab hbc = by simp
-
-  proof trans-rev: (a: Nat) -> (b: Nat) -> (c: Nat) -> (hab: Eq a b) -> (hbc: Eq b c) -> Eq c a
-  trans-rev a b c hab hbc = by simp
-
-  proof diamond-eq: (a: Nat) -> (b: Nat) -> (c: Nat) -> (hca: Eq c a) -> (hcb: Eq c b) -> Eq a b
-  diamond-eq a b c hca hcb = by simp
-
-  proof cycle-terminates: (a: Nat) -> (b: Nat) -> (c: Nat) -> (n: Nat) -> (h1: a == b) -> (h2: b == c) -> (h3: c == a) -> (h4: a < n) -> c < n
-  cycle-terminates a b c n h1 h2 h3 h4 = by simp
-
-  proof congr-nonlinear: (a: Nat) -> (b: Nat) -> (c: Nat) -> (h: b == a) -> Eq (a * c) (b * c)
-  congr-nonlinear a b c h = by simp
-
-  proof congr-poly: (a: Nat) -> (b: Nat) -> (h: b == a) -> Eq ((a + 1) * (a + 1)) ((b + 1) * (b + 1))
-  congr-poly a b h = by simp
-
-  proof congr-sum-rule: (a: Nat) -> (b: Nat) -> (c: Nat) -> (n: Nat) -> (h1: a + b == c) -> (h2: c < n) -> (b + a) + 0 < n
-  congr-sum-rule a b c n h1 h2 = by simp
-
-  proof subgoal-conj: (a: Nat) -> (b: Nat) -> (n: Nat) -> (h1: b == a) -> (h2: b < n) -> (a < n) && (Eq a b)
-  subgoal-conj a b n h1 h2 = by simp
-
-  proof subgoal-disj-l: (a: Nat) -> (n: Nat) -> (h: a < n) -> (a < n) || (a == 0)
-  subgoal-disj-l a n h = by simp
-
-  proof subgoal-disj-r: (a: Nat) -> (n: Nat) -> (h: a < n) -> (a == 0) || (a < n)
-  subgoal-disj-r a n h = by simp
-
-  proof generic-eq-chain: forall a. (x: a) -> (y: a) -> (z: a) -> (hxy: Eq x y) -> (hyz: Eq y z) -> Eq z x
-  generic-eq-chain x y z hxy hyz = by simp
-"#);
+    checks(common::cinch_corpus::source("tactic_simp", "bidirectional_oriented_equality_transitivity_and_congruence"));
 }
 
 #[test]
 fn ex_falso_and_contradictory_hypotheses() {
-    checks(r#"
-  proof absurd-ne-self: (a: Nat) -> (b: Nat) -> (h: a /= a) -> a == b
-  absurd-ne-self a b h = by simp
-
-  proof absurd-ground-lt: (a: Nat) -> (b: Nat) -> (h: 5 < 3) -> a == b
-  absurd-ground-lt a b h = by simp
-
-  proof absurd-nonzero-zero: (a: Nat) -> (b: Nat) -> (h: NonZero 0) -> a == b
-  absurd-nonzero-zero a b h = by simp
-
-  proof absurd-false: forall (q: Prop). (h: False) -> q
-  absurd-false h = by simp
-
-  proof absurd-pair-eq: (a: Nat) -> (b: Nat) -> (c: Nat) -> (d: Nat) -> (h1: a == b) -> (h2: b /= a) -> c == d
-  absurd-pair-eq a b c d h1 h2 = by simp
-
-  proof absurd-pair-lt: (a: Nat) -> (b: Nat) -> (c: Nat) -> (d: Nat) -> (h1: a < b) -> (h2: b <= a) -> c == d
-  absurd-pair-lt a b c d h1 h2 = by simp
-
-  proof absurd-pair-prop: forall (p: Prop) (q: Prop). (hp: p) -> (hnp: Not p) -> q
-  absurd-pair-prop hp hnp = by simp
-
-  proof absurd-derived-const: (a: Nat) -> (b: Nat) -> (c: Nat) -> (d: Nat) -> (h1: a == 1) -> (h2: b == 2) -> (h3: a == b) -> c == d
-  absurd-derived-const a b c d h1 h2 h3 = by simp
-"#);
+    checks(common::cinch_corpus::source("tactic_simp", "ex_falso_and_contradictory_hypotheses"));
 }
 
 #[test]
 fn pure_helper_unfolding_interleaved_with_simp() {
-    checks(r#"
-  double: Nat -> Nat
-  double n = n + n
-
-  bump: Nat -> Nat
-  bump n = n + 1
-
-  is-zero: Nat -> Nat
-  is-zero 0 = 1
-  is-zero n = 0
-
-  proof unfold-double-zero: (x: Nat) -> Eq (double (x + 0)) (2 * x)
-  unfold-double-zero x = by simp
-
-  proof unfold-double-eq: (x: Nat) -> (y: Nat) -> (h: y == x) -> Eq (double (x + 0)) (double y)
-  unfold-double-eq x y h = by simp
-
-  proof unfold-bump-eq: (x: Nat) -> (h: x == 4) -> Eq (bump (x + 0)) 5
-  unfold-bump-eq x h = by simp
-
-  proof unfold-is-zero-fwd: (x: Nat) -> (h: x == 0) -> Eq (is-zero (x + 0)) 1
-  unfold-is-zero-fwd x h = by simp
-
-  proof unfold-is-zero-rev: (x: Nat) -> (h: 0 == x) -> Eq (is-zero x) 1
-  unfold-is-zero-rev x h = by simp
-"#);
+    checks(common::cinch_corpus::source("tactic_simp", "pure_helper_unfolding_interleaved_with_simp"));
 }
 
 #[test]
@@ -299,112 +60,58 @@ fn soundness_negative_cases_and_stale_mutable_evidence() {
         "Eq (x - y) (y - x)",
     ] {
         refuses(
-            &format!(
-                r#"
-  proof bad: (x: Int) -> (y: Int) -> {goal}
-  bad x y = by simp
-"#
-            ),
+            &common::cinch_corpus::fill(&common::cinch_corpus::source("tactic_simp", "soundness_negative_cases_and_stale_mutable_evidence"), &[("goal", &(goal).to_string())]),
             "",
         );
     }
 
     // Wrong directions and non-matching hypotheses must be rejected.
     refuses(
-        r#"
-  proof bad: (a: Nat) -> (b: Nat) -> (h: a < b) -> b < a
-  bad a b h = by simp
-"#,
+        common::cinch_corpus::source("tactic_simp", "soundness_negative_cases_and_stale_mutable_evidence_2"),
         "could not prove",
     );
     refuses(
-        r#"
-  proof bad: (a: Nat) -> (b: Nat) -> (h: a <= b) -> a < b
-  bad a b h = by simp
-"#,
+        common::cinch_corpus::source("tactic_simp", "soundness_negative_cases_and_stale_mutable_evidence_3"),
         "could not prove",
     );
     refuses(
-        r#"
-  proof bad: (a: Nat) -> (b: Nat) -> (c: Nat) -> (n: Nat) -> (h1: a == b) -> (h2: c < n) -> a < n
-  bad a b c n h1 h2 = by simp
-"#,
+        common::cinch_corpus::source("tactic_simp", "soundness_negative_cases_and_stale_mutable_evidence_4"),
         "could not prove",
     );
     refuses(
-        r#"
-  proof bad: forall (p: Prop) (q: Prop). (h: p || q) -> p
-  bad h = by simp
-"#,
+        common::cinch_corpus::source("tactic_simp", "soundness_negative_cases_and_stale_mutable_evidence_5"),
         "could not prove",
     );
     refuses(
-        r#"
-  proof bad: (x: Nat) -> NonZero x
-  bad x = by simp
-"#,
+        common::cinch_corpus::source("tactic_simp", "soundness_negative_cases_and_stale_mutable_evidence_6"),
         "could not prove",
     );
     refuses(
-        r#"
-  proof bad: NonZero 0
-  bad = by simp
-"#,
+        common::cinch_corpus::source("tactic_simp", "soundness_negative_cases_and_stale_mutable_evidence_7"),
         "",
     );
 
     // Stale mutable evidence must ALWAYS be rejected (direct, forward eq, backward eq, ex falso).
     refuses(
-        r#"
-  unsafe: forall region. Mut region Nat -> Option (Fin 5)
-  unsafe m = case decide (copyOut m < 5) of
-    Yes bound -> let u = refSet m 9 in Some (Fin (copyOut m) (by simp))
-    No _ -> None
-"#,
+        common::cinch_corpus::source("tactic_simp", "soundness_negative_cases_and_stale_mutable_evidence_8"),
         "stale evidence",
     );
     refuses(
-        r#"
-  unsafe: forall region. Mut region Nat -> (a: Nat) -> Option (Fin 5)
-  unsafe m a = case decide (copyOut m == a) of
-    Yes eq -> case decide (a < 5) of
-      Yes lt -> let u = refSet m 9 in Some (Fin (copyOut m) (by simp))
-      No _ -> None
-    No _ -> None
-"#,
+        common::cinch_corpus::source("tactic_simp", "soundness_negative_cases_and_stale_mutable_evidence_9"),
         "stale evidence",
     );
     refuses(
-        r#"
-  unsafe: forall region. Mut region Nat -> (a: Nat) -> Option (Fin 5)
-  unsafe m a = case decide (a == copyOut m) of
-    Yes eq -> case decide (a < 5) of
-      Yes lt -> let u = refSet m 9 in Some (Fin (copyOut m) (by simp))
-      No _ -> None
-    No _ -> None
-"#,
+        common::cinch_corpus::source("tactic_simp", "soundness_negative_cases_and_stale_mutable_evidence_10"),
         "stale evidence",
     );
 
     // Unrelated stale mutable fact must NOT pollute a valid live proof.
-    checks(r#"
-  safe: forall region. Mut region Nat -> (i: Nat) -> (n: Nat) -> Option (Fin n)
-  safe m i n = case decide (copyOut m < 5) of
-    Yes stale -> let u = refSet m 9 in
-      case decide (i < n) of
-        Yes live -> Some (Fin i (by simp))
-        No _ -> None
-    No _ -> None
-"#);
+    checks(common::cinch_corpus::source("tactic_simp", "soundness_negative_cases_and_stale_mutable_evidence_11"));
 
     // Wrapping machine arithmetic must NOT be unsoundly simplified as mathematical arithmetic
     // (rejected by both the Rust seed and the Stage 3 self-hosted compiler).
     refuses(
-        r#"
-  import data/machine
-  proof bad-wrap: (x: U8) -> Eq (wrapping-add-u8 x 1) x
-  bad-wrap x = by simp
-"#,
+        common::cinch_corpus::source("tactic_simp", "soundness_negative_cases_and_stale_mutable_evidence_12"),
         "",
     );
 }

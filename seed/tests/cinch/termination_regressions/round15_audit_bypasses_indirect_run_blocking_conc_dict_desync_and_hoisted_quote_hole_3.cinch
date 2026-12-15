@@ -1,0 +1,3 @@
+{{common}}
+main: [IO r] Int
+main = with-background (let _ = blocking-helper 1 in ()) 0

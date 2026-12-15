@@ -1,0 +1,17 @@
+
+import data/bytes
+import data/machine
+import data/string
+
+require-same: (actual == expected) => (actual: I64) -> (expected: I64) -> I64
+require-same actual expected = actual
+
+cannot-alias: Bool -> I64
+cannot-alias pick =
+  let buffer = string-to-bytes "12" in
+  let expected = bytes-len-i64 buffer in
+  let result = if pick then (let buffer = string-to-bytes "x" in bytes-len-i64 buffer) else (let buffer = string-to-bytes "abc" in bytes-len-i64 buffer) in
+  require-same result expected
+
+main: Int
+main = 0

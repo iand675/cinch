@@ -1,0 +1,6 @@
+probe!: Int
+probe!=40
+probe?: Int
+probe?=41
+main: Int
+main = probe! + (probe? - 39)

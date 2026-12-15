@@ -1,0 +1,9 @@
+-- expect: refuse "Boxed" "FixedArray" "Box"
+needBoxed: forall a. (b: Boxed a) => a -> Int
+needBoxed _ = 0
+
+bad: Unit -> Int
+bad _ = needBoxed (fixedArrayRepeat 2 (0: U64))
+
+main: Unit -> Int
+main _ = 0

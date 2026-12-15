@@ -1,0 +1,30 @@
+
+prim linux-socket: I64 -> I64 -> I64 -> [IO] I64
+  unsafe llvm {
+    %r = call i64 asm sideeffect "mov x8, #41\0A svc #0\0A mov $0, x0", "={x0},r,r,r,~{x8},~{memory}"(i64 %0, i64 %1, i64 %2)
+    ret i64 %r
+  } when arch aarch64
+  unsafe llvm {
+    %r = call i64 asm sideeffect inteldialect "mov rax, 41\0A syscall\0A mov $0, rax", "={rax},r,r,r,~{rcx},~{r11},~{memory}"(i64 %0, i64 %1, i64 %2)
+    ret i64 %r
+  } when arch x86_64
+
+prim custom-mismatched-pair: I64 -> [IO] I64
+  unsafe llvm {
+    %r = call i64 asm sideeffect "mov x8, #215\0A svc #0\0A mov $0, x0", "={x0},r,~{x8},~{memory}"(i64 %0)
+    ret i64 %r
+  } when arch aarch64
+  unsafe llvm {
+    %r = call i64 asm sideeffect inteldialect "mov rax, 9\0A syscall\0A mov $0, rax", "={rax},r,~{rcx},~{r11},~{memory}"(i64 %0)
+    ret i64 %r
+  } when arch x86_64
+
+prim bad-atomics: U64 -> [IO] U64
+  unsafe llvm {
+    %p = inttoptr i64 %0 to ptr
+    %a = load atomic i64, ptr %p release, align 8
+    store atomic i64 %a, ptr %p acquire, align 8
+    %c = cmpxchg ptr %p, i64 %a, i64 1 monotonic seq_cst, align 8
+    fence monotonic
+    ret i64 %a
+  }

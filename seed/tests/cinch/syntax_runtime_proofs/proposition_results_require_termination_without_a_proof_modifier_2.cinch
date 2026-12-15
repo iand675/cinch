@@ -1,0 +1,6 @@
+first: (value: Nat) -> Eq value 0
+first value = second value
+second: (value: Nat) -> Eq value 0
+second value = first value
+main: Int
+main = 42

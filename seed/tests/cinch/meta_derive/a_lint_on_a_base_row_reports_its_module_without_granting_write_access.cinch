@@ -1,0 +1,8 @@
+import meta/compiler (diag, world)
+
+meta lint see-base = do
+  t <- world/meta/types { symbol = 'data/core/List }
+  insert compiler/Diagnostic (diag/warning "W-SEE" t.span t.name)
+
+main: Int
+main = 0

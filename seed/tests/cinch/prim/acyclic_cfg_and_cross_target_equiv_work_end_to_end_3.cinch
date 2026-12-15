@@ -1,0 +1,17 @@
+
+prim dbl: U32 -> U32
+  llvm {
+    %r = shl i32 %0, 1
+    ret i32 %r
+  } when arch x86_64 justify verify
+  llvm {
+    %r = add i32 %0, %0
+    ret i32 %r
+  } when arch aarch64 justify verify
+  llvm {
+    %r = mul i32 %0, 2
+    ret i32 %r
+  } justify verify
+
+main: Int
+main = if dbl 21 == 42 then 0 else 1

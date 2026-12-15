@@ -1,0 +1,6 @@
+-- expect: refuse "the obligation `0 <= "
+f: I32 -> Nat
+f x = nat-from-i64 (i32-to-i64 x)
+
+main: Int
+main = 0

@@ -1,0 +1,11 @@
+
+import data/list
+
+build: Int -> List Int -> List Int
+build n acc = if n == 0 then acc else build (n - 1) (Cons n acc)
+
+rounds: Int -> Int -> Int
+rounds k acc = if k == 0 then acc else rounds (k - 1) (acc + length (build {{n}} Nil))
+
+main: Int
+main = if rounds {{rounds}} 0 == {{total}} then 0 else 1

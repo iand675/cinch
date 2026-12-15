@@ -1,0 +1,8 @@
+{{SIZED_ASCII_PRELUDE}}
+  down: SizedAscii -> Int
+  down s =
+    let b = forget [NotNull xs] from s in
+    0
+
+  main: Int
+  main = 0

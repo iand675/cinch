@@ -1,0 +1,14 @@
+
+data Box
+  | Box: Int -> Box
+
+unbox: Box -> Int
+unbox b = case b of
+  Box n -> n
+
+#[inline(never)]
+build: Int -> Box
+build n = let r = Box n in r
+
+main: Int
+main = unbox (build 3)

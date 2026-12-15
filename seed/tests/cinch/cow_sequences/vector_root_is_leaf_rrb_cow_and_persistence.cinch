@@ -1,0 +1,95 @@
+import data/vector
+import data/option
+import data/nat
+import data/machine
+import algebra/semigroup
+import relation/eq
+
+word: Nat -> U64
+word n = if n <= 9223372036854775807 then wrapping-i64-to-u64 (nat-to-i64 n) else 0
+
+build-vec: Int -> Int -> Vector Int -> Vector Int
+build-vec i n acc =
+  if i < n then build-vec (i + 1) n (vector-push acc i)
+  else acc
+
+pop-n: Int -> Vector Int -> Int -> (Vector Int, Int)
+pop-n k v acc =
+  if k <= 0 then (v, acc)
+  else case vector-pop v of
+    None -> (v, acc)
+    Some (v2, x) -> pop-n (k - 1) v2 (acc + x)
+
+check-range: Vector Int -> Nat -> Nat -> Int -> Bool
+check-range v i n base =
+  if i < n then
+    case vector-get v (word i) of
+      Some x -> if x == base + nat-to-int i then check-range v (i + 1) n base else False
+      None -> False
+  else True
+
+unwrap-v: forall a. Option (Vector a) -> Vector a
+unwrap-v o = case o of
+  Some x -> x
+  None -> vector-empty
+
+unwrap-int: Option Int -> Int
+unwrap-int o = case o of
+  Some x -> x
+  None -> -1
+
+get-vec-cell: Vector (Vector Int) -> U64 -> U64 -> Int
+get-vec-cell g r c = case vector-get g r of
+  Some row -> unwrap-int (vector-get row c)
+  None -> -1
+
+check-popped: (Vector Int, Int) -> Bool
+check-popped p = case p of
+  (rem, psum) -> vector-length rem == 20 && check-range rem 0 20 0 && psum == 2225
+
+main: Int
+main =
+  -- 1. SmallLeaf fast path (<= 32 elements)
+  let sm = build-vec 0 20 vector-empty in
+  let sm2 = unwrap-v (vector-set sm 10 999) in
+  let ok-small = (vector-length sm == 20 && unwrap-int (vector-get sm 10) == 10 && unwrap-int (vector-get sm2 10) == 999 && vector-reverse ([1, 2, 3, 4]: Vector Int) == ([4, 3, 2, 1]: Vector Int)) in
+
+  -- 2. Depth-2 & Depth-3 promotion (> 1024 elements: 1200 elements!)
+  let big = build-vec 0 1200 vector-empty in
+  let ok-big = (vector-length big == 1200 && check-range big 0 1200 0) in
+
+  -- 3. Snapshot persistence on deep tree + vector-map-in-place
+  let big-mod = unwrap-v (vector-set big 700 8888) in
+  let big-doubled = vector-map-in-place (\x -> x * 2) big-mod in
+  let ok-persist = (unwrap-int (vector-get big 700) == 700 && unwrap-int (vector-get big-mod 700) == 8888 && unwrap-int (vector-get big-doubled 700) == 17776 && unwrap-int (vector-get big-doubled 1199) == 2398) in
+
+  -- 4. Nested Vector (Vector Int) via vector-update-at (unique + shared)
+  let row0 = build-vec 0 40 vector-empty in
+  let row1 = build-vec 100 140 vector-empty in
+  let mat = vector-push (vector-push vector-empty row0) row1 in
+  let mat2 = unwrap-v (vector-update-at mat 0 (\r -> unwrap-v (vector-set r 35 777))) in
+  let mat3 = unwrap-v (vector-update-at mat2 0 (\r -> unwrap-v (vector-set r 35 666))) in
+  let ok-nested = (get-vec-cell mat2 0 35 == 777 && get-vec-cell mat3 0 35 == 666) in
+
+  -- 5. RRB concat (Tree <> Tree across > 1024 elements -> triggers relaxed branches + midpoint split!)
+  let left = build-vec 0 600 vector-empty in
+  let right = build-vec 600 1300 vector-empty in
+  let joined = left <> right in
+  let ok-concat = (vector-length joined == 1300 && check-range joined 0 1300 0 && unwrap-int (vector-get (unwrap-v (vector-set joined 650 54321)) 650) == 54321 && unwrap-int (vector-get joined 650) == 650) in
+
+  -- 6. RRB slice / take / drop / prepend / pop across tree boundaries & demotion to SmallLeaf
+  let sliced = unwrap-v (vector-slice joined 250 500) in
+  let ok-slice = (vector-length sliced == 500 && check-range sliced 0 500 250) in
+  let demoted = vector-take 12 (vector-drop 500 joined) in
+  let ok-demote = (vector-length demoted == 12 && check-range demoted 0 12 500) in
+  let prep = vector-prepend 9999 joined in
+  let ok-prep = (vector-length prep == 1301 && unwrap-int (vector-get prep 0) == 9999 && unwrap-int (vector-get prep 1) == 0 && unwrap-int (vector-get prep 1300) == 1299) in
+  let ok-pop = check-popped (pop-n 50 (build-vec 0 70 vector-empty) 0) in
+
+  -- 7. Chunked foldl / foldr / filter
+  let sum-l = vector-foldl (\a x -> a + x) 0 (build-vec 1 101 vector-empty) in
+  let sum-r = vector-foldr (\x a -> a + x) 0 (build-vec 1 101 vector-empty) in
+  let ok-fold = (sum-l == 5050 && sum-r == 5050) in
+
+  if ok-small && ok-big && ok-persist && ok-nested && ok-concat && ok-slice && ok-demote && ok-prep && ok-pop && ok-fold
+  then 42 else 1

@@ -1,0 +1,6 @@
+main: Int
+main = case decide (True && False) of
+  Yes _ -> 1
+  No _ -> case decide (False || True) of
+    Yes _ -> case decide (Not False) of Yes _ -> 0; No _ -> 3
+    No _ -> 2

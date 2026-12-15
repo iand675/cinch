@@ -1,0 +1,40 @@
+
+import effect/channel
+import data/list
+
+#[diverges]
+rendezvous: forall r. Channel (List Nat) -> [Async r, Cancel r, Channel] Result LoadError (Nat, Nat)
+rendezvous ch = withScope $ \s -> do
+  a <- spawn s (\() -> case channel-send ch [10, 20, 30] of
+    Ok () -> Ok 1
+    Err _ -> Ok 0)
+  b <- spawn s (\() -> case channel-recv ch of
+    Ok xs -> Ok (sum-list 0 xs)
+    Err _ -> Ok 0)
+  joinAllOrCancel s a b
+
+#[diverges]
+wake-on-close: forall r. Channel (List Nat) -> [Async r, IO r, Cancel r, Channel] Result LoadError (Nat, Nat)
+wake-on-close ch = withScope $ \s -> do
+  -- Blocks because channel has capacity 0 and no receiver arrives;
+  -- close wakes it and returns the unsent list intact!
+  a <- spawn s (\() -> case channel-send ch [7, 8, 9] of
+    Err (SendClosed returned) -> Ok (sum-list 0 returned)
+    _ -> Ok 0)
+  b <- spawn s (\() -> case ioSleep 15 of
+    _ -> case channel-close ch of
+      _ -> Ok 1)
+  joinAllOrCancel s a b
+
+#[diverges]
+main: [Async r, IO r, Cancel r, Channel] Int
+main = do
+  ch0 <- channel-new (0: U64)
+  -- Non-blocking send on capacity-0 channel without a receiver returns SendFull with payload.
+  try0 <- channel-try-send ch0 [1, 2]
+  r1 <- rendezvous ch0
+  ch1 <- channel-new (0: U64)
+  r2 <- wake-on-close ch1
+  pure (case (try0, r1, r2) of
+    (Err (SendFull xs), Ok (1, 60), Ok (24, 1)) -> if sum-list 0 xs == 3 then 0 else 3
+    _ -> 1)

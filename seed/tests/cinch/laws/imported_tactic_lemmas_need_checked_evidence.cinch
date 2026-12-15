@@ -1,0 +1,12 @@
+module Lib
+  signature Claim a
+    val: a -> Nat
+    law bound: (x: a) -> Eq (val x) 0
+  instance ClaimNat: Claim Nat
+    val n = if n < 3 then 0 else 1
+  proof flip-twice: (b: Bool) -> not (not b) == b
+  flip-twice b = not-not b
+module Main
+  import Lib
+  proof use-flip: (b: Bool) -> not (not b) == b
+  use-flip b = by rw [Lib/flip-twice]

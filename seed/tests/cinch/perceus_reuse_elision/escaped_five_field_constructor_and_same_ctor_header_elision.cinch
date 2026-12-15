@@ -1,0 +1,21 @@
+
+data Quint
+  | Quint: I64 -> I64 -> I64 -> I64 -> I64 -> Quint
+
+#[noinline]
+bump-third: Quint -> I64 -> Quint
+bump-third q delta = case q of
+  Quint a b c d e -> Quint a b (wrapping-add-i64 c delta) d e
+
+step: I64 -> Quint
+step n =
+  if n <= 0 then Quint 1 2 0 4 5
+  else bump-third (step (wrapping-sub-i64 n 1)) 3
+
+main: Int
+main =
+  let q1 = step 500 in
+  case q1 of
+    Quint a b c d e ->
+      let ok = a == 1 && b == 2 && c == 1500 && d == 4 && e == 5 in
+      if ok then 42 else 1

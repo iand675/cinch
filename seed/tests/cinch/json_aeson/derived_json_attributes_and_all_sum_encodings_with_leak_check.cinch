@@ -1,0 +1,186 @@
+
+import text/json/aeson
+
+#[json(field_label = "camel_case", omit_nothing, reject_unknown)]
+#[derive(ToJSON, FromJSON)]
+data Config = {
+  user-name: String,
+  max-retries: Int,
+  optional-tag: Option String,
+
+}
+cfg-eq: Config -> Config -> Bool
+cfg-eq a b =
+  a.user-name == b.user-name
+  && a.max-retries == b.max-retries
+  && (case (a.optional-tag, b.optional-tag) of
+    (None, None) -> True
+    (Some x, Some y) -> x == y
+    _ -> False)
+
+#[json(drop_prefix = "usr-", field_label = "snake_case")]
+data PrefixedUser = {
+  usr-first-name: String,
+  usr-login-count: Int,
+  deriving (ToJSON, FromJSON, Eq),
+
+}
+#[json(unwrap_unary_records)]
+data Wrapper = {
+  inner-val: Int,
+  deriving (ToJSON, FromJSON, Eq),
+
+}
+#[repr(transparent)]
+data NewtypeId = {
+  raw-id: Int,
+  deriving (ToJSON, FromJSON, Eq),
+
+}
+#[json(tag_single_constructors, tag_field = "type")]
+data TaggedSingle = {
+  amount: Int,
+  deriving (ToJSON, FromJSON, Eq),
+
+}
+data Color
+  | Red: Color
+  | Green: Color
+  | Blue: Color
+  deriving (ToJSON, FromJSON, Eq)
+
+#[json(all_nullary_to_string_tag = false, constructor_tag = "snake_case")]
+data VerboseFlag
+  | FlagAlpha: VerboseFlag
+  | FlagBeta: VerboseFlag
+  deriving (ToJSON, FromJSON, Eq)
+
+data EventTagged
+  | ETPing: EventTagged
+  | ETClick: Int -> Int -> EventTagged
+  | ETMsg: String -> EventTagged
+  deriving (ToJSON, FromJSON, Eq)
+
+#[json(sum = "tagged_object", tag_field = "kind", contents_field = "payload", reject_unknown)]
+data EventCustomTag
+  | ECPing: EventCustomTag
+  | ECClick: Int -> Int -> EventCustomTag
+  | ECMsg: String -> EventCustomTag
+  deriving (ToJSON, FromJSON, Eq)
+
+#[json(sum = "object_with_single_field")]
+data EventSingleField
+  | ESPing: EventSingleField
+  | ESClick: Int -> Int -> EventSingleField
+  | ESMsg: String -> EventSingleField
+  deriving (ToJSON, FromJSON, Eq)
+
+#[json(sum = "two_elem_array")]
+data EventTwoArr
+  | EAPing: EventTwoArr
+  | EAClick: Int -> Int -> EventTwoArr
+  | EAMsg: String -> EventTwoArr
+  deriving (ToJSON, FromJSON, Eq)
+
+#[json(sum = "untagged")]
+data EventUntagged
+  | EUClick: Int -> Int -> EventUntagged
+  | EUMsg: String -> EventUntagged
+  deriving (ToJSON, FromJSON, Eq)
+
+data Expr
+  | Lit: Int -> Expr
+  | Add: Expr -> Expr -> Expr
+  deriving (ToJSON, FromJSON, Eq)
+
+data Envelope a = {
+  req-id: Int,
+  body: a,
+  deriving (ToJSON, FromJSON, Eq),
+
+}
+check-rt: forall a. (tj: ToJSON a, fj: FromJSON a, eq: Eq a) => a -> Bool
+check-rt x =
+  let enc = encode x in
+  let expected = to-json x in
+  case decode-value enc of
+    Err _ -> False
+    Ok jv ->
+      if jv /= expected then False
+      else case from-json jv of
+        JsonSuccess y -> x == y
+        JsonError _ -> False
+
+main: Int
+main =
+  -- 1. All-nullary enum encodes as string tag by default
+  if encode-string Green /= "\"Green\"" then 1
+  else case (either-decode-string "\"Blue\"": Result String Color) of
+    Err _ -> 2
+    Ok c ->
+      if c /= Blue then 3
+      -- 2. Label modifiers utilities still exported and accurate
+      else if camel-to2 '_' "HTTPStatus" /= "http_status" then 4
+      else if camel-to2 '_' "camelCase" /= "camel_case" then 5
+      else if kebab-to-camel "user-name" /= "userName" then 6
+      else if kebab-to-snake "max-retries" /= "max_retries" then 7
+      else if drop-prefix "cfg-" "cfg-host" /= "host" then 8
+      -- 3. `#[json(field_label = "camel_case", omit_nothing, reject_unknown)]`
+      else
+        let cfg = Config { user-name = "ian", max-retries = 3, optional-tag = None } in
+        let cfg-json = encode-string cfg in
+        let cfg-val = to-json cfg in
+        if cfg-json /= "{\"userName\":\"ian\",\"maxRetries\":3}" then 9
+        else case decode-value-string cfg-json of
+          Err _ -> 10
+          Ok jv ->
+            if jv /= cfg-val then 24
+            else case jv of
+              VObject o ->
+                if object-member "optionalTag" o then 11
+                else case (either-decode-string cfg-json: Result String Config) of
+                  Err _ -> 12
+                  Ok cfg2 ->
+                    if not (cfg-eq cfg cfg2) then 13
+                    else case (either-decode-string "{\"userName\":\"ian\",\"maxRetries\":3,\"extra\":1}": Result String Config) of
+                      Ok _ -> 15
+                      Err _ ->
+                        -- 4. `drop_prefix` + `snake_case`, `unwrap_unary_records`, `#[repr(transparent)]`, `tag_single_constructors`
+                        let pu = PrefixedUser { usr-first-name = "ada", usr-login-count = 5 } in
+                        if encode-string pu /= "{\"first_name\":\"ada\",\"login_count\":5}" then 16
+                        else if not (check-rt pu) then 17
+                        else if encode-string (Wrapper { inner-val = 77 }) /= "77" then 18
+                        else if not (check-rt (Wrapper { inner-val = 77 })) then 19
+                        else if encode-string (NewtypeId { raw-id = 42 }) /= "42" then 25
+                        else if not (check-rt (NewtypeId { raw-id = 42 })) then 26
+                        else if encode-string (TaggedSingle { amount = 9 }) /= "{\"type\":\"TaggedSingle\",\"amount\":9}" then 27
+                        else if not (check-rt (TaggedSingle { amount = 9 })) then 28
+                        else if encode-string FlagAlpha /= "{\"tag\":\"flag_alpha\"}" then 29
+                        else if not (check-rt FlagBeta) then 30
+                        -- 5. All 4 SumEncoding modes via `#[json(sum = "...")]`
+                        else
+                          let ok-all =
+                                check-rt ETPing
+                                && check-rt (ETClick 10 20)
+                                && check-rt (ETMsg "hi")
+                                && check-rt ECPing
+                                && check-rt (ECClick 3 4)
+                                && check-rt (ECMsg "cust")
+                                && check-rt ESPing
+                                && check-rt (ESClick 5 6)
+                                && check-rt (ESMsg "yo")
+                                && check-rt EAPing
+                                && check-rt (EAClick 7 8)
+                                && check-rt (EAMsg "arr")
+                                && check-rt (EUClick 9 10)
+                                && check-rt (EUMsg "bare")
+                          in
+                          if not ok-all then 20
+                          else
+                            -- 6. Recursive + polymorphic standalone derived ToJSON/FromJSON
+                            let expr = Add (Lit 10) (Add (Lit 20) (Lit 12)) in
+                            let env = Envelope { req-id = 42, body = expr } in
+                            case (either-decode (encode env): Result String (Envelope Expr)) of
+                              Err _ -> 21
+                              Ok env2 -> if env == env2 then 0 else 22
+              _ -> 23

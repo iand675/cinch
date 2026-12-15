@@ -1,0 +1,13 @@
+
+#[repr(C)]
+data Big = {
+  a: I64,
+  b: I64,
+  c: I64,
+
+}
+#[diverges]
+foreign import ccall "fix_read_big" readBig: Big -> [Foreign Fix] I64
+
+main: Int
+main = 0

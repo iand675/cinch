@@ -1,0 +1,6 @@
+
+import store/wal/spec
+
+main: Int
+main =
+  if wal-model-invariants wal-model-init then 0 else 1

@@ -1,0 +1,45 @@
+import algebra/semigroup
+import data/string (String, string-length)
+import data/nat (nat-to-int)
+
+step-int: Int -> Result String Int
+step-int n =
+  if n == 0 then Err ("zero" <> "!")
+  else if n < 0 then Err ("neg" <> "!")
+  else Ok (n + 1)
+
+pipeline: Int -> Result String Int
+pipeline x = case step-int x of
+  Err e -> Err e
+  Ok a -> case step-int a of
+    Err e -> Err e
+    Ok b -> step-int b
+
+ignore-err: Int -> Int
+ignore-err x = case pipeline x of
+  Ok v -> v
+  _ -> 100
+
+err-len: Int -> Int
+err-len x = case pipeline x of
+  Err msg -> nat-to-int (string-length msg)
+  _ -> 0
+
+loop: Int -> Int -> Int
+loop n acc =
+  if n == 0 then acc
+  else
+    let v = ignore-err (n - 2) in
+    let e = err-len (n - 2) in
+    loop (n - 1) (acc + v + e)
+
+unwrap-ok: Int -> Int
+unwrap-ok x = case pipeline x of
+  Ok v -> v
+  Err e -> 0
+
+main: Int
+main =
+  let total = loop 500 0 in
+  let ok-val = unwrap-ok 39 in
+  if total > 0 && ok-val == 42 then 42 else 1

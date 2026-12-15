@@ -1,0 +1,11 @@
+import effect/reader
+
+data List2 a
+  | Nil2: List2 a
+  | Cons2: a -> List2 a -> List2 a
+
+bad: forall region. Ref region (List2 Nat)
+bad = with (c = Read (borrow (Cons2 1 Nil2))) in ask
+
+main: Int
+main = 0

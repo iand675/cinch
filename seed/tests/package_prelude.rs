@@ -30,25 +30,15 @@ fn check(dir: &Path, entry: &str) -> Result<(), String> {
     common::check(dir, entry)
 }
 
-const LIB_MANIFEST: &str = r#"schema = 2
-name = "acme/lib"
-version = "0.1.0"
-
-[[modules]]
-name = "Api"
-path = "Api.cinch"
-
-[[modules]]
-name = "Internal"
-path = "Internal.cinch"
-exposed = false
-"#;
+fn lib_manifest_src() -> &'static str {
+    common::cinch_corpus::source("package_prelude", "lib_manifest")
+}
 
 fn library(dir: &Path) {
     write(dir, &[
         (
             "vendor/acme/lib/0.1.0/package.toml",
-            LIB_MANIFEST,
+            lib_manifest_src(),
         ),
         (
             "vendor/acme/lib/0.1.0/Api.cinch",
@@ -89,19 +79,9 @@ fn an_exposed_module_is_importable_and_an_internal_one_is_not() {
     assert!(err.contains("acme/lib"), "and the package: {err}");
 }
 
-const PRELUDE_MANIFEST: &str = r#"schema = 2
-name = "acme/app"
-version = "0.1.0"
-prelude = "Acme.Prelude"
-
-[[modules]]
-name = "Acme.Prelude"
-path = "Acme.Prelude.cinch"
-
-[[modules]]
-name = "Main"
-path = "Main.cinch"
-"#;
+fn prelude_manifest_src() -> &'static str {
+    common::cinch_corpus::source("package_prelude", "prelude_manifest")
+}
 
 #[test]
 fn a_packages_prelude_is_an_implicit_import() {
@@ -109,7 +89,7 @@ fn a_packages_prelude_is_an_implicit_import() {
     write(
         &dir,
         &[
-            ("package.toml", PRELUDE_MANIFEST),
+            ("package.toml", prelude_manifest_src()),
             (
                 "Acme.Prelude.cinch",
                 "import prelude\nexport module prelude\n\nexport helper\n\nhelper: Int -> Int\nhelper n = n + 1\n",
@@ -126,7 +106,7 @@ fn a_packages_prelude_is_an_implicit_import() {
 #[test]
 fn an_undeclared_prelude_is_refused_at_load() {
     let dir = scratch("pkg-bad-prelude");
-    let manifest = PRELUDE_MANIFEST.replace(
+    let manifest = prelude_manifest_src().replace(
         "prelude = \"Acme.Prelude\"",
         "prelude = \"Nope.Missing\"",
     );
@@ -186,17 +166,7 @@ fn two_paths_to_one_declaration_are_one_name() {
 }
 
 fn none_manifest(module: &str, path: &str) -> String {
-    format!(
-        r#"schema = 2
-name = "acme/bare"
-version = "0.1.0"
-prelude = "none"
-
-[[modules]]
-name = "{module}"
-path = "{path}"
-"#
-    )
+    common::cinch_corpus::fill(&common::cinch_corpus::source("package_prelude", "none_manifest"), &[("module", &(module).to_string()), ("path", &(path).to_string())])
 }
 
 #[test]

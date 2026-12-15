@@ -1,0 +1,7 @@
+-- expect: refuse "bounded(4)" "unbounded recursion"
+#[alloc("bounded(4)")]
+repeat: Int -> List Int
+repeat n = if n <= 0 then Nil else Cons n (repeat (n - 1))
+
+main: Int
+main = 0

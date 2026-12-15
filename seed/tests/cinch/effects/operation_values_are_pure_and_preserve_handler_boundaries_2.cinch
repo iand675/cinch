@@ -1,0 +1,6 @@
+effect Poke
+  poke: [Poke] Int
+main: Int
+main = let { operation: [Poke] Int; operation = poke } in handle operation with Poke
+  return x -> x
+  poke resume k -> k 44

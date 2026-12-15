@@ -1,0 +1,78 @@
+
+  proof not-false: Not False
+  not-false = by simp
+
+  proof not-not-true: Not (Not True)
+  not-not-true = by simp
+
+  proof double-neg: forall (p: Prop). (hp: p) -> Not (Not p)
+  double-neg hp = by simp
+
+  proof and-true-l: forall (p: Prop). (hp: p) -> True && p
+  and-true-l hp = by simp
+
+  proof and-true-r: forall (p: Prop). (hp: p) -> p && True
+  and-true-r hp = by simp
+
+  proof and-idem: forall (p: Prop). (hp: p) -> p && p
+  and-idem hp = by simp
+
+  proof or-true-l: forall (p: Prop). True || p
+  or-true-l = by simp
+
+  proof or-true-r: forall (p: Prop). p || True
+  or-true-r = by simp
+
+  proof or-false-l: forall (p: Prop). (hp: p) -> False || p
+  or-false-l hp = by simp
+
+  proof or-false-r: forall (p: Prop). (hp: p) -> p || False
+  or-false-r hp = by simp
+
+  proof or-idem: forall (p: Prop). (hp: p) -> p || p
+  or-idem hp = by simp
+
+  proof cmp-refl: (a: Nat) -> (a == a) && (a <= a) && (a >= a) && Not (a /= a) && Not (a < a) && Not (a > a)
+  cmp-refl a = by simp
+
+  proof neg-eq: (a: Nat) -> (b: Nat) -> (h: a /= b) -> Not (a == b)
+  neg-eq a b h = by simp
+
+  proof neg-ne: (a: Nat) -> (b: Nat) -> (h: a == b) -> Not (a /= b)
+  neg-ne a b h = by simp
+
+  proof neg-lt: (a: Nat) -> (b: Nat) -> (h: b <= a) -> Not (a < b)
+  neg-lt a b h = by simp
+
+  proof neg-le: (a: Nat) -> (b: Nat) -> (h: b < a) -> Not (a <= b)
+  neg-le a b h = by simp
+
+  proof neg-gt: (a: Nat) -> (b: Nat) -> (h: a <= b) -> Not (a > b)
+  neg-gt a b h = by simp
+
+  proof neg-ge: (a: Nat) -> (b: Nat) -> (h: a < b) -> Not (a >= b)
+  neg-ge a b h = by simp
+
+  proof neg-lt-to-ge: (a: Nat) -> (b: Nat) -> (h: Not (a < b)) -> b <= a
+  neg-lt-to-ge a b h = by simp
+
+  proof neg-ge-to-lt: (a: Nat) -> (b: Nat) -> (h: Not (a >= b)) -> a < b
+  neg-ge-to-lt a b h = by simp
+
+  proof demorgan-and: (a: Nat) -> (b: Nat) -> (c: Nat) -> (d: Nat) -> (h: a /= b) -> Not (a == b && c == d)
+  demorgan-and a b c d h = by simp
+
+  proof demorgan-or: (a: Nat) -> (b: Nat) -> (c: Nat) -> (d: Nat) -> (h1: b <= a) -> (h2: d <= c) -> Not (a < b || c < d)
+  demorgan-or a b c d h1 h2 = by simp
+
+  proof demorgan-prop: forall (p: Prop) (q: Prop). (h: Not (Not p || Not q)) -> p && q
+  demorgan-prop h = by simp
+
+  proof nonzero-ground: NonZero 5 && NonZero (2 + 3) && Not (NonZero 0)
+  nonzero-ground = by simp
+
+  proof nonzero-cancel: (x: Nat) -> Not (NonZero (x * 0))
+  nonzero-cancel x = by simp
+
+  proof nonzero-from-ne: (x: Nat) -> (h: x /= 0) -> NonZero x
+  nonzero-from-ne x h = by simp

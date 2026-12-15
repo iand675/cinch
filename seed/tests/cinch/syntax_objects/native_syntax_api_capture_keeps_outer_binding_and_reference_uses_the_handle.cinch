@@ -1,0 +1,6 @@
+macro keep: Syntax -> Name -> Code Int
+macro keep arg name = let binding = Syntax.newBinding name in Syntax.letIn binding [| (2: Int) |] (Syntax.capture arg)
+macro useNew: Name -> Code Int
+macro useNew name = let binding = Syntax.newBinding name in Syntax.letIn binding [| 42 |] (Syntax.reference binding)
+main: Int
+main = let x = 40 in keep!(x, x) + useNew!(x) - 40

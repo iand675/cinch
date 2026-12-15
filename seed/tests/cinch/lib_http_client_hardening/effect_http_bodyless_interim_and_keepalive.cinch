@@ -1,0 +1,35 @@
+
+import data/bool
+import data/bytes
+import data/list
+import data/nat
+import data/option
+import data/result
+import data/string
+import effect/http
+
+body-eq: HttpResponse -> String -> Bool
+body-eq r want = case string-from-bytes (http-body r) of
+  Some s -> s == want
+  None -> False
+
+main: [IO r] Int
+main = let c1 = case http-request (MkHttpRequest "HEAD" "127.0.0.1" __PHEAD__ "/big" Nil None) of
+        Ok r -> if http-status r == 200 && bytes-len (http-body r) == 0 then 0 else 1
+        Err _ -> 1 in
+  let c2 = case http-request (MkHttpRequest "GET" "127.0.0.1" __P204__ "/empty" Nil None) of
+        Ok r -> if http-status r == 204 && bytes-len (http-body r) == 0 then 0 else 2
+        Err _ -> 2 in
+  let c3 = case http-request (MkHttpRequest "GET" "127.0.0.1" __P304__ "/cached" Nil None) of
+        Ok r -> if http-status r == 304 && bytes-len (http-body r) == 0 then 0 else 4
+        Err _ -> 4 in
+  let c4 = case http-request (MkHttpRequest "GET" "127.0.0.1" __P1XX__ "/hints" Nil None) of
+        Ok r -> if http-status r == 200 && body-eq r "finally" then 0 else 8
+        Err _ -> 8 in
+  let c5 = case http-request (MkHttpRequest "GET" "127.0.0.1" __PKACL__ "/ka" Nil None) of
+        Ok r -> if http-status r == 200 && body-eq r "fast" then 0 else 16
+        Err _ -> 16 in
+  let c6 = case http-request (MkHttpRequest "GET" "127.0.0.1" __PKACHK__ "/kachk" Nil None) of
+        Ok r -> if http-status r == 200 && body-eq r "zerostall" then 0 else 32
+        Err _ -> 32 in
+  c1 + c2 + c3 + c4 + c5 + c6

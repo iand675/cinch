@@ -1,0 +1,157 @@
+-- | Consumer harness for Effect.Test.Fs reference vectors.
+import algebra/semigroup
+import data/bool
+import data/bytes
+import data/list
+import data/machine
+import data/nat
+import data/option
+import data/result
+import data/string
+import effect/stream
+import effect/test/fs
+import effect/test/io
+
+-- | Compare Bytes with a UTF-8 String.
+bytes-eq-str: Bytes -> String -> Bool
+bytes-eq-str b s = eq-i64 (bytes-compare b (string-to-bytes s)) 0
+
+-- | Map MapFsError to fixture error classification string.
+fs-err-tag: MapFsError -> String
+fs-err-tag e = case e of
+  FsInvalidPath _ -> "invalid"
+  FsNotFound _ -> "not_found"
+  FsIsDirectory _ -> "is_dir"
+  FsNotDirectory _ -> "not_dir"
+  FsBadPattern _ -> "bad_pattern"
+
+-- | Verify map-fs-read-file vector.
+check-read-file: MapFs -> String -> String -> String -> Bool
+check-read-file fs path want-data want-err = case map-fs-read-file fs path of
+  Ok b -> want-err == "" && bytes-eq-str b want-data
+  Err e -> want-err /= "" && fs-err-tag e == want-err
+
+-- | Verify map-fs-stat vector.
+check-stat: MapFs -> String -> String -> U64 -> U32 -> Bool -> String -> Bool
+check-stat fs path want-name want-size want-mode want-dir want-err = case map-fs-stat fs path of
+  Ok info ->
+    want-err == "" &&
+    file-info-name info == want-name &&
+    eq-u64 (file-info-size info) want-size &&
+    eq-u32 (file-info-mode info) want-mode &&
+    file-info-is-dir info == want-dir
+  Err e -> want-err /= "" && fs-err-tag e == want-err
+
+-- | Compare directory entry list against expected (name, is_dir) pairs.
+dir-entries-match: List MapDirEntry -> List (String, Bool) -> Bool
+dir-entries-match got wants = case (got, wants) of
+  (Nil, Nil) -> True
+  (Cons e erest, Cons pair wrest) -> case pair of
+    (wname, wdir) ->
+      if dir-entry-name e == wname && dir-entry-is-dir e == wdir then
+        dir-entries-match erest wrest
+      else False
+  _ -> False
+
+-- | Verify map-fs-read-dir vector.
+check-read-dir: MapFs -> String -> List (String, Bool) -> String -> Bool
+check-read-dir fs path wants want-err = case map-fs-read-dir fs path of
+  Ok entries -> want-err == "" && dir-entries-match entries wants
+  Err e -> want-err /= "" && fs-err-tag e == want-err
+
+-- | Compare two string lists for exact equality.
+str-list-eq: List String -> List String -> Bool
+str-list-eq xs ys = case (xs, ys) of
+  (Nil, Nil) -> True
+  (Cons a ra, Cons b rb) -> if a == b then str-list-eq ra rb else False
+  _ -> False
+
+-- | Verify map-fs-glob vector.
+check-glob: MapFs -> String -> List String -> String -> Bool
+check-glob fs pat wants want-err = case map-fs-glob fs pat of
+  Ok matches -> want-err == "" && str-list-eq matches wants
+  Err e -> want-err /= "" && fs-err-tag e == want-err
+
+-- | Verify map-fs-sub vector.
+check-sub: MapFs -> String -> List (String, Bool) -> String -> String -> String -> Bool
+check-sub fs dir wants sample-path sample-data want-err = case map-fs-sub fs dir of
+  Err e -> want-err /= "" && fs-err-tag e == want-err
+  Ok sub ->
+    if want-err /= "" then False
+    else case map-fs-read-dir sub "." of
+      Err _ -> False
+      Ok entries ->
+        if not (dir-entries-match entries wants) then False
+        else if sample-path == "" then True
+        else case map-fs-read-file sub sample-path of
+          Ok b -> bytes-eq-str b sample-data
+          Err _ -> False
+
+-- | Verify test-fs vector.
+check-test-fs: MapFs -> List String -> Bool -> Bool
+check-test-fs fs expected should-pass = case test-fs fs expected of
+  Ok _ -> should-pass
+  Err _ -> not should-pass
+
+-- | Verify snapshot immutability, explicit directory helpers, error messages, and invalid raw key detection.
+check-fs-extra: MapFs -> Bool
+check-fs-extra fixture =
+  let raw = string-to-bytes "abc" in
+  let f = map-file raw in
+  let mutated-in = if 0 < bytes-len raw then bytes-set raw 0 88 else () in
+  let fs1 = map-fs-insert map-fs-empty "f.txt" f in
+  let snap-ok = case map-fs-read-file fs1 "f.txt" of
+        Ok b1 ->
+          let mutated-out = if 0 < bytes-len b1 then bytes-set b1 0 90 else () in
+          case map-fs-read-file fs1 "f.txt" of
+            Ok b2 -> bytes-eq-str b2 "abc"
+            Err _ -> False
+        Err _ -> False in
+  let dir-f = map-dir 493 1700000099 in
+  let dir-ok =
+        map-file-is-dir dir-f &&
+        eq-i64 (map-file-mod-time dir-f) 1700000099 &&
+        eq-u32 (bit-and-u32 (map-file-mode dir-f) fs-mode-dir) fs-mode-dir in
+  let fs2 = map-fs-insert fs1 "d" dir-f in
+  let info-ok = case map-fs-stat fs2 "d" of
+        Ok st -> eq-i64 (file-info-mod-time st) 1700000099 && file-info-is-dir st
+        Err _ -> False in
+  let entry-ok = case map-fs-read-dir fs2 "." of
+        Ok (Cons e1 (Cons e2 Nil)) ->
+          dir-entry-name e1 == "d" &&
+          eq-u32 (dir-entry-type e1) fs-mode-dir &&
+          file-info-is-dir (dir-entry-info e1) &&
+          dir-entry-name e2 == "f.txt" &&
+          eq-u32 (dir-entry-type e2) 0
+        _ -> False in
+  let sub-errs-ok =
+        (case map-fs-sub fixture "README.md" of Err (FsNotDirectory _) -> True; _ -> False) &&
+        (case map-fs-sub fixture "missing" of Err (FsNotFound _) -> True; _ -> False) in
+  let bad-fs = map-fs-insert map-fs-empty "/illegal" (map-file (string-to-bytes "x")) in
+  let bad-key-ok = case test-fs bad-fs Nil of Err _ -> True; Ok _ -> False in
+  let msgs-ok =
+        map-fs-error-message (FsInvalidPath "x") /= "" &&
+        map-fs-error-message (FsNotFound "x") /= "" &&
+        map-fs-error-message (FsIsDirectory "x") /= "" &&
+        map-fs-error-message (FsNotDirectory "x") /= "" &&
+        map-fs-error-message (FsBadPattern "[") /= "" in
+  snap-ok && dir-ok && info-ok && entry-ok && sub-errs-ok && bad-key-ok && msgs-ok
+
+-- | Verify map-fs-open-reader interoperates with Effect.Test.Io test-reader and reports errors cleanly.
+check-fs-stream-interop: forall r. MapFs -> [IO r] Bool
+check-fs-stream-interop fixture =
+  let ok-read = case map-fs-open-reader fixture "a/b/c.txt" of
+        Err _ -> False
+        Ok r -> case test-reader (one-byte-reader r) (string-to-bytes "hello") of
+          Ok _ -> True
+          Err _ -> False in
+  let err-dir = case map-fs-open-reader fixture "a" of
+        Err (FsIsDirectory _) -> True
+        _ -> False in
+  let err-miss = case map-fs-open-reader fixture "nope" of
+        Err (FsNotFound _) -> True
+        _ -> False in
+  let err-inv = case map-fs-open-reader fixture "/nope" of
+        Err (FsInvalidPath _) -> True
+        _ -> False in
+  ok-read && err-dir && err-miss && err-inv

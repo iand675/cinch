@@ -1,0 +1,4 @@
+
+foreign import ccall "cinch.prim.eqInt" f: Int -> Int -> Bool
+main: Int
+main = 0

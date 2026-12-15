@@ -1,0 +1,8 @@
+
+prim probe: U32 -> U32
+  unsafe asm {
+    exact
+  } when target aarch64-apple-darwin
+
+main: Int
+main = 0

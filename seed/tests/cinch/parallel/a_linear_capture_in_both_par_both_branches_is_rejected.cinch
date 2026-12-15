@@ -1,0 +1,10 @@
+
+import data/array
+import data/bytes
+
+bad: Bytes %1 -> Int
+bad b = case parBoth (\() -> bytes-len b) (\() -> bytes-len b) of
+  (a, c) -> 0
+
+main: Int
+main = 0

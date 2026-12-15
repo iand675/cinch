@@ -1,0 +1,14 @@
+
+import data/wide
+
+#[repr(C)]
+data Wide = {
+  n: I128,
+
+}
+#[inline(never)]
+mk: I128 -> Wide
+mk x = Wide { n = x }
+
+main: Int
+main = if eq-i128 (mk 1).n 1 then 0 else 1

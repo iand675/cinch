@@ -1,0 +1,9 @@
+  data Signal (n: Nat)
+    | Mono: Nat -> Signal 1
+    | Stereo: Nat -> Nat -> Signal 2
+  readMono: Signal 1 -> Nat
+  readMono value = case value of Mono sample -> sample
+  readStereo: Signal 2 -> Nat
+  readStereo value = case value of Stereo left right -> left + right
+  main: Int
+  main = if readMono (Mono 41) == 41 && readStereo (Stereo 20 22) == 42 then 0 else 1

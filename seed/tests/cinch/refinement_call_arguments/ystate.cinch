@@ -1,0 +1,21 @@
+import data/bytes
+
+data YState
+  | YState: Bytes -> Nat -> YState
+
+y-src: YState -> Bytes
+y-src s = case s of
+  YState b o -> b
+
+y-off: YState -> Nat
+y-off s = case s of
+  YState b o -> o
+
+scan-eol: (b: Bytes) -> (i: Nat) -> { r: Nat | r <= bytes-len b }
+scan-eol b i = if i < bytes-len b then (if bytes-get b i == 10 then i else bytes-len b) else bytes-len b
+
+y-line-end: (s: YState) -> { r: Nat | r <= bytes-len (y-src s) }
+y-line-end s = scan-eol (y-src s) (y-off s)
+
+bs-line-text: (j <= bytes-len b) => (b: Bytes) -> (i: Nat) -> (j: Nat) -> Nat
+bs-line-text b i j = i + j

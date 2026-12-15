@@ -1,0 +1,21 @@
+-- | An ordinary source function may use the same public spelling.
+module WorkerNames
+  export parWorkers
+  -- | Keep this two-argument function independent of scheduling configuration.
+  parWorkers: Nat -> Nat -> Nat
+  parWorkers first second = first
+-- | Qualified and local bindings keep their checked defining identities.
+module main
+  import WorkerNames as Local
+  -- | A local function parameter remains an ordinary first-class function.
+  apply: (Nat -> Nat) -> Nat
+  apply parWorkers = parWorkers 3
+  -- | A qualified ordinary function retains its two checked arguments.
+  qualified: Nat
+  qualified = Local/parWorkers 7 8
+  -- | A local parameter retains its ordinary function result.
+  local: Nat
+  local = apply (\count -> count)
+  -- | Both uses observe their ordinary source function contracts.
+  main: Int
+  main = 0

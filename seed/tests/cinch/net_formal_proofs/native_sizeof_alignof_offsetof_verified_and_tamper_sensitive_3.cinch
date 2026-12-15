@@ -1,0 +1,8 @@
+
+import net/aeron/protocol
+
+proof wrong-aeron-offset: OffsetOf AeronDataHeader data-stream-id == 12
+wrong-aeron-offset = by decide
+
+main: Int
+main = 0

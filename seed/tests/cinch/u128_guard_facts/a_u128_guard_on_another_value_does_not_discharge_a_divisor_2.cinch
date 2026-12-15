@@ -1,0 +1,8 @@
+
+import data/wide
+
+probe: U128 -> U128 -> U128
+probe d128 num = if d128 == 1 then 0 else div-u128 num d128
+
+main: Int
+main = 0

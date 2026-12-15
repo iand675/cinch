@@ -1,0 +1,10 @@
+
+-- `fneg` does NOT turn NaN into NotNaN!
+prim bogus-neg-not-nan: F32 -> { r: F32 | NotNaN r }
+  llvm {
+    %r = fneg float %0
+    ret float %r
+  } justify verify
+
+main: Int
+main = 0

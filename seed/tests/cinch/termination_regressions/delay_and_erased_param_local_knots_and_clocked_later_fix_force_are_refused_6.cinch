@@ -1,0 +1,6 @@
+
+spin: Int
+spin = laterFix (\x -> force x)
+
+main: Int
+main = 0

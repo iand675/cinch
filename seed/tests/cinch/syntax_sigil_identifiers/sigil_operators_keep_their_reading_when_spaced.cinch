@@ -1,0 +1,5 @@
+infix 5 ?=
+(?=): Int -> Int -> Bool
+(?=) x y = x == y
+main: Int
+main = if 1 ?= 1 then 42 else 0

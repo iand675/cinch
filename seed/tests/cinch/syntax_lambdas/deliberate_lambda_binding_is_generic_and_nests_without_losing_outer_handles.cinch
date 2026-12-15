@@ -1,0 +1,4 @@
+macro function: forall a b. Name -> Syntax -> Code (a -> b)
+macro function name body = let binding = Syntax.newBinding name in Syntax.lambda binding (Syntax.captureUnder binding body)
+main: Int
+main = if function!(x, x) True then (function!(x, function!(y, x + y)) 40) 2 else 0

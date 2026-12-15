@@ -1,0 +1,3 @@
+import Needs
+main: Int
+main = if same (Ticket 1) (Ticket 1) then 0 else 1

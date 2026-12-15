@@ -1,0 +1,27 @@
+
+  assoc: Nat -> Bool
+  assoc n =
+    if n == 0 then True
+    else
+      let m = n - 1 in
+      let x = Sum (natByTag (m / 9)) in
+      let y = Sum (natByTag ((m / 3) % 3)) in
+      let z = Sum (natByTag (m % 3)) in
+      if nat-cmp (fromSum ((x <> y) <> z)) (fromSum (x <> (y <> z))) == 0 then assoc m else False
+
+  units: Nat -> Bool
+  units n =
+    if n == 0 then True
+    else
+      let x = Sum (natByTag (n - 1)) in
+      if nat-cmp (fromSum (mempty <> x)) (fromSum x) == 0 then
+        if nat-cmp (fromSum (x <> mempty)) (fromSum x) == 0 then units (n - 1) else False
+      else False
+
+  main: Int
+  main =
+    let c1 = assoc 27 in
+    let c2 = units 3 in
+    let c3 = nat-cmp (fromSum (Sum 2 <> Sum 3)) 5 == 0 in
+    let c4 = nat-cmp (fromSum (mempty)) 0 == 0 in
+    if c1 then (if c2 then (if c3 then (if c4 then 0 else 4) else 3) else 2) else 1

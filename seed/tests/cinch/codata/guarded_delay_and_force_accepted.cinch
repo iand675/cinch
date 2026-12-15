@@ -1,0 +1,9 @@
+
+later: Int -> Later Int
+later n = delay (\() -> n)
+
+run: Later Int -> Int
+run t = force t
+
+main: Int
+main = if run (later 5) == 5 then 0 else 1

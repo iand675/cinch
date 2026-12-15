@@ -1,0 +1,7 @@
+
+#[no-alloc]
+cell: forall region. Int -> Mut region Int
+cell x = mutBorrow x
+
+main: Int
+main = 0

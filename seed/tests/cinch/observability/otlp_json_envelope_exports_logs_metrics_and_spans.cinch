@@ -1,0 +1,32 @@
+  import effect/log (log, metric, info, counter, gauge, histogram, no-fields, fields, num, str, arr, log-record, metric-record)
+  import effect/trace (span, end-span, end-marker, span-scope, TraceContext)
+  import text/json (canonical-json, parse-json)
+  import text/parse (ParseOutcome, Parsed, Failed)
+  import text/otlp (parse-traceparent, otlp-export)
+  import data/json
+  import data/option
+  import data/string
+
+  main: [IO r] Int
+  main = case parse-traceparent "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01" of
+      None -> 1
+      Some ctx ->
+{{COLLECTORS}}
+        case handle
+            (handle
+              (do
+                log info "boot" no-fields
+                span "work" (fields [("unit", str "x")])
+                metric counter "jobs" 3 no-fields
+                metric gauge "queue" 7 no-fields
+                metric histogram "job-ms" 12 no-fields
+                end-span "work")
+              with collect-logs)
+            with collect-spans of
+          records ->
+            let env = otlp-export ctx (fields [("service.name", str "checkout")]) records in
+            let text = canonical-json env in
+            case parse-json "<otlp>" (string-to-bytes text) of
+              Failed b -> 4
+              Parsed v soft -> case ioWrite (string-to-bytes (string-concat text "\n")) of
+                w -> if string-compare (canonical-json v) text == 0 then 0 else 5

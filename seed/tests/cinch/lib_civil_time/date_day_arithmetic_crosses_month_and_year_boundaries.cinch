@@ -1,0 +1,48 @@
+
+import data/machine
+import data/option
+import relation/eq
+import data/time/date
+
+same: Option Date -> Option Date -> Bool
+same a b = case a of
+  None -> case b of
+    None -> True
+    Some _ -> False
+  Some x -> case b of
+    None -> False
+    Some y -> x == y
+
+after: I64 -> I64 -> I64 -> I64 -> Option Date
+after n y m d = case date y m d of
+  None -> None
+  Some x -> add-days n x
+
+before: I64 -> I64 -> I64 -> I64 -> Option Date
+before n y m d = case date y m d of
+  None -> None
+  Some x -> add-days (wrapping-sub-i64 0 n) x
+
+check-leap-february: Int
+check-leap-february = if same (after 1 2024 2 28) (date 2024 2 29) then 0 else 1
+
+check-common-february: Int
+check-common-february = if same (after 1 2023 2 28) (date 2023 3 1) then 0 else 2
+
+check-year-boundaries: Int
+check-year-boundaries =
+  if same (after 1 2023 12 31) (date 2024 1 1) then
+    if same (before 1 2024 1 1) (date 2023 12 31) then 0 else 4
+  else 4
+
+check-back-over-february: Int
+check-back-over-february = if same (before 1 2024 3 1) (date 2024 2 29) then 0 else 8
+
+check-forward-chain: Int
+check-forward-chain = if same (after 2 2024 2 27) (date 2024 2 29) then 0 else 16
+
+check-backward-chain: Int
+check-backward-chain = if same (before 2 2023 3 1) (date 2023 2 27) then 0 else 32
+
+main: Int
+main = check-leap-february + check-common-february + check-year-boundaries + check-back-over-february + check-forward-chain + check-backward-chain

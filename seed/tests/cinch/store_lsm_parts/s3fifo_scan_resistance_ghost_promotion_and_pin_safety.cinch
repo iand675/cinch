@@ -1,0 +1,209 @@
+
+import data/bool
+import data/bytes
+import data/machine
+import data/nat
+import data/string
+import engine/types
+import prim/atomic
+import store/lsm/buffer-pool
+import text/show
+
+foreign import ccall "write" c-write: I32 -> I64 -> I64 -> [IO] I64
+
+write-str: String -> [IO] Unit
+write-str s =
+  let b = string-to-bytes s in
+  let _ = c-write 1 (bytes-data b) (nat-to-i64 (bytes-len b)) in
+  let _ = bytes-len b in
+  ()
+
+write-kv: String -> U32 -> [IO] Unit
+write-kv k v =
+  let _0 = write-str k in
+  let _1 = write-str (int-to-string (int-from-i64 (u32-to-i64 v))) in
+  write-str "\n"
+
+-- Helper: pin + immediately unpin a clean page, returning 1 on hit else 0.
+#[inline(always)]
+#[no-alloc]
+access-page: S3FifoPool -> U32 -> U32 -> [MVar] U32
+access-page pool fid pid =
+  let r = pool-pin pool fid pid in
+  if eq-u32 r.pin-status pool-status-hit then
+    let _u = pool-unpin pool r.pin-frame-idx (eq-u32 0 1) in
+    1
+  else if eq-u32 r.pin-status pool-status-miss then
+    let _u = pool-unpin pool r.pin-frame-idx (eq-u32 0 1) in
+    0
+  else 0
+
+-- Part A: Pin immunity, S->M promotion, G->M ghost promotion, dirty eviction & pool-evict-one.
+test-mechanics: S3FifoPool -> [MVar] U32
+test-mechanics pool =
+  -- pool has capacity = 10: small-cap = 1, main-cap = 9, ghost-cap = 9
+  -- 1. Fill all 10 frames while keeping every frame pinned -> 11th pin MUST return pool-status-full!
+  let ok-fill = fill-pinned pool 1 0 10 in
+  if not ok-fill then 1
+  else
+    let full-res = pool-pin pool 1 99 in
+    if ne-u32 full-res.pin-status pool-status-full then 2
+    else
+      -- Keep frame for (1, 0) double-pinned (pin-count = 2) and unpin frames for pages 1..9 (marking page 1 dirty)
+      let r0-hit = pool-pin-hit pool 1 0 in
+      let f0 = r0-hit.pin-frame-idx in
+      let ok-p0 = eq-u32 (pool-frame-pin-count pool f0) 2 in
+      let _un = unpin-range pool 1 1 10 in
+      -- Thrash 50 cold scan pages (file 9, pages 0..49): pinned page (1, 0) MUST NEVER be evicted!
+      let _sc = scan-pages pool 9 0 50 in
+      let still-pinned = pool-contains pool 1 0 in
+      let still-pc = eq-u32 (pool-frame-pin-count pool f0) 2 in
+      -- Unpin (1, 0) twice cleanly
+      let u0a = pool-unpin pool f0 (eq-u32 0 1) in
+      let u0b = pool-unpin pool f0 (eq-u32 0 1) in
+      let u0c = pool-unpin pool f0 (eq-u32 0 1) in -- extra unpin must return False!
+
+      -- 2. Verify Ghost queue G promotion directly into Main queue M:
+      -- Insert page (5, 777) -> enters S with freq=0; push cold pages to evict it from S into G.
+      let r-g1 = pool-pin pool 5 777 in
+      let in-s = eq-u8 (pool-frame-queue pool r-g1.pin-frame-idx) pool-queue-small in
+      let _ug1 = pool-unpin pool r-g1.pin-frame-idx (eq-u32 0 0) in -- mark dirty!
+      -- Push 3 cold pages to evict (5, 777) out of S (small-cap=1) into G!
+      let r-ev1 = pool-pin pool 6 1 in
+      let _ue1 = pool-unpin pool r-ev1.pin-frame-idx (eq-u32 0 1) in
+      let saw-dirty-evict = eq-u32 r-ev1.pin-evicted-valid 1 in
+      let ev-was777 = if eq-u32 r-ev1.pin-evicted-file-id 5 then eq-u32 r-ev1.pin-evicted-page-no 777 else eq-u32 0 1 in
+      let ev-was-dirty = eq-u32 r-ev1.pin-evicted-dirty 1 in
+      let in-ghost = pool-ghost-contains pool 5 777 in
+      -- Re-pin (5, 777): MUST hit Ghost queue G and land DIRECTLY in Main queue M!
+      let gh-before = pool-ghost-hits pool in
+      let r-g2 = pool-pin pool 5 777 in
+      let promoted-m = eq-u8 (pool-frame-queue pool r-g2.pin-frame-idx) pool-queue-main in
+      let gh-after = pool-ghost-hits pool in
+      let _ug2 = pool-unpin pool r-g2.pin-frame-idx (eq-u32 0 1) in
+
+      -- 3. Verify explicit clean pool-evict-one returns a valid frame to free stack
+      let free-before = pool-free-count pool in
+      let freed = pool-evict-one pool in
+      let free-after = pool-free-count pool in
+
+      if not ok-p0 then 3
+      else if not still-pinned || not still-pc then 4
+      else if not u0a || not u0b || u0c then 5
+      else if not in-s then 6
+      else if not saw-dirty-evict || not ev-was777 || not ev-was-dirty then 7
+      else if not in-ghost then 8
+      else if not promoted-m || ne-u64 gh-after (wrapping-add-u64 gh-before 1) then 9
+      else if eq-u32 freed s3fifo-invalid-idx || ne-u32 free-after (wrapping-add-u32 free-before 1) then 10
+      else 0
+
+#[no-alloc]
+fill-pinned: S3FifoPool -> U32 -> U32 -> U32 -> [MVar] Bool
+fill-pinned pool fid i n =
+  if ge-u32 i n then eq-u32 0 0
+  else
+    let r = pool-pin pool fid i in
+    if ne-u32 r.pin-status pool-status-miss then eq-u32 0 1
+    else fill-pinned pool fid (wrapping-add-u32 i 1) n
+
+#[no-alloc]
+unpin-range: S3FifoPool -> U32 -> U32 -> U32 -> [MVar] Unit
+unpin-range pool fid i n =
+  if ge-u32 i n then ()
+  else
+    let r = pool-pin-hit pool fid i in
+    let _u1 = pool-unpin pool r.pin-frame-idx (eq-u32 0 1) in
+    let _u2 = pool-unpin pool r.pin-frame-idx (eq-u32 0 1) in
+    unpin-range pool fid (wrapping-add-u32 i 1) n
+
+#[no-alloc]
+scan-pages: S3FifoPool -> U32 -> U32 -> U32 -> [MVar] Unit
+scan-pages pool fid i n =
+  if ge-u32 i n then ()
+  else
+    let _ = access-page pool fid i in
+    scan-pages pool fid (wrapping-add-u32 i 1) n
+
+-- Simple deterministic Zipfian-like hot page selector in `0 .. 69`:
+-- 60% of accesses hit pages `0..14`, 30% hit `15..39`, 10% hit `40..69`.
+#[inline(always)]
+#[no-alloc]
+pick-zipf-hot: U64 -> U32
+pick-zipf-hot rng =
+  let bucket = rem-u64 rng 100 in
+  let r2 = wrapping-shr-u64 rng 16 in
+  if lt-u64 bucket 60 then wrapping-u64-to-u32 (rem-u64 r2 15)
+  else if lt-u64 bucket 90 then wrapping-add-u32 15 (wrapping-u64-to-u32 (rem-u64 r2 25))
+  else wrapping-add-u32 40 (wrapping-u64-to-u32 (rem-u64 r2 30))
+
+#[inline(always)]
+#[no-alloc]
+xorshift64: U64 -> U64
+xorshift64 s0 =
+  let s1 = bit-xor-u64 s0 (wrapping-shl-u64 s0 13) in
+  let s2 = bit-xor-u64 s1 (wrapping-shr-u64 s1 7) in
+  bit-xor-u64 s2 (wrapping-shl-u64 s2 17)
+
+-- Warm up 70 hot pages (`file 1, 0..69`) so they promote into Main queue M.
+#[no-alloc]
+warmup-hot: S3FifoPool -> U32 -> U32 -> U64 -> [MVar] U64
+warmup-hot pool i n rng =
+  if ge-u32 i n then rng
+  else
+    let r1 = xorshift64 rng in
+    let pid = if lt-u32 i 70 then i else if lt-u32 i 140 then wrapping-sub-u32 i 70 else pick-zipf-hot r1 in
+    let _ = access-page pool 1 pid in
+    warmup-hot pool (wrapping-add-u32 i 1) n r1
+
+-- Interleaved workload: for 2,000 steps, every 2nd op accesses a Zipfian hot
+-- page (`file 1, 0..69`), and every other op streams a unique one-hit cold
+-- sequential scan page (`file 2, 0..999`, 10x larger than pool capacity 100!).
+-- Returns number of hot-page hits out of 1,000 hot accesses.
+#[no-alloc]
+run-scan-workload: S3FifoPool -> U32 -> U32 -> U64 -> U32 -> [MVar] U32
+run-scan-workload pool step total rng hot-hits =
+  if ge-u32 step total then hot-hits
+  else
+    let r1 = xorshift64 rng in
+    -- One-hit sequential scan page (never repeated -> enters S with freq=0, evicts out of S!)
+    let _scan = access-page pool 2 step in
+    -- Zipfian hot working-set access
+    let hot-pid = pick-zipf-hot r1 in
+    let h = access-page pool 1 hot-pid in
+    run-scan-workload pool (wrapping-add-u32 step 1) total r1 (wrapping-add-u32 hot-hits h)
+
+-- Probe all 70 hot pages once after a pure 500-page sequential scan burst!
+#[no-alloc]
+probe-hot-set: S3FifoPool -> U32 -> U32 -> U32 -> [MVar] U32
+probe-hot-set pool i n acc =
+  if ge-u32 i n then acc
+  else
+    let h = access-page pool 1 i in
+    probe-hot-set pool (wrapping-add-u32 i 1) n (wrapping-add-u32 acc h)
+
+main: [IO, MVar] Int
+main =
+  let p-small = s3fifo-pool-new 10 in
+  let p-work = s3fifo-pool-new 100 in
+  if not (s3fifo-pool-is-valid p-small) || not (s3fifo-pool-is-valid p-work) then 99
+  else
+    let rc-mech = test-mechanics p-small in
+    let _d1 = s3fifo-pool-destroy p-small in
+    if ne-u32 rc-mech 0 then
+      let _d2 = s3fifo-pool-destroy p-work in
+      int-from-i64 (u32-to-i64 rc-mech)
+    else
+      -- Warm up 70 hot pages into M (capacity=100, S=10, M=90)
+      let rng1 = warmup-hot p-work 0 600 0xCAFEBABE12345678 in
+      -- Measure hot-set hit rate across 1,000 interleaved Zipfian hot + 1,000 one-hit scan pages
+      let hot-hits = run-scan-workload p-work 0 1000 rng1 0 in
+      -- Now run a pure 500-page sequential scan burst (5x pool size! Pure FIFO loses 100% of hot set!)
+      let _burst = scan-pages p-work 3 0 500 in
+      let post-burst-hits = probe-hot-set p-work 0 70 0 in
+      let _p1 = write-kv "S3FIFO_HOT_HITS=" hot-hits in
+      let _p2 = write-kv "S3FIFO_POST_BURST=" post-burst-hits in
+      let _d2 = s3fifo-pool-destroy p-work in
+      -- Assert > 85% hot-set hit rate during 10x scan AND > 85% retention after 5x pure scan burst!
+      if lt-u32 hot-hits 850 then 20
+      else if lt-u32 post-burst-hits 60 then 21
+      else 0

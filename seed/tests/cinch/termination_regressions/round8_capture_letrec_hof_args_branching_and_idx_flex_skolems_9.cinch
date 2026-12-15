@@ -1,0 +1,18 @@
+
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+data BoxFn | BoxFn ((Unit -> Unit) -> Int)
+
+run-bg: (Unit -> Unit) -> Int
+run-bg g = let _ = g () in 0
+
+noop: (Unit -> Unit) -> Int
+noop _ = 0
+
+main: [IO r] Int
+main = with-background (
+  let b = (if True then BoxFn run-bg else BoxFn noop) in
+  let _ = case b of
+        BoxFn h -> h (\() -> spin ()) in ()) 0

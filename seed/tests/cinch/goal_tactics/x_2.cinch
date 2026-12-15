@@ -1,0 +1,14 @@
+
+  import data/machine
+
+  rot8: U32 -> U32
+  rot8 x = bit-or-u32 (wrapping-shl-u32 x 8) (wrapping-shr-u32 x 24)
+
+  rot16: U32 -> U32
+  rot16 x = bit-or-u32 (wrapping-shl-u32 x 16) (wrapping-shr-u32 x 16)
+
+  proof rot8-sq: (x: U32) -> Eq (rot8 (rot8 x)) (rot16 x)
+  rot8-sq x = by bv_decide
+
+  proof bad-unclosed: (x: U32) -> Eq (rot8 (rot8 x)) x
+  bad-unclosed x = by simp [rot8-sq]

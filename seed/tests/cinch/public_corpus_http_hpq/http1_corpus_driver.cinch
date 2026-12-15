@@ -1,0 +1,212 @@
+
+import data/bool
+import data/bytes
+import data/core
+import data/list
+import data/machine
+import data/nat
+import data/option
+import data/result
+import data/string
+import effect/process
+import engine/types
+import net/http/types
+import net/http/v1/parser
+import net/http/v1/conn
+import prim/atomic
+import prim/sys
+
+read-loop: forall r. I64 -> Bytes -> I64 -> I64 -> [IO r] Bool
+read-loop fd buf pos total =
+  if pos >= total then True
+  else
+    case sys-read fd buf pos (wrapping-sub-i64 total pos) of
+      Err _ -> False
+      Ok 0 -> False
+      Ok n -> read-loop fd buf (wrapping-add-i64 pos n) total
+
+read-file-bytes: forall r. String -> [IO r] Option Bytes
+read-file-bytes path =
+  case sys-open-read path of
+    Err _ -> None
+    Ok fd ->
+      case sys-lseek fd 0 sys-seek-end of
+        Err _ -> case sys-close fd of _ -> None
+        Ok sz ->
+          if sz < 0 then case sys-close fd of _ -> None
+          else
+            let buf = bytes-new (nat-from-i64 sz) in
+            case sys-lseek fd 0 sys-seek-set of
+              Err _ -> case sys-close fd of _ -> None
+              Ok _ ->
+                let ok = read-loop fd buf 0 sz in
+                case sys-close fd of
+                  _ -> if ok then Some buf else None
+
+write-loop: forall r. I64 -> Bytes -> I64 -> I64 -> [IO r] Bool
+write-loop fd buf pos total =
+  if pos >= total then True
+  else
+    case sys-write fd buf pos (wrapping-sub-i64 total pos) of
+      Err _ -> False
+      Ok 0 -> False
+      Ok n -> write-loop fd buf (wrapping-add-i64 pos n) total
+
+write-file-dma: forall r. String -> I64 -> U32 -> [IO r, MVar] Bool
+write-file-dma path src len =
+  let n = u32-to-nat len in
+  let b = bytes-new n in
+  let _ = copy-dma (bytes-data b) src len in
+  let _keep = bytes-len-i64 b in
+  case sys-create path of
+    Err _ -> False
+    Ok fd ->
+      let ok = write-loop fd b 0 (nat-to-i64 n) in
+      case sys-close fd of _ -> ok
+
+copy-dma: I64 -> I64 -> U32 -> [MVar] Unit
+copy-dma dst src rem =
+  if ge-u32 rem 8 then
+    let _ = raw-store-u64 dst (raw-load-u64 src) in
+    copy-dma (wrapping-add-i64 dst 8) (wrapping-add-i64 src 8) (wrapping-sub-u32 rem 8)
+  else if gt-u32 rem 0 then
+    let _ = raw-store-u8 dst (raw-load-u8 src) in
+    copy-dma (wrapping-add-i64 dst 1) (wrapping-add-i64 src 1) (wrapping-sub-u32 rem 1)
+  else ()
+
+load-u8-at: I64 -> U32 -> [MVar] U8
+load-u8-at base off = raw-load-u8 (wrapping-add-i64 base (u32-to-i64 off))
+
+load-u32-le: I64 -> U32 -> [MVar] U32
+load-u32-le base off = raw-load-u32 (wrapping-add-i64 base (u32-to-i64 off))
+
+out-u8: I64 -> U32 -> U8 -> [MVar] U32
+out-u8 base pos v =
+  let _ = raw-store-u8 (wrapping-add-i64 base (u32-to-i64 pos)) v in
+  wrapping-add-u32 pos 1
+
+out-u16: I64 -> U32 -> U16 -> [MVar] U32
+out-u16 base pos v =
+  let p1 = out-u8 base pos (wrapping-u16-to-u8 v) in
+  out-u8 base p1 (wrapping-u16-to-u8 (wrapping-shr-u16 v 8))
+
+out-u32: I64 -> U32 -> U32 -> [MVar] U32
+out-u32 base pos v =
+  let _ = raw-store-u32 (wrapping-add-i64 base (u32-to-i64 pos)) v in
+  wrapping-add-u32 pos 4
+
+out-u64: I64 -> U32 -> U64 -> [MVar] U32
+out-u64 base pos v =
+  let _ = raw-store-u64 (wrapping-add-i64 base (u32-to-i64 pos)) v in
+  wrapping-add-u32 pos 8
+
+out-bytes: I64 -> U32 -> I64 -> U32 -> [MVar] U32
+out-bytes base pos src len =
+  let _ = copy-dma (wrapping-add-i64 base (u32-to-i64 pos)) src len in
+  wrapping-add-u32 pos len
+
+-- Drain an entire connection stream through `h1-conn-step-dma` (max 256 steps)
+-- accumulating all body chunk bytes into `body-out`. Returns total body bytes written.
+drain-conn: I64 -> I64 -> U32 -> U32 -> I64 -> I64 -> I64 -> U32 -> U32 -> [MVar] U32
+drain-conn conn rx off len hdrs req-slot body-out bpos steps =
+  if eq-u32 steps 0 then bpos
+  else
+    let ev = h1-conn-step-dma conn rx off len 0 hdrs req-slot in
+    if eq-u8 ev.ev-kind h1-ev-error || eq-u8 ev.ev-kind h1-ev-closed || eq-u8 ev.ev-kind h1-ev-need-more then bpos
+    else
+      let next-bpos = (
+        if eq-u8 ev.ev-kind h1-ev-body-chunk && gt-u32 ev.ev-data-len 0 then
+          let _ = copy-dma (wrapping-add-i64 body-out (u32-to-i64 bpos)) (wrapping-add-i64 rx (u32-to-i64 ev.ev-data-off)) ev.ev-data-len in
+          wrapping-add-u32 bpos ev.ev-data-len
+        else bpos) in
+      let next-off = wrapping-add-u32 off ev.ev-consumed in
+      if ge-u32 next-off len then next-bpos
+      else drain-conn conn rx next-off len hdrs req-slot body-out next-bpos (wrapping-sub-u32 steps 1)
+
+-- Scratch layout (64 KiB):
+--   +0     : hdrs (64 * 20B = 1280B)
+--   +4096  : conn (64B)
+--   +4224  : req-slot (80B)
+--   +8192  : wire-copy (16 KiB)
+--   +24576 : body-accum (16 KiB)
+run-vecs: I64 -> U32 -> U32 -> U32 -> I64 -> I64 -> U32 -> [MVar] U32
+run-vecs in-ptr in-pos vi vcount scratch out-dma out-pos =
+  if ge-u32 vi vcount then out-pos
+  else
+    let scope = load-u8-at in-ptr in-pos in
+    let wlen = load-u32-le in-ptr (wrapping-add-u32 in-pos 1) in
+    let woff = wrapping-add-u32 in-pos 5 in
+    let next-in = wrapping-add-u32 woff wlen in
+    let hdrs = scratch in
+    let conn = wrapping-add-i64 scratch 4096 in
+    let req-slot = wrapping-add-i64 scratch 4224 in
+    let wire = wrapping-add-i64 scratch 8192 in
+    let body-buf = wrapping-add-i64 scratch 24576 in
+    let _cp = copy-dma wire (wrapping-add-i64 in-ptr (u32-to-i64 woff)) wlen in
+    if eq-u8 scope 0 then
+      -- request
+      let rv = h1-parse-request-dma wire 0 wlen 0 hdrs in
+      let p1 = out-u8 out-dma out-pos rv.rv-status in
+      let p2 = (
+        if eq-u8 rv.rv-status h1-ok then
+          let q1 = out-u8 out-dma p1 rv.rv-method in
+          let q2 = out-u8 out-dma q1 rv.rv-version in
+          let q3 = out-u16 out-dma q2 rv.rv-header-count in
+          let q4 = out-u32 out-dma q3 rv.rv-flags in
+          let q5 = out-u64 out-dma q4 rv.rv-body-len in
+          let q6 = out-u32 out-dma q5 rv.rv-path-len in
+          let q7 = out-bytes out-dma q6 (wrapping-add-i64 wire (u32-to-i64 rv.rv-path-off)) rv.rv-path-len in
+          let q8 = out-u32 out-dma q7 rv.rv-query-len in
+          out-bytes out-dma q8 (wrapping-add-i64 wire (u32-to-i64 rv.rv-query-off)) rv.rv-query-len
+        else p1) in
+      run-vecs in-ptr next-in (wrapping-add-u32 vi 1) vcount scratch out-dma p2
+    else if eq-u8 scope 1 then
+      -- chunk_size
+      let cs = h1-parse-chunk-size wire 0 wlen in
+      let p1 = out-u8 out-dma out-pos cs.cs-status in
+      let p2 = out-u64 out-dma p1 cs.cs-size in
+      run-vecs in-ptr next-in (wrapping-add-u32 vi 1) vcount scratch out-dma p2
+    else if eq-u8 scope 2 then
+      -- chunk_crlf
+      let st = h1-parse-chunk-crlf wire 0 wlen in
+      let p1 = out-u8 out-dma out-pos st in
+      run-vecs in-ptr next-in (wrapping-add-u32 vi 1) vcount scratch out-dma p1
+    else if eq-u8 scope 3 then
+      -- trailers
+      let tr = h1-parse-trailers wire 0 wlen 32 in
+      let p1 = out-u8 out-dma out-pos tr.tr-status in
+      run-vecs in-ptr next-in (wrapping-add-u32 vi 1) vcount scratch out-dma p1
+    else
+      -- conn_stream
+      let _ci = h1-conn-slot-init conn 16 in
+      let blen = drain-conn conn wire 0 wlen hdrs req-slot body-buf 0 256 in
+      let c = h1-conn-load-dma conn in
+      let p1 = out-u8 out-dma out-pos c.conn-state in
+      let p2 = out-u8 out-dma p1 c.conn-last-err in
+      let p3 = out-u32 out-dma p2 c.conn-requests-parsed in
+      let p4 = out-u32 out-dma p3 blen in
+      let p5 = out-bytes out-dma p4 body-buf blen in
+      run-vecs in-ptr next-in (wrapping-add-u32 vi 1) vcount scratch out-dma p5
+
+main: [IO, IO r, MVar] Int
+main = case process-args () of
+    Err _ -> 1
+    Ok args ->
+      case args of
+        Cons in-path (Cons out-path _) ->
+          case read-file-bytes in-path of
+            None -> 2
+            Some in-bytes ->
+              let scratch-u64 = engine-dma-alloc 65536 4096 in
+              let out-u64 = engine-dma-alloc 262144 4096 in
+              if eq-u64 scratch-u64 0 || eq-u64 out-u64 0 then 3
+              else
+                let in-ptr = bytes-data in-bytes in
+                let vcount = load-u32-le in-ptr 0 in
+                let out-len = run-vecs in-ptr 4 0 vcount (wrapping-u64-to-i64 scratch-u64) (wrapping-u64-to-i64 out-u64) 0 in
+                let _keep = bytes-len-i64 in-bytes in
+                let ok = write-file-dma out-path (wrapping-u64-to-i64 out-u64) out-len in
+                let _f1 = engine-dma-free scratch-u64 65536 in
+                let _f2 = engine-dma-free out-u64 262144 in
+                if ok then 0 else 4
+        _ -> 5

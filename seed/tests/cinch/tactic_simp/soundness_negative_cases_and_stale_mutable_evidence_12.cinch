@@ -1,0 +1,4 @@
+
+  import data/machine
+  proof bad-wrap: (x: U8) -> Eq (wrapping-add-u8 x 1) x
+  bad-wrap x = by simp

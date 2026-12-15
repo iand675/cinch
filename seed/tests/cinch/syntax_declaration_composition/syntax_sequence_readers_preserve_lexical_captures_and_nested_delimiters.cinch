@@ -1,0 +1,12 @@
+module Library
+  export first
+  value: Bool
+  value = False
+  macro first: Syntax -> Code Int
+  macro first input = case Syntax.items input of
+    [operand, ignored] -> Syntax.capture operand
+    _ -> Syntax.error "expected two captured operands"
+module main
+  import stage Library
+  main: Int
+  main = let value = 42 in first!(((value), (("comma, in text", [1, 2]))))

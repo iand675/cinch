@@ -1,0 +1,8 @@
+{{common_preamble}}
+mut-spin: forall (r: Region). [Mut r] (Unit -> Unit)
+mut-spin = \() -> spin ()
+
+main: [IO r] Int
+main = with-background (
+  let f = run-mut mut-spin in
+  f ()) 0

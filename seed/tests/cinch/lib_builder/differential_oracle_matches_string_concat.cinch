@@ -1,0 +1,23 @@
+  c1: Int
+  c1 = if same-str (builder-run big-builder) (string-concat-all pieces-big) then 0 else 1
+
+  c2: Int
+  c2 = if string-to-bytes (builder-run big-builder) == string-to-bytes (string-concat-all pieces-big) then 0 else 2
+
+  c3: Int
+  c3 = if list-length pieces-big == 400 then 0 else 4
+
+  c4: Int
+  c4 = if count-empty pieces-big > 0 then 0 else 8
+
+  c5: Int
+  c5 = if newline-count (string-concat-all pieces-big) > 0 then 0 else 16
+
+  c6: Int
+  c6 = if string-byte-length (string-concat-all pieces-big) > string-length (string-concat-all pieces-big) then 0 else 32
+
+  c7: Int
+  c7 = if u64-of-nat (string-byte-length (builder-run big-builder)) == builder-size big-builder then 0 else 64
+
+  main: Int
+  main = c1 + c2 + c3 + c4 + c5 + c6 + c7

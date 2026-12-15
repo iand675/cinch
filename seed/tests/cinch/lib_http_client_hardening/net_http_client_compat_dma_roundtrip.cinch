@@ -1,0 +1,86 @@
+
+import data/bool
+import data/bytes
+import data/list
+import data/machine
+import data/nat
+import data/option
+import data/string
+import effect/http
+import engine/timer (coarse-clock-new, coarse-date-refresh, coarse-clock-destroy)
+import net/http/client/compat
+import net/http/types (status-of, hdr-content-type, hdr-host)
+import net/http/v1/conn (h1-serialize-response-dma)
+import net/http/v1/parser (
+  h1-ok, h1-max-headers, h1-header-pair-stride,
+  h1-parse-request-dma, h1-parse-response-dma,
+  request-view-has-header)
+import text/http (resp-status, resp-reason, resp-header, resp-body)
+
+run-compat-checks: [IO, MVar] Int
+run-compat-checks =
+  -- 1. compat-client-serialize-request-dma -> h1-parse-request-dma roundtrip
+  let tx = bytes-new 4096 in
+  let req-hdrs = bytes-new (u32-to-nat (wrapping-mul-u32 h1-max-headers h1-header-pair-stride)) in
+  let req = MkHttpRequest "POST" "api.example.com" 8080 "/v1/items?limit=10"
+        [("X-Trace", "abc123"), ("Accept", "application/json")]
+        (Some (string-to-bytes "{\"ok\":true}")) in
+  let written = compat-client-serialize-request-dma req True (bytes-data tx) 0 4096 in
+  let c1 = (
+    if gt-u32 written 4096 || eq-u32 written 0 then 1
+    else
+      let rv = h1-parse-request-dma (bytes-data tx) 0 written 1 (bytes-data req-hdrs) in
+      let body-len = u32-to-nat (wrapping-sub-u32 written rv.rv-consumed) in
+      if eq-u8 rv.rv-status h1-ok
+        && request-view-has-header rv hdr-host
+        && eq-u64 rv.rv-body-len 11
+        && body-len == 11
+        && ge-u16 rv.rv-header-count 5
+      then 0 else 1) in
+
+  -- 2. Injection rejection in compat-client-serialize-request-dma (returns cap + 1)
+  let bad-req1 = MkHttpRequest "GET" "example.com" 80 "/ok" [("X-Bad", "a\r\nEvil: 1")] None in
+  let bad-req2 = MkHttpRequest "GET" "example.com" 80 "/ok" [("Host", "evil.com\r\nX: 1")] None in
+  let rbad1 = compat-client-serialize-request-dma bad-req1 True (bytes-data tx) 0 4096 in
+  let rbad2 = compat-client-serialize-request-dma bad-req2 True (bytes-data tx) 0 4096 in
+  let c2 = if eq-u32 rbad1 4097 && eq-u32 rbad2 4097 then 0 else 2 in
+
+  -- 3. h1-serialize-response-dma -> h1-parse-response-dma -> compat-client-response-from-dma & wire-response
+  let rx = bytes-new 4096 in
+  let resp-hdrs = bytes-new (u32-to-nat (wrapping-mul-u32 h1-max-headers h1-header-pair-stride)) in
+  let body-b = string-to-bytes "compat-payload" in
+  let ct-b = string-to-bytes "application/json" in
+  let c3 = (case coarse-clock-new () of
+    None -> 4
+    Some clk ->
+      let _ref = coarse-date-refresh clk 1700000000 in
+      let resp-len = (h1-serialize-response-dma
+            (bytes-data rx) 0 4096
+            (status-of 201) clk
+            True
+            (bytes-data ct-b) (wrapping-i64-to-u32 (bytes-len-i64 ct-b))
+            (bytes-data body-b) (wrapping-i64-to-u32 (bytes-len-i64 body-b))) in
+      let _free-clk = coarse-clock-destroy clk in
+      let rv2 = h1-parse-response-dma (bytes-data rx) resp-len (bytes-data resp-hdrs) 64 False in
+      let body-addr = wrapping-add-i64 (bytes-data rx) (u32-to-i64 rv2.respv-consumed) in
+      let body-sz = wrapping-sub-u32 resp-len rv2.respv-consumed in
+      let eff-resp = compat-client-response-from-dma rv2 (bytes-data rx) body-addr body-sz in
+      let wire-resp = compat-client-wire-response-from-dma rv2 (bytes-data rx) body-addr body-sz in
+      let eff-ok = (
+        http-status eff-resp == 201
+        && http-reason eff-resp == "Created"
+        && (case http-header eff-resp "content-type" of Some v -> v == "application/json"; None -> False)
+        && (case string-from-bytes (http-body eff-resp) of Some s -> s == "compat-payload"; None -> False)) in
+      let wire-ok = (
+        resp-status wire-resp == 201
+        && resp-reason wire-resp == "Created"
+        && (case resp-header wire-resp "Content-Type" of Some v -> v == "application/json"; None -> False)
+        && (case string-from-bytes (resp-body wire-resp) of Some s -> s == "compat-payload"; None -> False)) in
+      if eq-u8 rv2.respv-status h1-ok && eff-ok && wire-ok then 0 else 4) in
+
+  -- Keep backing Bytes live
+  let _keep = bytes-len tx + bytes-len req-hdrs + bytes-len rx + bytes-len resp-hdrs + bytes-len body-b + bytes-len ct-b in
+  c1 + c2 + c3
+
+main: [IO, MVar] Int
+main = run-compat-checks

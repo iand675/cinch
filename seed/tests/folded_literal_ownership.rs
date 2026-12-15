@@ -3,16 +3,7 @@ mod common;
 
 #[test]
 fn folded_object_lists_keep_constructor_instantiations_and_reclaim_their_fields() {
-    let dir = common::project("folded_object_ownership", &[("Main.cinch", r#"
-data Item
-  | Item: String -> Int -> Item
-items: List Item
-items = [Item "first" 184467440737095516160, Item "second" 184467440737095516161]
-main: Int
-main = case items of
-  Cons (Item name n) rest -> if name == "first" && n == 184467440737095516160 then 0 else 1
-  Nil -> 2
-"#)]);
+    let dir = common::project("folded_object_ownership", &[("Main.cinch", common::cinch_corpus::source("folded_literal_ownership", "folded_object_lists_keep_constructor_instantiations_and_reclaim_their_fields"))]);
     let exe = common::build(&dir, "Main.cinch", "folded-ownership").expect("build folded list program");
     let output = std::process::Command::new(exe)
         .env("CINCH_LEAK_CHECK", "1").env("CINCH_RC_DEBUG", "1")

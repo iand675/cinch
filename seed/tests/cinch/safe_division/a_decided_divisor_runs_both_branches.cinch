@@ -1,0 +1,14 @@
+-- expect: run 0
+per: Nat -> Nat -> Nat
+per n d = case decide (NonZero d) of
+  Yes w -> nat-div n (NonZero d w)
+  No _ -> 999
+
+per-int: Int -> Int -> Int
+per-int n d = case decide (NonZero d) of
+  Yes w -> int-rem n (NonZero d w)
+  No _ -> 999
+
+main: Int
+main =
+  if per 100 4 == 25 && per 100 0 == 999 && per-int (-7) 2 == -1 && per-int 5 0 == 999 then 0 else 1

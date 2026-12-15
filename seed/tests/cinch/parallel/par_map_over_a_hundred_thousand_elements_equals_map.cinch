@@ -1,0 +1,17 @@
+
+import data/array
+import data/list
+import data/nat
+
+build: Nat -> Nat -> List Nat
+build i n = if i < n then Cons (i * i) (build (i + 1) n) else Nil
+
+sum-nats: List Nat -> Nat
+sum-nats xs = foldr (\x acc -> x + acc) 0 xs
+
+main: Int
+main =
+  let xs = build 0 100000
+  in if sum-nats (parMap (\x -> x + 7) xs) == sum-nats (map (\x -> x + 7) xs)
+    then 0
+    else 1

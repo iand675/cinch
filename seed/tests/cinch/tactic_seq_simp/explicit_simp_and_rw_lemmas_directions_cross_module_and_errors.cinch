@@ -1,0 +1,40 @@
+
+  rec-f: Nat -> Nat
+  rec-f x = case x of
+    0 -> 1
+    n -> rec-f (n - 1) + 2
+
+  -- Non-`#[simp]` checked module proof lemmas.
+  proof rec-f-zero: Eq (rec-f 0) 1
+  rec-f-zero = by refl
+
+  proof rec-f-one: Eq (rec-f 1) 3
+  rec-f-one = by decide
+
+  -- Explicit `by simp [lemma]` picks up a non-`#[simp]` proof.
+  proof explicit-simp: (x: Nat) -> Eq (x + rec-f 0 + rec-f 1) (x + 4)
+  explicit-simp x = by simp [rec-f-zero, rec-f-one]
+
+  -- Standalone `by rw [h]` (forward) and `by rw [<- h]` (reverse).
+  proof rw-sym: (a: Nat) -> (b: Nat) -> (h: Eq a b) -> Eq b a
+  rw-sym a b h = by rw [h]
+
+  proof rw-rev-hyp: (a: Nat) -> (b: Nat) -> (h: Eq a b) -> (ha: a < 10) -> b < 10
+  rw-rev-hyp a b h ha = by rw [<- h]
+
+  proof rw-chain: (a: Nat) -> (b: Nat) -> (c: Nat) -> (h1: a == b) -> (h2: c == b) -> Eq a c
+  rw-chain a b c h1 h2 = by rw [h1, h2]
+
+  proof rw-module-lemma: Eq (rec-f 0) 1
+  rw-module-lemma = by rw [rec-f-zero]
+
+  proof rw-rev-module-lemma: Eq 1 (rec-f 0)
+  rw-rev-module-lemma = by rw [<- rec-f-zero]
+
+  -- Runtime `Fin` function using `by rw [<- eq]` (re-verified by Core).
+  fin-rw: (a: Nat) -> (b: Nat) -> (n: Nat) -> Option (Fin n)
+  fin-rw a b n = case decide (a == b) of
+    Yes eq -> case decide (a < n) of
+      Yes lt -> Some (Fin b (by rw [<- eq]))
+      No _ -> None
+    No _ -> None

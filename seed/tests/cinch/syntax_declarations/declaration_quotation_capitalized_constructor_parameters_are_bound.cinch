@@ -1,0 +1,12 @@
+generate do
+  emit (quoteDecls where
+    data Wrap F a
+      | Wrap: F a -> Wrap F a
+    extract: forall f a. Wrap f a -> f a
+    extract wrapper = case wrapper of Wrap value -> value)
+main: Int
+main = case (extract (Wrap (Some (21: Int))): Option Int) of
+  Some value -> case (extract (Wrap [value, value]): List Int) of
+    [left, right] -> left + right
+    _ -> 0
+  None -> 0

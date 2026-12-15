@@ -1,0 +1,46 @@
+{{COMMON_HELPERS}}
+  -- | Verify an invalid address string is rejected with a non-empty error message.
+  check-bad-addr: String -> Bool
+  check-bad-addr input = case parse-addr input of
+    Ok _ -> False
+    Err e -> not (netip-error-message e == "")
+
+  -- | Verify every Addr method against the Go reference row.
+  check-addr: String -> String -> String -> Bool -> Bool -> Bool -> U64 -> String -> String -> Option String -> String -> String -> String -> Option String -> Option String -> Bool -> Bool -> Bool -> Bool -> Bool -> Bool -> Bool -> Bool -> String -> String -> Bool
+  check-addr input want-str want-exp want4 want6 want4in6 want-bits want-zone want-unmap want-as4 want-as16 want-slice want-bin want-next want-prev want-unspec want-loop want-mc want-ifmc want-llmc want-lluc want-guc want-priv want-wz-eth0 want-wz-empty =
+    case parse-addr input of
+      Err _ -> False
+      Ok ip ->
+        let ok-str = addr-to-string ip == want-str && show ip == want-str in
+        let ok-exp = addr-string-expanded ip == want-exp in
+        let ok-fam = addr-is4 ip == want4 && addr-is6 ip == want6 && addr-is4-in6 ip == want4in6 && addr-bit-len ip == want-bits in
+        let ok-zone = addr-zone ip == want-zone && addr-to-string (addr-with-zone ip "eth0") == want-wz-eth0 && addr-to-string (addr-with-zone ip "") == want-wz-empty in
+        let ok-unmap = addr-to-string (addr-unmap ip) == want-unmap in
+        let ok-as4 = (case addr-as4 ip of
+          None -> (case want-as4 of None -> True; Some _ -> False)
+          Some b -> (case want-as4 of None -> False; Some h -> bytes-to-hex b == h)) in
+        let ok-bytes = bytes-to-hex (addr-as16 ip) == want-as16 && bytes-to-hex (addr-as-slice ip) == want-slice in
+        let bin = addr-marshal-binary ip in
+        let ok-bin = bytes-to-hex bin == want-bin && (case addr-unmarshal-binary bin of Ok ip2 -> ip2 == ip && hash ip2 == hash ip; Err _ -> False) in
+        let ok-slice-rt = if want-zone == "" then (case addr-from-slice (addr-as-slice ip) of Some ip2 -> ip2 == ip; None -> False) else True in
+        let ok-next = (case addr-next ip of
+          None -> (case want-next of None -> True; Some _ -> False)
+          Some n -> (case want-next of None -> False; Some s -> addr-to-string n == s)) in
+        let ok-prev = (case addr-prev ip of
+          None -> (case want-prev of None -> True; Some _ -> False)
+          Some p -> (case want-prev of None -> False; Some s -> addr-to-string p == s)) in
+        let ok-preds = (
+          addr-is-unspecified ip == want-unspec &&
+          addr-is-loopback ip == want-loop &&
+          addr-is-multicast ip == want-mc &&
+          addr-is-interface-local-multicast ip == want-ifmc &&
+          addr-is-link-local-multicast ip == want-llmc &&
+          addr-is-link-local-unicast ip == want-lluc &&
+          addr-is-global-unicast ip == want-guc &&
+          addr-is-private ip == want-priv) in
+        let ok-reparse = (case parse-addr (addr-to-string ip) of Ok ip2 -> ip2 == ip; Err _ -> False) in
+        ok-str && ok-exp && ok-fam && ok-zone && ok-unmap && ok-as4 && ok-bytes && ok-bin && ok-slice-rt && ok-next && ok-prev && ok-preds && ok-reparse
+
+  -- | Entry point: 200 if all rows pass, else the 0-based index of the first failing row.
+  main: Int
+  main = first [{{_p0}}] 0

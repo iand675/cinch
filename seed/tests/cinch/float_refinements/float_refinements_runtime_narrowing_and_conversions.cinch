@@ -1,0 +1,79 @@
+
+check-f64-class: F64 -> Bool -> Bool -> Bool -> Bool -> Bool -> Bool
+check-f64-class x want-nn want-fin want-nz want-pos want-nonneg =
+  let ok1 = (case decide (NotNaN x) of Yes _ -> True; No _ -> False) == want-nn in
+  let ok2 = (case decide (Finite x) of Yes _ -> True; No _ -> False) == want-fin in
+  let ok3 = (case decide (NonZero x) of Yes _ -> True; No _ -> False) == want-nz in
+  let ok4 = (case decide (Positive x) of Yes _ -> True; No _ -> False) == want-pos in
+  let ok5 = (case decide (NonNegative x) of Yes _ -> True; No _ -> False) == want-nonneg in
+  ok1 && ok2 && ok3 && ok4 && ok5
+
+check-f32-class: F32 -> Bool -> Bool -> Bool -> Bool -> Bool -> Bool
+check-f32-class x want-nn want-fin want-nz want-pos want-nonneg =
+  let ok1 = (case decide (NotNaN x) of Yes _ -> True; No _ -> False) == want-nn in
+  let ok2 = (case decide (Finite x) of Yes _ -> True; No _ -> False) == want-fin in
+  let ok3 = (case decide (NonZero x) of Yes _ -> True; No _ -> False) == want-nz in
+  let ok4 = (case decide (Positive x) of Yes _ -> True; No _ -> False) == want-pos in
+  let ok5 = (case decide (NonNegative x) of Yes _ -> True; No _ -> False) == want-nonneg in
+  ok1 && ok2 && ok3 && ok4 && ok5
+
+safe-to-i64: F64 -> Option I64
+safe-to-i64 x =
+  case decide (-1000 <= x && x <= 1000) of
+    Yes _ -> Some (f64-to-i64 x)
+    No _ -> None
+
+main: Int
+main =
+  let pos-zero = 0.0 in
+  let neg-zero = f64-from-bits 9223372036854775808 in
+  let pos-val = 3.75 in
+  let neg-val = -2.25 in
+  let pos-inf = f64-from-bits 9218868437227405312 in
+  let neg-inf = f64-from-bits 18442240474082181120 in
+  let qnan = f64-from-bits 9221120237041090561 in
+  -- IEEE edge cases for F64:
+  --   +0.0:  NotNaN, Finite, !NonZero, !Positive, NonNegative
+  --   -0.0:  NotNaN, Finite, !NonZero, !Positive, NonNegative
+  --   +3.75: NotNaN, Finite,  NonZero,  Positive, NonNegative
+  --   -2.25: NotNaN, Finite,  NonZero, !Positive, !NonNegative
+  --   +Inf:  NotNaN, !Finite, NonZero,  Positive, NonNegative
+  --   -Inf:  NotNaN, !Finite, NonZero, !Positive, !NonNegative
+  --   NaN:   all False
+  let c1 = check-f64-class pos-zero True  True  False False True in
+  let c2 = check-f64-class neg-zero True  True  False False True in
+  let c3 = check-f64-class pos-val  True  True  True  True  True in
+  let c4 = check-f64-class neg-val  True  True  True  False False in
+  let c5 = check-f64-class pos-inf  True  False True  True  True in
+  let c6 = check-f64-class neg-inf  True  False True  False False in
+  let c7 = check-f64-class qnan     False False False False False in
+  -- F32 edge cases: -0.0, +1.5, +Inf, NaN
+  let f32-neg-zero = f32-from-bits 2147483648 in
+  let f32-pos-inf = f32-from-bits 2139095040 in
+  let f32-nan = f32-from-bits 2143289344 in
+  let f1 = check-f32-class f32-neg-zero True  True  False False True in
+  let f2 = check-f32-class (1.5: F32) True  True  True  True  True in
+  let f3 = check-f32-class f32-pos-inf  True  False True  True  True in
+  let f4 = check-f32-class f32-nan      False False False False False in
+  -- Refined arithmetic & total conversions
+  let a = (6.0: Finite F64) in
+  let b = (2.0: Finite F64) in
+  let s = unrefine (add-finite-f64 a b) in
+  let d = unrefine (sub-finite-f64 a b) in
+  let p = unrefine (mul-finite-f64 a b) in
+  let arith-ok = feq-f64 s 8.0 && feq-f64 d 4.0 && feq-f64 p 12.0 in
+  let i1 = f64-to-i32 (42.9: InRange (-100) 100 F64) in
+  let i2 = f64-to-i64 (-17.8: InRange (-100) 100 F64) in
+  let u1 = f64-to-u32 (99.4: InRange 0 100 F64) in
+  let i3 = f32-to-i32 (-7.5: InRange (-100) 100 F32) in
+  let opt-ok = (case (safe-to-i64 123.4, safe-to-i64 qnan, safe-to-i64 pos-inf) of
+    (Some v, None, None) -> eq-i64 v 123
+    _ -> False) in
+  let conv-ok = eq-i32 i1 42 && eq-i64 i2 (-17) && eq-u32 u1 99 && eq-i32 i3 (-7) && opt-ok in
+  let min64 = f64-to-i64 (-9223372036854775808.0) in
+  let max64 = f64-to-i64 9223372036854774784.0 in
+  let min32 = f32-to-i32 (-2147483648.0) in
+  let max32 = f32-to-i32 2147483520.0 in
+  let maxu32 = f64-to-u32 4294967295.0 in
+  let bounds-ok = eq-i64 min64 (-9223372036854775808) && eq-i64 max64 9223372036854774784 && eq-i32 min32 (-2147483648) && eq-i32 max32 2147483520 && eq-u32 maxu32 4294967295 in
+  if c1 && c2 && c3 && c4 && c5 && c6 && c7 && f1 && f2 && f3 && f4 && arith-ok && conv-ok && bounds-ok then 0 else 1

@@ -1,0 +1,8 @@
+
+import data/bool
+keep: Int -> Bool -> Int
+keep value condition = if condition then value else 0
+subject: Int -> Bool -> Int
+subject value condition = keep value condition
+main: Unit -> Int
+main _ = 0

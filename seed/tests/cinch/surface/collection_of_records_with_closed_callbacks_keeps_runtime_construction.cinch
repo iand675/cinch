@@ -1,0 +1,10 @@
+
+data Props = {
+  callback: Unit -> Nat,
+}
+nodes: List Props
+nodes = [Props { callback = \() -> 42 }]
+main: Int
+main = case nodes of
+  Cons props Nil -> if props.callback () == 42 then 0 else 1
+  _ -> 2

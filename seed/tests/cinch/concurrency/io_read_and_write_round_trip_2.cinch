@@ -1,0 +1,7 @@
+
+#[diverges]
+main: [IO r] Int
+main = case fetch (Request 8) of
+  Ok b -> 1
+  Err e -> case e of
+    LoadError c -> if c == 1 then 0 else 3

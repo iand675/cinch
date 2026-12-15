@@ -64,44 +64,7 @@ fn quote(text: &str) -> String {
 }
 fn producer_project() -> std::path::PathBuf {
     common::project("machine_contract_producer", &[
-        ("A.cinch", r#"import data/nat (nat-to-i64, nat-from-i64)
-import data/int (int-to-i64)
-import algebra/arithmetic (InRange)
-import data/char (char-to-u32)
-import prim/machine (wrapping-add-i64)
-export small, widen, small-int, fixed, fixed-unsigned, mathematical-machine-predicate
-export codepoint, scalar-bound, mathematical-character-predicate, wrapping-increment
-export masked-value
-prim masked-value: I64 -> (mask: InRange 0 9223372036854775807 I64) -> { out: I64 | 0 <= out && out <= mask }
-  llvm {
-    %r = and i64 %0, %1
-    ret i64 %r
-  } justify verify
--- | Keep the exact source character identity and its scalar bounds on the converted value.
-codepoint: (c: Char) -> { out: U32 | 0 <= out && out <= 1114111 && out == c }
-codepoint c = char-to-u32 c
--- | Require only bounds already guaranteed by every Unicode scalar value.
-scalar-bound: (0 <= c, c <= 1114111) => (c: Char) -> Char
-scalar-bound c = c
--- | Keep mathematical predicate arithmetic separate from runtime character operations.
-mathematical-character-predicate: (c + 1 > c) => (c: Char) -> Char
-mathematical-character-predicate c = c
-small: (n <= 9223372036854775807) => (n: Nat) -> { out: I64 | out == n }
-small n = nat-to-i64 n
-widen: (n >= 0) => (n: I64) -> { out: Nat | out == n }
-widen n = nat-from-i64 n
-small-int: (-9223372036854775808 <= n, n <= 9223372036854775807) => (n: Int) -> { out: I64 | out == n }
-small-int n = int-to-i64 n
-fixed: { n: I64 | n >= 0 }
-fixed = (1: I64)
-fixed-unsigned: { n: U64 | n >= 0 }
-fixed-unsigned = (0: U64)
-mathematical-machine-predicate: (n + 1 > n) => (n: I64) -> I64
-mathematical-machine-predicate n = n
--- | Perform actual signed machine addition, including its wrapping boundary.
-wrapping-increment: I64 -> I64
-wrapping-increment n = wrapping-add-i64 n 1
-"#),
+        ("A.cinch", common::cinch_corpus::source("interface_machine_contracts", "producer_project")),
         ("Facade.cinch", "import A (small as narrow, widen, small-int as narrow-int, fixed, fixed-unsigned, codepoint, scalar-bound, masked-value, mathematical-machine-predicate, wrapping-increment)\nexport narrow, widen, narrow-int, fixed, fixed-unsigned, codepoint, scalar-bound, masked-value, mathematical-machine-predicate, wrapping-increment\n"),
         ("Main.cinch", "import Facade\nmain: Int\nmain = 0\n"),
     ])

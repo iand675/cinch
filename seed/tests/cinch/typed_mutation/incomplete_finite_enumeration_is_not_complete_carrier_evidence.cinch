@@ -1,0 +1,25 @@
+
+import algebra/semigroup
+import algebra/commutative
+import data/finite
+import data/list
+import effect/test/mutate
+import effect/test/property
+data Carrier
+  | First: Carrier
+  | Second: Carrier
+  | Missing: Carrier
+instance Finite_Carrier: Finite Carrier
+  enumerate _ = [First, Second]
+instance Sample_Carrier: Sample Carrier
+  sample = gen-element [First, Second]
+instance Semigroup_Carrier: Semigroup Carrier
+  (<>) a b = case a of
+    Missing -> Missing
+    _ -> First
+instance Commutative_Carrier: Commutative Carrier
+  comm-witness _ = ()
+subject: Carrier -> Carrier -> Carrier
+subject a b = a <> b
+main: Unit -> Int
+main _ = 0

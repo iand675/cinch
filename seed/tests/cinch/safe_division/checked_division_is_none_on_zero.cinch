@@ -1,0 +1,16 @@
+-- expect: run 0
+is-none: Option Nat -> Bool
+is-none o = case o of
+  None -> True
+  Some _ -> False
+
+is-some: Nat -> Option Nat -> Bool
+is-some v o = case o of
+  None -> False
+  Some x -> x == v
+
+main: Int
+main =
+  if is-none (checked-div 7 0) && is-none (checked-rem 7 0)
+    && is-some 3 (checked-div 7 2) && is-some 1 (checked-rem 7 2)
+  then 0 else 1

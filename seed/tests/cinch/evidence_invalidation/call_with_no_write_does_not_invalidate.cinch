@@ -1,0 +1,14 @@
+-- expect: check
+pureFn: Nat -> Nat
+pureFn n = n
+
+prog: forall region. Mut region Nat -> Option (Fin 5)
+prog m =
+  case decide (copyOut m < 5) of
+    Yes bound ->
+      let u = pureFn 7 in
+      Some (Fin (copyOut m) bound)
+    No _ -> None
+
+main: Int
+main = 0

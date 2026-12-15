@@ -1,0 +1,14 @@
+import data/bytes (bytes-get, bytes-len)
+#[diverges]
+foreign import ccall "external_identity" external: I64 -> I64
+#[diverges]
+unknown: I64 -> I64
+unknown value = external value
+loop: Int -> Int
+loop value = loop value
+read-content: (bytes-len bytes > 0) => (bytes: Bytes) -> Nat
+read-content bytes = bytes-get bytes 0
+small: U8
+small = 7
+main: Int
+main = 0

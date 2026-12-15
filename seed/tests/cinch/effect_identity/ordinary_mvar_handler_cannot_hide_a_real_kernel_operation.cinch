@@ -1,0 +1,19 @@
+-- | Declare the genuine primitive in a module with no ordinary MVar effect.
+module Kernel
+  export make-cell
+  -- | Only the canonical row authorizes this actual compiler intrinsic.
+  foreign import ccall "cinch.runtime.mvarNew" new-cell: forall a. a -> [MVar] MVarCell a
+  -- | Allocate through a checked helper rather than a local operation table.
+  make-cell: I64 -> [MVar] MVarCell I64
+  make-cell value = new-cell value
+
+-- | An ordinary handler cannot remove a kernel effect by sharing its display name.
+module main
+  import Kernel
+  -- | Keep this legal source effect separate from the kernel effect.
+  effect MVar
+    -- | A handler can intercept this operation only.
+    signal: [MVar] Int
+  -- | A pure result must still refuse the unhandled kernel mutation.
+  main: Int
+  main = handle (let cell = make-cell (0: I64) in 0) with (handler MVar where { return value -> value; signal _ resume k -> k 7 })

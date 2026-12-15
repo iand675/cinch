@@ -1,0 +1,6 @@
+-- expect: refuse "the obligation `9 < 5` of this call is false"
+small: (x < 5) => Nat -> (x: Nat) -> Nat
+small k x = k + x
+
+main: Int
+main = if small 1 9 == 10 then 0 else 1

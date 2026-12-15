@@ -1,0 +1,5 @@
+
+#[repr(C)]
+data R = {
+  #[repr(align(4))] x: U64,
+}

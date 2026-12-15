@@ -1,0 +1,71 @@
+
+probe-slash: Int
+probe-slash =
+  let b = string-to-bytes "a\\b" in
+  if bytes-len b == 3 then
+    if bytes-get b 1 == 92 then 0 else 2
+  else 1
+
+probe-quote: Int
+probe-quote =
+  let b = string-to-bytes "a\"b" in
+  if bytes-len b == 3 then
+    if bytes-get b 1 == 34 then 0 else 2
+  else 1
+
+probe-tick: Int
+probe-tick =
+  let b = string-to-bytes "a\'b" in
+  if bytes-len b == 3 then
+    if bytes-get b 1 == 39 then 0 else 2
+  else 1
+
+probe-newline: Int
+probe-newline =
+  let b = string-to-bytes "a\nb" in
+  if bytes-len b == 3 then
+    if bytes-get b 1 == 10 then 0 else 2
+  else 1
+
+probe-return: Int
+probe-return =
+  let b = string-to-bytes "a\rb" in
+  if bytes-len b == 3 then
+    if bytes-get b 1 == 13 then 0 else 2
+  else 1
+
+probe-tab: Int
+probe-tab =
+  let b = string-to-bytes "a\tb" in
+  if bytes-len b == 3 then
+    if bytes-get b 1 == 9 then 0 else 2
+  else 1
+
+probe-unicode: Int
+probe-unicode =
+  let b = string-to-bytes "\u{1F600}" in
+  if bytes-len b == 4 then
+    if bytes-get b 0 == 240 then
+      if bytes-get b 1 == 159 then
+        if bytes-get b 2 == 152 then
+          if bytes-get b 3 == 128 then 0 else 4
+        else 4
+      else 4
+    else 4
+  else 4
+
+probe-raw-utf8: Int
+probe-raw-utf8 =
+  let b = string-to-bytes "\u{E9}é" in
+  if bytes-len b == 4 then
+    if bytes-get b 0 == 195 then
+      if bytes-get b 1 == 169 then
+        if bytes-get b 2 == 195 then
+          if bytes-get b 3 == 169 then 0 else 4
+        else 4
+      else 4
+    else 4
+  else 4
+
+main: Int
+main = probe-slash + probe-quote + probe-tick + probe-newline + probe-return + probe-tab + probe-unicode + probe-raw-utf8

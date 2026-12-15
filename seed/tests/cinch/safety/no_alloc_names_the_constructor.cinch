@@ -1,0 +1,7 @@
+
+#[no-alloc]
+cons1: List Nat -> List Nat
+cons1 xs = Cons 1 xs
+
+main: Int
+main = 0

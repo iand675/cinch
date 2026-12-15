@@ -1,0 +1,11 @@
+
+  eq-entries: List (Nat, Nat) -> List (Nat, Nat) -> Bool
+  eq-entries a b = case a of
+    Nil -> case b of
+      Nil -> True
+      Cons _ _ -> False
+    Cons e es -> case e of
+      (k1, v1) -> case b of
+        Nil -> False
+        Cons f fs -> case f of
+          (k2, v2) -> if k1 == k2 && v1 == v2 then eq-entries es fs else False

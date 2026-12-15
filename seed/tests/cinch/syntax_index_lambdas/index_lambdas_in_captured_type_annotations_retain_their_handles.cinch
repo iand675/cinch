@@ -1,0 +1,8 @@
+macro wrap: Syntax -> Code Int
+macro wrap source = Syntax.capture source
+data Tagged (index: Nat)
+  | Tag: Int -> Tagged index
+use: Tagged 0 -> Int
+use token = BODY
+main: Int
+main = use (Tag 42)

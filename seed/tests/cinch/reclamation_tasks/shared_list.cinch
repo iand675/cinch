@@ -1,0 +1,32 @@
+
+import data/list
+
+build: Int -> List Int -> List Int
+build n acc = if n == 0 then acc else build (n - 1) (Cons n acc)
+
+sumL: List Int -> Int -> Int
+sumL xs acc = case xs of
+  Nil -> acc
+  Cons h t -> sumL t (acc + h)
+
+sweep: List Int -> Int -> Int -> Int
+sweep xs k acc = if k == 0 then acc else sweep xs (k - 1) (acc + sumL xs 0)
+
+#[diverges]
+work: forall r. List Int -> [Async r, Cancel r] Result LoadError Int
+work xs = withScope $ \s -> do
+  a <- spawn s (\() -> Ok (sweep xs 150 0))
+  b <- spawn s (\() -> Ok (sweep xs 150 0))
+  c <- spawn s (\() -> Ok (sweep xs 150 0))
+  d <- spawn s (\() -> Ok (sweep xs 150 0))
+  m <- sweep xs 150 0
+  case joinAllOrCancel s a b c d of
+    Ok r -> case r of
+      (p, q, v, w) -> Ok (p + q + v + w + m)
+    Err e -> Err e
+
+#[diverges]
+main: [Async r, Cancel r] Int
+main = case work (build 1000 Nil) of
+  Ok n -> if n == 5 * 150 * 500500 then 0 else 1
+  Err e -> 2

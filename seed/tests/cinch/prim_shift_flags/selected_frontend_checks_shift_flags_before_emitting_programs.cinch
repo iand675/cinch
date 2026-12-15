@@ -1,0 +1,8 @@
+
+prim check-shift: U8 -> U8
+  llvm {
+    %r = {{op}} {{ty}} %0, {{count}}
+    ret i8 %r
+  } justify verify
+main: Int
+main = 0

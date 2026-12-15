@@ -1,0 +1,15 @@
+module A
+  import algebra/arithmetic (InRange)
+  export width, loop
+  width: Nat -> InRange 1 4 Nat
+  width cp = if cp < 128 then 1 else 4
+  #[diverges]
+  loop: Nat -> Nat
+  loop cp = loop cp
+module Facade
+  import A (width as measure)
+  export measure
+module main
+  import Facade
+  main: Int
+  main = 0

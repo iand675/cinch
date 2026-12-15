@@ -1,0 +1,13 @@
+
+schema = 2
+name = "acme/oops"
+version = "0.1.0"
+
+[[modules]]
+name = "Keep"
+path = "Keep.cinch"
+exposed = false
+
+[[select]]
+when = { os = ["darwin"] }
+modules = []

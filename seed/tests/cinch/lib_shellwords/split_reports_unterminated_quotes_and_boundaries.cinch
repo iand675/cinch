@@ -1,0 +1,26 @@
+  c1: Int
+  c1 = if is-sq-err (shellwords-split "a 'b") then 0 else 1
+
+  c2: Int
+  c2 = if is-dq-err (shellwords-split "\"abc") then 0 else 2
+
+  c3: Int
+  c3 = if is-dq-err (shellwords-split "\"abc\\") then 0 else 4
+
+  c4: Int
+  c4 = if ok-words (shellwords-split "") (Nil: List String) then 0 else 8
+
+  c5: Int
+  c5 = if ok-words (shellwords-split "   ") (Nil: List String) then 0 else 16
+
+  c6: Int
+  c6 = if ok-words (shellwords-split "a\\") (Cons "a\\" Nil) then 0 else 32
+
+  c7: Int
+  c7 = if ok-words (shellwords-split "a \"b\\qc\" d") (Cons "a" (Cons "b\\qc" (Cons "d" Nil))) then 0 else 64
+
+  c8: Int
+  c8 = if ok-words (shellwords-split "  a   b  ") (Cons "a" (Cons "b" Nil)) then 0 else 128
+
+  main: Int
+  main = c1 + c2 + c3 + c4 + c5 + c6 + c7 + c8

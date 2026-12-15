@@ -1,0 +1,5 @@
+
+foreign import ccall "cinch.runtime.channelNew" bad: forall a. I64 -> ChannelCell a
+
+main: Int
+main = 0

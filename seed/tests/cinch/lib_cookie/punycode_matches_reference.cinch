@@ -1,0 +1,20 @@
+-- | Reference Punycode consumers.
+import text/punycode
+-- | An encoding row.
+enc: String -> String -> Bool
+enc s want = case punycode-encode s of Ok e -> e == want; Err e -> False
+-- | A decoding row.
+dec: String -> String -> Bool
+dec s want = case punycode-decode s of Ok d -> d == want; Err e -> False
+-- | A refused decoding.
+bad: String -> Bool
+bad s = case punycode-decode s of Ok d -> False; Err e -> not (punycode-error-message e == "")
+-- | A host conversion row.
+host: String -> String -> Bool
+host s want = case punycode-to-ascii s of Ok a -> a == want; Err e -> False
+-- | The index of the first failing row, or 200.
+first: List Bool -> Int -> Int
+first values i = case values of Nil -> 200; Cons x rest -> if x then first rest (i + 1) else i
+-- | Every row.
+main: Int
+main = first [{{_p0}}] 0

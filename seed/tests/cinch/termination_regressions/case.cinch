@@ -1,0 +1,11 @@
+
+data Peano | Pz | Ps Peano
+signature Run a
+  run: a -> Peano -> Int
+poly: Run a => a -> Peano -> (Peano -> Int)
+poly x p = \_ -> run x p
+data T | T0: T
+instance Run_T: Run T
+  run t p = case p of Pz -> 0; Ps q -> poly t (Ps p) q
+main: Int
+main = run T0 (Ps Pz)

@@ -1,0 +1,22 @@
+
+stubbed: Int -> Int
+stubbed x = x
+real-thing: Int -> Int
+real-thing x = x
+
+meta rule mock-real-thing = do
+  f <- package/meta/functions
+  guard (f.symbol == 'Main/real-thing)
+  insert (compiler/WrapFn {
+    target = 'Main/real-thing,
+    wrapper = 'Main/stubbed,
+    mode = 'MockReplace,
+    priority = 0,
+    exclusive = False,
+    scope = 'Package,
+    static_meta = DynSymbol 'Main/span,
+    span = f.span
+  })
+
+main: Int
+main = real-thing 1

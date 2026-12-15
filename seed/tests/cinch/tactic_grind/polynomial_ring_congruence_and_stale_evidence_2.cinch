@@ -1,0 +1,3 @@
+{{HELPERS}}
+  proof bad-ring-distrib: (a: Nat) -> (b: Nat) -> (c: Nat) -> f (a * (b + c)) == f (a * b + c)
+  bad-ring-distrib a b c = by grind

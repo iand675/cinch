@@ -1,0 +1,9 @@
+
+data NumberBox
+  | NumberBox: Int -> NumberBox
+wrap: forall r s. Scope r s -> NumberBox
+wrap s = NumberBox 7
+#[diverges]
+main: Int
+main u = case withScope (\s -> wrap s) of
+  NumberBox n -> if n == 7 then 0 else 1

@@ -1,0 +1,96 @@
+
+import effect/channel
+import data/list
+import data/string
+
+-- 1. Heterogeneous select-recv2 across Channel Nat and Channel String.
+#[diverges]
+test-recv2: forall r. [Async r, IO r, Cancel r, Channel] Bool
+test-recv2 = do
+  ch-num <- (channel-new (1: U64): Channel Nat)
+  ch-str <- channel-new (1: U64)
+  res <- withScope $ \s -> do
+    a <- spawn s (\() -> case ioSleep 15 of
+      _ -> case channel-send ch-str "hello" of
+        _ -> Ok 0)
+    b <- spawn s (\() -> case select-recv2 ch-num ch-str of
+      SelectSecond (Ok s) -> Ok (if s == "hello" then 1 else 0)
+      _ -> Ok 0)
+    joinAllOrCancel s a b
+  pure (case res of
+    Ok (0, 1) -> True
+    _ -> False)
+
+-- 2. select-recv3 picks third ready channel.
+#[diverges]
+test-recv3: [Channel] Bool
+test-recv3 = do
+  c1 <- (channel-new (1: U64): Channel Nat)
+  c2 <- (channel-new (1: U64): Channel Nat)
+  c3 <- channel-new (1: U64)
+  s3 <- channel-send c3 (777: Nat)
+  out <- select-recv3 c1 c2 c3
+  pure (case (s3, out) of
+    (Ok (), Select3Third (Ok 777)) -> True
+    _ -> False)
+
+-- 3. select-send-recv preserves linear send message when recv wins,
+--    and transfers it when send wins.
+#[diverges]
+test-send-recv: [Channel] Bool
+test-send-recv = do
+  tx <- channel-new (1: U64)
+  rx <- channel-new (1: U64)
+  -- Fill tx so send cannot proceed; put value in rx so recv wins and returns unsent msg!
+  st1 <- channel-send tx [1, 2]
+  sr1 <- channel-send rx (55: Nat)
+  o1 <- select-send-recv tx [9, 10] rx
+  -- Empty tx and leave rx empty: send wins (`SentOk`).
+  dr1 <- channel-recv tx
+  o2 <- select-send-recv tx [3, 4] rx
+  got <- channel-recv tx
+  pure (case (st1, sr1, dr1, o1, o2, got) of
+    (Ok (), Ok (), Ok _, Received returned (Ok 55), SentOk, Ok sent) ->
+      sum-list 0 returned == 19 && sum-list 0 sent == 7
+    _ -> False)
+
+-- 4. select-send2 preserves the losing send message and commits the winning one.
+#[diverges]
+test-send2: [Channel] Bool
+test-send2 = do
+  tx1 <- channel-new (1: U64)
+  tx2 <- channel-new (1: U64)
+  -- Fill tx1 so tx2 must win; msg1 ([10, 20]) is returned intact in Send2SecondOk!
+  st1 <- channel-send tx1 [1]
+  o1 <- select-send2 tx1 [10, 20] tx2 [30, 40]
+  got2 <- channel-recv tx2
+  pure (case (st1, o1, got2) of
+    (Ok (), Send2SecondOk returned1, Ok sent2) ->
+      sum-list 0 returned1 == 30 && sum-list 0 sent2 == 70
+    _ -> False)
+
+-- 5. select-recv-any over a dynamic List (Channel Nat).
+#[diverges]
+test-recv-any: [Channel] Bool
+test-recv-any = do
+  c0 <- (channel-new (1: U64): Channel Nat)
+  c1 <- (channel-new (1: U64): Channel Nat)
+  c2 <- (channel-new (1: U64): Channel Nat)
+  c3 <- (channel-new (1: U64): Channel Nat)
+  s2 <- channel-send c2 (888: Nat)
+  let chs = Cons c0 (Cons c1 (Cons c2 (Cons c3 Nil)))
+  got <- select-recv-any chs
+  empty-none <- try-select-recv-any chs
+  pure (case (s2, got, empty-none) of
+    (Ok (), Some (2, Ok 888), None) -> True
+    _ -> False)
+
+#[diverges]
+main: [Async r, IO r, Cancel r, Channel] Int
+main = do
+  b1 <- test-recv2
+  b2 <- test-recv3
+  b3 <- test-send-recv
+  b4 <- test-send2
+  b5 <- test-recv-any
+  pure (if b1 && b2 && b3 && b4 && b5 then 0 else 1)

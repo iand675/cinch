@@ -1,0 +1,137 @@
+-- | Encode gob payloads using Text.Gob and Effect.Gob and write hex lines for Go verification.
+import data/bool
+import data/bytes
+import data/float (f64-from-bits)
+import data/list
+import data/machine
+import data/nat
+import data/option
+import data/path
+import data/result
+import data/string
+import effect/fs
+import effect/gob
+import effect/stream
+import text/gob
+import text/hex
+
+-- | Point struct descriptor matching Go Point{X, Y int64}.
+point-type: GobType
+point-type = gob-type-struct "Point" [("X", GobTInt), ("Y", GobTInt)]
+
+-- | Inner struct descriptor matching Go Inner{Code int64, Label string}.
+inner-type: GobType
+inner-type = gob-type-struct "Inner" [("Code", GobTInt), ("Label", GobTString)]
+
+-- | Outer struct descriptor matching Go Outer{Title string, Inner Inner, Count int64, Extra Inner}.
+outer-type: GobType
+outer-type = gob-type-struct "Outer" [
+  ("Title", GobTString),
+  ("Inner", inner-type),
+  ("Count", GobTInt),
+  ("Extra", inner-type)
+]
+
+-- | Person struct descriptor matching Go Person.
+person-type: GobType
+person-type = gob-type-struct "Person" [
+  ("Name", GobTString),
+  ("Age", GobTInt),
+  ("Active", GobTBool),
+  ("Score", GobTFloat),
+  ("Tag", GobTBytes),
+  ("Scores", GobTSlice GobTInt),
+  ("Meta", GobTMap GobTString GobTString)
+]
+
+-- | WithArray struct descriptor matching Go WithArray{Id int64, Fixed [3]int64, Note string}.
+with-array-type: GobType
+with-array-type = gob-type-struct "WithArray" [
+  ("Id", GobTInt),
+  ("Fixed", GobTArray GobTInt 3),
+  ("Note", GobTString)
+]
+
+-- | Encode one named test case as "name=hex\n".
+line-of: String -> Result GobError Bytes -> String
+line-of name res = case res of
+  Ok bs -> string-concat name (string-concat "=" (string-concat (hex-encode bs) "\n"))
+  Err e -> string-concat name (string-concat "=ERR:" (string-concat (gob-error-message e) "\n"))
+
+-- | Encode a multi-message stream via Effect.Gob and return hex line.
+stream-line: forall r. String -> List (GobType, GobValue) -> [IO r] String
+stream-line name items =
+  let enc0 = gob-stream-encoder writer-buffer in
+  case gob-stream-encode-all enc0 items of
+    (Err e, _) -> string-concat name (string-concat "=ERR:" (string-concat (gob-stream-error-message e) "\n"))
+    (Ok _, enc1) -> case writer-bytes (gob-stream-encoder-sink enc1) of
+      None -> string-concat name "=ERR:no-bytes\n"
+      Some bs -> string-concat name (string-concat "=" (string-concat (hex-encode bs) "\n"))
+
+-- | Concatenate all output lines.
+join-lines: List String -> String
+join-lines xs = case xs of
+  Nil -> ""
+  Cons x r -> string-concat x (join-lines r)
+
+-- | Encode all interop cases and write them to cinch_gob_out.txt.
+main: [IO r] Int
+main = let raw-tag = case hex-decode "deadbeef" of Ok b -> b; Err _ -> bytes-new 0 in
+  let p1 = gob-struct "Point" [("X", GobInt 11), ("Y", GobInt (wrapping-neg-i64 22))] in
+  let p2 = gob-struct "Point" [("Y", GobInt 99)] in
+  let p3 = gob-struct "Point" [] in
+  let outer-val = gob-struct "Outer" [
+    ("Title", GobString "from-cinch"),
+    ("Inner", gob-struct "Inner" []),
+    ("Count", GobInt 7),
+    ("Extra", gob-struct "Inner" [("Code", GobInt (wrapping-neg-i64 3)), ("Label", GobString "nested")])
+  ] in
+  let person-val = gob-struct "Person" [
+    ("Name", GobString "Grace"),
+    ("Age", GobInt 85),
+    ("Active", GobBool True),
+    ("Score", GobFloat (f64-from-bits 0x4058A00000000000)),
+    ("Tag", GobBytes raw-tag),
+    ("Scores", gob-slice [GobInt 0, GobInt 100, GobInt (wrapping-neg-i64 5)]),
+    ("Meta", gob-map [(GobString "lang", GobString "cinch"), (GobString "fmt", GobString "gob")])
+  ] in
+  let arr-struct = gob-struct "WithArray" [
+    ("Id", GobInt 42),
+    ("Fixed", gob-array [GobInt 0, GobInt 0, GobInt 0]),
+    ("Note", GobString "zero-array")
+  ] in
+  let s-points = stream-line "effect_stream_points" [
+    (point-type, p1),
+    (point-type, p2),
+    (point-type, p3)
+  ] in
+  let s-mixed = stream-line "effect_stream_mixed" [
+    (GobTInt, GobInt min-bound-i64),
+    (GobTString, GobString "hello-go"),
+    (outer-type, outer-val),
+    (point-type, p1),
+    (point-type, p2)
+  ] in
+  let body = join-lines [
+    line-of "bool_true" (gob-encode GobTBool (GobBool True)),
+    line-of "int_min64" (gob-encode GobTInt (GobInt min-bound-i64)),
+    line-of "int_neg129" (gob-encode GobTInt (GobInt (wrapping-neg-i64 129))),
+    line-of "uint_max64" (gob-encode GobTUint (GobUint 18446744073709551615)),
+    line-of "float_17" (gob-encode GobTFloat (GobFloat (f64-from-bits 0x4031000000000000))),
+    line-of "float_neg0" (gob-encode GobTFloat (GobFloat (f64-from-bits 0x8000000000000000))),
+    line-of "float_nan" (gob-encode GobTFloat (GobFloat (f64-from-bits 0x7FF8000000000001))),
+    line-of "string_utf8" (gob-encode GobTString (GobString "Cinch→Go🚀")),
+    line-of "bytes_raw" (gob-encode GobTBytes (GobBytes raw-tag)),
+    line-of "complex_val" (gob-encode GobTComplex (GobComplex (f64-from-bits 0xBFF8000000000000) (f64-from-bits 0x4012000000000000))),
+    line-of "slice_int" (gob-encode (GobTSlice GobTInt) (gob-slice [GobInt 0, GobInt 1, GobInt (wrapping-neg-i64 1), GobInt 1024])),
+    line-of "array_int4" (gob-encode (GobTArray GobTInt 4) (gob-array [GobInt 5, GobInt 0, GobInt (wrapping-neg-i64 7), GobInt 9])),
+    line-of "map_str_int" (gob-encode (GobTMap GobTString GobTInt) (gob-map [(GobString "k1", GobInt 1), (GobString "k2", GobInt 0), (GobString "k3", GobInt (wrapping-neg-i64 3))])),
+    line-of "struct_outer" (gob-encode outer-type outer-val),
+    line-of "struct_person" (gob-encode person-type person-val),
+    line-of "struct_with_array" (gob-encode with-array-type arr-struct),
+    s-points,
+    s-mixed
+  ] in
+  case fs-write (path-from-string "cinch_gob_out.txt") (string-to-bytes body) of
+    Ok _ -> 200
+    Err _ -> 1

@@ -1,0 +1,29 @@
+
+import data/machine
+import data/wide
+
+good-xtime: U128 -> U128
+good-xtime v =
+  let doubled = simd-u8x16-add v v in
+  let high = simd-u8x16-cmpgt v (simd-u8x16-splat 127) in
+  bit-xor-u128 doubled (bit-and-u128 high (simd-u8x16-splat 27))
+
+good-prep: U128 -> U128
+good-prep v =
+  let r2 = simd-u32x4-rotr v 16 in
+  bit-xor-u128 v (good-xtime (good-xtime (bit-xor-u128 v r2)))
+
+bad-mix-columns: U128 -> U128
+bad-mix-columns v =
+  let r1 = simd-u32x4-rotr v 8 in
+  let r2 = simd-u32x4-rotr v 16 in
+  let r3 = simd-u32x4-rotr v 16 in
+  bit-xor-u128 (bit-xor-u128 (good-xtime (bit-xor-u128 v r1)) r1) (bit-xor-u128 r2 r3)
+
+proof bad-mix-square:
+  (v: U128) ->
+  Eq (bad-mix-columns (bad-mix-columns v)) (good-prep v)
+bad-mix-square v = by bv_decide
+
+main: Int
+main = 0

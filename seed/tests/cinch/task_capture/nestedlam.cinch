@@ -1,0 +1,7 @@
+
+work: Bytes -> [Async r, IO r, Cancel r] Result Int Nat
+work bytes = withScope $ \s -> do
+  h <- spawn s (\() -> Ok ((\u -> bytes-len bytes) ()))
+  joinAllOrCancel s h
+main: Int
+main = 0

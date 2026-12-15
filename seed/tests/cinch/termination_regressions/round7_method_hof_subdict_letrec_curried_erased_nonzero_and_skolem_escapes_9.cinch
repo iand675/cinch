@@ -1,0 +1,10 @@
+
+data TupleFake | TupleFake Nat Nat
+
+loop-tuple-fake: Nat -> TupleFake -> Nat
+loop-tuple-fake n p = case p of
+  TupleFake a b ->
+    if n == 0 then 0 else loop-tuple-fake a (TupleFake (n + 1) b)
+
+main: Int
+main = 0

@@ -1,0 +1,4 @@
+  apply: (I128 -> I128) -> I128 -> I128
+  apply f x = f x
+  main: Int
+  main = if equal (apply (plus 1) 1) 2 then 0 else 1

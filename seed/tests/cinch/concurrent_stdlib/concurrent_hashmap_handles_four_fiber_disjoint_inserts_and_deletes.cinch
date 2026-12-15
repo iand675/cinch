@@ -1,0 +1,44 @@
+
+import data/concurrent/hash-map
+import effect/concurrent
+import data/result
+import data/option
+
+#[diverges]
+insert-range: ConcurrentHashMap Nat Nat -> Nat -> Nat -> [MVar] Nat
+insert-range m cur end =
+  if cur >= end then 0
+  else
+    let _ = cmap-insert m cur (cur * 3) in
+    insert-range m (cur + 1) end
+
+#[diverges]
+verify-range: ConcurrentHashMap Nat Nat -> Nat -> Nat -> [MVar] Bool
+verify-range m cur end =
+  if cur >= end then True
+  else case cmap-get m cur of
+    Some v -> if v == cur * 3 then verify-range m (cur + 1) end else False
+    None -> False
+
+#[diverges]
+run-writers: forall r. ConcurrentHashMap Nat Nat -> [Async r, Cancel r, MVar] Result LoadError (Nat, Nat, Nat, Nat)
+run-writers m = withScope $ \s -> do
+  a <- spawn s (\() -> Ok (insert-range m 0 50))
+  b <- spawn s (\() -> Ok (insert-range m 50 100))
+  c <- spawn s (\() -> Ok (insert-range m 100 150))
+  d <- spawn s (\() -> Ok (insert-range m 150 200))
+  joinAllOrCancel s a b c d
+
+#[diverges]
+main: [Async r, Cancel r, MVar] Int
+main = let m = cmap-new () in
+  case run-writers m of
+    Err _ -> 1
+    Ok _ ->
+      let sz = cmap-size m in
+      let ok = verify-range m 0 200 in
+      let removed = cmap-remove m 42 in
+      let sz2 = cmap-size m in
+      case removed of
+        Some 126 -> if sz == 200 && ok && sz2 == 199 then 0 else 2
+        _ -> 3

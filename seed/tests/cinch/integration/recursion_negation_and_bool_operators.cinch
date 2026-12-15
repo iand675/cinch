@@ -1,0 +1,12 @@
+
+fib: Int -> Int
+fib n = if n == 0 then 0 else if n == 1 then 1 else fib (n - 1) + fib (n - 2)
+
+pick: Bool -> Int
+pick b = case b of
+  True -> 10
+  False -> 20
+
+main: Int
+main = if fib 10 == 55 && -(3) == -3 && pick (not False && True || False) == 10
+       then 0 else 1

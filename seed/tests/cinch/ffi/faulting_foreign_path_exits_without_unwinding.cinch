@@ -1,0 +1,5 @@
+
+boom: Unit -> I64
+boom _ = nat-to-i64 (bytes-get (bytes-new 1) 5)
+
+foreign export ccall "fix_boom" boom: Unit -> I64

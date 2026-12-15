@@ -1,0 +1,27 @@
+
+data Handle | MkHandle Int
+
+bad: Symbol -> (Handle %1 -> Int) -> Handle %1 -> Int
+bad m proceed h = case proceed h of
+  n -> n
+
+consume: Handle %1 -> Int
+consume h = case h of
+  MkHandle n -> n
+
+meta rule wrap-consume = do
+  f <- package/meta/functions
+  guard (f.symbol == 'Main/consume)
+  insert (compiler/WrapFn {
+    target = 'Main/consume,
+    wrapper = 'Main/bad,
+    mode = 'Around,
+    priority = 0,
+    exclusive = False,
+    scope = 'Package,
+    static_meta = DynSymbol 'Main/span,
+    span = f.span
+  })
+
+main: Int
+main = 0

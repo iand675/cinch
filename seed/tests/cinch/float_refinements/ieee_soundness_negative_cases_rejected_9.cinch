@@ -1,0 +1,6 @@
+
+bad: { x: F64 | x > 0 } -> { r: F64 | r >= 1 }
+bad x = x
+
+main: Int
+main = 0

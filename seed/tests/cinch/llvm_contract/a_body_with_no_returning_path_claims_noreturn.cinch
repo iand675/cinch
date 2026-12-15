@@ -1,0 +1,13 @@
+
+#[diverges]
+spin: forall a b. a -> b
+spin x = spin x
+
+#[diverges]
+die: I64 -> I64
+die n = spin n
+
+foreign export ccall "fix_die" die: I64 -> [Diverge] I64
+
+main: Int
+main = 0

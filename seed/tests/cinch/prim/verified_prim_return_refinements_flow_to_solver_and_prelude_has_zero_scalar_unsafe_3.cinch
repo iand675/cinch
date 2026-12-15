@@ -1,0 +1,17 @@
+
+import data/wide
+
+check-i128: Int
+check-i128 = case checked-div-i128 (-170141183460469231731687303715884105728) (-1) of
+  Some _ -> 1
+  None -> case checked-div-i128 100 (-4) of
+    Some q128 -> if q128 == -25 then 0 else 1
+    None -> 1
+
+main: Int
+main =
+  case checked-div-i64 (-9223372036854775808) (-1) of
+    Some _ -> 1
+    None -> case checked-div-i64 42 (-6) of
+      Some q -> if q == -7 then check-i128 else 1
+      None -> 1

@@ -1,0 +1,90 @@
+
+import data/bool
+import data/bytes
+import data/machine
+import data/nat
+import data/wide
+import prim/atomic
+import engine/types
+import engine/simd/scan
+import engine/simd/crc32c
+import engine/simd/mask
+
+write-str-loop: Bytes -> I64 -> Nat -> [MVar] Unit
+write-str-loop b dma i =
+  if i < bytes-len b then
+    let _ = raw-store-u8 (wrapping-add-i64 dma (nat-to-i64 i)) (bytes-get-u8 b i) in
+    write-str-loop b dma (i + 1)
+  else ()
+
+#[no-alloc]
+hot-loop: U32 -> Bytes -> Bytes -> I64 -> I64 -> U64 -> [MVar] U64
+hot-loop iters b1 b2 dma1 dma2 acc =
+  if eq-u32 iters 0 then acc
+  else
+    -- 1. Pure U128 classifiers
+    let m1 = simd-mask-eq-byte 0x0D0A0D0A4142434445464748494A4B4C 13 in
+    let m2 = simd-mask-any-of4 0x0D0A0D0A4142434445464748494A4B4C 13 10 58 32 in
+    let m3 = simd-mask-http-tchar-invalid 0x3A20746E65746E6F432D797065582D41 in
+    let m4 = simd-mask-field-value-invalid 0x0D0A6170706C69636174696F6E2F6A73 in
+    let eq16 = simd-ascii-eq-nocase16 0x436F6E74656E742D547970653A206162 0x636F6E74656E742D747970653A204142 in
+    -- 2. DMA scanners (100% #[no-alloc])
+    let d-byte = dma-find-byte dma1 0 64 58 in
+    let d-crlf = dma-find-crlf dma1 0 64 in
+    let d-tok  = dma-scan-http-token dma1 0 64 in
+    let d-fv   = dma-scan-field-value dma1 14 64 in
+    let d-eq   = dma-ascii-eq-nocase dma1 0 dma2 0 64 in
+    -- 3. Bytes #[no-alloc] scanners
+    let b-fv   = simd-scan-field-value b1 14 64 in
+    let b-eq   = simd-ascii-eq-nocase b1 0 b2 0 64 in
+    -- 4. CRC32C (Bytes, DMA, GF(2) combine)
+    let c-b    = crc32c-bytes b1 in
+    let c-u    = crc32c-finish (crc32c-update-bytes crc32c-init b1 0 64) in
+    let c-d    = crc32c-finish (crc32c-update-dma crc32c-init dma1 64) in
+    let c-comb = crc32c-combine c-b c-d 64 in
+    -- 5. WebSocket Mask (Bytes & DMA double-apply involution so data stays invariant!)
+    let _ = ws-mask-bytes-in-place b1 0 64 0x13579BDF in
+    let _ = ws-mask-bytes-in-place b1 0 64 0x13579BDF in
+    let _ = ws-mask-dma-in-place dma1 64 0x13579BDF in
+    let _ = ws-mask-dma-in-place dma1 64 0x13579BDF in
+    let step-sum = (wrapping-add-u64 (u32-to-u64 (bit-xor-u32 (bit-xor-u32 m1 m2) (bit-xor-u32 m3 m4)))
+        (wrapping-add-u64 (u32-to-u64 (bit-xor-u32 c-b (bit-xor-u32 c-u (bit-xor-u32 c-d c-comb))))
+          (wrapping-add-u64 (u32-to-u64 d-tok)
+            (wrapping-add-u64 (wrapping-i64-to-u64 (i32-to-i64 (wrapping-add-i32 d-byte (wrapping-add-i32 d-crlf (wrapping-add-i32 d-fv b-fv)))))
+              (if eq16 then (if d-eq then (if b-eq then 1 else 0) else 0) else 0))))) in
+    hot-loop (wrapping-sub-u32 iters 1) b1 b2 dma1 dma2 (wrapping-add-u64 acc step-sum)
+
+fill-header: Bytes -> U8 -> Nat -> Unit
+fill-header b delta i =
+  if i < bytes-len b then
+    let v = (if i == 12 then 58
+      else if i == 13 then 32
+      else if i == 62 then 13
+      else if i == 63 then 10
+      else wrapping-add-u8 65 (wrapping-add-u8 delta (wrapping-i64-to-u8 (nat-to-i64 (nat-rem i 26))))) in
+    let _ = bytes-set-u8 b i v in
+    fill-header b delta (i + 1)
+  else ()
+
+main: [IO, MVar] Int
+main =
+  let b1 = bytes-new 64 in
+  let b2 = bytes-new 64 in
+  let _ = fill-header b1 0 0 in
+  let _ = fill-header b2 32 0 in
+  let dma-u64 = engine-dma-alloc 4096 4096 in
+  if eq-u64 dma-u64 0 then 1
+  else
+    let dma1 = wrapping-u64-to-i64 dma-u64 in
+    let dma2 = wrapping-add-i64 dma1 1024 in
+    let _ = write-str-loop b1 dma1 0 in
+    let _ = write-str-loop b2 dma2 0 in
+    let _ = engine-thread-counters-reset () in
+    let checksum = hot-loop 5000 b1 b2 dma1 dma2 0 in
+    let allocs = engine-thread-alloc-count () in
+    let atomic-rcs = engine-thread-atomic-rc-count () in
+    let _ = engine-dma-free dma-u64 4096 in
+    if eq-u64 checksum 0 then 2
+    else if ne-u64 allocs 0 then 3
+    else if ne-u64 atomic-rcs 0 then 4
+    else 0

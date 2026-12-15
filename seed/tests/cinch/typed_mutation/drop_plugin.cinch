@@ -1,0 +1,13 @@
+
+module TypedPlugins
+  import data/bool
+  import data/list
+  import data/machine
+  import effect/test/mutate
+  export drop-right
+  #[mutator]
+  drop-right: MutateCtx -> CoreExpr -> List Mutant
+  drop-right _ expression = case (expression, core-value wrapping-add-u8) of
+    (CCall _ (CGlobal _ actual) [a, _], CGlobal _ expected) ->
+      if symbol-equal actual expected then [mutant "drop checked u8 increment" a] else []
+    _ -> []

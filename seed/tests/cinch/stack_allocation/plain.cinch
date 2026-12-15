@@ -1,0 +1,12 @@
+
+import data/list
+
+build: Nat -> List Nat -> List Nat
+build n acc = case n == 0 of
+  True -> acc
+  False -> build (n - 1) (Cons n acc)
+
+main: Int
+main = case length (build 200 Nil) == 200 of
+  True -> 0
+  False -> 1

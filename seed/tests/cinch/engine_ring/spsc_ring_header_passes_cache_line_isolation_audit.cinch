@@ -1,0 +1,5 @@
+
+import engine/ring/spsc
+
+main: Int
+main = 0

@@ -1,0 +1,8 @@
+
+import net/http/types
+
+bad-drop-closed: ResponseClosed %1 -> Unit
+bad-drop-closed c = ()
+
+main: Int
+main = 0

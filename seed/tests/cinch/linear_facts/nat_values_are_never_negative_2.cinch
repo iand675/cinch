@@ -1,0 +1,9 @@
+-- expect: refuse "0 < (i + 1)"
+positive-int: (0 < k) => (k: Int) -> Int
+positive-int k = k
+
+succ-positive: Int -> Int
+succ-positive i = positive-int (i + 1)
+
+main: Int
+main = 0

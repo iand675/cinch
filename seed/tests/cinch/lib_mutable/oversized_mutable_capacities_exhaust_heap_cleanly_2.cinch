@@ -1,0 +1,7 @@
+import data/mutable/vec
+main: [Mut r] Int
+main =
+  let v = vec-new () in
+  let r = vec-reserve v 9223372036854775808 in
+  let p = vec-push v (0: Int) in
+  0

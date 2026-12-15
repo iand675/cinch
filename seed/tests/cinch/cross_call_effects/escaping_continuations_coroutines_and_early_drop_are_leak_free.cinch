@@ -1,0 +1,45 @@
+import algebra/semigroup
+import data/string (String, string-length)
+import data/nat (nat-to-int)
+
+effect Yield
+  yield: Int -> [Yield] Unit
+
+data Step
+  | Done: Step
+  | Paused: Int -> (Unit -> Step) -> Step
+
+producer: String -> [Yield] Unit
+producer tag =
+  let s1 = tag <> "a" in
+  let _ = yield (10 + nat-to-int (string-length s1)) in
+  let s2 = s1 <> "b" in
+  let _ = yield (20 + nat-to-int (string-length s2)) in
+  let _ = yield 100 in
+  ()
+
+start: ( [Yield] Unit) -> Step
+start f = handle f () with (handler Yield
+  return _ -> Done
+  yield v resume k -> Paused v k)
+
+drive-all: Step -> Int
+drive-all st = case st of
+  Done -> 0
+  Paused v k -> v + drive-all (k ())
+
+take-one: Step -> Int
+take-one st = case st of
+  Done -> 0
+  Paused v _ -> v
+
+main: Int
+main =
+  -- Full drive of producer "x":
+  -- s1="xa" (2) -> yield 12; s2="xab" (3) -> yield 23; yield 100 => 135
+  let total = drive-all (start (\() -> producer "x")) in
+  -- Early drop after 1st yield (must release captured s1 & continuation cleanly!):
+  -- yield 12 => first = 12
+  let first = take-one (start (\() -> producer "x")) in
+  -- 135 - 12 - 81 = 42
+  total - first - 81

@@ -29,56 +29,14 @@ fn expect_refused(name: &str, source: &str, needles: &[&str]) {
 /// the opcode reader is defined after its caller, as in the library.
 #[test]
 fn a_remainder_of_a_call_is_bounded_by_its_divisor() {
-    expect_checks("regex-shape", r#"import data/bytes
-import data/nat
-import data/core
-
-data Instr
-  | IChar: Nat -> Instr
-  | IAny: Instr
-
-encode-from: (pc: Nat) -> List Instr -> { out: Bytes | 16 * pc <= bytes-len out }
-encode-from pc instrs = case instrs of
-  Nil -> bytes-new (16 * pc)
-  Cons i rest ->
-    let out = encode-from (pc + 1) rest in
-    let u = bytes-set out (16 * pc) (nat-rem (instr-op i) 256) in
-    out
-
-instr-op: Instr -> Nat
-instr-op i = case i of
-  IChar _ -> 3
-  IAny -> 5
-
-main: Int
-main = 0
-"#);
+    expect_checks("regex-shape", common::cinch_corpus::source("refinement_call_arguments", "a_remainder_of_a_call_is_bounded_by_its_divisor"));
 }
 
 /// The YAML state readers of `text/yaml`: `y-line-end` scans the buffer's
 /// contents, and its result refinement names the buffer through `y-src`.
-const YSTATE: &str = r#"import data/bytes
-
-data YState
-  | YState: Bytes -> Nat -> YState
-
-y-src: YState -> Bytes
-y-src s = case s of
-  YState b o -> b
-
-y-off: YState -> Nat
-y-off s = case s of
-  YState b o -> o
-
-scan-eol: (b: Bytes) -> (i: Nat) -> { r: Nat | r <= bytes-len b }
-scan-eol b i = if i < bytes-len b then (if bytes-get b i == 10 then i else bytes-len b) else bytes-len b
-
-y-line-end: (s: YState) -> { r: Nat | r <= bytes-len (y-src s) }
-y-line-end s = scan-eol (y-src s) (y-off s)
-
-bs-line-text: (j <= bytes-len b) => (b: Bytes) -> (i: Nat) -> (j: Nat) -> Nat
-bs-line-text b i j = i + j
-"#;
+fn ystate_src() -> &'static str {
+    common::cinch_corpus::source("refinement_call_arguments", "ystate")
+}
 
 #[test]
 fn a_callee_result_refinement_discharges_an_obligation_over_the_same_call() {
@@ -88,14 +46,14 @@ collect s = bs-line-text (y-src s) (y-off s) (y-line-end s)
 
 main: Int
 main = 0
-"));
+", YSTATE = ystate_src()));
     expect_checks("yaml-repeated", &format!("{YSTATE}
 collect: YState -> Nat
 collect s = bs-line-text (y-src s) (y-off s) (y-line-end s) + bs-line-text (y-src s) 0 (y-line-end s)
 
 main: Int
 main = 0
-"));
+", YSTATE = ystate_src()));
 }
 
 #[test]
@@ -109,28 +67,14 @@ collect s = bs-line-text (y-src s) (y-off s) (y-line-past s)
 
 main: Int
 main = 0
-"), &["(yaml-weaker-refinement.y-line-past s) <=", "needs `Dec` evidence"]);
+", YSTATE = ystate_src()), &["(yaml-weaker-refinement.y-line-past s) <=", "needs `Dec` evidence"]);
 }
 
 /// Two evaluations of an effectful call are two values: neither is an
 /// index term, so `tick () <= tick ()` is not a reflexive fact.
 #[test]
 fn an_effectful_call_argument_is_not_an_index_term() {
-    expect_refused("effectful-argument", r#"effect Tick
-  tick: Nat -> [Tick] Nat
-
-next: Nat -> [Tick] Nat
-next u = tick u
-
-ordered: (i <= j) => (i: Nat) -> (j: Nat) -> Nat
-ordered i j = j - i
-
-probe: Nat -> [Tick] Nat
-probe x = ordered (next x) (next x)
-
-main: Int
-main = 0
-"#, &["(effectful-argument.next x) <= (effectful-argument.next x)", "needs `Dec` evidence"]);
+    expect_refused("effectful-argument", common::cinch_corpus::source("refinement_call_arguments", "an_effectful_call_argument_is_not_an_index_term"), &["(effectful-argument.next x) <= (effectful-argument.next x)", "needs `Dec` evidence"]);
 }
 
 /// A local named like the refined global is a different function: the
@@ -145,7 +89,7 @@ collect s =
 
 main: Int
 main = 0
-"), &["(y-line-end s) <=", "needs `Dec` evidence"]);
+", YSTATE = ystate_src()), &["(y-line-end s) <=", "needs `Dec` evidence"]);
 }
 
 /// A fact over a call that reads no buffer contents survives a write to
@@ -163,10 +107,10 @@ probe s = if y-off s <= 3 then (let u = (if 0 < bytes-len (y-src s) then bytes-s
 
 main: Int
 main = 0
-"));
+", YSTATE = ystate_src()));
     for (name, retention) in [
         ("function-value-reader-across-write", ""),
-        ("function-value-reader-retained", RETAIN_BODIES),
+        ("function-value-reader-retained", retain_bodies_src()),
     ] {
         expect_refused(name, &format!("{HIGHER_ORDER}{retention}
 probe: Bytes -> Nat
@@ -174,35 +118,23 @@ probe b = let rd = at b in if 0 < bytes-len b && ap rd 0 <= 3 then (let u = byte
 
 main: Int
 main = 0
-"), &[&format!("({name}.ap rd 0) <= 3"), "needs `Dec` evidence"]);
+", HIGHER_ORDER = higher_order_src()), &[&format!("({name}.ap rd 0) <= 3"), "needs `Dec` evidence"]);
     }
 }
 
 /// A byte reader passed as a function value and applied by a pure callee.
-const HIGHER_ORDER: &str = r#"import data/bytes
-
-ap: (Nat -> Nat) -> Nat -> Nat
-ap f = f
-
-ident: forall a. a -> a
-ident x = x
-
-at: Bytes -> Nat -> Nat
-at b i = if i < bytes-len b then bytes-get b i else 0
-
-need: (x <= 3) => (x: Nat) -> Nat
-need x = x
-"#;
+fn higher_order_src() -> &'static str {
+    common::cinch_corpus::source("refinement_call_arguments", "higher_order")
+}
 
 /// A `proof` declaration makes the program retain every checked body, so
 /// a callee's own scan, not the verdict recorded for a released body,
 /// decides what a call of it reads. That scan covers no more arguments
 /// than the callee takes: `ap f = f` reads nothing, `ap rd 0` reads what
 /// `rd` reads.
-const RETAIN_BODIES: &str = r#"
-proof retained: Eq 3 3
-retained = refl
-"#;
+fn retain_bodies_src() -> &'static str {
+    common::cinch_corpus::source("refinement_call_arguments", "retain_bodies")
+}
 
 /// A pure callee that applies a function it is given (by returning it to
 /// an over-application, or through another pure callee) reads whatever
@@ -212,8 +144,8 @@ fn a_callee_applying_a_function_value_observes_what_it_applies() {
     for (name, wrap, retention) in [
         ("wrap-ap", "wrap g = ap g 0", ""),
         ("wrap-ident", "wrap g = ident g 0", ""),
-        ("wrap-ap-retained", "wrap g = ap g 0", RETAIN_BODIES),
-        ("wrap-ident-retained", "wrap g = ident g 0", RETAIN_BODIES),
+        ("wrap-ap-retained", "wrap g = ap g 0", retain_bodies_src()),
+        ("wrap-ident-retained", "wrap g = ident g 0", retain_bodies_src()),
     ] {
         expect_refused(name, &format!("{HIGHER_ORDER}{retention}
 wrap: (Nat -> Nat) -> Nat
@@ -224,7 +156,7 @@ probe b = let rd = at b in if 0 < bytes-len b && wrap rd <= 3 then (let u = byte
 
 main: Int
 main = 0
-"), &[&format!("({name}.wrap rd) <= 3"), "needs `Dec` evidence"]);
+", HIGHER_ORDER = higher_order_src()), &[&format!("({name}.wrap rd) <= 3"), "needs `Dec` evidence"]);
     }
 }
 
@@ -234,7 +166,7 @@ main = 0
 /// result after its one visible parameter is a function.
 #[test]
 fn a_constrained_callee_counts_only_its_visible_parameters() {
-    for (name, retention) in [("constrained-over-applied", ""), ("constrained-over-applied-retained", RETAIN_BODIES)] {
+    for (name, retention) in [("constrained-over-applied", ""), ("constrained-over-applied-retained", retain_bodies_src())] {
         expect_refused(name, &format!("import data/bytes
 import data/nat
 {retention}
@@ -302,42 +234,9 @@ main = 0
 
 /// Readers of a buffer that an index term reaches through a field, a
 /// thunk or a codata observation.
-const READERS: &str = r#"import data/bytes
-
-data P = {
-  v: Nat,
-
+fn readers_src() -> &'static str {
+    common::cinch_corpus::source("refinement_call_arguments", "readers")
 }
-
-codata S = {
-  hd: Nat,
-
-}
-
-rd: Bytes -> P
-rd b = P { v = if 0 < bytes-len b then bytes-get b 0 else 0 }
-
-lz: Bytes -> Later Nat
-lz b = delay (\() -> if 0 < bytes-len b then bytes-get b 0 else 0)
-
-lzp: Bytes -> Later P
-lzp b = delay (\() -> rd b)
-
-mk: Bytes -> S
-mk b = S { hd = if 0 < bytes-len b then bytes-get b 0 else 0 }
-
-need: (x <= 3) => (x: Nat) -> Nat
-need x = x
-
-need-field: ((rd b).v <= 3) => (b: Bytes) -> Nat
-need-field b = 0
-
-need-record: (r.v <= 3) => (r: P) -> Nat
-need-record r = 0
-
-need-observed: (xs.hd <= 3) => (xs: S) -> Nat
-need-observed xs = 0
-"#;
 
 /// The write the reader tests cross.
 const BUFFER_WRITE: &str = "(if 0 < bytes-len b then bytes-set b 0 200 else ())";
@@ -369,16 +268,9 @@ fn a_projected_forced_or_observed_reader_does_not_survive_a_write() {
 }
 
 /// A buffer reader, and a function that needs a proof about it.
-const BUFFER_PROOF: &str = r#"import data/bytes
-
-rd0: Bytes -> Nat
-rd0 b = if 0 < bytes-len b then bytes-get b 0 else 0
-
-need-rd-proof: (b: Bytes) -> (w: rd0 b <= 3) -> Nat
-need-rd-proof b w = 0
-
-prop Small (b: Bytes) = rd0 b <= 3
-"#;
+fn buffer_proof_src() -> &'static str {
+    common::cinch_corpus::source("refinement_call_arguments", "buffer_proof")
+}
 
 /// A hypothesis that is an implication, an equivalence, a quantified
 /// statement or a defined proposition about a buffer's contents reads the
@@ -405,7 +297,7 @@ use b p h = let u = {write} in {using}
 
 main: Int
 main = 0
-");
+", BUFFER_PROOF = buffer_proof_src());
         expect_checks(&format!("{name}-without-write"), &source("()"));
         expect_refused(&format!("{name}-across-write"), &source(BUFFER_WRITE), &["stale evidence", "`$byte-content`"]);
     }
@@ -434,7 +326,7 @@ use-thunk b t w = let u = {write} in {using}
 {caller}
 main: Int
 main = 0
-");
+", BUFFER_PROOF = buffer_proof_src());
     expect_refused("forced-parameter-passed", &source(BUFFER_WRITE, "pass-on t w", ""), &["stale evidence", "`$byte-content`"]);
     expect_refused("forced-parameter-needed", &source(BUFFER_WRITE, "need (force t)", ""),
         &["`w` is evidence of `(force t) <= 3`, not of `(force t) <= 3`"]);
@@ -454,7 +346,7 @@ probe b = {}
 
 main: Int
 main = 0
-", body.replace("{write}", write))
+", body.replace("{write}", write), READERS = readers_src())
 }
 
 /// A decision about a codata observation held across a write does not

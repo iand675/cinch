@@ -1,0 +1,9 @@
+import data/nat
+
+bad: Nat -> Int
+bad n =
+  let leaked = with-sing n (\s -> s)
+  in 0
+
+main: Int
+main = 0

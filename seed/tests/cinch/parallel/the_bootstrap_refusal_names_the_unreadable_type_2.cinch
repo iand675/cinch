@@ -1,0 +1,12 @@
+
+import data/array
+import Lib (Sealed)
+
+width: Sealed -> Nat
+width s = 1
+
+table: Sealed -> Nat
+table s = array-length (parTabulate 1 (\i -> width s))
+
+main: Int
+main = 0

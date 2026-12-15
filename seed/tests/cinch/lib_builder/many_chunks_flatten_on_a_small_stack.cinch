@@ -1,0 +1,7 @@
+import text/builder
+import data/string (string-byte-length)
+make: Nat -> Builder -> Builder
+make count builder = if count == 0 then builder else make (count - 1) (builder-add-line "x" builder)
+main: Int
+main = let builder = make 65536 builder-new in
+  if builder-chunks builder == 65536 && builder-size builder == 131072 && string-byte-length (builder-run builder) == 131072 then 0 else 1

@@ -1,0 +1,24 @@
+
+  proof absurd-ne-self: (a: Nat) -> (b: Nat) -> (h: a /= a) -> a == b
+  absurd-ne-self a b h = by simp
+
+  proof absurd-ground-lt: (a: Nat) -> (b: Nat) -> (h: 5 < 3) -> a == b
+  absurd-ground-lt a b h = by simp
+
+  proof absurd-nonzero-zero: (a: Nat) -> (b: Nat) -> (h: NonZero 0) -> a == b
+  absurd-nonzero-zero a b h = by simp
+
+  proof absurd-false: forall (q: Prop). (h: False) -> q
+  absurd-false h = by simp
+
+  proof absurd-pair-eq: (a: Nat) -> (b: Nat) -> (c: Nat) -> (d: Nat) -> (h1: a == b) -> (h2: b /= a) -> c == d
+  absurd-pair-eq a b c d h1 h2 = by simp
+
+  proof absurd-pair-lt: (a: Nat) -> (b: Nat) -> (c: Nat) -> (d: Nat) -> (h1: a < b) -> (h2: b <= a) -> c == d
+  absurd-pair-lt a b c d h1 h2 = by simp
+
+  proof absurd-pair-prop: forall (p: Prop) (q: Prop). (hp: p) -> (hnp: Not p) -> q
+  absurd-pair-prop hp hnp = by simp
+
+  proof absurd-derived-const: (a: Nat) -> (b: Nat) -> (c: Nat) -> (d: Nat) -> (h1: a == 1) -> (h2: b == 2) -> (h3: a == b) -> c == d
+  absurd-derived-const a b c d h1 h2 h3 = by simp

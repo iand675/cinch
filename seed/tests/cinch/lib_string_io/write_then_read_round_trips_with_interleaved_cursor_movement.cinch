@@ -1,0 +1,34 @@
+
+  check1: Int
+  check1 =
+    let io1 = string-io-write string-io-new (bytes-of (Cons 97 (Cons 98 (Cons 99 Nil)))) in
+    let io0 = string-io-rewind io1 in
+    let (b1, io2) = string-io-read io0 2 in
+    let (b2, io3) = string-io-read io2 1 in
+    let (b3, io4) = string-io-read io3 5 in
+    let ok1 = same b1 (bytes-of (Cons 97 (Cons 98 Nil))) in
+    let ok2 = same b2 (bytes-of (Cons 99 Nil)) in
+    let ok3 = bytes-len b3 == 0 in
+    let ok4 = string-io-pos io1 == 3 in
+    let ok5 = string-io-pos io0 == 0 in
+    let ok6 = string-io-pos io4 == 3 in
+    let ok7 = string-io-eof io3 in
+    if ok1 && ok2 && ok3 && ok4 && ok5 && ok6 && ok7 then 0 else 1
+
+  check2: Int
+  check2 =
+    let io1 = string-io-write string-io-new (bytes-of (Cons 97 (Cons 98 Nil))) in
+    let io2 = string-io-write io1 (bytes-of (Cons 99 Nil)) in
+    let (b1, io3) = string-io-read (string-io-rewind io2) 1 in
+    let io4 = string-io-write io3 (bytes-of (Cons 100 Nil)) in
+    let (b2, io5) = string-io-read io4 2 in
+    let ok1 = string-io-len io2 == 3 in
+    let ok2 = same (string-io-to-bytes io2) (bytes-of (Cons 97 (Cons 98 (Cons 99 Nil)))) in
+    let ok3 = same b1 (bytes-of (Cons 97 Nil)) in
+    let ok4 = same (string-io-to-bytes io4) (bytes-of (Cons 97 (Cons 100 (Cons 99 Nil)))) in
+    let ok5 = same b2 (bytes-of (Cons 99 Nil)) in
+    let ok6 = string-io-pos io5 == 3 in
+    if ok1 && ok2 && ok3 && ok4 && ok5 && ok6 then 0 else 2
+
+  main: Int
+  main = check1 + check2

@@ -1,0 +1,8 @@
+
+prim tick: U32 -> U32
+  unsafe asm {
+    nop
+  }
+
+main: Int
+main = 0

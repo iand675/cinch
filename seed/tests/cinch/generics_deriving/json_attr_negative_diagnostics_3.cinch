@@ -1,0 +1,8 @@
+
+#[json(sum = "not_a_mode")]
+data BadSum
+  | A: BadSum
+  | B: Int -> BadSum
+  deriving (ToJSON)
+main: Int
+main = 0

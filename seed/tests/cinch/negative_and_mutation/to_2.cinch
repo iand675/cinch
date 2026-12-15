@@ -1,0 +1,7 @@
+
+#[compile_fail(rung)]
+foo: Int -> Bool
+foo x = x
+
+main: Unit -> Int
+main _ = 0

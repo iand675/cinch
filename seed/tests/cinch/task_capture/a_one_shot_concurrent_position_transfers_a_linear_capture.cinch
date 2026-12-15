@@ -1,0 +1,7 @@
+
+work: forall a. a %1 -> [Async r, IO r, Cancel r] Result Int a
+work x = withScope $ \s -> do
+  h <- spawn s (\() -> Ok x)
+  joinAllOrCancel s h
+main: Int
+main = 0

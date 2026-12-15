@@ -1,0 +1,37 @@
+
+feed: forall a b. a -> (a -> Option b) -> Option b
+feed x k = k x
+
+len-of: Option String -> Nat
+len-of o = case o of
+  None -> 0
+  Some s -> string-length s
+
+on-char: String -> Nat
+on-char s = len-of (feed 'q' (\c -> Some (string-concat s s)))
+
+on-bool: String -> Nat
+on-bool s = len-of (feed True (\b -> Some (string-concat s s)))
+
+on-i64: String -> Nat
+on-i64 s = len-of (feed (7: I64) (\i -> Some (string-concat s s)))
+
+on-u8: String -> Nat
+on-u8 s = len-of (feed (7: U8) (\u -> Some (string-concat s s)))
+
+on-two: String -> Nat
+on-two s = len-of (feed True (\b -> feed 'z' (\c -> Some (string-concat s s))))
+
+-- A top-level unit whose trailing Raw parameters are unused.
+ignore: String -> Bool -> Char -> Option String
+ignore s b c = Some (string-concat s s)
+
+main: Int
+main =
+  let a = if on-char "ab" == 4 then 0 else 1 in
+  let b = if on-bool "ab" == 4 then 0 else 2 in
+  let c = if on-i64 "ab" == 4 then 0 else 4 in
+  let d = if on-u8 "ab" == 4 then 0 else 8 in
+  let e = if on-two "ab" == 4 then 0 else 16 in
+  let f = if len-of (ignore "ab" False 'x') == 4 then 0 else 32 in
+  a + b + c + d + e + f

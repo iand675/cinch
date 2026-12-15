@@ -1,0 +1,3 @@
+
+  unsafe: (i: Nat) -> (n: Nat) -> Fin n
+  unsafe i n = Fin i (Proof.search "linear")

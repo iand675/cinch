@@ -1,0 +1,43 @@
+
+import data/machine (add-f32 as sum32)
+positive-sub32: F32 -> Bool
+positive-sub32 x = case decide (Finite x && Positive x && NonZero x) of
+  Yes _ -> True
+  No _ -> False
+negative-sub32: F32 -> Bool
+negative-sub32 x = case decide (Finite x && NonZero x && Not (NonNegative x)) of
+  Yes _ -> True
+  No _ -> False
+positive-sub64: F64 -> Bool
+positive-sub64 x = case decide (Finite x && Positive x && NonZero x) of
+  Yes _ -> True
+  No _ -> False
+negative-sub64: F64 -> Bool
+negative-sub64 x = case decide (Finite x && NonZero x && Not (NonNegative x)) of
+  Yes _ -> True
+  No _ -> False
+
+need-not-nan32: (NotNaN x) => (x: F32) -> F32
+need-not-nan32 x = x
+refined32: (Finite x, Finite y, NonZero y) => (x: F32) -> (y: F32) -> F32
+refined32 x y =
+  let a = sum32 x y in
+  let b = sub-f32 x y in
+  let c = mul-f32 x y in
+  let d = div-f32 x y in
+  add-f32 (add-f32 (need-not-nan32 a) (need-not-nan32 b)) (add-f32 (need-not-nan32 c) (need-not-nan32 d))
+raw32: F32 -> F32 -> F32
+raw32 x y = div-f32 (mul-f32 x y) (sub-f32 x y)
+
+main: Int
+main =
+  let p32 = f32-from-bits 1 in
+  let n32 = f32-from-bits 2147483649 in
+  let p64 = f64-from-bits 1 in
+  let n64 = f64-from-bits 9223372036854775809 in
+  let low32 = mul-f32 p32 (0.5: F32) in
+  let low64 = mul-f64 p64 0.5 in
+  let zero32 = (case decide (NonZero low32) of Yes _ -> False; No _ -> True) in
+  let zero64 = (case decide (NonZero low64) of Yes _ -> False; No _ -> True) in
+  let arithmetic = feq-f32 (refined32 6.0 2.0) 27.0 && feq-f32 (raw32 6.0 2.0) 3.0 in
+  if positive-sub32 p32 && negative-sub32 n32 && positive-sub64 p64 && negative-sub64 n64 && zero32 && zero64 && arithmetic then 0 else 1

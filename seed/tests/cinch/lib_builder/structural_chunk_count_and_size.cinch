@@ -1,0 +1,23 @@
+  small: Builder
+  small = build-all (Cons "a" (Cons "" (Cons "bc" Nil))) builder-new
+
+  c1: Int
+  c1 = if builder-chunks small == 3 then 0 else 1
+
+  c2: Int
+  c2 = if builder-chunks big-builder == 400 then 0 else 2
+
+  c3: Int
+  c3 = if builder-size small == 3 then 0 else 4
+
+  c4: Int
+  c4 = if same-str (builder-run small) "abc" then 0 else 8
+
+  c5: Int
+  c5 = if u64-of-nat (string-byte-length (builder-run big-builder)) == builder-size big-builder then 0 else 16
+
+  c6: Int
+  c6 = if u64-of-nat (bytes-len (builder-bytes big-builder)) == builder-size big-builder then 0 else 32
+
+  main: Int
+  main = c1 + c2 + c3 + c4 + c5 + c6

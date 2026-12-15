@@ -1,0 +1,8 @@
+
+import effect/channel
+
+bad: Channel Nat -> Bool
+bad ch = channel-is-closed ch
+
+main: Int
+main = 0

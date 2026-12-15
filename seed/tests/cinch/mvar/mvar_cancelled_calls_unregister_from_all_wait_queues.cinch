@@ -1,0 +1,51 @@
+
+import effect/concurrent/mvar
+
+#[diverges]
+cancel-take: forall r. MVar Nat -> [Async r, IO r, Cancel r, MVar] Result LoadError (Option Nat, Nat)
+cancel-take m = withScope $ \s -> do
+  a <- spawn s (\() -> Ok (mvar-take-or-cancel m))
+  b <- spawn s (\() -> case ioSleep 10 of
+    _ -> Err (LoadError 1))
+  joinAllOrCancel s a b
+
+#[diverges]
+cancel-read: forall r. MVar Nat -> [Async r, IO r, Cancel r, MVar] Result LoadError (Option Nat, Nat)
+cancel-read m = withScope $ \s -> do
+  a <- spawn s (\() -> Ok (mvar-read-or-cancel m))
+  b <- spawn s (\() -> case ioSleep 10 of
+    _ -> Err (LoadError 1))
+  joinAllOrCancel s a b
+
+#[diverges]
+cancel-swap: forall r. MVar Nat -> [Async r, IO r, Cancel r, MVar] Result LoadError (Option Nat, Nat)
+cancel-swap m = withScope $ \s -> do
+  a <- spawn s (\() -> Ok (mvar-swap-or-cancel m 999))
+  b <- spawn s (\() -> case ioSleep 10 of
+    _ -> Err (LoadError 1))
+  joinAllOrCancel s a b
+
+#[diverges]
+cancel-put: forall r. MVar Nat -> [Async r, IO r, Cancel r, MVar] Result LoadError (Bool, Nat)
+cancel-put m = withScope $ \s -> do
+  a <- spawn s (\() -> Ok (mvar-put-or-cancel m 999))
+  b <- spawn s (\() -> case ioSleep 10 of
+    _ -> Err (LoadError 1))
+  joinAllOrCancel s a b
+
+#[diverges]
+main: [Async r, IO r, Cancel r, MVar] Int
+main = do
+  m <- mvar-new-empty ()
+  a <- cancel-take m
+  b <- cancel-read m
+  c <- cancel-swap m
+  _ <- mvar-put m (42: Nat)
+  d <- cancel-put m
+  value <- mvar-take m
+  _ <- mvar-put m 43
+  next <- mvar-take m
+  empty <- mvar-is-empty m
+  pure (case (a, b, c, d) of
+    (Err _, Err _, Err _, Err _) -> if value == 42 && next == 43 && empty then 0 else 1
+    _ -> 2)

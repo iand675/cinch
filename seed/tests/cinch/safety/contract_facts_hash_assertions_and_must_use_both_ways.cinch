@@ -1,0 +1,6 @@
+
+loop: Int -> Int -> Int
+loop acc n = if n == 0 then acc else loop (acc + n) (n - 1)
+
+mightFail: Int -> Result Int Int
+mightFail x = if x == 0 then Ok 1 else Err 2

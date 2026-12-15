@@ -1,0 +1,26 @@
+
+.intel_syntax noprefix
+.text
+.globl clean_leaf_x86
+.type clean_leaf_x86, @function
+clean_leaf_x86:
+    push rbp
+    movaps [rdi+16], xmm0
+    vmovdqu [rsi+32], ymm0
+    vmovdqu [rbp-32], ymm1
+    add rax, rdi
+    pop rbp
+    ret
+.size clean_leaf_x86, .-clean_leaf_x86
+
+.globl spilling_x86
+.type spilling_x86, @function
+spilling_x86:
+    movaps [rsp+16], xmm0
+    vmovdqu [rsp+32], ymm0
+    vmovdqu64 [rsp+64], zmm0
+    mov [rsp+8], rax
+    mov rbx, [rsp+16]
+    call clean_leaf_x86
+    ret
+.size spilling_x86, .-spilling_x86

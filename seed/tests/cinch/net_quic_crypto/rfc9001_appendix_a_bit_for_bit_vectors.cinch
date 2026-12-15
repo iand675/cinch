@@ -1,0 +1,213 @@
+
+import crypto/tls
+import data/bool
+import data/bytes
+import data/machine
+import data/nat
+import data/result
+import engine/types
+import net/quic/types
+import net/quic/varint
+import net/quic/frame
+import net/quic/packet
+import net/tls/fast
+import prim/atomic
+import text/hex
+
+hex-must: String -> Bytes
+hex-must s = case hex-decode s of
+  Ok b -> b
+  Err _ -> bytes-new 0
+
+bytes-eq: Bytes -> Bytes -> Bool
+bytes-eq a b = eq-i64 (bytes-compare a b) 0
+
+copy-to-dma: Bytes -> Nat -> I64 -> Nat -> [MVar] Unit
+copy-to-dma src i dst n =
+  if i >= n then ()
+  else if i < bytes-len src then
+    let _ = raw-store-u8 (wrapping-add-i64 dst (nat-to-i64 i)) (bytes-get-u8 src i) in
+    copy-to-dma src (i + 1) dst n
+  else ()
+
+dma-eq-bytes: I64 -> Bytes -> Nat -> Nat -> [MVar] Bool
+dma-eq-bytes addr exp i n =
+  if i >= n then True
+  else if i < bytes-len exp then
+    if eq-u8 (raw-load-u8 (wrapping-add-i64 addr (nat-to-i64 i))) (bytes-get-u8 exp i) then
+      dma-eq-bytes addr exp (i + 1) n
+    else False
+  else False
+
+-- RFC 9001 Appendix A.2: Client Initial (DCID 8394c8f03e515708, PN = 2)
+test-a2: I64 -> [IO, MVar] Int
+test-a2 buf =
+  let dcid = conn-id-from-bytes (hex-must "8394c8f03e515708") in
+  case quic-initial-crypto-keys-new dcid of
+    (ck, sk) ->
+      let _ = quic-crypto-key-destroy sk in
+      if not (quic-crypto-key-is-valid ck) then 101
+      else
+        let ch = hex-must "010000ed0303ebf8fa56f12939b9584a3896472ec40bb863cfd3e86804fe3a47f06a2b69484c00000413011302010000c000000010000e00000b6578616d706c652e636f6dff01000100000a00080006001d0017001800100007000504616c706e000500050100000000003300260024001d00209370b2c9caa47fbae4f213ce7b9bf6c1d3ba0f963003ee6c96be1763ed0660a7002b0003020304000d0010000e0403050306030203080408050806002d00020101001c00024001003900320408ffffffffffffffff05048000ffff07048000ffff0801100104800075300901100f088394c8f03e51570806048000ffff" in
+        let ch-len = bytes-len ch in
+        let payload-len = (1162: U32) in
+        -- Unprotected header: 22B (pn_off = 18, pn_len = 4, wire_length = 4 + 1162 + 16 = 1182 = 0x449e)
+        let hdr-len = quic-encode-long-header buf 2048 (quic-version-v1 ()) (packet-type-initial ()) dcid (conn-id-empty ()) 0 0 1182 2 2 4 in
+        let exp-unprot-hdr = hex-must "c300000001088394c8f03e5157080000449e00000002" in
+        let ch-scratch = wrapping-add-i64 buf 2048 in
+        let _c = copy-to-dma ch 0 ch-scratch ch-len in
+        let ch-len-u32 = if ch-len <= 2048 then wrapping-i64-to-u32 (nat-to-i64 ch-len) else 0 in
+        let crypto-written = quic-frame-encode-crypto buf hdr-len 2048 0 ch-scratch ch-len-u32 in
+        let pad-len = wrapping-sub-u32 payload-len crypto-written in
+        let pad-written = quic-frame-encode-padding buf (wrapping-add-u32 hdr-len crypto-written) 2048 pad-len in
+        let rc = (if ne-u32 hdr-len 22 then 102
+          else if not (dma-eq-bytes buf exp-unprot-hdr 0 22) then 103
+          else if ne-u32 (wrapping-add-u32 crypto-written pad-written) payload-len then 104
+          else
+            let wire-len = quic-packet-protect-in-place ck buf 18 hdr-len payload-len 2 in
+            -- Exact RFC 9001 A.2 protected header (22B) + ciphertext sample (16B)
+            let exp-prefix = hex-must "c000000001088394c8f03e5157080000449e7b9aec34d1b1c98dd7689fb8ec11d242b123dc9b" in
+            if ne-u32 wire-len 1200 then 105
+            else if not (dma-eq-bytes buf exp-prefix 0 38) then 106
+            else
+              -- Now unprotect in-place and verify exact CRYPTO frame + ClientHello recovered!
+              let dec = quic-packet-unprotect-in-place ck buf wire-len 0 quic-pn-none in
+              if not (quic-packet-header-ok dec) then 107
+              else if ne-u64 dec.qph-full-pn 2 then 108
+              else if ne-u32 dec.qph-hdr-len 22 then 109
+              else if ne-u32 dec.qph-payload-len payload-len then 110
+              else
+                let body-addr = wrapping-add-i64 buf (u32-to-i64 dec.qph-hdr-len) in
+                let fr = quic-frame-decode-raw body-addr 0 dec.qph-payload-len in
+                if not (quic-frame-ok fr) then 111
+                else if ne-u64 fr.qf-type frame-type-crypto then 112
+                else if ne-u64 fr.qf-f0 0 then 113
+                else if ne-u32 fr.qf-data-len 241 then 114
+                else if not (dma-eq-bytes (wrapping-add-i64 body-addr (u32-to-i64 fr.qf-data-off)) ch 0 ch-len) then 115
+                else
+                  -- Verify remaining 917 bytes are all PADDING
+                  let skipped = quic-frame-skip-padding-raw body-addr fr.qf-consumed dec.qph-payload-len in
+                  if ne-u32 skipped pad-len then 116
+                  else 0) in
+        let _ = quic-crypto-key-destroy ck in
+        rc
+
+-- RFC 9001 Appendix A.3: Server Initial (PN = 1, full 135-byte wire match!)
+test-a3: I64 -> [IO, MVar] Int
+test-a3 buf =
+  let client-dcid = conn-id-from-bytes (hex-must "8394c8f03e515708") in
+  let server-scid = conn-id-from-bytes (hex-must "f067a5502a4262b5") in
+  case quic-initial-crypto-keys-new client-dcid of
+    (ck, sk) ->
+      let _ = quic-crypto-key-destroy ck in
+      if not (quic-crypto-key-is-valid sk) then 201
+      else
+        let payload = hex-must "02000000000600405a020000560303eefce7f7b37ba1d1632e96677825ddf73988cfc79825df566dc5430b9a045a1200130100002e00330024001d00209d3c940d89690b84d08a60993c144eca684d1081287c834d5311bcf32bb9da1a002b00020304" in
+        let plen = bytes-len payload in
+        let exp-wire = hex-must "cf000000010008f067a5502a4262b5004075c0d95a482cd0991cd25b0aac406a5816b6394100f37a1c69797554780bb38cc5a99f5ede4cf73c3ec2493a1839b3dbcba3f6ea46c5b7684df3548e7ddeb9c3bf9c73cc3f3bded74b562bfb19fb84022f8ef4cdd93795d77d06edbb7aaf2f58891850abbdca3d20398c276456cbc42158407dd074ee" in
+        let hdr-len = quic-encode-long-header buf 2048 (quic-version-v1 ()) (packet-type-initial ()) (conn-id-empty ()) server-scid 0 0 117 2 1 2 in
+        let _c = copy-to-dma payload 0 (wrapping-add-i64 buf (u32-to-i64 hdr-len)) plen in
+        let plen-u32 = if plen <= 2048 then wrapping-i64-to-u32 (nat-to-i64 plen) else 0 in
+        let rc = (if ne-u32 hdr-len 20 then 202
+          else
+            let wire-len = quic-packet-protect-in-place sk buf 18 hdr-len plen-u32 1 in
+            if ne-u32 wire-len 135 then 203
+            else if not (dma-eq-bytes buf exp-wire 0 135) then 204
+            else
+              -- Unprotect and verify ACK + CRYPTO frames inside Server Initial
+              let dec = quic-packet-unprotect-in-place sk buf wire-len 0 quic-pn-none in
+              if not (quic-packet-header-ok dec) then 205
+              else if ne-u64 dec.qph-full-pn 1 then 206
+              else if ne-u32 dec.qph-payload-len 99 then 207
+              else if not (dma-eq-bytes (wrapping-add-i64 buf (u32-to-i64 dec.qph-hdr-len)) payload 0 plen) then 208
+              else
+                let body-addr = wrapping-add-i64 buf (u32-to-i64 dec.qph-hdr-len) in
+                let f-ack = quic-frame-decode-raw body-addr 0 dec.qph-payload-len in
+                if not (quic-frame-ok f-ack) || ne-u64 f-ack.qf-type frame-type-ack then 209
+                else
+                  let f-crypto = quic-frame-decode-raw body-addr f-ack.qf-consumed dec.qph-payload-len in
+                  if not (quic-frame-ok f-crypto) || ne-u64 f-crypto.qf-type frame-type-crypto || ne-u32 f-crypto.qf-data-len 90 then 210
+                  else 0) in
+        let _ = quic-crypto-key-destroy sk in
+        rc
+
+-- RFC 9001 Appendix A.4: Retry Integrity Tag (04a265ba2eff4d829058fb3f0f2496ba)
+test-a4: I64 -> [IO, MVar] Int
+test-a4 buf =
+  let odcid = conn-id-from-bytes (hex-must "8394c8f03e515708") in
+  let scid = conn-id-from-bytes (hex-must "f067a5502a4262b5") in
+  let tok = hex-must "746f6b656e" in
+  let exp-no-tag = hex-must "ff000000010008f067a5502a4262b5746f6b656e" in
+  let exp-tag = hex-must "04a265ba2eff4d829058fb3f0f2496ba" in
+  let exp-full = hex-must "ff000000010008f067a5502a4262b5746f6b656e04a265ba2eff4d829058fb3f0f2496ba" in
+  let tok-scratch = wrapping-add-i64 buf 2048 in
+  let _tc = copy-to-dma tok 0 tok-scratch 5 in
+  let hlen = quic-encode-retry-header buf 2048 (quic-version-v1 ()) 0x0f (conn-id-empty ()) scid tok-scratch 5 in
+  if ne-u32 hlen 20 then 61
+  else if not (dma-eq-bytes buf exp-no-tag 0 20) then 62
+  else
+    let tag = quic-retry-compute-tag (quic-version-v1 ()) odcid exp-no-tag in
+    if not (bytes-eq tag exp-tag) then 63
+    else if not (quic-retry-verify-packet (quic-version-v1 ()) odcid exp-full) then 64
+    else
+      -- Verify raw zero-alloc Retry tag compute/verify + tamper rejection
+      let rkey = quic-retry-key-v1-new () in
+      let scratch = wrapping-add-i64 buf 1024 in
+      let ok1 = quic-retry-tag-compute-raw rkey odcid buf hlen scratch (wrapping-add-i64 buf (u32-to-i64 hlen)) in
+      let ok2 = quic-retry-tag-verify-raw rkey odcid buf (wrapping-add-u32 hlen 16) scratch in
+      let dec = quic-decode-retry-header buf (wrapping-add-u32 hlen 16) in
+      -- Flip one bit in tag -> must fail verification!
+      let last-p = wrapping-add-i64 buf (u32-to-i64 (wrapping-add-u32 hlen 15)) in
+      let _flip = raw-store-u8 last-p (bit-xor-u8 (raw-load-u8 last-p) 1) in
+      let bad = quic-retry-tag-verify-raw rkey odcid buf (wrapping-add-u32 hlen 16) scratch in
+      let _d = tls-aead-key-destroy rkey in
+      if not ok1 then 65
+      else if not ok2 then 66
+      else if not (quic-packet-header-ok dec) || ne-u32 dec.qph-token-len 5 then 67
+      else if bad then 68
+      else 0
+
+-- RFC 9001 Appendix A.5: ChaCha20-Poly1305 Short Header (PN = 654360564, 21B wire match!)
+test-a5: I64 -> [IO, MVar] Int
+test-a5 buf =
+  let secret = hex-must "9ac312a7f877468ebe69422748ad00a15443f18203a07d6060f688f30f21632b" in
+  let key = quic-crypto-key-from-secret TlsChacha20Poly1305Sha256 secret in
+  if not (quic-crypto-key-is-valid key) then 401
+  else
+    let pn = (654360564: U64) in
+    let hdr-len = quic-encode-short-header buf 2048 (conn-id-empty ()) 0 0 pn 3 in
+    let exp-unprot = hex-must "4200bff4" in
+    let flen = quic-frame-encode-ping buf hdr-len 2048 in
+    let exp-wire = hex-must "4cfe4189655e5cd55c41f69080575d7999c25a5bfb" in
+    let rc = (if ne-u32 hdr-len 4 then 402
+      else if not (dma-eq-bytes buf exp-unprot 0 4) then 403
+      else if ne-u32 flen 1 then 404
+      else
+        let wire-len = quic-packet-protect-in-place key buf 1 hdr-len flen pn in
+        if ne-u32 wire-len 21 then 405
+        else if not (dma-eq-bytes buf exp-wire 0 21) then 406
+        else
+          -- Unprotect with largest-pn = 654360563 -> reconstructs exact PN = 654360564 + PING frame!
+          let dec = quic-packet-unprotect-in-place key buf wire-len 0 654360563 in
+          if not (quic-packet-header-ok dec) then 407
+          else if ne-u64 dec.qph-full-pn pn then 408
+          else if ne-u32 dec.qph-payload-len 1 then 409
+          else
+            let fr = quic-frame-decode-raw (wrapping-add-i64 buf (u32-to-i64 dec.qph-hdr-len)) 0 dec.qph-payload-len in
+            if not (quic-frame-ok fr) || ne-u64 fr.qf-type frame-type-ping then 410
+            else 0) in
+    let _ = quic-crypto-key-destroy key in
+    rc
+
+main: [IO, MVar] Int
+main =
+  let dma = engine-dma-alloc 8192 4096 in
+  if eq-u64 dma 0 then 99
+  else
+    let buf = wrapping-u64-to-i64 dma in
+    let r2 = test-a2 buf in
+    let r3 = if r2 == 0 then test-a3 buf else r2 in
+    let r4 = if r3 == 0 then test-a4 buf else r3 in
+    let r5 = if r4 == 0 then test-a5 buf else r4 in
+    let _ = engine-dma-free dma 8192 in
+    r5

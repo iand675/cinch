@@ -1,0 +1,15 @@
+
+  ids: Array Int
+  ids = array-from-list [1, 2]
+  names: Array String
+  names = array-from-list ["one", "two"]
+  main: Int
+  main = case columnar-zip (columnar-column ids) (columnar-column names) of
+    None -> 1
+    Some table -> case columnar-right table of
+      None -> 2
+      Some column -> case columnar-array column of
+        None -> 3
+        Some values -> if same (array-get values 1) "two"
+          && is-none (columnar-array table)
+          && is-none (columnar-left (columnar-column (array-from-list [(1: Int, True)]))) then 0 else 4

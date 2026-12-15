@@ -1,0 +1,55 @@
+
+same: String -> String -> Bool
+same a b = string-compare a b == 0
+
+check-plain: Nat -> Int
+check-plain n =
+  let ident = \x -> x in
+  let dup = \x -> (x, x) in
+  let a = case dup (ident True) of
+        (p, q) -> if p && q then 0 else 1 in
+  let b = case dup (ident (nat-to-string n)) of
+        (p, q) -> if same p q then 0 else 1 in
+  let c = if ident 3 == 3 && ident 'c' == 'c' then 0 else 1 in
+  a + b + c
+
+check-nested: Nat -> Int
+check-nested n =
+  let f = \x -> (x, x) in
+  let g = \y -> f y in
+  let h = \z -> (let k = \w -> (w, z) in k z) in
+  let a = case g True of
+        (p, q) -> if p && q then 0 else 2 in
+  let b = case g (nat-to-string n) of
+        (p, q) -> if same p q then 0 else 2 in
+  let c = case h (string-concat "a" "b") of
+        (p, q) -> if same p q then 0 else 2 in
+  let d = case h (7: I64) of
+        (p, q) -> if p == q then 0 else 2 in
+  a + b + c + d
+
+check-letrec: Nat -> Int
+check-letrec n =
+  letrec ev = \k x -> if k == 0 then Nil else Cons x (od (k - 1) x); od = \k x -> if k == 0 then Nil else ev (k - 1) x
+  in
+  letrec rep = \k x -> if k == 0 then Nil else Cons (pair-with n x) (rep (k - 1) x)
+  in
+  let a = if length (ev 3 True) == 2 && length (od 4 (nat-to-string n)) == 2 then 0 else 4 in
+  let b = if length (rep 3 'q') == 3 && length (rep 2 (Cons n Nil)) == 2 then 0 else 4 in
+  a + b
+
+pair-with: forall a. Nat -> a -> (Nat, a)
+pair-with n x = (n, x)
+
+check-destructured: Nat -> Int
+check-destructured n =
+  let (f, g) = (\x -> (x, x), \y -> y) in
+  let a = case f True of
+        (p, q) -> if p && q then 0 else 8 in
+  let b = case f (nat-to-string n) of
+        (p, q) -> if same p q then 0 else 8 in
+  let c = if g 'z' == 'z' && same (g (nat-to-string n)) "5" then 0 else 8 in
+  a + b + c
+
+main: Int
+main = check-plain 5 + check-nested 5 + check-letrec 5 + check-destructured 5

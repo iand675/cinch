@@ -1,0 +1,16 @@
+
+main: Int
+main =
+  if wrapping-add-u8 255 1 == 0 then
+    if wrapping-add-i8 127 1 == -128 then
+      if wrapping-sub-u8 0 1 == 255 then
+        if wrapping-mul-u8 16 16 == 0 then
+          if wrapping-neg-u8 1 == 255 then
+            if wrapping-add-u32 4294967295 1 == 0 then
+              if wrapping-add-i8 127 2 == -127 then 0 else 8
+            else 7
+          else 5
+        else 4
+      else 3
+    else 2
+  else 1

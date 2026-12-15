@@ -1,0 +1,6 @@
+  foreign import ccall "cinch.runtime.natAdd" nat-add: Nat -> Nat -> Nat
+  foreign import ccall "cinch.runtime.natMul" nat-mul: Nat -> Nat -> Nat
+  main: Int
+  main = let add-large = nat-add 18446744073709551616 in
+    let product = nat-mul 18446744073709551616 3 in
+    if add-large 36893488147419103232 == product && product == 55340232221128654848 then 149 else 1

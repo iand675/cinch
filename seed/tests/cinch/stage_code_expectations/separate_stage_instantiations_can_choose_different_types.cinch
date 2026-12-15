@@ -1,0 +1,4 @@
+  generate do
+    emit (quoteDecls where
+      main: Int
+      main = if $(identity) True then $(identity) (42: Int) else 0)

@@ -1,0 +1,43 @@
+
+
+import data/path
+import effect/fs
+import effect/find
+
+root: Path
+root = path-from-string __DIR__
+
+missing: Path
+missing = path-join root (path-from-string "no-such-dir")
+
+continue-all: Path -> Step
+continue-all p = Continue
+
+-- A root that does not exist is the NAMED error, not a fault and not
+-- an empty result, and the filters report it the same way.
+check-missing: forall r. [IO r] Bool
+check-missing = case find missing continue-all of
+  Ok _ -> False
+  Err e -> case e of
+    NotFound -> case find-files missing of
+      Ok _ -> False
+      Err e2 -> case e2 of
+        NotFound -> True
+        _ -> False
+    _ -> False
+
+-- An empty root walks to itself, exactly once: the empty directory is
+-- a leaf with no entries to descend into.
+check-empty-root: forall r. [IO r] Bool
+check-empty-root = case find root continue-all of
+  Err e -> False
+  Ok ps -> case ps of
+    Nil -> False
+    Cons p rest -> case rest of
+      Nil -> path-to-string p == path-to-string root
+      Cons q qs -> False
+
+main: [IO r] Int
+main = let c1 = if check-missing () then 0 else 1 in
+  let c2 = if check-empty-root () then 0 else 2 in
+  c1 + c2

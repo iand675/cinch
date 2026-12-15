@@ -1,0 +1,15 @@
+infixr 6 <#>
+(<#>): Int -> Int -> Int
+(<#>) left right = 0
+macro rename: Name -> Name -> Declarations
+macro rename source desired = Syntax.renameDeclarations source desired
+  (quoteDecls where {
+    infixr 6 <#>;
+    (<#>): Int -> Int -> Int;
+    (<#>) left right = left - right;
+    calculate: Int;
+    calculate = 50 <#> 10 <#> 2 })
+generate do
+  emit (rename!(<#>, <%>))
+main: Int
+main = calculate

@@ -1,0 +1,14 @@
+import data/array
+import data/list
+import OpaqueMod
+
+sum-ints: List Int -> Int
+sum-ints xs = case xs of
+  [] -> 0
+  x : rest -> x + sum-ints rest
+
+main: Unit -> Int
+main _ =
+  let vs = [make-vault 3, make-vault 7, make-vault 11] in
+  let totals = parMap read-vault vs in
+  if sum-ints totals == 42 then 0 else 1

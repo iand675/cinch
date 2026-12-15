@@ -1,0 +1,9 @@
+
+import NativeLib (read-count)
+
+check-bound: (got <= limit) => (limit: I64) -> (got: I64) -> I64
+check-bound limit got = got
+
+#[diverges]
+main: [Foreign Posix] Int
+main = if check-bound 64 (read-count 64) == 0 then 0 else 1

@@ -1,0 +1,9 @@
+
+badEscape: Unit -> Int
+badEscape u =
+  laterFix (\x ->
+    let p: (forall k. Later k (Unit -> Int)) = x
+    in \() -> forceClock p ()) u
+
+main: Int
+main = 0

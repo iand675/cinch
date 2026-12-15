@@ -1,0 +1,68 @@
+
+import data/bool
+import data/machine
+import engine/types
+import prim/atomic
+import store/lsm/bloom
+import store/lsm/buffer-pool
+
+-- Compile-time #[no-alloc] audit over every hot-path entry point in
+-- Store.Lsm.Bloom and Store.Lsm.BufferPool.
+#[no-alloc]
+audit-no-alloc: BlockedBloom -> S3FifoPool -> SstBlockBuilder -> I64 -> I64 -> I64 -> [MVar] U32
+audit-no-alloc bf pool bld key-buf ser-buf blk-buf =
+  let _k0 = raw-store-u64 key-buf 0x0102030405060708 in
+  let h = wyhash-raw key-buf 8 0x123456789ABCDEF0 in
+  let _a0 = bloom-add-hash bf h in
+  let _a1 = bloom-add-raw bf key-buf 8 in
+  let ok-b0 = bloom-may-contain-hash bf h in
+  let ok-b1 = bloom-may-contain-raw bf key-buf 8 in
+  let ser-n = bloom-serialize-raw bf ser-buf 4096 in
+  let att = bloom-attach-raw ser-buf ser-n in
+  let ok-att = if bloom-is-cacheline-aligned att then bloom-may-contain-raw att key-buf 8 else eq-u32 0 1 in
+
+  let p1 = pool-pin pool 7 42 in
+  let p2 = pool-pin-hit pool 7 42 in
+  let _u1 = pool-unpin pool p1.pin-frame-idx (eq-u32 0 1) in
+  let _u2 = pool-unpin pool p2.pin-frame-idx (eq-u32 0 1) in
+  let ok-p = if eq-u32 p1.pin-status pool-status-miss then eq-u32 p2.pin-status pool-status-hit else eq-u32 0 1 in
+
+  let _rst = sst-block-builder-reset bld blk-buf in
+  let ok-add = sst-block-builder-add-raw bld key-buf 8 key-buf 8 99 (eq-u32 0 1) in
+  let fin-n = sst-block-builder-finish bld in
+  let r = sst-block-open-raw blk-buf in
+  let lk0 = sst-block-reader-get-raw r key-buf 8 in
+  let lk1 = sst-block-get-raw blk-buf key-buf 8 in
+  let ok-sst = if eq-u32 fin-n 4096 then (if eq-u32 lk0.sst-status sst-status-found then eq-u64 lk1.sst-seq-no 99 else eq-u32 0 1) else eq-u32 0 1 in
+
+  if not ok-b0 then 1
+  else if not ok-b1 then 2
+  else if not ok-att then 3
+  else if not ok-p then 4
+  else if not ok-add then 5
+  else if not ok-sst then 6
+  else 0
+
+main: [IO, MVar] Int
+main =
+  let bf = bloom-create 64 10 in
+  let pool = s3fifo-pool-new 16 in
+  let dma = engine-dma-alloc 12288 4096 in
+  if not (bloom-is-valid bf) || not (s3fifo-pool-is-valid pool) || eq-u64 dma 0 then 99
+  else
+    let key-buf = wrapping-u64-to-i64 dma in
+    let ser-buf = wrapping-add-i64 key-buf 4096 in
+    let blk-buf = wrapping-add-i64 key-buf 8192 in
+    let bld = sst-block-builder-new blk-buf in
+    if not (sst-block-builder-is-valid bld) then
+      let _0 = bloom-destroy bf in
+      let _1 = s3fifo-pool-destroy pool in
+      let _2 = engine-dma-free dma 12288 in
+      98
+    else
+      let rc = audit-no-alloc bf pool bld key-buf ser-buf blk-buf in
+      let _0 = sst-block-builder-destroy bld in
+      let _1 = bloom-destroy bf in
+      let _2 = s3fifo-pool-destroy pool in
+      let _3 = engine-dma-free dma 12288 in
+      int-from-i64 (u32-to-i64 rc)

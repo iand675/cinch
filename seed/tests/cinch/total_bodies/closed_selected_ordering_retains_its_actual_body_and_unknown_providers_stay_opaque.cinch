@@ -1,0 +1,6 @@
+selected: Nat -> Nat
+selected n = if n < 128 then 1 else 2
+unknown: (order: Ord Nat) => Nat -> Nat
+unknown n = if n < 128 then 1 else 2
+main: Int
+main = 0

@@ -1,0 +1,6 @@
+
+#[diverges]
+work: forall r. Runtime r => Nat -> [Async r, IO r, Cancel r] Nat
+work count = run-blocking (count + 1)
+main: Int
+main = 0

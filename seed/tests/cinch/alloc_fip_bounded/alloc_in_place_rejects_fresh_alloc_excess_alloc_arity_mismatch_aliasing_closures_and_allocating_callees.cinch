@@ -1,0 +1,7 @@
+-- expect: refuse "in-place" "Cons"
+#[alloc("in-place")]
+freshCons: Int -> List Int -> List Int
+freshCons x xs = Cons x xs
+
+main: Int
+main = 0

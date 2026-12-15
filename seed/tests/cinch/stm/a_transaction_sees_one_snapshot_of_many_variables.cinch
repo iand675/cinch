@@ -1,0 +1,68 @@
+
+import effect/stm
+import data/machine
+
+nth-or: List (TVar Nat) -> I64 -> TVar Nat -> TVar Nat
+nth-or xs i d = case xs of
+  Nil -> d
+  Cons x rest -> if i == 0 then x else nth-or rest (wrapping-sub-i64 i 1) d
+
+transfer: (seq: StmSequencing) => TVar Nat -> TVar Nat -> STM Unit
+transfer src dst = do
+  a <- tvar-read src
+  if a == 0 then pure () else do
+    _ <- tvar-write src (a - 1)
+    tvar-modify dst (\b -> b + 1)
+
+next: I64 -> I64
+next s = bit-and-i64 (wrapping-add-i64 (wrapping-mul-i64 s 6364136223846793005) 1442695040888963407) 9223372036854775807
+
+pick: I64 -> I64
+pick s = bit-and-i64 (wrapping-shr-i64 s 33) 7
+
+#[decreases(n)]
+mover: forall r. List (TVar Nat) -> TVar Nat -> I64 -> I64 -> [STM, Cancel r] Result LoadError Nat
+mover accts d n seed = if n < 1 then Ok 0 else
+  let s1 = next seed in
+  let s2 = next s1 in
+  case atomically-or-cancel (transfer (nth-or accts (pick s1) d) (nth-or accts (pick s2) d)) of
+    Some _ -> mover accts d (wrapping-sub-i64 n 1) s2
+    None -> Ok 0
+
+total: (seq: StmSequencing) => List (TVar Nat) -> STM Nat
+total xs = case xs of
+  Nil -> pure 0
+  Cons x rest -> do
+    a <- tvar-read x
+    b <- total rest
+    pure (a + b)
+
+#[decreases(n)]
+audit: forall r. List (TVar Nat) -> I64 -> Nat -> [STM, Cancel r] Result LoadError Nat
+audit accts n bad = if n < 1 then Ok bad else
+  case atomically-or-cancel (total accts) of
+    Some t -> audit accts (wrapping-sub-i64 n 1) (if t == 800 then bad else bad + 1)
+    None -> Ok bad
+
+#[diverges]
+work: forall r. List (TVar Nat) -> TVar Nat -> [Async r, IO r, Cancel r, STM] Result LoadError (Nat, Nat, Nat, Nat)
+work accts d = withScope $ \s -> do
+  a <- spawn s (\() -> mover accts d 20000 1)
+  b <- spawn s (\() -> mover accts d 20000 2)
+  c <- spawn s (\() -> mover accts d 20000 3)
+  w <- spawn s (\() -> audit accts 20000 0)
+  joinAllOrCancel s a b c w
+
+accounts: I64 -> [STM] List (TVar Nat)
+accounts n = if n < 1 then Nil else Cons (tvar-new-io 100) (accounts (wrapping-sub-i64 n 1))
+
+#[diverges]
+main: [Async r, IO r, Cancel r, STM] Int
+main = let accts = accounts 8 in
+  let d = tvar-new-io 0 in
+  case work accts d of
+    Ok p -> (case p of
+      (_, _, _, bad) -> if bad == 0 then (case atomically-or-cancel (total accts) of
+        Some t -> if t == 800 then 0 else 3
+        None -> 4) else 1)
+    Err _ -> 2

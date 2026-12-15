@@ -1,0 +1,11 @@
+main: Int
+main =
+  let v = (Identity 7: Identity Int) in
+  let w = Identity True in
+  if functor-identity v then
+    if functor-identity w then
+      if functor-composition (\x -> x * 2) (\x -> x + 1) v then
+        if functor-composition (\p -> if p then False else True) (\p -> if p then False else True) w then 0 else 4
+      else 3
+    else 2
+  else 1

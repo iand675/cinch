@@ -1,0 +1,32 @@
+
+import effect/stm
+import effect/stm/tqueue
+import data/list
+
+script: (seq: StmSequencing) => TQueue Nat -> STM Nat
+script q = do
+  _ <- tqueue-write q 1
+  _ <- tqueue-write q 2
+  _ <- tqueue-write q 3
+  a <- tqueue-read q
+  _ <- tqueue-write q 4
+  b <- tqueue-read q
+  c <- tqueue-peek q
+  _ <- tqueue-unget q 9
+  d <- tqueue-read q
+  rest <- tqueue-flush q
+  gone <- tqueue-is-empty q
+  pure (if gone then a * 10000 + b * 1000 + c * 100 + d * 10 + (if ordered rest then 2 else 0) else 0)
+
+ordered: List Nat -> Bool
+ordered xs = case xs of
+  Cons 3 (Cons 4 Nil) -> True
+  _ -> False
+
+#[diverges]
+main: [STM] Int
+main =
+  let q = atomically (tqueue-new: STM (TQueue Nat)) in
+  let r = atomically (script q) in
+  let again = atomically (stm-then (tqueue-write q 3) (stm-then (tqueue-write q 4) (tqueue-flush q))) in
+  if r == 12392 then (if ordered again then 0 else 2) else 1

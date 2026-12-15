@@ -1,0 +1,19 @@
+-- expect: run 0
+-- A read's result is an `InRange 0 255 Nat`, so it is a write's value
+-- with nothing to prove.
+copy-byte: Bytes -> Bytes -> Unit
+copy-byte dst src =
+  if 0 < bytes-len dst && 0 < bytes-len src then bytes-set dst 0 (bytes-get src 0) else ()
+
+-- A plain `Nat` enters the range from a branch fact.
+put-low: Bytes -> Nat -> Unit
+put-low b v = if 0 < bytes-len b && v < 256 then bytes-set b 0 v else ()
+
+main: Int
+main =
+  let a = bytes-new 1 in
+  let b = bytes-new 1 in
+  let u = bytes-set a 0 255 in
+  let v = copy-byte b a in
+  let w = put-low a 300 in
+  if bytes-get b 0 == 255 && bytes-get a 0 == 255 then 0 else 1

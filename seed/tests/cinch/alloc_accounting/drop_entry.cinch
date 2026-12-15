@@ -1,0 +1,4 @@
+
+foreign import ccall "rc_probe" rcProbe: I64 -> [Foreign Probe, IO] I64
+main: [Foreign Probe, IO] Int
+main = if rcProbe 0 == 0 then 0 else 1

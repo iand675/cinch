@@ -1,0 +1,56 @@
+
+#[repr(value)]
+data Small8 = {
+  a: U32,
+  b: U32,
+
+}
+#[repr(value)]
+data Vec2 = {
+  x: U64,
+  y: U64,
+
+}
+#[repr(value)]
+data Point2 = {
+  px: U64,
+  py: U64,
+
+}
+#[repr(value)]
+data Vec3 = {
+  x: U64,
+  y: U64,
+  z: U64,
+
+}
+#[repr(value, align(64))]
+data CacheLine = {
+  v: U64,
+
+}
+#[inline(never)]
+myId: forall a. a -> a
+myId x = x
+
+#[inline(never)]
+pickFirst: forall a b. a -> b -> a
+pickFirst a _ = a
+
+main: Unit -> Int
+main _ =
+  let s = myId (Small8 3 4) in
+  let v2 = myId (Vec2 10 20) in
+  let p2 = myId (Point2 30 40) in
+  let v3 = myId (Vec3 100 200 300) in
+  let cl = myId (CacheLine 77) in
+  let fa = myId (fixedArrayRepeat 4 (5: U64)) in
+  let picked = pickFirst v3 cl in
+  if s.a == 3 && s.b == 4
+    && v2.x == 10 && v2.y == 20
+    && p2.px == 30 && p2.py == 40
+    && v3.x == 100 && v3.y == 200 && v3.z == 300
+    && cl.v == 77
+    && fixedArrayGet fa 2 == 5
+    && picked.z == 300
+  then 0 else 1

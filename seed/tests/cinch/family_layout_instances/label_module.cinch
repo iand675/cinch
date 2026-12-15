@@ -1,0 +1,11 @@
+import data/string
+import Row
+
+signature Label a
+  label: a -> String
+
+instance Label_Account ctx: Label (Account ctx)
+  label a = case a.note of
+    _ -> "account"
+
+export Label, label

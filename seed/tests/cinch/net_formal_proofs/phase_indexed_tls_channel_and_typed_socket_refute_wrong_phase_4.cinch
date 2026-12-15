@@ -1,0 +1,10 @@
+
+import effect/net
+
+bad: forall r. [IO r] Int
+bad =
+  let _ = net-typed-read TypedSocketClosed 64 in
+  0
+
+main: Int
+main = 0

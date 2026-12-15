@@ -1,0 +1,12 @@
+
+data T
+  | A: T
+  | B: T
+
+f: T -> Bool -> Nat
+f #[weight(10)] _ True = 1
+f #[weight(5)] A False = 2
+f #[weight(5)] B False = 3
+
+main: Int
+main = if f A True == 1 then 0 else 1

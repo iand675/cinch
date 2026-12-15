@@ -1,0 +1,144 @@
+
+import data/bool
+import data/bytes
+import data/core
+import data/machine
+import data/nat
+import data/option
+import data/result
+import data/string
+import engine/reactor/darwin
+import engine/types
+import net/http/client
+import net/http/client/policy
+import net/http/router
+import net/http/server
+import net/http/types
+import net/http/v3/conn
+import net/quic/conn
+import net/quic/types
+import prim/atomic
+
+copy-str-dma: String -> I64 -> [MVar] U32
+copy-str-dma s dst =
+  let b = string-to-bytes s in
+  let n = bytes-len b in
+  let _ = copy-bytes-loop b 0 dst n in
+  wrapping-i64-to-u32 (bytes-len-i64 b)
+
+copy-bytes-loop: Bytes -> Nat -> I64 -> Nat -> [MVar] Unit
+copy-bytes-loop b i dst n =
+  if i >= n then ()
+  else if i < bytes-len b then
+    let _ = raw-store-u8 (wrapping-add-i64 dst (nat-to-i64 i)) (bytes-get-u8 b i) in
+    copy-bytes-loop b (i + 1) dst n
+  else ()
+
+dma-eq-str: I64 -> U32 -> String -> [MVar] Bool
+dma-eq-str addr len s =
+  let b = string-to-bytes s in
+  let n32 = wrapping-i64-to-u32 (bytes-len-i64 b) in
+  if ne-u32 len n32 then False
+  else dma-eq-bytes addr b 0 (bytes-len b)
+
+dma-eq-bytes: I64 -> Bytes -> Nat -> Nat -> [MVar] Bool
+dma-eq-bytes addr b i n =
+  if i >= n then True
+  else if i < bytes-len b then
+    if ne-u8 (raw-load-u8 (wrapping-add-i64 addr (nat-to-i64 i))) (bytes-get-u8 b i) then False
+    else dma-eq-bytes addr b (i + 1) n
+  else False
+
+main: [IO, MVar] Int
+main =
+  let ccfg = http-client-config-with-ssrf (ssrf-policy-allow-loopback ()) (http-client-config-default ()) in
+  case http-client-new ccfg of
+    Err _ -> 10
+    Ok hc ->
+      let slab = engine-dma-alloc 8192 4096 in
+      let base = wrapping-u64-to-i64 slab in
+      let path-buf = base in
+      let path-len = copy-str-dma "/plaintext" path-buf in
+      let auth-buf = wrapping-add-i64 base 128 in
+      let auth-len = copy-str-dma "localhost" auth-buf in
+      let srv-body = wrapping-add-i64 base 256 in
+      let srv-blen = copy-str-dma "h3-client-interop-ok" srv-body in
+      let dg-tx = wrapping-add-i64 base 512 in
+      let dg-tx-len = copy-str-dma "rfc9297-client-dgram" dg-tx in
+      let dg-srv-tmp = wrapping-add-i64 base 768 in
+      let body-out = wrapping-add-i64 base 1024 in
+      let dg-rx-out = wrapping-add-i64 base 2048 in
+
+      -- Part A: Direct AEAD-protected QUIC + HTTP/3 exchange via `http-client-h3-exchange-quic`
+      let c-scid = quic-cid-encode-core (core-id 0) 11 0 8 in
+      let c-dcid = quic-cid-encode-core (core-id 0) 22 0 8 in
+      let s-scid = quic-cid-encode-core (core-id 0) 33 0 8 in
+      let t0 = (1000000000: U64) in
+      let cli-q = quic-conn-new-client c-scid c-dcid 1 1280 t0 12345 in
+      let srv-q = quic-conn-new-server s-scid c-scid c-dcid 2 1280 t0 67890 in
+      let ok-direct = (
+        case h3-conn-new h3-role-client of
+          None -> False
+          Some cli-h3 ->
+            case h3-conn-new h3-role-server of
+              None ->
+                let _f1 = h3-conn-destroy cli-h3 in
+                False
+              Some srv-h3 ->
+                let on-req = (\sh3 sq sid ->
+                  let _sr = h3-conn-send-response-quic sh3 sq sid 200 srv-body srv-blen in
+                  let dg = h3-conn-recv-datagram sh3 sq dg-srv-tmp 256 in
+                  if ne-u8 dg.h3dg-ok 0 then
+                    let _ec = h3-conn-send-datagram sh3 sq dg.h3dg-stream-id dg-srv-tmp dg.h3dg-payload-len in
+                    ()
+                  else ()) in
+                let r = http-client-h3-exchange-quic hc cli-h3 cli-q srv-h3 srv-q
+                          method-code-get path-buf path-len auth-buf auth-len 0 0
+                          body-out 1024 dg-tx dg-tx-len dg-rx-out 256 on-req t0 in
+                let ok = eq-u8 r.h3r-err client-err-ok
+                           && eq-u16 r.h3r-status 200
+                           && dma-eq-str body-out r.h3r-body-len "h3-client-interop-ok"
+                           && ne-u8 r.h3r-dgram-ok 0
+                           && dma-eq-str dg-rx-out r.h3r-dgram-len "rfc9297-client-dgram" in
+                let _f2 = h3-conn-destroy srv-h3 in
+                let _f1 = h3-conn-destroy cli-h3 in
+                ok) in
+      let _fq1 = quic-conn-destroy cli-q in
+      let _fq2 = quic-conn-destroy srv-q in
+
+      -- Part B: Live UDP loopback HTTP/3 + RFC 9297 H3 Datagram against Net.Http.Server!
+      let ok-udp = (
+        let b0 = router-builder-new () in
+        case router-add b0 route-method-get "/plaintext" 1 of
+          Err _ -> False
+          Ok b1 -> case router-freeze b1 of
+            Err _ -> False
+            Ok router ->
+              case http-server-new (http-server-config-default ()) router of
+                Err _ ->
+                  let _fr = router-destroy router in
+                  False
+                Ok srv ->
+                  let _r1 = http-server-bind-inline-route srv 1 200 "text/plain" "Hello, H3-UDP!" in
+                  let port = http-server-port srv in
+                  let tick-fn = (\_ -> let _ = http-server-worker-tick srv 0 0 in ()) in
+                  let r2 = http-client-h3-exchange-udp hc ipv4-loopback port
+                             method-code-get path-buf path-len auth-buf auth-len 0 0
+                             body-out 1024 dg-tx dg-tx-len dg-rx-out 256 tick-fn in
+                  let ok = eq-u8 r2.h3r-err client-err-ok
+                             && eq-u16 r2.h3r-status 200
+                             && dma-eq-str body-out r2.h3r-body-len "Hello, H3-UDP!"
+                             && ne-u8 r2.h3r-dgram-ok 0
+                             && dma-eq-str dg-rx-out r2.h3r-dgram-len "rfc9297-client-dgram" in
+                  let _fs = http-server-destroy srv in
+                  let _fr = router-destroy router in
+                  ok) in
+
+      let st = http-client-stats hc in
+      let _fsb = engine-dma-free slab 8192 in
+      let _fhc = http-client-destroy hc in
+      if not ok-direct then 20
+      else if not ok-udp then 21
+      else if ne-u64 st.cs-h3-requests 2 then 22
+      else if ne-u64 st.cs-responses-ok 2 then 23
+      else 0

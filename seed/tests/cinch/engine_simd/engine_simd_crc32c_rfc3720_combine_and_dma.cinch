@@ -1,0 +1,117 @@
+
+import data/bool
+import data/bytes
+import data/machine
+import data/nat
+import prim/atomic
+import engine/types
+import engine/simd/crc32c
+
+fill-const: Bytes -> Nat -> U8 -> Unit
+fill-const b i v =
+  if i < bytes-len b then
+    let _ = bytes-set-u8 b i v in
+    fill-const b (i + 1) v
+  else ()
+
+fill-asc: Bytes -> Nat -> Unit
+fill-asc b i =
+  if i < bytes-len b then
+    let _ = bytes-set-u8 b i (wrapping-i64-to-u8 (nat-to-i64 i)) in
+    fill-asc b (i + 1)
+  else ()
+
+fill-desc: Bytes -> Nat -> Unit
+fill-desc b i =
+  if i < bytes-len b then
+    let _ = bytes-set-u8 b i (wrapping-i64-to-u8 (nat-to-i64 (31 - nat-rem i 32))) in
+    fill-desc b (i + 1)
+  else ()
+
+fill-prng: Bytes -> Nat -> U32 -> Unit
+fill-prng b i st =
+  if i < bytes-len b then
+    let next = wrapping-add-u32 (wrapping-mul-u32 st 1664525) 1013904223 in
+    let _ = bytes-set-u8 b i (wrapping-u32-to-u8 (wrapping-shr-u32 next 16)) in
+    fill-prng b (i + 1) next
+  else ()
+
+copy-to-dma: Bytes -> I64 -> Nat -> [MVar] Unit
+copy-to-dma b base i =
+  if i < bytes-len b then
+    let _ = raw-store-u8 (wrapping-add-i64 base (nat-to-i64 i)) (bytes-get-u8 b i) in
+    copy-to-dma b base (i + 1)
+  else ()
+
+check-rfc3720: Bool
+check-rfc3720 =
+  let empty = bytes-new 0 in
+  let check-empty = eq-u32 (crc32c-bytes empty) 0x00000000 in
+  let digits = bytes-from-u8s [49, 50, 51, 52, 53, 54, 55, 56, 57] in
+  let check-digits = eq-u32 (crc32c-bytes digits) 0xE3069283 in
+  let zeros32 = bytes-new 32 in
+  let check-zeros = eq-u32 (crc32c-bytes zeros32) 0x8A9136AA in
+  let ones32 = bytes-new 32 in
+  let _ = fill-const ones32 0 0xFF in
+  let check-ones = eq-u32 (crc32c-bytes ones32) 0x62A8AB43 in
+  let asc32 = bytes-new 32 in
+  let _ = fill-asc asc32 0 in
+  let check-asc = eq-u32 (crc32c-bytes asc32) 0x46DD794E in
+  let desc32 = bytes-new 32 in
+  let _ = fill-desc desc32 0 in
+  let check-desc = eq-u32 (crc32c-bytes desc32) 0x113FDB5C in
+  check-empty && check-digits && check-zeros && check-ones && check-asc && check-desc
+
+-- Verify `crc32c-combine` AND chunked `crc32c-update-bytes` match single-pass across every split 0..96.
+check-combine-splits: Bytes -> U32 -> Nat -> Bool
+check-combine-splits b full split =
+  let n = bytes-len b in
+  if split > n then True
+  else
+    let rem = n - split in
+    let c1 = crc32c-finish (crc32c-update-bytes crc32c-init b 0 split) in
+    let c2 = crc32c-finish (crc32c-update-bytes crc32c-init b split rem) in
+    let combined = crc32c-combine c1 c2 (wrapping-i64-to-u64 (nat-to-i64 rem)) in
+    let streamed = crc32c-finish (crc32c-update-bytes (crc32c-update-bytes crc32c-init b 0 split) b split rem) in
+    if eq-u32 combined full && eq-u32 streamed full then
+      check-combine-splits b full (split + 1)
+    else False
+
+-- Verify DMA CRC32C matches `crc32c-update-bytes` across lengths 0..129 and full 4096B WAL page.
+check-dma-lengths: Bytes -> I64 -> Nat -> [MVar] Bool
+check-dma-lengths b dma len =
+  if len > 129 then True
+  else
+    let off = nat-rem len 16 in
+    let cb = crc32c-finish (crc32c-update-bytes crc32c-init b off len) in
+    let cd = crc32c-finish (crc32c-update-dma crc32c-init (wrapping-add-i64 dma (nat-to-i64 off)) (wrapping-i64-to-u32 (nat-to-i64 len))) in
+    if eq-u32 cb cd then check-dma-lengths b dma (len + 1) else False
+
+main: [IO, MVar] Int
+main =
+  if not check-rfc3720 then 1
+  else
+    let buf96 = bytes-new 96 in
+    let _ = fill-prng buf96 0 0xCAFEBABE in
+    let full96 = crc32c-bytes buf96 in
+    if not (check-combine-splits buf96 full96 0) then 2
+    else
+      let page = bytes-new 4096 in
+      let _ = fill-prng page 0 0x12345678 in
+      let dma-u64 = engine-dma-alloc 4096 4096 in
+      if eq-u64 dma-u64 0 then 3
+      else
+        let dma = wrapping-u64-to-i64 dma-u64 in
+        let _ = copy-to-dma page dma 0 in
+        let c-page-b = crc32c-bytes page in
+        let c-page-d = crc32c-finish (crc32c-update-dma crc32c-init dma 4096) in
+        -- Also test `crc32c-combine` on a 4096-byte page split at 1337 / 2759.
+        let p1 = crc32c-finish (crc32c-update-dma crc32c-init dma 1337) in
+        let p2 = crc32c-finish (crc32c-update-dma crc32c-init (wrapping-add-i64 dma 1337) 2759) in
+        let p-comb = crc32c-combine p1 p2 2759 in
+        let ok-lens = check-dma-lengths page dma 0 in
+        let _ = engine-dma-free dma-u64 4096 in
+        if not (eq-u32 c-page-b c-page-d) then 4
+        else if not (eq-u32 p-comb c-page-b) then 5
+        else if not ok-lens then 6
+        else 0

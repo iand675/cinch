@@ -1,0 +1,11 @@
+data Ticket
+  | Ticket: Int -> Ticket
+instance Eq-Ticket: Eq Ticket
+  (==) x y = case x of
+    Ticket a -> case y of
+      Ticket b -> a == b
+  (/=) x y = case x of
+    Ticket a -> case y of
+      Ticket b -> a /= b
+same: Ticket -> Ticket -> Bool
+same x y = x == y

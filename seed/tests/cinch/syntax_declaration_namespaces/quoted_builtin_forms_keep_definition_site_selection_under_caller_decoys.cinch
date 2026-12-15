@@ -1,0 +1,12 @@
+module Makers
+  export protect
+  macro protect: Syntax -> Code Int
+  macro protect syntax = let body = Syntax.capture syntax in [| force (delay (\unit -> $(body))) |]
+module main
+  import stage Makers
+  force: Bool
+  force = False
+  delay: Bool
+  delay = False
+  main: Int
+  main = protect!((42))

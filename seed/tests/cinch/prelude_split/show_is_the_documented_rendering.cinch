@@ -1,0 +1,41 @@
+
+import text/show
+
+nat-agrees: Nat -> Bool
+nat-agrees n = show n == nat-to-string n
+
+int-agrees: Int -> Bool
+int-agrees x = show x == int-to-string x
+
+char-agrees: Nat -> Bool
+char-agrees t = case u32-to-char (if t == 0 then 65 else if t == 1 then 90 else 97) of
+  None -> True
+  Some c -> show c == char-string c
+
+string-is-raw: String -> Bool
+string-is-raw s = show s == s
+
+char-string-raw: Bool
+char-string-raw = case u32-to-char 65 of
+  None -> True
+  Some c -> string-is-raw (char-string c)
+
+nat-sample: Nat -> Nat
+nat-sample t = if t == 0 then 0 else if t == 1 then 7 else if t == 2 then 9 else if t == 3 then 10 else if t == 4 then 42 else 12345
+
+int-sample: Nat -> Int
+int-sample t = if t == 0 then 0 else if t == 1 then 0 - 1 else if t == 2 then 42 else 0 - 42
+
+run: Nat -> Bool
+run n =
+  if n == 0 then True
+  else
+    let m = n - 1 in
+    if nat-agrees (nat-sample (m % 6)) && int-agrees (int-sample (m % 4)) && char-agrees (m % 3) then run m
+    else False
+
+main: Int
+main =
+  if run 60 then
+    (if string-is-raw empty-string && char-string-raw then 0 else 2)
+  else 1

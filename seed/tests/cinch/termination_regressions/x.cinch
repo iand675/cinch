@@ -1,0 +1,21 @@
+
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+pick-first: forall a b. a -> b -> a
+pick-first a _ = a
+
+run-bg: (Unit -> Unit) -> Int
+run-bg g = let _ = g () in 0
+
+noop: (Unit -> Unit) -> Int
+noop _ = 0
+
+two-sites: (((Unit -> Unit) -> Int) -> ((Unit -> Unit) -> Int) -> (Unit -> Unit) -> Int) -> (Unit -> Unit) -> Int
+two-sites k f =
+  let _ = k run-bg noop (\() -> ()) in
+  k noop run-bg f
+
+main: [IO r] Int
+main = with-background (let _ = two-sites pick-first (\() -> spin ()) in ()) 0

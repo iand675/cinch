@@ -1,0 +1,43 @@
+import data/mutable
+import data/bytes
+import data/machine
+import data/option
+
+sum-via-mut: Int -> Int
+sum-via-mut n = run-mut (\u ->
+  let v = vec-new () in
+  let _ = push-loop v 1 n in
+  let _ = vec-reverse v in
+  vec-fold (\acc x -> acc + x) 0 v)
+
+push-loop: forall (r: Region). Vec r Int -> Int -> Int -> [Mut r] Unit
+push-loop v i n =
+  if i <= n then
+    let _ = vec-push v i in
+    push-loop v (i + 1) n
+  else ()
+
+byte-eq: Bytes -> Nat -> U8 -> Bool
+byte-eq b i expected =
+  if i < bytes-len b then eq-u8 (bytes-get-u8 b i) expected else False
+
+main: Int
+main =
+  let s = sum-via-mut 10 in
+  let b0 = bytes-new 4 in
+  let b1 = bytes-with-mut b0 (\mb ->
+    let u1 = mut-bytes-fill mb (7: U8) in
+    let u2 = mut-bytes-set mb 2 (99: U8) in
+    ()) in
+  -- Shared snapshot: b1 stays [7, 7, 99, 7] while b2 becomes [7, 42, 99, 7]
+  let pair = bytes-with-mut-result b1 (\mb ->
+    let prev = mut-bytes-get mb 2 in
+    let u1 = mut-bytes-set mb 1 (42: U8) in
+    prev) in
+  case pair of
+    (b2, prev-opt) ->
+      let ok-sum = s == 55 in
+      let ok-prev = case prev-opt of Some p -> eq-u8 p (99: U8); None -> False in
+      let ok-b1 = byte-eq b1 1 (7: U8) && byte-eq b1 2 (99: U8) in
+      let ok-b2 = byte-eq b2 1 (42: U8) && byte-eq b2 2 (99: U8) in
+      if ok-sum && ok-prev && ok-b1 && ok-b2 then 42 else 1

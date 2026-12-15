@@ -1,0 +1,4 @@
+macro once: forall a. Syntax -> Name -> Syntax -> Code a
+macro once rhs name body = let binding = Syntax.newBinding name in Syntax.letIn binding (Syntax.capture rhs) (Syntax.captureUnder binding body)
+main: Int
+main = if once!(True, flag, flag) then once!(40, x, once!(x + 1, x, x + 1)) else 0

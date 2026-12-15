@@ -1,0 +1,9 @@
+
+data Color | Red: Color | Green: Color
+  deriving (Generic)
+
+#[derive(Generic)]
+data Point = { x: Int, y: Int }
+
+main: Int
+main = 0

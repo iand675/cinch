@@ -1,0 +1,13 @@
+import data/option
+import data/string
+import relation/eq ((==), (/=))
+import Row
+
+signature Reader r
+  read-id: forall ctx. r -> Account ctx -> Col ctx Required I32
+
+instance Reader_Unit: Reader Unit
+  read-id _ a = a.id
+
+main: Int
+main = if read-id () (Account 900 "ada" None 7: Account ResultCtx) == 900 then 0 else 1

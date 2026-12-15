@@ -1,0 +1,23 @@
+  xs: List Int
+  xs = Cons 1 (Cons 2 (Cons 3 Nil))
+
+  check1: Int
+  check1 = if any (\y -> y > 9) (Nil: List Int) then 1 else 0
+
+  check2: Int
+  check2 = if all (\y -> y > 9) (Nil: List Int) then 0 else 2
+
+  check3: Int
+  check3 = if any (\y -> y == 2) xs then 0 else 4
+
+  check4: Int
+  check4 = if any (\y -> y > 9) xs then 8 else 0
+
+  check5: Int
+  check5 = if all (\y -> y < 4) xs then 0 else 16
+
+  check6: Int
+  check6 = if all (\y -> y < 3) xs then 32 else 0
+
+  main: Int
+  main = check1 + check2 + check3 + check4 + check5 + check6

@@ -1,0 +1,10 @@
+data Count
+  | Z: Count
+  | S: Count -> Count
+
+spec bad: Count -> Nat
+bad Z = 0
+bad (S u) = bad u + bad (S u)
+
+main: Int
+main = 0

@@ -1,0 +1,10 @@
+import data/array
+import data/tensor
+import data/columnar
+export make, peek, column
+make: Int -> Array Int
+make x = array-from-list [x]
+peek: Tensor Int -> Array Nat -> Option Int
+peek tensor indices = tensor-get tensor indices
+column: Array Int -> Columnar Int
+column values = columnar-column values

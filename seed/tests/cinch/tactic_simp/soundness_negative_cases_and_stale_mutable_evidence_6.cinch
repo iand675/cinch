@@ -1,0 +1,3 @@
+
+  proof bad: (x: Nat) -> NonZero x
+  bad x = by simp

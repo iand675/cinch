@@ -1,0 +1,6 @@
+
+badMix: forall k1 k2. Later k1 (Nat -> Nat) -> Later k2 Nat -> Later k1 Nat
+badMix lf lx = laterAp lf lx
+
+main: Int
+main = 0

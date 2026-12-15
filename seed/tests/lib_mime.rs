@@ -1,5 +1,7 @@
 //! Canonical documentation and real public-CLI MIME runtime regressions.
 
+mod common;
+
 #[path = "common/corpus_frontend.rs"]
 mod corpus_frontend;
 #[path = "common/corpus_runner.rs"]
@@ -316,27 +318,7 @@ fn build_mime_fixture_objects(
     std::fs::write(&mime_path, mime_src).unwrap();
     std::fs::write(
         probe.join("Main.cinch"),
-        r#"-- | Root pure-Cinch Text.Mime SIMD kernels for foreign-object oracle verification.
-import data/bytes
-import data/machine
-import data/wide
-import text/mime
--- | Non-inlinable wrapper around Text.Mime.classify-sixteen-mask.
-#[noinline]
-probe-classify: U128 -> U8 -> I64 -> U32
-probe-classify v m k = if lt-i64 k 0 then probe-classify v m (wrapping-add-i64 k 1) else classify-sixteen-mask v m
--- | Non-inlinable wrapper around Text.Mime.lower-sixteen.
-#[noinline]
-probe-lower: U128 -> I64 -> U128
-probe-lower v k = if lt-i64 k 0 then probe-lower v (wrapping-add-i64 k 1) else lower-sixteen v
--- | Keep both pure-Cinch SIMD kernels reachable in emitted LLVM IR.
-main: Int
-main =
-  let b = bytes-new 16 in
-  let v = bytes-load-u128-at b 0 in
-  let m = bytes-get-u8-at b 0 in
-  int-from-i64 (wrapping-add-i64 (u32-to-i64 (probe-classify v m 0)) (wrapping-u64-to-i64 (wrapping-u128-to-u64 (probe-lower v 0))))
-"#,
+        common::cinch_corpus::source("lib_mime", "build_mime_fixture_objects"),
     )
     .unwrap();
     let raw_ir = probe.join("probe.ll");

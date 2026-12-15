@@ -1,0 +1,9 @@
+
+prim add-f64-local: F64 -> F64 -> F64
+  llvm {
+    %r = fadd double %0, %1
+    ret double %r
+  } justify verify
+
+main: Int
+main = 0

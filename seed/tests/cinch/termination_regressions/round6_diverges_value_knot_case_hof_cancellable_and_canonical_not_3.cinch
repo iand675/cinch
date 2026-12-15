@@ -1,0 +1,11 @@
+
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+data Box | Box (Unit -> Unit)
+
+main: [IO r] Int
+main =
+  case Box (\() -> spin ()) of
+    Box f -> with-background (f ()) 0

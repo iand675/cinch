@@ -1,0 +1,8 @@
+
+pick: Bool -> Nat %1 -> Nat
+pick b x = case b of
+  True -> x
+  False -> x
+
+main: Int
+main = if pick False 3 == 3 then 0 else 1

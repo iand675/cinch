@@ -1,0 +1,44 @@
+
+build: Int -> List Int -> List Int
+build n acc = if n == 0 then acc else build (n - 1) (Cons n acc)
+
+same: String -> String -> Bool
+same a b = string-compare a b == 0
+
+-- One polymorphic function: it stores its argument into fresh heap
+-- blocks and hands back a copy plus the block holding the others.
+spread: forall a. a -> a -> (a, List a)
+spread x y = (y, Cons x (Cons y (Cons x Nil)))
+
+check-bool: Bool -> Int
+check-bool b = case spread b False of
+  (v, vs) -> if v == False && list-length vs == 3 then 0 else 1
+
+check-i64: Nat -> Int
+check-i64 n =
+  if n < 9223372036854775807 then
+    case spread (nat-to-i64 n) (nat-to-i64 (n + 1)) of
+      (v, vs) -> if eq-i64 v (nat-to-i64 (n + 1)) && list-length vs == 3 then 0 else 2
+  else 2
+
+check-list: Int -> Int
+check-list n = case spread (build n Nil) (build (n + 1) Nil) of
+  (v, vs) -> if length v == n + 1 && length vs == 3 then 0 else 4
+
+check-string: Nat -> Int
+check-string n = case spread (nat-to-string n) "y" of
+  (v, vs) -> if same v "y" && same (string-concat-all vs) "9y9" then 0 else 8
+
+pow2: Nat -> Nat -> Nat
+pow2 k acc = if k == 0 then acc else pow2 (k - 1) (acc * 2)
+
+check-nat: Nat -> Int
+check-nat k = case spread (pow2 k 1) (pow2 k 3) of
+  (v, vs) -> if v == 3541774862152233910272 && v > 4611686018427387904 && list-length vs == 3 then 0 else 16
+
+check-int: Int -> Int
+check-int x = case spread (x * 100000000000) x of
+  (v, vs) -> if v == x && sum-list 0 vs == x * 200000000001 then 0 else 32
+
+main: Int
+main = check-bool True + check-i64 9 + check-list 20 + check-string 9 + check-nat 70 + check-int 100000000000

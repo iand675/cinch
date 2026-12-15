@@ -1,0 +1,8 @@
+
+  import data/machine
+
+  id-u32: U32 -> U32
+  id-u32 x = x
+
+  proof bad-cite-fn: (x: U32) -> Eq (id-u32 x) x
+  bad-cite-fn x = by simp [id-u32]

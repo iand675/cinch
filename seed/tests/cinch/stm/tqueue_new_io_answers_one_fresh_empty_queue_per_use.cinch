@@ -1,0 +1,11 @@
+
+import effect/stm
+import effect/stm/tqueue
+import data/list
+
+#[diverges]
+main: [STM] Int
+main =
+  let q = tqueue-new-io in
+  let e = atomically (tqueue-is-empty q) in
+  if e then 0 else 1

@@ -1,0 +1,16 @@
+
+data Tri
+  | A: Tri
+  | B: Tri
+  | C: Tri
+
+merged: Tri -> Nat
+merged x = case x of
+  #[weight(10)] A -> 1
+  #[weight(290)] y -> case x of
+    #[weight(200)] B -> 2
+    #[weight(100)] C -> 3
+    #[weight(7)] y2 -> 4
+
+main: Int
+main = if merged A == 1 then 0 else 1

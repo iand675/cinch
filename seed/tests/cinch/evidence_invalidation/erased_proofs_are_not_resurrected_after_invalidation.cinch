@@ -1,0 +1,14 @@
+-- expect: refuse "stale evidence" "invalidated by the write"
+consume: (n: Nat) -> (i: Nat) -> (bound: i < n) -> Nat
+consume n i bound = 0
+
+prog: forall region. Mut region Nat -> Nat
+prog m =
+  case decide (copyOut m < 5) of
+    Yes bound ->
+      let u = refSet m 9 in
+      consume 5 (copyOut m) bound
+    No _ -> 0
+
+main: Int
+main = 0

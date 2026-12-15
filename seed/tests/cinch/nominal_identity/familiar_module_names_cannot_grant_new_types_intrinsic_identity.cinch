@@ -1,0 +1,6 @@
+{{_p0}}
+  export Functor, map, (<$>), Functor_Function, keepToken
+  data Token
+    | LToken: Token
+  keepToken: Token -> Int
+  keepToken LToken = 42

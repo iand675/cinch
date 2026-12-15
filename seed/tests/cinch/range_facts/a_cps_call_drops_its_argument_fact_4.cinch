@@ -1,0 +1,6 @@
+-- expect: run 0
+f: Nat -> Nat
+f v = let r = nat-rem v 7 in 6 - r
+
+main: Int
+main = if f 10 == 3 then 0 else 1

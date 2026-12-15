@@ -1,0 +1,8 @@
+
+  main: Int
+  main =
+    let empty = string-concat-all (Nil: List String) in
+    let three = string-concat-all (Cons (nat-to-string 1) (Cons (nat-to-string 2) (Cons (nat-to-string 3) Nil))) in
+    let c1 = empty == empty-string in
+    let c2 = three == nat-to-string 123 in
+    if c1 then (if c2 then 0 else 2) else 1

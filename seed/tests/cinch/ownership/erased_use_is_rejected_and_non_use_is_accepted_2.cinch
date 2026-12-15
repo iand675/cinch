@@ -1,0 +1,6 @@
+
+erase: Nat %0 -> Nat
+erase x = 7
+
+main: Int
+main = if erase 1 == 7 then 0 else 1

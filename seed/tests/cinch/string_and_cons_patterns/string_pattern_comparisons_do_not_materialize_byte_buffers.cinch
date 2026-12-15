@@ -1,0 +1,11 @@
+classify: String -> Int
+#[inline(never)]
+classify value = case value of
+  "" -> 1
+  "a" -> 2
+  "é" -> 3
+  "a\u{0}b" -> 4
+  _ -> 5
+
+main: Int
+main = classify "unknown"

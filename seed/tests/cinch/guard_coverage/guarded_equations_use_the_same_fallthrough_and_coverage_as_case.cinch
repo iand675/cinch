@@ -1,0 +1,12 @@
+
+  score: Shape -> Int
+  score (Circle n) | positive = points
+    where
+      points = n + 10
+      positive = n > 0
+  score (Circle _) = 3
+  score (Square n) | True = n
+
+  bonus: Int
+  bonus | False = 99
+  bonus = 4

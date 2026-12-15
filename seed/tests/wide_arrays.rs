@@ -51,15 +51,7 @@ fn columnar_zip_refuses_direct_wide_tuple_fields_by_name() {
             let wide = format!("columnar-column (array-replicate {count} max-bound-u128)");
             let ordinary = format!("columnar-column (array-replicate {count} True)");
             let (left, right) = if wide_left { (&wide, &ordinary) } else { (&ordinary, &wide) };
-            let source = format!(r#"import data/array
-import data/columnar
-import data/wide
--- | Keep both columns reachable so their actual row layout must be emitted.
-main: Int
-main = case columnar-zip ({left}) ({right}) of
-  None -> 1
-  Some table -> if columnar-rows table == {count} then 0 else 2
-"#);
+            let source = common::cinch_corpus::fill(&common::cinch_corpus::source("wide_arrays", "columnar_zip_refuses_direct_wide_tuple_fields_by_name"), &[("left", &(left).to_string()), ("right", &(right).to_string()), ("count", &(count).to_string())]);
             let dir = common::project("wide_columnar_refusal", &[
                 ("data/array.cinch", include_str!("../prelude/data/array.cinch")),
                 ("data/columnar.cinch", include_str!("../prelude/data/columnar.cinch")),

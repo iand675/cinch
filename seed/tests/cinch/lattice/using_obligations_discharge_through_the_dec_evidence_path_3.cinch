@@ -1,0 +1,25 @@
+-- expect: refuse "is evidence of" "NotNull a" "Ordered a"
+import data/sorted
+
+signature Combiner a
+  combine: a -> a -> a
+
+merge: List Nat -> List Nat -> List Nat
+merge a b = case a of
+  Nil -> b
+  Cons x xs -> case b of
+    Nil -> a
+    Cons y ys -> if x <= y then Cons x (merge xs b) else Cons y (merge a ys)
+
+instance Combiner_Merge: (Sorted xs) => Combiner (List Nat)
+  combine a b = merge a b
+
+use-it: List Nat -> List Nat -> List Nat
+use-it a b = case decide (NotNull a) of
+  Yes w -> case decide (Ordered b) of
+    Yes wb -> combine a b
+    No _ -> a
+  No _ -> b
+
+main: Int
+main = 0

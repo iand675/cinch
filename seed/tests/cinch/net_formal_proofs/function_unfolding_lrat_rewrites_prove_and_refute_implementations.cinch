@@ -1,0 +1,28 @@
+
+import data/machine
+import net/aeron/protocol
+import net/quic/varint
+import net/http/v2/frame
+import net/http/web-socket/frame
+import net/tls/fast
+
+my-align32: U32 -> U32
+my-align32 n = bit-and-u32 (wrapping-add-u32 n 31) 4294967264
+
+rewrite my-align32-idempotent forall (x: U32). where
+  match my-align32 (my-align32 x)
+  replace my-align32 x
+  justify verify
+
+rewrite my-align32-low-bits-zero forall (x: U32). where
+  match bit-and-u32 (my-align32 x) 31
+  replace 0
+  justify verify
+
+main: Int
+main =
+  if eq-u32 (my-align32 33) 64 && eq-u32 (aeron-align32 33) 64
+     && eq-u32 (quic-varint-len 64) 2
+     && eq-u32 (bit-and-u32 2147483651 h2-stream-id-mask) 3
+  then 0
+  else 1

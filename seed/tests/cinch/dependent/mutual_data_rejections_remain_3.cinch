@@ -1,0 +1,11 @@
+
+data A
+  | AHere: A
+  | AToR: Wrap -> A
+
+data Wrap = {
+  f: A -> A,
+
+}
+main: Int
+main = 0

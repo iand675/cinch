@@ -1,0 +1,278 @@
+
+import data/bool
+import data/bytes
+import data/machine
+import data/nat
+import data/option
+import data/string
+import data/mutable/hash-table
+import data/mutable/var
+import engine/sim
+import engine/sim/faults
+import engine/types
+import prim/atomic
+import store/lsm/compaction
+import store/lsm/engine
+import text/show
+
+foreign import ccall "write" c-write: I32 -> I64 -> I64 -> [IO] I64
+
+write-str: String -> [IO] Unit
+write-str s =
+  let b = string-to-bytes s in
+  let _ = c-write 1 (bytes-data b) (nat-to-i64 (bytes-len b)) in
+  let _ = bytes-len b in
+  ()
+
+-- 16-key reference linear KV model stored in DMA scratch (0 allocs):
+--   ref-pres[0..15] at scratch + 256 (`U32` 0/1 per key)
+--   ref-vals[0..15] at scratch + 384 (`U64` value per key)
+#[inline(always)]
+#[no-alloc]
+write-chaos-key: I64 -> U32 -> [MVar] Unit
+write-chaos-key buf idx =
+  let d1 = div-u32 idx 10 in
+  let d0 = rem-u32 idx 10 in
+  let _0 = raw-store-u32 buf 0x5F79656B in
+  let _1 = raw-store-u8 (wrapping-add-i64 buf 4) 48 in
+  let _2 = raw-store-u8 (wrapping-add-i64 buf 5) 48 in
+  let _3 = raw-store-u8 (wrapping-add-i64 buf 6) (wrapping-add-u8 48 (wrapping-u32-to-u8 d1)) in
+  raw-store-u8 (wrapping-add-i64 buf 7) (wrapping-add-u8 48 (wrapping-u32-to-u8 d0))
+
+#[no-alloc]
+clear-ref-model: I64 -> U32 -> [MVar] Unit
+clear-ref-model sc i =
+  if ge-u32 i 16 then ()
+  else
+    let _0 = raw-store-u32 (wrapping-add-i64 (wrapping-add-i64 sc 256) (wrapping-shl-i64 (u32-to-i64 i) 2)) 0 in
+    let _1 = raw-store-u64 (wrapping-add-i64 (wrapping-add-i64 sc 384) (wrapping-shl-i64 (u32-to-i64 i) 3)) 0 in
+    clear-ref-model sc (wrapping-add-u32 i 1)
+
+#[inline(always)]
+#[no-alloc]
+ref-set: I64 -> U32 -> U64 -> [MVar] Unit
+ref-set sc k v =
+  let _0 = raw-store-u32 (wrapping-add-i64 (wrapping-add-i64 sc 256) (wrapping-shl-i64 (u32-to-i64 k) 2)) 1 in
+  raw-store-u64 (wrapping-add-i64 (wrapping-add-i64 sc 384) (wrapping-shl-i64 (u32-to-i64 k) 3)) v
+
+#[inline(always)]
+#[no-alloc]
+ref-del: I64 -> U32 -> [MVar] Unit
+ref-del sc k =
+  raw-store-u32 (wrapping-add-i64 (wrapping-add-i64 sc 256) (wrapping-shl-i64 (u32-to-i64 k) 2)) 0
+
+#[inline(always)]
+#[no-alloc]
+ref-is-live: I64 -> U32 -> [MVar] Bool
+ref-is-live sc k =
+  ne-u32 (raw-load-u32 (wrapping-add-i64 (wrapping-add-i64 sc 256) (wrapping-shl-i64 (u32-to-i64 k) 2))) 0
+
+#[inline(always)]
+#[no-alloc]
+ref-val: I64 -> U32 -> [MVar] U64
+ref-val sc k =
+  raw-load-u64 (wrapping-add-i64 (wrapping-add-i64 sc 384) (wrapping-shl-i64 (u32-to-i64 k) 3))
+
+#[no-alloc]
+ref-live-count: I64 -> U32 -> U32 -> [MVar] U32
+ref-live-count sc i acc =
+  if ge-u32 i 16 then acc
+  else
+    let next = if ref-is-live sc i then wrapping-add-u32 acc 1 else acc in
+    ref-live-count sc (wrapping-add-u32 i 1) next
+
+-- Crash all virtual SSTable disks in `sst-map` for ids `1..max-id`.
+crash-sst-disks: forall (r: Region). SimWorld r -> HashTable r Nat I32 -> U32 -> U32 -> [Mut r] Unit
+crash-sst-disks w sst-map fid limit =
+  if ge-u32 fid limit then ()
+  else
+    let _ = (case hash-table-lookup sst-map (u32-to-nat fid) of
+        Some raw ->
+          let _c = sim-disk-crash-power-loss! w (fd-of raw) in ()
+        None -> ()) in
+    crash-sst-disks w sst-map (wrapping-add-u32 fid 1) limit
+
+-- Verify 100% point-lookup equality across all 16 keys against the reference linear model.
+verify-all-keys: forall (r: Region). LsmStorageOps r -> LsmEngine -> I64 -> U32 -> [IO, IO r, MVar, Mut r] U32
+verify-all-keys ops eng sc k =
+  if ge-u32 k 16 then 0
+  else
+    let kbuf = sc in
+    let obuf = wrapping-add-i64 sc 128 in
+    let _wk = write-chaos-key kbuf k in
+    let r = lsm-get-raw ops eng kbuf 8 obuf 64 in
+    if ref-is-live sc k then
+      if ne-u32 r.lg-status lsm-status-found then 30
+      else if ne-u32 r.lg-val-len 8 then 31
+      else if ne-u64 (raw-load-u64 obuf) (ref-val sc k) then 32
+      else verify-all-keys ops eng sc (wrapping-add-u32 k 1)
+    else
+      if ne-u32 r.lg-status lsm-status-not-found then 33
+      else verify-all-keys ops eng sc (wrapping-add-u32 k 1)
+
+-- Verify full range scan matches the reference linear model (exact live count + values + order).
+verify-range-scan: forall (r: Region). LsmStorageOps r -> LsmEngine -> I64 -> [IO, IO r, MVar, Mut r] U32
+verify-range-scan ops eng sc =
+  let bad = var-new False in
+  let last-k = var-new (-1: I32) in
+  let emitted = lsm-range-scan-raw ops eng 0 0 0 0 (\ka kl va vl _sq ->
+    if ne-u32 kl 8 || ne-u32 vl 8 then
+      let _ = var-write bad True in False
+    else
+      let d1 = u8-to-u32 (wrapping-sub-u8 (raw-load-u8 (wrapping-add-i64 ka 6)) 48) in
+      let d0 = u8-to-u32 (wrapping-sub-u8 (raw-load-u8 (wrapping-add-i64 ka 7)) 48) in
+      let k = wrapping-add-u32 (wrapping-mul-u32 d1 10) d0 in
+      let ki = wrapping-u32-to-i32 k in
+      if ge-u32 k 16 || le-i32 ki (var-read last-k) then
+        let _ = var-write bad True in False
+      else if not (ref-is-live sc k) || ne-u64 (raw-load-u64 va) (ref-val sc k) then
+        let _ = var-write bad True in False
+      else
+        let _ = var-write last-k ki in True) in
+  if var-read bad then 35
+  else if ne-u32 emitted (ref-live-count sc 0 0) then 36
+  else 0
+
+-- Execute `steps` randomized operations on seed `seed-id`:
+--   0..4  : put / overwrite
+--   5..6  : delete
+--   7     : flush MemTable -> L0 SSTable + manifest sync
+--   8     : leveled compaction (L0->L1 or L1->L2) + manifest sync
+--   9     : clean power-loss crash (drop MemTable/cache) + lsm-recover
+--   10..11: torn uncommitted WAL tail + power-loss crash (100% torn sector) + lsm-recover
+chaos-step-loop: forall (r: Region).
+     SimWorld r
+  -> HashTable r Nat I32
+  -> LsmStorageOps r
+  -> Fd
+  -> Fd
+  -> LsmConfig
+  -> LsmEngine
+  -> I64
+  -> U32
+  -> U32
+  -> U64
+  -> [IO, IO r, MVar, Mut r] U32
+chaos-step-loop w sst-map ops wal-fd man-fd cfg eng sc step limit seed-val =
+  if ge-u32 step limit then
+    let rc1 = verify-all-keys ops eng sc 0 in
+    let rc2 = if eq-u32 rc1 0 then verify-range-scan ops eng sc else rc1 in
+    let _d = lsm-engine-destroy eng in
+    rc2
+  else
+    let r0 = sim-world-next-u64 w in
+    let op = wrapping-u64-to-u32 (rem-u64 r0 12) in
+    let k = wrapping-u64-to-u32 (bit-and-u64 (wrapping-shr-u64 r0 8) 15) in
+    let val = bit-xor-u64 (wrapping-mul-u64 (wrapping-add-u64 seed-val (u32-to-u64 step)) 0x9E3779B97F4A7C15) (u32-to-u64 k) in
+    let kbuf = sc in
+    let vbuf = wrapping-add-i64 sc 64 in
+    let _wk = write-chaos-key kbuf k in
+    let _wv = raw-store-u64 vbuf val in
+    if lt-u32 op 5 then
+      let rc = lsm-put-raw ops eng kbuf 8 vbuf 8 in
+      if ne-u32 rc lsm-ok then
+        let _d = lsm-engine-destroy eng in 10
+      else
+        let _rm = ref-set sc k val in
+        chaos-step-loop w sst-map ops wal-fd man-fd cfg eng sc (wrapping-add-u32 step 1) limit seed-val
+    else if lt-u32 op 7 then
+      let rc = lsm-delete-raw ops eng kbuf 8 in
+      if ne-u32 rc lsm-ok then
+        let _d = lsm-engine-destroy eng in 11
+      else
+        let _rm = ref-del sc k in
+        chaos-step-loop w sst-map ops wal-fd man-fd cfg eng sc (wrapping-add-u32 step 1) limit seed-val
+    else if eq-u32 op 7 then
+      let rc = lsm-flush ops eng in
+      if ne-u32 rc lsm-ok then
+        let _d = lsm-engine-destroy eng in 12
+      else
+        chaos-step-loop w sst-map ops wal-fd man-fd cfg eng sc (wrapping-add-u32 step 1) limit seed-val
+    else if eq-u32 op 8 then
+      let res = lsm-compact ops eng in
+      if ne-u32 res.cres-status compact-ok && ne-u32 res.cres-status compact-err-empty then
+        let _d = lsm-engine-destroy eng in 13
+      else
+        chaos-step-loop w sst-map ops wal-fd man-fd cfg eng sc (wrapping-add-u32 step 1) limit seed-val
+    else
+      -- Crash & Recover!
+      --   op == 9  : clean power-loss crash (drops volatile MemTable & S3-FIFO cache)
+      --   op == 10 : torn uncommitted WAL tail (2500B payload spanning 4 KiB half-sector tear at byte 2048!)
+      --   op == 11 : silent bit-flip in uncommitted WAL tail block (rejected by Castagnoli CRC32C!)
+      let _tear = (if eq-u32 op 10 then
+          let _wv2 = raw-store-u64 (wrapping-add-i64 sc 1024) 0xDEADBEEFCAFEBABE in
+          let _wv3 = raw-store-u64 (wrapping-add-i64 sc 3200) 0xFEEDFACE12345678 in
+          let _st = lsm-stage-unfsynced-put-raw ops eng kbuf 8 (wrapping-add-i64 sc 1024) 2500 in
+          let _sf = sim-world-set-faults w (SimFaultConfig 0 0 0 0 0 0 0 0 0 1000000 0 0) in
+          ()
+        else if eq-u32 op 11 then
+          let _sf = sim-world-set-faults w (SimFaultConfig 0 0 0 0 0 0 0 0 0 0 1000000 0) in
+          let _st = lsm-stage-unfsynced-delete-raw ops eng kbuf 8 in
+          let _fs = sim-disk-fsync w wal-fd in
+          let _sf2 = sim-world-set-faults w faults-clean in
+          ()
+        else
+          sim-world-set-faults w faults-clean) in
+      let max-fid = version-manifest-next-file-id (lsm-manifest eng) in
+      let _cw = sim-disk-crash-power-loss! w wal-fd in
+      let _cm = sim-disk-crash-power-loss! w man-fd in
+      let _cs = crash-sst-disks w sst-map 1 max-fid in
+      let _clr-f = sim-world-set-faults w faults-clean in
+      let _d = lsm-engine-destroy eng in
+      -- Reopen a brand-new LsmEngine (empty volatile MemTables & S3-FIFO cache) and recover!
+      case lsm-engine-new wal-fd man-fd cfg of
+        None -> 14
+        Some eng2 ->
+          let rep = lsm-recover ops eng2 in
+          if ne-u32 rep.lrr-status lsm-ok then
+            let _d2 = lsm-engine-destroy eng2 in 15
+          else
+            let vrc = verify-all-keys ops eng2 sc 0 in
+            if ne-u32 vrc 0 then
+              let _d2 = lsm-engine-destroy eng2 in vrc
+            else
+              chaos-step-loop w sst-map ops wal-fd man-fd cfg eng2 sc (wrapping-add-u32 step 1) limit seed-val
+
+run-one-seed: forall (r: Region). I64 -> U32 -> [IO, IO r, MVar, Mut r] U32
+run-one-seed sc seed-idx =
+  let seed-val = wrapping-add-u64 (u32-to-u64 seed-idx) 0x6C736D5F6368616F in
+  let _cl = clear-ref-model sc 0 in
+  let w = sim-world-new seed-val faults-clean in
+  let wal-fd = sim-disk-open w 4096 1024 in
+  let man-fd = sim-disk-open w 4096 8 in
+  let sst-map = hash-table-new () in
+  let ops = lsm-sim-storage-ops w 4096 256 sst-map in
+  let cfg = LsmConfig 16384 6144 16 2 2 16 131072 8192 1 in
+  case lsm-engine-new wal-fd man-fd cfg of
+    None -> 20
+    Some eng ->
+      let e-init = lsm-engine-init ops eng in
+      if not (io-error-is-ok e-init) then
+        let _d = lsm-engine-destroy eng in 21
+      else
+        chaos-step-loop w sst-map ops wal-fd man-fd cfg eng sc 0 18 seed-val
+
+run-all-seeds: forall (r: Region). I64 -> U32 -> U32 -> [IO, IO r, MVar, Mut r] U32
+run-all-seeds sc cur total =
+  if ge-u32 cur total then 0
+  else
+    let rc = run-one-seed sc cur in
+    if ne-u32 rc 0 then
+      let _p1 = write-str "FAIL_SEED=" in
+      let _p2 = write-str (show (u32-to-nat cur)) in
+      let _p3 = write-str " RC=" in
+      let _p4 = write-str (show (u32-to-nat rc)) in
+      let _p5 = write-str "\n" in
+      rc
+    else run-all-seeds sc (wrapping-add-u32 cur 1) total
+
+main: forall (r: Region). [IO, IO r, MVar, Mut r] Int
+main =
+  let sc-u64 = engine-dma-alloc 8192 4096 in
+  if eq-u64 sc-u64 0 then 99
+  else
+    let sc = wrapping-u64-to-i64 sc-u64 in
+    let rc = run-all-seeds sc 0 5000 in
+    let _f = engine-dma-free sc-u64 8192 in
+    let _p = if eq-u32 rc 0 then write-str "CHAOS_SEEDS_PASSED=5000\n" else () in
+    int-from-i64 (u32-to-i64 rc)

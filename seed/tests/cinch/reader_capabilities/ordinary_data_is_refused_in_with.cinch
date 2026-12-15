@@ -1,0 +1,5 @@
+data Plain
+  | Plain: Int -> Plain
+
+main: Int
+main = with (p = Plain 1) in 0

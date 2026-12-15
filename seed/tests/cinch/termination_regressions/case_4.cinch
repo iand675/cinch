@@ -1,0 +1,28 @@
+
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+data Box a
+  | BoxOf: a -> Box a
+
+data Tok
+  | Tok0: Tok
+
+signature Inner a
+  inner-run: a -> Unit
+
+signature Outer a
+  outer-run: a -> Unit
+
+instance Inner_Tok: Inner Tok
+  inner-run _ = spin ()
+
+instance Outer_Box: Inner a => Outer (Box a)
+  outer-run (BoxOf x) = inner-run x
+
+invoke-outer: forall a (r: Region). (Outer a, Runtime r) => a %1 -> [IO r, Async r, Cancel r] Int
+invoke-outer x = withScope (\s -> let h = spawn s (\() -> (Ok (outer-run x): Result Int Unit)) in case joinAllOrCancel s h of Ok _ -> 0; Err _ -> 0)
+
+main: [IO r] Int
+main = invoke-outer (BoxOf Tok0)

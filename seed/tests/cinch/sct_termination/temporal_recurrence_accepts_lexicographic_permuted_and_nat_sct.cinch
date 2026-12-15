@@ -1,0 +1,44 @@
+
+-- Lexicographic descent across two lists: first call shrinks `ys` with `xs = Nil`,
+-- second call shrinks `xs` while holding `ys` constant.
+merge-walk: forall region. Mut region Nat -> List Nat -> List Nat -> Nat
+merge-walk m xs ys = case xs of
+  Nil -> case ys of
+    Nil -> copyOut m
+    Cons _ yrest ->
+      let u = refSet m 3 in
+      merge-walk m Nil yrest
+  Cons _ xrest ->
+    let u = refSet m 3 in
+    merge-walk m xrest ys
+
+#[recurrence(merge-walk)]
+mergeRec: forall region. Mut region Nat -> List Nat -> List Nat -> Bool
+mergeRec m xs ys = copyOut m < 5
+
+-- Argument-swapping descent: `rot-walk m xs ys` calls `rot-walk m ys xrest`.
+rot-walk: forall region. Mut region Nat -> List Nat -> List Nat -> Nat
+rot-walk m xs ys = case xs of
+  Nil -> copyOut m
+  Cons _ xrest ->
+    let u = refSet m 2 in
+    rot-walk m ys xrest
+
+#[recurrence(rot-walk)]
+rotRec: forall region. Mut region Nat -> List Nat -> List Nat -> Bool
+rotRec m xs ys = copyOut m < 5
+
+-- Guarded Nat subtraction descent.
+nat-walk: forall region. Mut region Nat -> Nat -> Nat
+nat-walk m n =
+  if n == 0 then copyOut m
+  else
+    let u = refSet m 1 in
+    nat-walk m (n - 1)
+
+#[recurrence(nat-walk)]
+natRec: forall region. Mut region Nat -> Nat -> Bool
+natRec m n = copyOut m < 5
+
+main: Int
+main = 0

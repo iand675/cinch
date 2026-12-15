@@ -1,0 +1,7 @@
+type family Field a: Type {
+  Field Int = Int;
+  Field a = Bool
+}
+data Row a = { lhs: Field a, rhs: Field a }
+project: forall a. Row a -> Field a
+project row = row.lhs

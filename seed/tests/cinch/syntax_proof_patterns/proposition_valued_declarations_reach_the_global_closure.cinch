@@ -1,0 +1,8 @@
+same: (v: Nat) -> Eq v v
+same v = refl
+claim: Eq 1 1
+claim = refl
+quantified: forall (v: Nat). Eq v v
+quantified = refl
+main: Int
+main = 42

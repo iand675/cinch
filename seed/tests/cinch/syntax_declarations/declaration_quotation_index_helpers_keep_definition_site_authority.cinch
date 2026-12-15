@@ -1,0 +1,22 @@
+module Library
+  export declare, Tagged, Tag, known
+  measure: Int -> Nat
+  measure value = 1
+  data Tagged (n: Nat)
+    | Tag: Int -> Tagged n
+  known: Tagged (measure 7)
+  known = Tag 42
+  macro declare: Syntax -> Declarations
+  macro declare ignored = quoteDecls where
+    data Envelope = {
+      payload: Tagged (measure 7),
+    }
+module main
+  import Library
+  import stage Library
+  measure: Int -> Nat
+  measure value = 2
+  generate do
+    emit (declare!(0))
+  main: Int
+  main = let row = Envelope {payload = known} in case row.payload of Tag value -> value

@@ -1,0 +1,10 @@
+import algebra/semigroup
+import algebra/monoid
+data Ticket
+  | Ticket: Nat -> Ticket
+instance Semigroup_Ticket: Semigroup Ticket
+  (<>) x y = case x of Ticket a -> case y of Ticket b -> Ticket (a + b)
+instance Monoid_Ticket: Monoid Ticket
+  mempty = Ticket 1
+main: Int
+main = 0

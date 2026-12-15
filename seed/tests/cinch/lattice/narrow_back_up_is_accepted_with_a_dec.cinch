@@ -1,0 +1,14 @@
+{{SIZED_ASCII_PRELUDE}}
+  up: SizedAscii -> Int
+  up s =
+    let b = forget [length xs > 100, length xs <= 200] from s in
+    case decide (length b > 100 && length b <= 200 && Ascii b) of
+      Yes w ->
+        let s2 = narrow b to SizedAscii with w in
+        0
+      No _ -> 2
+
+  main: Int
+  main = case to-sized-ascii (chars 150) of
+    None -> 1
+    Some s -> up s

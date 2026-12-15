@@ -1,0 +1,20 @@
+
+data S = {
+  ready: Bool,
+  done: Bool,
+
+}
+toggle: S -> Option S
+toggle s =
+  if not s.done
+  then Some (S { ready = not s.ready, done = False })
+  else None
+
+finish: S -> Option S
+finish s =
+  if s.ready && not s.done
+  then Some (S { ready = False, done = True })
+  else None
+
+idle: S -> Option S
+idle s = if s.done then Some s else None

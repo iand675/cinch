@@ -1,0 +1,3 @@
+import OpaqueMod
+main: Int
+main = read-vault (MkVault 1 (MkBranch (MkLeaf 1)))

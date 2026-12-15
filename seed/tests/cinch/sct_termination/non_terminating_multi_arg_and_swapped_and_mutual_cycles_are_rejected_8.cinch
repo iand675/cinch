@@ -1,0 +1,5 @@
+spec bad-int: Int -> Int
+bad-int n = if n == 0 then 0 else bad-int (n - 1)
+
+main: Int
+main = 0

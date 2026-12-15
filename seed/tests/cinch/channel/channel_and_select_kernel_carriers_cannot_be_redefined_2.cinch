@@ -1,0 +1,6 @@
+
+data SelectCell
+  | ForgedSel: SelectCell
+
+main: Int
+main = 0

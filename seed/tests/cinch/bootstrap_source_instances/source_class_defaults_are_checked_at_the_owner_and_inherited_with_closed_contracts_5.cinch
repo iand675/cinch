@@ -1,0 +1,5 @@
+signature Repeat a
+  repeat-value: a -> a
+  law identity: (x: a) -> Eq (repeat-value x) x
+instance RepeatBool: Repeat Bool
+  repeat-value x = repeat-value (repeat-value x)

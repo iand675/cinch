@@ -1,0 +1,15 @@
+
+import data/array
+import data/nat
+import data/option
+
+total: Array Nat -> Nat -> Nat -> Nat
+total a i n = if i < n then case array-get a i of
+    Some x -> x + total a (i + 1) n
+    None -> 0
+  else 0
+
+main: Int
+main =
+  let a = parTabulate 5 (\i -> i * i)
+  in if nat-to-int (total a 0 (array-length a)) == 30 then 0 else 1

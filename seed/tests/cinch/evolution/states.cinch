@@ -1,0 +1,10 @@
+import data/upgrade
+data StateV1 = {
+  value: Nat,
+}
+data StateV2 = {
+  base: Nat,
+  delta: Nat,
+}
+migrate-v1: StateV1 %1 -> StateV2
+migrate-v1 s = StateV2 { base = s.value, delta = 0 }

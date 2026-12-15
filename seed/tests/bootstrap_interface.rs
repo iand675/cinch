@@ -44,29 +44,17 @@ const RUN_SRC: &str = include_str!("../../compiler/programs/Run.Interface.cinch"
 /// literals on purpose: the bytes written into the project and the bytes
 /// handed to the program as "the module's own source" must be identical, and
 /// `\`-continuations would strip the indentation the language's layout needs.
-const LIB_SRC: &str = r#"import Dep
-export Token, Tok, describe, add, (|+|)
-infixl 6 |+|
-data Token
-  | Tok: Int -> Token
-(|+|): Int -> Int -> Int
-(|+|) a b = a + b
-add: Int -> Int -> Int
-add a b = a |+| b
-describe: Token -> Int
-describe t = case t of
-  Tok n -> twice n
-"#;
+fn lib_src_src() -> &'static str {
+    common::cinch_corpus::source("bootstrap_interface", "lib_src")
+}
 
-const DEP_SRC: &str = r#"export twice
-twice: Int -> Int
-twice x = x + x
-"#;
+fn dep_src_src() -> &'static str {
+    common::cinch_corpus::source("bootstrap_interface", "dep_src")
+}
 
-const MAIN_SRC: &str = r#"import Lib
-main: Int
-main = if describe (Tok 4) == 8 then 0 else 1
-"#;
+fn main_src_src() -> &'static str {
+    common::cinch_corpus::source("bootstrap_interface", "main_src")
+}
 
 // ---------------------------------------------------------------- hashing
 
@@ -509,9 +497,9 @@ fn compiled_artifact() -> (Vec<u8>, Expect) {
     let dir = common::project(
         "iface-src",
         &[
-            ("Dep.cinch", DEP_SRC),
-            ("Lib.cinch", LIB_SRC),
-            ("Main.cinch", MAIN_SRC),
+            ("Dep.cinch", dep_src_src()),
+            ("Lib.cinch", lib_src_src()),
+            ("Main.cinch", main_src_src()),
         ],
     );
     common::check_library_fixture_native(&dir, "Main.cinch").expect("the sample project must check");
@@ -542,7 +530,7 @@ fn compiled_artifact() -> (Vec<u8>, Expect) {
     );
 
     // The artifact records the FNV-1a 64 of its own source text.
-    let source_hash = cinch::interface::content_hash(LIB_SRC);
+    let source_hash = cinch::interface::content_hash(lib_src_src());
     assert_eq!(
         iface.source_hash, source_hash,
         "the artifact records the FNV of the source it was compiled from"
@@ -819,8 +807,8 @@ fn the_interface_reader_answers_a_real_artifact() {
     let inputs = Inputs {
         artifact: artifact.clone(),
         copy: artifact.clone(),
-        source: LIB_SRC.to_string(),
-        sha256: sha256_hex(LIB_SRC.as_bytes()),
+        source: lib_src_src().to_string(),
+        sha256: sha256_hex(lib_src_src().as_bytes()),
     };
 
     // The positive case: every answer holds, and the report says so.
@@ -921,7 +909,7 @@ fn the_interface_reader_answers_a_real_artifact() {
     cases.push(("an unsupported schema version", 3, bad_schema));
 
     let mut bad_source = inputs.clone();
-    bad_source.source = format!("{LIB_SRC}\n");
+    bad_source.source = format!("{LIB_SRC}\n", LIB_SRC = lib_src_src());
     cases.push(("a changed source byte", 4, bad_source));
 
     let mut bad_name = inputs.clone();

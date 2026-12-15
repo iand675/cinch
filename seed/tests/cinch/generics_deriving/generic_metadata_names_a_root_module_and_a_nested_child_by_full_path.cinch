@@ -1,0 +1,13 @@
+
+export TopModel, MkTop
+
+#[derive(Generic)]
+data TopModel
+  | MkTop: Int -> TopModel
+
+module child
+  export ChildModel, MkChild
+
+  #[derive(Generic)]
+  data ChildModel
+    | MkChild: Int -> ChildModel

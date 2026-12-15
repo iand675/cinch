@@ -1,0 +1,28 @@
+
+import data/bytes
+import data/nat
+import data/option
+import data/result
+import data/path
+import data/string
+import data/machine
+import effect/fs
+import text/zlib
+
+read-bytes: forall r. String -> [IO r] Option Bytes
+read-bytes p = case fs-read (path-from-string p) of
+  Err e -> None
+  Ok b -> Some b
+
+bytes-same: Bytes -> Bytes -> Bool
+bytes-same a b = case bytes-len a == bytes-len b of
+  False -> False
+  True -> bytes-same-at a b 0
+
+-- Called only once the lengths agree, so `b`'s reads share `a`'s bound.
+bytes-same-at: (bytes-len a == bytes-len b) => (a: Bytes) -> (b: Bytes) -> Nat -> Bool
+bytes-same-at a b i = case i >= bytes-len a of
+  True -> True
+  False -> case bytes-get a i == bytes-get b i of
+    True -> bytes-same-at a b (i + 1)
+    False -> False

@@ -1,0 +1,21 @@
+{{HELPERS}}
+  fi-inline: Int -> Int
+  fi-inline x = x + 1
+
+  proof ring-int-inline: (a: Int) -> (b: Int) -> fi-inline ((a - b) * (a + b)) == fi-inline (a * a - b * b)
+  ring-int-inline a b = by grind
+
+  proof ring-gcd-scale: (a: Nat) -> (b: Nat) -> (c: Nat) -> (h: 2 * a + 2 * b == 2 * c) -> f (a + b) == f c
+  ring-gcd-scale a b c h = by grind
+
+  proof ring-gcd-contra: (a: Int) -> (b: Int) -> (h: 2 * a + 2 * b == 1) -> 1 == 2
+  ring-gcd-contra a b h = by grind
+
+  proof ring-deglex-mul: (a: Nat) -> (b: Nat) -> (c: Nat) -> (d: Nat) -> (e: Nat) -> (h: a * b == c * d) -> f (a * b * e) == f (c * d * e)
+  ring-deglex-mul a b c d e h = by grind
+
+  grid-fin: (rows: Nat) -> (cols: Nat) -> (i: Nat) -> (j: Nat) -> (hi: i < rows) -> (hj: j < cols) -> Fin (rows * cols)
+  grid-fin rows cols i j hi hj = Fin (i * cols + j) (by grind)
+
+  proof mono-pos-mul: (a: Int) -> (b: Int) -> (ha: a > 0) -> (hb: b > 0) -> a * b > 0
+  mono-pos-mul a b ha hb = by grind

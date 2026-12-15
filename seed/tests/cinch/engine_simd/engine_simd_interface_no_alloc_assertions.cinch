@@ -1,0 +1,11 @@
+
+import engine/simd/scan
+import engine/simd/crc32c
+import engine/simd/mask
+
+main: Int
+main =
+  let m = simd-mask-http-tchar-invalid 0 in
+  let c = crc32c-finish crc32c-init in
+  let r = ws-mask-rotate 0x11223344 1 in
+  if eq-u32 m 65535 && eq-u32 c 0 && eq-u32 r 0x44112233 then 0 else 1

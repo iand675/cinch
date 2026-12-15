@@ -1,0 +1,8 @@
+
+import data/list
+
+grow: Int -> List Int -> Int
+grow n acc = grow (n + 1) (Cons n acc)
+
+main: Unit -> Int
+main u = grow 0 Nil

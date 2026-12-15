@@ -1,0 +1,10 @@
+
+import data/list
+add-k: Int -> Int -> Int
+add-k k x = x + k
+shifted: Int -> Int
+shifted = add-k 3
+n: Int
+n = length (map shifted (replicate 2 5))
+main: Int
+main = if n == 2 then 0 else 1

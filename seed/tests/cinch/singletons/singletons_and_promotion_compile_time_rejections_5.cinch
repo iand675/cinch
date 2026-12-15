@@ -1,0 +1,10 @@
+import data/core
+import data/nat
+
+bad: Sing [10, 20] -> Nat
+bad s = case s of
+  Nil -> 0
+  Cons h _ -> from-sing h
+
+main: Int
+main = 0

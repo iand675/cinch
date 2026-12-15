@@ -1,0 +1,100 @@
+
+import data/bool
+import data/machine
+import data/option
+import engine/types
+import prim/atomic
+import store/lsm/bloom
+import store/lsm/buffer-pool
+import store/lsm/mem-table
+import store/lsm/compaction
+import store/lsm/engine
+
+-- Compile-time #[no-alloc] audit across MemTable, Compaction, and Engine hot paths.
+#[no-alloc]
+audit-lsm-no-alloc: LsmMemTable -> LsmEngine -> I64 -> I64 -> I64 -> [MVar] U32
+audit-lsm-no-alloc mt eng kbuf vbuf obuf =
+  let _k0 = raw-store-u64 kbuf 0x303030305F79656B in
+  let _v0 = raw-store-u64 vbuf 0x1122334455667788 in
+  let r1 = memtable-put-raw mt kbuf 8 vbuf 8 1 in
+  let _v1 = raw-store-u64 vbuf 0xAABBCCDDEEFF0011 in
+  let r2 = memtable-put-raw mt kbuf 8 vbuf 8 5 in
+  let r3 = memtable-delete-raw mt kbuf 8 9 in
+  -- Snapshot point lookups at read_seq = 1, 5, 9, 100
+  let lk1 = memtable-get-raw mt kbuf 8 1 in
+  let lk5 = memtable-get-raw mt kbuf 8 5 in
+  let lk9 = memtable-get-raw mt kbuf 8 9 in
+  let lk100 = memtable-get-raw mt kbuf 8 100 in
+  let ok-snap = (if eq-u32 lk1.ml-status mt-status-found then
+      if eq-u64 (raw-load-u64 lk1.ml-val-addr) 0x1122334455667788 then
+        if eq-u32 lk5.ml-status mt-status-found then
+          if eq-u64 (raw-load-u64 lk5.ml-val-addr) 0xAABBCCDDEEFF0011 then
+            if eq-u32 lk9.ml-status mt-status-tombstone then
+              eq-u32 lk100.ml-status mt-status-tombstone
+            else eq-u32 0 1
+          else eq-u32 0 1
+        else eq-u32 0 1
+      else eq-u32 0 1
+    else eq-u32 0 1) in
+  -- Ordered iteration: (key, 9) -> (key, 5) -> (key, 1)
+  let it0 = memtable-iter-first mt in
+  let s0 = memtable-iter-seq it0 in
+  let it1 = memtable-iter-next it0 in
+  let s1 = memtable-iter-seq it1 in
+  let it2 = memtable-iter-next it1 in
+  let s2 = memtable-iter-seq it2 in
+  let it3 = memtable-iter-next it2 in
+  let ok-iter = (if eq-u64 s0 9 then
+      if eq-u64 s1 5 then
+        if eq-u64 s2 1 then not (memtable-iter-valid it3)
+        else eq-u32 0 1
+      else eq-u32 0 1
+    else eq-u32 0 1) in
+  -- Approx bytes & O(1) freeze
+  let ab = memtable-approx-bytes mt in
+  let _fz = memtable-freeze mt in
+  let r4 = memtable-put-raw mt kbuf 8 vbuf 8 12 in
+  let ok-fz = if memtable-is-frozen mt then eq-u32 r4 mt-err-frozen else eq-u32 0 1 in
+  -- Engine #[no-alloc] cached lookup fast path
+  let act = lsm-active-memtable eng in
+  let _ins = memtable-put-raw act kbuf 8 vbuf 8 7 in
+  let glk = lsm-get-cached-raw eng kbuf 8 obuf 64 in
+  let ok-eng = (if eq-u32 glk.lg-status lsm-status-found then
+      if eq-u32 glk.lg-val-len 8 then eq-u64 (raw-load-u64 obuf) 0xAABBCCDDEEFF0011
+      else eq-u32 0 1
+    else eq-u32 0 1) in
+  if ne-u32 r1 mt-ok then 1
+  else if ne-u32 r2 mt-ok then 1
+  else if ne-u32 r3 mt-ok then 1
+  else if not ok-snap then 2
+  else if not ok-iter then 3
+  else if eq-u64 ab 0 then 4
+  else if not ok-fz then 5
+  else if not ok-eng then 6
+  else 0
+
+main: [IO, MVar] Int
+main =
+  let mt = memtable-new 32768 in
+  let dma = engine-dma-alloc 4096 4096 in
+  if not (memtable-is-valid mt) || eq-u64 dma 0 then 99
+  else
+    case lsm-engine-new (fd-of 0) (fd-of 1) (lsm-config-default ()) of
+      None ->
+        let _0 = memtable-destroy mt in
+        let _1 = engine-dma-free dma 4096 in 98
+      Some eng ->
+        let kbuf = wrapping-u64-to-i64 dma in
+        let vbuf = wrapping-add-i64 kbuf 128 in
+        let obuf = wrapping-add-i64 kbuf 256 in
+        let _rst = engine-thread-counters-reset () in
+        let rc = audit-lsm-no-alloc mt eng kbuf vbuf obuf in
+        let allocs = engine-thread-alloc-count () in
+        let atomic-rcs = engine-thread-atomic-rc-count () in
+        let _d0 = lsm-engine-destroy eng in
+        let _d1 = memtable-destroy mt in
+        let _d2 = engine-dma-free dma 4096 in
+        if ne-u32 rc 0 then int-from-i64 (u32-to-i64 rc)
+        else if ne-u64 allocs 0 then 20
+        else if ne-u64 atomic-rcs 0 then 21
+        else 0

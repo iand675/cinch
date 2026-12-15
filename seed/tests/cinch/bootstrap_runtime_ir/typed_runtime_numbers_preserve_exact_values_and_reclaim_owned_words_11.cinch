@@ -1,0 +1,8 @@
+  data Mark (n: Nat)
+    | Mark: Mark n
+  make: (n: Nat) -> Mark n
+  make n = Mark
+  remember: forall (n: Nat). Mark n -> Unit -> Nat
+  remember value = \unit -> n
+  main: Int
+  main = let f = remember (make 184467440737095516160) in if f () == 184467440737095516160 && f () == 184467440737095516160 then 229 else 1

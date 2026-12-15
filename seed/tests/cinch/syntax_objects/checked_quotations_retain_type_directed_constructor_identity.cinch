@@ -1,0 +1,12 @@
+stage empty: Code (Vec 0 Int)
+stage empty = [| Nil |]
+stage inspect: Code (Vec 0 Int -> Int)
+stage inspect = [| \v -> case v of { Nil -> 42 } |]
+generate do
+  emit (quoteDecls where
+    value: Vec 0 Int
+    value = $(empty)
+    read: Vec 0 Int -> Int
+    read = $(inspect))
+main: Int
+main = read value

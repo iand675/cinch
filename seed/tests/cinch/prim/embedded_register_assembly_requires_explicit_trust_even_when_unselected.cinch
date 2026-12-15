@@ -1,0 +1,10 @@
+prim probe: U32 -> U32
+  llvm {
+    %regs = call { i32, i32, i32, i32 } asm "cpuid", "={ax},={bx},={cx},={dx},{ax},{cx}"(i32 1, i32 0)
+    %out = extractvalue { i32, i32, i32, i32 } %regs, 2
+    ret i32 %out
+  } when arch never-selected
+  llvm { ret i32 %0 }
+
+main: Int
+main = 0

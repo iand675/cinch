@@ -1,0 +1,50 @@
+
+import data/bool
+import data/nat
+import data/option
+import net/http/client/spec
+
+buggy-recv-head: RespInput -> ClientModelState -> Option ClientModelState
+buggy-recv-head inp s = case s.phase of
+  CReadingHead ->
+    case inp of
+      RespRedirectCrossOrigin ->
+        if s.redirect-hops < 2 then
+          -- BUG: moves to origin-id = 1 WITHOUT stripping has-auth!
+          Some (ClientModelState {
+            phase = CRedirecting,
+            proto = s.proto,
+            method-idempotent = s.method-idempotent,
+            bytes-sent = False,
+            scheme-https = s.scheme-https,
+            origin-id = 1,
+            has-auth = s.has-auth,
+            auth-leaked = s.auth-leaked,
+            downgrade-followed = s.downgrade-followed,
+            non-idempotent-replayed = s.non-idempotent-replayed,
+            poisoned-reuse = s.poisoned-reuse,
+            slot-held = False,
+            pool-active = 0,
+            keep-alive = False,
+            eof-body = False,
+            body-rem = 0,
+            smuggle-seen = s.smuggle-seen,
+            redirect-hops = s.redirect-hops + 1,
+            retries = s.retries,
+            terminal-entered = s.terminal-entered
+          })
+        else hc-step-recv-head inp s
+      _ -> hc-step-recv-head inp s
+  _ -> None
+
+machine BuggyClientMachine
+  state = ClientModelState
+  init = hc-model-init
+  actions = [hc-step-start, hc-step-send, hc-step-finish-send, buggy-recv-head, hc-step-read-body, hc-step-reacquire]
+  max_states = 8192
+
+contract safety noAuthLeak for BuggyClientMachine where
+  always = (\s -> not s.auth-leaked)
+
+main: Int
+main = 0

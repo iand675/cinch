@@ -16,16 +16,12 @@ fn refuses(source: &str, reason: &str) {
 }
 
 fn captured() -> String {
-    BASE.replace("  stage family :: Declarations", r#"  macro hide: forall a. Syntax -> Name -> Code a
-  macro hide syntax name = let binding = Syntax.newBinding name in Syntax.letIn binding [| False |] (Syntax.capture syntax)
-  stage family: Declarations"#)
+    BASE.replace("  stage family :: Declarations", common::cinch_corpus::source("syntax_runtime_proofs", "captured"))
         .replace("Refined value witness", "Refined value (hide!((witness), witness))")
 }
 
 fn surrounded(rhs: &str) -> String {
-    BASE.replace("  stage family :: Declarations", r#"  macro surround: forall a. Syntax -> Name -> Syntax -> Code a
-  macro surround evidence name input = let binding = Syntax.newBinding name in Syntax.letIn binding (Syntax.capture input) (Syntax.capture evidence)
-  stage family: Declarations"#)
+    BASE.replace("  stage family :: Declarations", common::cinch_corpus::source("syntax_runtime_proofs", "surrounded"))
         .replace("Refined value witness", &format!("Refined value (surround!((witness), ignored, ({rhs})))"))
 }
 
@@ -71,11 +67,7 @@ fn erased_proof_lets_cannot_launder_a_linear_runtime_use() {
 
 #[test]
 fn proof_local_scopes_keep_termination_and_ghost_boundaries() {
-    refuses(r#"proof cycle: (value: Nat) -> Eq value 0
-cycle value = let alias = cycle value in alias
-main: Int
-main = 42
-"#, "must terminate");
+    refuses(common::cinch_corpus::source("syntax_runtime_proofs", "proof_local_scopes_keep_termination_and_ghost_boundaries"), "must terminate");
     let source = captured().replace("  stage family :: Declarations", "  proof known: Eq 3 3\\n  proof known = refl\\n  stage family: Declarations")
         .replace("Some (Refined value (hide!((witness), witness)))",
             "let constructed = Some (Refined value (hide!((witness), witness))) in let leaked = known in constructed");
@@ -92,91 +84,36 @@ fn recursive_proof_locals_keep_existing_evidence_and_reject_eager_cycles() {
 fn proposition_results_require_termination_without_a_proof_modifier() {
     // This used to check, build, and return 42: `cycle 9` was erased,
     // manufacturing a member of the false refinement Zero at runtime.
-    refuses(r#"cycle: (value: Nat) -> Eq value 0
-cycle value = cycle value
-type Zero = { value: Nat | Eq value 0 }
-make: Nat -> Zero
-make value = Zero value (cycle value)
-main: Int
-main = if unrefine (make 9) == 9 then 42 else 0
-"#, "must terminate");
-    refuses(r#"first: (value: Nat) -> Eq value 0
-first value = second value
-second: (value: Nat) -> Eq value 0
-second value = first value
-main: Int
-main = 42
-"#, "mutually recursive");
-    run(r#"identity: (value: Nat) -> Eq value value
-identity value = refl
-type Same = { value: Nat | Eq value value }
-make: Nat -> Same
-make value = Same value (identity value)
-main: Int
-main = if unrefine (make 9) == 9 then 42 else 0
-"#);
+    refuses(common::cinch_corpus::source("syntax_runtime_proofs", "proposition_results_require_termination_without_a_proof_modifier"), "must terminate");
+    refuses(common::cinch_corpus::source("syntax_runtime_proofs", "proposition_results_require_termination_without_a_proof_modifier_2"), "mutually recursive");
+    run(common::cinch_corpus::source("syntax_runtime_proofs", "proposition_results_require_termination_without_a_proof_modifier_3"));
 }
 
 #[test]
 fn proof_admission_rejects_computational_bottom_and_stage_only_evidence() {
-    refuses(r#"stage known: Eq 3 3
-stage known = refl
-type Same = { value: Nat | Eq value value }
-make: Nat -> Same
-make value = Same value known
-main: Int
-main = 42
-"#, "compile-time definition is not runtime evidence");
-    refuses(r#"bottom: forall a. Unit -> a
-bottom unit = bottom unit
-type Zero = { value: Nat | Eq value 0 }
-make: Nat -> Zero
-make value = Zero value (let forged: Eq value 0; forged = bottom () in forged)
-main: Int
-main = 42
-"#, "checked, total logical fragment");
+    refuses(common::cinch_corpus::source("syntax_runtime_proofs", "proof_admission_rejects_computational_bottom_and_stage_only_evidence"), "compile-time definition is not runtime evidence");
+    refuses(common::cinch_corpus::source("syntax_runtime_proofs", "proof_admission_rejects_computational_bottom_and_stage_only_evidence_2"), "checked, total logical fragment");
 }
 
 #[test]
 fn erased_runtime_bindings_need_checked_total_bodies_including_forward_references() {
-    let looping = surrounded("loop True").replace("  stage family :: Declarations", r#"  loop: Bool -> Bool
-  loop flag = loop flag
-  stage family: Declarations"#);
+    let looping = surrounded("loop True").replace("  stage family :: Declarations", common::cinch_corpus::source("syntax_runtime_proofs", "erased_runtime_bindings_need_checked_total_bodies_including_forward_references"));
     refuses(&looping, "must terminate");
-    let total = surrounded("total True").replace("  main: Int", r#"  total: Bool -> Bool
-  total flag = flag
-  main: Int"#);
+    let total = surrounded("total True").replace("  main: Int", common::cinch_corpus::source("syntax_runtime_proofs", "erased_runtime_bindings_need_checked_total_bodies_including_forward_references_2"));
     run(&total);
 }
 
 #[test]
 fn erased_destructuring_cannot_extract_evidence_from_a_looping_container() {
-    refuses(r#"bottom: forall a. Unit -> a
-bottom unit = bottom unit
-type Zero = { value: Nat | Eq value 0 }
-make: Nat -> Zero
-make value = Zero value (let (forged, ignored) = (bottom (): (Eq value 0, Bool)) in forged)
-main: Int
-main = 42
-"#, "must terminate");
+    refuses(common::cinch_corpus::source("syntax_runtime_proofs", "erased_destructuring_cannot_extract_evidence_from_a_looping_container"), "must terminate");
 }
 
 #[test]
 fn erased_bindings_check_generic_data_and_actual_callback_bodies() {
-    let data = surrounded("identity (Payload True)").replace("  main: Int", r#"  data Payload
-    | Payload: Bool -> Payload
-  identity: forall a. a -> a
-  identity value = value
-  main: Int"#);
+    let data = surrounded("identity (Payload True)").replace("  main: Int", common::cinch_corpus::source("syntax_runtime_proofs", "erased_bindings_check_generic_data_and_actual_callback_bodies"));
     run(&data);
-    let callback = surrounded("apply (\\flag -> flag) True").replace("  main: Int", r#"  apply: (Bool -> Bool) -> Bool -> Bool
-  apply function flag = function flag
-  main: Int"#);
+    let callback = surrounded("apply (\\flag -> flag) True").replace("  main: Int", common::cinch_corpus::source("syntax_runtime_proofs", "erased_bindings_check_generic_data_and_actual_callback_bodies_2"));
     run(&callback);
-    let looping = surrounded("apply (\\flag -> loop flag) True").replace("  main: Int", r#"  apply: (Bool -> Bool) -> Bool -> Bool
-  apply function flag = function flag
-  loop: Bool -> Bool
-  loop flag = loop flag
-  main: Int"#);
+    let looping = surrounded("apply (\\flag -> loop flag) True").replace("  main: Int", common::cinch_corpus::source("syntax_runtime_proofs", "erased_bindings_check_generic_data_and_actual_callback_bodies_3"));
     refuses(&looping, "must terminate");
 }

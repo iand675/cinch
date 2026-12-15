@@ -1,0 +1,6 @@
+
+choose: forall (p: Prop). Dec p
+choose = decide p
+
+main: Int
+main = 0

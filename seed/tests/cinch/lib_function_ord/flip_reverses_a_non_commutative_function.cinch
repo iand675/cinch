@@ -1,0 +1,8 @@
+main: Int
+main =
+  let c1 = if flip (-) (3: Int) 10 == 7 then 0 else 1 in
+  let c2 = if flip (-) (10: Int) 3 == 0 - 7 then 0 else 2 in
+  let c3 = if flip (\a b -> a * 10 + b) (3: Int) 4 == 43 then 0 else 4 in
+  let c4 = if flip const (1: Int) (2: Int) == 2 then 0 else 8 in
+  let c5 = if const (1: Int) (2: Int) == 1 then 0 else 16 in
+  c1 + c2 + c3 + c4 + c5

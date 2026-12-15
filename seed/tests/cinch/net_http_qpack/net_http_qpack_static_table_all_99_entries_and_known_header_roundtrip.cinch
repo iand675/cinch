@@ -1,0 +1,183 @@
+
+import data/bool
+import data/bytes
+import data/machine
+import data/nat
+import data/string
+import engine/types
+import net/http/types
+import net/http/qpack/static-table
+import prim/atomic
+
+str-eq: String -> String -> Bool
+str-eq a b = eq-i64 (string-compare a b) 0
+
+copy-dma-to-bytes: I64 -> Bytes -> Nat -> Nat -> [MVar] Unit
+copy-dma-to-bytes base dst i len =
+  if i < len && i < bytes-len dst then
+    let v = raw-load-u8 (wrapping-add-i64 base (nat-to-i64 i)) in
+    let _ = bytes-set-u8 dst i v in
+    copy-dma-to-bytes base dst (i + 1) len
+  else ()
+
+dma-to-str: I64 -> U32 -> [MVar] String
+dma-to-str base len =
+  let n = u32-to-nat len in
+  let b = bytes-new n in
+  let _ = copy-dma-to-bytes base b 0 n in
+  case string-from-bytes b of
+    Some s -> s
+    None -> ""
+
+to-upper-dma: I64 -> U32 -> U32 -> [MVar] Unit
+to-upper-dma addr i len =
+  if ge-u32 i len then ()
+  else
+    let p = wrapping-add-i64 addr (u32-to-i64 i) in
+    let c = raw-load-u8 p in
+    let u = if ge-u8 c 97 && le-u8 c 122 then wrapping-sub-u8 c 32 else c in
+    let _ = raw-store-u8 p u in
+    to-upper-dma addr (wrapping-add-u32 i 1) len
+
+check-entry: U8 -> String -> String -> Bool
+check-entry idx exp-name exp-val =
+  str-eq (qpack-static-name idx) exp-name
+    && str-eq (qpack-static-value idx) exp-val
+    && u32-to-nat (qpack-static-name-len idx) == string-byte-length exp-name
+    && u32-to-nat (qpack-static-value-len idx) == string-byte-length exp-val
+
+-- Exhaustive check of every single index 0..98:
+--  1. Valid index, non-empty name, length matches immortal String
+--  2. DMA write-name & write-value reproduce exact immortal String bytes
+--  3. Case-insensitive name match (lower + UPPER) hits canonical name index
+--  4. Exact (name + value) match returns exact index `idx`!
+--  5. `qpack-static-match-pair-dma` returns `(qpack-match-exact << 8) | idx`!
+--  6. KnownHeader consistency: if `kh != hdr-unknown`, then `known-header-wire-name kh == name`
+--     and `qpack-static-from-known kh` shares the same name!
+check-all-entries: I64 -> I64 -> U8 -> [MVar] Int
+check-all-entries nbuf vbuf idx =
+  if ge-u8 idx qpack-static-count then 0
+  else if not (qpack-static-is-valid idx) then 100
+  else
+    let name = qpack-static-name idx in
+    let val = qpack-static-value idx in
+    let nlen = qpack-static-name-len idx in
+    let vlen = qpack-static-value-len idx in
+    let nend = qpack-static-write-name-dma idx nbuf 0 256 in
+    let vend = qpack-static-write-value-dma idx vbuf 0 256 in
+    if ne-u32 nend nlen then 101
+    else if ne-u32 vend vlen then 102
+    else if not (str-eq (dma-to-str nbuf nend) name) then 103
+    else if not (str-eq (dma-to-str vbuf vend) val) then 104
+    else
+      let midx-lo = qpack-static-match-name-dma nbuf nend in
+      let exact = qpack-static-match-exact-by-name-dma midx-lo vbuf vend in
+      let pair-res = qpack-static-match-pair-dma nbuf nend vbuf vend in
+      let p-kind = wrapping-u16-to-u8 (wrapping-shr-u16 pair-res 8) in
+      let p-idx = wrapping-u16-to-u8 pair-res in
+      -- Uppercase name in place and re-match name!
+      let _ = to-upper-dma nbuf 0 nend in
+      let midx-up = qpack-static-match-name-dma nbuf nend in
+      let kh = qpack-static-known-header idx in
+      let kh-ok = (
+        if eq-u8 kh hdr-unknown then True
+        else
+          let back = qpack-static-from-known kh in
+          str-eq (known-header-wire-name kh) name
+            && eq-u8 back midx-lo
+            && eq-u8 (qpack-static-match-known-exact-dma kh vbuf vend) idx) in
+      if eq-u8 midx-lo qpack-static-none then 105
+      else if ne-u8 midx-up midx-lo then 106
+      else if ne-u8 exact idx then 107
+      else if ne-u8 p-kind qpack-match-exact || ne-u8 p-idx idx then 108
+      else if not kh-ok then 109
+      else check-all-entries nbuf vbuf (wrapping-add-u8 idx 1)
+
+-- Verify round-trip for all 61 KnownHeader IDs (0..60)
+check-known-roundtrip: U8 -> Bool
+check-known-roundtrip kh =
+  if ge-u8 kh known-header-count then True
+  else
+    let q = qpack-static-from-known kh in
+    let ok = (
+      if eq-u8 q qpack-static-none then True
+      else qpack-static-is-valid q
+        && eq-u8 (qpack-static-known-header q) kh
+        && str-eq (qpack-static-name q) (known-header-wire-name kh)) in
+    if ok then check-known-roundtrip (wrapping-add-u8 kh 1) else False
+
+spot-check-rfc9204-appendix-a: Bool
+spot-check-rfc9204-appendix-a =
+  check-entry 0 ":authority" ""
+    && check-entry 1 ":path" "/"
+    && check-entry 2 "age" "0"
+    && check-entry 4 "content-length" "0"
+    && check-entry 5 "cookie" ""
+    && check-entry 14 "set-cookie" ""
+    && check-entry 15 ":method" "CONNECT"
+    && check-entry 16 ":method" "DELETE"
+    && check-entry 17 ":method" "GET"
+    && check-entry 18 ":method" "HEAD"
+    && check-entry 19 ":method" "OPTIONS"
+    && check-entry 20 ":method" "POST"
+    && check-entry 21 ":method" "PUT"
+    && check-entry 22 ":scheme" "http"
+    && check-entry 23 ":scheme" "https"
+    && check-entry 24 ":status" "103"
+    && check-entry 25 ":status" "200"
+    && check-entry 26 ":status" "304"
+    && check-entry 27 ":status" "404"
+    && check-entry 28 ":status" "503"
+    && check-entry 29 "accept" "*/*"
+    && check-entry 30 "accept" "application/dns-message"
+    && check-entry 31 "accept-encoding" "gzip, deflate, br"
+    && check-entry 35 "access-control-allow-origin" "*"
+    && check-entry 36 "cache-control" "max-age=0"
+    && check-entry 41 "cache-control" "public, max-age=31536000"
+    && check-entry 42 "content-encoding" "br"
+    && check-entry 43 "content-encoding" "gzip"
+    && check-entry 45 "content-type" "application/javascript"
+    && check-entry 46 "content-type" "application/json"
+    && check-entry 47 "content-type" "application/x-www-form-urlencoded"
+    && check-entry 52 "content-type" "text/html; charset=utf-8"
+    && check-entry 53 "content-type" "text/plain"
+    && check-entry 54 "content-type" "text/plain;charset=utf-8"
+    && check-entry 56 "strict-transport-security" "max-age=31536000"
+    && check-entry 57 "strict-transport-security" "max-age=31536000; includesubdomains"
+    && check-entry 58 "strict-transport-security" "max-age=31536000; includesubdomains; preload"
+    && check-entry 61 "x-content-type-options" "nosniff"
+    && check-entry 62 "x-xss-protection" "1; mode=block"
+    && check-entry 63 ":status" "100"
+    && check-entry 71 ":status" "500"
+    && check-entry 72 "accept-language" ""
+    && check-entry 73 "access-control-allow-credentials" "FALSE"
+    && check-entry 74 "access-control-allow-credentials" "TRUE"
+    && check-entry 77 "access-control-allow-methods" "get, post, options"
+    && check-entry 83 "alt-svc" "clear"
+    && check-entry 84 "authorization" ""
+    && check-entry 85 "content-security-policy" "script-src 'none'; object-src 'none'; base-uri 'none'"
+    && check-entry 91 "purpose" "prefetch"
+    && check-entry 92 "server" ""
+    && check-entry 95 "user-agent" ""
+    && check-entry 97 "x-frame-options" "deny"
+    && check-entry 98 "x-frame-options" "sameorigin"
+    && not (qpack-static-is-valid 99)
+    && not (qpack-static-is-valid 255)
+    && qpack-static-is-sensitive 5
+    && qpack-static-is-sensitive 14
+    && qpack-static-is-sensitive 84
+    && not (qpack-static-is-sensitive 17)
+
+main: [IO, MVar] Int
+main =
+  let dma-u64 = engine-dma-alloc 4096 4096 in
+  if eq-u64 dma-u64 0 then 1
+  else
+    let nbuf = wrapping-u64-to-i64 dma-u64 in
+    let vbuf = wrapping-add-i64 nbuf 1024 in
+    let rc = (
+      if not spot-check-rfc9204-appendix-a then 2
+      else if not (check-known-roundtrip 0) then 3
+      else check-all-entries nbuf vbuf 0) in
+    let _ = engine-dma-free dma-u64 4096 in
+    rc

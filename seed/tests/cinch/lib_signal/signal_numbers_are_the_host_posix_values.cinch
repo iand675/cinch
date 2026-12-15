@@ -1,0 +1,21 @@
+
+
+import effect/signal
+
+check-none: Unit -> Int
+check-none u = if signal-number SigNone == 0 then 0 else 1
+
+check-hup: Unit -> Int
+check-hup u = if signal-number SigHup == 1 then 0 else 2
+
+check-int: Unit -> Int
+check-int u = if signal-number SigInt == 2 then 0 else 4
+
+check-kill: Unit -> Int
+check-kill u = if signal-number SigKill == 9 then 0 else 8
+
+check-term: Unit -> Int
+check-term u = if signal-number SigTerm == 15 then 0 else 16
+
+main: Unit -> Int
+main u = check-none () + check-hup () + check-int () + check-kill () + check-term ()

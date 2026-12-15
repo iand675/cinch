@@ -1,0 +1,36 @@
+-- expect: run 0
+-- The loop's own guard is the read's and the write's evidence.
+fill: Bytes -> Nat -> Unit
+fill b i =
+  if i < bytes-len b then
+    let u = bytes-set b i 7 in
+    fill b (i + 1)
+  else ()
+
+sum-from: Bytes -> Nat -> Nat -> Nat
+sum-from b i acc =
+  if i < bytes-len b then sum-from b (i + 1) (acc + bytes-get b i) else acc
+
+-- A recursion that carries its bound as its own obligation: `i` stops
+-- at the length, and `i /= bytes-len b` together with `i <= bytes-len
+-- b` gives `i < bytes-len b`.
+count-sevens: (i <= bytes-len b) => (b: Bytes) -> (i: Nat) -> Nat
+count-sevens b i =
+  if i == bytes-len b then 0
+  else if bytes-get b i == 7 then 1 + count-sevens b (i + 1)
+  else count-sevens b (i + 1)
+
+-- A decreasing index: `j` is one past the byte it reads.
+last-nonzero: (j <= bytes-len b) => (b: Bytes) -> (j: Nat) -> Nat
+last-nonzero b j =
+  if j == 0 then 0
+  else if bytes-get b (j - 1) /= 0 then j
+  else last-nonzero b (j - 1)
+
+main: Int
+main =
+  let b = bytes-new 4 in
+  let u = fill b 0 in
+  -- `bytes-new 4` gives `bytes-len b == 4`: index 3 needs no guard.
+  let v = bytes-set b 3 0 in
+  if sum-from b 0 0 == 21 && count-sevens b 0 == 3 && last-nonzero b (bytes-len b) == 3 then 0 else 1

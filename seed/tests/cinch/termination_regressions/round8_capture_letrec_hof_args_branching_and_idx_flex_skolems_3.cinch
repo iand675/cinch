@@ -1,0 +1,18 @@
+
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+signature Runner a
+  run-item: a -> (Unit -> Unit) -> Int
+
+data BadRunner | BadRunner0: BadRunner
+
+instance Runner_Bad: Runner BadRunner
+  run-item _ g = let _ = g () in 0
+
+apply-hof: forall a b (e: Row). (a -> [..e] b) -> a -> [..e] b
+apply-hof k x = k x
+
+main: [IO r] Int
+main = with-background (let _ = apply-hof (run-item BadRunner0) (\() -> spin ()) in ()) 0

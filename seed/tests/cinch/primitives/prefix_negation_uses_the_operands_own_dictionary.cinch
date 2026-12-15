@@ -1,0 +1,9 @@
+data Compass
+  | East: Compass
+  | West: Compass
+instance Neg_Compass: Neg Compass
+  negate x = case x of { East -> West; West -> East }
+opposite: forall a. (n: Neg a) => a -> a
+opposite x = -x
+main: Int
+main = case opposite East of { East -> 0; West -> 42 }

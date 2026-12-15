@@ -1,0 +1,3 @@
+
+  other: Nat -> Nat -> Nat -> Nat
+  other i j n = if j < n then upto (i + 1) n else 0

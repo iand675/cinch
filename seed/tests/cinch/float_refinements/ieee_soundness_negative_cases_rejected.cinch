@@ -1,0 +1,9 @@
+
+need-ge: (x >= y) => (x: F64) -> (y: F64) -> F64
+need-ge x y = x
+
+bad: F64 -> F64 -> F64
+bad x y = if flt-f64 x y then y else need-ge x y
+
+main: Int
+main = 0

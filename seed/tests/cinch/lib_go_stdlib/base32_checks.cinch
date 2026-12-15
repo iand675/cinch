@@ -1,0 +1,9 @@
+  base32-is: Base32Alphabet -> String -> Bytes -> Bool
+  base32-is alphabet s expected = case base32-decode alphabet s of
+    Err _ -> False
+    Ok b -> bytes-equal b expected
+
+  raw-is: Base32Alphabet -> String -> Bytes -> Bool
+  raw-is alphabet s expected = case base32-raw-decode alphabet s of
+    Err _ -> False
+    Ok b -> bytes-equal b expected

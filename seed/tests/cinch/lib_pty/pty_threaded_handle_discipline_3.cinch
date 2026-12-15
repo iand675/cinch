@@ -1,0 +1,4 @@
+  misuse: forall r. Pty %1 -> [IO r] Result PtyError Unit
+  misuse p = case pty-close p of
+    Err e -> Err e
+    Ok u -> pty-close p

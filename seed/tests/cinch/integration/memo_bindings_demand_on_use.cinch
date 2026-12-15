@@ -1,0 +1,4 @@
+
+main: Int
+main = if y * 2 == 42 then 0 else 1
+  where ~y = 20 + 1

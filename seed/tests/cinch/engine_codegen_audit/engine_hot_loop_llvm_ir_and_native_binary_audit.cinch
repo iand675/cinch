@@ -1,0 +1,56 @@
+
+
+import data/bool
+import data/bytes
+import data/list
+import data/machine
+import data/path
+import data/result
+import data/string
+import effect/fs
+import effect/test
+import engine/audit
+import relation/eq
+
+audit-native-for-host: Bytes -> Result BinaryAuditError BinaryAuditReport
+audit-native-for-host bin-bytes =
+  case audit-native-binary bin-bytes (engine-default-spill-budgets-for ArchX8664) of
+    Err e -> Err e
+    Ok probe ->
+      let budgets = engine-default-spill-budgets-for (bin-report-arch probe) in
+      audit-native-binary bin-bytes budgets
+
+run-all: forall r. [IO r] Int
+run-all =
+  case fs-read (path-from-string "{{ll_path}}") of
+    Err _ -> 20
+    Ok ir-bytes -> case fs-read (path-from-string "{{exe_path}}") of
+      Err _ -> 21
+      Ok bin-bytes ->
+        let ir-rep = audit-llvm-ir-default ir-bytes in
+        let _ = ioWrite (string-to-bytes (render-ir-audit-report ir-rep)) in
+        case audit-native-for-host bin-bytes of
+          Err e ->
+            let _ = ioWrite (string-to-bytes (string-concat "binary audit error: " (string-concat (binary-audit-error-message e) "\n"))) in
+            22
+          Ok bin-rep ->
+            let _ = ioWrite (string-to-bytes (render-binary-audit-report bin-rep)) in
+            let suite = (
+              Cons (TestCase "engine-llvm-ir-hot-loop-and-cold-path-audit" (\_ ->
+                Cons (assert "audited >= 16 modules" (ge-u64 (ir-report-audited-modules ir-rep) 16))
+                (Cons (assert "audited >= 150 hot IR fns" (ge-u64 (ir-report-audited-hot-fns ir-rep) 150))
+                (Cons (assert "total allocs == 0" (eq-u64 (ir-report-allocs ir-rep) 0))
+                (Cons (assert "total atomic_rc == 0" (eq-u64 (ir-report-atomic-rc ir-rep) 0))
+                (Cons (assert "total applies == 0" (eq-u64 (ir-report-applies ir-rep) 0))
+                (Cons (assert "total .shared defs in hot targets == 0" (eq-u64 (ir-report-shared-defs ir-rep) 0))
+                (Cons (assert "total .shared calls in hot targets == 0" (eq-u64 (ir-report-shared-calls ir-rep) 0))
+                  (ir-report-to-checks ir-rep)))))))))
+              (Cons (TestCase "engine-native-binary-zero-vector-spill-audit" (\_ ->
+                Cons (assert "total vector spills == 0" (eq-u64 (bin-report-total-vec-spills bin-rep) 0))
+                  (binary-report-to-checks bin-rep))) Nil)) in
+            let test-rep = run-suite suite in
+            let _ = ioWrite (string-to-bytes (render-report test-rep)) in
+            if report-ok test-rep then 0 else 1
+
+main: [IO r] Int
+main = run-all

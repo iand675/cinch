@@ -1,0 +1,38 @@
+
+data Tree
+  | Leaf: Tree
+  | Node: Tree -> Int -> Tree -> Tree
+
+grow: Int -> Int -> Tree
+grow lo hi = if lo > hi then Leaf else
+  let mid = (lo + hi) / 2 in Node (grow lo (mid - 1)) mid (grow (mid + 1) hi)
+
+total: Tree -> Int
+total t = case t of
+  Leaf -> 0
+  Node l v r -> total l + v + total r
+
+sweep: Tree -> Int -> Int -> Int
+sweep t k acc = if k == 0 then acc else sweep t (k - 1) (acc + total t)
+
+#[diverges]
+work: forall r. Tree -> [Async r, Cancel r] Result LoadError Int
+work t = withScope $ \s -> do
+  a <- spawn s (\() -> Ok (sweep t 10 0))
+  b <- spawn s (\() -> Ok (sweep t 20 0))
+  c <- spawn s (\() -> Ok (sweep t 30 0))
+  d <- spawn s (\() -> Ok (sweep t 40 0))
+  case joinAllOrCancel s a b c d of
+    Ok r -> case r of
+      (p, q, v, w) -> Ok (p + q + v + w)
+    Err e -> Err e
+
+#[diverges]
+rounds: forall r. Int -> Int -> [Async r, Cancel r] Int
+rounds k acc = if k == 0 then acc else case work (grow 1 2047) of
+  Ok n -> rounds (k - 1) (acc + n)
+  Err e -> 0 - 1
+
+#[diverges]
+main: [Async r, Cancel r] Int
+main = if rounds 4 0 == 4 * 100 * 2096128 then 0 else 1

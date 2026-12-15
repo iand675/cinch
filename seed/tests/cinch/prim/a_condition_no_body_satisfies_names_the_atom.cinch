@@ -1,0 +1,8 @@
+
+prim probe: U32 -> U32
+  unsafe asm {
+    windowsmarker
+  } when os windows
+
+main: Int
+main = 0

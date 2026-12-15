@@ -62,28 +62,7 @@ fn expect_ok(name: &str, main_src: &str) {
 fn signal_numbers_are_the_host_posix_values() {
     expect_ok(
         "numbers",
-        r#"
-
-import effect/signal
-
-check-none: Unit -> Int
-check-none u = if signal-number SigNone == 0 then 0 else 1
-
-check-hup: Unit -> Int
-check-hup u = if signal-number SigHup == 1 then 0 else 2
-
-check-int: Unit -> Int
-check-int u = if signal-number SigInt == 2 then 0 else 4
-
-check-kill: Unit -> Int
-check-kill u = if signal-number SigKill == 9 then 0 else 8
-
-check-term: Unit -> Int
-check-term u = if signal-number SigTerm == 15 then 0 else 16
-
-main: Unit -> Int
-main u = check-none () + check-hup () + check-int () + check-kill () + check-term ()
-"#,
+        common::cinch_corpus::source("lib_signal", "signal_numbers_are_the_host_posix_values"),
     );
 }
 
@@ -94,51 +73,7 @@ main u = check-none () + check-hup () + check-int () + check-kill () + check-ter
 fn signal_probe_succeeds_for_the_own_process_and_the_group() {
     expect_ok(
         "probe",
-        r#"
-
-import data/bytes
-import data/list
-import data/nat
-import data/path
-import effect/process
-import effect/signal
-
-is-digit: Nat -> Bool
-is-digit c = if c >= 48 then c <= 57 else False
-
-digits-nat: Bytes -> Nat -> Nat -> Nat
-digits-nat b i acc = case i >= bytes-len b of
-  True -> acc
-  False -> case is-digit (bytes-get b i) of
-    True -> digits-nat b (i + 1) (acc * 10 + (bytes-get b i % 16))
-    False -> acc
-
-#[diverges]
-self-pid: forall r. Path -> [IO r] Nat
-self-pid sh = case process-run (command sh (Cons "-c" (Cons "echo $PPID" Nil))) "" of
-  Err e -> 0
-  Ok p -> case p of
-    (code, out) -> digits-nat out 0 0
-
-probe-ok: forall r. I64 -> [IO r] Bool
-probe-ok pid = case signal-probe pid of
-  Ok u -> True
-  Err e -> False
-
--- The probe against `pid`, as the exit-code bit it contributes.
-probe-bit: forall r. Nat -> [IO r] Int
-probe-bit pid = case checked-nat-to-i64 pid of
-  Some p -> if probe-ok p then 0 else 2
-  None -> 2
-
-#[diverges]
-main: [IO r] Int
-main = let pid = self-pid (path-from-string "/bin/sh") in
-  let c1 = if pid > 0 then 0 else 1 in
-  let c2 = probe-bit pid in
-  let c3 = if probe-ok 0 then 0 else 4 in
-  c1 + c2 + c3
-"#,
+        common::cinch_corpus::source("lib_signal", "signal_probe_succeeds_for_the_own_process_and_the_group"),
     );
 }
 
@@ -150,28 +85,6 @@ main = let pid = self-pid (path-from-string "/bin/sh") in
 fn signal_send_reports_named_errors_for_absent_and_out_of_range_pids() {
     expect_ok(
         "errors",
-        r#"
-
-import effect/signal
-
-not-delivered: forall r. I64 -> [IO r] Bool
-not-delivered pid = case signal-send pid SigKill of
-  Ok u -> False
-  Err e -> case e of
-    SignalNotDelivered -> True
-    SignalInvalidNumber -> False
-
-invalid-number: forall r. I64 -> [IO r] Bool
-invalid-number pid = case signal-send pid SigInt of
-  Ok u -> False
-  Err e -> case e of
-    SignalInvalidNumber -> True
-    SignalNotDelivered -> False
-
-main: [IO r] Int
-main = let c1 = if not-delivered 2147483647 then 0 else 1 in
-  let c2 = if invalid-number 3000000000 then 0 else 2 in
-  c1 + c2
-"#,
+        common::cinch_corpus::source("lib_signal", "signal_send_reports_named_errors_for_absent_and_out_of_range_pids"),
     );
 }

@@ -1,0 +1,10 @@
+data Count
+  | Z: Count
+  | S: Count -> Count
+
+spec hidden: Count -> Count
+hidden Z = Z
+hidden (S n) = let f = hidden in f n
+
+main: Int
+main = 0

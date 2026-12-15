@@ -1,0 +1,16 @@
+
+module Decoder
+  #[diverges]
+  decode: forall region. Ref region Bytes -> U32 -> [Foreign Component] Result DecodeError Bytes
+  decode input limit = Raw.decode input limit
+
+module GlueProbe
+  #[diverges]
+  wrap: forall region. Ref region Bytes -> U32 -> [Foreign Component] Result BoundaryError Bytes
+  wrap input limit =
+    case Raw.decode input limit of
+      Err e -> Err (ForeignError e)
+      Ok bytes -> Ok bytes
+
+  main: Int
+  main = 0

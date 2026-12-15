@@ -1,0 +1,6 @@
+-- expect: refuse "region escape" "borrow"
+bad: forall region. Mut region Nat -> Ref region Nat
+bad m = borrow (copyOut m + 1)
+
+main: Int
+main = 0

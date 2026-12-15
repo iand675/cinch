@@ -1,0 +1,8 @@
+data Wrap a
+  | Wrap: a -> Wrap a
+unwrap: forall a. Wrap a -> a
+unwrap (Wrap item) = item
+rebuild: forall a. (value: Wrap a) -> Eq (Wrap (unwrap value)) value
+rebuild value = case value of Wrap item -> refl
+main: Int
+main = 42

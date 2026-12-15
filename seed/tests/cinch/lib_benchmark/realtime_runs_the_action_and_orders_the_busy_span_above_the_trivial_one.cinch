@@ -1,0 +1,21 @@
+
+import data/bytes
+import data/list
+import data/machine
+import data/nat
+import effect/benchmark
+import effect/clock
+
+spin: Nat -> Nat -> Nat
+spin n acc = if n == 0 then acc else spin (n - 1) (acc + 1)
+
+-- One byte whose value depends on the counter, so the accumulation
+-- cannot be discarded: the write consumes its result.
+one-byte: InRange 0 255 Nat -> Bytes
+one-byte v = bytes-from-list (Cons v Nil)
+
+main: [IO r] Int
+main = let triv = benchmark-realtime (\() -> ()) in
+  let busy = benchmark-realtime (\() ->
+    let v = spin 500000 0 in ioWrite (one-byte (65 + nat-rem v 10))) in
+  if duration-millis busy > duration-millis triv then 0 else 1

@@ -1,0 +1,11 @@
+stage family: Declarations
+stage family = quoteDecls where {
+  effect Poke where { poke: [Poke] Int };
+  answer: Int;
+  answer = handle poke () with (handler Poke where { return value -> value; poke _ resume k -> k 42 }) }
+generate do
+  emit (Syntax.renameDeclarations (sym-to-name 'answer) (sym-to-name 'first)
+    (Syntax.renameDeclarations (sym-to-name 'poke) (sym-to-name 'first-poke)
+      (Syntax.renameDeclarations (sym-to-name 'Poke) (sym-to-name 'FirstPoke) family)))
+main: Int
+main = first

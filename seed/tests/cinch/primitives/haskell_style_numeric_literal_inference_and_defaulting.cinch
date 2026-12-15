@@ -1,0 +1,24 @@
+
+main: Int
+main =
+  let _unused_int = identity 5
+      _unused_flt = identity 1.5
+      a = -5
+      b = wrapping-add-i32 a 12
+      c = 1.5
+      d = add-f32 c -0.25
+      e = 2.5
+      f = add-f64 e 0.5
+      negz = (-0.0: F32)
+      negz_bits = f32-bits negz
+      mixed = [1, 2.5, -0.5]
+      s = case mixed of
+        Cons x (Cons y (Cons z Nil)) -> add-f64 x (add-f64 y z)
+        _ -> 0.0
+  in if b == 7
+        && saturating-f32-to-i64 (mul-f32 d 4.0) == 5
+        && saturating-f64-to-i64 f == 3
+        && saturating-f64-to-i64 s == 3
+        && negz_bits == 0x80000000
+     then 0
+     else 1

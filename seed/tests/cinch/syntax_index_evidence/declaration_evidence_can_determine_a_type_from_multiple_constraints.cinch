@@ -1,0 +1,12 @@
+data Tagged (n: Nat)
+  | Tag: Int -> Tagged n
+signature OnlyInt a
+  witness: ()
+makeIndex: forall a. (eq: Eq a, specific: OnlyInt a) => Nat
+makeIndex = 40
+use: Tagged makeIndex -> Int
+use tag = case (tag: Tagged makeIndex) of { Tag value -> value }
+main: Int
+main = use (Tag 42)
+instance One: OnlyInt Int
+  witness = ()

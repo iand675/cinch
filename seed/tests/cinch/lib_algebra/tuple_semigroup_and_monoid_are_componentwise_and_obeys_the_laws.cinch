@@ -1,0 +1,34 @@
+
+  pByTag: Nat -> (List Nat, Ordering)
+  pByTag t = (listByTag t, ordByTag t)
+
+  pEq: (List Nat, Ordering) -> (List Nat, Ordering) -> Bool
+  pEq p q =
+    if eqListNat (pfst p) (pfst q) then eqOrd (psnd p) (psnd q) else False
+
+  assoc: Nat -> Bool
+  assoc n =
+    if n == 0 then True
+    else
+      let m = n - 1 in
+      let x = pByTag (m / 9) in
+      let y = pByTag ((m / 3) % 3) in
+      let z = pByTag (m % 3) in
+      if pEq ((x <> y) <> z) (x <> (y <> z)) then assoc m else False
+
+  units: Nat -> Bool
+  units n =
+    if n == 0 then True
+    else
+      let x = pByTag (n - 1) in
+      if pEq (mempty <> x) x then
+        if pEq (x <> mempty) x then units (n - 1) else False
+      else False
+
+  main: Int
+  main =
+    let c1 = assoc 27 in
+    let c2 = units 3 in
+    let c3 = eqListNat (pfst ((listByTag 1, LT) <> (listByTag 2, GT))) (listByTag 1 <> listByTag 2) in
+    let c4 = eqOrd (psnd ((listByTag 1, GT) <> (listByTag 2, LT))) GT in
+    if c1 then (if c2 then (if c3 then (if c4 then 0 else 4) else 3) else 2) else 1

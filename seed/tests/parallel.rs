@@ -17,18 +17,9 @@ use std::time::{Duration, Instant};
 const ARRAY_SOURCE: &str = include_str!("../prelude/data/array.cinch");
 
 /// Participant configuration is a pure source hint with the ordinary Unit result.
-const WORKERS_PROGRAM: &str = r#"-- | Configure participant budgets without changing program results.
--- | Forward a checked natural count directly to the scheduling hint.
-configure: Nat -> Unit
-configure count = parWorkers count
--- | Observe the ordinary Unit result after default, sequential and pooled budgets.
-main: Int
-main = case configure 0 of
-  () -> case configure 4611686018427387904 of
-    () -> case configure 1 of
-      () -> case configure 2 of
-        () -> 0
-"#;
+fn workers_program_src() -> &'static str {
+    common::cinch_corpus::source("parallel", "workers_program")
+}
 
 /// The Native and cooperative profiles use their matched existing runtime setter.
 #[test]
@@ -36,7 +27,7 @@ fn par_workers_has_a_pure_source_contract_and_matched_runtime_entries() {
     use cinch::check::StageMode;
     use cinch::core::{ArtifactProfile, TargetProfile};
     use cinch::driver::Mode;
-    let dir = project("parallel_workers_contract", WORKERS_PROGRAM);
+    let dir = project("parallel_workers_contract", workers_program_src());
     common::check(&dir, "Main.cinch").expect("Nat -> Unit participant configuration is pure source");
     for (profile, expected, forbidden) in [
         (TargetProfile::native(), "cinch_par_set_workers", "cinch_coop_par_set_workers"),
@@ -81,28 +72,7 @@ fn par_workers_refuses_wrong_arity_carrier_and_first_class_uses() {
 /// A matching display name does not turn local or qualified ordinary functions into intrinsics.
 #[test]
 fn par_workers_shadowing_preserves_local_and_defining_bindings() {
-    let source = r#"-- | An ordinary source function may use the same public spelling.
-module WorkerNames
-  export parWorkers
-  -- | Keep this two-argument function independent of scheduling configuration.
-  parWorkers: Nat -> Nat -> Nat
-  parWorkers first second = first
--- | Qualified and local bindings keep their checked defining identities.
-module main
-  import WorkerNames as Local
-  -- | A local function parameter remains an ordinary first-class function.
-  apply: (Nat -> Nat) -> Nat
-  apply parWorkers = parWorkers 3
-  -- | A qualified ordinary function retains its two checked arguments.
-  qualified: Nat
-  qualified = Local/parWorkers 7 8
-  -- | A local parameter retains its ordinary function result.
-  local: Nat
-  local = apply (\count -> count)
-  -- | Both uses observe their ordinary source function contracts.
-  main: Int
-  main = 0
-"#;
+    let source = common::cinch_corpus::source("parallel", "par_workers_shadowing_preserves_local_and_defining_bindings");
     let dir = project("parallel_workers_shadowing", source);
     common::check(&dir, "Main.cinch").expect("ordinary source names retain their arity and first-class contract");
     common::cleanup(&dir);
@@ -114,28 +84,7 @@ fn par_workers_runs_with_checked_count_ownership() {
     use cinch::check::StageMode;
     use cinch::core::TargetProfile;
     use cinch::driver::Mode;
-    let source = r#"-- | Configure a freshly allocated count obtained from a runtime argument.
-import data/bytes
-import data/list
-import data/nat
-import data/result
-import data/string
-import effect/process (process-args)
--- | Pass the actual counted natural through the checked participant bridge.
-configure: Nat -> Unit
-configure count = parWorkers count
--- | Force runtime addition above the immediate range before resetting the budget.
-main: [IO r] Int
-main = case process-args () of
-  Err error -> 1
-  Ok arguments -> case arguments of
-    Cons input Nil ->
-      let count = bytes-len (string-to-bytes input) + 18446744073709551616 in
-      case configure count of
-        () -> case configure 1 of
-          () -> 0
-    other -> 2
-"#;
+    let source = common::cinch_corpus::source("parallel", "par_workers_runs_with_checked_count_ownership");
     let directory = project("parallel_workers_owned_count", source);
     let executable = directory.join("workers");
     let profile = TargetProfile { reclaim: true, rc_debug: true, ..TargetProfile::native() };
@@ -242,72 +191,13 @@ fn expect_err(name: &str, source: &str, needle: &str) {
 /// disagreement) and whose exit code is 0 when every check agreed. It covers
 /// all three primitives on a large input, so one run is a determinism
 /// witness for the family.
-const CHECKED_PROGRAM: &str = r#"
-import data/array
-import data/list
-import data/nat
-import data/option
-import data/bytes
-
-build: Nat -> Nat -> List Nat
-build i n = if i < n then Cons i (build (i + 1) n) else Nil
-
-sum-nats: List Nat -> Nat
-sum-nats xs = foldr (\x acc -> x + acc) 0 xs
-
-triple: List Nat -> List Nat
-triple xs = parMap (\x -> x * 3) xs
-
-reference: List Nat -> List Nat
-reference xs = map (\x -> x * 3) xs
-
-squares: Nat -> Array Nat
-squares n = parTabulate n (\i -> i * i)
-
-sequential-squares: Nat -> Array Nat
-sequential-squares n = array-tabulate n (\i -> i * i)
-
-array-sum: Array Nat -> Nat -> Nat -> Nat
-array-sum a i n = if i < n then case array-get a i of
-    Some x -> x + array-sum a (i + 1) n
-    None -> 0
-  else 0
-
-fib: Nat -> Nat
-fib n = if n < 2 then n
-  else if n < 8 then fib (n - 1) + fib (n - 2)
-  else case parBoth (\() -> fib (n - 1)) (\() -> fib (n - 2)) of
-    (a, b) -> a + b
-
-fib-sequential: Nat -> Nat
-fib-sequential n = if n < 2 then n else fib-sequential (n - 1) + fib-sequential (n - 2)
-
-fill: InRange 0 255 Nat -> Bytes
-fill v = let b = bytes-new 1 in case bytes-set b 0 v of
-  _ -> b
-
-put: forall r. InRange 0 255 Nat -> [IO r] Unit
-put v = ioWrite (fill v)
-
-check: forall r. Bool -> [IO r] Unit
-check ok = if ok then put 65 else put 66
-
-main: [IO r, Diverge] Int
-main u = let xs = build 0 100000
-  in case parBoth (\() -> sum-nats (triple xs)) (\() -> sum-nats (reference xs)) of
-    (parallel, sequential) ->
-      case check (parallel == sequential) of
-        _ -> case parBoth (\() -> array-sum (squares 50000) 0 50000)
-                          (\() -> array-sum (sequential-squares 50000) 0 50000) of
-          (tabulated, linear) ->
-            case check (tabulated == linear) of
-              _ -> case check (fib 24 == fib-sequential 24) of
-                _ -> 0
-"#;
+fn checked_program_src() -> &'static str {
+    common::cinch_corpus::source("parallel", "checked_program")
+}
 
 #[test]
 fn the_checksum_is_identical_at_every_worker_count() {
-    let (dir, exe) = build("parallel_determinism", CHECKED_PROGRAM);
+    let (dir, exe) = build("parallel_determinism", checked_program_src());
     let mut seen: Option<String> = None;
     for n in [1u32, 2, 4, 8, 16] {
         let out = run(&exe, Some(n));
@@ -332,24 +222,7 @@ fn par_map_over_a_hundred_thousand_elements_equals_map() {
     // reference computed beside it.
     expect_ok(
         "parallel_map_large",
-        r#"
-import data/array
-import data/list
-import data/nat
-
-build: Nat -> Nat -> List Nat
-build i n = if i < n then Cons (i * i) (build (i + 1) n) else Nil
-
-sum-nats: List Nat -> Nat
-sum-nats xs = foldr (\x acc -> x + acc) 0 xs
-
-main: Int
-main =
-  let xs = build 0 100000
-  in if sum-nats (parMap (\x -> x + 7) xs) == sum-nats (map (\x -> x + 7) xs)
-    then 0
-    else 1
-"#,
+        common::cinch_corpus::source("parallel", "par_map_over_a_hundred_thousand_elements_equals_map"),
         0,
     );
 }
@@ -358,22 +231,7 @@ main =
 fn nested_par_both_fibonacci_agrees_with_the_sequential_reading() {
     expect_ok(
         "parallel_fib",
-        r#"
-import data/array
-import data/nat
-
-fib: Nat -> Nat
-fib n = if n < 2 then n
-  else if n < 8 then fib (n - 1) + fib (n - 2)
-  else case parBoth (\() -> fib (n - 1)) (\() -> fib (n - 2)) of
-    (a, b) -> a + b
-
-fib-sequential: Nat -> Nat
-fib-sequential n = if n < 2 then n else fib-sequential (n - 1) + fib-sequential (n - 2)
-
-main: Int
-main = if fib 24 == fib-sequential 24 then 0 else 1
-"#,
+        common::cinch_corpus::source("parallel", "nested_par_both_fibonacci_agrees_with_the_sequential_reading"),
         0,
     );
 }
@@ -382,22 +240,7 @@ main = if fib 24 == fib-sequential 24 then 0 else 1
 fn par_tabulate_returns_its_indices_in_order() {
     expect_ok(
         "parallel_tabulate",
-        r#"
-import data/array
-import data/nat
-import data/option
-
-total: Array Nat -> Nat -> Nat -> Nat
-total a i n = if i < n then case array-get a i of
-    Some x -> x + total a (i + 1) n
-    None -> 0
-  else 0
-
-main: Int
-main =
-  let a = parTabulate 5 (\i -> i * i)
-  in if nat-to-int (total a 0 (array-length a)) == 30 then 0 else 1
-"#,
+        common::cinch_corpus::source("parallel", "par_tabulate_returns_its_indices_in_order"),
         0,
     );
 }
@@ -409,19 +252,7 @@ main =
 fn a_diverging_branch_is_admitted_beside_a_total_one() {
     let dir = project(
         "parallel_diverge",
-        r#"
-import data/array
-import data/nat
-
-#[diverges]
-spin: Nat
-spin u = spin u
-
-#[diverges]
-main: Int
-main u = case parBoth (\() -> spin ()) (\() -> nat-to-int 1) of
-  (a, b) -> nat-to-int a + b
-"#,
+        common::cinch_corpus::source("parallel", "a_diverging_branch_is_admitted_beside_a_total_one"),
     );
     // It checks; it would not terminate, so it is never built or run.
     let checked = common::check(&dir, "Main.cinch");
@@ -442,7 +273,7 @@ fn the_cooperative_profile_selects_the_sequential_entries() {
     use cinch::core::{ArtifactProfile, TargetProfile};
     use cinch::driver::Mode;
     let profile = TargetProfile::wasm32(ArtifactProfile::CoreWasm);
-    let dir = project("parallel_coop", CHECKED_PROGRAM);
+    let dir = project("parallel_coop", checked_program_src());
     let ir_path = dir.join("program.ll");
     common::drive_with_profile(
         Mode::EmitIr,
@@ -493,20 +324,7 @@ fn the_cooperative_profile_selects_the_sequential_entries() {
 fn an_io_operation_in_a_callback_is_rejected() {
     expect_err(
         "parallel-io-callback",
-        r#"
-import data/array
-import data/bytes
-
-ignore: Unit -> Unit
-ignore u = u
-
-bad: forall r. Bytes -> [IO r] Int
-bad b = case parBoth (\() -> ignore (ioWrite b)) (\() -> 1) of
-  (x, y) -> 0
-
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("parallel", "an_io_operation_in_a_callback_is_rejected"),
         "a parBoth callback may perform only the parallel-safe row",
     );
 }
@@ -515,20 +333,7 @@ main = 0
 fn a_mut_borrow_capture_is_rejected() {
     expect_err(
         "parallel-mut-capture",
-        r#"
-import data/array
-import data/nat
-
-readMut: forall g. Mut g Nat -> Nat
-readMut m = copyOut m
-
-bad: forall g. Mut g Nat -> Int
-bad m = case parBoth (\() -> readMut m) (\() -> 1) of
-  (x, y) -> 0
-
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("parallel", "a_mut_borrow_capture_is_rejected"),
         "an exclusive `Mut` borrow cannot enter a parallel callback",
     );
 }
@@ -537,17 +342,7 @@ main = 0
 fn an_untransferred_bytes_capture_is_rejected() {
     expect_err(
         "parallel-bytes-capture",
-        r#"
-import data/array
-import data/bytes
-
-bad: Bytes -> Int
-bad b = case parBoth (\() -> bytes-len b) (\() -> 1) of
-  (x, y) -> 0
-
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("parallel", "an_untransferred_bytes_capture_is_rejected"),
         "a parallel capture must be Share",
     );
 }
@@ -556,17 +351,7 @@ main = 0
 fn a_memo_cell_capture_is_rejected() {
     expect_err(
         "parallel-memo-capture",
-        r#"
-import data/array
-import data/bytes
-
-bad: Unit -> Int
-bad u = let ~y = bytes-len (bytes-new 2) in case parBoth (\() -> copyOut (demand y)) (\() -> 1) of
-  (a, b) -> 0
-
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("parallel", "a_memo_cell_capture_is_rejected"),
         "a parBoth callback may perform only the parallel-safe row",
     );
 }
@@ -575,17 +360,7 @@ main = 0
 fn a_linear_capture_in_a_par_map_callback_is_rejected() {
     expect_err(
         "parallel-linear-map-capture",
-        r#"
-import data/array
-import data/bytes
-
-bad: Bytes %1 -> List Nat -> Int
-bad b xs = case parMap (\x -> bytes-len b + x) xs of
-  _ -> 0
-
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("parallel", "a_linear_capture_in_a_par_map_callback_is_rejected"),
         "a parMap callback runs once per index, so b cannot move into it",
     );
 }
@@ -594,18 +369,7 @@ main = 0
 fn a_linear_capture_may_move_into_one_par_both_branch() {
     expect_ok(
         "parallel-linear-move",
-        r#"
-import data/array
-import data/bytes
-import data/nat
-
-one: Bytes %1 -> Int
-one b = case parBoth (\() -> nat-to-int (bytes-len b)) (\() -> 0) of
-  (a, c) -> a + c
-
-main: Int
-main = if one (bytes-new 3) == 3 then 0 else 1
-"#,
+        common::cinch_corpus::source("parallel", "a_linear_capture_may_move_into_one_par_both_branch"),
         0,
     );
 }
@@ -614,17 +378,7 @@ main = if one (bytes-new 3) == 3 then 0 else 1
 fn a_linear_capture_in_both_par_both_branches_is_rejected() {
     expect_err(
         "parallel-linear-both",
-        r#"
-import data/array
-import data/bytes
-
-bad: Bytes %1 -> Int
-bad b = case parBoth (\() -> bytes-len b) (\() -> bytes-len b) of
-  (a, c) -> 0
-
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("parallel", "a_linear_capture_in_both_par_both_branches_is_rejected"),
         "used 2 time(s)",
     );
 }
@@ -633,17 +387,7 @@ main = 0
 fn a_function_parameter_callback_is_rejected() {
     expect_err(
         "parallel-function-parameter",
-        r#"
-import data/array
-import data/nat
-
-bad: (Nat -> Nat) -> Int
-bad f = case parTabulate 4 f of
-  _ -> 0
-
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("parallel", "a_function_parameter_callback_is_rejected"),
         "is a function-typed binding whose captures are unknown",
     );
 }
@@ -652,15 +396,7 @@ main = 0
 fn the_builtins_are_not_first_class_values() {
     expect_err(
         "parallel-first-class",
-        r#"
-import data/array
-
-alias: forall a b. (a -> b) -> List a -> List b
-alias = parMap
-
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("parallel", "the_builtins_are_not_first_class_values"),
         "parMap must be applied directly to check its parallel callback",
     );
 }
@@ -693,19 +429,7 @@ main = 0
 fn an_array_of_a_shareable_element_is_a_shareable_capture() {
     expect_ok(
         "parallel-share-array-capture",
-        r#"
-import data/array
-import data/nat
-
-total: Array Nat -> Nat
-total a = array-length a
-
-table: Array Nat -> Nat
-table a = array-length (parTabulate 1 (\i -> total a))
-
-main: Int
-main = if table (array-replicate 3 7) == 1 then 0 else 1
-"#,
+        common::cinch_corpus::source("parallel", "an_array_of_a_shareable_element_is_a_shareable_capture"),
         0,
     );
 }
@@ -716,22 +440,7 @@ main = if table (array-replicate 3 7) == 1 then 0 else 1
 fn a_declared_type_holding_an_array_is_a_shareable_capture() {
     expect_ok(
         "parallel-share-array-field",
-        r#"
-import data/array
-import data/nat
-
-data Held
-  | Held: Array Nat -> Held
-
-width: Held -> Nat
-width h = 1
-
-table: Held -> Nat
-table h = array-length (parTabulate 1 (\i -> width h))
-
-main: Int
-main = if table (Held (array-replicate 2 5)) == 1 then 0 else 1
-"#,
+        common::cinch_corpus::source("parallel", "a_declared_type_holding_an_array_is_a_shareable_capture"),
         0,
     );
 }
@@ -744,19 +453,7 @@ main = if table (Held (array-replicate 2 5)) == 1 then 0 else 1
 fn a_par_map_over_bytes_elements_is_rejected() {
     expect_err(
         "parallel-share-element-bytes",
-        r#"
-import data/array
-import data/bytes
-
-keep: Bytes -> Bytes
-keep b = b
-
-bad: List Bytes -> List Bytes
-bad xs = parMap (\b -> keep b) xs
-
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("parallel", "a_par_map_over_bytes_elements_is_rejected"),
         "parMap's element type must be Share",
     );
 }
@@ -771,49 +468,14 @@ main = 0
 fn a_string_and_sym_capture_are_admitted() {
     expect_ok(
         "parallel-share-string-sym-capture",
-        r#"
-import data/array
-import data/nat
-import data/string (String, string-length)
-import data/symbol (intern)
-
-table: String -> Symbol -> Nat
-table s k = array-length (parTabulate 4 (\i -> string-length s + (if k == intern "ok" then i else 0)))
-
-main: Int
-main = if table "hello" (intern "ok") == 4 then 0 else 1
-"#,
+        common::cinch_corpus::source("parallel", "a_string_and_sym_capture_are_admitted"),
         0,
     );
 }
 
 #[test]
 fn a_par_map_over_string_elements_is_admitted() {
-    let source = r#"
-import data/array
-import data/bytes
-import data/list
-import data/nat
-import data/string (String, string-concat, string-length, string-to-bytes)
-
-tag: String -> String -> String
-tag prefix s = string-concat prefix s
-
-sum-lens: List String -> Nat
-sum-lens xs = case xs of
-  Nil -> 0
-  Cons s rest -> string-length s + sum-lens rest
-
-#[diverges]
-main: [IO r] Int
-main = let xs = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta"] in
-  let prefix = "p:" in
-  let mapped = parMap (\s -> tag prefix s) xs in
-  let expected = map (\s -> tag prefix s) xs in
-  let ok = sum-lens mapped == sum-lens expected in
-  case ioWrite (string-to-bytes (if ok then "OK" else "BAD")) of
-    _ -> 0
-"#;
+    let source = common::cinch_corpus::source("parallel", "a_par_map_over_string_elements_is_admitted");
     let (dir, exe) = build("parallel-share-element-string", source);
     for workers in [1, 2, 4] {
         let out = run(&exe, Some(workers));
@@ -832,20 +494,7 @@ main = let xs = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta"] in
 fn an_array_of_bytes_is_not_a_shareable_capture() {
     expect_err(
         "parallel-share-array-bytes",
-        r#"
-import data/array
-import data/bytes
-import data/nat
-
-total: Array Bytes -> Nat
-total a = array-length a
-
-bad: Array Bytes -> Nat
-bad a = array-length (parTabulate 1 (\i -> total a))
-
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("parallel", "an_array_of_bytes_is_not_a_shareable_capture"),
         "a parallel capture must be Share",
     );
 }
@@ -854,17 +503,7 @@ main = 0
 fn a_rigid_row_callback_is_rejected() {
     expect_err(
         "parallel-rigid-row",
-        r#"
-import data/array
-import data/nat
-
-polymorphic: forall e. ( [..e] Nat) -> Int
-polymorphic f = case parBoth f (\() -> 2) of
-  (a, b) -> 0
-
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("parallel", "a_rigid_row_callback_is_rejected"),
         "whose tail is a rigid row variable",
     );
 }
@@ -877,36 +516,7 @@ main = 0
 fn par_tabulate_over_sixty_four_expensive_items_scales() {
     let (dir, exe) = build(
         "parallel_scaling",
-        r#"
-import data/array
-import data/nat
-import data/machine
-import data/option
-
--- A pure, allocation-free unit of work: U64 arithmetic so the loop
--- measures the arithmetic and not the allocator.
-burn: U64 -> U64 -> U64 -> U64
-burn i acc n =
-  if lt-u64 i n
-  then burn (wrapping-add-u64 i 1) (bit-xor-u64 (wrapping-add-u64 acc i) i) n
-  else acc
-
--- One unit of work per index: the loop is the measurement, and every
--- index does the same amount of it.
-item: Nat -> U64
-item i = burn (0: U64) (1: U64) 2000000
-
-total: Array U64 -> Nat -> Nat -> U64
-total a i n = if i < n then case array-get a i of
-    Some x -> wrapping-add-u64 x (total a (i + 1) n)
-    None -> (0: U64)
-  else (0: U64)
-
-main: Int
-main =
-  let a = parTabulate 64 item
-  in if lt-u64 (0: U64) (total a 0 (array-length a)) then 0 else 1
-"#,
+        common::cinch_corpus::source("parallel", "par_tabulate_over_sixty_four_expensive_items_scales"),
     );
     // Three repetitions per count, reported as the minimum: the host also
     // runs other work, so a single reading is noisy by a factor of two.
@@ -959,28 +569,11 @@ fn an_imported_adt_field_is_a_shareable_capture() {
             ("data/array.cinch", ARRAY_SOURCE),
             (
                 "Lib.cinch",
-                r#"
-data Span
-  | Span: Nat -> Span
-data Node
-  | Leaf: Span -> Node
-"#,
+                common::cinch_corpus::source("parallel", "an_imported_adt_field_is_a_shareable_capture"),
             ),
             (
                 "Main.cinch",
-                r#"
-import data/array
-import Lib (Node)
-
-width: Node -> Nat
-width n = 1
-
-table: Node -> Nat
-table n = array-length (parTabulate 1 (\i -> width n))
-
-main: Int
-main = 0
-"#,
+                common::cinch_corpus::source("parallel", "an_imported_adt_field_is_a_shareable_capture_2"),
             ),
         ],
     );
@@ -1021,26 +614,11 @@ fn the_bootstrap_refusal_names_the_unreadable_type() {
             ("data/array.cinch", ARRAY_SOURCE),
             (
                 "Lib.cinch",
-                r#"
-data Sealed
-  | MkSealed: Bytes -> Sealed
-"#,
+                common::cinch_corpus::source("parallel", "the_bootstrap_refusal_names_the_unreadable_type"),
             ),
             (
                 "Main.cinch",
-                r#"
-import data/array
-import Lib (Sealed)
-
-width: Sealed -> Nat
-width s = 1
-
-table: Sealed -> Nat
-table s = array-length (parTabulate 1 (\i -> width s))
-
-main: Int
-main = 0
-"#,
+                common::cinch_corpus::source("parallel", "the_bootstrap_refusal_names_the_unreadable_type_2"),
             ),
         ],
     );
@@ -1068,10 +646,7 @@ main = 0
 fn the_host_instance_sets_the_participant_budget() {
     expect_ok(
         "parallel_workers",
-        r#"
-main: Int
-main = case parWorkers 4 of _ -> 0
-"#,
+        common::cinch_corpus::source("parallel", "the_host_instance_sets_the_participant_budget"),
         0,
     );
 }
@@ -1080,16 +655,7 @@ main = case parWorkers 4 of _ -> 0
 fn the_host_instance_runs_both_branches() {
     expect_ok(
         "parallel_host_both",
-        r#"
-import data/nat
-
-pair: (Nat, Nat)
-pair = parBoth (\() -> 1) (\() -> 2)
-
-main: Int
-main = case pair of
-  (a, b) -> if nat-to-int (a + b) == 3 then 0 else 1
-"#,
+        common::cinch_corpus::source("parallel", "the_host_instance_runs_both_branches"),
         0,
     );
 }
@@ -1103,20 +669,7 @@ main = case pair of
 fn a_parallel_fold_over_a_list_agrees_with_the_sequential_reading() {
     expect_ok(
         "parallel_list_fold",
-        r#"
-import data/nat
-import data/list
-
-sumTree: List Nat -> Nat
-sumTree xs = case xs of
-  Nil -> 0
-  Cons a Nil -> a
-  Cons a rest -> case parBoth (\() -> a) (\() -> sumTree rest) of
-    (x, y) -> x + y
-
-main: Int
-main = if nat-to-int (sumTree (Cons 1 (Cons 2 (Cons 3 Nil)))) == 6 then 0 else 1
-"#,
+        common::cinch_corpus::source("parallel", "a_parallel_fold_over_a_list_agrees_with_the_sequential_reading"),
         0,
     );
 }
@@ -1126,25 +679,7 @@ main = if nat-to-int (sumTree (Cons 1 (Cons 2 (Cons 3 Nil)))) == 6 then 0 else 1
 fn par_tabulate_keeps_a_counted_capture_alive_for_every_invocation() {
     expect_ok(
         "parallel_repeated_counted_capture",
-        r#"-- | Exercise repeated callbacks with a separately allocated list owner.
-import data/array
-import data/list
-import data/nat
--- | Keep construction outside the callback and prevent static list expansion.
-#[noinline]
-descending: Nat -> List Nat
-descending count = if count > 0 then Cons (count - 1) (descending (count - 1)) else Nil
--- | Read the captured owner on each callback invocation.
-sum-nats: List Nat -> Nat
-sum-nats values = case values of
-  Nil -> 0
-  Cons first rest -> first + sum-nats rest
--- | Observe all callback outputs after the runtime has completed its work.
-main: Int
-main = let captured = descending 512 in
-  let output = parTabulate 64 (\index -> sum-nats captured + index) in
-  if nat-to-int (sum-nats (array-to-list output)) == 8374240 then 0 else 1
-"#,
+        common::cinch_corpus::source("parallel", "par_tabulate_keeps_a_counted_capture_alive_for_every_invocation"),
         0,
     );
 }

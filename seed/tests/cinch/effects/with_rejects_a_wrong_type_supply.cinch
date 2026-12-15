@@ -1,0 +1,6 @@
+
+act: (io: Runtime r) => Unit -> Int
+act u = 7
+
+main: Int
+main = with (io = 3) in act ()

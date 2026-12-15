@@ -1,0 +1,4 @@
+
+f: Bool -> Nat
+f True = 1
+f False = 0

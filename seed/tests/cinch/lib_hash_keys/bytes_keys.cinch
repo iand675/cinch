@@ -1,0 +1,121 @@
+
+import data/hash
+import data/hash-map
+import data/bytes
+
+hlookup-is: Bytes -> Nat -> HashMap Bytes Nat -> Bool
+hlookup-is k v m = case hash-map-lookup k m of
+  None -> False
+  Some w -> w == v
+
+hlookup-absent: Bytes -> HashMap Bytes Nat -> Bool
+hlookup-absent k m = case hash-map-lookup k m of
+  None -> True
+  Some _ -> False
+
+-- The key's middle byte is the index's residue (the index stays below
+-- 256 here, so it is the index itself).
+key-a: Nat -> Bytes
+key-a i = bytes-from-list (Cons 7 (Cons (nat-rem i 256) (Cons 1 Nil)))
+
+key-b: Nat -> Bytes
+key-b i = bytes-from-list (Cons 7 (Cons (nat-rem i 256) (Cons 2 Nil)))
+
+-- Two byte slices that share one digest, through a key type declared
+-- here: its carrier is a `Bytes`, its `Eq` is byte equality and its
+-- `Hash` is the constant 0. The shipped byte digest is FNV-1a over the
+-- bytes, a 64-bit fold with no pair a program can make collide, so the
+-- collision fixture comes from this type; the property under test is
+-- the bucket scan, not the digest's internals.
+data Coll
+  | MkColl: Bytes -> Coll
+
+coll-bytes: Coll -> Bytes
+coll-bytes c = case c of
+  MkColl b -> b
+
+instance Eq-Coll: Eq Coll
+  (==) x y = coll-bytes x == coll-bytes y
+  (/=) x y = coll-bytes x /= coll-bytes y
+
+instance Hash-Coll: Hash Coll
+  hash c = 0
+
+coll-a: Coll
+coll-a = MkColl (bytes-from-list (Cons 0 (Cons 31 Nil)))
+
+coll-b: Coll
+coll-b = MkColl (bytes-from-list (Cons 1 (Cons 0 Nil)))
+
+add-pair: Nat -> HashMap Bytes Nat -> HashMap Bytes Nat
+add-pair i m = hash-map-insert (key-b i) (100 + i) (hash-map-insert (key-a i) i m)
+
+build: Nat -> HashMap Bytes Nat -> HashMap Bytes Nat
+build n m = if n == 0 then m else build (n - 1) (add-pair (n - 1) m)
+
+table: HashMap Bytes Nat
+table = build 8 hash-map-empty
+
+lookups-ok: Nat -> Nat -> HashMap Bytes Nat -> Bool
+lookups-ok i n m =
+  if i >= n then True
+  else if hlookup-is (key-a i) i m && hlookup-is (key-b i) (100 + i) m then lookups-ok (i + 1) n m
+  else False
+
+member-nat: Nat -> List Nat -> Bool
+member-nat x xs = case xs of
+  Nil -> False
+  Cons y ys -> if x == y then True else member-nat x ys
+
+digests-distinct: List Nat -> Bool
+digests-distinct xs = case xs of
+  Nil -> True
+  Cons x rest -> if member-nat x rest then False else digests-distinct rest
+
+digests-from: Nat -> Nat -> List Nat
+digests-from i n =
+  if i >= n then Nil
+  else Cons (hash (key-a i)) (Cons (hash (key-b i)) (digests-from (i + 1) n))
+
+overwritten: HashMap Bytes Nat
+overwritten = hash-map-insert (key-a 2) 222 table
+
+coll-table: HashMap Coll Nat
+coll-table = hash-map-insert coll-b 200 (hash-map-insert coll-a 100 hash-map-empty)
+
+chlookup-is: Coll -> Nat -> HashMap Coll Nat -> Bool
+chlookup-is k v m = case hash-map-lookup k m of
+  None -> False
+  Some w -> w == v
+
+chlookup-absent: Coll -> HashMap Coll Nat -> Bool
+chlookup-absent k m = case hash-map-lookup k m of
+  None -> True
+  Some _ -> False
+
+check1: Int
+check1 = if hash coll-a == hash coll-b then 0 else 1
+
+check2: Int
+check2 = if hash-map-size table == 16 then 0 else 2
+
+check3: Int
+check3 = if lookups-ok 0 8 table then 0 else 4
+
+check4: Int
+check4 = if hash (key-a 5) /= hash (key-b 5) && hlookup-is (key-a 5) 5 table && hlookup-is (key-b 5) 105 table then 0 else 8
+
+check5: Int
+check5 = if digests-distinct (digests-from 0 8) then 0 else 16
+
+check6: Int
+check6 = if hlookup-is (key-a 2) 222 overwritten && hash-map-size overwritten == 16 && hlookup-is (key-a 2) 2 table then 0 else 32
+
+check7: Int
+check7 = if hlookup-absent (key-a 99) table && hlookup-absent (bytes-from-list (Cons 42 Nil)) table && hlookup-absent (bytes-new 0) table then 0 else 64
+
+check8: Int
+check8 = if chlookup-is coll-a 100 coll-table && chlookup-is coll-b 200 coll-table && hash-map-size coll-table == 2 && chlookup-absent coll-a (hash-map-delete coll-a coll-table) && chlookup-is coll-b 200 (hash-map-delete coll-a coll-table) then 0 else 128
+
+main: Int
+main = check1 + check2 + check3 + check4 + check5 + check6 + check7 + check8

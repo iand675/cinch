@@ -1,0 +1,5 @@
+
+forge: (r: Nat) -> Nat -> {{text}}
+forge r value = value
+main: Int
+main = 0

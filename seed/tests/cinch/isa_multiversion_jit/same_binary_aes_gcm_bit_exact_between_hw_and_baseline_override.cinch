@@ -1,0 +1,54 @@
+import net/tls/fast
+import crypto/tls (TlsAes128GcmSha256)
+import data/bytes (bytes-from-list)
+import data/machine
+import data/nat
+import data/string (string-concat, string-to-bytes)
+import prim/atomic
+import text/show (nat-to-string)
+import engine/types (engine-dma-alloc, engine-dma-free)
+
+u64-to-nat-local: U64 -> Nat
+u64-to-nat-local x =
+  let hi = u32-to-nat (wrapping-u64-to-u32 (wrapping-shr-u64 x 32)) in
+  let lo = u32-to-nat (wrapping-u64-to-u32 x) in
+  hi * 4294967296 + lo
+
+fill-pattern: I64 -> U32 -> U32 -> [MVar] Unit
+fill-pattern addr i len =
+  if ge-u32 i len then ()
+  else
+    let v = wrapping-u64-to-u8 (wrapping-add-u64 (wrapping-mul-u64 (bit-and-u64 (wrapping-add-u64 17 (u32-to-u64 i)) 255) 31) 7) in
+    let _ = raw-store-u8 (wrapping-add-i64 addr (u32-to-i64 i)) v in
+    fill-pattern addr (wrapping-add-u32 i 1) len
+
+fnv-raw: I64 -> U32 -> U32 -> U64 -> [MVar] U64
+fnv-raw addr i len acc =
+  if ge-u32 i len then acc
+  else
+    let b = u8-to-u64 (raw-load-u8 (wrapping-add-i64 addr (u32-to-i64 i))) in
+    let h = wrapping-mul-u64 (bit-xor-u64 acc b) 1099511628211 in
+    fnv-raw addr (wrapping-add-u32 i 1) len h
+
+run-gcm: forall r. [IO r, IO, MVar] Int
+run-gcm =
+  let key-bytes = bytes-from-list [1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16] in
+  let iv-bytes = bytes-from-list [21,22,23,24,25,26,27,28,29,30,31,32] in
+  let k = tls-aead-key-new TlsAes128GcmSha256 key-bytes iv-bytes in
+  let dma = engine-dma-alloc 8192 4096 in
+  let aad = wrapping-u64-to-i64 dma in
+  let buf = wrapping-add-i64 aad 256 in
+  let _ = fill-pattern aad 0 13 in
+  let _ = fill-pattern buf 0 4096 in
+  let h-orig = fnv-raw buf 0 4096 14695981039346656037 in
+  let ok-seal = tls-fast-aes128-gcm-seal-in-place k 42 buf 4096 aad 13 in
+  let h-ct = fnv-raw buf 0 4112 14695981039346656037 in
+  let ok-open = tls-fast-aes128-gcm-open-in-place k 42 buf 4096 aad 13 in
+  let h-dec = fnv-raw buf 0 4096 14695981039346656037 in
+  let _ = engine-dma-free dma 8192 in
+  let _ = tls-aead-key-destroy k in
+  let _ = ioWrite (string-to-bytes (string-concat (nat-to-string (u64-to-nat-local h-ct)) "\n")) in
+  if ok-seal && ok-open && eq-u64 h-orig h-dec then 0 else 1
+
+main: [IO r, IO, MVar] Int
+main = run-gcm

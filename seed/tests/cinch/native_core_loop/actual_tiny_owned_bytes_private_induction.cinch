@@ -1,0 +1,24 @@
+
+  foreign import ccall "cinch.runtime.bytesLen" control-len: Bytes -> InRange 0 9223372036854775807 Nat
+  foreign import ccall "cinch.runtime.bytesLenI64" control-len-i64: (bytes: Bytes) -> { r: I64 | 0 <= r && r == control-len bytes }
+  foreign import ccall "cinch.runtime.bytesNew" control-new: (n: Nat) -> { out: Bytes | control-len out == n }
+  foreign import ccall "cinch.runtime.bytesGetU8At" control-get: (0 <= index, index < control-len-i64 bytes) => (bytes: Bytes) -> (index: I64) -> U8
+  foreign import ccall "cinch.runtime.bytesSetU8At" control-set: (0 <= index, index < control-len-i64 bytes) => (bytes: Bytes) -> (index: I64) -> U8 -> Unit
+  foreign import ccall "cinch.prim.leI64" control-le: I64 -> I64 -> Bool
+  foreign import ccall "cinch.prim.ltI64" control-lt: I64 -> I64 -> Bool
+  foreign import ccall "cinch.prim.eqU8" control-eq: U8 -> U8 -> Bool
+  induction-owned: (end == control-len bytes) => (bytes: Bytes) -> I64 -> (end: Nat) -> U32 -> Unit
+  induction-owned bytes index end key =
+    if control-le 0 index then
+      if control-lt index (control-len-i64 bytes) then
+        let byte = bit-xor-u8 (control-get bytes index) (wrapping-u32-to-u8 key) in
+        let _ = control-set bytes index byte in
+        induction-owned bytes (wrapping-add-i64 index 1) end (rotate-right-u32 key 8)
+      else ()
+    else ()
+  owned-control-root: U32 -> Bool
+  owned-control-root key =
+    let bytes = control-new 2 in
+    let _ = induction-owned bytes 0 2 key in
+    let _ = induction-owned bytes 0 2 key in
+    control-eq (control-get bytes 0) 0

@@ -1,0 +1,24 @@
+
+swap: (Int, Bool) -> (Bool, Int)
+swap p = case p of
+  (a, b) -> (b, a)
+
+fst3: (Int, Int, Int) -> Int
+fst3 (a, b, c) = a
+
+snd3: (Int, Int, Int) -> Int
+snd3 (a, b, c) = b
+
+sumPair: (Int, Int) -> Int
+sumPair (a, b) = a + b
+
+nested: ((Int, Int), Int) -> Int
+nested t = case t of
+  ((a, b), c) -> a * 100 + b * 10 + c
+
+main: Int
+main = case swap (7, True) of
+  (t, n) ->
+    if t && n == 7 && fst3 (1, 2, 3) == 1 && snd3 (1, 2, 3) == 2
+       && sumPair (3, 4) == 7 && nested ((1, 2), 3) == 123
+    then 0 else 1

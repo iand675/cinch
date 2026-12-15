@@ -1,0 +1,65 @@
+
+  unchanged: (left: Bytes) -> (right: Bytes) -> Eq (bytes-compare left right) 0 -> ByteClaim
+  unchanged left right h =
+    let readAgain = bytes-compare left right in
+    ByteClaim left right (by simp [h])
+
+  freshCaptured: (left: Bytes) -> (right: Bytes) -> Eq (bytes-compare left right) 0 -> ByteClaim
+  freshCaptured left right h =
+    let later = \unit -> ByteClaim left right (by simp [h]) in
+    later ()
+
+  historicalCaptured: (saved: I64) -> Eq saved 0 -> Bytes -> ScalarClaim
+  historicalCaptured saved h buffer =
+    let later = \unit -> ScalarClaim saved (by simp [h]) in
+    let written = write-first buffer in
+    later ()
+
+  finishPrefix: forall r. [IO r] Int
+  finishPrefix = 0
+
+  proofPrefix: forall r. (left: Bytes) -> (right: Bytes) -> Eq (bytes-compare left right) 0 -> [IO r] ( [IO r] Int)
+  proofPrefix left right h =
+    let claim = ByteClaim left right (by simp [h]) in
+    finishPrefix
+
+  knownPrefix: forall r. (left: Bytes) -> (right: Bytes) -> Eq (bytes-compare left right) 0 -> [IO r] Int
+  knownPrefix left right h = proofPrefix left right h (write-first left)
+
+  beforeWrite: (left: Bytes) -> (right: Bytes) -> Eq (bytes-compare left right) 0 -> I64
+  beforeWrite left right h =
+    let claim = ByteClaim left right (by simp [h]) in
+    let written = write-first left in
+    0
+
+  savedScalar: Bytes -> Bytes -> Option ScalarClaim
+  savedScalar left right =
+    let saved = bytes-compare left right in
+    case decide (saved == 0) of
+      Yes h ->
+        let alias = left in
+        let written = write-first alias in
+        Some (ScalarClaim saved (by simp [h]))
+      No _ -> None
+
+  identity: (left: Bytes) -> (right: Bytes) -> Eq left right -> IdentityClaim
+  identity left right h =
+    let written = write-first left in
+    IdentityClaim left right (by simp [h])
+
+  freshObservation: Bytes -> Bytes -> Option ByteClaim
+  freshObservation left right =
+    let written = write-first left in
+    case decide (bytes-compare left right == 0) of
+      Yes h -> Some (ByteClaim left right (by simp [h]))
+      No _ -> None
+
+  freshDelayed: Bytes -> Bytes -> Option ByteClaim
+  freshDelayed left right =
+    let later = \unit ->
+          case decide (bytes-compare left right == 0) of
+            Yes h -> Some (ByteClaim left right (by simp [h]))
+            No _ -> None
+    in
+    let written = write-first left in
+    later ()

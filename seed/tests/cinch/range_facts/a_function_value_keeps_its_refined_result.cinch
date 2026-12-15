@@ -1,0 +1,23 @@
+-- expect: run 0
+import data/machine
+
+len: Bytes -> InRange 0 9223372036854775807 Nat
+len = bytes-len
+
+widen: (a0: I8) -> { r: I16 | (-128 <= r && r <= 127) && r == a0 }
+widen = i8-to-i16
+
+plain: I8 -> I16
+plain = i8-to-i16
+
+room: U8 -> Nat
+room b =
+  let f = u8-to-nat in
+  let n = f b in
+  300 - n
+
+main: Int
+main =
+  let ws = map i8-to-i16 [wrapping-i64-to-i8 5] in
+  if len (bytes-new 3) == 3 && widen (wrapping-i64-to-i8 7) == plain (wrapping-i64-to-i8 7) && room (wrapping-i64-to-u8 255) == 45 && list-length ws == 1
+  then 0 else 1

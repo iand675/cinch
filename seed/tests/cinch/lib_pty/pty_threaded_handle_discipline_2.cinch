@@ -1,0 +1,6 @@
+  misuse: forall r. Bool -> Pty %1 -> [IO r] Result PtyError Nat
+  misuse b p = case b of
+    True -> case pty-close p of
+      Err e -> Err e
+      Ok u -> Ok 0
+    False -> Ok 0

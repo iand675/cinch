@@ -1,0 +1,4 @@
+same: (value: Nat) -> Eq value value
+same value = case value of 0 -> refl; rest -> refl
+main: Int
+main = 42

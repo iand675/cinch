@@ -1,0 +1,93 @@
+
+import data/bool
+import data/machine
+import data/option
+import net/http/types
+import net/http/client/policy
+
+main: Int
+main =
+  let def = retry-policy-default () in
+  let allow-post = retry-policy-with-allow-non-idempotent def True in
+
+  -- 1. Method idempotency & retry safety
+  let ok-idemp = (
+    client-method-is-idempotent method-code-get
+      && client-method-is-idempotent method-code-head
+      && client-method-is-idempotent method-code-put
+      && client-method-is-idempotent method-code-delete
+      && client-method-is-idempotent method-code-options
+      && client-method-is-idempotent method-code-trace
+      && not (client-method-is-idempotent method-code-post)
+      && not (client-method-is-idempotent method-code-patch)
+      && not (client-method-is-idempotent method-code-connect)
+      && not (client-method-is-idempotent method-code-custom)) in
+
+  let ok-retry = (
+    -- NEVER retries sent POST/PATCH under default policy
+    not (client-should-retry def method-code-post 503 True 0)
+      && not (client-should-retry def method-code-post 429 True 0)
+      && not (client-should-retry def method-code-post 0 True 0)
+      && not (client-should-retry def method-code-patch 502 True 0)
+      -- Allows unsent POST transport failure (bytes-sent-on-wire == False)
+      && client-should-retry def method-code-post 0 False 0
+      -- Explicit opt-in allows sent POST retry
+      && client-should-retry allow-post method-code-post 503 True 0
+      -- Retries idempotent methods on 408/429/500/502/503/504 up to max-retries (3)
+      && client-should-retry def method-code-get 408 True 0
+      && client-should-retry def method-code-get 429 True 1
+      && client-should-retry def method-code-put 503 True 2
+      && client-should-retry def method-code-delete 504 True 0
+      && not (client-should-retry def method-code-get 503 True 3)
+      && not (client-should-retry def method-code-get 404 True 0)
+      && not (client-should-retry def method-code-get 400 True 0)
+      && not (client-should-retry (retry-policy-none ()) method-code-get 503 True 0)) in
+
+  -- 2. Bounded exponential backoff + Retry-After parsing
+  let b0 = client-retry-backoff-ns def 0 12345 in
+  let b1 = client-retry-backoff-ns def 1 12345 in
+  let b2 = client-retry-backoff-ns def 2 99999 in
+  let b255 = client-retry-backoff-ns def 255 777 in
+  let ok-backoff = (
+    ge-u64 b0 50000000 && le-u64 b0 100000000
+      && ge-u64 b1 100000000 && le-u64 b1 200000000
+      && ge-u64 b2 200000000 && le-u64 b2 400000000
+      && le-u64 b255 def.retry-max-backoff-ns
+      && eq-u64 b0 (client-retry-backoff-ns def 0 12345)) in
+
+  let ok-ra = (
+    (case client-parse-retry-after-secs "0" 10000000000 of Some v -> eq-u64 v 0; None -> False)
+      && (case client-parse-retry-after-secs "  5 " 10000000000 of Some v -> eq-u64 v 5000000000; None -> False)
+      && (case client-parse-retry-after-secs "120" 10000000000 of Some v -> eq-u64 v 10000000000; None -> False)
+      && (case client-parse-retry-after-secs "99999999999999999999999" 10000000000 of Some v -> eq-u64 v 10000000000; None -> False)
+      && (case client-parse-retry-after-secs "" 10000000000 of None -> True; Some _ -> False)
+      && (case client-parse-retry-after-secs "-5" 10000000000 of None -> True; Some _ -> False)
+      && (case client-parse-retry-after-secs "Wed, 21 Oct 2026" 10000000000 of None -> True; Some _ -> False)) in
+
+  -- 3. Timeout budget clamping (no underflow!)
+  let tdef = client-timeouts-default () in
+  let ok-timeout = (
+    eq-u64 tdef.ct-total-ns 60000000000
+      && eq-u64 (client-remaining-budget-ns 1000 400 300) 300
+      && eq-u64 (client-remaining-budget-ns 1000 850 300) 150
+      && eq-u64 (client-remaining-budget-ns 1000 1000 300) 0
+      && eq-u64 (client-remaining-budget-ns 1000 1500 300) 0
+      && eq-u64 (client-phase-deadline-ns 1000 850 300) 1000) in
+
+  -- 4. Bounded decompression guard (zip-bomb defense)
+  let dp = decompress-policy-default () in
+  let ok-decomp = (
+    client-check-decompress-bounds dp 1000 100000           -- exact 100x allowed
+      && not (client-check-decompress-bounds dp 1000 100001) -- 100.001x zip bomb blocked
+      && not (client-check-decompress-bounds dp 0 1)         -- non-empty from 0 compressed blocked
+      && client-check-decompress-bounds dp 0 0               -- empty from empty allowed
+      && client-check-decompress-bounds dp 200000 16777216   -- exact 16 MiB cap allowed
+      && not (client-check-decompress-bounds dp 16777217 16777217)) in -- > 16 MiB blocked
+
+  if not ok-idemp then 30
+  else if not ok-retry then 31
+  else if not ok-backoff then 32
+  else if not ok-ra then 33
+  else if not ok-timeout then 34
+  else if not ok-decomp then 35
+  else 0

@@ -1,0 +1,7 @@
+import Library
+import GuardedNumbers
+import data/array
+main: Int
+main =
+  let erased-ok = discard-word (429865131: I64) == 7 && mixed 20 (829054163: I64) 22 == 42 in
+  if erased-ok && choose (5: Nat) 2 == 5 && array-length (make 42) == 1 && unwrap (wrap 184467440737095516160) == 184467440737095516160 then 0 else 1

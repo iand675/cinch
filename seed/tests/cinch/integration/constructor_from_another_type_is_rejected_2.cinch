@@ -1,0 +1,8 @@
+
+f: Option Int -> Int
+f o = case o of
+  Cons x xs -> x
+  None -> 5
+
+main: Int
+main = f (Some 1)

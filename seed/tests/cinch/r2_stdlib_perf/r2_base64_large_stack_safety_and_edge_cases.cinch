@@ -1,0 +1,66 @@
+import data/bool
+import data/bytes
+import data/char
+import data/machine
+import data/nat
+import data/result
+import data/string
+import text/base64
+
+fill: Bytes -> Nat -> Unit
+fill b i =
+  if i < bytes-len b then
+    let w = bytes-set b i (nat-rem (i * 131 + 17) 256) in
+    fill b (i + 1)
+  else ()
+
+make-buf: Nat -> Bytes
+make-buf n = let b = bytes-new n in let u = fill b 0 in b
+
+roundtrip-std: Nat -> Bool
+roundtrip-std n =
+  let src = make-buf n in
+  let enc = base64-encode src in
+  let expected-len = nat-mul (nat-div (n + 2) 3) 4 in
+  string-byte-length enc == expected-len
+    && (case base64-decode enc of
+          Ok dec -> eq-i64 (bytes-compare dec src) 0
+          Err _ -> False)
+    && eq-i64 (bytes-compare (base64-decode-lenient enc) src) 0
+
+roundtrip-url: Nat -> Bool
+roundtrip-url n =
+  let src = make-buf n in
+  let enc = base64-url-encode src in
+  case base64-url-decode enc of
+    Ok dec -> eq-i64 (bytes-compare dec src) 0
+    Err _ -> False
+
+utf8-error-checks: Bool
+utf8-error-checks =
+  -- 4 scalars where one is 2-byte UTF-8 'é' (U+00E9): byte len 5, scalar len 4 -> InvalidBase64Character
+  (case base64-decode "ABéD" of
+    Err (InvalidBase64Character c) -> char-code c == 233
+    _ -> False)
+  -- 2 scalars 'éé': byte len 4, scalar len 2 -> InvalidBase64Length 2
+  && (case base64-decode "éé" of
+    Err (InvalidBase64Length n) -> n == 2
+    _ -> False)
+  -- misplaced padding after large valid SIMD prefix (16 valid + bad pad group)
+  && (case base64-decode "AAAAAAAAAAAAAAAA=AAA" of
+    Err InvalidBase64Padding -> True
+    _ -> False)
+  -- invalid char after 16-byte SIMD block
+  && (case base64-decode "AAAAAAAAAAAAAAAAAA!A" of
+    Err (InvalidBase64Character c) -> char-code c == 33
+    _ -> False)
+  -- lenient with embedded newlines every 16 chars
+  && eq-i64 (bytes-compare (base64-decode-lenient "Zm9vYmFy\nZm9vYmFy\r\n!!") (string-to-bytes "foobarfoobar")) 0
+
+main: Int
+main =
+  let c1 = if roundtrip-std 0 && roundtrip-std 1 && roundtrip-std 2 && roundtrip-std 11 && roundtrip-std 12 && roundtrip-std 13 && roundtrip-std 15 && roundtrip-std 16 && roundtrip-std 17 then 0 else 1 in
+  let c2 = if roundtrip-std 153601 && roundtrip-std 153602 && roundtrip-std 153600 then 0 else 2 in
+  let c3 = if roundtrip-url 153601 && roundtrip-url 65537 then 0 else 4 in
+  let c4 = if utf8-error-checks then 0 else 8 in
+  c1 + c2 + c3 + c4

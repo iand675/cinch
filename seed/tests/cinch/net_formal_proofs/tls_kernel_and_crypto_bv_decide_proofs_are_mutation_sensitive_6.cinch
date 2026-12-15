@@ -1,0 +1,12 @@
+
+import data/machine
+import data/wide
+
+bad-clamp-r0: U128 -> U64
+bad-clamp-r0 rk = bit-and-u64 (wrapping-u128-to-u64 rk) 0x1ffffffc0fffffff
+
+proof bad-poly-top: (rk: U128) -> Eq (bit-and-u64 (bad-clamp-r0 rk) 0xf0000000f0000000) 0
+bad-poly-top rk = by bv_decide
+
+main: Int
+main = 0

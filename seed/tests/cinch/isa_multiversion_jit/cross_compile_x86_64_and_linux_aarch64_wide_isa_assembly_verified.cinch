@@ -1,0 +1,26 @@
+import prim/wide
+import prim/simd-ext
+import prim/machine
+
+#[multiversion]
+#[no-alloc]
+exercise-wide: I64 -> I64 -> I64 -> U64 -> U128 -> U128 -> U128 -> [MVar] U64
+exercise-wide k n b len x y z =
+  let eor = simd-eor3-u128 x y z in
+  let sh = sha256-rnds2-u128 eor y z in
+  let sh2 = sha256-h-u128 sh y z in
+  let c1 = clmul-u64-hi sh2 x in
+  let c2 = clmul-u64-lo-hi c1 y in
+  let crc = hw-crc32c-u64 0 (u32-to-u64 (cpu-has-avx512 0)) in
+  let _ = wide-xor-mask-dma b len 0x11223344 in
+  let pos = wide-find-byte-dma b len 0x0A in
+  let _ = wide-chacha20-xor-blocks-dma k n b len 1 in
+  let _ = wide-vaes4x-round b k n in
+  let _ = wide-vpclmul4x b k n in
+  let _ = c2 in
+  wrapping-add-u64 pos (u32-to-u64 crc)
+
+main: [MVar] Int
+main =
+  let r = exercise-wide 0 0 0 0 1 2 3 in
+  if eq-u64 r 0 then 0 else 1

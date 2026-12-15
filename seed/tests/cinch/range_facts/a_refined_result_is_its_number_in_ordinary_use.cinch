@@ -1,0 +1,18 @@
+-- expect: run 0
+plain: Nat -> Nat
+plain n = n * 2
+
+-- Class methods, a plain parameter, a named primitive and a
+-- comparison: no `unrefine` anywhere.
+sum-codes: Char -> Char -> Nat
+sum-codes a b =
+  let x = char-code a in
+  let y = char-code b in
+  if x < y then plain x + nat-add y 1 else x - y
+
+-- A range-refined function used as a value yields its numbers.
+codes: List Nat
+codes = map char-code ['a', 'b']
+
+main: Int
+main = if sum-codes 'a' 'b' == 293 && sum-codes 'b' 'a' == 1 && list-length codes == 2 then 0 else 1

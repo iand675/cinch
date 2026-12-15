@@ -1,0 +1,6 @@
+
+dup: Later Int -> Int
+dup t = force t + force t
+
+main: Int
+main = 0

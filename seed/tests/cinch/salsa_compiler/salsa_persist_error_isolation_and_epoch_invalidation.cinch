@@ -1,0 +1,59 @@
+import algebra/semigroup
+import cinch/lowering-scope (LoweringScope, LoweringModule)
+import cinch/query/persist (query-cache-build-module-for-epoch)
+import effect/concurrent/atomic (atomic-new, atomic-load, atomic-fetch-add, SeqCst)
+import data/path (path-from-string)
+import data/result (Result, Ok, Err)
+import data/string (string-to-bytes)
+import effect/fs (fs-write)
+
+#[diverges]
+run-test: forall r. [IO r, MVar] Int
+run-test =
+  let entry = "{{entry}}" in
+  let cache = "{{cache}}" in
+  let checks = atomic-new (0: U64) in
+  let emits = atomic-new (0: U64) in
+  let ok-check: String -> List String -> [MVar, Diverge] Result String String
+      ok-check s _ =
+        let _ = atomic-fetch-add checks (1: U64) SeqCst in
+        Ok ("ok:" <> s) in
+  let ok-emit: LoweringScope -> String -> [MVar, Diverge] Result String String
+      ok-emit _ s =
+        let _ = atomic-fetch-add emits (1: U64) SeqCst in
+        Ok ("IR:" <> s) in
+  -- 1. Cold build under epoch "e1"
+  case query-cache-build-module-for-epoch "e1" cache entry [] LoweringModule ok-check ok-emit of
+    Err _ -> 10
+    Ok _ ->
+      if atomic-load checks SeqCst /= (1: U64) || atomic-load emits SeqCst /= (1: U64) then 11 else
+      -- 2. Edit source + failing check-fn must NOT call emit-fn and must NOT pollute cache
+      case fs-write (path-from-string entry) (string-to-bytes "answer: Int\nanswer = 999\n\n") of
+        Err _ -> 12
+        Ok _ ->
+          let bad-check: String -> List String -> [MVar, Diverge] Result String String
+              bad-check _ _ =
+                let _ = atomic-fetch-add checks (1: U64) SeqCst in
+                Err "type error boom" in
+          case query-cache-build-module-for-epoch "e1" cache entry [] LoweringModule bad-check ok-emit of
+            Ok _ -> 20
+            Err msg ->
+              if msg /= "type error boom" then 21 else
+              if atomic-load emits SeqCst /= (1: U64) then 22 else
+              -- 3. Revert source -> still hits clean persisted cache from step 1!
+              case fs-write (path-from-string entry) (string-to-bytes "answer: Int\nanswer = 42\n\n") of
+                Err _ -> 23
+                Ok _ ->
+                  case query-cache-build-module-for-epoch "e1" cache entry [] LoweringModule ok-check ok-emit of
+                    Err _ -> 30
+                    Ok _ ->
+                      if atomic-load checks SeqCst /= (2: U64) || atomic-load emits SeqCst /= (1: U64) then 31 else
+                      -- 4. Different epoch "e2" cleanly misses and recomputes!
+                      case query-cache-build-module-for-epoch "e2" cache entry [] LoweringModule ok-check ok-emit of
+                        Err _ -> 40
+                        Ok _ ->
+                          if atomic-load checks SeqCst /= (3: U64) || atomic-load emits SeqCst /= (2: U64) then 41 else 0
+
+#[diverges]
+main: [IO r, MVar] Int
+main = run-test

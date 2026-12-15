@@ -1,0 +1,15 @@
+
+prim pop: U32 -> U32
+  unsafe asm {
+    popcnt
+  } when arch x86_64 immarg 0
+  unsafe asm {
+    cnt
+  } immarg 0 when arch aarch64
+  llvm {
+    ret i32 %0
+  }
+
+main: Int
+main =
+  if pop 3 == 0 then 0 else 0

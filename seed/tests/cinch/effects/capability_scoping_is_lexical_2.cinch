@@ -1,0 +1,9 @@
+
+act: (io: Runtime r) => Unit -> Int
+act u = 7
+
+probe: Unit -> Int
+probe u = act ()
+
+main: Int
+main = 0

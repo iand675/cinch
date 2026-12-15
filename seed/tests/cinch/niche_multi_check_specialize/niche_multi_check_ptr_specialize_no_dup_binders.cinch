@@ -1,0 +1,83 @@
+data Seg
+  | SegLit: String -> Seg
+  | SegWild: String -> Seg
+  | SegEnd: Seg
+  | SegMulti: String -> Seg
+
+data Rel
+  | RelEq: Rel
+  | RelMore: Rel
+  | RelLess: Rel
+  | RelDisjoint: Rel
+
+combine: Rel -> Rel -> Rel
+combine a b = case a of
+  RelEq -> b
+  RelDisjoint -> RelDisjoint
+  RelMore -> case b of
+    RelLess -> RelDisjoint
+    RelDisjoint -> RelDisjoint
+    _ -> RelMore
+  RelLess -> case b of
+    RelMore -> RelDisjoint
+    RelDisjoint -> RelDisjoint
+    _ -> RelLess
+
+cmp-seg: Seg -> Seg -> Rel
+cmp-seg a b = case a of
+  SegLit sa -> case b of
+    SegLit sb -> if sa == sb then RelEq else RelDisjoint
+    SegWild _ -> if sa == "" then RelDisjoint else RelMore
+    SegEnd -> if sa == "" then RelEq else RelDisjoint
+    SegMulti _ -> RelMore
+  SegWild _ -> case b of
+    SegWild _ -> RelEq
+    SegLit sb -> if sb == "" then RelDisjoint else RelLess
+    SegEnd -> RelDisjoint
+    SegMulti _ -> RelMore
+  SegEnd -> case b of
+    SegEnd -> RelEq
+    SegLit sb -> if sb == "" then RelEq else RelDisjoint
+    SegWild _ -> RelDisjoint
+    SegMulti _ -> RelMore
+  SegMulti _ -> case b of
+    SegMulti _ -> RelEq
+    _ -> RelLess
+
+cmp-paths-acc: List Seg -> List Seg -> Rel -> Rel
+cmp-paths-acc s1 s2 acc = case s1 of
+  Nil -> case s2 of
+    Nil -> acc
+    Cons _ _ -> RelDisjoint
+  Cons x xs -> case s2 of
+    Nil -> RelDisjoint
+    Cons y ys -> case x of
+      SegMulti _ -> case y of
+        SegMulti _ -> acc
+        _ -> combine acc RelLess
+      _ -> case y of
+        SegMulti _ -> combine acc RelMore
+        _ ->
+          let step = cmp-seg x y in
+          case step of
+            RelDisjoint -> RelDisjoint
+            _ -> cmp-paths-acc xs ys (combine acc step)
+
+rel-code: Rel -> Int
+rel-code r = case r of
+  RelEq -> 10
+  RelMore -> 20
+  RelLess -> 30
+  RelDisjoint -> 40
+
+main: Int
+main =
+  let a = [SegLit "api", SegWild "id", SegEnd] in
+  let b = [SegLit "api", SegLit "42", SegEnd] in
+  let c = [SegLit "api", SegMulti "rest"] in
+  let r1 = rel-code (cmp-paths-acc a b RelEq) in
+  let r2 = rel-code (cmp-paths-acc b a RelEq) in
+  let r3 = rel-code (cmp-paths-acc b c RelEq) in
+  let r4 = rel-code (cmp-paths-acc a a RelEq) in
+  -- r1=30 (Less), r2=20 (More), r3=20 (More), r4=10 (Eq) -> sum = 80
+  if r1 + r2 + r3 + r4 == 80 then 42 else 1

@@ -1,0 +1,10 @@
+
+  proof nat-trichotomy-bound: (n: Nat) -> (n == 0) || (n >= 1)
+  nat-trichotomy-bound n = case n of
+    x | x == 0 -> by omega
+    x -> by omega
+
+  proof clamped-step: (n: Nat) -> (n < 10) || (n >= 10)
+  clamped-step n = case n of
+    x | x < 10 -> by omega
+    _ -> by omega

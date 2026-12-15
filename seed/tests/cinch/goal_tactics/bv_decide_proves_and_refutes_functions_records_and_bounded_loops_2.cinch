@@ -1,0 +1,8 @@
+
+  import data/machine
+
+  broken-align32: U32 -> U32
+  broken-align32 n = bit-and-u32 (wrapping-add-u32 n 31) 4294967265
+
+  proof broken-low-bits: (x: U32) -> Eq (bit-and-u32 (broken-align32 x) 31) 0
+  broken-low-bits x = by bv_decide

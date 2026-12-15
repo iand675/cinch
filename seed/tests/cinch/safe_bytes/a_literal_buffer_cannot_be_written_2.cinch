@@ -1,0 +1,7 @@
+-- expect: refuse "StrBuf"
+backing: String -> Bytes
+backing s = case s of
+  StrBuf b -> b
+
+main: Int
+main = 0

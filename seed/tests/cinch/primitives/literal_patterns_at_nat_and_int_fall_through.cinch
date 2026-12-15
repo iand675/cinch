@@ -1,0 +1,29 @@
+
+f: Nat -> Int
+f x = case x of
+  0 -> 1
+  1 -> 2
+  18446744073709551616 -> 3
+  n -> 4
+
+g: Int -> Int
+g x = case x of
+  -5 -> 1
+  -6 -> 2
+  n -> 3
+
+main: Int
+main =
+  if f 0 == 1 then
+    if f 1 == 2 then
+      if f 18446744073709551616 == 3 then
+        if f 18446744073709551617 == 4 then
+          if g (-5) == 1 then
+            if g (-6) == 2 then
+              if g (-7) == 3 then 0 else 8
+            else 7
+          else 6
+        else 5
+      else 4
+    else 3
+  else 2

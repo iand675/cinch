@@ -1,0 +1,7 @@
+
+#[recursion("bounded(3)")]
+count: Nat -> Nat
+count n = if n == 0 then 0 else 1 + count (n - 1)
+
+main: Int
+main = 0

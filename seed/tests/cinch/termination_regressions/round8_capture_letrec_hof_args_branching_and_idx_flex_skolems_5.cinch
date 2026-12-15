@@ -1,0 +1,10 @@
+
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+apply-to-spin: ((Unit -> Unit) -> Int) -> Int
+apply-to-spin h = h (\() -> spin ())
+
+main: [IO r] Int
+main = with-background (let _ = apply-to-spin (\f -> let _ = f () in 0) in ()) 0

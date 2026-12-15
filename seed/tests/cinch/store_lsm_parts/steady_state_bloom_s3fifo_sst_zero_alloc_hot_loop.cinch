@@ -1,0 +1,136 @@
+
+import data/bool
+import data/machine
+import engine/types
+import prim/atomic
+import store/lsm/bloom
+import store/lsm/buffer-pool
+
+#[no-alloc]
+write-sst-key: I64 -> U32 -> [MVar] Unit
+write-sst-key buf idx =
+  let _0 = raw-store-u64 buf 0x612F746E616E6574 in
+  let _1 = raw-store-u64 (wrapping-add-i64 buf 8) 0x6365722F6168706C in
+  let _2 = raw-store-u32 (wrapping-add-i64 buf 16) 0x2F64726F in
+  let d3 = div-u32 idx 1000 in
+  let r3 = rem-u32 idx 1000 in
+  let d2 = div-u32 r3 100 in
+  let r2 = rem-u32 r3 100 in
+  let d1 = div-u32 r2 10 in
+  let d0 = rem-u32 r2 10 in
+  let _3 = raw-store-u8 (wrapping-add-i64 buf 20) (wrapping-add-u8 48 (wrapping-u32-to-u8 d3)) in
+  let _4 = raw-store-u8 (wrapping-add-i64 buf 21) (wrapping-add-u8 48 (wrapping-u32-to-u8 d2)) in
+  let _5 = raw-store-u8 (wrapping-add-i64 buf 22) (wrapping-add-u8 48 (wrapping-u32-to-u8 d1)) in
+  raw-store-u8 (wrapping-add-i64 buf 23) (wrapping-add-u8 48 (wrapping-u32-to-u8 d0))
+
+#[no-alloc]
+setup-bloom: BlockedBloom -> I64 -> U32 -> U32 -> [MVar] Unit
+setup-bloom bf key-buf i n =
+  if ge-u32 i n then ()
+  else
+    let _w = write-sst-key key-buf i in
+    let _a = bloom-add-raw bf key-buf 24 in
+    setup-bloom bf key-buf (wrapping-add-u32 i 1) n
+
+#[no-alloc]
+setup-pool: S3FifoPool -> U32 -> U32 -> [MVar] Unit
+setup-pool pool i n =
+  if ge-u32 i n then ()
+  else
+    let r = pool-pin pool 1 i in
+    let _u = pool-unpin pool r.pin-frame-idx (eq-u32 0 1) in
+    setup-pool pool (wrapping-add-u32 i 1) n
+
+#[no-alloc]
+setup-sst: SstBlockBuilder -> I64 -> I64 -> U32 -> U32 -> [MVar] Unit
+setup-sst bld key-buf val-buf i n =
+  if ge-u32 i n then ()
+  else
+    let _wk = write-sst-key key-buf i in
+    let _wv = raw-store-u64 val-buf (u32-to-u64 i) in
+    let _ok = sst-block-builder-add-raw bld key-buf 24 val-buf 8 (wrapping-add-u64 1 (u32-to-u64 i)) (eq-u32 0 1) in
+    setup-sst bld key-buf val-buf (wrapping-add-u32 i 1) n
+
+-- 100,000 zero-alloc Bloom probes
+#[no-alloc]
+hot-bloom100k: BlockedBloom -> I64 -> U32 -> U32 -> U32 -> [MVar] U32
+hot-bloom100k bf key-buf i limit hits =
+  if ge-u32 i limit then hits
+  else
+    let k = rem-u32 i 200 in
+    let _w = write-sst-key key-buf k in
+    let ok = bloom-may-contain-raw bf key-buf 24 in
+    let next-hits = if ok then wrapping-add-u32 hits 1 else hits in
+    hot-bloom100k bf key-buf (wrapping-add-u32 i 1) limit next-hits
+
+-- 50,000 zero-alloc S3-FIFO buffer-pool cache hits (`pool-pin-hit` + `pool-unpin`)
+#[no-alloc]
+hot-s3fifo50k: S3FifoPool -> U32 -> U32 -> U32 -> [MVar] U32
+hot-s3fifo50k pool i limit hits =
+  if ge-u32 i limit then hits
+  else
+    let pid = bit-and-u32 i 63 in
+    let r = pool-pin-hit pool 1 pid in
+    if eq-u32 r.pin-status pool-status-hit then
+      let _u = pool-unpin pool r.pin-frame-idx (eq-u32 0 1) in
+      hot-s3fifo50k pool (wrapping-add-u32 i 1) limit (wrapping-add-u32 hits 1)
+    else
+      hot-s3fifo50k pool (wrapping-add-u32 i 1) limit hits
+
+-- 25,000 zero-alloc SSTable 4 KiB block binary-search lookups (with CRC32C verification)
+#[no-alloc]
+hot-sst25k: I64 -> I64 -> U32 -> U32 -> U32 -> [MVar] U32
+hot-sst25k blk key-buf i limit found =
+  if ge-u32 i limit then found
+  else
+    let k = rem-u32 i 200 in
+    let _w = write-sst-key key-buf k in
+    let res = sst-block-get-raw blk key-buf 24 in
+    let ok = if eq-u32 res.sst-status sst-status-found then eq-u64 (raw-load-u64 res.sst-val-addr) (u32-to-u64 k) else eq-u32 0 1 in
+    let next-found = if ok then wrapping-add-u32 found 1 else found in
+    hot-sst25k blk key-buf (wrapping-add-u32 i 1) limit next-found
+
+main: [IO, MVar] Int
+main =
+  let bf = bloom-create 2000 10 in
+  let pool = s3fifo-pool-new 64 in
+  let dma = engine-dma-alloc 8192 4096 in
+  if not (bloom-is-valid bf) || not (s3fifo-pool-is-valid pool) || eq-u64 dma 0 then 99
+  else
+    let blk = wrapping-u64-to-i64 dma in
+    let key-buf = wrapping-add-i64 blk 4096 in
+    let val-buf = wrapping-add-i64 blk 4200 in
+    let bld = sst-block-builder-new blk in
+    if not (sst-block-builder-is-valid bld) then
+      let _0 = bloom-destroy bf in
+      let _1 = s3fifo-pool-destroy pool in
+      let _2 = engine-dma-free dma 8192 in
+      98
+    else
+      let _sb = setup-bloom bf key-buf 0 200 in
+      let _sp = setup-pool pool 0 64 in
+      let _ss = setup-sst bld key-buf val-buf 0 200 in
+      let _fin = sst-block-builder-finish bld in
+      let _db = sst-block-builder-destroy bld in
+
+      -- Warmup 1 iteration before resetting counters
+      let _w0 = hot-bloom100k bf key-buf 0 1 0 in
+      let _w1 = hot-s3fifo50k pool 0 1 0 in
+      let _w2 = hot-sst25k blk key-buf 0 1 0 in
+
+      let _rst = engine-thread-counters-reset () in
+      let n-bloom = hot-bloom100k bf key-buf 0 100000 0 in
+      let n-pool = hot-s3fifo50k pool 0 50000 0 in
+      let n-sst = hot-sst25k blk key-buf 0 25000 0 in
+      let allocs = engine-thread-alloc-count () in
+      let atomic-rcs = engine-thread-atomic-rc-count () in
+
+      let _d0 = bloom-destroy bf in
+      let _d1 = s3fifo-pool-destroy pool in
+      let _d2 = engine-dma-free dma 8192 in
+      if ne-u32 n-bloom 100000 then 10
+      else if ne-u32 n-pool 50000 then 11
+      else if ne-u32 n-sst 25000 then 12
+      else if ne-u64 allocs 0 then 13
+      else if ne-u64 atomic-rcs 0 then 14
+      else 0

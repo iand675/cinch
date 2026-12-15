@@ -1,0 +1,37 @@
+
+  proof tls-max-bound: 16384 + 22 <= 16645
+  tls-max-bound = Proof.search "decide"
+
+  proof arith-refl: Eq (2 + 3) 5
+  arith-refl = Proof.search "refl"
+
+  proof record-frame-bound: (n: Nat) -> (h: n <= 16384) -> n + 22 <= 16406
+  record-frame-bound n h = Proof.search "omega"
+
+  proof eq-sym-trans: (a: Nat) -> (b: Nat) -> (c: Nat) -> (hab: Eq a b) -> (hbc: Eq b c) -> Eq c a
+  eq-sym-trans a b c hab hbc = sym (trans hab hbc)
+
+  proof eq-transport: (a: Nat) -> (b: Nat) -> (hab: Eq a b) -> (ha: a < 10) -> b < 10
+  eq-transport a b hab ha = subst hab ha
+
+  proof prop-conj-disj: forall (p: Prop) (q: Prop). (hp: p) -> (hq: q) -> (p && q) && (p || q)
+  prop-conj-disj hp hq = and-intro (and-intro hp hq) (or-left hp)
+
+  proof prop-proj: forall (p: Prop) (q: Prop). (h: p && q) -> q && p
+  prop-proj h = and-intro (and-right h) (and-left h)
+
+  proof prop-ex-falso: forall (p: Prop) (q: Prop). (hp: p) -> (hnp: Not p) -> q
+  prop-ex-falso hp hnp = contradict hp hnp
+
+  proof prop-absurd: forall (q: Prop). (hf: False) -> q
+  prop-absurd hf = absurd hf
+
+  simp-user: (a: Nat) -> (b: Nat) -> (n: Nat) -> Option (Fin n)
+  simp-user a b n = case decide (a == b) of
+    Yes eq -> case decide (b < n) of
+      Yes lt -> Some (Fin a (Proof.search "simp"))
+      No _ -> None
+    No _ -> None
+
+  grind-user: (i: Nat) -> (j: Nat) -> (n: Nat) -> Option (Fin n)
+  grind-user i j n = if i == j && j + 1 <= n then Some (Fin i (Proof.search "grind")) else None

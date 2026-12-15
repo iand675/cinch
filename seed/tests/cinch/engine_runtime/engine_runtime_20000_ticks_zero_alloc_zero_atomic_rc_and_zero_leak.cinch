@@ -1,0 +1,240 @@
+
+import data/bool
+import data/machine
+import data/mutable/var
+import data/option
+import engine/mem/arena
+import engine/ring/spsc
+import engine/runtime
+import engine/timer
+import engine/types
+import prim/atomic
+
+-- Region-backed zero-allocation mock reactor & clock state (pre-allocated once
+-- before the 20,000-tick loop; in-place scalar `Var r` updates perform 0 heap
+-- allocations and 0 atomic RC ops!).
+data ZeroAllocOpsState (r: Region) = {
+  za-mono: Var r U64,
+  za-wall: Var r U64,
+  za-cqe-pending: Var r U32,
+  za-sqe-pending: Var r U32,
+
+}
+-- Non-inlined scalar helper consuming one pending CQE without inlining `Var`
+-- constructor switches inside a `{ i64, i64 }` `Completion`-returning function.
+#[inline(never)]
+za-take-pending: forall (r: Region). ZeroAllocOpsState r -> [Mut r] U32
+za-take-pending zs =
+  let p = var-read zs.za-cqe-pending in
+  if eq-u32 p 0 then 0
+  else
+    let _ = var-write zs.za-cqe-pending (wrapping-sub-u32 p 1) in
+    1
+
+-- Named helper for `reactor-pop-cqe` returning `Completion` (`{ i64, i64 }`).
+za-pop-cqe-impl: forall (r: Region). ZeroAllocOpsState r -> [IO r, Mut r] Completion
+za-pop-cqe-impl zs =
+  if eq-u32 (za-take-pending zs) 0 then completion-empty ()
+  else completion-make (io-token-pack op-code-recv 1 7) 64 0
+
+-- Build a 0-alloc `ReactorOps r` over `ZeroAllocOpsState r`.
+make-zero-alloc-reactor-ops: forall (r: Region). ZeroAllocOpsState r -> ReactorOps r
+make-zero-alloc-reactor-ops zs = ReactorOps {
+  reactor-submit = (\_ ->
+    let n = var-read zs.za-sqe-pending in
+    let _ = var-write zs.za-sqe-pending (wrapping-add-u32 n 1) in
+    IoOk),
+  reactor-flush = (\_ ->
+    let n = var-read zs.za-sqe-pending in
+    let _ = var-write zs.za-sqe-pending 0 in
+    wrapping-u32-to-i32 n),
+  reactor-wait = (\_ ->
+    let t = var-read zs.za-mono in
+    let w = var-read zs.za-wall in
+    let _1 = var-write zs.za-mono (wrapping-add-u64 t 1000000) in
+    let _2 = var-write zs.za-wall (wrapping-add-u64 w 1000000) in
+    let _3 = var-write zs.za-cqe-pending 1 in
+    1),
+  reactor-cqe-count = (\_ -> var-read zs.za-cqe-pending),
+  reactor-pop-cqe = (\_ -> za-pop-cqe-impl zs),
+  reactor-close = (\_ -> IoOk)
+}
+
+-- Build a 0-alloc `ClockOps r` over `ZeroAllocOpsState r`.
+make-zero-alloc-clock-ops: forall (r: Region). ZeroAllocOpsState r -> ClockOps r
+make-zero-alloc-clock-ops zs = ClockOps {
+  clock-mono-ns = (\_ -> time-ns-of (var-read zs.za-mono)),
+  clock-wall-ns = (\_ -> time-ns-of (var-read zs.za-wall))
+}
+
+-- Top-level zero-alloc TickHandler callbacks (reading scratch ptr from `worker-user-ctx`).
+hot-on-msg: forall (r: Region). WorkerState -> MsgEnvelope -> [IO r, Mut r, MVar] Unit
+hot-on-msg ws _ =
+  let st = worker-user-ctx ws in
+  let _a = worker-arena-alloc ws 64 64 in
+  let c = raw-load-u64 (wrapping-add-i64 st 24) in
+  raw-store-u64 (wrapping-add-i64 st 24) (wrapping-add-u64 c 1)
+
+hot-on-cqe: forall (r: Region). WorkerState -> Completion -> [IO r, Mut r, MVar] Unit
+hot-on-cqe ws _ =
+  let st = worker-user-ctx ws in
+  let _a = worker-arena-alloc ws 128 64 in
+  let c = raw-load-u64 (wrapping-add-i64 st 32) in
+  let _u = raw-store-u64 (wrapping-add-i64 st 32) (wrapping-add-u64 c 1) in
+  -- Schedule a timer due on tick `c + 1` ms (fires in Phase 3 of this very tick!)
+  let _t = timer-wheel-schedule (worker-timers ws) (wrapping-add-u64 c 1) (io-token-pack 3 1 42) in
+  ()
+
+hot-on-timer: forall (r: Region). WorkerState -> IoToken -> [IO r, Mut r, MVar] Unit
+hot-on-timer ws _ =
+  let st = worker-user-ctx ws in
+  let c = raw-load-u64 (wrapping-add-i64 st 40) in
+  raw-store-u64 (wrapping-add-i64 st 40) (wrapping-add-u64 c 1)
+
+hot-on-flush: forall (r: Region). WorkerState -> [IO r, Mut r, MVar] Unit
+hot-on-flush ws =
+  -- Stage 1 outbound SPSC message to core 1 (flushed in Phase 4) and bounce 1 inbound
+  -- from core 1 -> core 0 so every tick exercises BOTH Phase 1 drain and Phase 4 flush!
+  let m = msg-envelope-make 5 (core-id 0) (core-id 1) 1 99 0 0 0 0 0 in
+  let _q = worker-enqueue-msg ws (core-id 1) m in
+  -- Also drain the peer ring on core 1's side and push 1 back so rings never fill!
+  let _pop1 = core-mesh-recv-unboxed (worker-mesh ws) (core-id 0) (core-id 1) in
+  let back = msg-envelope-make 6 (core-id 1) (core-id 0) 1 88 0 0 0 0 0 in
+  let _push0 = core-mesh-send (worker-mesh ws) (core-id 1) (core-id 0) back in
+  ()
+
+-- Top-level zero-alloc RawTickHandler callbacks for `runtime-run-raw` 20k check.
+raw-hot-msg: WorkerState -> MsgEnvelope -> [IO, MVar] Unit
+raw-hot-msg ws _ =
+  let st = worker-user-ctx ws in
+  let _a = worker-arena-alloc ws 64 64 in
+  let c = raw-load-u64 (wrapping-add-i64 st 24) in
+  raw-store-u64 (wrapping-add-i64 st 24) (wrapping-add-u64 c 1)
+
+raw-hot-poll: WorkerState -> TimeNs -> [IO, MVar] U32
+raw-hot-poll ws _ =
+  let st = worker-user-ctx ws in
+  let t = raw-load-u64 st in
+  let w = raw-load-u64 (wrapping-add-i64 st 8) in
+  let t2 = wrapping-add-u64 t 1000000 in
+  let _1 = raw-store-u64 st t2 in
+  let _2 = raw-store-u64 (wrapping-add-i64 st 8) (wrapping-add-u64 w 1000000) in
+  let _a = worker-arena-alloc ws 128 64 in
+  let _tm = timer-wheel-schedule (worker-timers ws) (div-u64 t2 1000000) (io-token-pack 3 1 42) in
+  1
+
+raw-hot-timer: WorkerState -> IoToken -> [IO, MVar] Unit
+raw-hot-timer ws _ =
+  let st = worker-user-ctx ws in
+  let c = raw-load-u64 (wrapping-add-i64 st 40) in
+  raw-store-u64 (wrapping-add-i64 st 40) (wrapping-add-u64 c 1)
+
+raw-hot-flush: WorkerState -> [IO, MVar] U32
+raw-hot-flush ws =
+  let m = msg-envelope-make 5 (core-id 0) (core-id 1) 1 99 0 0 0 0 0 in
+  let _q = worker-enqueue-msg ws (core-id 1) m in
+  let _p = core-mesh-recv-unboxed (worker-mesh ws) (core-id 0) (core-id 1) in
+  let back = msg-envelope-make 6 (core-id 1) (core-id 0) 1 88 0 0 0 0 0 in
+  let _b = core-mesh-send (worker-mesh ws) (core-id 1) (core-id 0) back in
+  1
+
+raw-hot-mono: WorkerState -> [IO, MVar] TimeNs
+raw-hot-mono ws = time-ns-of (raw-load-u64 (worker-user-ctx ws))
+
+raw-hot-wall: WorkerState -> [IO, MVar] TimeNs
+raw-hot-wall ws = time-ns-of (raw-load-u64 (wrapping-add-i64 (worker-user-ctx ws) 8))
+
+test-ops-twentyk: forall (r: Region). [IO, IO r, MVar, Mut r] Int
+test-ops-twentyk =
+  let st-u = engine-dma-alloc 4096 4096 in
+  if eq-u64 st-u 0 then 1
+  else
+    let st = wrapping-u64-to-i64 st-u in
+    let _w0 = raw-store-u64 st 0 in
+    let _w1 = raw-store-u64 (wrapping-add-i64 st 8) 1795874400000000000 in
+    case core-mesh-new 2 64 of
+      None ->
+        let _f = engine-dma-free st-u 4096 in
+        2
+      Some mesh ->
+        let cfg = WorkerConfig 2 4096 4 16 16 16 256 0 4096 64 1000000 st in
+        case worker-state-new (core-id 0) cfg mesh 0 0 of
+          None ->
+            let _fm = core-mesh-destroy mesh in
+            let _f = engine-dma-free st-u 4096 in
+            3
+          Some ws ->
+            -- Construct ops & handler ONCE before resetting thread telemetry counters!
+            let zs = ZeroAllocOpsState (var-new (0: U64)) (var-new (1795874400000000000: U64)) (var-new (0: U32)) (var-new (0: U32)) in
+            let rx = make-zero-alloc-reactor-ops zs in
+            let clk = make-zero-alloc-clock-ops zs in
+            let hdl = TickHandler (hot-on-msg ws) (hot-on-cqe ws) (hot-on-timer ws) (hot-on-flush ws) in
+            -- Prime 1 inbound message so tick #1 drains immediately
+            let _p0 = core-mesh-send mesh (core-id 1) (core-id 0) (msg-envelope-make 6 (core-id 1) (core-id 0) 0 88 0 0 0 0 0) in
+            -- Reset per-thread allocation & atomic RC counters right before 20,000-tick hot loop!
+            let _rst = engine-thread-counters-reset () in
+            let metrics = runtime-run-ops rx clk ws hdl 20000 in
+            let allocs = engine-thread-alloc-count () in
+            let atomic-rcs = engine-thread-atomic-rc-count () in
+            let arena-used = bump-arena-used (worker-arena ws) in
+            let msg-c = raw-load-u64 (wrapping-add-i64 st 24) in
+            let cqe-c = raw-load-u64 (wrapping-add-i64 st 32) in
+            let tmr-c = raw-load-u64 (wrapping-add-i64 st 40) in
+            let _dw = worker-state-destroy ws in
+            let _fm = core-mesh-destroy mesh in
+            let _fs = engine-dma-free st-u 4096 in
+            if ne-u64 metrics.metric-ticks 20000 then 10
+            else if ne-u64 metrics.metric-arena-resets 20000 || ne-u64 arena-used 0 then 11
+            else if ne-u64 metrics.metric-cqes-reaped 20000 || ne-u64 cqe-c 20000 then 12
+            else if ne-u64 metrics.metric-timers-fired 20000 || ne-u64 tmr-c 20000 then 13
+            else if ne-u64 metrics.metric-msgs-drained 20000 || ne-u64 msg-c 20000 then 14
+            else if ne-u64 metrics.metric-msgs-sent 20000 || ne-u64 metrics.metric-flushes 20000 then 15
+            -- 20,000 ticks * 1ms = 20 seconds -> 21 RFC 9110 Date refreshes (t=0s..20s)
+            else if lt-u64 metrics.metric-date-refreshes 20 then 16
+            else if ne-u64 allocs 0 then 17
+            else if ne-u64 atomic-rcs 0 then 18
+            else 0
+
+test-raw-twentyk: [IO, MVar] Int
+test-raw-twentyk =
+  let st-u = engine-dma-alloc 4096 4096 in
+  if eq-u64 st-u 0 then 20
+  else
+    let st = wrapping-u64-to-i64 st-u in
+    let _w0 = raw-store-u64 st 0 in
+    let _w1 = raw-store-u64 (wrapping-add-i64 st 8) 1795874400000000000 in
+    case core-mesh-new 2 64 of
+      None ->
+        let _f = engine-dma-free st-u 4096 in
+        21
+      Some mesh ->
+        let cfg = WorkerConfig 2 4096 4 16 16 16 256 0 4096 64 1000000 st in
+        case worker-state-new (core-id 0) cfg mesh 0 0 of
+          None ->
+            let _fm = core-mesh-destroy mesh in
+            let _f = engine-dma-free st-u 4096 in
+            22
+          Some ws ->
+            let hdl = RawTickHandler (raw-hot-msg ws) (raw-hot-poll ws) (raw-hot-timer ws) (raw-hot-flush ws) (raw-hot-mono ws) (raw-hot-wall ws) in
+            let _p0 = core-mesh-send mesh (core-id 1) (core-id 0) (msg-envelope-make 6 (core-id 1) (core-id 0) 0 88 0 0 0 0 0) in
+            let _rst = engine-thread-counters-reset () in
+            let metrics = runtime-run-raw ws hdl 20000 in
+            let allocs = engine-thread-alloc-count () in
+            let atomic-rcs = engine-thread-atomic-rc-count () in
+            let _dw = worker-state-destroy ws in
+            let _fm = core-mesh-destroy mesh in
+            let _fs = engine-dma-free st-u 4096 in
+            if ne-u64 metrics.metric-ticks 20000 then 30
+            else if ne-u64 metrics.metric-arena-resets 20000 then 31
+            else if ne-u64 metrics.metric-cqes-reaped 20000 then 32
+            else if ne-u64 metrics.metric-timers-fired 20000 then 33
+            else if ne-u64 metrics.metric-msgs-drained 20000 || ne-u64 metrics.metric-msgs-sent 20000 then 34
+            else if ne-u64 allocs 0 then 35
+            else if ne-u64 atomic-rcs 0 then 36
+            else 0
+
+main: forall (r: Region). [IO, IO r, MVar, Mut r] Int
+main =
+  let r1 = test-ops-twentyk in
+  if r1 /= 0 then r1
+  else test-raw-twentyk

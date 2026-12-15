@@ -1,0 +1,7 @@
+
+#[recursion("none")]
+loopy: Int -> Int
+loopy n = if n == 0 then 0 else loopy (n - 1)
+
+main: Int
+main = loopy 2

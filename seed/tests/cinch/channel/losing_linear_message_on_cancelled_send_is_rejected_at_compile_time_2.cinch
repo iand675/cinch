@@ -1,0 +1,9 @@
+
+import effect/channel
+
+#[diverges]
+bad-dup: Channel Nat -> Channel Nat -> Nat %1 -> [Channel] Send2Outcome Nat Nat
+bad-dup ch1 ch2 msg = select-send2 ch1 msg ch2 msg
+
+main: Int
+main = 0

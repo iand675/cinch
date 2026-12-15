@@ -1,0 +1,9 @@
+{{common}}
+#[profile "jpl"]
+jpl-abandon: forall (r: Region). Runtime r => Unit -> [Async r, Cancel r] Option Int
+jpl-abandon _ =
+  let rba = run-blocking-or-abandon in
+  rba (raw-block 1)
+
+main: [IO r] Int
+main = 0

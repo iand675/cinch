@@ -1,0 +1,261 @@
+-- | Consumer harness for Effect.Test.Quick reference vectors.
+import algebra/semigroup
+import data/bool
+import data/bytes
+import data/char
+import data/float
+import data/int
+import data/list
+import data/machine
+import data/nat
+import data/option
+import data/rand
+import data/result
+import data/string
+import effect/test/quick
+
+-- | Always-true I64 property.
+p-true-i64: I64 -> Bool
+p-true-i64 x = True
+
+-- | Always-false I64 property.
+p-false-i64: I64 -> Bool
+p-false-i64 x = False
+
+-- | Wrapping addition commutativity on I64.
+p-add-comm-i64: I64 -> I64 -> Bool
+p-add-comm-i64 x y = eq-i64 (wrapping-add-i64 x y) (wrapping-add-i64 y x)
+
+-- | Self-XOR is zero on U32.
+p-xor-zero-u32: U32 -> Bool
+p-xor-zero-u32 x = eq-u32 (bit-xor-u32 x x) 0
+
+-- | Double negation on Bool.
+p-double-neg: Bool -> Bool
+p-double-neg b = not (not b) == b
+
+-- | String concatenation associativity.
+p-str-assoc: String -> String -> String -> Bool
+p-str-assoc a b c = ((a <> b) <> c) == (a <> (b <> c))
+
+-- | Double an I64 via addition.
+f-add-self: I64 -> I64
+f-add-self x = wrapping-add-i64 x x
+
+-- | Double an I64 via multiplication.
+f-mul-two: I64 -> I64
+f-mul-two x = wrapping-mul-i64 x 2
+
+-- | Identity on I64.
+f-id-i64: I64 -> I64
+f-id-i64 x = x
+
+-- | Flip lowest bit on I64.
+f-flip-i64: I64 -> I64
+f-flip-i64 x = bit-xor-i64 x 1
+
+-- | Run a named Go quick vector case.
+check-quick-vector: String -> U64 -> Bool -> U64 -> Bool
+check-quick-vector name max-count should-pass fail-count =
+  let cfg = QuickConfig max-count 50 (pcg-new 12345 67890) in
+  if name == "always_true_100" then
+    case quick-check-with cfg p-true-i64 of
+      Ok n -> should-pass && n == max-count
+      Err _ -> False
+  else if name == "always_false_10" then
+    case quick-check-with cfg p-false-i64 of
+      Ok _ -> False
+      Err f -> not should-pass && quick-failure-count f == fail-count
+  else if name == "add_comm_i64" then
+    case quick-check2-with cfg p-add-comm-i64 of
+      Ok n -> should-pass && n == max-count
+      Err _ -> False
+  else if name == "xor_self_zero_u32" then
+    case quick-check-with cfg p-xor-zero-u32 of
+      Ok n -> should-pass && n == max-count
+      Err _ -> False
+  else if name == "double_neg_bool" then
+    case quick-check-with cfg p-double-neg of
+      Ok n -> should-pass && n == max-count
+      Err _ -> False
+  else if name == "string_concat_assoc" then
+    case quick-check3-with cfg p-str-assoc of
+      Ok n -> should-pass && n == max-count
+      Err _ -> False
+  else if name == "eq_double" then
+    case quick-check-equal-with cfg f-add-self f-mul-two of
+      Ok n -> should-pass && n == max-count
+      Err _ -> False
+  else if name == "eq_mismatch" then
+    case quick-check-equal-with cfg f-id-i64 f-flip-i64 of
+      Ok _ -> False
+      Err f ->
+        not should-pass &&
+        quick-equal-count f == fail-count &&
+        eq-i64 (quick-equal-left f) (quick-equal-input f) &&
+        eq-i64 (quick-equal-right f) (bit-xor-i64 (quick-equal-input f) 1)
+  else False
+
+-- | Check whether a Result is Ok with expected count.
+is-ok-count: forall e. Result e U64 -> U64 -> Bool
+is-ok-count res expected = case res of
+  Ok n -> n == expected
+  Err _ -> False
+
+-- | Typed properties for each Arbitrary instance.
+p-bool: Bool -> Bool
+p-bool b = b || not b
+
+-- | U8 identity under XOR 0.
+p-u8: U8 -> Bool
+p-u8 x = eq-u8 (bit-xor-u8 x 0) x
+
+-- | U16 identity under XOR 0.
+p-u16: U16 -> Bool
+p-u16 x = eq-u16 (bit-xor-u16 x 0) x
+
+-- | U32 identity under XOR 0.
+p-u32: U32 -> Bool
+p-u32 x = eq-u32 (bit-xor-u32 x 0) x
+
+-- | U64 identity under XOR 0.
+p-u64: U64 -> Bool
+p-u64 x = eq-u64 (bit-xor-u64 x 0) x
+
+-- | I8 identity under adding 0.
+p-i8: I8 -> Bool
+p-i8 x = eq-i8 (wrapping-add-i8 x 0) x
+
+-- | I16 identity under adding 0.
+p-i16: I16 -> Bool
+p-i16 x = eq-i16 (wrapping-add-i16 x 0) x
+
+-- | I32 identity under adding 0.
+p-i32: I32 -> Bool
+p-i32 x = eq-i32 (wrapping-add-i32 x 0) x
+
+-- | I64 identity under adding 0.
+p-i64: I64 -> Bool
+p-i64 x = eq-i64 (wrapping-add-i64 x 0) x
+
+-- | Nat additive identity.
+p-nat: Nat -> Bool
+p-nat n = n + 0 == n
+
+-- | Int double negation.
+p-int: Int -> Bool
+p-int n = (0 - (0 - n)) == n
+
+-- | F64 finiteness.
+p-f64: F64 -> Bool
+p-f64 x = not (is-nan-f64 x) && not (is-inf-f64 x 0)
+
+-- | Char scalar bound.
+p-char: Char -> Bool
+p-char c = le-u32 (char-to-u32 c) 1114111
+
+-- | String reflexivity.
+p-str: String -> Bool
+p-str s = s == s
+
+-- | Bytes size bound.
+p-bytes: Bytes -> Bool
+p-bytes b = bytes-len b <= 12
+
+-- | Option exhaustiveness.
+p-opt: Option U16 -> Bool
+p-opt o = case o of None -> True; Some _ -> True
+
+-- | List size bound and reverse length preservation.
+p-list: List U8 -> Bool
+p-list xs = list-len xs <= 12 && list-len (reverse xs) == list-len xs
+
+-- | Pair property.
+p-pair: U32 -> Bool -> Bool
+p-pair a b = eq-u32 a a && (b || not b)
+
+-- | Triple property.
+p-triple: I16 -> Char -> Option Bool -> Bool
+p-triple a b c = eq-i16 a a
+
+-- | Length of reversed Nat list.
+f-rev-rev: List Nat -> Nat
+f-rev-rev xs = list-len (reverse xs)
+
+-- | Length of Nat list.
+f-id-list: List Nat -> Nat
+f-id-list xs = list-len xs
+
+-- | Small U8 predicate that falsifies on >= 10.
+p-u8-small: U8 -> Bool
+p-u8-small n = lt-u8 n 10
+
+-- | Small U8 predicate that falsifies on >= 128.
+p-u8-half: U8 -> Bool
+p-u8-half n = lt-u8 n 128
+
+-- | Exercise every exported Arbitrary instance across all primitive and compound types.
+check-all-arbitrary-instances: Unit -> Bool
+check-all-arbitrary-instances u =
+  let cfg = QuickConfig 25 12 (pcg-new 7 13) in
+  let ok-bool = is-ok-count (quick-check p-bool) 100 in
+  let ok-u8 = is-ok-count (quick-check-with cfg p-u8) 25 in
+  let ok-u16 = is-ok-count (quick-check-with cfg p-u16) 25 in
+  let ok-u32 = is-ok-count (quick-check-with cfg p-u32) 25 in
+  let ok-u64 = is-ok-count (quick-check-with cfg p-u64) 25 in
+  let ok-i8 = is-ok-count (quick-check-with cfg p-i8) 25 in
+  let ok-i16 = is-ok-count (quick-check-with cfg p-i16) 25 in
+  let ok-i32 = is-ok-count (quick-check-with cfg p-i32) 25 in
+  let ok-i64 = is-ok-count (quick-check-with cfg p-i64) 25 in
+  let ok-nat = is-ok-count (quick-check-with cfg p-nat) 25 in
+  let ok-int = is-ok-count (quick-check-with cfg p-int) 25 in
+  let ok-f64 = is-ok-count (quick-check-with cfg p-f64) 25 in
+  let ok-char = is-ok-count (quick-check-with cfg p-char) 25 in
+  let ok-str = is-ok-count (quick-check-with cfg p-str) 25 in
+  let ok-bytes = is-ok-count (quick-check-with cfg p-bytes) 25 in
+  let ok-opt = is-ok-count (quick-check-with cfg p-opt) 25 in
+  let ok-list = is-ok-count (quick-check-with cfg p-list) 25 in
+  let ok-pair = is-ok-count (quick-check2 p-pair) 100 in
+  let ok-triple = is-ok-count (quick-check3 p-triple) 100 in
+  let ok-eq = is-ok-count (quick-check-equal f-rev-rev f-id-list) 100 in
+  ok-bool && ok-u8 && ok-u16 && ok-u32 && ok-u64 && ok-i8 && ok-i16 && ok-i32 && ok-i64 &&
+  ok-nat && ok-int && ok-f64 && ok-char && ok-str && ok-bytes && ok-opt && ok-list &&
+  ok-pair && ok-triple && ok-eq
+
+-- | Compute list length tail-recursively.
+list-len: forall a. List a -> Nat
+list-len xs = list-len-acc xs 0
+
+-- | Tail-recursive list length accumulator.
+list-len-acc: forall a. List a -> Nat -> Nat
+list-len-acc xs acc = case xs of
+  Nil -> acc
+  Cons _ rest -> list-len-acc rest (acc + 1)
+
+-- | Verify QuickConfig accessors and QuickFailure/QuickEqualFailure counterexample fields.
+check-quick-config-and-failures: Unit -> Bool
+check-quick-config-and-failures u =
+  let cfg-ok =
+        quick-config-max-count default-quick-config == 100 &&
+        quick-config-max-size default-quick-config == 50 in
+  let seed-ok = case pcg-uint64 (quick-config-seed default-quick-config) of
+        (w1, _) -> case pcg-uint64 (pcg-new 1 2) of
+          (w2, _) -> eq-u64 w1 w2 in
+  let fail-ok = case quick-check p-u8-small of
+        Ok _ -> False
+        Err f ->
+          quick-failure-count f >= 1 &&
+          not (lt-u8 (quick-failure-input f) 10) &&
+          quick-failure-reason f /= "" in
+  cfg-ok && seed-ok && fail-ok
+
+-- | Verify deterministic replay under identical PCG seeds.
+check-quick-determinism: Unit -> Bool
+check-quick-determinism u =
+  let cfg1 = QuickConfig 100 20 (pcg-new 42 99) in
+  let cfg2 = QuickConfig 100 20 (pcg-new 42 99) in
+  case (quick-check-with cfg1 p-u8-half, quick-check-with cfg2 p-u8-half) of
+    (Err f1, Err f2) ->
+      quick-failure-count f1 == quick-failure-count f2 &&
+      eq-u8 (quick-failure-input f1) (quick-failure-input f2)
+    _ -> False

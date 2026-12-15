@@ -1,0 +1,12 @@
+add-pair: I64 -> I64 -> I64
+add-pair a b = wrapping-add-i64 a b
+
+add-ten: I64 -> I64
+add-ten = add-pair 10
+
+#[inline(never)]
+compute: I64 -> I64
+compute x = add-ten x
+
+main: Int
+main = int-from-i64 (compute 32)

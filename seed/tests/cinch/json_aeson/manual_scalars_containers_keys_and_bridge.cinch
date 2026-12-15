@@ -1,0 +1,141 @@
+
+import text/json/aeson
+import data/array as DArr
+import data/const
+import data/hash-map
+import data/identity
+import data/json as Legacy
+import data/map (Map, map-from-pairs, map-lookup)
+import data/non-empty
+import data/ordering
+import data/set (Set, set-from-list, set-member, set-size)
+import data/symbol
+
+is-err-non-empty: String -> Bool
+is-err-non-empty s = case (either-decode-string s: Result String (NonEmpty Int)) of
+  Err _ -> True
+  Ok _ -> False
+
+list-eq: forall a. (e: Eq a) => List a -> List a -> Bool
+list-eq xs ys = case (xs, ys) of
+  (Nil, Nil) -> True
+  (Cons a at, Cons b bt) -> if a == b then list-eq at bt else False
+  _ -> False
+
+opt-eq: forall a. (e: Eq a) => Option a -> Option a -> Bool
+opt-eq x y = case (x, y) of
+  (None, None) -> True
+  (Some a, Some b) -> a == b
+  _ -> False
+
+main: Int
+main =
+  -- Bool, Char, List Char (aeson encodes List Char as JSON string!), Unit, Ordering, Symbol
+  let chars = (['h', 'e', 'l', 'l', 'o']: List Char) in
+  if encode-string True /= "true" || encode-string False /= "false" then 1
+  else if encode-string 'z' /= "\"z\"" then 2
+  else if encode-string chars /= "\"hello\"" then 3
+  else case (either-decode-string "\"world\"": Result String (List Char)) of
+    Err _ -> 4
+    Ok cs ->
+      if not (list-eq cs ['w', 'o', 'r', 'l', 'd']) then 5
+      -- String escaping and Unicode surrogate pair decoding
+      else if encode-string "a\"b\\c\nd\te" /= "\"a\\\"b\\\\c\\nd\\te\"" then 6
+      else case (either-decode-string "\"\\u0041\\uD83D\\uDE00\"": Result String String) of
+        Err _ -> 7
+        Ok uni ->
+          if uni /= "A\u{1F600}" then 8
+          else if encode-string () /= "[]" then 9
+          else if encode-string LT /= "\"LT\"" || encode-string EQ /= "\"EQ\"" || encode-string GT /= "\"GT\"" then 10
+          else
+            -- Bytes (RFC 4648 base64)
+            let raw = string-to-bytes "cinch-json" in
+            case (either-decode (encode raw): Result String Bytes) of
+              Err _ -> 11
+              Ok raw2 ->
+                if bytes-compare raw raw2 /= 0 then 12
+                else
+                  -- Option, Result, List, NonEmpty
+                  let opt-none = (None: Option Int) in
+                  let opt-some = (Some 42: Option Int) in
+                  let res-ok = (Ok 7: Result String Int) in
+                  let res-err = (Err "boom": Result String Int) in
+                  if encode-string opt-none /= "null" || encode-string opt-some /= "42" then 13
+                  else if encode-string res-ok /= "{\"Ok\":7}" || encode-string res-err /= "{\"Err\":\"boom\"}" then 14
+                  else if not (is-err-non-empty "[]") then 15
+                  else case (either-decode-string "[10,20,30]": Result String (NonEmpty Int)) of
+                    Err _ -> 16
+                    Ok ne ->
+                      if not (list-eq (unrefine ne) [10, 20, 30]) || encode-string ne /= "[10,20,30]" then 17
+                      else
+                        -- Array & Set
+                        let arr = DArr/array-from-list ([1, 2, 3]: List Int) in
+                        case (either-decode (encode arr): Result String (Array Int)) of
+                          Err _ -> 18
+                          Ok arr2 ->
+                            if not (list-eq (DArr/array-to-list arr2) [1, 2, 3]) then 19
+                            else
+                              let st = set-from-list ([3, 1, 2]: List Int) in
+                              case (either-decode (encode st): Result String (Set Int)) of
+                                Err _ -> 20
+                                Ok st2 ->
+                                  if set-size st2 /= 3 || not (set-member 2 st2) then 21
+                                  else
+                                    -- HashMap String String (object keys), HashMap Int String & Map Int Int (pair keys)
+                                    let ms = (hash-map-insert "b" "two" (hash-map-insert "a" "one" hash-map-empty): HashMap String String) in
+                                    let mi = (map-from-pairs [(10, 100), (20, 200)]: Map Int Int) in
+                                    let hm = (hash-map-insert 1 "ok" hash-map-empty: HashMap Int String) in
+                                    case (either-decode (encode ms): Result String (HashMap String String)) of
+                                      Err _ -> 22
+                                      Ok ms2 ->
+                                        if not (opt-eq (hash-map-lookup "b" ms2) (Some "two")) then 23
+                                        else case (either-decode (encode mi): Result String (Map Int Int)) of
+                                          Err _ -> 24
+                                          Ok mi2 ->
+                                            if not (opt-eq (map-lookup 20 mi2) (Some 200)) then 25
+                                            else case (either-decode (encode hm): Result String (HashMap Int String)) of
+                                              Err _ -> 26
+                                              Ok hm2 ->
+                                                if not (opt-eq (hash-map-lookup 1 hm2) (Some "ok")) then 27
+                                                else
+                                                  -- Identity, Const, Tuples 2..5
+                                                  let idv = (Identity 55: Identity Int) in
+                                                  let cv = (Const "kept": Const String Int) in
+                                                  let t2 = ((1, "a"): (Int, String)) in
+                                                  let t3 = ((2, True, "b"): (Int, Bool, String)) in
+                                                  let t4 = ((1, 2, 3, 4): (Int, Int, Int, Int)) in
+                                                  let t5 = ((5, 4, 3, 2, 1): (Int, Int, Int, Int, Int)) in
+                                                  case (either-decode (encode idv): Result String (Identity Int)) of
+                                                    Err _ -> 28
+                                                    Ok (Identity idv2) ->
+                                                      if idv2 /= 55 then 29
+                                                      else case (either-decode (encode cv): Result String (Const String Int)) of
+                                                        Err _ -> 30
+                                                        Ok (Const cv2) ->
+                                                          if cv2 /= "kept" then 31
+                                                          else case (either-decode (encode t2): Result String (Int, String)) of
+                                                            Err _ -> 32
+                                                            Ok (a2, b2) ->
+                                                              if a2 /= 1 || b2 /= "a" then 33
+                                                              else case (either-decode (encode t3): Result String (Int, Bool, String)) of
+                                                                Err _ -> 34
+                                                                Ok (a3, b3, c3) ->
+                                                                  if a3 /= 2 || not b3 || c3 /= "b" then 35
+                                                                  else case (either-decode (encode t4): Result String (Int, Int, Int, Int)) of
+                                                                    Err _ -> 36
+                                                                    Ok (w4, x4, y4, z4) ->
+                                                                      if w4 + x4 + y4 + z4 /= 10 then 37
+                                                                      else case (either-decode (encode t5): Result String (Int, Int, Int, Int, Int)) of
+                                                                        Err _ -> 38
+                                                                        Ok (v1, v2, v3, v4, v5) ->
+                                                                          if v1 + v2 + v3 + v4 + v5 /= 15 then 39
+                                                                          else
+                                                                            -- Legacy Data.Json.Json bridge + Symbol
+                                                                            let leg = Legacy/JObj "k" (Legacy/JNum 9) Legacy/JObjEnd in
+                                                                            let val = value-from-json leg in
+                                                                            if bytes-compare (encode-value val) (string-to-bytes "{\"k\":9}") /= 0 then 40
+                                                                            else
+                                                                              let sym = intern "hello_sym" in
+                                                                              case (either-decode (encode sym): Result String Symbol) of
+                                                                                Err _ -> 41
+                                                                                Ok sym2 -> if sym-name sym2 == "hello_sym" then 0 else 42

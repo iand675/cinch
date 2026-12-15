@@ -1,0 +1,31 @@
+
+import data/concurrent/once-cell
+import effect/concurrent
+import effect/concurrent/atomic
+import data/result
+
+#[diverges]
+worker: OnceCell Nat -> AtomicU64 -> [MVar] Nat
+worker cell calls =
+  once-cell-get-or-init cell (\() ->
+    let _ = atomic-u64-fetch-add calls 1 SeqCst in
+    42)
+
+#[diverges]
+run-all: forall r. OnceCell Nat -> AtomicU64 -> [Async r, Cancel r, MVar] Result LoadError (Nat, Nat, Nat, Nat)
+run-all cell calls = withScope $ \s -> do
+  a <- spawn s (\() -> Ok (worker cell calls))
+  b <- spawn s (\() -> Ok (worker cell calls))
+  c <- spawn s (\() -> Ok (worker cell calls))
+  d <- spawn s (\() -> Ok (worker cell calls))
+  joinAllOrCancel s a b c d
+
+#[diverges]
+main: [Async r, Cancel r, MVar] Int
+main = let cell = once-cell-new () in
+  let calls = atomic-u64-new 0 in
+  case run-all cell calls of
+    Err _ -> 1
+    Ok (r1, r2, r3, r4) ->
+      let count = atomic-u64-load calls SeqCst in
+      if r1 == 42 && r2 == 42 && r3 == 42 && r4 == 42 && count == 1 && once-cell-is-initialized cell then 0 else 2

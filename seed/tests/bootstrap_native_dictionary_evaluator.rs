@@ -74,39 +74,7 @@ impl Drop for Fixture {
 }
 
 fn sample_source(implementation: &str) -> String {
-    format!(r#"
-import data/bool
-import data/string
-import data/int
-import data/nat
-import data/option
-import effect/test/property
-
-data Tick
-  | Tick: String -> Int -> Tick
-
-signature Stable a
-  stable: a -> a
-  law stable-id: (x: a) -> Eq (stable x) x
-
-instance Sample_Tick: Sample Tick
-  sample =
-    let suffix = pack ['!'] in
-    gen-map (\draw ->
-      Tick (string-concat (pack ['o', 'k']) suffix) (nat-to-int draw)) (gen-nat 3)
-
-instance Stable_Tick: Stable Tick
-  {implementation}
-
-main: Unit -> Int
-main _ =
-  let generator = (sample: Gen Tick) in
-  case gen-run-replay [0] generator of
-    Some (Tick first-label first, _) -> case gen-run-replay [1] generator of
-      Some (Tick second-label second, _) -> if first-label == "ok!" && second-label == "ok!" && first == 0 && second == 1 then 0 else 91
-      None -> 92
-    None -> 93
-"#)
+    common::cinch_corpus::fill(&common::cinch_corpus::source("bootstrap_native_dictionary_evaluator", "sample_source"), &[("implementation", &(implementation).to_string())])
 }
 
 #[test]
@@ -128,53 +96,14 @@ fn strict_sample_field_retains_allocated_string_across_actual_generator_callback
     }
 }
 
-const BYTE_ORDER_PLUGIN: &str = r#"
-module NativeByteOrder
-  import data/bool
-  import data/bytes
-  import data/list
-  import data/machine
-  import data/nat
-  import effect/test/mutate
-  export observed-order, ordered-drop
-
-  observed-order: Unit -> Nat
-  observed-order _ =
-    let buffer = bytes-new 1 in
-    if 0 < bytes-len buffer then
-      let make = \_ -> let written = bytes-set buffer 0 1 in (\next -> next) in
-      make () (bytes-get buffer 0)
-    else 99
-
-  #[mutator]
-  ordered-drop: MutateCtx -> CoreExpr -> List Mutant
-  ordered-drop _ expression = case (expression, core-value wrapping-add-u8) of
-    (CCall _ (CGlobal _ actual) [left, _], CGlobal _ expected) ->
-      if symbol-equal actual expected && observed-order () == 1 then
-        [mutant "native partial application precedes the next byte read" left]
-      else []
-    _ -> []
-
-module NativeByteOrderConsumer
-  import data/bool
-  import data/machine
-  import NativeByteOrder as Native
-
-  #[check_mutations(mutators = [Native/ordered-drop])]
-  subject: U8 -> U8
-  subject value = wrapping-add-u8 value 1
-
-  proof subject-changes: (value: U8) -> Eq (ne-u8 (subject value) value) True
-  subject-changes value = by bv_decide
-
-  main: Unit -> Int
-  main _ = if Native/observed-order () == 1 then 0 else 94
-"#;
+fn byte_order_plugin_src() -> &'static str {
+    common::cinch_corpus::source("bootstrap_native_dictionary_evaluator", "byte_order_plugin")
+}
 
 #[test]
 fn native_partial_application_precedes_the_next_argument_byte_read() {
     let frontends = Frontends::required();
-    let fixture = Fixture::new("native-dictionary-cbv", BYTE_ORDER_PLUGIN);
+    let fixture = Fixture::new("native-dictionary-cbv", byte_order_plugin_src());
     fixture.run_seed();
     for staged in [false, true] {
         let output = frontends.mutate(&fixture, staged);

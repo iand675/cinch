@@ -1,0 +1,13 @@
+  import data/wide
+  -- | Alternate starting increments while sharing the repeated wide-returning body.
+  spin: Nat -> U128 -> U128
+  spin n acc = if n == 0 then acc else
+    if nat-rem n 2 == 0 then
+      let x0 = wrapping-add-u128 acc 1 in
+{{steps}}      spin (n - 1) x20
+    else
+      let x0 = wrapping-add-u128 acc 2 in
+{{steps}}      spin (n - 1) x20
+  -- | Two hundred thousand iterations require constant stack space and exact wide arithmetic.
+  main: Int
+  main = if eq-u128 (spin 200000 0) 4300000 then 0 else 1

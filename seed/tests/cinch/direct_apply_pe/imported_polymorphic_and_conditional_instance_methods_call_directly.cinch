@@ -1,0 +1,16 @@
+import algebra/semigroup
+
+sum-list: List I64 -> I64
+sum-list xs = case xs of
+  [] -> 0
+  x : rest -> wrapping-add-i64 x (sum-list rest)
+
+compute: I64 -> I64
+compute k =
+  let a = Cons 10 (Cons 12 Nil) in
+  let b = Cons k (Cons 15 Nil) in
+  let c = a <> b in
+  sum-list c
+
+main: Int
+main = int-from-i64 (compute 5)

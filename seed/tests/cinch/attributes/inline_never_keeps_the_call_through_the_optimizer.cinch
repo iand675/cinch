@@ -1,0 +1,10 @@
+
+#[inline(never)]
+kept: Nat -> Nat
+kept x = x + 1
+
+copied: Nat -> Nat
+copied x = x + 1
+
+main: Int
+main = if kept 1 == 2 && copied 1 == 2 then 0 else 1

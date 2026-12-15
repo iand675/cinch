@@ -79,219 +79,21 @@ fn assert_float_implementations(source_ir: &str, refined: &str, width: u8) {
 
 #[test]
 fn float_implication_lattice_and_literals_accepted() {
-    let src = r#"
--- InRange -> Finite -> NotNaN
-inrange-to-finite: InRange (-10) 10 F64 -> Finite F64
-inrange-to-finite x = x
-
-finite-to-not-nan: Finite F64 -> NotNaN F64
-finite-to-not-nan x = x
-
-inrange-to-not-nan: InRange (-10) 10 F64 -> NotNaN F64
-inrange-to-not-nan x = x
-
--- Positive -> NonNegative, NonZero, NotNaN
-pos-to-nonneg: { x: F64 | Positive x } -> { r: F64 | NonNegative r } 
-pos-to-nonneg x = x
-
-pos-to-nonzero: { x: F64 | Positive x } -> NonZero F64
-pos-to-nonzero x = x
-
-pos-to-not-nan: { x: F64 | Positive x } -> NotNaN F64
-pos-to-not-nan x = x
-
--- NonNegative -> NotNaN, NonZero -> NotNaN
-nonneg-to-not-nan: { x: F64 | NonNegative x } -> NotNaN F64
-nonneg-to-not-nan x = x
-
-nonzero-to-not-nan: NonZero F64 -> NotNaN F64
-nonzero-to-not-nan x = x
-
--- Positive/NonNegative/NonZero from InRange bounds
-inrange-pos: InRange 1 10 F64 -> { r: F64 | Positive r } 
-inrange-pos x = x
-
-inrange-nonneg: InRange 0 10 F64 -> { r: F64 | NonNegative r } 
-inrange-nonneg x = x
-
-inrange-neg-nonzero: InRange (-10) (-1) F64 -> NonZero F64
-inrange-neg-nonzero x = x
-
--- Interval containment (real-line bounds)
-widen-f64: InRange 2 8 F64 -> InRange 0 10 F64
-widen-f64 x = x
-
-widen-f32: InRange 2 8 F32 -> InRange 0 10 F32
-widen-f32 x = x
-
--- F32 lattice parity
-f32-inrange-to-pos: InRange 1 5 F32 -> { r: F32 | Positive r } 
-f32-inrange-to-pos x = x
-
-f32-pos-to-nonzero: { x: F32 | Positive x } -> NonZero F32
-f32-pos-to-nonzero x = x
-
-f32-finite-to-not-nan: Finite F32 -> NotNaN F32
-f32-finite-to-not-nan x = x
-
--- Float literals statically checked against refined float types
-lit-inrange: InRange 1 2 F64
-lit-inrange = 1.5
-
-lit-positive: { r: F64 | Positive r }
-lit-positive = 0.25
-
-lit-nonneg-zero: { r: F64 | NonNegative r }
-lit-nonneg-zero = 0.0
-
-lit-finite: Finite F64
-lit-finite = -3.5
-
-lit-nonzero: NonZero F64
-lit-nonzero = -0.5
-
-lit-f32-range: InRange 0 1 F32
-lit-f32-range = 0.5
-
-main: Int
-main = 0
-"#;
+    let src = common::cinch_corpus::source("float_refinements", "float_implication_lattice_and_literals_accepted");
     check_sources(src, "float_lattice.cinch")
         .expect("Tier 1-2 float refinement lattice and literal checks should succeed");
 }
 
 #[test]
 fn ieee_branch_facts_and_conditional_negation() {
-    let src = r#"
-need-not-nan: (NotNaN x) => (x: F64) -> F64
-need-not-nan x = x
-
-need-finite: (Finite x) => (x: F64) -> F64
-need-finite x = x
-
-need-pos: (Positive x) => (x: F64) -> F64
-need-pos x = x
-
-need-nonneg: (NonNegative x) => (x: F64) -> F64
-need-nonneg x = x
-
-need-ge: (x >= y) => (x: F64) -> (y: F64) -> F64
-need-ge x y = x
-
-need-gt: (x > y) => (x: F64) -> (y: F64) -> F64
-need-gt x y = x
-
--- `is-finite-f64 x` supplies `Finite x` and `NotNaN x`
-branch-finite: F64 -> F64
-branch-finite x = if is-finite-f64 x then need-not-nan (need-finite x) else 0.0
-
--- `not (is-na-nf64 x)` supplies `NotNaN x`
-branch-not-na-n: F64 -> F64
-branch-not-na-n x = if not (is-na-nf64 x) then need-not-nan x else 0.0
-
--- IEEE 754: `x == x` holds iff `NotNaN x`
-branch-self-eq: F64 -> F64
-branch-self-eq x = if feq-f64 x x then need-not-nan x else 0.0
-
--- Ordered comparisons bind both ordering and `NotNaN`
-branch-gt-zero: F64 -> F64
-branch-gt-zero x = if fgt-f64 x 0.0 then need-nonneg (need-pos x) else 0.0
-
-branch-ge-zero: F64 -> F64
-branch-ge-zero x = if fge-f64 x 0.0 then need-not-nan (need-nonneg x) else 0.0
-
-branch-lt-pair: F64 -> F64 -> F64
-branch-lt-pair x y = if flt-f64 x y then let _ = need-not-nan x in need-not-nan y else 0.0
-
--- IEEE conditional negation: `not (x < y)` implies `x >= y` ONLY when both
--- operands are already known `NotNaN`!
-branch-not-lt-with-not-nan: (NotNaN x, NotNaN y) => (x: F64) -> (y: F64) -> F64
-branch-not-lt-with-not-nan x y = if flt-f64 x y then y else need-ge x y
-
-branch-not-le-with-not-nan: (NotNaN x, NotNaN y) => (x: F64) -> (y: F64) -> F64
-branch-not-le-with-not-nan x y = if fle-f64 x y then y else need-gt x y
-
--- F32 branch facts parity
-need-not-nan-f32: (NotNaN x) => (x: F32) -> F32
-need-not-nan-f32 x = x
-
-branch-f32: F32 -> F32
-branch-f32 x = if feq-f32 x x then need-not-nan-f32 x else 0.0
-
-main: Int
-main = 0
-"#;
+    let src = common::cinch_corpus::source("float_refinements", "ieee_branch_facts_and_conditional_negation");
     check_sources(src, "float_branches.cinch")
         .expect("IEEE branch facts and conditional negation under NotNaN should succeed");
 }
 
 #[test]
 fn float_arithmetic_closure_and_total_conversions_accepted() {
-    let src = r#"
-need-not-nan: (NotNaN x) => (x: F64) -> F64
-need-not-nan x = x
-
-need-finite: (Finite x) => (x: F64) -> F64
-need-finite x = x
-
-need-nonneg: (NonNegative x) => (x: F64) -> F64
-need-nonneg x = x
-
--- Explicit `*-finite-f64` primitives produce `NotNaN`
-sum-finite: Finite F64 -> Finite F64 -> NotNaN F64
-sum-finite x y = add-finite-f64 x y
-
-diff-finite: Finite F64 -> Finite F64 -> NotNaN F64
-diff-finite x y = sub-finite-f64 x y
-
-prod-finite: Finite F64 -> Finite F64 -> NotNaN F64
-prod-finite x y = mul-finite-f64 x y
-
-quot-finite: Finite F64 -> { d: F64 | Finite d && NonZero d } -> NotNaN F64
-quot-finite x d = div-finite-f64 x d
-
--- Ordinary `add/sub/mul/div-f64` on `Finite` operands also establish `NotNaN`
-sum-let: (Finite x, Finite y) => (x: F64) -> (y: F64) -> F64
-sum-let x y = let z = add-f64 x y in need-not-nan z
-
-diff-let: (Finite x, Finite y) => (x: F64) -> (y: F64) -> F64
-diff-let x y = let z = sub-f64 x y in need-not-nan z
-
-prod-let: (Finite x, Finite y) => (x: F64) -> (y: F64) -> F64
-prod-let x y = let z = mul-f64 x y in need-not-nan z
-
-quot-let: (Finite x, Finite d, NonZero d) => (x: F64) -> (d: F64) -> F64
-quot-let x d = let z = div-f64 x d in need-not-nan z
-
--- Unary operations: `neg` preserves `Finite`/`NotNaN`; `abs` gives `NonNegative`/`Finite`;
--- `sqrt` on `NonNegative` gives `NonNegative` (and `Finite` when input is `Finite`).
-unary-facts: (Finite x) => (x: F64) -> F64
-unary-facts x =
-  let a = neg-f64 x in
-  let b = abs-f64 a in
-  let c = sqrt-f64 b in
-  let _ = need-finite a in
-  let _ = need-nonneg b in
-  let _ = need-finite b in
-  let _ = need-nonneg c in
-  need-finite c
-
--- Total UB-free float-to-integer conversions under `InRange`
-to-i32: InRange (-1000) 1000 F64 -> I32
-to-i32 x = f64-to-i32 x
-
-to-i64: InRange (-1000000) 1000000 F64 -> I64
-to-i64 x = f64-to-i64 x
-
-to-u32: InRange 0 1000 F64 -> U32
-to-u32 x = f64-to-u32 x
-
-f32-to-int: InRange (-500) 500 F32 -> I32
-f32-to-int x = f32-to-i32 x
-
-main: Int
-main = 0
-"#;
+    let src = common::cinch_corpus::source("float_refinements", "float_arithmetic_closure_and_total_conversions_accepted");
     check_sources(src, "float_ops_conversions.cinch")
         .expect("float arithmetic closure and total InRange conversions should succeed");
 }
@@ -301,296 +103,111 @@ fn ieee_soundness_negative_cases_rejected() {
     let cases: &[(&str, &str)] = &[
         (
             "not (x < y) without NotNaN must NOT prove x >= y",
-            r#"
-need-ge: (x >= y) => (x: F64) -> (y: F64) -> F64
-need-ge x y = x
-
-bad: F64 -> F64 -> F64
-bad x y = if flt-f64 x y then y else need-ge x y
-
-main: Int
-main = 0
-"#,
+            common::cinch_corpus::source("float_refinements", "ieee_soundness_negative_cases_rejected"),
         ),
         (
             "not (x < y) with only one NotNaN must NOT prove x >= y",
-            r#"
-need-ge: (x >= y) => (x: F64) -> (y: F64) -> F64
-need-ge x y = x
-
-bad: (NotNaN x) => (x: F64) -> (y: F64) -> F64
-bad x y = if flt-f64 x y then y else need-ge x y
-
-main: Int
-main = 0
-"#,
+            common::cinch_corpus::source("float_refinements", "ieee_soundness_negative_cases_rejected_2"),
         ),
         (
             "not (x <= y) without NotNaN must NOT prove x > y",
-            r#"
-need-gt: (x > y) => (x: F64) -> (y: F64) -> F64
-need-gt x y = x
-
-bad: F64 -> F64 -> F64
-bad x y = if fle-f64 x y then y else need-gt x y
-
-main: Int
-main = 0
-"#,
+            common::cinch_corpus::source("float_refinements", "ieee_soundness_negative_cases_rejected_3"),
         ),
         (
             "Finite + Finite must NOT claim Finite (overflow to ±Inf)",
-            r#"
-need-finite: (Finite z) => (z: F64) -> F64
-need-finite z = z
-
-bad: (Finite x, Finite y) => (x: F64) -> (y: F64) -> F64
-bad x y = let z = add-f64 x y in need-finite z
-
-main: Int
-main = 0
-"#,
+            common::cinch_corpus::source("float_refinements", "ieee_soundness_negative_cases_rejected_4"),
         ),
         (
             "add-finite-f64 result must NOT claim Finite",
-            r#"
-bad: Finite F64 -> Finite F64 -> Finite F64
-bad x y = add-finite-f64 x y
-
-main: Int
-main = 0
-"#,
+            common::cinch_corpus::source("float_refinements", "ieee_soundness_negative_cases_rejected_5"),
         ),
         (
             "NotNaN - NotNaN must NOT claim NotNaN (Inf - Inf = NaN)",
-            r#"
-need-not-nan: (NotNaN z) => (z: F64) -> F64
-need-not-nan z = z
-
-bad: (NotNaN x, NotNaN y) => (x: F64) -> (y: F64) -> F64
-bad x y = let z = sub-f64 x y in need-not-nan z
-
-main: Int
-main = 0
-"#,
+            common::cinch_corpus::source("float_refinements", "ieee_soundness_negative_cases_rejected_6"),
         ),
         (
             "Finite / Finite without NonZero divisor must NOT claim NotNaN (0.0 / 0.0 = NaN)",
-            r#"
-need-not-nan: (NotNaN z) => (z: F64) -> F64
-need-not-nan z = z
-
-bad: (Finite x, Finite y) => (x: F64) -> (y: F64) -> F64
-bad x y = let z = div-f64 x y in need-not-nan z
-
-main: Int
-main = 0
-"#,
+            common::cinch_corpus::source("float_refinements", "ieee_soundness_negative_cases_rejected_7"),
         ),
         (
             "Positive F64 must NOT imply Finite F64 (+Inf is Positive)",
-            r#"
-bad: { x: F64 | Positive x } -> Finite F64
-bad x = x
-
-main: Int
-main = 0
-"#,
+            common::cinch_corpus::source("float_refinements", "ieee_soundness_negative_cases_rejected_8"),
         ),
         (
             "float strict inequality x > 0 must NOT imply x >= 1 (0.5 is a counterexample)",
-            r#"
-bad: { x: F64 | x > 0 } -> { r: F64 | r >= 1 }
-bad x = x
-
-main: Int
-main = 0
-"#,
+            common::cinch_corpus::source("float_refinements", "ieee_soundness_negative_cases_rejected_9"),
         ),
         (
             "InRange 0 10 F64 must NOT imply Positive F64",
-            r#"
-bad: InRange 0 10 F64 -> { r: F64 | Positive r }
-bad x = x
-
-main: Int
-main = 0
-"#,
+            common::cinch_corpus::source("float_refinements", "ieee_soundness_negative_cases_rejected_10"),
         ),
         (
             "InRange 0 10 F64 must NOT narrow to InRange 2 8 F64",
-            r#"
-bad: InRange 0 10 F64 -> InRange 2 8 F64
-bad x = x
-
-main: Int
-main = 0
-"#,
+            common::cinch_corpus::source("float_refinements", "ieee_soundness_negative_cases_rejected_11"),
         ),
         (
             "raw F64 rejected where NotNaN F64 is expected",
-            r#"
-need: NotNaN F64 -> F64
-need x = unrefine x
-
-bad: F64 -> F64
-bad x = need x
-
-main: Int
-main = 0
-"#,
+            common::cinch_corpus::source("float_refinements", "ieee_soundness_negative_cases_rejected_12"),
         ),
         (
             "raw F64 rejected where Finite F64 is expected",
-            r#"
-need: Finite F64 -> F64
-need x = unrefine x
-
-bad: F64 -> F64
-bad x = need x
-
-main: Int
-main = 0
-"#,
+            common::cinch_corpus::source("float_refinements", "ieee_soundness_negative_cases_rejected_13"),
         ),
         (
             "float literal 0.0 rejected for Positive F64",
-            r#"
-bad: { r: F64 | Positive r }
-bad = 0.0
-
-main: Int
-main = 0
-"#,
+            common::cinch_corpus::source("float_refinements", "ieee_soundness_negative_cases_rejected_14"),
         ),
         (
             "float literal -0.5 rejected for NonNegative F64",
-            r#"
-bad: { r: F64 | NonNegative r }
-bad = -0.5
-
-main: Int
-main = 0
-"#,
+            common::cinch_corpus::source("float_refinements", "ieee_soundness_negative_cases_rejected_15"),
         ),
         (
             "float literal 1.5 rejected for InRange 0 1 F64",
-            r#"
-bad: InRange 0 1 F64
-bad = 1.5
-
-main: Int
-main = 0
-"#,
+            common::cinch_corpus::source("float_refinements", "ieee_soundness_negative_cases_rejected_16"),
         ),
         (
             "f64-to-i64 rejects Finite F64 without InRange",
-            r#"
-bad: Finite F64 -> I64
-bad x = f64-to-i64 x
-
-main: Int
-main = 0
-"#,
+            common::cinch_corpus::source("float_refinements", "ieee_soundness_negative_cases_rejected_17"),
         ),
         (
             "f64-to-u32 rejects negative lower bound InRange (-10) 10 F64",
-            r#"
-bad: InRange (-10) 10 F64 -> U32
-bad x = f64-to-u32 x
-
-main: Int
-main = 0
-"#,
+            common::cinch_corpus::source("float_refinements", "ieee_soundness_negative_cases_rejected_18"),
         ),
         (
             "F32 underflow to zero must NOT justify a NonZero division result",
-            r#"
-need: NotNaN F32 -> F32
-need x = unrefine x
-
-bad: F32
-bad = let z = div-f32 0.0 0.00000000000000000000000000000000000000000000000001 in need z
-
-main: Int
-main = 0
-"#,
+            common::cinch_corpus::source("float_refinements", "ieee_soundness_negative_cases_rejected_19"),
         ),
         (
             "F64 integer upper endpoint rounds out of I64 range",
-            r#"
-bad: I64
-bad = f64-to-i64 9223372036854775807.0
-main: Int
-main = 0
-"#,
+            common::cinch_corpus::source("float_refinements", "ieee_soundness_negative_cases_rejected_20"),
         ),
         (
             "F32 integer upper endpoint rounds out of I32 range",
-            r#"
-bad: I32
-bad = f32-to-i32 2147483647.0
-main: Int
-main = 0
-"#,
+            common::cinch_corpus::source("float_refinements", "ieee_soundness_negative_cases_rejected_21"),
         ),
         (
             "IEEE inequality against zero alone does not exclude NaN",
-            r#"
-need: (NonZero x) => (x: F64) -> F64
-need x = x
-bad: F64 -> F64
-bad x = if fne-f64 x 0.0 then need x else 0.0
-main: Int
-main = 0
-"#,
+            common::cinch_corpus::source("float_refinements", "ieee_soundness_negative_cases_rejected_22"),
         ),
         (
             "negative zero is not NonZero",
-            r#"
-bad: NonZero F64
-bad = -0.0
-main: Int
-main = 0
-"#,
+            common::cinch_corpus::source("float_refinements", "ieee_soundness_negative_cases_rejected_23"),
         ),
         (
             "dependent float weakening preserves caller value identities",
-            r#"
-bad: (x: F64) -> (y: F64) -> { v: F64 | v == x } -> { r: F64 | r == y }
-bad x y value = value
-main: Int
-main = 0
-"#,
+            common::cinch_corpus::source("float_refinements", "ieee_soundness_negative_cases_rejected_24"),
         ),
         (
             "generic NotNaN alias rejects a concrete integer carrier",
-            r#"
-bad: NotNaN Int
-bad = 1
-main: Int
-main = 0
-"#,
+            common::cinch_corpus::source("float_refinements", "ieee_soundness_negative_cases_rejected_25"),
         ),
         (
             "generic Finite alias rejects a concrete boolean carrier",
-            r#"
-bad: Finite Bool
-bad = True
-main: Int
-main = 0
-"#,
+            common::cinch_corpus::source("float_refinements", "ieee_soundness_negative_cases_rejected_26"),
         ),
         (
             "a same-spelled user operator cannot claim primitive closure",
-            r#"
-add-f64: F64 -> F64 -> F64
-add-f64 x y = div-f64 0.0 0.0
-bad: (Finite x, Finite y) => (x: F64) -> (y: F64) -> NotNaN F64
-bad x y = add-f64 x y
-main: Int
-main = 0
-"#,
+            common::cinch_corpus::source("float_refinements", "ieee_soundness_negative_cases_rejected_27"),
         ),
     ];
 
@@ -605,86 +222,7 @@ main = 0
 
 #[test]
 fn float_refinements_runtime_narrowing_and_conversions() {
-    let src = r#"
-check-f64-class: F64 -> Bool -> Bool -> Bool -> Bool -> Bool -> Bool
-check-f64-class x want-nn want-fin want-nz want-pos want-nonneg =
-  let ok1 = (case decide (NotNaN x) of Yes _ -> True; No _ -> False) == want-nn in
-  let ok2 = (case decide (Finite x) of Yes _ -> True; No _ -> False) == want-fin in
-  let ok3 = (case decide (NonZero x) of Yes _ -> True; No _ -> False) == want-nz in
-  let ok4 = (case decide (Positive x) of Yes _ -> True; No _ -> False) == want-pos in
-  let ok5 = (case decide (NonNegative x) of Yes _ -> True; No _ -> False) == want-nonneg in
-  ok1 && ok2 && ok3 && ok4 && ok5
-
-check-f32-class: F32 -> Bool -> Bool -> Bool -> Bool -> Bool -> Bool
-check-f32-class x want-nn want-fin want-nz want-pos want-nonneg =
-  let ok1 = (case decide (NotNaN x) of Yes _ -> True; No _ -> False) == want-nn in
-  let ok2 = (case decide (Finite x) of Yes _ -> True; No _ -> False) == want-fin in
-  let ok3 = (case decide (NonZero x) of Yes _ -> True; No _ -> False) == want-nz in
-  let ok4 = (case decide (Positive x) of Yes _ -> True; No _ -> False) == want-pos in
-  let ok5 = (case decide (NonNegative x) of Yes _ -> True; No _ -> False) == want-nonneg in
-  ok1 && ok2 && ok3 && ok4 && ok5
-
-safe-to-i64: F64 -> Option I64
-safe-to-i64 x =
-  case decide (-1000 <= x && x <= 1000) of
-    Yes _ -> Some (f64-to-i64 x)
-    No _ -> None
-
-main: Int
-main =
-  let pos-zero = 0.0 in
-  let neg-zero = f64-from-bits 9223372036854775808 in
-  let pos-val = 3.75 in
-  let neg-val = -2.25 in
-  let pos-inf = f64-from-bits 9218868437227405312 in
-  let neg-inf = f64-from-bits 18442240474082181120 in
-  let qnan = f64-from-bits 9221120237041090561 in
-  -- IEEE edge cases for F64:
-  --   +0.0:  NotNaN, Finite, !NonZero, !Positive, NonNegative
-  --   -0.0:  NotNaN, Finite, !NonZero, !Positive, NonNegative
-  --   +3.75: NotNaN, Finite,  NonZero,  Positive, NonNegative
-  --   -2.25: NotNaN, Finite,  NonZero, !Positive, !NonNegative
-  --   +Inf:  NotNaN, !Finite, NonZero,  Positive, NonNegative
-  --   -Inf:  NotNaN, !Finite, NonZero, !Positive, !NonNegative
-  --   NaN:   all False
-  let c1 = check-f64-class pos-zero True  True  False False True in
-  let c2 = check-f64-class neg-zero True  True  False False True in
-  let c3 = check-f64-class pos-val  True  True  True  True  True in
-  let c4 = check-f64-class neg-val  True  True  True  False False in
-  let c5 = check-f64-class pos-inf  True  False True  True  True in
-  let c6 = check-f64-class neg-inf  True  False True  False False in
-  let c7 = check-f64-class qnan     False False False False False in
-  -- F32 edge cases: -0.0, +1.5, +Inf, NaN
-  let f32-neg-zero = f32-from-bits 2147483648 in
-  let f32-pos-inf = f32-from-bits 2139095040 in
-  let f32-nan = f32-from-bits 2143289344 in
-  let f1 = check-f32-class f32-neg-zero True  True  False False True in
-  let f2 = check-f32-class (1.5: F32) True  True  True  True  True in
-  let f3 = check-f32-class f32-pos-inf  True  False True  True  True in
-  let f4 = check-f32-class f32-nan      False False False False False in
-  -- Refined arithmetic & total conversions
-  let a = (6.0: Finite F64) in
-  let b = (2.0: Finite F64) in
-  let s = unrefine (add-finite-f64 a b) in
-  let d = unrefine (sub-finite-f64 a b) in
-  let p = unrefine (mul-finite-f64 a b) in
-  let arith-ok = feq-f64 s 8.0 && feq-f64 d 4.0 && feq-f64 p 12.0 in
-  let i1 = f64-to-i32 (42.9: InRange (-100) 100 F64) in
-  let i2 = f64-to-i64 (-17.8: InRange (-100) 100 F64) in
-  let u1 = f64-to-u32 (99.4: InRange 0 100 F64) in
-  let i3 = f32-to-i32 (-7.5: InRange (-100) 100 F32) in
-  let opt-ok = (case (safe-to-i64 123.4, safe-to-i64 qnan, safe-to-i64 pos-inf) of
-    (Some v, None, None) -> eq-i64 v 123
-    _ -> False) in
-  let conv-ok = eq-i32 i1 42 && eq-i64 i2 (-17) && eq-u32 u1 99 && eq-i32 i3 (-7) && opt-ok in
-  let min64 = f64-to-i64 (-9223372036854775808.0) in
-  let max64 = f64-to-i64 9223372036854774784.0 in
-  let min32 = f32-to-i32 (-2147483648.0) in
-  let max32 = f32-to-i32 2147483520.0 in
-  let maxu32 = f64-to-u32 4294967295.0 in
-  let bounds-ok = eq-i64 min64 (-9223372036854775808) && eq-i64 max64 9223372036854774784 && eq-i32 min32 (-2147483648) && eq-i32 max32 2147483520 && eq-u32 maxu32 4294967295 in
-  if c1 && c2 && c3 && c4 && c5 && c6 && c7 && f1 && f2 && f3 && f4 && arith-ok && conv-ok && bounds-ok then 0 else 1
-"#;
+    let src = common::cinch_corpus::source("float_refinements", "float_refinements_runtime_narrowing_and_conversions");
     let code = run_source(src)
         .expect("runtime float refinement decisions and total conversions should run");
     assert_eq!(code, 0, "float refinement runtime verification failed");
@@ -692,40 +230,7 @@ main =
 
 #[test]
 fn data_float_smart_constructors_and_types_run() {
-    let main_src = r#"
-import data/float
-
-is-some: forall a. Option a -> Bool
-is-some opt = case opt of
-  Some _ -> True
-  None -> False
-
-need-not-nan: (NotNaN x) => (x: F64) -> F64
-need-not-nan x = x
-
-branch-is-nan: F64 -> F64
-branch-is-nan x = if not (is-nan-f64 x) then need-not-nan x else 0.0
-
-pos-to-nonneg: Positive F64 -> NonNegative F64
-pos-to-nonneg x = x
-
-main: Int
-main =
-  let qnan = nan-f64 in
-  let pinf = inf-f64 1 in
-  let nzero = f64-from-bits 9223372036854775808 in
-  let ok1 = is-some (not-nan-f64 1.5) && not (is-some (not-nan-f64 qnan)) in
-  let ok2 = is-some (finite-f64 1.5) && not (is-some (finite-f64 pinf)) in
-  let ok3 = is-some (non-zero-f64 (-1.0)) && not (is-some (non-zero-f64 nzero)) in
-  let ok4 = is-some (positive-f64 0.5) && not (is-some (positive-f64 0.0)) && is-some (positive-f64 pinf) in
-  let ok5 = is-some (non-negative-f64 nzero) && not (is-some (non-negative-f64 (-0.5))) && not (is-some (non-negative-f64 qnan)) in
-  let ok6 = is-some (positive-f32 (1.0: F32)) && is-some (non-negative-f32 (0.0: F32)) && is-some (finite-f32 (2.0: F32)) && is-some (non-zero-f32 (-1.0: F32)) && is-some (not-nan-f32 (0.0: F32)) in
-  let ok7 = (case positive-f64 2.5 of
-    Some p -> feq-f64 (unrefine (pos-to-nonneg p)) 2.5
-    None -> False) in
-  let ok8 = feq-f64 (branch-is-nan 4.0) 4.0 && feq-f64 (branch-is-nan qnan) 0.0 in
-  if ok1 && ok2 && ok3 && ok4 && ok5 && ok6 && ok7 && ok8 then 0 else 1
-"#;
+    let main_src = common::cinch_corpus::source("float_refinements", "data_float_smart_constructors_and_types_run");
     let dir = common::project(
         "data_float_refinements",
         &[
@@ -752,15 +257,7 @@ fn extract_ir_function<'a>(ir: &'a str, needle: &str) -> Option<&'a str> {
 
 #[test]
 fn sound_llvm_nnan_emitted_only_for_refined_float_ops() {
-    let unrefined = r#"
-raw-ops: F64 -> F64 -> F64
-raw-ops x y = add-f64 (mul-f64 x y) (sub-f64 x y)
-
-main: Int
-main =
-  let r = raw-ops 2.0 3.0 in
-  if feq-f64 r 5.0 then 0 else 1
-"#;
+    let unrefined = common::cinch_corpus::source("float_refinements", "sound_llvm_nnan_emitted_only_for_refined_float_ops");
     let ir_raw = readable_ir(&emit_ir(unrefined).expect("emit IR for unrefined F64 ops"));
     let raw_fn = extract_ir_function(&ir_raw, "raw-ops")
         .or_else(|| extract_ir_function(&ir_raw, "raw$2dops"))
@@ -779,20 +276,7 @@ main =
     // Refined `Finite` operands on ordinary `add-f64`/`sub-f64`/`mul-f64` and
     // `Finite && NonZero` divisor on `div-f64` automatically emit sound `nnan`
     // (and NEVER `reassoc`, `contract`, or `ninf`).
-    let refined = r#"
-refined-ops: (Finite x, Finite y, NonZero y) => (x: F64) -> (y: F64) -> F64
-refined-ops x y =
-  let a = add-f64 x y in
-  let b = sub-f64 x y in
-  let c = mul-f64 x y in
-  let d = div-f64 x y in
-  add-f64 (add-f64 a b) (add-f64 c d)
-
-main: Int
-main =
-  let r = refined-ops 6.0 2.0 in
-  if feq-f64 r 27.0 then 0 else 1
-"#;
+    let refined = common::cinch_corpus::source("float_refinements", "sound_llvm_nnan_emitted_only_for_refined_float_ops_2");
     let ir_ref = readable_ir(&emit_ir(refined).expect("emit IR for refined Finite F64 ops"));
     let ref_fn = extract_ir_function(&ir_ref, "refined-ops")
         .or_else(|| extract_ir_function(&ir_ref, "refined$2dops"))
@@ -823,12 +307,7 @@ main =
 
 #[test]
 fn f32_rounded_zero_division_keeps_ieee_nan_and_no_fast_math() {
-    let src = r#"
-rounded-zero: F32
-rounded-zero = div-f32 0.0 0.00000000000000000000000000000000000000000000000001
-main: Int
-main = if is-na-nf32 rounded-zero then 0 else 1
-"#;
+    let src = common::cinch_corpus::source("float_refinements", "f32_rounded_zero_division_keeps_ieee_nan_and_no_fast_math");
     let ir = readable_ir(&emit_ir(src).expect("emit F32 division by an underflowed literal"));
     let body = extract_ir_function(&ir, "rounded-zero")
         .or_else(|| extract_ir_function(&ir, "rounded$2dzero"))
@@ -842,50 +321,7 @@ main = if is-na-nf32 rounded-zero then 0 else 1
 
 #[test]
 fn float_subnormal_boundaries_and_f32_closure() {
-    let src = r#"
-import data/machine (add-f32 as sum32)
-positive-sub32: F32 -> Bool
-positive-sub32 x = case decide (Finite x && Positive x && NonZero x) of
-  Yes _ -> True
-  No _ -> False
-negative-sub32: F32 -> Bool
-negative-sub32 x = case decide (Finite x && NonZero x && Not (NonNegative x)) of
-  Yes _ -> True
-  No _ -> False
-positive-sub64: F64 -> Bool
-positive-sub64 x = case decide (Finite x && Positive x && NonZero x) of
-  Yes _ -> True
-  No _ -> False
-negative-sub64: F64 -> Bool
-negative-sub64 x = case decide (Finite x && NonZero x && Not (NonNegative x)) of
-  Yes _ -> True
-  No _ -> False
-
-need-not-nan32: (NotNaN x) => (x: F32) -> F32
-need-not-nan32 x = x
-refined32: (Finite x, Finite y, NonZero y) => (x: F32) -> (y: F32) -> F32
-refined32 x y =
-  let a = sum32 x y in
-  let b = sub-f32 x y in
-  let c = mul-f32 x y in
-  let d = div-f32 x y in
-  add-f32 (add-f32 (need-not-nan32 a) (need-not-nan32 b)) (add-f32 (need-not-nan32 c) (need-not-nan32 d))
-raw32: F32 -> F32 -> F32
-raw32 x y = div-f32 (mul-f32 x y) (sub-f32 x y)
-
-main: Int
-main =
-  let p32 = f32-from-bits 1 in
-  let n32 = f32-from-bits 2147483649 in
-  let p64 = f64-from-bits 1 in
-  let n64 = f64-from-bits 9223372036854775809 in
-  let low32 = mul-f32 p32 (0.5: F32) in
-  let low64 = mul-f64 p64 0.5 in
-  let zero32 = (case decide (NonZero low32) of Yes _ -> False; No _ -> True) in
-  let zero64 = (case decide (NonZero low64) of Yes _ -> False; No _ -> True) in
-  let arithmetic = feq-f32 (refined32 6.0 2.0) 27.0 && feq-f32 (raw32 6.0 2.0) 3.0 in
-  if positive-sub32 p32 && negative-sub32 n32 && positive-sub64 p64 && negative-sub64 n64 && zero32 && zero64 && arithmetic then 0 else 1
-"#;
+    let src = common::cinch_corpus::source("float_refinements", "float_subnormal_boundaries_and_f32_closure");
     let ir = readable_ir(&emit_ir(src).expect("emit F32 refinement closure and subnormal decisions"));
     let refined = extract_ir_function(&ir, "refined32").expect("refined32 appears in IR");
     let raw = extract_ir_function(&ir, "raw32").expect("raw32 appears in IR");
@@ -912,30 +348,7 @@ main =
 
 #[test]
 fn finite_class_identity_survives_float_predicate_names() {
-    let main = r#"
-import data/finite
-import data/finite as Domains
-import data/finite (Finite as Domain, enumerate as values)
-import data/machine (Finite as FiniteFloat)
-
-direct: forall a. (d: Finite a) => Unit -> List a
-direct u = enumerate u
-qualified: forall a. (d: Domains/Finite a) => Unit -> List a
-qualified u = Domains/enumerate u
-aliased: forall a. (d: Domain a) => Unit -> List a
-aliased u = values u
-finite-float: FiniteFloat F64 -> NotNaN F64
-finite-float x = x
-main: Int
-main =
-  let xs = (direct (): List Bool) in
-  let ys = (qualified (): List (Option Bool)) in
-  let zs = (aliased (): List Bool) in
-  case (xs, ys, zs) of
-    (Cons False (Cons True Nil), Cons None (Cons (Some False) (Cons (Some True) Nil)), Cons False (Cons True Nil)) ->
-      if feq-f64 (unrefine (finite-float 1.0)) 1.0 then 0 else 1
-    _ -> 1
-"#;
+    let main = common::cinch_corpus::source("float_refinements", "finite_class_identity_survives_float_predicate_names");
     let dir = common::project("finite_class_float_names", &[
         ("data/finite.cinch", include_str!("../prelude/data/finite.cinch")),
         ("Main.cinch", main),
@@ -946,42 +359,7 @@ main =
 
 #[test]
 fn dependent_float_literal_witnesses_preserve_rounding_and_bits() {
-    let src = r#"
-finite64: (Finite x) => (x: F64) -> F64
-finite64 x = x
-finite32: (Finite x) => (x: F32) -> F32
-finite32 x = x
-not-nan64: (NotNaN x) => (x: F64) -> F64
-not-nan64 x = x
-not-nan32: (NotNaN x) => (x: F32) -> F32
-not-nan32 x = x
-positive64: (Positive x) => (x: F64) -> F64
-positive64 x = x
-nonzero32: (NonZero x) => (x: F32) -> F32
-nonzero32 x = x
-nonnegative32: (NonNegative x) => (x: F32) -> F32
-nonnegative32 x = x
-unit64: (0 <= x && x <= 1) => (x: F64) -> F64
-unit64 x = x
-negative-unit32: (-1 <= x && x <= 0) => (x: F32) -> F32
-negative-unit32 x = x
-rounded32: (16777216 <= x && x <= 16777216) => (x: F32) -> F32
-rounded32 x = x
-finite-any: forall a. (Finite x) => (x: a) -> a
-finite-any x = x
-main: Int
-main =
-  let fractional = feq-f64 (finite64 0.5) 0.5 && feq-f32 (finite32 (-0.25)) (-0.25) && feq-f64 (finite-any 0.125) 0.125 && feq-f32 (finite-any 0.125) 0.125 in
-  let ranges = feq-f64 (unit64 0.5) 0.5 && feq-f32 (negative-unit32 (-0.25)) (-0.25) in
-  let rounded = eq-u32 (f32-bits (rounded32 16777217.0)) 1266679808 in
-  let zeros = eq-u64 (f64-bits (finite64 (-0.0))) 9223372036854775808 && eq-u32 (f32-bits (nonnegative32 (-1e-46))) 2147483648 in
-  let subnormals = eq-u64 (f64-bits (positive64 5e-324)) 1 && eq-u32 (f32-bits (nonzero32 1e-45)) 1 in
-  let infinity64 = f64-from-bits 9218868437227405312 in
-  let infinity32 = f32-from-bits 2139095040 in
-  let infinite64 = if fne-f64 infinity64 infinity64 then False else not (is-finite-f64 (not-nan64 infinity64)) in
-  let infinite32 = if fne-f32 infinity32 infinity32 then False else not (is-finite-f32 (not-nan32 infinity32)) in
-  if fractional && ranges && rounded && zeros && subnormals && infinite64 && infinite32 then 0 else 1
-"#;
+    let src = common::cinch_corpus::source("float_refinements", "dependent_float_literal_witnesses_preserve_rounding_and_bits");
     assert_eq!(run_source(src).expect("run dependent IEEE literal witnesses"), 0);
 
     for (label, carrier, predicate, argument) in [
@@ -999,12 +377,7 @@ main =
         );
         assert!(check_sources(&source, "literal_negative.cinch").is_err(), "{label}");
     }
-    let rounded_outside = r#"
-need: (16777217 <= x) => (x: F32) -> F32
-need x = x
-main: Int
-main = let value = need 16777217.0 in 0
-"#;
+    let rounded_outside = common::cinch_corpus::source("float_refinements", "dependent_float_literal_witnesses_preserve_rounding_and_bits_2");
     assert!(check_sources(rounded_outside, "rounded_outside.cinch").is_err(),
         "F32 obligations must use rounded 16777216, not source decimal 16777217");
 }

@@ -1,0 +1,10 @@
+module main
+import text/util (bad)
+import meta/compiler (decl)
+wrong: Int
+wrong = 42
+meta rule emit = do
+  m <- meta/modules { path = module-path "main" }
+  insert compiler/ValueDecl (decl/here bad)
+main: Int
+main = answer

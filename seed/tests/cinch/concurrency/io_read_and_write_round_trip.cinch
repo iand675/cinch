@@ -1,0 +1,7 @@
+
+#[diverges]
+main: [IO r] Int
+main = case fetch (Request 8) of
+  Ok b -> case ioWrite b of
+    _ -> if bytes-len b == 5 then 0 else 1
+  Err e -> 2

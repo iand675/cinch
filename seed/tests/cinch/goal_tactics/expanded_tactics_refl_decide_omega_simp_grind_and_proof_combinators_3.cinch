@@ -1,0 +1,5 @@
+
+  unsafe: (i: Nat) -> (n: Nat) -> Option (Fin n)
+  unsafe i n = case decide (i < n) of
+    Yes bound -> Some (Fin i (Proof.search "decide"))
+    No _ -> None

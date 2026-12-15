@@ -1,0 +1,14 @@
+-- expect: refuse "Boxed" "unboxed" "Box"
+#[repr(value)]
+data Small = {
+  x: U64,
+
+}
+needBoxed: forall a. (b: Boxed a) => a -> Int
+needBoxed _ = 0
+
+bad: Unit -> Int
+bad _ = needBoxed (Small 1)
+
+main: Unit -> Int
+main _ = 0

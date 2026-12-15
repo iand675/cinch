@@ -1,0 +1,6 @@
+
+bad: InRange (-10) 10 F64 -> U32
+bad x = f64-to-u32 x
+
+main: Int
+main = 0

@@ -1,0 +1,11 @@
+-- expect: refuse "stale evidence" "invalidated by the write"
+prog: forall region. Mut region Nat -> Option (Fin 5)
+prog m =
+  case decide (copyOut m < 5) of
+    Yes bound ->
+      let u = refSet m 9 in
+      Some (Fin (copyOut m) bound)
+    No _ -> None
+
+main: Int
+main = 0

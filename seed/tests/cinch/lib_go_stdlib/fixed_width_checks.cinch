@@ -1,0 +1,28 @@
+  read16-is: ByteOrder -> Bytes -> Nat -> U16 -> Bool
+  read16-is order b pos expected = case binary-read-u16 order b pos of
+    Err _ -> False
+    Ok x -> eq-u16 x expected
+
+  read32-is: ByteOrder -> Bytes -> Nat -> U32 -> Bool
+  read32-is order b pos expected = case binary-read-u32 order b pos of
+    Err _ -> False
+    Ok x -> eq-u32 x expected
+
+  read64-is: ByteOrder -> Bytes -> Nat -> U64 -> Bool
+  read64-is order b pos expected = case binary-read-u64 order b pos of
+    Err _ -> False
+    Ok x -> eq-u64 x expected
+
+  put-ok: Bool
+  put-ok =
+    let b = bytes-new 6 in
+    case binary-put-u32 BigEndian b 1 0x12345678 of
+      Err _ -> False
+      Ok _ -> bytes-equal b (bytes-from-list (Cons 0 (Cons 18 (Cons 52 (Cons 86 (Cons 120 (Cons 0 Nil)))))))
+
+  put-atomic: Bool
+  put-atomic =
+    let b = bytes-from-list (Cons 1 (Cons 2 (Cons 3 Nil))) in
+    case binary-put-u32 LittleEndian b 0 0xFFFFFFFF of
+      Err UnexpectedBinaryEnd -> bytes-equal b (bytes-from-list (Cons 1 (Cons 2 (Cons 3 Nil))))
+      _ -> False

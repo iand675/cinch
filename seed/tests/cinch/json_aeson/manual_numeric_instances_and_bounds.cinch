@@ -1,0 +1,115 @@
+
+import text/json/aeson
+import data/machine
+import data/wide
+
+roundtrip-eq: forall a. (tj: ToJSON a, fj: FromJSON a, eq: Eq a) => a -> Bool
+roundtrip-eq x =
+  let enc = encode x in
+  let via-val = encode-value (to-json x) in
+  if bytes-compare enc via-val /= 0 then False
+  else case either-decode enc of
+    Ok y -> x == y
+    Err _ -> False
+
+roundtrip-i128: I128 -> Bool
+roundtrip-i128 x =
+  let enc = encode x in
+  let via-val = encode-value (to-json x) in
+  if bytes-compare enc via-val /= 0 then False
+  else case (either-decode enc: Result String I128) of
+    Ok y -> x == y
+    Err _ -> False
+
+roundtrip-u128: U128 -> Bool
+roundtrip-u128 x =
+  let enc = encode x in
+  let via-val = encode-value (to-json x) in
+  if bytes-compare enc via-val /= 0 then False
+  else case (either-decode enc: Result String U128) of
+    Ok y -> x == y
+    Err _ -> False
+
+is-err-int: String -> Bool
+is-err-int s = case (either-decode-string s: Result String Int) of Err _ -> True; Ok _ -> False
+
+is-err-nat: String -> Bool
+is-err-nat s = case (either-decode-string s: Result String Nat) of Err _ -> True; Ok _ -> False
+
+is-err-i8: String -> Bool
+is-err-i8 s = case (either-decode-string s: Result String I8) of Err _ -> True; Ok _ -> False
+
+is-err-u8: String -> Bool
+is-err-u8 s = case (either-decode-string s: Result String U8) of Err _ -> True; Ok _ -> False
+
+is-err-u64: String -> Bool
+is-err-u64 s = case (either-decode-string s: Result String U64) of Err _ -> True; Ok _ -> False
+
+is-ok-sci: String -> Bool
+is-ok-sci s = case (either-decode-string s: Result String Scientific) of Ok _ -> True; Err _ -> False
+
+main: Int
+main =
+  -- Arbitrary-precision Int (including > 128-bit integer) and Nat
+  let big-int = (1234567890123456789012345678901234567890: Int) in
+  let neg-big = (-9876543210987654321098765432109876543210: Int) in
+  let n0 = (0: Nat) in
+  let n1 = (999999999999: Nat) in
+  -- All signed fixed-width integers
+  let v-i8-min = (-128: I8) in
+  let v-i8-max = (127: I8) in
+  let v-i16-min = (-32768: I16) in
+  let v-i16-max = (32767: I16) in
+  let v-i32-min = (-2147483648: I32) in
+  let v-i32-max = (2147483647: I32) in
+  let v-i64-min = (-9223372036854775808: I64) in
+  let v-i64-max = (9223372036854775807: I64) in
+  let v-i128-min = (-170141183460469231731687303715884105728: I128) in
+  let v-i128-max = (170141183460469231731687303715884105727: I128) in
+  let v-isize = (-424242: Isize) in
+  -- All unsigned fixed-width integers
+  let v-u8-min = (0: U8) in
+  let v-u8-max = (255: U8) in
+  let v-u16-max = (65535: U16) in
+  let v-u32-max = (4294967295: U32) in
+  let v-u64-max = (18446744073709551615: U64) in
+  let v-u128-max = (340282366920938463463374607431768211455: U128) in
+  let v-usize = (123456: Usize) in
+  -- Floats & Scientific
+  let f64-val = (3.141592653589793: F64) in
+  let f32-val = (2.5: F32) in
+  let nan64 = (div-f64 0.0 0.0: F64) in
+  let inf64 = (div-f64 1.0 0.0: F64) in
+  let sci1 = scientific 1 0 in
+  let sci2 = scientific 10 (-1) in
+  let sci3 = scientific 100 (-2) in
+  if not (roundtrip-eq big-int) then 1
+  else if not (roundtrip-eq neg-big) then 2
+  else if not (roundtrip-eq n0 && roundtrip-eq n1) then 3
+  else if not (roundtrip-eq v-i8-min && roundtrip-eq v-i8-max) then 4
+  else if not (roundtrip-eq v-i16-min && roundtrip-eq v-i16-max) then 5
+  else if not (roundtrip-eq v-i32-min && roundtrip-eq v-i32-max) then 6
+  else if not (roundtrip-eq v-i64-min && roundtrip-eq v-i64-max) then 7
+  else if not (roundtrip-i128 v-i128-min && roundtrip-i128 v-i128-max) then 8
+  else if not (roundtrip-eq v-isize) then 9
+  else if not (roundtrip-eq v-u8-min && roundtrip-eq v-u8-max) then 10
+  else if not (roundtrip-eq v-u16-max && roundtrip-eq v-u32-max) then 11
+  else if not (roundtrip-eq v-u64-max && roundtrip-u128 v-u128-max && roundtrip-eq v-usize) then 12
+  else if not (sci1 == sci2 && sci2 == sci3 && roundtrip-eq (scientific 12345 (-2))) then 13
+  -- F64 / F32 round-trip and NaN/Inf -> null (aeson behavior)
+  else case (either-decode (encode f64-val): Result String F64) of
+    Err _ -> 14
+    Ok f64-out ->
+      if not (feq-f64 f64-val f64-out) then 15
+      else case (either-decode (encode f32-val): Result String F32) of
+        Err _ -> 16
+        Ok f32-out ->
+          if not (feq-f32 f32-val f32-out) then 17
+          else if encode-string nan64 /= "null" || encode-string inf64 /= "null" then 18
+          -- Out-of-bounds, negative, fractional, and exponent-DoS rejections
+          else if not (is-err-i8 "128" && is-err-i8 "-129" && is-err-i8 "1.5") then 19
+          else if not (is-err-u8 "-1" && is-err-u8 "256" && is-err-u8 "2.25") then 20
+          else if not (is-err-nat "-1" && is-err-nat "3.14") then 21
+          else if not (is-err-u64 "18446744073709551616") then 22
+          else if not (is-ok-sci "1e1000000" && is-err-int "1e1000000") then 23
+          else 0

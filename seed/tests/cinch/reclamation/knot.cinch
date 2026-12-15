@@ -1,0 +1,5 @@
+
+main: Int
+main =
+  letrec r: (Nat, Unit -> Nat); r = (41, \u -> case r of (a, g) -> a + 1)
+  in case r of (a, g) -> if g () == 42 then 0 else 1

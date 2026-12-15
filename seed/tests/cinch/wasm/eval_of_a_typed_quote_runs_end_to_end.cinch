@@ -1,0 +1,6 @@
+
+run: Nat
+run = eval [| 40 + 2 |]
+
+main: Int
+main = if run == 42 then 0 else 1

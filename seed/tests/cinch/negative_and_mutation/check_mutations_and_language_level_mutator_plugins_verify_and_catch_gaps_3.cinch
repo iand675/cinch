@@ -1,0 +1,9 @@
+
+import data/machine
+
+#[check_mutations(mutators = ["flip-comparison"])]
+f: U8 -> U8
+f x = x
+
+main: Unit -> Int
+main _ = 0

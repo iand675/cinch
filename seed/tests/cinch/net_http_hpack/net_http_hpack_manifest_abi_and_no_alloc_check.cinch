@@ -1,0 +1,19 @@
+
+import data/machine
+import net/http/hpack/static-table
+import net/http/hpack/huffman
+import net/http/hpack/codec
+
+main: [IO, MVar] Int
+main =
+  let enc = hpack-encoder-new hpack-default-table-size hpack-str-auto in
+  if not (hpack-encoder-valid enc) then 1
+  else
+    let dec = hpack-decoder-new hpack-default-table-size in
+    if not (hpack-decoder-valid dec) then
+      let _ = hpack-encoder-destroy enc in
+      2
+    else
+      let _ = hpack-decoder-destroy dec in
+      let _ = hpack-encoder-destroy enc in
+      if eq-u32 hpack-static-table-len 61 && eq-u8 hpack-huffman-eos-len 30 then 0 else 3

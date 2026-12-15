@@ -1,0 +1,19 @@
+
+signature Box a
+  unbox: a -> Int
+
+data Wrap
+  | W: Int -> Wrap
+
+instance Box_Wrap: Box Wrap
+  unbox w = case w of
+    W n -> n
+
+twice: forall a. (b: Box a) => a -> Int
+twice w = unbox w + unbox w
+
+addN: forall a. (add: Add a) => a -> a -> a
+addN x y = x + y
+
+main: Int
+main = if twice (W 3) + addN 1 1 == 8 then 0 else 1

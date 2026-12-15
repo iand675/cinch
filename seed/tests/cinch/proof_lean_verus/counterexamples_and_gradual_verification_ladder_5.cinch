@@ -1,0 +1,3 @@
+
+  proof bounded-bad: (x: Int) -> x + 1 < x
+  bounded-bad x = by bounded

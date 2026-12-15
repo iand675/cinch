@@ -1,0 +1,9 @@
+-- expect: refuse "in-place" "Cons"
+#[alloc("in-place")]
+dupHead: List Int -> List Int
+dupHead xs = case xs of
+  Nil -> Nil
+  Cons x rest -> Cons x (Cons x rest)
+
+main: Int
+main = 0

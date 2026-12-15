@@ -1,0 +1,19 @@
+
+import data/list
+
+build: Int -> List Int -> List Int
+build n acc = if n == 0 then acc else build (n - 1) (Cons n acc)
+
+add3: Int -> Int -> Int -> Int
+add3 a b c = a + b + c
+
+apply: (Int -> Int) -> Int -> Int
+apply f x = f x
+
+main: Int
+main =
+  let xs = build 50 Nil in
+  let count = \u -> length xs in
+  let g = add3 1 in
+  let h = g 2 in
+  if count () + count () == 100 then (if apply h 3 + apply (add3 1 1) 1 == 9 then 0 else 2) else 1

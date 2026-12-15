@@ -40,17 +40,9 @@ fn expect_err(name: &str, src: &str, needle: &str) {
 // ------------------------------------------------- upgrade: migration (item 1)
 
 /// Two state revisions: `value` becomes `base` plus `delta`.
-const STATES: &str = r#"import data/upgrade
-data StateV1 = {
-  value: Nat,
+fn states_src() -> &'static str {
+    common::cinch_corpus::source("evolution", "states")
 }
-data StateV2 = {
-  base: Nat,
-  delta: Nat,
-}
-migrate-v1: StateV1 %1 -> StateV2
-migrate-v1 s = StateV2 { base = s.value, delta = 0 }
-"#;
 
 #[test]
 fn upgrade_with_a_checked_migration_migrates_old_state() {
@@ -67,7 +59,7 @@ view-v2 s = s.base + s.delta
 main: Int
 main = if view-v2 (migrate (StateV1 {{ value = 5 }})) == 5 then 0 else 1
 "
-        ),
+        , STATES = states_src()),
         0,
     );
 }
@@ -85,7 +77,7 @@ instance Upgrade StateV1 StateV2
 main: Int
 main = 0
 "
-        ),
+        , STATES = states_src()),
         "StateV2",
     );
 }
@@ -95,7 +87,7 @@ fn upgrade_without_a_migration_is_rejected() {
     // Every evolution names its migration: there is no implicit record view.
     expect_err(
         "no-migration",
-        &format!("{STATES}instance Upgrade StateV1 StateV2\nmain: Int\nmain = 0\n"),
+        &format!("{STATES}instance Upgrade StateV1 StateV2\nmain: Int\nmain = 0\n", STATES = states_src()),
         "does not define method migrate",
     );
 }
@@ -112,7 +104,7 @@ instance Upgrade StateV1 Nat
 main: Int
 main = 0
 "
-        ),
+        , STATES = states_src()),
         "an Upgrade instance relates two record types",
     );
 }
@@ -128,7 +120,7 @@ fn upgrade_strategy_is_a_constructor_not_a_string() {
 main: Int
 main = 0
 "
-        ),
+        , STATES = states_src()),
         "an Upgrade strategy is one of the constructors",
     );
 }
@@ -150,7 +142,7 @@ instance Upgrade StateV1 StateV2
 main: Int
 main = 0
 "
-        ),
+        , STATES = states_src()),
         "an Upgrade rollback is written `None` or `Some f`",
     );
 }
@@ -168,7 +160,7 @@ fn upgrade_evidence_records_the_migration_field_mapping() {
 main: Int
 main = 0
 "
-    ));
+    , STATES = states_src()));
     let upgrades = iface.upgrade_evidences();
     let ev = upgrades
         .iter()
@@ -189,21 +181,7 @@ fn upgrade_evidence_records_added_and_retyped_fields() {
     // An added optional field keeps its type in the evidence, and a field
     // whose type changes is recorded as retyped.
     let iface = iface_of(
-        r#"import data/upgrade
-data StateV1 = {
-  value: Nat,
-}
-data StateV2 = {
-  value: Int,
-  extra: Option Nat,
-}
-widen: StateV1 %1 -> StateV2
-widen s = StateV2 { value = nat-to-int s.value, extra = None }
-instance Upgrade StateV1 StateV2
-  migrate = widen
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("evolution", "upgrade_evidence_records_added_and_retyped_fields"),
     );
     let upgrades = iface.upgrade_evidences();
     let ev = upgrades
@@ -218,31 +196,7 @@ main = 0
 #[test]
 fn upgrade_with_rollback_and_strategy_records_full_evidence() {
     let iface = iface_of(
-        r#"#![hotpatch(strategy = "drain", version = 2)]
-import data/upgrade
-#[hotpatch(state = 1)]
-data StateV1 = {
-  value: Nat,
-}
-#[hotpatch(state = 2)]
-data StateV2 = {
-  base: Nat,
-  delta: Nat,
-}
-migrate-v1: StateV1 %1 -> StateV2
-migrate-v1 s = StateV2 { base = s.value, delta = 0 }
-rollback-v2: StateV2 %1 -> StateV1
-rollback-v2 s = StateV1 { value = s.base + s.delta }
-instance Upgrade StateV1 StateV2
-  migrate = migrate-v1
-  rollback = Some rollback-v2
-  strategy = Coexist
-#[hotpatch(slot = "step_v2")]
-step: StateV2 -> Nat
-step s = s.base + s.delta
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("evolution", "upgrade_with_rollback_and_strategy_records_full_evidence"),
     );
     let upgrades = iface.upgrade_evidences();
     let ev = upgrades
@@ -289,7 +243,7 @@ instance Upgrade StateV1 StateV2
 main: Int
 main = 0
 "
-        ),
+        , STATES = states_src()),
         "StateV1",
     );
 }
@@ -298,11 +252,7 @@ main = 0
 fn invalid_hotpatch_strategy_is_rejected() {
     expect_err(
         "bad-hotpatch-strategy",
-        r#"
-#![hotpatch(strategy = "teleport")]
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("evolution", "invalid_hotpatch_strategy_is_rejected"),
         "unknown hotpatch strategy",
     );
 }
@@ -318,26 +268,10 @@ fn repr_change_forces_dependent_replacement() {
     // is stale (the `.cinchif` "checked against" chain extends to
     // versioned identities).
     let a = iface_of(
-        r#"
-#[repr(C)]
-data R = {
-  a: U8,
-  b: U32,
-}
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("evolution", "repr_change_forces_dependent_replacement"),
     );
     let b = iface_of(
-        r#"
-#[repr(packed)]
-data R = {
-  a: U8,
-  b: U32,
-}
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("evolution", "repr_change_forces_dependent_replacement_2"),
     );
     assert_ne!(
         a.layouts, b.layouts,
@@ -394,18 +328,7 @@ fn incomplete_update_set_is_rejected_at_activation() {
     // never claims a changed symbol updates already-inlined code.
     run_evo(
         "incomplete-set",
-        r#"    let m = evoNew 0 in
-    let v1 = evoVer m 0 0 in
-    let b = evoBeg m v1 in
-    let z1 = evoAdd b 0 v1 in
-    let z2 = evoCmp b 1 0 in
-    let z3 = evoAct b in
-    let v2 = evoVer m 1 0 in
-    let u = evoBeg m v2 in
-    let z4 = evoAdd u 1 v2 in
-    let act = evoAct u in
-    let cur = evoCur m in
-    if act == -2 then (if cur == v1 then 0 else 1) else 2"#,
+        common::cinch_corpus::source("evolution", "incomplete_update_set_is_rejected_at_activation"),
         0,
     );
 }
@@ -417,27 +340,7 @@ fn live_frames_keep_old_code_and_never_resume_over_new_state() {
     // without an authorized reverse transition.
     run_evo(
         "retention-and-resume",
-        r#"    let m = evoNew 0 in
-    let v1 = evoVer m 0 0 in
-    let b = evoBeg m v1 in
-    let z1 = evoAdd b 0 v1 in
-    let z2 = evoCmp b 1 0 in
-    let z3 = evoAct b in
-    let f = evoEnt m in
-    let fv = evoFVer f in
-    let v2 = evoVer m 1 0 in
-    let u = evoBeg m v2 in
-    let z4 = evoAdd u 1 v2 in
-    let z5 = evoMig u 0 1 0 in
-    let z6 = evoCmp u 1 0 in
-    let z7 = evoAct u in
-    let live = evoLive v1 in
-    let retd = evoRetd v1 in
-    let res = evoFRes f 1 in
-    if fv == v1 then
-      (if live == 1 then
-        (if retd == 1 then
-          (if res == -4 then 0 else 4) else 3) else 2) else 1"#,
+        common::cinch_corpus::source("evolution", "live_frames_keep_old_code_and_never_resume_over_new_state"),
         0,
     );
 }
@@ -448,20 +351,7 @@ fn instruction_requirement_blocks_reachability() {
     // becomes reachable; the dispatch is unchanged.
     run_evo(
         "target-compat",
-        r#"    let z0 = evoFeat 6 0 in
-    let m = evoNew 0 in
-    let v1 = evoVer m 0 0 in
-    let b = evoBeg m v1 in
-    let z1 = evoAdd b 0 v1 in
-    let z2 = evoCmp b 1 0 in
-    let z3 = evoAct b in
-    let v2 = evoVer m 1 64 in
-    let u = evoBeg m v2 in
-    let z4 = evoAdd u 1 v2 in
-    let z5 = evoCmp u 1 0 in
-    let act = evoAct u in
-    let cur = evoCur m in
-    if act == -3 then (if cur == v1 then 0 else 1) else 2"#,
+        common::cinch_corpus::source("evolution", "instruction_requirement_blocks_reachability"),
         0,
     );
 }
@@ -473,24 +363,7 @@ fn variants_install_retire_and_deopt_with_live_frames() {
     // consumption-safe (each `%1`/`%aff` obligation transfers once).
     run_evo(
         "variant-deopt",
-        r#"    let m = evoNew 0 in
-    let g = evoVer m 0 0 in
-    let s = evoVer m 0 0 in
-    let b = evoBeg m g in
-    let z1 = evoAdd b 0 g in
-    let z2 = evoCmp b 1 0 in
-    let z3 = evoAct b in
-    let v = evoVInst m g s 7 in
-    let f = evoVEnt v in
-    let z4 = evoVRet v in
-    let retd = evoVRetd v in
-    let res = evoVRes v in
-    let d = evoDeopt f 1 in
-    let fv = evoFVer f in
-    if retd == 1 then
-      (if res == 1 then
-        (if d == 0 then
-          (if fv == g then 0 else 4) else 3) else 2) else 1"#,
+        common::cinch_corpus::source("evolution", "variants_install_retire_and_deopt_with_live_frames"),
         0,
     );
 }
@@ -501,18 +374,7 @@ fn deopt_refuses_an_unbalanced_linear_transfer() {
     // linear obligation exactly once is refused, never partial.
     run_evo(
         "deopt-unbalanced",
-        r#"    let m = evoNew 0 in
-    let g = evoVer m 0 0 in
-    let s = evoVer m 0 0 in
-    let b = evoBeg m g in
-    let z1 = evoAdd b 0 g in
-    let z2 = evoCmp b 1 0 in
-    let z3 = evoAct b in
-    let v = evoVInst m g s 1 in
-    let f = evoVEnt v in
-    let d = evoDeopt f 3 in
-    let fv = evoFVer f in
-    if d == -7 then (if fv == s then 0 else 1) else 2"#,
+        common::cinch_corpus::source("evolution", "deopt_refuses_an_unbalanced_linear_transfer"),
         0,
     );
 }

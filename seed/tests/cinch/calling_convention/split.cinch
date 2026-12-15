@@ -1,0 +1,14 @@
+split: List I64 -> (List I64, List I64)
+split xs = case xs of
+  Nil -> (Nil, Nil)
+  Cons x rest -> case split rest of
+    (a, b) -> (Cons x b, a)
+len: List I64 -> I64 -> I64
+len xs acc = case xs of
+  Nil -> acc
+  Cons _ r -> len r (wrapping-add-i64 acc 1)
+build: I64 -> List I64 -> List I64
+build n acc = if n == 0 then acc else build (wrapping-sub-i64 n 1) (Cons n acc)
+main: Int
+main = case split (build 1000 Nil) of
+  (a, b) -> if wrapping-add-i64 (len a 0) (len b 0) == 1000 then 42 else 1

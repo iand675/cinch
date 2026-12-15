@@ -1,0 +1,11 @@
+-- expect: refuse "the obligation `v > 5`"
+type A = { n: Nat | n > 1 }
+type B = { n: Nat | n > 5 }
+
+down: A -> Int
+down v =
+  let w = v: B in
+  0
+
+main: Int
+main = 0

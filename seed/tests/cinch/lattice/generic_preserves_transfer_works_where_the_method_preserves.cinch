@@ -1,0 +1,10 @@
+
+  import algebra/semigroup
+
+{{GENERIC_TRANSFER}}
+
+  combine: refined (Ascii) (List Char) -> refined (Ascii) (List Char) -> refined (Ascii) (List Char)
+  combine a b = a <> b
+
+  main: Int
+  main = 0

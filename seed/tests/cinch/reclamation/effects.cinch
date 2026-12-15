@@ -1,0 +1,43 @@
+
+import data/path
+import effect/fs
+
+effect Tally
+  tally: String -> [Tally] Nat
+
+build: Nat -> List Nat -> List Nat
+build n acc = if n == 0 then acc else build (n - 1) (Cons n acc)
+
+same: String -> String -> Bool
+same a b = string-compare a b == 0
+
+-- Every clause resumes, with the argument string's length.
+check-resumed: Nat -> Int
+check-resumed n =
+  let r = handle tally (string-concat "ab" (nat-to-string n)) + tally "xyz" with (handler Tally
+    return x -> x * 10
+    tally s resume k -> k (string-length s))
+  in if r == 60 then 0 else 1
+
+-- The clause drops its continuation, which holds the list.
+check-dropped: Nat -> Int
+check-dropped n =
+  let xs = build n Nil in
+  let r = handle list-length xs + tally "q" with (handler Tally
+    return x -> x
+    tally s resume k -> 7)
+  in if r == 7 then 0 else 2
+
+check-fs: forall r. Path -> [IO r] Int
+check-fs p = case fs-write p (string-to-bytes (string-concat-all (Cons "hello " (Cons "file" Nil)))) of
+  Err e -> 4
+  Ok _ -> case fs-read p of
+    Err e -> 8
+    Ok b -> case string-from-bytes b of
+      None -> 16
+      Some s -> if same s "hello file" then 0 else 32
+
+main: [IO r] Int
+main = let p = path-join (path-from-string "__DIR__") (path-from-string "out.txt") in
+  case ioWrite (string-to-bytes (string-concat "cinch rc " "console line\n")) of
+    _ -> check-resumed 5 + check-dropped 50 + check-fs p

@@ -1,0 +1,4 @@
+{{HELPERS}}
+  -- For Int, 2*x <= 1 allows x = -1, so fi x == fi 0 MUST be rejected.
+  proof bad-int-nonneg-cc: (x: Int) -> (h: 2 * x <= 1) -> fi x == fi 0
+  bad-int-nonneg-cc x h = by grind

@@ -1,0 +1,7 @@
+
+main: Int
+main =
+  let first = delayed
+      ~delayed = later
+      later = 42
+  in first

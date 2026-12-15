@@ -1,0 +1,12 @@
+opt-then: forall a b. Option a -> (a -> Option b) -> Option b
+opt-then o k = case o of
+  None -> None
+  Some v -> k v
+names: Nat -> List String
+names n = Cons "alpha" (Cons (nat-to-string n) (Cons "gamma" Nil))
+doubled-second: List String -> Option String
+doubled-second xs = opt-then (tail xs) (\t -> opt-then (head t) (\s -> opt-then (string-char-at s 0) (\c -> Some (string-concat s s))))
+main: Int
+main = case doubled-second (names 21) of
+  None -> 1
+  Some s -> if string-compare s "2121" == 0 then 42 else 2

@@ -4,28 +4,18 @@ mod common;
 
 use cinch::driver::Mode;
 
-const ACTION: &str = r#"export Action, pack, apply
-data Action r
-  | Wrapped: ( [IO r] Nat) -> Action r
-pack: forall r. ( [IO r] Nat) -> Action r
-pack work = Wrapped work
-apply: forall r. Action r -> [IO r] Nat
-apply action = case action of
-  Wrapped work -> work
-"#;
+fn action_src() -> &'static str {
+    common::cinch_corpus::source("constructor_region_fields", "action")
+}
 
 /// A callback retains its runtime identity through a separately checked module.
 #[test]
 fn region_callback_constructs_destructures_and_crosses_an_interface() {
     let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join("Action.cinch"), ACTION).unwrap();
+    std::fs::write(dir.path().join("Action.cinch"), action_src()).unwrap();
     std::fs::write(
         dir.path().join("Main.cinch"),
-        r#"import Action
-main: [IO r] Int
-main = let work = pack 42 in
-  if apply work == 42 then 0 else 1
-"#,
+        common::cinch_corpus::source("constructor_region_fields", "region_callback_constructs_destructures_and_crosses_an_interface"),
     )
     .unwrap();
     // First produce an interface, then consume the cached contract at runtime.
@@ -42,7 +32,7 @@ main = let work = pack 42 in
 /// Destructuring a callback must never authorize it under a different runtime.
 #[test]
 fn callback_cannot_be_relabelled_as_another_runtime() {
-    let source = format!("{ACTION}\n  import Action\n  bad: forall r s. Action s -> [IO r] Nat\n  bad action = apply action\n  main: Int\n  main = 0\n");
+    let source = format!("{ACTION}\n  import Action\n  bad: forall r s. Action s -> [IO r] Nat\n  bad action = apply action\n  main: Int\n  main = 0\n", ACTION = action_src());
     let result = std::thread::Builder::new()
         .stack_size(64 * 1024 * 1024)
         .spawn(move || common::source_frontend::check_sources(&source, "different-runtime.cinch"))
@@ -95,27 +85,12 @@ fn region_parameter_through_an_imported_family_rebuilds_its_value() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(
         dir.path().join("Src.cinch"),
-        r#"export Src, Pull
-data Src r
-  | Pull: (Nat -> [IO r] Nat) -> Src r
-"#,
+        common::cinch_corpus::source("constructor_region_fields", "region_parameter_through_an_imported_family_rebuilds_its_value"),
     )
     .unwrap();
     std::fs::write(
         dir.path().join("Main.cinch"),
-        r#"import Src
-data Wrap r
-  | Wrapped: Nat -> Src r -> Wrap r
-rewrap: forall r. Wrap r -> Nat -> Wrap r
-rewrap w n = case w of
-  Wrapped _ s -> Wrapped n s
-run: forall r. Wrap r -> [IO r] Nat
-run w = case w of
-  Wrapped n s -> case s of
-    Pull f -> f n
-main: [IO r] Int
-main = if run (rewrap (Wrapped 0 (Pull (\n -> n + 1))) 41) == 42 then 42 else 1
-"#,
+        common::cinch_corpus::source("constructor_region_fields", "region_parameter_through_an_imported_family_rebuilds_its_value_2"),
     )
     .unwrap();
     assert_eq!(

@@ -1,0 +1,19 @@
+
+import data/machine
+
+bad-pack4b: U64 -> U32
+bad-pack4b v = swap-bytes-u32 (bit-or-u32 1073741824 (wrapping-u64-to-u32 v))
+
+prefix-width: U8 -> U32
+prefix-width first =
+  let prefix = wrapping-shr-u8 first 6 in
+  if eq-u8 prefix 0 then 1
+  else if eq-u8 prefix 1 then 2
+  else if eq-u8 prefix 2 then 4
+  else 8
+
+proof bad-quic-tag: (v: U64) -> (h: Eq (lt-u64 v 1073741824) True) -> Eq (prefix-width (wrapping-u32-to-u8 (bad-pack4b v))) 4
+bad-quic-tag v h = by bv_decide
+
+main: Int
+main = 0

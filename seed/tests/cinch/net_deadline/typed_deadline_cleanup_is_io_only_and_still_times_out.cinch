@@ -1,0 +1,32 @@
+
+import data/nat
+import data/result
+import data/string
+import effect/clock
+import effect/net
+
+deadline: forall r. U64 -> [IO r] I64
+deadline duration = case checked-add-u64 (clock-monotonic-ns ()) duration of
+  None -> 9223372036854775807
+  Some total -> case checked-u64-to-i64 total of
+    None -> 9223372036854775807
+    Some n -> n
+
+exercise: forall r. Socket -> I64 -> [IO r] Int
+exercise s limit = case net-write-deadline s (string-to-bytes "ping") limit of
+  Ok 4 -> case net-read-deadline s 1 limit of
+    Ok b -> case string-from-bytes b of
+      Some "R" -> case net-read-deadline s 1 (deadline 50000000) of
+        Err NetTimedOut -> 0
+        _ -> 1
+      _ -> 2
+    Err e -> 3
+  _ -> 4
+
+main: [IO r] Int
+main = let limit = deadline 5000000000 in
+  case net-connect-deadline "127.0.0.1" __PORT__ limit of
+    Err e -> 5
+    Ok s -> let result = exercise s limit in case net-close s of
+      Ok _ -> result
+      Err e -> 6

@@ -1,0 +1,9 @@
+spec merge-lists: List Nat -> List Nat -> List Nat
+merge-lists [] ys = ys
+merge-lists xs [] = xs
+merge-lists (x : xs) (y : ys) =
+  if x <= y then x : merge-lists xs (y : ys)
+  else y : merge-lists (x : xs) ys
+
+main: Int
+main = 42

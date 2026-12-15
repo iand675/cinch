@@ -1,0 +1,41 @@
+
+import data/machine
+import net/quic/types
+import net/quic/stream
+import net/quic/conn
+import net/quic/endpoint
+import net/quic/spec
+
+#[no-alloc]
+probe-stream-no-alloc: QuicStreamTable -> U32 -> I64 -> U32 -> [MVar] U32
+probe-stream-no-alloc tbl slot buf len =
+  let _w = quic-stream-write-raw tbl slot buf len 0 in
+  let _r = quic-stream-read-raw tbl slot buf len in
+  let _rx = quic-stream-on-recv-frame tbl (StreamId 0) 0 buf len 0 in
+  let _tx = quic-stream-poll-tx tbl len in
+  let _fc = quic-stream-poll-flow-control tbl in
+  _tx.stx-len
+
+#[no-alloc]
+probe-conn-no-alloc: QuicConn -> I64 -> U32 -> U64 -> U64 -> [MVar] U32
+probe-conn-no-alloc conn buf len addr now =
+  let _rx = quic-conn-on-datagram conn buf len addr now in
+  let tx = quic-conn-poll-tx conn buf len now in
+  let _to = quic-conn-on-timeout conn now in
+  let _ku = quic-conn-initiate-key-update conn in
+  let _dg = quic-conn-send-datagram conn buf 16 in
+  let _dr = quic-conn-recv-datagram conn buf 16 in
+  tx.tx-len
+
+#[no-alloc]
+probe-endpoint-no-alloc: QuicEndpoint -> I64 -> U32 -> U64 -> U64 -> [MVar] U32
+probe-endpoint-no-alloc ep buf len addr now =
+  let _scid = quic-endpoint-alloc-scid ep in
+  let _lu = quic-endpoint-lookup-dcid ep _scid in
+  let _rx = quic-endpoint-on-datagram-existing ep buf len addr now buf len in
+  let gso = quic-endpoint-poll-gso-burst ep buf len 8 now in
+  let _to = quic-endpoint-on-timeout ep now in
+  gso.gso-total-len
+
+main: Int
+main = if quic-safety-ok quic-model-init then 0 else 1

@@ -1,0 +1,7 @@
+import Hidden
+
+use: T Nat -> Nat
+use t = 0
+
+main: Int
+main = 0

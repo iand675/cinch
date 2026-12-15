@@ -1,0 +1,33 @@
+import text/fnv
+import text/hex
+
+-- | Decode independent fixture bytes at runtime.
+input: String -> Bytes
+input text = case hex-decode text of Err error -> bytes-new 0; Ok bytes -> bytes
+
+-- | Compare both numeric words of a full 128-bit digest, high word first.
+hash-is: (U64, U64) -> (U64, U64) -> Bool
+hash-is actual expected = case actual of (ah, al) -> case expected of (eh, el) -> eq-u64 ah eh && eq-u64 al el
+
+-- | Snapshot a checked byte range so chunk updates receive separate owned buffers.
+part: Bytes -> Nat -> Nat -> Bytes
+part bytes start end = if start <= end && end <= bytes-len bytes then
+  let out = bytes-new (end - start) in
+  let copied = bytes-copy-range out bytes 0 start (end - start) in out
+  else bytes-new 0
+
+-- | Verify every split, including empty prefix, empty suffix and the unsplit input.
+chunks-is: Bool -> Bytes -> (U64, U64) -> Nat -> Bool
+chunks-is alternate bytes expected i =
+  if i <= bytes-len bytes then
+    let first = part bytes 0 i in
+    let second = part bytes i (bytes-len bytes) in
+    let actual = if alternate then fnv128a-update (fnv128a first) second else fnv128-update (fnv128 first) second in
+    hash-is actual expected && chunks-is alternate bytes expected (i + 1)
+  else True
+
+-- | Return a stable nonzero position for the first failed consumer check.
+inspect: List Bool -> Int -> Int
+inspect checks n = case checks of
+  Nil -> 0
+  Cons valid rest -> if valid then inspect rest (n + 1) else n + 1

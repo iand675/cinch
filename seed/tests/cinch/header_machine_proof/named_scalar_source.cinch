@@ -1,0 +1,20 @@
+
+import data/machine
+
+expected: U8
+expected = 1
+
+zero: U8
+zero = 0
+
+select: U8 -> U8
+select value = if ne-u8 value 0 then expected else zero
+
+proof select-nonzero: (value: U8) -> (h: Eq (ne-u8 value 0) True) -> Eq (select value) expected
+select-nonzero value h = by bv_decide
+
+proof select-zero: (value: U8) -> (h: Eq (ne-u8 value 0) False) -> Eq (select value) zero
+select-zero value h = by bv_decide
+
+main: Int
+main = 0

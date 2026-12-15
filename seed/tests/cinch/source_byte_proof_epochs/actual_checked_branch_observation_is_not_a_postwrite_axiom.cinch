@@ -1,0 +1,7 @@
+
+  staleBranch: Bytes -> Bytes -> Option ByteClaim
+  staleBranch left right = case decide (bytes-compare left right == 0) of
+    Yes h ->
+      let written = write-first left in
+      Some (ByteClaim left right (by simp [h]))
+    No _ -> None

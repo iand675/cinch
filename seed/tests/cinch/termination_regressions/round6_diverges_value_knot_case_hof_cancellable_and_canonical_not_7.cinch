@@ -1,0 +1,10 @@
+
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+run-bg: forall r (e: Row). (Runtime r, Concurrent e) => (Unit -> [..e] Unit) -> [Async r, Cancel r, ..e] Int
+run-bg g = with-background (g ()) 0
+
+main: [IO r] Int
+main = run-bg (\() -> spin ())

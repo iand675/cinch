@@ -1,0 +1,3 @@
+
+  shifted: Nat -> Nat -> Nat
+  shifted i n = if i + 1 < n then below i n else 0

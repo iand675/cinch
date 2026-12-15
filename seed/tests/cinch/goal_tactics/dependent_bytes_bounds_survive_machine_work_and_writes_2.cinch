@@ -1,0 +1,6 @@
+
+  import data/machine
+  bad-row: (limit + 15 <= bytes-len input, 0 <= a, a <= machine-limit) =>
+    (input: Bytes) -> (limit: Nat) ->
+    (machine-limit: { r: I64 | r == limit }) -> (a: I64) -> U128
+  bad-row input limit machine-limit a = bytes-load-u128-at input a

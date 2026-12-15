@@ -1,0 +1,135 @@
+
+import data/bool
+import data/machine
+import data/option
+import engine/types
+import net/quic/ack-map
+import net/quic/recovery
+import prim/atomic
+
+ms: U64 -> U64
+ms x = wrapping-mul-u64 x 1000000
+
+main: [IO, MVar] Int
+main =
+  let dma = engine-dma-alloc 4096 4096 in
+  if eq-u64 dma 0 then 99
+  else
+    let scratch = wrapping-u64-to-i64 dma in
+    case recovery-new 256 of
+      None ->
+        let _ = engine-dma-free dma 4096 in
+        98
+      Some rec ->
+        -- 1. Initial RTT & PTO check (RFC 9002: 333ms + 4*166.5ms + 25ms = 1024ms)
+        let rtt0 = recovery-rtt rec in
+        let pto0 = recovery-pto-duration-ns rec in
+        let ok-init = (eq-u64 rtt0.rtt-smoothed-ns (ms 333)
+          && eq-u64 rtt0.rtt-var-ns 166500000
+          && eq-u64 pto0 (ms 1024)) in
+
+        -- 2. Send PNs 0..5 at t=0..5ms, ACK [3..5] at t=25ms (latest_rtt = 25 - 5 = 20ms)
+        --    Packet threshold = 3 => PNs 0, 1, 2 (0+3<=5, 1+3<=5, 2+3<=5) MUST be declared lost!
+        let _ = recovery-on-packet-sent rec pn-space-app 0 1200 (ms 0) 1 1 in
+        let _ = recovery-on-packet-sent rec pn-space-app 1 1200 (ms 1) 1 1 in
+        let _ = recovery-on-packet-sent rec pn-space-app 2 1200 (ms 2) 1 1 in
+        let _ = recovery-on-packet-sent rec pn-space-app 3 1200 (ms 3) 1 1 in
+        let _ = recovery-on-packet-sent rec pn-space-app 4 1200 (ms 4) 1 1 in
+        let _ = recovery-on-packet-sent rec pn-space-app 5 1200 (ms 5) 1 1 in
+        let bif-before = recovery-bytes-in-flight rec in
+        let o1 = recovery-on-ack-received rec pn-space-app 5 2 0 (ms 25) in
+        let rtt1 = recovery-rtt rec in
+        let ok-pkt-thresh = (eq-u64 bif-before 7200
+          && eq-u32 o1.ack-out-acked-packets 3
+          && eq-u64 o1.ack-out-acked-bytes 3600
+          && eq-u32 o1.ack-out-lost-packets 3
+          && eq-u64 o1.ack-out-lost-bytes 3600
+          && eq-u64 (recovery-bytes-in-flight rec) 0
+          && eq-u8 o1.ack-out-rtt-updated 1
+          && eq-u64 rtt1.rtt-latest-ns (ms 20)
+          && eq-u64 rtt1.rtt-smoothed-ns (ms 20)
+          && eq-u64 rtt1.rtt-min-ns (ms 20)
+          && eq-u64 rtt1.rtt-var-ns (ms 10)) in
+
+        -- 3. RTT ack_delay adjustment (clamped to max_ack_delay = 25ms)
+        --    Send PN 6 at t=100ms, ACK at t=130ms (latest_rtt = 30ms) with ack_delay = 50ms ->
+        --    clamped to 25ms, but 30ms - 25ms = 5ms < min_rtt (20ms), so adjusted_rtt stays 30ms!
+        --    Then send PN 7 at t=200ms, ACK at t=230ms (latest_rtt = 30ms) with ack_delay = 8ms ->
+        --    30ms - 8ms = 22ms >= min_rtt (20ms), so adjusted_rtt = 22ms!
+        let _ = recovery-on-packet-sent rec pn-space-app 6 1200 (ms 100) 1 1 in
+        let _ = recovery-on-ack-received rec pn-space-app 6 0 (ms 50) (ms 130) in
+        let rtt2 = recovery-rtt rec in
+        -- srtt = (7*20 + 30)/8 = 21.25ms = 21250000ns, rttvar = (3*10 + 10)/4 = 10ms
+        let _ = recovery-on-packet-sent rec pn-space-app 7 1200 (ms 200) 1 1 in
+        let _ = recovery-on-ack-received rec pn-space-app 7 0 (ms 8) (ms 230) in
+        let rtt3 = recovery-rtt rec in
+        -- adj_rtt = 22ms, srtt = (7*21250000 + 22000000)/8 = 21343750ns
+        let ok-rtt-adj = (eq-u64 rtt2.rtt-smoothed-ns 21250000
+          && eq-u64 rtt2.rtt-var-ns 10000000
+          && eq-u64 rtt3.rtt-smoothed-ns 21343750
+          && eq-u64 rtt3.rtt-min-ns (ms 20)) in
+
+        -- 4. Time-threshold loss detection: 9/8 * max(latest_rtt=30ms, srtt=21.34ms) = 33.75ms
+        --    Send PN 10 at t=305ms, PN 11 at t=306ms. ACK only PN 11 at t=326ms (latest_rtt = 20ms):
+        --    new srtt = (7*21343750 + 20000000)/8 = 21175781ns, latest_rtt = 20ms
+        --    loss_delay = 9/8 * 21175781 = 23822753ns (~23.82ms).
+        --    PN 10 is NOT lost at 326ms (10+3 > 11, and age=21ms < 23.82ms!).
+        let _ = recovery-on-packet-sent rec pn-space-app 10 1200 (ms 305) 1 1 in
+        let _ = recovery-on-packet-sent rec pn-space-app 11 1200 (ms 306) 1 1 in
+        let o-tt1 = recovery-on-ack-received rec pn-space-app 11 0 0 (ms 326) in
+        let lt1 = recovery-loss-time-ns rec in
+        -- Now advance past lt1 and fire loss timeout -> PN 10 MUST be declared lost!
+        let o-tt2 = recovery-on-loss-timeout rec lt1 in
+        let ok-time-thresh = (eq-u32 o-tt1.ack-out-lost-packets 0
+          && gt-u64 lt1 (ms 326)
+          && eq-u32 o-tt2.ack-out-lost-packets 1
+          && eq-u64 o-tt2.ack-out-lost-bytes 1200
+          && eq-u64 (recovery-loss-time-ns rec) 0
+          && eq-u64 (recovery-bytes-in-flight rec) 0) in
+
+        -- 5. PTO exponential backoff: send PN 12, fire PTO 3 times -> 1x -> 2x -> 4x -> 8x, then ACK resets pto_count = 0!
+        let _ = recovery-on-packet-sent rec pn-space-app 12 1200 (ms 400) 1 1 in
+        let pto-b0 = recovery-pto-duration-ns rec in
+        let op1 = recovery-on-loss-timeout rec (wrapping-add-u64 (ms 400) pto-b0) in
+        let pto-b1 = recovery-pto-duration-ns rec in
+        let op2 = recovery-on-loss-timeout rec (wrapping-add-u64 (ms 400) (wrapping-mul-u64 pto-b0 3)) in
+        let pto-b2 = recovery-pto-duration-ns rec in
+        let op3 = recovery-on-loss-timeout rec (wrapping-add-u64 (ms 400) (wrapping-mul-u64 pto-b0 7)) in
+        let pto-b3 = recovery-pto-duration-ns rec in
+        let _ = recovery-on-ack-received rec pn-space-app 12 0 0 (ms 1000) in
+        let ok-pto = (eq-u8 op1.ack-out-pto-fired 1 && eq-u8 op2.ack-out-pto-fired 1 && eq-u8 op3.ack-out-pto-fired 1
+          && eq-u64 pto-b1 (wrapping-shl-u64 pto-b0 1)
+          && eq-u64 pto-b2 (wrapping-shl-u64 pto-b0 2)
+          && eq-u64 pto-b3 (wrapping-shl-u64 pto-b0 3)
+          && eq-u32 (recovery-pto-count rec) 0) in
+
+        -- 6. Persistent congestion (>= 3 * PTO):
+        --    Send PN 20 at t=2000ms, PN 21 at t=2000ms + 4*PTO, PN 22..24 at t=2000ms + 4*PTO + 1..3ms.
+        --    ACK [22..24] -> PNs 20 & 21 lost with span = 4*PTO >= 3*PTO => persistent_congestion == 1!
+        let pto-base = recovery-pto-duration-ns rec in
+        let t-pc0 = ms 2000 in
+        let t-pc1 = wrapping-add-u64 t-pc0 (wrapping-mul-u64 pto-base 4) in
+        let _ = recovery-on-packet-sent rec pn-space-app 20 1200 t-pc0 1 1 in
+        let _ = recovery-on-packet-sent rec pn-space-app 21 1200 t-pc1 1 1 in
+        let _ = recovery-on-packet-sent rec pn-space-app 22 1200 (wrapping-add-u64 t-pc1 (ms 1)) 1 1 in
+        let _ = recovery-on-packet-sent rec pn-space-app 23 1200 (wrapping-add-u64 t-pc1 (ms 2)) 1 1 in
+        let _ = recovery-on-packet-sent rec pn-space-app 24 1200 (wrapping-add-u64 t-pc1 (ms 3)) 1 1 in
+        -- Also test AckMap -> Recovery multi-range bridge for PNs 22, 24 (skipping 23, 21, 20):
+        let am0 = ack-map-on-recv (ack-map-empty ()) 22 (wrapping-add-u64 t-pc1 (ms 20)) 1 in
+        let am1 = ack-map-on-recv am0 24 (wrapping-add-u64 t-pc1 (ms 22)) 1 in
+        let rcnt = ack-map-extract-ranges-raw am1 scratch 16 in
+        let o-pc = recovery-on-ack-ranges-received rec pn-space-app (ack-map-largest am1) (ack-map-first-range am1) scratch rcnt 0 (wrapping-add-u64 t-pc1 (ms 23)) in
+        let ok-pc = (eq-u32 rcnt 1
+          && eq-u32 o-pc.ack-out-acked-packets 2
+          && eq-u32 o-pc.ack-out-lost-packets 2
+          && eq-u8 o-pc.ack-out-persistent-congestion 1) in
+
+        let _ = recovery-destroy rec in
+        let _ = engine-dma-free dma 4096 in
+        if not ok-init then 1
+        else if not ok-pkt-thresh then 2
+        else if not ok-rtt-adj then 3
+        else if not ok-time-thresh then 4
+        else if not ok-pto then 5
+        else if not ok-pc then 6
+        else 0

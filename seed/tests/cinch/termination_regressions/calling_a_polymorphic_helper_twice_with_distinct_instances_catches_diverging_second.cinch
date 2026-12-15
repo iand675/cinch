@@ -1,0 +1,15 @@
+
+signature Run a
+  run: a -> Nat -> Nat
+call-run: Run a => a -> Nat -> Nat
+call-run x n = run x n
+data Leaf | L0: Leaf
+data Loop | Lo0: Loop
+instance Run_Leaf: Run Leaf
+  run _ _ = 0
+instance Run_Loop: Run Loop
+  run t n = caller t n
+caller: Loop -> Nat -> Nat
+caller t n = call-run L0 n + call-run t n
+main: Nat
+main = caller Lo0 0

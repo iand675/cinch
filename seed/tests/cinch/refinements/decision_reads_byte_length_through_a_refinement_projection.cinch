@@ -1,0 +1,5 @@
+import data/bytes
+main: Int
+main = let buffer = bytes-new 3 in case decide (bytes-len buffer == 3) of
+  Yes evidence -> 42
+  No evidence -> 0

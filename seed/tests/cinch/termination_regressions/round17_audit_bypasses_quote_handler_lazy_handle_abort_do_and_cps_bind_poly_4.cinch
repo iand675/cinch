@@ -1,0 +1,11 @@
+{{common}}
+#[diverges]
+bad-lazy: forall (r: Region). Unit -> [Cancel r] Int
+bad-lazy _ =
+  let ~unused = (let _ = poll-cancel () in 0) in
+  bad-lazy ()
+
+main: [IO r] Int
+main = case timeout 10 (bad-lazy ()) of
+  None -> 0
+  Some x -> x

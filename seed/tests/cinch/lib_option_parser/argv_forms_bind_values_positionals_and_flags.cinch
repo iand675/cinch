@@ -1,0 +1,23 @@
+  check1: Int
+  check1 = if str-eq (value-of (parsed argv) "name") "alice" then 0 else 1
+
+  check2: Int
+  check2 = if int-of (parsed argv) "count" == 4 then 0 else 2
+
+  check3: Int
+  check3 = if str-eq (value-of (parsed argv) "output") "out.txt" then 0 else 4
+
+  check4: Int
+  check4 = if option-flag-present (parsed argv) "verbose" then 0 else 8
+
+  check5: Int
+  check5 = if eq-list-str (option-positionals (parsed argv)) (Cons "in.txt" (Cons "extra" (Cons "--not-an-option" (Cons "after" Nil)))) then 0 else 16
+
+  check6: Int
+  check6 = if option-has (parsed argv) "color" then 32 else 0
+
+  check7: Int
+  check7 = if eq-list-str (option-flags (parsed argv)) (Cons "verbose" (Cons "quiet" Nil)) then 0 else 64
+
+  check8: Int
+  check8 = if str-eq (float-of (parsed argv) "ratio") "2.5e0" then 0 else 128

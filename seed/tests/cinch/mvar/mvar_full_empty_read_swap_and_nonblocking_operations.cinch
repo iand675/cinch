@@ -1,0 +1,27 @@
+
+import effect/concurrent/mvar
+
+#[diverges]
+main: [MVar] Int
+main = do
+  m <- mvar-new-empty ()
+  empty <- mvar-is-empty m
+  absent <- mvar-try-take m
+  unread <- mvar-try-read m
+  first <- mvar-try-put m (7: Nat)
+  refused <- mvar-try-put m 99
+  a <- mvar-read m
+  b <- mvar-read m
+  old <- mvar-swap m 8
+  now <- mvar-try-read m
+  taken <- mvar-take m
+  gone <- mvar-is-empty m
+  full <- mvar-new (42: Nat)
+  _ <- mvar-put m 9
+  last <- mvar-try-take m
+  original <- mvar-take full
+  pure (if empty && gone && first && not refused then
+    (case (absent, unread, now, last) of
+      (None, None, Some 8, Some 9) -> if a == 7 && b == 7 && old == 7 && taken == 8 && original == 42 then 0 else 2
+      _ -> 3)
+    else 1)

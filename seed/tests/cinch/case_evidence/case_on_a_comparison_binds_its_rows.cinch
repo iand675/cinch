@@ -1,0 +1,15 @@
+
+  by: Int -> Int -> Int
+  by n d = case d == 0 of
+    True -> 0
+    False -> scaled n d
+
+  by2: Int -> Int -> Int
+  by2 n d = case d == 0 of
+    True -> 0
+    _ -> quotient n d
+
+  pick: Nat -> Nat -> Nat
+  pick i n = case i < n of
+    False -> at-or-above i n
+    True -> below i n

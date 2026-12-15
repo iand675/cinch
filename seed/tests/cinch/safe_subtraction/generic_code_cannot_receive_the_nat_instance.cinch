@@ -1,0 +1,6 @@
+-- expect: run 0
+twice-less: forall a. (s: Sub a) => a -> a -> a
+twice-less x y = (x - y) - y
+
+main: Int
+main = if twice-less 10 3 == 4 then 0 else 1

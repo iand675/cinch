@@ -1,0 +1,10 @@
+generate do
+  let group = quoteDecls where {
+    opaque type Slot: Type;
+    data Payload
+      | Payload: Int -> Payload
+    data Wrapped where { Wrapped: Slot -> Wrapped } }
+  emit (Syntax.linkDeclarations (sym-to-name 'Slot) (sym-to-name 'Payload) group group)
+main: Int
+main = case Wrapped (Payload 42) of
+  Wrapped (Payload answer) -> answer

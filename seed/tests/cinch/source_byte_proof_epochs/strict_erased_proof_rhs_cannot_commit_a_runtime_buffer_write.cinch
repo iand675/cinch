@@ -1,0 +1,9 @@
+
+  strictGhostRhs: (bytes-len input > 0) => (input: Bytes) -> U8
+  strictGhostRhs input =
+    let protected: Eq (bytes-get-u8 input 0) 7
+        protected = let written = bytes-set-u8 input 0 7 in by simp
+    in bytes-get-u8 input 0
+
+  proof strictGhostRhsResult: (bytes-len input > 0) => (input: Bytes) -> Eq (strictGhostRhs input) 7
+  strictGhostRhsResult input = by simp

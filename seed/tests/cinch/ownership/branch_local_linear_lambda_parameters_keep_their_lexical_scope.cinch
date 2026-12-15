@@ -1,0 +1,14 @@
+
+apply-once: (Nat %1 -> Nat) -> Nat
+apply-once action = action 7
+choose: Bool -> Nat
+choose flag = if flag then 0 else apply-once (\bb -> bb)
+choose-case: Bool -> Nat
+choose-case flag = case flag of
+  True -> 0
+  False -> apply-once (\bb -> bb)
+choose-nested: Bool -> Bool -> Nat
+choose-nested flag inner = if flag then 0 else apply-once (\bb -> if inner then bb else bb)
+main: Int
+main = if choose True == 0 && choose False == 7 && choose-case False == 7
+  && choose-nested False True == 7 && choose-nested False False == 7 then 0 else 1

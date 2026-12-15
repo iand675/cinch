@@ -1,0 +1,9 @@
+macro wrap: forall a. Syntax -> Code a
+macro wrap source = Syntax.capture source
+data Count
+  | Z: Count
+  | S: Count -> Count
+same: (value: Count) -> Eq value value
+same value = case value of Z -> refl; S next -> {{body}}
+main: Int
+main = 42

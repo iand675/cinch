@@ -1,0 +1,6 @@
+macro constant: Syntax -> Name -> Code (Nat -> Nat)
+macro constant source name = let binding = Syntax.newBinding name in Syntax.lambda binding (Syntax.capture source)
+same: (point: Nat) -> Eq point point
+same point = congr (constant!((point), point)) refl
+main: Int
+main = 42

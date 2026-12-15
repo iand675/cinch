@@ -1,0 +1,84 @@
+import text/ascii85
+import text/hex
+
+-- | Compare independent byte buffers.
+equal: Bytes -> Bytes -> Bool
+equal a b = eq-i64 (bytes-compare a b) 0
+
+-- | Snapshot a proved input interval for independently owned chunk feeds.
+part: Bytes -> Nat -> Nat -> Bytes
+part b start end =
+  if start <= end && end <= bytes-len b then
+    let out = bytes-new (end - start) in
+    let copied = bytes-copy-range out b 0 start (end - start) in out
+  else bytes-new 0
+
+-- | Join two complete output chunks.
+append: Bytes -> Bytes -> Bytes
+append a b =
+  let n = bytes-len a in
+  let out = bytes-new (n + bytes-len b) in
+  let first = bytes-copy-range out a 0 0 n in
+  let last = bytes-copy-range out b n 0 (bytes-len b) in out
+
+-- | Check every encoding split, including empty feeds between live continuations.
+encode-splits: Bytes -> Bytes -> Nat -> Bool
+encode-splits input expected split =
+  if split > bytes-len input then True else
+  case ascii85-encoder-feed ascii85-encoder (part input 0 split) of
+    (first, state) -> case ascii85-encoder-feed state (bytes-new 0) of
+      (empty, same) -> case ascii85-encoder-feed same (part input split (bytes-len input)) of
+        (last, final) -> bytes-len empty == 0 &&
+          equal (append first (append last (ascii85-encoder-finish final))) expected &&
+          encode-splits input expected (split + 1)
+
+-- | Match the absolute invalid byte or end position returned by either decoder stage.
+error-at: Bytes -> Nat -> Ascii85Error -> Bool
+error-at input expected error = case error of
+  InvalidAscii85Byte offset byte ->
+    if offset < bytes-len input then offset == expected && byte == bytes-get input offset else False
+  TruncatedAscii85Quantum offset -> offset == expected && offset == bytes-len input
+
+-- | Validate one successful or failed completion against an independent fixture.
+finish-is: Bytes -> Bytes -> Ascii85Decoder -> Bytes -> Bool -> Nat -> Bool
+finish-is input prefix state expected valid offset = case ascii85-decoder-finish state of
+  Err error -> not valid && error-at input offset error
+  Ok tail -> valid && equal (append prefix tail) expected
+
+-- | Decode at one chosen split and check a successful completion or absolute error.
+decode-split: Bytes -> Bytes -> Bool -> Nat -> Nat -> Bool
+decode-split input expected valid offset split = case ascii85-decoder-feed ascii85-decoder (part input 0 split) of
+  Err error -> not valid && error-at input offset error
+  Ok pair -> case pair of
+    (first, state) -> case ascii85-decoder-feed state (part input split (bytes-len input)) of
+      Err error -> not valid && error-at input offset error
+      Ok next -> case next of
+        (last, final) -> finish-is input (append first last) final expected valid offset
+
+-- | Check every decoding split and the original input's absolute error position.
+decode-splits: Bytes -> Bytes -> Bool -> Nat -> Nat -> Bool
+decode-splits input expected valid offset split =
+  if split > bytes-len input then True else
+  decode-split input expected valid offset split && decode-splits input expected valid offset (split + 1)
+
+-- | Compare a complete decode against its expected bytes or error offset.
+decoded-is: Bytes -> Bytes -> Bool -> Nat -> Bool
+decoded-is input expected valid offset = case ascii85-decode-bytes input of
+  Err error -> not valid && error-at input offset error
+  Ok actual -> valid && equal actual expected
+
+-- | Decode the fixture's compact hexadecimal representation.
+vector: String -> String -> Bool
+vector hex encoded = case hex-decode hex of
+  Err _ -> False
+  Ok input -> ascii85-encode input == encoded &&
+    encode-splits input (string-to-bytes encoded) 0 &&
+    decode-splits (string-to-bytes encoded) input True 0 0
+
+-- | Compare valid and malformed byte-level decoding samples with all split boundaries.
+decode-vector: String -> String -> Bool -> Nat -> Bool
+decode-vector encoded decoded valid offset = case hex-decode encoded of
+  Err _ -> False
+  Ok input -> case hex-decode decoded of
+    Err _ -> False
+    Ok expected -> decoded-is input expected valid offset && decode-splits input expected valid offset 0

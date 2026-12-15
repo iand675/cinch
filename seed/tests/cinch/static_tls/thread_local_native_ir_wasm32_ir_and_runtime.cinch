@@ -1,0 +1,37 @@
+
+#[repr(value)]
+data TlsState = {
+  cursor: U64,
+  limit: U64,
+
+}
+#[thread_local]
+static tlsCounter: U64
+
+#[thread_local(align(64))]
+static tlsState: TlsState
+
+prim tlsLoadU64: forall a. RawPtr a -> Isize -> [ThreadAffine] U64
+  unsafe llvm {
+    %p = getelementptr i8, ptr %0, i64 %1
+    %v = load i64, ptr %p, align 8
+    ret i64 %v
+  }
+
+prim tlsStoreU64: forall a. RawPtr a -> Isize -> U64 -> [ThreadAffine] Unit
+  unsafe llvm {
+    %p = getelementptr i8, ptr %0, i64 %1
+    store i64 %2, ptr %p, align 8
+    ret void
+  }
+
+#[no-alloc]
+stepTls: [ThreadAffine] U64
+stepTls =
+  let a = tlsLoadU64 (tlsCounter ()) 0 in
+  let _ = tlsStoreU64 (tlsCounter ()) 0 (wrapping-add-u64 a 11) in
+  let _ = tlsStoreU64 (tlsState ()) 8 31 in
+  wrapping-add-u64 (tlsLoadU64 (tlsCounter ()) 0) (tlsLoadU64 (tlsState ()) 8)
+
+main: [ThreadAffine] Int
+main = if stepTls () == 42 then 42 else 1

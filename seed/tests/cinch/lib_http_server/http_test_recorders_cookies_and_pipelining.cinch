@@ -1,0 +1,80 @@
+-- | In-memory Effect.HttpTest helpers, pipelining, and HTTP cookie helpers.
+import data/bytes
+import data/list
+import data/option
+import data/result
+import data/string
+import effect/http/server
+import effect/http-test
+import text/cookie
+import text/http
+
+-- | Decode bytes to UTF-8 text.
+text: Bytes -> String
+text b = case string-from-bytes b of Some s -> s; None -> ""
+
+-- | Test httptest-record-mux with path values, 405, and Set-Cookie/Cookie helpers.
+check-record-mux: forall r. [IO r] Int
+check-record-mux =
+  let h = http-handler-pure (\req ->
+    let id = case req-path-value req "id" of Some v -> v; None -> "" in
+    let sid = case req-cookie req "sid" of Some c -> cookie-value c; None -> "" in
+    let out-cookie = cookie-new "seen" (string-concat-all [id, ":", sid]) in
+    resp-add-cookie (http-response-text status-ok (string-concat-all [id, "|", sid])) out-cookie) in
+  case mux-handle "GET /users/{id}" h mux-empty of
+    Err _ -> 1
+    Ok mux ->
+      let req0 = httptest-new-request "GET" "/users/alice" (bytes-new 0) in
+      let req1 = req-add-cookie req0 (cookie-new "sid" "tok42") in
+      let rec = httptest-record-mux mux req1 in
+      let res = recorder-result rec in
+      let ok1 = resp-status res == 200 && recorder-body-string rec == "alice|tok42" in
+      let ok2 = (case resp-cookies res of
+        Cons c Nil -> cookie-name c == "seen" && cookie-value c == "alice:tok42"
+        _ -> False) in
+      let rec405 = httptest-record-mux mux (httptest-new-request "DELETE" "/users/alice" (bytes-new 0)) in
+      let res405 = recorder-result rec405 in
+      let ok3 = resp-status res405 == 405 && (case resp-header res405 "Allow" of Some v -> v == "GET, HEAD"; None -> False) in
+      if ok1 && ok2 && ok3 then 0 else 2
+
+-- | Test pure httptest-record-writer (no IO effects).
+check-record-writer: Int
+check-record-writer =
+  let req = httptest-new-request "POST" "/note" (string-to-bytes "hello") in
+  let rec = httptest-record-writer (\q w ->
+    let w1 = recorder-set-header w "X-Mode" "pure" in
+    let w2 = recorder-write-header w1 status-accepted in
+    let w3 = recorder-write w2 (req-body q) in
+    recorder-flush w3) req in
+  let res = recorder-result rec in
+  let ok = (resp-status res == 202
+    && recorder-body-string rec == "hello"
+    && recorder-flushed rec
+    && (case resp-header res "X-Mode" of Some v -> v == "pure"; None -> False)) in
+  if ok then 0 else 3
+
+-- | Test pipelined multi-request http-serve-bytes with keep-alive and Connection: close.
+check-pipelined-bytes: forall r. [IO r] Int
+check-pipelined-bytes =
+  let h = http-handler-pure (\req -> http-response-text status-ok (req-path req)) in
+  let wire = string-to-bytes "GET /one HTTP/1.1\r\nHost: x\r\n\r\nGET /two HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n" in
+  case http-serve-bytes http-server-config-default wire h of
+    Err _ -> 4
+    Ok (out, count) ->
+      if not (count == 2) then 5
+      else case http-parse-response out of
+        Err _ -> 6
+        Ok (r1, used1) ->
+          let rem = bytes-new (if used1 <= bytes-len out then bytes-len out - used1 else 0) in
+          let cp = if used1 + bytes-len rem <= bytes-len out then bytes-copy-range rem out 0 used1 (bytes-len rem) else () in
+          case http-parse-response rem of
+            Err _ -> 7
+            Ok (r2, _) ->
+              if text (resp-body r1) == "/one" && text (resp-body r2) == "/two" then 0 else 8
+
+-- | Run all in-memory checks.
+main: [IO r] Int
+main = let a = check-record-mux in
+  let b = check-record-writer in
+  let c = check-pipelined-bytes in
+  if a + b + c == 0 then 200 else a + b + c

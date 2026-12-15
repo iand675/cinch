@@ -1,0 +1,29 @@
+  lines-b: Builder
+  lines-b = builder-add-line "y" (builder-add-line "x" builder-new)
+
+  c1: Int
+  c1 = if same-str (builder-run builder-new) "" then 0 else 1
+
+  c2: Int
+  c2 = if builder-is-empty builder-new then 0 else 2
+
+  c3: Int
+  c3 = if builder-chunks builder-new == 0 then 0 else 4
+
+  c4: Int
+  c4 = if builder-size builder-new == 0 then 0 else 8
+
+  c5: Int
+  c5 = if bytes-len (builder-bytes builder-new) == 0 then 0 else 16
+
+  c6: Int
+  c6 = if same-str (builder-run lines-b) "x\ny\n" then 0 else 32
+
+  c7: Int
+  c7 = if builder-chunks lines-b == 2 then 0 else 64
+
+  c8: Int
+  c8 = if builder-size lines-b == 4 then 0 else 128
+
+  main: Int
+  main = c1 + c2 + c3 + c4 + c5 + c6 + c7 + c8

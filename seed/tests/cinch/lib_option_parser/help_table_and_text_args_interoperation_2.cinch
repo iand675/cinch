@@ -1,0 +1,23 @@
+  check1: Int
+  check1 = if has-sub "--name" (option-help specs) then 0 else 1
+
+  check2: Int
+  check2 = if has-sub "--columns" (option-help specs) then 0 else 2
+
+  check3: Int
+  check3 = if has-sub "-n, --name <value>" (option-help specs) then 0 else 4
+
+  check4: Int
+  check4 = if has-sub "how many" (option-help specs) then 0 else 8
+
+  check5: Int
+  check5 = if has-sub "--ratio <float>" (option-help specs) then 0 else 16
+
+  check6: Int
+  check6 = if str-eq (value-of (parsed argv-a) "name") (argvalue "name" (args-options (args-ok argv-a))) then 0 else 32
+
+  check7: Int
+  check7 = if str-eq (argvalue "count" (args-options (args-ok argv-a))) "3" then 0 else 64
+
+  check8: Int
+  check8 = if eq-list-str (args-values (args-ok (Cons "-c3" Nil))) (Cons "-c3" Nil) then 0 else 128

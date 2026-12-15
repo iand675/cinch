@@ -1,0 +1,7 @@
+
+choose: Bool -> Bool -> Bool -> Bool -> Int
+choose gate a b c = case (a, b, c) of
+  (True, rowOnlyPatternAlias, _) | gate -> if rowOnlyPatternAlias then 0 else 1
+  (_, True, _) | gate -> 2
+  (_, _, True) -> if rowOnlyPatternAlias then 3 else 4
+  _ -> 5

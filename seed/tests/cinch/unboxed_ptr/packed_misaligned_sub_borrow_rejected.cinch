@@ -1,0 +1,15 @@
+-- expect: refuse "misaligned" "packed" "alignment"
+#[repr(C, value, packed(1))]
+data Packed = {
+  tag: U8,
+  val: U64,
+
+}
+bad: Unit -> U64
+bad _ =
+  withLocal (Packed 1 2) (\m ->
+    let r = borrow m.val in
+    copyOut r
+  )
+main: Unit -> Int
+main _ = 0

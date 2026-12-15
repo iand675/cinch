@@ -1,0 +1,9 @@
+
+peek: forall region. Ref region Nat -> Nat
+peek b = copyOut b + 1
+
+twice: forall region. Ref region Nat -> Nat
+twice p = peek p + peek p
+
+main: Int
+main = if twice (borrow 7) == 16 then (if peek (borrow 41) == 42 then 0 else 2) else 1

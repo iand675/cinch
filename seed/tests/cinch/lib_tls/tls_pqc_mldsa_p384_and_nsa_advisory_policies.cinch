@@ -1,0 +1,190 @@
+-- | TLS 1.3 PQC (X25519MLKEM768, SecP384r1MLKEM1024, ML-KEM-768/1024, ML-DSA-44/65/87),
+-- P-384, and NSA Advisory policy enforcement suite.
+import crypto/ml-dsa
+import crypto/p384
+import crypto/pkix
+import crypto/tls
+import crypto/x509
+import data/bool
+import data/bytes
+import data/int
+import data/list
+import data/nat
+import data/option
+import data/result
+import data/string
+import text/sha256
+
+-- | Fixed timestamp inside all generated test certificates.
+valid-now: I64
+valid-now = 1700003600
+
+-- | Deterministic 32-byte seed.
+seed32: Nat -> Bytes
+seed32 tag =
+  let b = bytes-new 32 in
+  let u0 = bytes-set b 0 (nat-rem tag 256) in
+  let u1 = bytes-set b 1 91 in
+  sha256-sum b
+
+-- | Deterministic 48-byte non-zero P-384 scalar.
+p384-seed: Nat -> Bytes
+p384-seed tag =
+  let b = bytes-new 48 in
+  let u = bytes-set b 47 (nat-rem tag 256) in
+  let u2 = bytes-set b 13 77 in
+  b
+
+-- | Build a 2-cert (Root CA -> Server Leaf) chain for arbitrary key pairs.
+build-chain: String -> PrivateKey -> PrivateKey -> Result X509Error (CertPool, TlsCertificate)
+build-chain host root-priv leaf-priv =
+  let t0 = (1700000000: I64) in
+  let t2 = (1700086400: I64) in
+  let rsub = pkix-with-common-name pkix-name-empty (string-concat "Root " host) in
+  let rtmpl = template-with-key-usage (template-with-ca (cert-template-new 1 rsub t0 t2) True) key-usage-cert-sign in
+  case create-certificate rtmpl None (public-key-of root-priv) root-priv of
+    Err e -> Err e
+    Ok rder -> case parse-certificate rder of
+      Err e -> Err e
+      Ok rcert ->
+        let lsub = pkix-with-common-name pkix-name-empty host in
+        let ltmpl = template-with-dns-names (template-with-ext-key-usage (template-with-key-usage (cert-template-new 2 lsub t0 t2) key-usage-digital-signature) [ExtKeyUsageServerAuth]) [host] in
+        case create-certificate ltmpl (Some rcert) (public-key-of leaf-priv) root-priv of
+          Err e -> Err e
+          Ok lder -> case parse-certificate lder of
+            Err e -> Err e
+            Ok lcert -> Ok (cert-pool-add cert-pool-new rcert, tls-certificate [lcert] leaf-priv)
+
+-- | Drive a TLS 1.3 handshake to completion in memory.
+drive: TlsClient -> TlsServer -> Bytes -> Nat -> Result TlsError (TlsClient, TlsServer)
+drive cli srv to-srv fuel =
+  if fuel == 0 then Err (TlsProtocolError AlertInternalError "handshake loop exceeded fuel")
+  else case tls-server-feed srv to-srv of
+    Err e -> Err e
+    Ok sout ->
+      let srv1 = tls-out-state sout in
+      let to-cli = tls-out-wire sout in
+      if bytes-len to-cli == 0 then
+        if tls-state-handshake-complete (tls-client-state cli) && tls-state-handshake-complete (tls-server-state srv1) then Ok (cli, srv1)
+        else Err (TlsProtocolError AlertInternalError "stalled")
+      else case tls-client-feed cli to-cli of
+        Err e -> Err e
+        Ok cout ->
+          let cli1 = tls-out-state cout in
+          let next-srv = tls-out-wire cout in
+          if bytes-len next-srv == 0 then
+            if tls-state-handshake-complete (tls-client-state cli1) && tls-state-handshake-complete (tls-server-state srv1) then Ok (cli1, srv1)
+            else Err (TlsProtocolError AlertInternalError "stalled after client")
+          else drive cli1 srv1 next-srv (fuel - 1)
+
+-- | Run a handshake + bidirectional app-data echo between `cli-cfg` and `srv-cfg`.
+run-hs: TlsConfig -> TlsConfig -> Nat -> Result TlsError Bool
+run-hs cli-cfg srv-cfg tag =
+  case (tls-client-start cli-cfg (seed32 tag), tls-server-new srv-cfg (seed32 (tag + 100))) of
+    (Err e, _) -> Err e
+    (_, Err e) -> Err e
+    (Ok (cli0, ch), Ok srv0) -> case drive cli0 srv0 ch 6 of
+      Err e -> Err e
+      Ok (cli1, srv1) ->
+        let msg = string-to-bytes "pqc-tls13-payload-check" in
+        case tls-client-send cli1 msg of
+          Err e -> Err e
+          Ok (cli2, w1) -> case tls-server-feed srv1 w1 of
+            Err e -> Err e
+            Ok so ->
+              if not (eq-i64 (bytes-compare (tls-out-data so) msg) 0) then Ok False
+              else case tls-server-send (tls-out-state so) (string-to-bytes "pqc-ack") of
+                Err e -> Err e
+                Ok (_, w2) -> case tls-client-feed cli2 w2 of
+                  Err e -> Err e
+                  Ok co -> Ok (eq-i64 (bytes-compare (tls-out-data co) (string-to-bytes "pqc-ack")) 0)
+
+-- | Return True when Result is `Ok True`.
+is-ok-true: Result TlsError Bool -> Bool
+is-ok-true r = case r of
+  Ok True -> True
+  _ -> False
+
+-- | Return True when Result is `Err (TlsCertVerifyFailed (X509PolicyViolation _))`.
+is-policy-err: Result TlsError Bool -> Bool
+is-policy-err r = case r of
+  Err (TlsCertVerifyFailed (X509PolicyViolation _)) -> True
+  _ -> False
+
+-- | Return True when Result is `Err TlsNoCommonSignatureScheme`.
+is-no-sig-err: Result TlsError Bool -> Bool
+is-no-sig-err r = case r of
+  Err TlsNoCommonSignatureScheme -> True
+  _ -> False
+
+-- | Load a `CertPool` from PEM text.
+pool-from-pem: Bytes -> CertPool
+pool-from-pem pem = case cert-pool-append-pem cert-pool-new pem of (p, _) -> p
+
+-- | Ed25519 reference fixtures from Go 1.24.
+ed-root: Bytes
+ed-root = string-to-bytes {{ed_root}}
+
+-- | Ed25519 leaf chain PEM.
+ed-chain: Bytes
+ed-chain = string-to-bytes {{ed_chain}}
+
+-- | Ed25519 leaf key PEM.
+ed-key: Bytes
+ed-key = string-to-bytes {{ed_key}}
+
+-- | Return 200 when all checks pass, or the 0-based index of the first failing check.
+first-fail: List Bool -> Int -> Int
+first-fail xs i = case xs of
+  Nil -> 200
+  Cons b rest -> if b then first-fail rest (i + 1) else i
+
+-- | Run the full TLS 1.3 PQC, ML-DSA, P-384, and NSA Advisory policy test matrix.
+main: Int
+main =
+  case (mldsa-key-from-seed MlDsa87 (seed32 1), mldsa-key-from-seed MlDsa65 (seed32 2), mldsa-key-from-seed MlDsa44 (seed32 3), p384-private-key (p384-seed 4), p384-private-key (p384-seed 5), tls-load-x509-key-pair ed-chain ed-key) of
+    (Ok k87, Ok k65, Ok k44, Ok kp384r, Ok kp384l, Ok ed-cert) ->
+      let ed-priv = tls-certificate-key ed-cert in
+      case (build-chain "mldsa65.test" (PrivMlDsa k87) (PrivMlDsa k65),
+            build-chain "mldsa44.test" (PrivMlDsa k65) (PrivMlDsa k44),
+            build-chain "p384.test" (PrivP384 kp384r) (PrivP384 kp384l),
+            build-chain "edroot-p384.test" ed-priv (PrivP384 kp384l),
+            build-chain "p384root-mldsa.test" (PrivP384 kp384r) (PrivMlDsa k65)) of
+        (Ok (p65, c65), Ok (p44, c44), Ok (pp384, cp384), Ok (ped-p384, ced-p384), Ok (pp384-mldsa, cp384-mldsa)) ->
+          let mk-cli = (\base host pool curves -> tls-config-with-now valid-now (tls-config-with-curves curves (tls-config-with-roots pool (tls-config-with-server-name host base)))) in
+          let mk-srv = (\base cert curves -> tls-config-with-curves curves (tls-config-with-certificate cert base)) in
+          -- 0: X25519MLKEM768 (0x11EC) + ML-DSA-65 under tls-config-default
+          let t0 = is-ok-true (run-hs (mk-cli tls-config-default "mldsa65.test" p65 [CurveX25519MlKem768]) (mk-srv tls-config-default c65 [CurveX25519MlKem768]) 10) in
+          -- 1: SecP384r1MLKEM1024 (0x11ED) + ML-DSA-44 under tls-config-strict
+          let t1 = is-ok-true (run-hs (mk-cli tls-config-strict "mldsa44.test" p44 [CurveSecP384r1MlKem1024]) (mk-srv tls-config-strict c44 [CurveSecP384r1MlKem1024]) 11) in
+          -- 2: Pure ML-KEM-768 (0x0201) + ML-DSA-65 under tls-config-pqc
+          let t2 = is-ok-true (run-hs (mk-cli tls-config-pqc "mldsa65.test" p65 [CurveMlKem768]) (mk-srv tls-config-pqc c65 [CurveMlKem768]) 12) in
+          -- 3: Pure ML-KEM-1024 (0x0202) + ML-DSA-65 under tls-config-pqc (CNSA 2.0 default!)
+          let t3 = is-ok-true (run-hs (tls-config-with-now valid-now (tls-config-with-roots p65 (tls-config-with-server-name "mldsa65.test" tls-config-pqc))) (tls-config-with-certificate c65 tls-config-pqc) 13) in
+          -- 4: P-384 ECDHE (0x0018) + P-384 cert chain under tls-config-strict
+          let t4 = is-ok-true (run-hs (mk-cli tls-config-strict "p384.test" pp384 [CurveP384]) (mk-srv tls-config-strict cp384 [CurveP384]) 14) in
+          -- 5: HelloRetryRequest from X25519MLKEM768 -> SecP384r1MLKEM1024!
+          let t5 = is-ok-true (run-hs (mk-cli tls-config-strict "mldsa65.test" p65 [CurveX25519MlKem768, CurveSecP384r1MlKem1024]) (mk-srv tls-config-strict c65 [CurveSecP384r1MlKem1024]) 15) in
+          -- 6: tls-config-strict defense-in-depth: rejects Ed25519 leaf at ClientHello (TlsNoCommonSignatureScheme)
+          -- AND rejects P-384 leaf signed by Ed25519 trust anchor at cert verification (X509PolicyViolation)!
+          let t6a = is-no-sig-err (run-hs (tls-config-with-now valid-now (tls-config-with-roots (pool-from-pem ed-root) (tls-config-with-server-name "ed25519.test" tls-config-strict))) (tls-config-with-certificate ed-cert tls-config-default) 16) in
+          let t6b = is-policy-err (run-hs (tls-config-with-now valid-now (tls-config-with-roots ped-p384 (tls-config-with-server-name "edroot-p384.test" tls-config-strict))) (tls-config-with-certificate ced-p384 tls-config-default) 22) in
+          -- 7: tls-config-strict REJECTS standalone X25519-only server with TlsNoCommonCurve!
+          let t7 = (case run-hs (tls-config-with-now valid-now (tls-config-with-roots pp384 (tls-config-with-server-name "p384.test" tls-config-strict))) (mk-srv tls-config-default cp384 [CurveX25519]) 17 of
+            Err TlsNoCommonCurve -> True
+            _ -> False) in
+          -- 8: tls-config-pqc defense-in-depth: rejects P-384 leaf at ClientHello (TlsNoCommonSignatureScheme)
+          -- AND rejects ML-DSA-65 leaf signed by P-384 trust anchor at cert verification (X509PolicyViolation)!
+          let t8a = is-no-sig-err (run-hs (mk-cli tls-config-pqc "p384.test" pp384 [CurveSecP384r1MlKem1024]) (mk-srv tls-config-default cp384 [CurveSecP384r1MlKem1024]) 18) in
+          let t8b = is-policy-err (run-hs (mk-cli tls-config-pqc "p384root-mldsa.test" pp384-mldsa [CurveSecP384r1MlKem1024]) (mk-srv tls-config-default cp384-mldsa [CurveSecP384r1MlKem1024]) 23) in
+          -- 9: tls-config-disable-feature FeatureEcc256 rejects Ed25519 leaf, Ed25519 trust anchor, & X25519-only server, while allowing X25519MLKEM768 + P-384!
+          let no256 = tls-config-disable-feature FeatureEcc256 tls-config-default in
+          let t9a = is-ok-true (run-hs (tls-config-with-now valid-now (tls-config-with-roots pp384 (tls-config-with-server-name "p384.test" no256))) (tls-config-with-certificate cp384 tls-config-default) 19) in
+          let t9b = is-no-sig-err (run-hs (tls-config-with-now valid-now (tls-config-with-roots (pool-from-pem ed-root) (tls-config-with-server-name "ed25519.test" no256))) (tls-config-with-certificate ed-cert tls-config-default) 20) in
+          let t9c = is-policy-err (run-hs (tls-config-with-now valid-now (tls-config-with-roots ped-p384 (tls-config-with-server-name "edroot-p384.test" no256))) (tls-config-with-certificate ced-p384 tls-config-default) 24) in
+          let t9d = (case run-hs (tls-config-with-now valid-now (tls-config-with-roots pp384 (tls-config-with-server-name "p384.test" no256))) (mk-srv tls-config-default cp384 [CurveX25519]) 21 of
+            Err TlsNoCommonCurve -> True
+            _ -> False) in
+          first-fail [t0, t1, t2, t3, t4, t5, t6a && t6b, t7, t8a && t8b, t9a && t9b && t9c && t9d] 0
+        _ -> 98
+    _ -> 99

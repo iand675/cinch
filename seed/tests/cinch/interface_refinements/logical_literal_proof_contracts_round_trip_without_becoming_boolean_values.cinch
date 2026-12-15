@@ -1,0 +1,5 @@
+export wrap, reject
+wrap: (h: False) -> Dec False
+wrap h = Yes h
+reject: (h: Not False) -> Dec False
+reject h = No h

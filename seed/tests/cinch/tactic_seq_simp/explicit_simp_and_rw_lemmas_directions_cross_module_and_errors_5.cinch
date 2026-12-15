@@ -1,0 +1,3 @@
+
+  proof bad: (x: Nat) -> Eq x x
+  bad x = by rw [x]

@@ -1,0 +1,10 @@
+add-step: I64 -> I64 -> I64 -> I64
+add-step k scale x = wrapping-add-i64 (wrapping-mul-i64 k scale) x
+apply-twice: (I64 -> I64) -> I64 -> I64
+apply-twice f x = f (f x)
+main: Int
+main =
+  let k = 8 in
+  let step = add-step k 2 in
+  let res1 = step 4 in
+  int-from-i64 (apply-twice step (wrapping-sub-i64 res1 10))

@@ -1,0 +1,17 @@
+
+import data/bool
+import data/machine
+import effect/test/mutate (flip-comparison, flip-boolean-branch)
+
+#[check_mutations(mutators = [flip-comparison, flip-boolean-branch])]
+gate: U8 -> U8
+gate x = if eq-u8 x 1 then 1 else 0
+
+proof gate-one: Eq (gate 1) 1
+gate-one = by bv_decide
+
+proof gate-other: (x: U8) -> (h: Eq (ne-u8 x 1) True) -> Eq (gate x) 0
+gate-other x h = by bv_decide
+
+main: Unit -> Int
+main _ = 0

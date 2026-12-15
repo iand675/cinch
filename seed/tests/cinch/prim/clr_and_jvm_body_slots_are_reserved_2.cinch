@@ -1,0 +1,8 @@
+
+prim jit: U32 -> U32
+  jvm {
+    iload 1
+  }
+
+main: Int
+main = 0

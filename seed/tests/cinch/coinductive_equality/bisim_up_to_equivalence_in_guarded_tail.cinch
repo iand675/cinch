@@ -1,0 +1,17 @@
+
+{{STREAM_PRELUDE}}
+
+  corec proof map-id-sym: forall a. (xs: Stream a) -> Bisim xs (map (\x -> x) xs)
+  corec proof map-id-sym xs = Bisim {
+    head = refl,
+    tail = delay (\() -> bisim-sym (bisim-sym (map-id-sym (force xs.tail))))
+  }
+
+  corec proof map-id-trans: forall a. (xs: Stream a) -> Bisim (map (\x -> x) xs) xs
+  corec proof map-id-trans xs = Bisim {
+    head = refl,
+    tail = delay (\() -> bisim-trans (map-id-trans (force xs.tail)) bisim-refl)
+  }
+
+  main: Int
+  main = 0

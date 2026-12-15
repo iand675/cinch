@@ -1,0 +1,24 @@
+
+main: Int
+main =
+  let pn = abs-f64 (div-f64 0 0) in
+  let nn = neg-f64 pn in
+  let inf = div-f64 1 0 in
+  case total-order-f64 (neg-f64 0) 0 of
+    LT ->
+      case total-order-f64 0 (neg-f64 0) of
+        GT ->
+          case total-order-f64 inf pn of
+            LT ->
+              case total-order-f64 pn inf of
+                GT ->
+                  case total-order-f64 nn (neg-f64 inf) of
+                    LT ->
+                      case total-order-f64 1 1 of
+                        EQ -> 0
+                        _ -> 6
+                    _ -> 5
+                _ -> 4
+            _ -> 3
+        _ -> 2
+    _ -> 1

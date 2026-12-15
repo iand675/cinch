@@ -1,0 +1,15 @@
+
+  conj: Int -> Int -> Bool
+  conj n d = d /= 0 && quotient n d > 200
+
+  disj: Nat -> Bool
+  disj x = x >= 5 || small x == 3
+
+  neg: Nat -> Nat
+  neg x = if not (x >= 5) then small x else 0
+
+  both: Int -> Int -> Int
+  both n d = if d /= 0 && n > 3 then scaled n d else 0
+
+  outside: Nat -> Nat
+  outside x = if x >= 5 || x == 7 then 0 else slot x

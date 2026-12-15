@@ -1,0 +1,7 @@
+
+data Expr a
+  | LitInt: Int -> Expr Int
+  | LitBool: Bool -> Expr Bool
+  deriving (Generic)
+main: Int
+main = 0

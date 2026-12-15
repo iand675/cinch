@@ -15,57 +15,9 @@ use std::process::Command;
 /// Shared packed `BitList` (64 booleans per `U64` word = 8 booleans per byte)
 /// with O(1) `empty`/`cons`/`uncons`/`length` and O(n/64) `index`, plus a
 /// law signature supplying verified axioms for `justify`.
-const BITLIST_DEFS: &str = r#"
-  import prim/machine (bit-and-u64, bit-or-u64, wrapping-shl-u64, wrapping-shr-u64, eq-u64, ne-u64, eq-i64, lt-i64, wrapping-add-i64, wrapping-sub-i64)
-  import data/list (length, head, tail, take, reverse, map)
-
-  -- Packed bit list: up to 64 booleans per U64 word (8 booleans per byte).
-  data BitList
-    | BEmpty: BitList
-    | BChunk: Int -> U64 -> I64 -> BitList -> BitList
-
-  data BitStep
-    | StepEmpty: BitStep
-    | StepCons: Bool -> BitList -> BitStep
-
-  bit-list-empty: BitList
-  bit-list-empty = BEmpty
-
-  bit-list-cons: Bool -> BitList -> BitList
-  bit-list-cons b xs =
-    let bit = if b then (1: U64) else (0: U64) in
-    case xs of
-      BEmpty -> BChunk 1 bit 1 BEmpty
-      BChunk n w k rest ->
-        if lt-i64 k 64 then
-          BChunk (n + 1) (bit-or-u64 (wrapping-shl-u64 w 1) bit) (wrapping-add-i64 k 1) rest
-        else
-          BChunk (n + 1) bit 1 xs
-
-  bit-list-uncons: BitList -> BitStep
-  bit-list-uncons xs = case xs of
-    BEmpty -> StepEmpty
-    BChunk n w k rest ->
-      let b = ne-u64 (bit-and-u64 w 1) 0 in
-      let tl = if eq-i64 k 1 then rest else BChunk (n - 1) (wrapping-shr-u64 w 1) (wrapping-sub-i64 k 1) rest in
-      StepCons b tl
-
-  bit-list-length: BitList -> Int
-  bit-list-length xs = case xs of
-    BEmpty -> 0
-    BChunk n _ _ _ -> n
-
-  bit-list-reconstruct: BitList -> BitList
-  bit-list-reconstruct xs = case bit-list-uncons xs of
-    StepEmpty -> bit-list-empty
-    StepCons b bs -> bit-list-cons b bs
-
-  signature BitListLaws p
-    law empty-uncons: Eq (bit-list-uncons bit-list-empty) StepEmpty
-    law cons-uncons: (b: Bool) -> (bs: BitList) -> Eq (bit-list-uncons (bit-list-cons b bs)) (StepCons b bs)
-    law uncons-reconstruct: (xs: BitList) -> Eq (bit-list-reconstruct xs) xs
-    law length-hom: (r: Represent (List Bool) BitList) => (xs: BitList) -> Eq (list/length (represent-from xs)) (bit-list-length xs)
-"#;
+fn bitlist_defs_src() -> &'static str {
+    common::cinch_corpus::source("represent", "bitlist_defs")
+}
 
 fn make_project(name: &str, files: &[(&str, &str)]) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("cinch-repr-{}-{name}", std::process::id()));
@@ -111,83 +63,7 @@ fn expect_err(name: &str, src: &str, needle: &str) {
 
 #[test]
 fn implicit_bitlist_tier1_tier2_and_specialize() {
-    let src = format!(
-        r#"{BITLIST_DEFS}
-  instance Bits: Represent (List Bool) BitList
-    Nil = bit-list-empty
-    Cons b bs = bit-list-cons b bs
-    view xs = case bit-list-uncons xs of
-      StepEmpty -> Nil
-      StepCons b bs -> Cons b bs
-    justify Nil = BitListLaws.empty-uncons
-    justify Cons b bs = BitListLaws.cons-uncons b bs
-    justify view xs = BitListLaws.uncons-reconstruct xs
-    specialize length = bit-list-length justify BitListLaws.length-hom
-
-  build-alternating: Int -> List Bool
-  build-alternating n =
-    if n <= 0 then Nil
-    else Cons (if n == (n / 2) * 2 then True else False) (build-alternating (n - 1))
-
-  count-true: List Bool -> Int
-  count-true xs = case xs of
-    Nil -> 0
-    Cons b bs -> (if b then 1 else 0) + count-true bs
-
-  bool-to-int: Bool -> Int
-  bool-to-int b = if b then 1 else 0
-
-  sum-ints: List Int -> Int
-  sum-ints xs = case xs of
-    Nil -> 0
-    Cons x xs' -> x + sum-ints xs'
-
-  opt-bool-to-int: Option Bool -> Int
-  opt-bool-to-int o = case o of
-    None -> 0
-    Some b -> if b then 1 else 0
-
-  poly-head: forall a. List a -> Option a
-  poly-head xs = case xs of
-    Nil -> None
-    Cons x _ -> Some x
-
-  poly-take: forall a. Int -> List a -> List a
-  poly-take n xs =
-    if n <= 0 then Nil
-    else case xs of
-      Nil -> Nil
-      Cons x rest -> Cons x (poly-take (n - 1) rest)
-
-  poly-rev-go: forall a. List a -> List a -> List a
-  poly-rev-go acc xs = case xs of
-    Nil -> acc
-    Cons x rest -> poly-rev-go (Cons x acc) rest
-
-  poly-reverse: forall a. List a -> List a
-  poly-reverse xs = poly-rev-go Nil xs
-
-  poly-map: forall a b. (a -> b) -> List a -> List b
-  poly-map f xs = case xs of
-    Nil -> Nil
-    Cons x rest -> Cons (f x) (poly-map f rest)
-
-  main: Int
-  main =
-    -- 130 booleans spans 3 packed U64 chunks (64 + 64 + 2)
-    let xs = build-alternating 130 in
-    let len = length xs in
-    let trues = count-true xs in
-    let first-ok = opt-bool-to-int (poly-head xs) in
-    let taken = poly-take 5 xs in
-    let taken-len = length taken in
-    let rev-first = opt-bool-to-int (poly-head (poly-reverse taken)) in
-    let mapped-sum = sum-ints (poly-map bool-to-int taken) in
-    -- len=130, trues=65, first-ok=1 (130 is even -> True), taken-len=5, rev-first=1 (126 is even -> True), mapped-sum=3
-    -- Total: 130 + 65 + 1 + 5 + 1 + 3 = 205 (fits in exit code 0..255!)
-    len + trues + first-ok + taken-len + rev-first + mapped-sum
-"#
-    );
+    let src = common::cinch_corpus::fill(&common::cinch_corpus::source("represent", "implicit_bitlist_tier1_tier2_and_specialize"), &[("BITLIST_DEFS", &(bitlist_defs_src()).to_string())]);
 
     let code = build_and_run("bitlist_tier1_tier2", &[("Main.cinch", &src)], true);
     assert_eq!(code, 205);
@@ -195,23 +71,7 @@ fn implicit_bitlist_tier1_tier2_and_specialize() {
 
 #[test]
 fn manifest_records_declared_assumptions_and_specialize_sites() {
-    let src = format!(
-        r#"{BITLIST_DEFS}
-  instance Bits: Represent (List Bool) BitList
-    Nil = bit-list-empty
-    Cons b bs = bit-list-cons b bs
-    view xs = case bit-list-uncons xs of
-      StepEmpty -> Nil
-      StepCons b bs -> Cons b bs
-    justify Nil = BitListLaws.empty-uncons
-    justify Cons b bs = BitListLaws.cons-uncons b bs
-    justify view xs = BitListLaws.uncons-reconstruct xs
-    specialize length = bit-list-length justify BitListLaws.length-hom
-
-  main: Int
-  main = length (Cons True (Cons False Nil))
-"#
-    );
+    let src = common::cinch_corpus::fill(&common::cinch_corpus::source("represent", "manifest_records_declared_assumptions_and_specialize_sites"), &[("BITLIST_DEFS", &(bitlist_defs_src()).to_string())]);
 
     let dir = make_project("bitlist_manifest", &[("Main.cinch", &src)]);
     common::drive_with_profile(
@@ -240,61 +100,7 @@ fn manifest_records_declared_assumptions_and_specialize_sites() {
 
 #[test]
 fn tier3_opaque_rank2_lazy_one_step_view_proxy_and_unwrap() {
-    let src = format!(
-        r#"{BITLIST_DEFS}
-  instance Bits: Represent (List Bool) BitList
-    Nil = bit-list-empty
-    Cons b bs = bit-list-cons b bs
-    view xs = case bit-list-uncons xs of
-      StepEmpty -> Nil
-      StepCons b bs -> Cons b bs
-    justify Nil = BitListLaws.empty-uncons
-    justify Cons b bs = BitListLaws.cons-uncons b bs
-    justify view xs = BitListLaws.uncons-reconstruct xs
-    specialize length = bit-list-length justify BitListLaws.length-hom
-
-  -- Opaque Rank-2 function: cannot be monomorphized at call site, so the
-  -- compiler crosses the boundary with an O(1) lazy 1-step view proxy!
-  apply-poly-head: (forall a. List a -> Option a) -> List Bool -> Int
-  apply-poly-head f xs = case f xs of
-    None -> 0
-    Some b -> if b then 11 else 22
-
-  -- Opaque Rank-2 identity: exercises outgoing proxy + incoming O(1) proxy unwrap!
-  apply-poly-id: (forall a. List a -> List a) -> List Bool -> List Bool
-  apply-poly-id f xs = f xs
-
-  poly-head: forall a. List a -> Option a
-  poly-head xs = case xs of
-    Nil -> None
-    Cons x _ -> Some x
-
-  poly-id: forall a. List a -> List a
-  poly-id xs = xs
-
-  poly-second: forall a. List a -> Option a
-  poly-second xs = case xs of
-    Nil -> None
-    Cons _ tl -> case tl of
-      Nil -> None
-      Cons y _ -> Some y
-
-  build-n: Int -> List Bool
-  build-n n =
-    if n <= 0 then Nil
-    else Cons (if n == 200 then True else False) (build-n (n - 1))
-
-  main: Int
-  main =
-    let xs = build-n 200 in
-    let h = apply-poly-head poly-head xs in
-    let s = apply-poly-head poly-second xs in
-    let ys = apply-poly-id poly-id xs in
-    let n = length ys in
-    -- h = 11 (head is True), s = 22 (second is False), n = 200 -> 11 + 22 + 200 = 233
-    h + s + n
-"#
-    );
+    let src = common::cinch_corpus::fill(&common::cinch_corpus::source("represent", "tier3_opaque_rank2_lazy_one_step_view_proxy_and_unwrap"), &[("BITLIST_DEFS", &(bitlist_defs_src()).to_string())]);
 
     let code = build_and_run("tier3_lazy_proxy", &[("Main.cinch", &src)], true);
     assert_eq!(code, 233);
@@ -302,29 +108,7 @@ fn tier3_opaque_rank2_lazy_one_step_view_proxy_and_unwrap() {
 
 #[test]
 fn named_via_and_with_repr_scoping() {
-    let src = format!(
-        r#"{BITLIST_DEFS}
-  named instance Dense: Represent (List Bool) BitList
-    Nil = bit-list-empty
-    Cons b bs = bit-list-cons b bs
-    view xs = case bit-list-uncons xs of
-      StepEmpty -> Nil
-      StepCons b bs -> Cons b bs
-    justify Nil = BitListLaws.empty-uncons
-    justify Cons b bs = BitListLaws.cons-uncons b bs
-    justify view xs = BitListLaws.uncons-reconstruct xs
-    specialize length = bit-list-length justify BitListLaws.length-hom
-
-  make-dense: List Bool via Dense
-  make-dense = with (List Bool via Dense) in Cons True (Cons False (Cons True Nil))
-
-  dense-len: List Bool via Dense -> Int
-  dense-len xs = with (List Bool via Dense) in length xs
-
-  main: Int
-  main = dense-len make-dense
-"#
-    );
+    let src = common::cinch_corpus::fill(&common::cinch_corpus::source("represent", "named_via_and_with_repr_scoping"), &[("BITLIST_DEFS", &(bitlist_defs_src()).to_string())]);
 
     let code = build_and_run("named_via_with", &[("Main.cinch", &src)], true);
     assert_eq!(code, 3);
@@ -332,43 +116,7 @@ fn named_via_and_with_repr_scoping() {
 
 #[test]
 fn non_recursive_raw_carrier_with_justify_refl() {
-    let src = r#"import prim/machine (bit-and-u8, bit-or-u8, eq-u8, ne-u8)
-
-data BoolPair
-  | BP: Bool -> Bool -> BoolPair
-
-data PairStep
-  | PS: Bool -> Bool -> PairStep
-
-pack-pair: Bool -> Bool -> U8
-pack-pair a b =
-  bit-or-u8 (if a then (1: U8) else (0: U8)) (if b then (2: U8) else (0: U8))
-
-unpack-pair: U8 -> PairStep
-unpack-pair w = PS (ne-u8 (bit-and-u8 w 1) 0) (ne-u8 (bit-and-u8 w 2) 0)
-
-repack-pair: U8 -> U8
-repack-pair w = case unpack-pair w of
-  PS a b -> pack-pair a b
-
-signature PairLaws p
-  law bp-sec: (a: Bool) -> (b: Bool) -> Eq (unpack-pair (pack-pair a b)) (PS a b)
-  law bp-ret: (w: U8) -> Eq (repack-pair w) w
-
-instance PackedPair: Represent BoolPair U8
-  BP a b = pack-pair a b
-  view w = case unpack-pair w of
-    PS a b -> BP a b
-  justify BP a b = PairLaws.bp-sec a b
-  justify view w = PairLaws.bp-ret w
-
-score: BoolPair -> Int
-score p = case p of
-  BP a b -> (if a then 10 else 0) + (if b then 3 else 0)
-
-main: Int
-main = score (BP True True) + score (BP True False) + score (BP False True)
-"#;
+    let src = common::cinch_corpus::source("represent", "non_recursive_raw_carrier_with_justify_refl");
 
     let code = build_and_run("raw_carrier_boolpair", &[("Main.cinch", src)], true);
     // 13 + 10 + 3 = 26
@@ -378,174 +126,30 @@ main = score (BP True True) + score (BP True False) + score (BP False True)
 #[test]
 fn mandatory_justify_and_coherence_rejections() {
     // 1. Missing justify on constructor
-    let missing_ctor_justify = format!(
-        r#"{BITLIST_DEFS}
-  instance Bits: Represent (List Bool) BitList
-    Nil = bit-list-empty
-    Cons b bs = bit-list-cons b bs
-    view xs = case bit-list-uncons xs of
-      StepEmpty -> Nil
-      StepCons b bs -> Cons b bs
-    justify Cons b bs = BitListLaws.cons-uncons b bs
-    justify view xs = BitListLaws.uncons-reconstruct xs
-  main: Int
-  main = 0
-"#
-    );
+    let missing_ctor_justify = common::cinch_corpus::fill(&common::cinch_corpus::source("represent", "mandatory_justify_and_coherence_rejections"), &[("BITLIST_DEFS", &(bitlist_defs_src()).to_string())]);
     expect_err("missing_ctor_justify.cinch", &missing_ctor_justify, "missing mandatory `justify Nil`");
 
     // 2. Missing justify on view
-    let missing_view_justify = format!(
-        r#"{BITLIST_DEFS}
-  instance Bits: Represent (List Bool) BitList
-    Nil = bit-list-empty
-    Cons b bs = bit-list-cons b bs
-    view xs = case bit-list-uncons xs of
-      StepEmpty -> Nil
-      StepCons b bs -> Cons b bs
-    justify Nil = BitListLaws.empty-uncons
-    justify Cons b bs = BitListLaws.cons-uncons b bs
-  main: Int
-  main = 0
-"#
-    );
+    let missing_view_justify = common::cinch_corpus::fill(&common::cinch_corpus::source("represent", "mandatory_justify_and_coherence_rejections_2"), &[("BITLIST_DEFS", &(bitlist_defs_src()).to_string())]);
     expect_err("missing_view_justify.cinch", &missing_view_justify, "missing mandatory `justify view`");
 
     // 3. Missing justify on specialize
-    let missing_spec_justify = format!(
-        r#"{BITLIST_DEFS}
-  instance Bits: Represent (List Bool) BitList
-    Nil = bit-list-empty
-    Cons b bs = bit-list-cons b bs
-    view xs = case bit-list-uncons xs of
-      StepEmpty -> Nil
-      StepCons b bs -> Cons b bs
-    justify Nil = BitListLaws.empty-uncons
-    justify Cons b bs = BitListLaws.cons-uncons b bs
-    justify view xs = BitListLaws.uncons-reconstruct xs
-    specialize length = bit-list-length
-  main: Int
-  main = 0
-"#
-    );
+    let missing_spec_justify = common::cinch_corpus::fill(&common::cinch_corpus::source("represent", "mandatory_justify_and_coherence_rejections_3"), &[("BITLIST_DEFS", &(bitlist_defs_src()).to_string())]);
     expect_err("missing_spec_justify.cinch", &missing_spec_justify, "requires a `justify` clause");
 
     // 4. Overlapping implicit Represent instances
-    let overlapping = format!(
-        r#"{BITLIST_DEFS}
-  instance BitsA: Represent (List Bool) BitList
-    Nil = bit-list-empty
-    Cons b bs = bit-list-cons b bs
-    view xs = case bit-list-uncons xs of
-      StepEmpty -> Nil
-      StepCons b bs -> Cons b bs
-    justify Nil = BitListLaws.empty-uncons
-    justify Cons b bs = BitListLaws.cons-uncons b bs
-    justify view xs = BitListLaws.uncons-reconstruct xs
-
-  instance BitsB: Represent (List Bool) BitList
-    Nil = bit-list-empty
-    Cons b bs = bit-list-cons b bs
-    view xs = case bit-list-uncons xs of
-      StepEmpty -> Nil
-      StepCons b bs -> Cons b bs
-    justify Nil = BitListLaws.empty-uncons
-    justify Cons b bs = BitListLaws.cons-uncons b bs
-    justify view xs = BitListLaws.uncons-reconstruct xs
-
-  main: Int
-  main = 0
-"#
-    );
+    let overlapping = common::cinch_corpus::fill(&common::cinch_corpus::source("represent", "mandatory_justify_and_coherence_rejections_4"), &[("BITLIST_DEFS", &(bitlist_defs_src()).to_string())]);
     expect_err("overlapping_implicit.cinch", &overlapping, "overlapping implicit `Represent`");
 
     // 5. Representation mismatch between distinct named instances
-    let mismatch = format!(
-        r#"{BITLIST_DEFS}
-  named instance DenseA: Represent (List Bool) BitList
-    Nil = bit-list-empty
-    Cons b bs = bit-list-cons b bs
-    view xs = case bit-list-uncons xs of
-      StepEmpty -> Nil
-      StepCons b bs -> Cons b bs
-    justify Nil = BitListLaws.empty-uncons
-    justify Cons b bs = BitListLaws.cons-uncons b bs
-    justify view xs = BitListLaws.uncons-reconstruct xs
-
-  named instance DenseB: Represent (List Bool) BitList
-    Nil = bit-list-empty
-    Cons b bs = bit-list-cons b bs
-    view xs = case bit-list-uncons xs of
-      StepEmpty -> Nil
-      StepCons b bs -> Cons b bs
-    justify Nil = BitListLaws.empty-uncons
-    justify Cons b bs = BitListLaws.cons-uncons b bs
-    justify view xs = BitListLaws.uncons-reconstruct xs
-
-  take-b: List Bool via DenseB -> Int
-  take-b xs = with (List Bool via DenseB) in length xs
-
-  make-a: List Bool via DenseA
-  make-a = with (List Bool via DenseA) in Nil
-
-  main: Int
-  main = take-b make-a
-"#
-    );
+    let mismatch = common::cinch_corpus::fill(&common::cinch_corpus::source("represent", "mandatory_justify_and_coherence_rejections_5"), &[("BITLIST_DEFS", &(bitlist_defs_src()).to_string())]);
     expect_err("repr_mismatch.cinch", &mismatch, "representation mismatch");
 }
 
 #[test]
 fn cross_module_represent_implicit_and_named() {
-    let bits_mod = format!(
-        r#"{BITLIST_DEFS}
-  export BitList, BitStep, StepEmpty, StepCons, bit-list-empty, bit-list-cons, bit-list-uncons, bit-list-length
-
-  instance Bits: Represent (List Bool) BitList
-    Nil = bit-list-empty
-    Cons b bs = bit-list-cons b bs
-    view xs = case bit-list-uncons xs of
-      StepEmpty -> Nil
-      StepCons b bs -> Cons b bs
-    justify Nil = BitListLaws.empty-uncons
-    justify Cons b bs = BitListLaws.cons-uncons b bs
-    justify view xs = BitListLaws.uncons-reconstruct xs
-    specialize length = bit-list-length justify BitListLaws.length-hom
-"#
-    );
-    let main_mod = r#"import Bits
-
-apply-poly-head: (forall a. List a -> Option a) -> List Bool -> Int
-apply-poly-head f xs = case f xs of
-  None -> 0
-  Some b -> if b then 10 else 20
-
-poly-head: forall a. List a -> Option a
-poly-head xs = case xs of
-  Nil -> None
-  Cons x _ -> Some x
-
-poly-take: forall a. Int -> List a -> List a
-poly-take n xs =
-  if n <= 0 then Nil
-  else case xs of
-    Nil -> Nil
-    Cons x rest -> Cons x (poly-take (n - 1) rest)
-
-build-n: Int -> List Bool
-build-n n =
-  if n <= 0 then Nil
-  else Cons (if n == 100 then True else False) (build-n (n - 1))
-
-main: Int
-main =
-  let xs = build-n 100 in
-  let n = length xs in
-  let h = apply-poly-head poly-head xs in
-  let t = length (poly-take 7 xs) in
-  -- 100 + 10 + 7 = 117
-  n + h + t
-"#;
+    let bits_mod = common::cinch_corpus::fill(&common::cinch_corpus::source("represent", "cross_module_represent_implicit_and_named"), &[("BITLIST_DEFS", &(bitlist_defs_src()).to_string())]);
+    let main_mod = common::cinch_corpus::source("represent", "cross_module_represent_implicit_and_named_2");
     let code = build_and_run(
         "cross_module_repr",
         &[("Bits.cinch", &bits_mod), ("Main.cinch", main_mod)],
@@ -556,25 +160,7 @@ main =
 
 #[test]
 fn ir_verifies_packed_lowering_and_lazy_proxy_gating() {
-    let tier12_src = format!(
-        r#"{BITLIST_DEFS}
-  instance Bits: Represent (List Bool) BitList
-    Nil = bit-list-empty
-    Cons b bs = bit-list-cons b bs
-    view xs = case bit-list-uncons xs of
-      StepEmpty -> Nil
-      StepCons b bs -> Cons b bs
-    justify Nil = BitListLaws.empty-uncons
-    justify Cons b bs = BitListLaws.cons-uncons b bs
-    justify view xs = BitListLaws.uncons-reconstruct xs
-    specialize length = bit-list-length justify BitListLaws.length-hom
-
-  main: Int
-  main =
-    let xs = Cons True (Cons False Nil) in
-    length xs
-"#
-    );
+    let tier12_src = common::cinch_corpus::fill(&common::cinch_corpus::source("represent", "ir_verifies_packed_lowering_and_lazy_proxy_gating"), &[("BITLIST_DEFS", &(bitlist_defs_src()).to_string())]);
     let plain_ir = common::source_frontend::emit_ir(
         "main: Int\nmain = length (Cons True (Cons False Nil))\n",
     )
@@ -607,33 +193,7 @@ fn ir_verifies_packed_lowering_and_lazy_proxy_gating() {
         );
     }
 
-    let tier3_src = format!(
-        r#"{BITLIST_DEFS}
-  instance Bits: Represent (List Bool) BitList
-    Nil = bit-list-empty
-    Cons b bs = bit-list-cons b bs
-    view xs = case bit-list-uncons xs of
-      StepEmpty -> Nil
-      StepCons b bs -> Cons b bs
-    justify Nil = BitListLaws.empty-uncons
-    justify Cons b bs = BitListLaws.cons-uncons b bs
-    justify view xs = BitListLaws.uncons-reconstruct xs
-    specialize length = bit-list-length justify BitListLaws.length-hom
-
-  apply-poly-head: (forall a. List a -> Option a) -> List Bool -> Int
-  apply-poly-head f xs = case f xs of
-    None -> 0
-    Some b -> if b then 1 else 2
-
-  poly-head: forall a. List a -> Option a
-  poly-head xs = case xs of
-    Nil -> None
-    Cons x _ -> Some x
-
-  main: Int
-  main = apply-poly-head poly-head (Cons True Nil)
-"#
-    );
+    let tier3_src = common::cinch_corpus::fill(&common::cinch_corpus::source("represent", "ir_verifies_packed_lowering_and_lazy_proxy_gating_2"), &[("BITLIST_DEFS", &(bitlist_defs_src()).to_string())]);
     let ir3 = common::source_frontend::emit_ir(&tier3_src).expect("emit_ir tier3");
     assert!(
         ir3.contains("cinch.view.force"),

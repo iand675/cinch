@@ -1,0 +1,8 @@
+-- expect: refuse "the discharge `k < 5` is not decided at this construction"
+type Small = { n: Nat | n < 5 }
+
+bad: Nat -> Small
+bad k = Small k (decide (k < 5))
+
+main: Int
+main = 0

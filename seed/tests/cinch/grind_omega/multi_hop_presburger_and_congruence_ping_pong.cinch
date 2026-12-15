@@ -1,0 +1,21 @@
+{{HELPERS}}
+  -- 3-hop alternating Presburger GCD <-> Congruence Closure ping-pong:
+  -- Hop 1 (Presburger -> CC): 2*x <= 3 && 2*x >= 2 => x == 1 => f x == f 1
+  -- Hop 2 (CC -> Presburger -> CC): 2*y <= 2*f 1 + 1 && 2*y >= 2*f x => y == f 1 => g y == g (f 1)
+  -- Hop 3 (CC -> Presburger -> CC): 2*z <= 2*g y + 1 && 2*z >= 2*g (f 1) => z == g (f 1) => h z == h (g (f x))
+  proof ping-pong-three-hops: (x: Nat) -> (y: Nat) -> (z: Nat)
+    -> (h1: 2 * x <= 3 && 2 * x >= 2)
+    -> (h2: 2 * y <= 2 * f 1 + 1 && 2 * y >= 2 * f x)
+    -> (h3: 2 * z <= 2 * g y + 1 && 2 * z >= 2 * g (f 1))
+    -> h z == h (g (f x))
+  ping-pong-three-hops x y z h1 h2 h3 = by grind
+
+  -- 4-hop ping-pong ending with a Presburger upper-bound goal on the final congruent term.
+  proof ping-pong-four-hops-bound: (x: Nat) -> (y: Nat) -> (z: Nat) -> (w: Nat)
+    -> (h1: 2 * x <= 3 && 2 * x >= 2)
+    -> (h2: 2 * y <= 2 * f 1 + 1 && 2 * y >= 2 * f x)
+    -> (h3: 2 * z <= 2 * g y + 1 && 2 * z >= 2 * g (f 1))
+    -> (h4: 2 * w <= 2 * h z + 1 && 2 * w >= 2 * h (g (f 1)))
+    -> (h5: 2 * f w <= 7)
+    -> f (h (g (f x))) <= 3
+  ping-pong-four-hops-bound x y z w h1 h2 h3 h4 h5 = by grind

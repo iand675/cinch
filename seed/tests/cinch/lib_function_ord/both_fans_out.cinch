@@ -1,0 +1,5 @@
+main: Int
+main =
+  let c1 = if fst (both (\x -> x + 1) (\x -> x * 2) (5: Int)) == 6 then 0 else 1 in
+  let c2 = if snd (both (\x -> x + 1) (\x -> x * 2) (5: Int)) == 10 then 0 else 2 in
+  c1 + c2

@@ -1,0 +1,16 @@
+data Resource
+  | Resource: Int -> Resource
+consume: Resource %1 -> Int
+consume resource = case resource of Resource value -> value
+stage apply: Code (Resource %1 -> Int) -> Code Resource -> Code Int
+stage apply function value = Syntax.apply function value
+generate do
+  emit (quoteDecls where
+    answer: Int
+    answer = $(apply [| consume |] [| Resource 42 |]))
+macro invoke: Syntax -> Syntax -> Code Int
+macro invoke function value = Syntax.apply (Syntax.capture function) (Syntax.capture value)
+use: Resource %1 -> Int
+use resource = invoke!(consume, resource)
+main: Int
+main = if answer == 42 then use (Resource 42) else 0

@@ -1,0 +1,16 @@
+-- expect: run 0
+import category/foldable
+import data/non-empty
+
+check1: Int
+check1 = case non-empty (Cons (1: Int) Nil) of
+  None -> 1
+  Some ne -> if length ne == 1 then 0 else 2
+
+check2: Int
+check2 = case non-empty (Nil: List Int) of
+  None -> 0
+  Some _ -> 4
+
+main: Int
+main = check1 + check2

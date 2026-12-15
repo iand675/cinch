@@ -79,36 +79,7 @@ fn check_entry(dir: &Path, entry: &str) -> Result<(), String> {
 fn mutually_referential_types_compile_and_run() {
     expect_exit(
         "mutual-types",
-        r#"xs: List Nat
-xs = Cons 10 (Cons 20 (Cons 30 Nil))
-
-second: Option Nat
-second = nth 1 xs
-
-second-value: Nat
-second-value = from-option 0 second
-
-kept: List Nat
-kept = cat-options (Cons (Some 7) (Cons None (Cons (Some 9) Nil)))
-
-emptied: List Nat
-emptied = cat-options (Cons None (Cons None Nil))
-
-folded-ok: Nat
-folded-ok = either (\e -> 0) (\x -> x) (Ok 5: Result Nat Nat)
-
-folded-err: Nat
-folded-err = either (\e -> 0) (\x -> x) (Err 9: Result Nat Nat)
-
-ok-flag: Bool
-ok-flag = is-ok (Ok 4: Result Nat Nat)
-
-err-flag: Bool
-err-flag = is-err (Err 9: Result Nat Nat)
-
-main: Int
-main = (if second-value == 20 then 0 else 1) + (if length kept == 2 then 0 else 2) + (if length emptied == 0 then 0 else 4) + (if folded-ok == 5 then 0 else 8) + (if folded-err == 0 then 0 else 16) + (if ok-flag then 0 else 32) + (if err-flag then 0 else 64)
-"#,
+        common::cinch_corpus::source("order_independence", "mutually_referential_types_compile_and_run"),
         0,
     );
 }
@@ -122,12 +93,7 @@ main = (if second-value == 20 then 0 else 1) + (if length kept == 2 then 0 else 
 /// global name search.
 #[test]
 fn a_genuinely_unknown_type_is_still_rejected() {
-    let src = r#"bogus: NoSuchType -> Nat
-bogus x = 0
-
-main: Int
-main = 0
-"#;
+    let src = common::cinch_corpus::source("order_independence", "a_genuinely_unknown_type_is_still_rejected");
     let err = check_sources(src, "Main.cinch")
         .err()
         .expect("an unknown type must not check")
@@ -145,12 +111,7 @@ main = 0
 fn a_local_declaration_shadows_the_family_name() {
     expect_exit(
         "local-shadow",
-        r#"map: Nat -> Nat
-map n = 42
-
-main: Int
-main = if map 7 == 42 then 0 else 1
-"#,
+        common::cinch_corpus::source("order_independence", "a_local_declaration_shadows_the_family_name"),
         0,
     );
 }
@@ -168,32 +129,15 @@ fn a_re_exported_type_reaches_its_consumer() {
     let dir = write_project(&[
         (
             "Shared.cinch",
-            r#"export T, MkT
-
-data T a
-  | MkT: a -> T a
-"#,
+            common::cinch_corpus::source("order_independence", "a_re_exported_type_reaches_its_consumer"),
         ),
         (
             "Re.cinch",
-            r#"import Shared
-export T, MkT
-"#,
+            common::cinch_corpus::source("order_independence", "a_re_exported_type_reaches_its_consumer_2"),
         ),
         (
             "Main.cinch",
-            r#"import Re
-
-unwrap: forall a. T a -> a
-unwrap t = case t of
-  MkT x -> x
-
-value: T Nat
-value = MkT 7
-
-main: Int
-main = if unwrap value == 7 then 0 else 1
-"#,
+            common::cinch_corpus::source("order_independence", "a_re_exported_type_reaches_its_consumer_3"),
         ),
     ]);
     check_entry(&dir, "Main.cinch").expect("the re-exporting project checks");
@@ -209,25 +153,11 @@ fn a_type_left_out_of_an_export_list_stays_out_of_scope() {
     let dir = write_project(&[
         (
             "Hidden.cinch",
-            r#"export h-secret
-
-data T a
-  | MkT: a -> T a
-
-h-secret: Nat
-h-secret = 1
-"#,
+            common::cinch_corpus::source("order_independence", "a_type_left_out_of_an_export_list_stays_out_of_scope"),
         ),
         (
             "Main.cinch",
-            r#"import Hidden
-
-use: T Nat -> Nat
-use t = 0
-
-main: Int
-main = 0
-"#,
+            common::cinch_corpus::source("order_independence", "a_type_left_out_of_an_export_list_stays_out_of_scope_2"),
         ),
     ]);
     let err = check_entry(&dir, "Main.cinch").expect_err("the unexported type must not check");

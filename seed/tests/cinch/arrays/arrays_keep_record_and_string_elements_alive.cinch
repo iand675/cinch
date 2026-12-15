@@ -1,0 +1,12 @@
+
+  data Item
+    | Item: String -> Int -> Item
+  item-value: Item -> Int
+  item-value item = case item of
+    Item name n -> if name == "kept alive" then n else 0
+  make: () -> Array Item
+  make unit = array-from-list [Item "kept alive" 41, Item "kept alive" 42]
+  main: Int
+  main = case array-get (array-append (make ()) (make ())) 3 of
+    None -> 1
+    Some item -> if item-value item == 42 then 0 else 2

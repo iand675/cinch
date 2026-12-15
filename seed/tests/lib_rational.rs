@@ -66,23 +66,9 @@ fn expect_ok(name: &str, main_src: &str) {
 // zero, and non-reduced spellings, so every law is exercised across
 // sign and reduction. `sample` cannot fail on these pairs (every
 // denominator is non-zero); `check1` proves the fallback is unused.
-const SAMPLES: &str = r#"
-  sample: Int -> Int -> Rational
-  sample n d = case rational n d of
-    Ok r -> r
-    Err _ -> from-int 0
-
-  samples: List Rational
-  samples = Cons (sample 1 2) (Cons (sample 2 4) (Cons (sample -1 2) (Cons (sample 1 -2) (Cons (sample 3 1) (Cons (sample 0 5) (Cons (sample -6 -4) Nil))))))
-
-  all-samples: (Rational -> Bool) -> List Rational -> Int
-  all-samples p xs = case xs of
-    Nil -> 0
-    Cons r rest -> if p r then all-samples p rest else 1
-
-  scale: Int -> Int -> Int
-  scale k f = if f == 0 then 0 else k
-"#;
+fn samples_src() -> &'static str {
+    common::cinch_corpus::source("lib_rational", "samples")
+}
 
 // ----------------------------------------------------- construction
 
@@ -174,44 +160,15 @@ fn construction_reduction_and_sign() {
              \x20 main: Int\n\
              \x20 main = check1 + check2 + check3 + check4 + check5 + check6 + check7 + check8\n\
              ",
-        ),
+         SAMPLES = samples_src()),
     );
 }
 
 // -------------------------------------------------------- arithmetic
 
-const PAIRS: &str = r#"
-  all-pairs: (Rational -> Rational -> Bool) -> List Rational -> List Rational -> Int
-  all-pairs holds xs ys = case xs of
-    Nil -> 0
-    Cons a rest -> case row-pairs holds a ys of
-      0 -> all-pairs holds rest ys
-      b -> b
-
-  row-pairs: (Rational -> Rational -> Bool) -> Rational -> List Rational -> Int
-  row-pairs holds a ys = case ys of
-    Nil -> 0
-    Cons b rest -> if holds a b then row-pairs holds a rest else 1
-
-  all-triples: (Rational -> Rational -> Rational -> Bool) -> List Rational -> List Rational -> List Rational -> Int
-  all-triples holds xs ys zs = case xs of
-    Nil -> 0
-    Cons a rest -> case mid-triples holds a ys zs of
-      0 -> all-triples holds rest ys zs
-      b -> b
-
-  mid-triples: (Rational -> Rational -> Rational -> Bool) -> Rational -> List Rational -> List Rational -> Int
-  mid-triples holds a ys zs = case ys of
-    Nil -> 0
-    Cons b rest -> case last-triples holds a b zs of
-      0 -> mid-triples holds a rest zs
-      c -> c
-
-  last-triples: (Rational -> Rational -> Rational -> Bool) -> Rational -> Rational -> List Rational -> Int
-  last-triples holds a b zs = case zs of
-    Nil -> 0
-    Cons c rest -> if holds a b c then last-triples holds a b rest else 1
-"#;
+fn pairs_src() -> &'static str {
+    common::cinch_corpus::source("lib_rational", "pairs")
+}
 
 #[test]
 fn arithmetic_laws() {
@@ -287,7 +244,7 @@ fn arithmetic_laws() {
              \x20 main: Int\n\
              \x20 main = check1 + check2 + check3 + check4 + check5 + check6 + check7 + check8\n\
              ",
-        ),
+         PAIRS = pairs_src(), SAMPLES = samples_src()),
     );
 }
 
@@ -424,5 +381,5 @@ fn order_main() -> String {
              \x20 main: Int\n\
              \x20 main = check1 + check2 + check3 + check4 + check5 + check6 + check7 + check8\n\
              ",
-    )
+     PAIRS = pairs_src(), SAMPLES = samples_src())
 }

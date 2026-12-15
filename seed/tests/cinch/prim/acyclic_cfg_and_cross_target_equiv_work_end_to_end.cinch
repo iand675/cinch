@@ -1,0 +1,18 @@
+
+prim guarded-div-u32: U32 -> U32 -> U32
+  llvm {
+    %z = icmp eq i32 %1, 0
+    br i1 %z, label %iszero, label %nonzero
+  iszero:
+    br label %join
+  nonzero:
+    %q = udiv i32 %0, %1
+    br label %join
+  join:
+    %r = phi i32 [ 0, %iszero ], [ %q, %nonzero ]
+    ret i32 %r
+  } justify verify
+
+main: Int
+main =
+  if guarded-div-u32 42 0 == 0 && guarded-div-u32 42 6 == 7 then 0 else 1

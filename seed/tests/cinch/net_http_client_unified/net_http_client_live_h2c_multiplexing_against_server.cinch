@@ -1,0 +1,156 @@
+
+import data/bool
+import data/bytes
+import data/core
+import data/machine
+import data/nat
+import data/option
+import data/result
+import data/string
+import engine/reactor/darwin
+import engine/types
+import net/http/client
+import net/http/client/policy
+import net/http/router
+import net/http/server
+import net/http/types
+import prim/atomic
+
+foreign import ccall "usleep" c-usleep: U32 -> [IO] I32
+
+copy-str-dma: String -> I64 -> [MVar] U32
+copy-str-dma s dst =
+  let b = string-to-bytes s in
+  let n = bytes-len b in
+  let _ = copy-bytes-loop b 0 dst n in
+  wrapping-i64-to-u32 (bytes-len-i64 b)
+
+copy-bytes-loop: Bytes -> Nat -> I64 -> Nat -> [MVar] Unit
+copy-bytes-loop b i dst n =
+  if i >= n then ()
+  else if i < bytes-len b then
+    let _ = raw-store-u8 (wrapping-add-i64 dst (nat-to-i64 i)) (bytes-get-u8 b i) in
+    copy-bytes-loop b (i + 1) dst n
+  else ()
+
+dma-eq-str: I64 -> U32 -> String -> [MVar] Bool
+dma-eq-str addr len s =
+  let b = string-to-bytes s in
+  let n32 = wrapping-i64-to-u32 (bytes-len-i64 b) in
+  if ne-u32 len n32 then False
+  else dma-eq-bytes addr b 0 (bytes-len b)
+
+dma-eq-bytes: I64 -> Bytes -> Nat -> Nat -> [MVar] Bool
+dma-eq-bytes addr b i n =
+  if i >= n then True
+  else if i < bytes-len b then
+    if ne-u8 (raw-load-u8 (wrapping-add-i64 addr (nat-to-i64 i))) (bytes-get-u8 b i) then False
+    else dma-eq-bytes addr b (i + 1) n
+  else False
+
+build-router: [IO, MVar] Result String RouterFrozen
+build-router =
+  let b0 = router-builder-new () in
+  case router-add b0 route-method-get "/plaintext" 1 of
+    Err e -> Err e
+    Ok b1 -> case router-add b1 route-method-get "/json" 2 of
+      Err e -> Err e
+      Ok b2 -> case router-add b2 route-method-get "/users/:id" 3 of
+        Err e -> Err e
+        Ok b3 -> router-freeze b3
+
+pump-h2-until-four: HttpServer -> HttpClient -> ClientH2Conn -> U32 -> [IO, MVar] I32
+pump-h2-until-four srv hc h2c tries =
+  let _tk = http-server-worker-tick srv 0 0 in
+  let done = http-client-h2-poll-fd hc h2c in
+  if ge-i32 done 4 || eq-u32 tries 0 then done
+  else
+    let _sl = c-usleep 400 in
+    pump-h2-until-four srv hc h2c (wrapping-sub-u32 tries 1)
+
+main: [IO, MVar] Int
+main =
+  case build-router () of
+    Err _ -> 10
+    Ok router ->
+      let scfg = http-server-config-default () in
+      case http-server-new scfg router of
+        Err _ ->
+          let _fr = router-destroy router in
+          11
+        Ok srv ->
+          let _r1 = http-server-bind-inline-route srv 1 200 "text/plain" "Hello, H2!" in
+          let _r2 = http-server-bind-inline-route srv 2 200 "application/json" "{\"h2\":2}" in
+          let _r3 = http-server-bind-param-route srv 3 200 "text/plain" "user:" "" in
+          let port = http-server-port srv in
+          let ccfg = http-client-config-with-ssrf (ssrf-policy-allow-loopback ()) (http-client-config-default ()) in
+          case http-client-new ccfg of
+            Err _ ->
+              let _fs = http-server-destroy srv in
+              let _fr = router-destroy router in
+              12
+            Ok hc ->
+              case darwin-tcp-connect-nonblock ipv4-loopback port of
+                Err _ ->
+                  let _fh = http-client-destroy hc in
+                  let _fs = http-server-destroy srv in
+                  let _fr = router-destroy router in
+                  13
+                Ok cfd ->
+                  case http-client-h2-wrap-fd hc cfd of
+                    Err _ ->
+                      let _cl = darwin-close-fd cfd in
+                      let _fh = http-client-destroy hc in
+                      let _fs = http-server-destroy srv in
+                      let _fr = router-destroy router in
+                      14
+                    Ok h2c ->
+                      let slab = engine-dma-alloc 4096 4096 in
+                      let base = wrapping-u64-to-i64 slab in
+                      let sch-buf = base in
+                      let sch-len = copy-str-dma "http" sch-buf in
+                      let auth-buf = wrapping-add-i64 base 64 in
+                      let auth-len = copy-str-dma "localhost" auth-buf in
+                      let p1-buf = wrapping-add-i64 base 128 in
+                      let p1-len = copy-str-dma "/plaintext" p1-buf in
+                      let p2-buf = wrapping-add-i64 base 192 in
+                      let p2-len = copy-str-dma "/json" p2-buf in
+                      let p3-buf = wrapping-add-i64 base 256 in
+                      let p3-len = copy-str-dma "/users/99" p3-buf in
+
+                      -- Queue 4 concurrent multiplexed streams (1, 3, 5, 7) on ONE TCP connection!
+                      let s1 = http-client-h2-send-request hc h2c method-code-get sch-buf sch-len auth-buf auth-len p1-buf p1-len 0 0 0 0 0 0 in
+                      let s2 = http-client-h2-send-request hc h2c method-code-get sch-buf sch-len auth-buf auth-len p2-buf p2-len 0 0 0 0 0 0 in
+                      let s3 = http-client-h2-send-request hc h2c method-code-get sch-buf sch-len auth-buf auth-len p3-buf p3-len 0 0 0 0 0 0 in
+                      let s4 = http-client-h2-send-request hc h2c method-code-get sch-buf sch-len auth-buf auth-len p1-buf p1-len 0 0 0 0 0 0 in
+
+                      let done = pump-h2-until-four srv hc h2c 150 in
+                      let r1 = http-client-h2-stream-result h2c s1 in
+                      let r2 = http-client-h2-stream-result h2c s2 in
+                      let r3 = http-client-h2-stream-result h2c s3 in
+                      let r4 = http-client-h2-stream-result h2c s4 in
+
+                      let ok1 = ne-u8 r1.h2sr-done 0 && eq-u8 r1.h2sr-reset 0 && eq-u16 r1.h2sr-status 200 && dma-eq-str r1.h2sr-body-addr r1.h2sr-body-len "Hello, H2!" in
+                      let ok2 = ne-u8 r2.h2sr-done 0 && eq-u8 r2.h2sr-reset 0 && eq-u16 r2.h2sr-status 200 && dma-eq-str r2.h2sr-body-addr r2.h2sr-body-len "{\"h2\":2}" in
+                      let ok3 = ne-u8 r3.h2sr-done 0 && eq-u8 r3.h2sr-reset 0 && eq-u16 r3.h2sr-status 200 && dma-eq-str r3.h2sr-body-addr r3.h2sr-body-len "user:99" in
+                      let ok4 = ne-u8 r4.h2sr-done 0 && eq-u8 r4.h2sr-reset 0 && eq-u16 r4.h2sr-status 200 && dma-eq-str r4.h2sr-body-addr r4.h2sr-body-len "Hello, H2!" in
+
+                      let cst = http-client-stats hc in
+                      let sst = http-server-stats srv in
+                      let _fsb = engine-dma-free slab 4096 in
+                      let _fh2 = http-client-h2-destroy h2c True in
+                      let _fhc = http-client-destroy hc in
+                      let _fsrv = http-server-destroy srv in
+                      let _frot = router-destroy router in
+
+                      if ne-u32 s1 1 || ne-u32 s2 3 || ne-u32 s3 5 || ne-u32 s4 7 then 20
+                      else if lt-i32 done 4 then 21
+                      else if not ok1 then 22
+                      else if not ok2 then 23
+                      else if not ok3 then 24
+                      else if not ok4 then 25
+                      else if ne-u64 cst.cs-h2-requests 4 then 26
+                      else if ne-u64 cst.cs-responses-ok 4 then 27
+                      else if ne-u64 sst.stats-tcp-accepted 1 then 28
+                      else if ne-u64 sst.stats-h2-requests 4 then 29
+                      else 0

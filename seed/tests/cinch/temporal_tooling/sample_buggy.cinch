@@ -1,0 +1,20 @@
+data Limiter = {
+  n: Nat,
+
+}
+inc: Limiter -> Option Limiter
+inc s = if s.n < 2 then Some (Limiter { n = s.n + 1 }) else None
+
+machine Stuck
+  state = Limiter
+  init = Limiter { n = 0 }
+  actions = [inc]
+
+contract safety capOne for Stuck where
+  always = (\s -> s.n <= 1)
+
+contract safety noDeadlock for Stuck where
+  deadlock_free = (True)
+
+main: Int
+main = 0

@@ -1,0 +1,22 @@
+
+
+import data/bytes
+import data/path
+import data/string
+import effect/fs
+import Prims
+
+check-exists: forall r. [IO r] Bool
+check-exists = case string-from-bytes (fs-temp-dir ()) of
+  None -> False
+  Some s -> case fs-metadata (path-from-string s) of
+    Ok m -> case file-meta-kind m of
+      FileIsDirectory -> True
+      _ -> False
+    Err e -> False
+
+main: [IO r] Int
+main = let t = fs-temp-dir () in
+  let c1 = if bytes-len t > 0 then 0 else 1 in
+  let c2 = if check-exists () then 0 else 2 in
+  c1 + c2

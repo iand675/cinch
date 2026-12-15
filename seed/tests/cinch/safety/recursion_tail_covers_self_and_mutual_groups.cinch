@@ -1,0 +1,15 @@
+
+#[recursion("tail")]
+sum-to: Int -> Int -> Int
+sum-to acc n = if n == 0 then acc else sum-to (acc + n) (n - 1)
+
+#[recursion("tail")]
+ping: Int -> Int
+ping n = if n == 0 then 0 else pong (n - 1)
+
+#[recursion("tail")]
+pong: Int -> Int
+pong n = if n == 0 then 1 else ping (n - 1)
+
+main: Int
+main = if sum-to 0 3 == 6 && ping 3 == 1 then 0 else 1

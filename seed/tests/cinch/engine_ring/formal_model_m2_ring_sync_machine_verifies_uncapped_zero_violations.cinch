@@ -1,0 +1,5 @@
+
+import engine/ring/spec
+
+main: Int
+main = if ring-bounds-ok ring-init then 0 else 1

@@ -1,0 +1,4 @@
+
+  data Shape
+    | Circle: Int -> Shape
+    | Square: Int -> Shape

@@ -1,0 +1,18 @@
+
+data List a | Nil | Cons a (List a)
+data Box a | MkBox a
+signature Run a
+  run: a -> Nat -> Int
+data T | T0: T
+instance Run_T: Run T
+  run t n = poly t n
+poly: Run a => a -> Nat -> Int
+poly x n = run (Cons (MkBox x) Nil) n
+instance Run_Box: Run a => Run (Box a)
+  run b n = case b of MkBox y -> run y n
+instance Run_List: Run a => Run (List a)
+  run xs n = case xs of
+    Nil -> 0
+    Cons y _ -> run y n
+main: Int
+main = 0

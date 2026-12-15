@@ -1,0 +1,19 @@
+
+check1: Int
+check1 = expect-decode "d = 1979-05-27T07:32:00Z\n" (TTable [("d", TDateTime "1979-05-27T07:32:00Z")]) 1
+check2: Int
+check2 = expect-decode "d = 1979-05-27 07:32:00-07:00\n" (TTable [("d", TDateTime "1979-05-27 07:32:00-07:00")]) 2
+check3: Int
+check3 = expect-decode "d = 2024-02-29\n" (TTable [("d", TDate "2024-02-29")]) 4
+check4: Int
+check4 = expect-decode-syn "d = 2023-02-29\n" 8
+check5: Int
+check5 = expect-decode "t = 07:32:00.999999\n" (TTable [("t", TTime "07:32:00.999999")]) 16
+check6: Int
+check6 =
+  let doc = TTable [("dt", TDateTime "1979-05-27T07:32:00Z"), ("d", TDate "2024-02-29"), ("t", TTime "07:32:00")] in
+  case toml-decode (toml-encode doc) of
+    Err _ -> 32
+    Ok got -> if same-tv got doc then 0 else 32
+main: Int
+main = check1 + check2 + check3 + check4 + check5 + check6

@@ -1,0 +1,86 @@
+import algebra/semigroup
+import cinch/lowering-scope (LoweringScope, LoweringLocal, LoweringWhole, lowering-scope-name)
+import cinch/query/types (DurLow, QueryOutcome, QueryHitFast, QueryHitGreen, QueryBackdated, QueryRecomputed)
+import cinch/query/compiler
+import data/option (Option, Some, None)
+import data/result (Result, Ok, Err)
+import effect/concurrent/atomic (Atomic, SeqCst, atomic-new, atomic-load, atomic-fetch-add)
+
+outcome-ok: forall a. QueryOutcome a -> Bool
+outcome-ok out = case out of
+  QueryHitFast _ -> True
+  QueryHitGreen _ -> True
+  QueryBackdated _ -> True
+  QueryRecomputed _ -> True
+  _ -> False
+
+#[diverges]
+main: [IO r, MVar] Int
+main =
+  let db = compiler-db-new 64 in
+  let checks-a = atomic-new (0: U64) in
+  let checks-b = atomic-new (0: U64) in
+  let emits-b-local = atomic-new (0: U64) in
+  let emits-b-whole = atomic-new (0: U64) in
+
+  let src-a0 = "helper: Int -> Int\nhelper x = x + 1\nspec magic: Int\nspec magic = 7\n" in
+  let src-b0 = "import A\nmain-b: Int\nmain-b = helper 10\n" in
+
+  -- 1. Cold build of A and B
+  let _ = compiler-db-set-file db "A" src-a0 DurLow in
+  let _ = compiler-db-set-file db "B" src-b0 DurLow in
+  let r-ca0 = compiler-db-check-module db "A" [] (\s _ -> let _ = atomic-fetch-add checks-a (1: U64) SeqCst in Ok ("checked-a:" <> s)) in
+  let r-cb0 = compiler-db-check-module db "B" ["A"] (\s _ -> let _ = atomic-fetch-add checks-b (1: U64) SeqCst in Ok ("checked-b:" <> s)) in
+  let r-eb0 = compiler-db-emit-ir db "B" ["A"] LoweringLocal (\sc s -> let _ = atomic-fetch-add emits-b-local (1: U64) SeqCst in Ok (lowering-scope-name sc <> ":" <> s)) in
+  let r-ew0 = compiler-db-emit-ir db "B" ["A"] LoweringWhole (\sc s -> let _ = atomic-fetch-add emits-b-whole (1: U64) SeqCst in Ok (lowering-scope-name sc <> ":" <> s)) in
+  if not (outcome-ok r-ca0 && outcome-ok r-cb0 && outcome-ok r-eb0 && outcome-ok r-ew0) then 10 else
+  if atomic-load checks-a SeqCst /= (1: U64) || atomic-load checks-b SeqCst /= (1: U64) then 11 else
+  if atomic-load emits-b-local SeqCst /= (1: U64) || atomic-load emits-b-whole SeqCst /= (1: U64) then 12 else
+
+  -- 2. Whitespace + comment-only edit in A -> ItemTree(A) AND BodyMap(A) cut off!
+  let src-a1 = "-- leading comment\\n\\n-- another comment\\nhelper: Int -> Int\\nhelper x = x + 1\\nspec magic: Int\\nspec magic = 7\\n" in
+  let _ = compiler-db-set-file db "A" src-a1 DurLow in
+  let r-ca1 = compiler-db-check-module db "A" [] (\s _ -> let _ = atomic-fetch-add checks-a (1: U64) SeqCst in Ok ("checked-a:" <> s)) in
+  let r-cb1 = compiler-db-check-module db "B" ["A"] (\s _ -> let _ = atomic-fetch-add checks-b (1: U64) SeqCst in Ok ("checked-b:" <> s)) in
+  let r-eb1 = compiler-db-emit-ir db "B" ["A"] LoweringLocal (\sc s -> let _ = atomic-fetch-add emits-b-local (1: U64) SeqCst in Ok (lowering-scope-name sc <> ":" <> s)) in
+  if not (outcome-ok r-ca1 && outcome-ok r-cb1 && outcome-ok r-eb1) then 20 else
+  if atomic-load checks-a SeqCst /= (1: U64) then 21 else
+  if atomic-load checks-b SeqCst /= (1: U64) then 22 else
+  if atomic-load emits-b-local SeqCst /= (1: U64) then 23 else
+
+  -- 3. Opaque body-only edit in A (`x + 1` -> `x + 99`):
+  --    A re-checks (checks-a == 2), while ItemTree(A) cuts off early so
+  --    B stays GREEN with ZERO re-checks (checks-b == 1) and ZERO re-emissions
+  --    under LoweringLocal (emits-b-local == 1), while LoweringWhole DOES re-emit (emits-b-whole == 2)!
+  let src-a2 = "helper: Int -> Int\nhelper x = x + 99\nspec magic: Int\nspec magic = 7\n\n" in
+  let _ = compiler-db-set-file db "A" src-a2 DurLow in
+  let r-ca2 = compiler-db-check-module db "A" [] (\s _ -> let _ = atomic-fetch-add checks-a (1: U64) SeqCst in Ok ("checked-a:" <> s)) in
+  let r-cb2 = compiler-db-check-module db "B" ["A"] (\s _ -> let _ = atomic-fetch-add checks-b (1: U64) SeqCst in Ok ("checked-b:" <> s)) in
+  let r-eb2 = compiler-db-emit-ir db "B" ["A"] LoweringLocal (\sc s -> let _ = atomic-fetch-add emits-b-local (1: U64) SeqCst in Ok (lowering-scope-name sc <> ":" <> s)) in
+  let r-ew2 = compiler-db-emit-ir db "B" ["A"] LoweringWhole (\sc s -> let _ = atomic-fetch-add emits-b-whole (1: U64) SeqCst in Ok (lowering-scope-name sc <> ":" <> s)) in
+  if not (outcome-ok r-ca2 && outcome-ok r-cb2 && outcome-ok r-eb2 && outcome-ok r-ew2) then 30 else
+  if atomic-load checks-a SeqCst /= (2: U64) then 31 else
+  if atomic-load checks-b SeqCst /= (1: U64) then 32 else
+  if atomic-load emits-b-local SeqCst /= (1: U64) then 33 else
+  if atomic-load emits-b-whole SeqCst /= (2: U64) then 34 else
+
+  -- 4. VisTransparent edit in A (`spec magic = 7` -> `spec magic = 42`):
+  --    ItemTree(A) MUST change -> B MUST re-check (checks-b == 2) and re-emit (emits-b-local == 2)!
+  let src-a3 = "helper: Int -> Int\nhelper x = x + 99\nspec magic: Int\nspec magic = 42\n\n" in
+  let _ = compiler-db-set-file db "A" src-a3 DurLow in
+  let r-cb3 = compiler-db-check-module db "B" ["A"] (\s _ -> let _ = atomic-fetch-add checks-b (1: U64) SeqCst in Ok ("checked-b:" <> s)) in
+  let r-eb3 = compiler-db-emit-ir db "B" ["A"] LoweringLocal (\sc s -> let _ = atomic-fetch-add emits-b-local (1: U64) SeqCst in Ok (lowering-scope-name sc <> ":" <> s)) in
+  if not (outcome-ok r-cb3 && outcome-ok r-eb3) then 40 else
+  if atomic-load checks-b SeqCst /= (2: U64) then 41 else
+  if atomic-load emits-b-local SeqCst /= (2: U64) then 42 else
+
+  -- 5. Signature edit in A (`helper :: Int -> Int` -> `helper :: Nat -> Nat`):
+  --    ItemTree(A) MUST change -> B MUST re-check (checks-b == 3) and re-emit (emits-b-local == 3)!
+  let src-a4 = "helper: Nat -> Nat\nhelper x = x + 99\nspec magic: Int\nspec magic = 42\n\n" in
+  let _ = compiler-db-set-file db "A" src-a4 DurLow in
+  let r-cb4 = compiler-db-check-module db "B" ["A"] (\s _ -> let _ = atomic-fetch-add checks-b (1: U64) SeqCst in Ok ("checked-b:" <> s)) in
+  let r-eb4 = compiler-db-emit-ir db "B" ["A"] LoweringLocal (\sc s -> let _ = atomic-fetch-add emits-b-local (1: U64) SeqCst in Ok (lowering-scope-name sc <> ":" <> s)) in
+  if not (outcome-ok r-cb4 && outcome-ok r-eb4) then 50 else
+  if atomic-load checks-b SeqCst /= (3: U64) then 51 else
+  if atomic-load emits-b-local SeqCst /= (3: U64) then 52 else
+  0

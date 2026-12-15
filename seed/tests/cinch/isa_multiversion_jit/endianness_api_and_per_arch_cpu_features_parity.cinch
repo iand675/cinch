@@ -1,0 +1,32 @@
+import data/bytes
+import data/machine
+import data/nat
+import data/string (string-concat, string-to-bytes)
+import prim/wide (ArmLse, ArmSha512, Avx512Dq, Adx, cpu-has-sme-fa64)
+import text/show (nat-to-string)
+
+prim probe-lse-or-adx: U32 -> U32
+  llvm {
+    ret i32 1
+  } when arch aarch64 when Available ArmLse
+  llvm {
+    ret i32 2
+  } when arch x86_64 when Available Adx
+  llvm {
+    ret i32 0
+  }
+
+run-test: forall r. [IO r] Int
+run-test =
+  let le = if target-is-little-endian && not target-is-big-endian && target-endian == TargetLittleEndian then 1 else 0 in
+  let r16 = if eq-u16 (u16-from-be (u16-to-be 4660)) 4660 && eq-u16 (u16-to-be 4660) 13330 then 1 else 0 in
+  let r32 = if eq-u32 (u32-from-be (u32-to-be 305419896)) 305419896 && eq-u32 (u32-to-be 305419896) 2018915346 then 1 else 0 in
+  let r64 = if eq-u64 (u64-from-le (u64-to-le 81985529216486895)) 81985529216486895 then 1 else 0 in
+  let _fa = cpu-has-sme-fa64 0 in
+  let _hw = probe-lse-or-adx 0 in
+  let ok = le + r16 + r32 + r64 in
+  let _ = ioWrite (string-to-bytes (string-concat (nat-to-string ok) "\n")) in
+  if ok == 4 then 0 else 1
+
+main: [IO r] Int
+main = run-test

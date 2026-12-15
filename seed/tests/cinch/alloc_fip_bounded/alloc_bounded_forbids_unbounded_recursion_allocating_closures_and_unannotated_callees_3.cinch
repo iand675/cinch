@@ -1,0 +1,10 @@
+-- expect: refuse "bounded(2)" "helper"
+helper: Int -> List Int
+helper x = Cons x Nil
+
+#[alloc("bounded(2)")]
+caller: Int -> List Int
+caller x = helper x
+
+main: Int
+main = 0

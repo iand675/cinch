@@ -1,0 +1,3 @@
+
+  instance Semigroup_Refined p a: (sb: Semigroup (List a), Preserves (<>) p) => Semigroup (refined p (List a))
+    (<>) x y = (<>) x y

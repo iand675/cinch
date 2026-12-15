@@ -1,0 +1,6 @@
+
+maybeForce: Bool -> Thunk {} Nat %aff -> Nat
+maybeForce b t = if b then force t else 0
+
+main: Int
+main = if maybeForce False (delay (\u -> 7)) == 0 then 0 else 1

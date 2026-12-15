@@ -1,0 +1,5 @@
+
+  join-byte-read: Bool -> Bytes -> U64
+  join-byte-read choose bytes =
+    let selected = if choose && 0 < bytes-len bytes then u8-to-u64 (bytes-get-u8 bytes 0) else 0 in
+    selected

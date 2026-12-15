@@ -1,0 +1,5 @@
+-- expect: refuse "must mention the refined binder"
+type Bad = { xs: List Nat | NotNull (Cons 1 Nil) }
+
+main: Int
+main = 0

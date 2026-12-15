@@ -1,0 +1,4 @@
+
+main: Int
+main = if copyOut (demand y) == 21 then 0 else 1
+  where ~y = 20 + 1

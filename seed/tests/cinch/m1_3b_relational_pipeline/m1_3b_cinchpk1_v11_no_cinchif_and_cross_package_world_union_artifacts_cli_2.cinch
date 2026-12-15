@@ -1,0 +1,10 @@
+schema = 2
+name = "acme/app-world"
+version = "0.1.0"
+prelude = "none"
+meta_plugins = []
+
+[[modules]]
+path = "app.cinch"
+name = "app"
+exposed = true

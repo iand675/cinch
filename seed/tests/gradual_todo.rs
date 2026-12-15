@@ -31,15 +31,7 @@ fn manifest_declared_assumptions(dir: &Path, entry_stem: &str) -> Vec<String> {
 
 #[test]
 fn proof_decl_by_todo_and_reason_compile_run_warn_and_record_manifest() {
-    let src = r#"proof hole-plain: (x: Nat) -> x > 0
-hole-plain x = by todo
-
-proof hole-reason: (a: Nat) -> (b: Nat) -> a < b
-hole-reason a b = by todo "prove ordering invariant later"
-
-main: Int
-main = 0
-"#;
+    let src = common::cinch_corpus::source("gradual_todo", "proof_decl_by_todo_and_reason_compile_run_warn_and_record_manifest");
     let exit = run_source(src).expect("by todo proofs should compile and erase at runtime");
     assert_eq!(exit, 0);
 
@@ -147,25 +139,7 @@ main = 0
 
 #[test]
 fn fin_bound_and_refinement_witness_by_todo_run_cleanly() {
-    let src = r#"type Positive = { x: Nat | x > 0 }
-
-make-fin: (i: Nat) -> (n: Nat) -> Fin n
-make-fin i n = Fin i (by todo "caller guarantees i < n")
-
-make-pos: (x: Nat) -> Positive
-make-pos x = Positive x (by todo "non-zero invariant")
-
-unwrap-fin: forall (n: Nat). Fin n -> Nat
-unwrap-fin f = case f of
-  Fin i _ -> i
-
-main: Int
-main =
-  let f = make-fin 3 10 in
-  let p = make-pos 7 in
-  let v = unrefine p in
-  if unwrap-fin f == 3 && v == 7 then 0 else 1
-"#;
+    let src = common::cinch_corpus::source("gradual_todo", "fin_bound_and_refinement_witness_by_todo_run_cleanly");
     let exit = run_source(src).expect("Fin and refinement by todo should compile and run");
     assert_eq!(exit, 0);
 
@@ -195,18 +169,7 @@ main =
         .expect("frontend selector")
         .is_none()
     {
-        let narrow_src = r#"type Pos = { x: Nat | x > 0 }
-type Big = { x: Nat | x > 0 && x > 10 }
-
-promote: Pos -> Big
-promote p = narrow p to Big with (by todo "assumed big")
-
-main: Int
-main =
-  let p = Pos 42 (by decide) in
-  let b = promote p in
-  if unrefine b == 42 then 0 else 1
-"#;
+        let narrow_src = common::cinch_corpus::source("gradual_todo", "fin_bound_and_refinement_witness_by_todo_run_cleanly_2");
         let code = cinch::driver::run_source(narrow_src).expect("narrow with by todo");
         assert_eq!(code, 0);
         let (_, nifaces) = cinch::driver::check_sources_ifaces(narrow_src, "Main.cinch")
@@ -226,12 +189,7 @@ main =
 #[test]
 fn or_else_fallback_only_warns_and_records_when_needed() {
     // Case 1: `omega` succeeds -> NO `proof-todo` assumption and NO warning!
-    let proved_src = r#"safe: (i: Nat) -> (n: Nat) -> Option (Fin n)
-safe i n = if i + 1 <= n then Some (Fin i (by omega <|> todo "unreachable fallback")) else None
-
-main: Int
-main = 0
-"#;
+    let proved_src = common::cinch_corpus::source("gradual_todo", "or_else_fallback_only_warns_and_records_when_needed");
     let proved_ifaces =
         check_source_interfaces(proved_src, "Main.cinch").expect("omega <|> todo succeeds");
     let main_proved = proved_ifaces
@@ -256,12 +214,7 @@ main = 0
         .expect("by omega <|> todo should pass --deny-todo when omega succeeds");
 
     // Case 2: `omega` fails -> `todo` catches it, warns, and records the assumption!
-    let fallback_src = r#"gradual: (i: Nat) -> (n: Nat) -> Fin n
-gradual i n = Fin i (by { omega; todo "needs caller precondition" })
-
-main: Int
-main = 0
-"#;
+    let fallback_src = common::cinch_corpus::source("gradual_todo", "or_else_fallback_only_warns_and_records_when_needed_2");
     let fallback_ifaces =
         check_source_interfaces(fallback_src, "Main.cinch").expect("omega; todo fallback");
     let main_fb = fallback_ifaces
@@ -299,13 +252,7 @@ fn soundness_refuses_by_todo_in_non_prop_position() {
 #[test]
 fn strict_modes_hard_reject_by_todo() {
     // 1. Module-level `#[profile("jpl")]` hard-rejects `by todo`.
-    let jpl_src = r#"#[profile("jpl")]
-  proof hole: (x: Nat) -> x > 0
-  hole x = by todo "not allowed in flight code"
-
-  main: Int
-  main = 0
-"#;
+    let jpl_src = common::cinch_corpus::source("gradual_todo", "strict_modes_hard_reject_by_todo");
     let jpl_err = check_sources(jpl_src, "Main.cinch")
         .expect_err("by todo must be forbidden under #[profile(\"jpl\")]");
     assert!(
@@ -314,13 +261,7 @@ fn strict_modes_hard_reject_by_todo() {
     );
 
     // 2. Module-level `#[deny-warnings]` hard-rejects `by todo`.
-    let mod_deny_src = r#"#[deny-warnings]
-  proof hole: (x: Nat) -> x > 0
-  hole x = by todo
-
-  main: Int
-  main = 0
-"#;
+    let mod_deny_src = common::cinch_corpus::source("gradual_todo", "strict_modes_hard_reject_by_todo_2");
     let mod_deny_err = check_sources(mod_deny_src, "Main.cinch")
         .expect_err("by todo must be rejected under module #[deny-warnings]");
     assert!(
@@ -329,13 +270,7 @@ fn strict_modes_hard_reject_by_todo() {
     );
 
     // 3. Per-definition `#[deny-warnings]` hard-rejects `by todo`.
-    let fn_deny_src = r#"#[deny-warnings]
-checked-fin: (i: Nat) -> (n: Nat) -> Fin n
-checked-fin i n = Fin i (by todo)
-
-main: Int
-main = 0
-"#;
+    let fn_deny_src = common::cinch_corpus::source("gradual_todo", "strict_modes_hard_reject_by_todo_3");
     let fn_deny_err = check_sources(fn_deny_src, "Main.cinch")
         .expect_err("by todo must be rejected under definition #[deny-warnings]");
     assert!(
@@ -344,12 +279,7 @@ main = 0
     );
 
     // 4. `--deny-todo` profile/CLI flag hard-rejects `by todo` on BOTH seed and Stage 3.
-    let plain_src = r#"proof hole: (x: Nat) -> x > 0
-hole x = by todo "finish before release"
-
-main: Int
-main = 0
-"#;
+    let plain_src = common::cinch_corpus::source("gradual_todo", "strict_modes_hard_reject_by_todo_4");
     let deny_profile = TargetProfile {
         deny_todo: true,
         ..TargetProfile::native()
@@ -381,20 +311,8 @@ main = 0
 
 #[test]
 fn transitive_manifest_accounting_across_modules() {
-    let lib_src = r#"export mk-index
-
-mk-index: (i: Nat) -> (n: Nat) -> Fin n
-mk-index i n = Fin i (by todo "upstream library invariant")
-"#;
-    let main_src = r#"import Lib (mk-index)
-
-use-lib: Nat
-use-lib = case mk-index 2 5 of
-  Fin i _ -> i
-
-main: Int
-main = if use-lib == 2 then 0 else 1
-"#;
+    let lib_src = common::cinch_corpus::source("gradual_todo", "transitive_manifest_accounting_across_modules");
+    let main_src = common::cinch_corpus::source("gradual_todo", "transitive_manifest_accounting_across_modules_2");
     let dir = common::project(
         "gradual_todo_transitive",
         &[("Lib.cinch", lib_src), ("Main.cinch", main_src)],
@@ -439,12 +357,7 @@ main = if use-lib == 2 then 0 else 1
 
 #[test]
 fn ordinary_identifier_named_todo_still_works() {
-    let src = r#"todo: Int -> Int
-todo x = x + 1
-
-main: Int
-main = todo 41 - 42
-"#;
+    let src = common::cinch_corpus::source("gradual_todo", "ordinary_identifier_named_todo_still_works");
     let exit = run_source(src).expect("ordinary identifier `todo` must keep working");
     assert_eq!(exit, 0);
 

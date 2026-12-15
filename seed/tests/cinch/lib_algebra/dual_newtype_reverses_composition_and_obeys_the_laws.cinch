@@ -1,0 +1,28 @@
+
+  assoc: Nat -> Bool
+  assoc n =
+    if n == 0 then True
+    else
+      let m = n - 1 in
+      let x = Dual (listByTag (m / 9)) in
+      let y = Dual (listByTag ((m / 3) % 3)) in
+      let z = Dual (listByTag (m % 3)) in
+      if eqListNat (fromDual ((x <> y) <> z)) (fromDual (x <> (y <> z))) then assoc m else False
+
+  units: Nat -> Bool
+  units n =
+    if n == 0 then True
+    else
+      let x = Dual (listByTag (n - 1)) in
+      if eqListNat (fromDual (mempty <> x)) (fromDual x) then
+        if eqListNat (fromDual (x <> mempty)) (fromDual x) then units (n - 1) else False
+      else False
+
+  main: Int
+  main =
+    let xs = listByTag 1 in
+    let ys = listByTag 2 in
+    let c1 = assoc 27 in
+    let c2 = units 3 in
+    let c3 = eqListNat (fromDual (Dual xs <> Dual ys)) (ys <> xs) in
+    if c1 then (if c2 then (if c3 then 0 else 3) else 2) else 1

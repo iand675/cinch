@@ -1,0 +1,6 @@
+import cli
+import commands
+
+#[cli-app("calc", "A calculator")]
+main: [IO r] Int
+main = main-with cli-app

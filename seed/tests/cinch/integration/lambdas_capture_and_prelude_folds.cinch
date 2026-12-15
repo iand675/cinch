@@ -1,0 +1,11 @@
+
+addSquares: List Int -> Int
+addSquares xs = foldr (\x acc -> x * x + acc) 0 xs
+
+scale: Int -> List Int -> Int
+scale k xs = foldr (\x acc -> x * k + acc) 0 xs
+
+main: Int
+main = if addSquares (Cons 1 (Cons 2 (Cons 3 Nil))) == 14 then
+         (if scale 2 (Cons 1 (Cons 2 (Cons 3 Nil))) == 12 then 0 else 1)
+       else 1

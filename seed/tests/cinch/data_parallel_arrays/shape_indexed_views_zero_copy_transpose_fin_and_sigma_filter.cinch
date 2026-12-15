@@ -1,0 +1,40 @@
+import data/array
+import data/array/packed
+import data/tensor
+import data/array/compute
+import data/machine
+
+main: Int
+main =
+  let xs = array-from-f32s [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
+      dims = array-from-list [2, 3]
+  in case tensor-reshape dims xs of
+    None -> 1
+    Some t -> case view2-from-tensor 2 3 t of
+      None -> 2
+      Some v2 ->
+        let tr = view2-transpose v2
+            contig-before = view2-is-contiguous v2
+            contig-after = view2-is-contiguous tr
+            bad-reshape = is-none (view2-reshape-shared tr 3 2)
+            good-reshape = is-some (view2-reshape-shared v2 3 2)
+        in if not contig-before || contig-after || not bad-reshape || not good-reshape
+           then 3
+           else case row-reduce-view2-f32 tr FloatExactTree of
+             None -> 4
+             Some row-sums ->
+               -- Transposed [[1,4],[2,5],[3,6]] -> row sums [5.0, 7.0, 9.0]
+               case decide (1 < 3) of
+                 No _ -> 5
+                 Yes bnd -> case view1-get-fin row-sums (Fin 1 bnd) of
+                   None -> 6
+                   Some v ->
+                     if saturating-f32-to-i64 v /= 7 then 7
+                     else
+                       let iv = array-from-i32s [-3, 10, 2, 25, 1]
+                       in case view1-of 5 iv of
+                         None -> 8
+                         Some v1 -> case filter-view1-i32-gt v1 3 of
+                           None -> 9
+                           Some (k, bv) ->
+                             if k == 2 && view1-len (bounded-view1 bv) == 2 then 0 else 10

@@ -1,0 +1,18 @@
+
+signature Div a
+  div-m: a -> Unit
+
+data T | T0: T
+
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+instance Div_T: Div T
+  div-m _ = spin ()
+
+wrap-bg: (Div a, Runtime r) => a -> [Async r, Cancel r] Int
+wrap-bg x = with-background (let _ = div-m x in ()) 0
+
+main: [IO r] Int
+main = wrap-bg T0

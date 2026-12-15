@@ -1,0 +1,8 @@
+
+prim load-ptr: Usize -> [STM] Usize
+  unsafe llvm {
+    %p = inttoptr i32 %0 to ptr
+    %v = load atomic ptr, ptr %p acquire, align 4
+    %r = ptrtoint ptr %v to i32
+    ret i32 %r
+  }

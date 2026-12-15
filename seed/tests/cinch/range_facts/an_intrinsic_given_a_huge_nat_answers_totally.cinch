@@ -1,0 +1,5 @@
+-- expect: run 73
+foreign import ccall "cinch.runtime.randomBytes" raw-random: Nat -> Bytes
+
+main: Int
+main = if bytes-len (raw-random (nat-mul 9223372036854775807 4)) == 0 then 0 else 1

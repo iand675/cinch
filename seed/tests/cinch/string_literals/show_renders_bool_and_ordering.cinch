@@ -1,0 +1,14 @@
+
+import text/show
+
+main: Int
+main =
+  if show True == "True" then
+    if show False == "False" then
+      if show LT == "LT" then
+        if show EQ == "EQ" then
+          if show GT == "GT" then 0 else 5
+        else 4
+      else 3
+    else 2
+  else 1

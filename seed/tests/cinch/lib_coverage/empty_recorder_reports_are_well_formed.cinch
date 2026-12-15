@@ -1,0 +1,12 @@
+
+  main: Int
+  main =
+    let e = coverage-new in
+    let solo = coverage-hit "solo" e in
+    let k1 = if same (coverage-counts e) Nil then 0 else 1 in
+    let k2 = if coverage-total e == 0 then 0 else 2 in
+    let k3 = if coverage-report e == "total\t0\n" then 0 else 4 in
+    let k4 = if coverage-report solo == "solo\t1\ntotal\t1\n" then 0 else 8 in
+    let k5 = if coverage-report (coverage-merge e e) == "total\t0\n" then 0 else 16 in
+    let k6 = if coverage-report (coverage-merge e solo) == "solo\t1\ntotal\t1\n" then 0 else 32 in
+    k1 + k2 + k3 + k4 + k5 + k6

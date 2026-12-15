@@ -1,0 +1,22 @@
+foreign import ccall "cinch.runtime.arrayReplicate"
+  arr-fill: forall a. Nat -> a -> Array a
+foreign import ccall "cinch.runtime.arrayGet"
+  arr-get: forall a. Array a -> Nat -> Option a
+#[inline(never)]
+wrap-op: (I64 -> I64) -> I64 -> (I64 -> I64)
+wrap-op inner bias = (\x -> wrapping-add-i64 (inner x) bias)
+use-a: I64 -> I64 -> I64
+use-a a x =
+  let f = wrap-op (\z -> wrapping-add-i64 z 10) a in
+  f x
+use-b: I64 -> I64 -> I64
+use-b b x =
+  let f = wrap-op (\z -> wrapping-mul-i64 z 2) b in
+  f x
+main: Int
+main =
+  let dyn = case arr-get (arr-fill 1 (1: I64)) 0 of Some v -> v; None -> 0 in
+  let a = wrapping-add-i64 dyn 14 in
+  let b = wrapping-add-i64 dyn 4 in
+  let x = wrapping-add-i64 dyn 3 in
+  int-from-i64 (wrapping-add-i64 (use-a a x) (use-b b x))

@@ -1,0 +1,11 @@
+-- | A rejected pure primitive with a visible memory write.
+-- | Deliberately invalid: an unsafe pointer does not authorize an undeclared store.
+prim invalid: I64 -> U128
+  unsafe llvm {
+    %pointer = inttoptr i64 %0 to ptr
+    store i128 0, ptr %pointer, align 1
+    ret i128 0
+  }
+-- | Checking must reject the unused primitive before any execution.
+main: Int
+main = 0

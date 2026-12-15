@@ -1,0 +1,3 @@
+
+  by: Int -> Int -> Int
+  by n d = scaled n d

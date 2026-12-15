@@ -1,0 +1,48 @@
+import data/core (Result, Ok, Err)
+import data/option
+import data/string
+import effect/throw (Throw, throw, catch)
+import relation/eq ((==))
+
+export Nullity, Required, Optional, ResultCtx, ExprCtx, ColRef, Col, Account, Label, label, account-id, IdText, id-text, attempt
+
+data Nullity | Required | Optional
+data ResultCtx | ResultCtx
+data ExprCtx s | ExprCtx
+
+data ColRef s (n: Nullity) a = { column: String }
+
+type family Col (ctx: Type) (n: Nullity) (a: Type): Type {
+  Col ResultCtx Required a = a;
+  Col ResultCtx Optional a = Option a;
+  Col (ExprCtx s) n a = ColRef s n a
+}
+
+data Account ctx = {
+  id: Col ctx Required I32,
+  login: Col ctx Required String,
+  note: Col ctx Optional String,
+  balance: Col ctx Required Int,
+}
+
+account-id: forall ctx. Account ctx -> Col ctx Required I32
+account-id a = a.id
+
+signature IdText ctx
+  id-text: Col ctx Required I32 -> String
+
+instance IdText_Result: IdText ResultCtx
+  id-text i = if i == 900 then "900" else "other"
+
+instance IdText_Expr s: IdText (ExprCtx s)
+  id-text c = c.column
+
+signature Label a
+  label: a -> String
+
+instance Label_Account ctx: (it: IdText ctx) => Label (Account ctx)
+  label a = id-text a.id
+
+-- Effect-polymorphic: specialized at each use's error type.
+attempt: forall e a. ([Throw e] a) -> Result e a
+attempt body = catch body

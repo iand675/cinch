@@ -1,0 +1,6 @@
+-- expect: refuse "multiplicity %0" "used 1 time"
+erase: Nat %0 -> Nat
+erase x = x
+
+main: Int
+main = 0

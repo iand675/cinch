@@ -1,0 +1,7 @@
+macro declare: Name -> Syntax -> Declarations
+macro declare name fields = Syntax.recordDeclaration name fields
+generate do
+  emit (declare!(Envelope, {payload: Int; label: String; callback: Int -> Int}))
+main: Int
+main = let row = Envelope {payload = 21, label = "native", callback = \value -> value + value} in
+  if row.label == "native" then row.callback row.payload else 0

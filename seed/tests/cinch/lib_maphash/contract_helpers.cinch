@@ -1,0 +1,302 @@
+-- | Contract verification helpers for Data.MapHash.
+import data/bool
+import data/bytes
+import data/bytes/word
+import data/char
+import data/float (f32-from-bits, f64-from-bits)
+import data/int
+import data/list
+import data/machine
+import data/map-hash
+import data/nat
+import data/option
+import data/result
+import data/string
+import data/wide
+import relation/eq
+import text/hex
+
+-- | Decode hex into Bytes.
+hb: String -> Bytes
+hb s = case hex-decode s of Ok b -> b; Err e -> bytes-new 0
+
+-- | Construct a 128-bit MapSeed from high and low 64-bit words.
+mk-seed128: U64 -> U64 -> MapSeed
+mk-seed128 hi lo = maphash-seed-from-u128 (bit-or-u128 (wrapping-shl-u128 (u64-to-u128 hi) 64) (u64-to-u128 lo))
+
+-- | Primary test seed.
+seed-a: MapSeed
+seed-a = mk-seed128 0x0123456789abcdef 0xfedcba9876543210
+
+-- | Secondary test seed (differs by 1 bit from seed-a).
+seed-b: MapSeed
+seed-b = mk-seed128 0x0123456789abcdef 0xfedcba9876543211
+
+-- | Tertiary test seed (differs in high word by 1 bit from seed-a).
+seed-c: MapSeed
+seed-c = mk-seed128 0x0123456789abcdee 0xfedcba9876543210
+
+-- | Check U64 seed round-trip and Eq.
+check-u64-seed: U64 -> Bool
+check-u64-seed x =
+  let s = maphash-seed-from-u64 x in
+  let b = maphash-seed-bytes s in
+  let rt = (case maphash-seed-from-bytes b of Some s2 -> s == s2; None -> False) in
+  bytes-len b == 16 && s == maphash-seed-from-u64 x && maphash-seed (maphash-new s) == s && rt
+
+-- | Check U128 seed round-trip and Eq.
+check-u128-seed: U64 -> U64 -> Bool
+check-u128-seed hi lo =
+  let s = mk-seed128 hi lo in
+  let b = maphash-seed-bytes s in
+  let rt = (case maphash-seed-from-bytes b of Some s2 -> s == s2; None -> False) in
+  let hi-read = (if 8 <= bytes-len b then swap-bytes-u64 (bytes-read-le64 b 0) else 0) in
+  let lo-read = (if 16 <= bytes-len b then swap-bytes-u64 (bytes-read-le64 b 8) else 0) in
+  bytes-len b == 16 && eq-u64 hi-read hi && eq-u64 lo-read lo && rt && maphash-seed (maphash-new s) == s
+
+-- | Check that maphash-seed-from-bytes rejects non-16-byte inputs.
+check-seed-bytes-refusals: Unit -> Bool
+check-seed-bytes-refusals u =
+  is-none (maphash-seed-from-bytes (bytes-new 0))
+    && is-none (maphash-seed-from-bytes (bytes-new 8))
+    && is-none (maphash-seed-from-bytes (bytes-new 15))
+    && is-none (maphash-seed-from-bytes (bytes-new 17))
+    && is-none (maphash-seed-from-bytes (bytes-new 32))
+
+-- | Write bytes one-by-one into a MapHash.
+write-each-byte: MapHash -> Bytes -> Nat -> MapHash
+write-each-byte h b i =
+  if i < bytes-len b then
+    let byte = wrapping-i64-to-u8 (nat-to-i64 (bytes-get b i)) in
+    write-each-byte (maphash-write-byte h byte) b (i + 1)
+  else h
+
+-- | Check big-endian 8-byte digest appended by maphash-sum.
+check-sum-append: MapHash -> U64 -> Bool
+check-sum-append h want =
+  let prefix = hb "deadbeef" in
+  let out = maphash-sum h prefix in
+  let p-ok = (bytes-len out == 12 && bytes-get out 0 == 0xde && bytes-get out 1 == 0xad && bytes-get out 2 == 0xbe && bytes-get out 3 == 0xef) in
+  let d-read = (if 12 <= bytes-len out then swap-bytes-u64 (bytes-read-le64 out 4) else 0) in
+  let prefix-intact = (bytes-len prefix == 4 && bytes-get prefix 0 == 0xde && bytes-get prefix 3 == 0xef) in
+  p-ok && prefix-intact && eq-u64 d-read want
+
+-- | Verify every byte contract on a hex-encoded payload.
+check-byte-case: String -> Bool
+check-byte-case hex-str =
+  let b = hb hex-str in
+  let one = maphash-bytes seed-a b in
+  let two = maphash-bytes seed-a b in
+  let h1 = maphash-write (maphash-new seed-a) b in
+  let s1 = maphash-sum64 h1 in
+  let s1-again = maphash-sum64 h1 in
+  let h-reset = maphash-reset h1 in
+  let h-reseed = maphash-set-seed h1 seed-b in
+  let one-b = maphash-bytes seed-b b in
+  let one-c = maphash-bytes seed-c b in
+  let by-byte-ok = (if bytes-len b <= 260 then eq-u64 (maphash-sum64 (write-each-byte (maphash-new seed-a) b 0)) one else True) in
+  eq-u64 one two
+    && eq-u64 s1 one
+    && eq-u64 s1-again one
+    && check-sum-append h1 one
+    && maphash-seed h-reset == seed-a
+    && eq-u64 (maphash-sum64 h-reset) (maphash-bytes seed-a (bytes-new 0))
+    && maphash-seed h-reseed == seed-b
+    && eq-u64 (maphash-sum64 h-reseed) (maphash-bytes seed-b (bytes-new 0))
+    && eq-u64 (maphash-sum64 (maphash-write h-reseed b)) one-b
+    && ne-u64 one one-b
+    && ne-u64 one one-c
+    && ne-u64 one-b one-c
+    && by-byte-ok
+
+-- | Verify string contracts for a String value.
+check-string-case: String -> Bool
+check-string-case s =
+  let d1 = maphash-string seed-a s in
+  let db = maphash-bytes seed-a (string-to-bytes s) in
+  let ds = maphash-sum64 (maphash-write-string (maphash-new seed-a) s) in
+  let d2 = maphash-string seed-b s in
+  eq-u64 d1 db && eq-u64 d1 ds && ne-u64 d1 d2
+
+-- | Verify string contracts for a hex-encoded UTF-8 string (for embedded NULs).
+check-string-hex: String -> Bool
+check-string-hex hex-str = case string-from-bytes (hb hex-str) of
+  Some s -> check-string-case s
+  None -> False
+
+-- | Write a list of hex chunks sequentially into a MapHash.
+write-hex-chunks: MapHash -> List String -> MapHash
+write-hex-chunks h xs = case xs of
+  Nil -> h
+  Cons c rest -> write-hex-chunks (maphash-write h (hb c)) rest
+
+-- | Verify a multi-chunk split case matches one-shot maphash-bytes.
+check-split-case: String -> List String -> Bool
+check-split-case full-hex chunks =
+  let want = maphash-bytes seed-a (hb full-hex) in
+  let got = maphash-sum64 (write-hex-chunks (maphash-new seed-a) chunks) in
+  eq-u64 got want
+
+-- | Verify a sorted list of U64s has no duplicates.
+strictly-increasing: List U64 -> Bool
+strictly-increasing xs = case xs of
+  Nil -> True
+  Cons x rest -> case rest of
+    Nil -> True
+    Cons y more -> if lt-u64 x y then strictly-increasing rest else False
+
+-- | Check all U64s in xs are distinct.
+all-distinct: List U64 -> Bool
+all-distinct xs = strictly-increasing (sort xs)
+
+-- | Hash a list of hex payloads and assert all digests are distinct.
+check-distinct-hex: List String -> Bool
+check-distinct-hex xs = all-distinct (map (\h -> maphash-bytes seed-a (hb h)) xs)
+
+-- | Check two F64 bit patterns hash identically under maphash-comparable.
+check-f64-equal-bits: U64 -> U64 -> Bool
+check-f64-equal-bits a b =
+  eq-u64 (maphash-comparable seed-a (f64-from-bits a)) (maphash-comparable seed-a (f64-from-bits b))
+
+-- | Check two F32 bit patterns hash identically under maphash-comparable.
+check-f32-equal-bits: U32 -> U32 -> Bool
+check-f32-equal-bits a b =
+  eq-u64 (maphash-comparable seed-a (f32-from-bits a)) (maphash-comparable seed-a (f32-from-bits b))
+
+-- | Check all F64 bit patterns produce distinct hashes and match WriteComparable.
+check-f64-distinct: List U64 -> Bool
+check-f64-distinct xs =
+  let hashes = map (\bits -> maphash-comparable seed-a (f64-from-bits bits)) xs in
+  let write-ok = foldr (\bits acc -> acc && eq-u64 (maphash-comparable seed-a (f64-from-bits bits)) (maphash-sum64 (maphash-write-comparable (maphash-new seed-a) (f64-from-bits bits)))) True xs in
+  all-distinct hashes && write-ok
+
+-- | Check all F32 bit patterns produce distinct hashes and match WriteComparable.
+check-f32-distinct: List U32 -> Bool
+check-f32-distinct xs =
+  let hashes = map (\bits -> maphash-comparable seed-a (f32-from-bits bits)) xs in
+  let write-ok = foldr (\bits acc -> acc && eq-u64 (maphash-comparable seed-a (f32-from-bits bits)) (maphash-sum64 (maphash-write-comparable (maphash-new seed-a) (f32-from-bits bits)))) True xs in
+  all-distinct hashes && write-ok
+
+-- | Check all I64 values produce distinct hashes.
+check-i64-distinct: List I64 -> Bool
+check-i64-distinct xs = all-distinct (map (\v -> maphash-comparable seed-a v) xs)
+
+-- | Check all U64 values produce distinct hashes.
+check-u64-distinct: List U64 -> Bool
+check-u64-distinct xs = all-distinct (map (\v -> maphash-comparable seed-a v) xs)
+
+-- | Check string pairs avoid boundary collisions.
+check-string-pairs-distinct: List (String, String) -> Bool
+check-string-pairs-distinct xs =
+  let hashes = map (\p -> maphash-comparable seed-a p) xs in
+  let write-ok = foldr (\p acc -> acc && eq-u64 (maphash-comparable seed-a p) (maphash-sum64 (maphash-write-comparable (maphash-new seed-a) p))) True xs in
+  all-distinct hashes && write-ok
+
+-- | Exercise every MapHashable instance (all 21 types), including bignum Nat/Int, U128/I128, NaN, Option, List, Pair.
+check-all-comparable-instances: Unit -> Bool
+check-all-comparable-instances u =
+  let bool-ok = ne-u64 (maphash-comparable seed-a False) (maphash-comparable seed-a True) in
+  let u8-ok = all-distinct [maphash-comparable seed-a (0: U8), maphash-comparable seed-a (1: U8), maphash-comparable seed-a (255: U8)] in
+  let u16-ok = all-distinct [maphash-comparable seed-a (0: U16), maphash-comparable seed-a (1: U16), maphash-comparable seed-a (65535: U16)] in
+  let u32-ok = all-distinct [maphash-comparable seed-a (0: U32), maphash-comparable seed-a (1: U32), maphash-comparable seed-a (4294967295: U32)] in
+  let i8-ok = all-distinct [maphash-comparable seed-a (min-bound-i8), maphash-comparable seed-a (wrapping-neg-i8 1), maphash-comparable seed-a (0: I8), maphash-comparable seed-a (max-bound-i8)] in
+  let i16-ok = all-distinct [maphash-comparable seed-a (min-bound-i16), maphash-comparable seed-a (wrapping-neg-i16 1), maphash-comparable seed-a (0: I16), maphash-comparable seed-a (max-bound-i16)] in
+  let i32-ok = all-distinct [maphash-comparable seed-a (min-bound-i32), maphash-comparable seed-a (wrapping-neg-i32 1), maphash-comparable seed-a (0: I32), maphash-comparable seed-a (max-bound-i32)] in
+  let u128-ok = all-distinct [maphash-comparable seed-a (0: U128), maphash-comparable seed-a (1: U128), maphash-comparable seed-a (wrapping-shl-u128 1 64), maphash-comparable seed-a max-bound-u128] in
+  let i128-ok = all-distinct [maphash-comparable seed-a min-bound-i128, maphash-comparable seed-a (wrapping-neg-i128 1), maphash-comparable seed-a (0: I128), maphash-comparable seed-a max-bound-i128] in
+  let nan64-a = f64-from-bits 0x7ff8000000000001 in
+  let nan64-b = f64-from-bits 0xfff8000000000002 in
+  let nan32-a = f32-from-bits 0x7fc00001 in
+  let nan32-b = f32-from-bits 0xffc00002 in
+  let nan-ok = eq-u64 (maphash-comparable seed-a nan64-a) (maphash-comparable seed-a nan64-b) && eq-u64 (maphash-comparable seed-a nan32-a) (maphash-comparable seed-a nan32-b) in
+  let char-ok = (case (char-from-code 65, char-from-code 66, char-from-code 129408) of
+    (Some ca, Some cb, Some cc) -> all-distinct [maphash-comparable seed-a ca, maphash-comparable seed-a cb, maphash-comparable seed-a cc]
+    other -> False) in
+  let big-nat = (340282366920938463463374607431768211456: Nat) in
+  let nat-ok = all-distinct [
+    maphash-comparable seed-a (0: Nat),
+    maphash-comparable seed-a (1: Nat),
+    maphash-comparable seed-a (9223372036854775807: Nat),
+    maphash-comparable seed-a (9223372036854775808: Nat),
+    maphash-comparable seed-a (18446744073709551615: Nat),
+    maphash-comparable seed-a (18446744073709551616: Nat),
+    maphash-comparable seed-a big-nat,
+    maphash-comparable seed-a (nat-add big-nat 1)
+  ] in
+  let big-int = (340282366920938463463374607431768211456: Int) in
+  let int-ok = all-distinct [
+    maphash-comparable seed-a (int-sub (int-neg big-int) 1),
+    maphash-comparable seed-a (int-neg big-int),
+    maphash-comparable seed-a (-1: Int),
+    maphash-comparable seed-a (0: Int),
+    maphash-comparable seed-a (1: Int),
+    maphash-comparable seed-a big-int,
+    maphash-comparable seed-a (int-add big-int 1)
+  ] in
+  let bytes-pair-ok = all-distinct [
+    maphash-comparable seed-a (hb "0102", hb "03"),
+    maphash-comparable seed-a (hb "01", hb "0203"),
+    maphash-comparable seed-a (hb "", hb "010203"),
+    maphash-comparable seed-a (hb "010203", hb "")
+  ] in
+  let opt-ok = all-distinct [
+    maphash-comparable seed-a (None: Option U64, Some (1: U64)),
+    maphash-comparable seed-a (Some (1: U64), None: Option U64),
+    maphash-comparable seed-a (None: Option U64, None: Option U64),
+    maphash-comparable seed-a (Some (0: U64), None: Option U64)
+  ] in
+  let list-ok = all-distinct [
+    maphash-comparable seed-a ([[1: U8, 2: U8], [3: U8]]: List (List U8)),
+    maphash-comparable seed-a ([[1: U8], [2: U8, 3: U8]]: List (List U8)),
+    maphash-comparable seed-a ([[], [1: U8, 2: U8, 3: U8]]: List (List U8)),
+    maphash-comparable seed-a ([[1: U8, 2: U8, 3: U8]]: List (List U8)),
+    maphash-comparable seed-a ([]: List (List U8))
+  ] in
+  let sample-pair = ("hello", [1: Int, 2: Int]: List Int) in
+  let seed-indep = ne-u64 (maphash-comparable seed-a sample-pair) (maphash-comparable seed-b sample-pair) in
+  bool-ok && u8-ok && u16-ok && u32-ok && i8-ok && i16-ok && i32-ok && u128-ok && i128-ok && nan-ok && char-ok && nat-ok && int-ok && bytes-pair-ok && opt-ok && list-ok && seed-indep
+
+-- | Verify MapHash is persistent and immutable: branching from h1 never mutates h1.
+check-persistent-branching: Unit -> Bool
+check-persistent-branching u =
+  let h1 = maphash-write-string (maphash-new seed-a) "shared-prefix:" in
+  let d1-before = maphash-sum64 h1 in
+  let h2 = maphash-write-string h1 "branch-alpha" in
+  let h3 = maphash-write-string h1 "branch-beta" in
+  let d1-after = maphash-sum64 h1 in
+  eq-u64 d1-before d1-after
+    && eq-u64 (maphash-sum64 h2) (maphash-string seed-a "shared-prefix:branch-alpha")
+    && eq-u64 (maphash-sum64 h3) (maphash-string seed-a "shared-prefix:branch-beta")
+    && ne-u64 (maphash-sum64 h2) (maphash-sum64 h3)
+
+-- | Verify Write + WriteComparable does not commute with WriteComparable + Write.
+check-write-comparable-non-commuting: Unit -> Bool
+check-write-comparable-non-commuting u =
+  let h1 = maphash-write-comparable (maphash-write-string (maphash-new seed-a) "a") "b" in
+  let h2 = maphash-write-string (maphash-write-comparable (maphash-new seed-a) "a") "b" in
+  ne-u64 (maphash-sum64 h1) (maphash-sum64 h2)
+
+-- | Verify write-u64-le (via MapHashable U64) matches byte-by-byte LE writes at every buffer alignment 0..=7.
+check-scalar-alignments: Nat -> Bool
+check-scalar-alignments pad =
+  if pad >= 8 then True
+  else
+    let prefix = bytes-new pad in
+    let v = (0x0123456789abcdef: U64) in
+    let le-buf = bytes-new 8 in
+    let u = (if 8 <= bytes-len le-buf then bytes-write-le64 le-buf 0 v else ()) in
+    let h-fast = maphash-write-comparable (maphash-write (maphash-new seed-a) prefix) v in
+    let h-ref = maphash-write (maphash-write (maphash-new seed-a) prefix) le-buf in
+    let h-fast2 = maphash-write-comparable h-fast (0xfedcba9876543210: U64) in
+    let le-buf2 = bytes-new 8 in
+    let u2 = (if 8 <= bytes-len le-buf2 then bytes-write-le64 le-buf2 0 0xfedcba9876543210 else ()) in
+    let h-ref2 = maphash-write h-ref le-buf2 in
+    if eq-u64 (maphash-sum64 h-fast) (maphash-sum64 h-ref) && eq-u64 (maphash-sum64 h-fast2) (maphash-sum64 h-ref2) then
+      check-scalar-alignments (pad + 1)
+    else False
+
+-- | Return the index of the first failing row, or 200 when every row passes.
+first: List Bool -> Int -> Int
+first xs i = case xs of
+  Nil -> 200
+  Cons ok rest -> if ok then first rest (i + 1) else i

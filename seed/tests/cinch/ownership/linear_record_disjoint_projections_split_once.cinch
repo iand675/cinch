@@ -1,0 +1,12 @@
+
+data Counter = {
+  base: Nat,
+  delta: Nat,
+
+}
+increment: Counter %1 -> Counter
+increment c = Counter { base = c.base, delta = c.delta + 1 }
+
+main: Int
+main = let r = increment (Counter { base = 1, delta = 2 }) in
+         if r.base == 1 && r.delta == 3 then 0 else 1

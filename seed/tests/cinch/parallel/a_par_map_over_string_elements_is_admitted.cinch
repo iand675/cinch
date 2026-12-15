@@ -1,0 +1,24 @@
+
+import data/array
+import data/bytes
+import data/list
+import data/nat
+import data/string (String, string-concat, string-length, string-to-bytes)
+
+tag: String -> String -> String
+tag prefix s = string-concat prefix s
+
+sum-lens: List String -> Nat
+sum-lens xs = case xs of
+  Nil -> 0
+  Cons s rest -> string-length s + sum-lens rest
+
+#[diverges]
+main: [IO r] Int
+main = let xs = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta"] in
+  let prefix = "p:" in
+  let mapped = parMap (\s -> tag prefix s) xs in
+  let expected = map (\s -> tag prefix s) xs in
+  let ok = sum-lens mapped == sum-lens expected in
+  case ioWrite (string-to-bytes (if ok then "OK" else "BAD")) of
+    _ -> 0

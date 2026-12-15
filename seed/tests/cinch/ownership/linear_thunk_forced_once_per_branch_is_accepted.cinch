@@ -1,0 +1,6 @@
+
+forceBranch: Bool -> Thunk {} Nat %1 -> Nat
+forceBranch b t = if b then force t else force t
+
+main: Int
+main = if forceBranch True (delay (\u -> 5)) == 5 then 0 else 1

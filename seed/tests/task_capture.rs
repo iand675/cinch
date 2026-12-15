@@ -62,216 +62,122 @@ fn counterexample_programs_refuse_mutable_captures_and_admit_shareable_ones() {
 
 #[test]
 fn builtin_children_check_their_captures() {
-    refused("timeout", TIMEOUT, SHARE);
-    checks("timeout-safe", TIMEOUT_SAFE);
-    refused("race", RACE, SHARE);
-    checks("race-safe", RACE_SAFE);
-    refused("with-background", BACKGROUND, SHARE);
-    checks("with-background-safe", BACKGROUND_SAFE);
+    refused("timeout", timeout_src(), SHARE);
+    checks("timeout-safe", timeout_safe_src());
+    refused("race", race_src(), SHARE);
+    checks("race-safe", race_safe_src());
+    refused("with-background", background_src(), SHARE);
+    checks("with-background-safe", background_safe_src());
     refused("first-class-timeout", "t: Nat\nt = let f = timeout in 0\nmain: Int\nmain = 0\n", "timeout must be applied directly");
 }
 
 #[test]
 fn closures_and_scopes_nested_in_a_task_body_carry_their_captures() {
-    refused("nested-lambda", NESTEDLAM, SHARE);
-    checks("nested-lambda-safe", NESTEDLAM_SAFE);
-    refused("nested-scope", NESTEDSCOPE, SHARE);
-    checks("nested-scope-safe", NESTEDSCOPE_SAFE);
+    refused("nested-lambda", nestedlam_src(), SHARE);
+    checks("nested-lambda-safe", nestedlam_safe_src());
+    refused("nested-scope", nestedscope_src(), SHARE);
+    checks("nested-scope-safe", nestedscope_safe_src());
 }
 
 #[test]
 fn a_computation_built_elsewhere_crosses_with_its_captures() {
-    refused("thunk-local", THUNKVAR, SHARE);
-    checks("thunk-local-safe", THUNKVAR_SAFE);
+    refused("thunk-local", thunkvar_src(), SHARE);
+    checks("thunk-local-safe", thunkvar_safe_src());
 }
 
 #[test]
 fn a_forwarder_carries_its_obligation_in_a_concurrent_row() {
     // A closed row says nothing about what the callback captured.
-    refused("closed-row-forwarder", CLOSEDROW, "a forwarded task body needs a `Concurrent` row");
+    refused("closed-row-forwarder", closedrow_src(), "a forwarded task body needs a `Concurrent` row");
     // As a value the forwarder would carry its parameter past the call
     // that checks it.
-    refused("partially-applied-forwarder", FWDPARTIAL, "must be fully applied");
+    refused("partially-applied-forwarder", fwdpartial_src(), "must be fully applied");
 }
 
 #[test]
 fn a_concurrent_result_is_checked_where_it_is_built() {
-    refused("concurrent-result-capturing-bytes", RESULT2_BAD, SHARE);
-    checks("concurrent-result", RESULT2);
-    refused("plain-result", RESULT2_PLAIN, "its captures are not known here");
-    checks("concurrent-result-list", RESULT_LIST);
-    refused("plain-result-list", RESULT_LIST_BAD, "its captures are not known here");
+    refused("concurrent-result-capturing-bytes", result2_bad_src(), SHARE);
+    checks("concurrent-result", result2_src());
+    refused("plain-result", result2_plain_src(), "its captures are not known here");
+    checks("concurrent-result-list", result_list_src());
+    refused("plain-result-list", result_list_bad_src(), "its captures are not known here");
 }
 
-const TIMEOUT: &str = r#"
-work: forall r. Runtime r => Bytes -> [Async r, IO r, Cancel r] Option Nat
-work bytes = timeout 100 (bytes-len bytes)
-main: Int
-main = 0
-"#;
+fn timeout_src() -> &'static str {
+    common::cinch_corpus::source("task_capture", "timeout")
+}
 
-const TIMEOUT_SAFE: &str = r#"
-work: forall r. Runtime r => Nat -> [Async r, IO r, Cancel r] Option Nat
-work count = timeout 100 (count + 1)
-main: Int
-main = 0
-"#;
+fn timeout_safe_src() -> &'static str {
+    common::cinch_corpus::source("task_capture", "timeout_safe")
+}
 
-const RACE: &str = r#"
-work: forall r. Runtime r => Bytes -> Nat -> [Async r, IO r, Cancel r] Nat
-work bytes count = race (count + 1) (bytes-len bytes)
-main: Int
-main = 0
-"#;
+fn race_src() -> &'static str {
+    common::cinch_corpus::source("task_capture", "race")
+}
 
-const RACE_SAFE: &str = r#"
-work: forall r. Runtime r => Nat -> Nat -> [Async r, IO r, Cancel r] Nat
-work other count = race (count + 1) (other + 2)
-main: Int
-main = 0
-"#;
+fn race_safe_src() -> &'static str {
+    common::cinch_corpus::source("task_capture", "race_safe")
+}
 
-const BACKGROUND: &str = r#"
-work: forall r. Runtime r => Bytes -> [Async r, IO r, Cancel r] Nat
-work bytes = with-background (ignore (bytes-len bytes)) 7
-main: Int
-main = 0
-"#;
+fn background_src() -> &'static str {
+    common::cinch_corpus::source("task_capture", "background")
+}
 
-const BACKGROUND_SAFE: &str = r#"
-work: forall r. Runtime r => Nat -> [Async r, IO r, Cancel r] Nat
-work count = with-background (ignore (count + 1)) 7
-main: Int
-main = 0
-"#;
+fn background_safe_src() -> &'static str {
+    common::cinch_corpus::source("task_capture", "background_safe")
+}
 
-const NESTEDLAM: &str = r#"
-work: Bytes -> [Async r, IO r, Cancel r] Result Int Nat
-work bytes = withScope $ \s -> do
-  h <- spawn s (\() -> Ok ((\u -> bytes-len bytes) ()))
-  joinAllOrCancel s h
-main: Int
-main = 0
-"#;
+fn nestedlam_src() -> &'static str {
+    common::cinch_corpus::source("task_capture", "nestedlam")
+}
 
-const NESTEDLAM_SAFE: &str = r#"
-work: Nat -> [Async r, IO r, Cancel r] Result Int Nat
-work bytes = withScope $ \s -> do
-  h <- spawn s (\() -> Ok ((\u -> bytes + 1) ()))
-  joinAllOrCancel s h
-main: Int
-main = 0
-"#;
+fn nestedlam_safe_src() -> &'static str {
+    common::cinch_corpus::source("task_capture", "nestedlam_safe")
+}
 
-const NESTEDSCOPE: &str = r#"
-work: Bytes -> [Async r, IO r, Cancel r] Result Int Nat
-work bytes = withScope $ \s -> do
-  h <- spawn s (\() -> withScope (\s2 -> Ok (bytes-len bytes)))
-  joinAllOrCancel s h
-main: Int
-main = 0
-"#;
+fn nestedscope_src() -> &'static str {
+    common::cinch_corpus::source("task_capture", "nestedscope")
+}
 
-const NESTEDSCOPE_SAFE: &str = r#"
-work: Nat -> [Async r, IO r, Cancel r] Result Int Nat
-work bytes = withScope $ \s -> do
-  h <- spawn s (\() -> withScope (\s2 -> Ok (bytes + 1)))
-  joinAllOrCancel s h
-main: Int
-main = 0
-"#;
+fn nestedscope_safe_src() -> &'static str {
+    common::cinch_corpus::source("task_capture", "nestedscope_safe")
+}
 
-const THUNKVAR: &str = r#"
-work: Bytes -> [Async r, IO r, Cancel r] Result Int Nat
-work bytes =
-  let body: [] Result Int Nat
-      body = Ok (bytes-len bytes) in
-  withScope $ \s -> do
-    h <- spawn s body
-    joinAllOrCancel s h
-main: Int
-main = 0
-"#;
+fn thunkvar_src() -> &'static str {
+    common::cinch_corpus::source("task_capture", "thunkvar")
+}
 
-const THUNKVAR_SAFE: &str = r#"
-work: Nat -> [Async r, IO r, Cancel r] Result Int Nat
-work bytes =
-  let body: [] Result Int Nat
-      body = Ok (bytes + 1) in
-  withScope $ \s -> do
-    h <- spawn s body
-    joinAllOrCancel s h
-main: Int
-main = 0
-"#;
+fn thunkvar_safe_src() -> &'static str {
+    common::cinch_corpus::source("task_capture", "thunkvar_safe")
+}
 
-const CLOSEDROW: &str = r#"
-fork-io: forall r s x a. Scope r s -> ( [IO r] Result x a) -> [Async r, IO r] Task s x a
-fork-io scope body = spawn scope body
-main: Int
-main = 0
-"#;
+fn closedrow_src() -> &'static str {
+    common::cinch_corpus::source("task_capture", "closedrow")
+}
 
-const FWDPARTIAL: &str = r#"
-work: Nat -> [Async r, IO r, Cancel r] Result Int Nat
-work count = withScope $ \s -> do
-  let go = fork s
-  h <- go (Ok count)
-  joinAllOrCancel s h
-fork: forall r s x a e. Concurrent e => Scope r s -> ( [..e] Result x a) -> [Async r, ..e] Task s x a
-fork scope body = spawn scope body
-main: Int
-main = 0
-"#;
+fn fwdpartial_src() -> &'static str {
+    common::cinch_corpus::source("task_capture", "fwdpartial")
+}
 
-const RESULT2: &str = r#"
-work: Nat -> [Async r, IO r, Cancel r] Result Int Nat
-work count = withScope $ \s -> do
-  h <- spawn s (make count)
-  joinAllOrCancel s h
-make: forall e. Concurrent e => Nat -> [] ( [..e] Result Int Nat)
-make n = Ok (n + 1)
-main: Int
-main = 0
-"#;
+fn result2_src() -> &'static str {
+    common::cinch_corpus::source("task_capture", "result2")
+}
 
-const RESULT2_BAD: &str = r#"
-make: forall e. Concurrent e => Bytes -> [] ( [..e] Result Int Nat)
-make b = Ok (bytes-len b)
-main: Int
-main = 0
-"#;
+fn result2_bad_src() -> &'static str {
+    common::cinch_corpus::source("task_capture", "result2_bad")
+}
 
-const RESULT2_PLAIN: &str = r#"
-work: Nat -> [Async r, IO r, Cancel r] Result Int Nat
-work count = withScope $ \s -> do
-  h <- spawn s (make count)
-  joinAllOrCancel s h
-make: Nat -> [] ( [] Result Int Nat)
-make n = Ok (n + 1)
-main: Int
-main = 0
-"#;
+fn result2_plain_src() -> &'static str {
+    common::cinch_corpus::source("task_capture", "result2_plain")
+}
 
-const RESULT_LIST: &str = r#"
-import effect/concurrent (par-map-scope)
-work: Nat -> [Async r, IO r, Cancel r] Result LoadError (List Nat)
-work count = par-map-scope (tasks count)
-tasks: forall e. Concurrent e => Nat -> List ( [..e] Result LoadError Nat)
-tasks n = if n == 0 then Nil else Cons (Ok n) (tasks (n - 1))
-main: Int
-main = 0
-"#;
+fn result_list_src() -> &'static str {
+    common::cinch_corpus::source("task_capture", "result_list")
+}
 
-const RESULT_LIST_BAD: &str = r#"
-import effect/concurrent (par-map-scope)
-work: Nat -> [Async r, IO r, Cancel r] Result LoadError (List Nat)
-work count = par-map-scope (tasks count)
-tasks: Nat -> List ( [] Result LoadError Nat)
-tasks n = if n == 0 then Nil else Cons (Ok n) (tasks (n - 1))
-main: Int
-main = 0
-"#;
+fn result_list_bad_src() -> &'static str {
+    common::cinch_corpus::source("task_capture", "result_list_bad")
+}
 
 /// An intermediate `let` whose value is an opaque call (a method, a
 /// primitive) does not hide what the builder returns: the local is judged
@@ -280,32 +186,17 @@ main = 0
 fn an_opaque_let_in_a_concurrent_result_builder_is_judged_by_its_type() {
     checks(
         "opaque-let-arithmetic",
-        r#"
-tasks: forall e. Concurrent e => Nat -> List ( [..e] Result LoadError Nat)
-tasks n = let m = n + 1 in Cons (Ok m) Nil
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("task_capture", "an_opaque_let_in_a_concurrent_result_builder_is_judged_by_its_type"),
     );
     checks(
         "opaque-let-nested",
-        r#"
-tasks: forall e. Concurrent e => Nat -> List ( [..e] Result LoadError Nat)
-tasks n = let m = n + 1 in let k = m * 2 in Cons (Ok k) Nil
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("task_capture", "an_opaque_let_in_a_concurrent_result_builder_is_judged_by_its_type_2"),
     );
     // The same shape capturing a `Bytes` still refuses: the local's type
     // carries the buffer, whatever its construction.
     refused(
         "opaque-let-bytes",
-        r#"
-tasks: forall e. Concurrent e => Bytes -> List ( [..e] Result LoadError Nat)
-tasks b = let m = bytes-len b in Cons (Ok (m + bytes-len b)) Nil
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("task_capture", "an_opaque_let_in_a_concurrent_result_builder_is_judged_by_its_type_3"),
         SHARE,
     );
 }
@@ -317,35 +208,16 @@ main = 0
 fn dollar_application_reaches_a_concurrent_position() {
     refused(
         "dollar-concurrent-capture",
-        r#"
-work: Bytes -> [Async r, IO r, Cancel r] Result Int Nat
-work bytes = withScope $ \s -> do
-  h <- spawn s $ Ok (bytes-len bytes)
-  joinAllOrCancel s h
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("task_capture", "dollar_application_reaches_a_concurrent_position"),
         SHARE,
     );
     checks(
         "dollar-concurrent-safe",
-        r#"
-work: Nat -> [Async r, IO r, Cancel r] Result Int Nat
-work count = withScope $ \s -> do
-  h <- spawn s $ Ok (count + 1)
-  joinAllOrCancel s h
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("task_capture", "dollar_application_reaches_a_concurrent_position_2"),
     );
     refused(
         "dollar-prelude-forwarder",
-        r#"
-work: Bytes -> [Async r, IO r, Cancel r] Option Nat
-work bytes = timeout 100 $ bytes-len bytes
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("task_capture", "dollar_application_reaches_a_concurrent_position_3"),
         SHARE,
     );
 }
@@ -357,36 +229,16 @@ main = 0
 fn a_one_shot_concurrent_position_transfers_a_linear_capture() {
     checks(
         "linear-transfer-through-spawn",
-        r#"
-work: forall a. a %1 -> [Async r, IO r, Cancel r] Result Int a
-work x = withScope $ \s -> do
-  h <- spawn s (\() -> Ok x)
-  joinAllOrCancel s h
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("task_capture", "a_one_shot_concurrent_position_transfers_a_linear_capture"),
     );
     refused(
         "linear-shared-through-spawn",
-        r#"
-work: forall a. a -> [Async r, IO r, Cancel r] Result Int a
-work x = withScope $ \s -> do
-  h <- spawn s (\() -> Ok x)
-  joinAllOrCancel s h
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("task_capture", "a_one_shot_concurrent_position_transfers_a_linear_capture_2"),
         SHARE,
     );
     refused(
         "linear-twice-through-prelude-forwarder",
-        r#"
-import effect/concurrent (par-both-scope)
-work: forall r. Bytes %1 -> [Async r, IO r, Cancel r] Result Int (Nat, Nat)
-work x = par-both-scope (Ok (bytes-len x)) (Ok (bytes-len x))
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("task_capture", "a_one_shot_concurrent_position_transfers_a_linear_capture_3"),
         "must be used exactly once",
     );
 }
@@ -399,28 +251,12 @@ main = 0
 fn a_many_shot_concurrent_position_does_not_admit_a_transfer() {
     refused(
         "many-shot-linear-capture",
-        r#"
-consume: forall r. Bytes %1 -> [IO r] Nat
-consume b = bytes-len b
-work: forall r. Bytes %1 -> [Async r, IO r, Cancel r] Nat
-work x = both (consume x)
-both: forall e. Concurrent e => ( [..e] Nat) %many -> [..e] Nat
-both c = c + c
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("task_capture", "a_many_shot_concurrent_position_does_not_admit_a_transfer"),
         SHARE,
     );
     checks(
         "many-shot-shareable-capture",
-        r#"
-both: forall e. Concurrent e => ( [..e] Nat) %many -> [..e] Nat
-both c = c + c
-work: forall r. Nat -> [Async r, IO r, Cancel r] Nat
-work n = both (n + 1)
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("task_capture", "a_many_shot_concurrent_position_does_not_admit_a_transfer_2"),
     );
 }
 
@@ -628,57 +464,21 @@ main = 0
 fn prelude_forwarders_accept_a_moved_capture() {
     checks(
         "par-both-scope",
-        r#"
-import effect/concurrent (par-both-scope)
-consume: forall r. Bytes %1 -> [IO r] Nat
-consume b = bytes-len b
-#[diverges]
-work: forall r. Bytes %1 -> [Async r, IO r, Cancel r] Result Int (Nat, Nat)
-work x = par-both-scope (Ok (consume x)) (Ok 1)
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("task_capture", "prelude_forwarders_accept_a_moved_capture"),
     );
     checks(
         "clock-timeout",
-        r#"
-import effect/clock (timeout, Duration, Timeout)
-consume: forall r. Bytes %1 -> [IO r] Nat
-consume b = bytes-len b
-#[diverges]
-work: forall r. Bytes %1 -> [Async r, IO r, Cancel r] Nat
-work x = case timeout (Duration 100) (consume x) of
-  Finished n -> n
-  TimedOut -> 0
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("task_capture", "prelude_forwarders_accept_a_moved_capture_2"),
     );
     // The same shapes with a shared buffer stay refused.
     refused(
         "par-both-scope-shared",
-        r#"
-import effect/concurrent (par-both-scope)
-#[diverges]
-work: forall r. Bytes -> [Async r, IO r, Cancel r] Result Int (Nat, Nat)
-work x = par-both-scope (Ok (bytes-len x)) (Ok 1)
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("task_capture", "prelude_forwarders_accept_a_moved_capture_3"),
         SHARE,
     );
     refused(
         "clock-timeout-shared",
-        r#"
-import effect/clock (timeout, Duration, Timeout)
-#[diverges]
-work: forall r. Bytes -> [Async r, IO r, Cancel r] Nat
-work x = case timeout (Duration 100) (bytes-len x) of
-  Finished n -> n
-  TimedOut -> 0
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("task_capture", "prelude_forwarders_accept_a_moved_capture_4"),
         SHARE,
     );
 }
@@ -755,13 +555,7 @@ both c = c + c
 fn a_linear_type_parameter_moves_through_a_prelude_forwarder() {
     checks(
         "linear-type-parameter-forwarded",
-        r#"
-import effect/concurrent (par-both-scope)
-work: forall r a. a %1 -> [Async r, IO r, Cancel r] Result Int (a, Nat)
-work x = par-both-scope (Ok x) (Ok 1)
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("task_capture", "a_linear_type_parameter_moves_through_a_prelude_forwarder"),
     );
 }
 
@@ -773,55 +567,25 @@ main = 0
 fn blocking_offload_checks_its_captures() {
     refused(
         "run-blocking-shared-bytes",
-        r#"
-#[diverges]
-work: forall r. Runtime r => Bytes -> [Async r, IO r, Cancel r] Nat
-work bytes = run-blocking (bytes-len bytes)
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("task_capture", "blocking_offload_checks_its_captures"),
         SHARE,
     );
     checks(
         "run-blocking-linear-bytes",
-        r#"
-#[diverges]
-work: forall r. Runtime r => Bytes %1 -> [Async r, IO r, Cancel r] Nat
-work bytes = run-blocking (bytes-len bytes)
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("task_capture", "blocking_offload_checks_its_captures_2"),
     );
     checks(
         "run-blocking-shareable",
-        r#"
-#[diverges]
-work: forall r. Runtime r => Nat -> [Async r, IO r, Cancel r] Nat
-work count = run-blocking (count + 1)
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("task_capture", "blocking_offload_checks_its_captures_3"),
     );
     refused(
         "run-blocking-with-cancel-shared-bytes",
-        r#"
-#[diverges]
-work: forall r. Runtime r => Bytes -> [Async r, IO r, Cancel r] Nat
-work bytes = run-blocking-with-cancel () (bytes-len bytes)
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("task_capture", "blocking_offload_checks_its_captures_4"),
         SHARE,
     );
     checks(
         "run-blocking-with-cancel-linear-bytes",
-        r#"
-#[diverges]
-work: forall r. Runtime r => Bytes %1 -> [Async r, IO r, Cancel r] Nat
-work bytes = run-blocking-with-cancel () (bytes-len bytes)
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("task_capture", "blocking_offload_checks_its_captures_5"),
     );
 }
 

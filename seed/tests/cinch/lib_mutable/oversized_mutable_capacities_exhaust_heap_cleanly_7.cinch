@@ -1,0 +1,5 @@
+import data/mutable/union-find
+main: [Mut r] Int
+main =
+  let uf = union-find-new 9223372036854775808 in
+  0

@@ -1,0 +1,16 @@
+
+  assoc: Nat -> Bool
+  assoc n =
+    if n == 0 then True
+    else
+      let m = n - 1 in
+      let x = listByTag (m / 9) in
+      let y = listByTag ((m / 3) % 3) in
+      let z = listByTag (m % 3) in
+      if eqListNat ((x <> y) <> z) (x <> (y <> z)) then assoc m else False
+
+  main: Int
+  main =
+    let c1 = assoc 27 in
+    let c2 = eqListNat (listByTag 1 <> listByTag 2) (Cons 1 (Cons 2 (Cons 3 Nil))) in
+    if c1 then (if c2 then 0 else 2) else 1

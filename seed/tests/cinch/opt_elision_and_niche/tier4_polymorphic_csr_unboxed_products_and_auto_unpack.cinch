@@ -1,0 +1,70 @@
+
+data Vec3 = {
+  x: F64,
+  y: F64,
+  z: F64,
+
+}
+-- Unannotated record with two 3-word product fields: auto-unpacks both inline!
+data Ray = {
+  origin: Vec3,
+  dir: Vec3,
+
+}
+#[noinline]
+safe-div: I64 -> I64 -> Result String I64
+safe-div a b =
+  if b == 0 then Err "div0"
+  else Ok (wrapping-add-i64 a b)
+
+#[noinline]
+checked-step: I64 -> I64 -> Result String I64
+checked-step x d = case safe-div x d of
+  Err e -> Err e
+  Ok y -> safe-div y 3
+
+#[noinline]
+safe-opt: I64 -> Option I64
+safe-opt x =
+  if x == 0 then None
+  else Some (wrapping-add-i64 x 1)
+
+#[noinline]
+step-opt: I64 -> Option I64
+step-opt x = case safe-opt x of
+  None -> None
+  Some y -> safe-opt y
+
+#[noinline]
+dot: Vec3 -> Vec3 -> F64
+dot a b = case a of
+  Vec3 x1 y1 z1 -> case b of
+    Vec3 x2 y2 z2 ->
+      add-f64 (add-f64 (mul-f64 x1 x2) (mul-f64 y1 y2)) (mul-f64 z1 z2)
+
+#[noinline]
+add-vec3: Vec3 -> Vec3 -> Vec3
+add-vec3 a b = case a of
+  Vec3 x1 y1 z1 -> case b of
+    Vec3 x2 y2 z2 -> Vec3 (add-f64 x1 x2) (add-f64 y1 y2) (add-f64 z1 z2)
+
+loop-csr-and-vec: I64 -> I64 -> I64
+loop-csr-and-vec i acc =
+  if i == 0 then acc
+  else
+    let r1 = case checked-step 10 2 of Err _ -> 0; Ok v -> v in
+    let r2 = case checked-step 10 0 of Err _ -> 7; Ok _ -> 0 in
+    let o1 = case step-opt 5 of None -> 0; Some v -> v in
+    let o2 = case step-opt 0 of None -> 3; Some _ -> 0 in
+    let d = dot (Vec3 1.0 2.0 3.0) (Vec3 4.0 5.0 6.0) in
+    let s = case add-vec3 (Vec3 1.0 2.0 3.0) (Vec3 4.0 5.0 6.0) of
+          Vec3 x y z -> add-f64 (add-f64 x y) z in
+    let vsum = if feq-f64 d 32.0 && feq-f64 s 21.0 then 10 else 0 in
+    let step = wrapping-add-i64 (wrapping-add-i64 r1 r2) (wrapping-add-i64 (wrapping-add-i64 o1 o2) vsum) in
+    loop-csr-and-vec (wrapping-sub-i64 i 1) (wrapping-add-i64 acc step)
+
+main: Int
+main =
+  -- r1 = 15, r2 = 7, o1 = 7, o2 = 3, vsum = 10 -> 42 per iter -> 2000 * 42 = 84000
+  let total = loop-csr-and-vec 2000 0 in
+  if total == 84000 then 42 else 1

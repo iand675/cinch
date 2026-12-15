@@ -1,0 +1,14 @@
+
+import data/generic
+import text/json/aeson
+import Models
+
+main: Int
+main =
+  let p = Point { coord-x = 3, coord-y = 4 } in
+  let s = Rect p (Point { coord-x = 10, coord-y = 20 }) in
+  if datatype-module (Proxy: Proxy Point) /= "Models" then 1
+  else if encode-string p /= "{\"coord_x\":3,\"coord_y\":4}" then 2
+  else case (either-decode (encode s): Result String Shape) of
+    Err _ -> 3
+    Ok s2 -> if s == s2 then 0 else 4

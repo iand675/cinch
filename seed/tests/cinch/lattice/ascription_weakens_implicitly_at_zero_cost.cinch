@@ -1,0 +1,10 @@
+{{SIZED_ASCII_PRELUDE}}
+  down: SizedAscii -> Int
+  down s =
+    let a = s: refined (Ascii) (List Char) in
+    0
+
+  main: Int
+  main = case to-sized-ascii (chars 150) of
+    None -> 1
+    Some s -> down s

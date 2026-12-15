@@ -1,0 +1,6 @@
+{{common_preamble}}
+apply-scope: (forall r. Runtime r => (Unit -> [IO r] Int) -> [IO r] Int) -> [IO s] Int
+apply-scope sc = sc (\() -> with-background (spin ()) 0)
+
+main: [IO r] Int
+main = apply-scope withScope

@@ -1,0 +1,30 @@
+
+prim bad-scope: U64 -> [IO] U64
+  unsafe llvm {
+    %p = inttoptr i64 %0 to ptr
+    %v = load atomic i64, ptr %p syncscope("") seq_cst, align 8
+    ret i64 %v
+  }
+prim bad-rmw: U64 -> [IO] U64
+  unsafe llvm {
+    %p = inttoptr i64 %0 to ptr
+    %v = atomicrmw bogusop ptr %p, i64 1 seq_cst, align 4
+    ret i64 %v
+  }
+prim bad-cas-align: U64 -> [IO] U64
+  unsafe llvm {
+    %p = inttoptr i64 %0 to ptr
+    %r = cmpxchg ptr %p, i64 0, i64 1 seq_cst seq_cst, align 4
+    ret i64 0
+  }
+prim bad-pure-volatile: U64 -> U64
+  unsafe llvm {
+    %p = inttoptr i64 %0 to ptr
+    %v = load volatile i64, ptr %p, align 8
+    ret i64 %v
+  }
+prim bad-sys-mem: U64 -> [IO] U64
+  unsafe llvm {
+    %r = call i64 asm sideeffect "syscall", "={rax},{rdi},~{rcx},~{r11}"(i64 %0)
+    ret i64 %r
+  }

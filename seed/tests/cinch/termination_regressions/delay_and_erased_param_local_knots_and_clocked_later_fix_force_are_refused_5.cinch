@@ -1,0 +1,10 @@
+
+main: Int
+main =
+  letrec
+    r: (Int, Unit -> Int)
+    r = (0, \() ->
+      let th = delay (\() -> case r of (_, f) -> f)
+      in let f = force th
+      in f ())
+  in case r of (_, f) -> f ()

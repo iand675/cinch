@@ -1,0 +1,21 @@
+
+import data/mutable (run-mut)
+import data/mutable/array
+
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+ok: Unit -> Unit
+ok _ = ()
+
+use-mut: forall r. [Mut r] Unit
+use-mut =
+  let a = mut-array-new 2 ok in
+  let _ = mut-array-set a 0 (\() -> spin ()) in
+  case mut-array-get a 0 of
+    Some f -> f ()
+    None -> ()
+
+main: [IO r] Int
+main = with-background (run-mut use-mut) 0

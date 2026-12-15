@@ -1,0 +1,4 @@
+
+foreign import ccall "cinch.prim.addInt" f: Int -> Int -> Int
+main: Int
+main = 0

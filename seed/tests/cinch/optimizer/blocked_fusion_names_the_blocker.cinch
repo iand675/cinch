@@ -1,0 +1,14 @@
+
+step3: Nat -> Step Nat Nat
+step3 k = case k of
+  0 -> Yield 3 1
+  1 -> Yield 5 2
+  _ -> Done
+
+mem: Nat -> Nat
+mem x = let ~y = nat-add x x in copyOut (demand y)
+
+main: Int
+main =
+  let s = Producer step3 0 in
+  if prod-fold 0 nat-add (prod-map mem (prod-map mem s)) == 8 then 0 else 1

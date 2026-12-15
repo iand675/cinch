@@ -1,0 +1,68 @@
+import data/array/nd
+import data/core
+import data/nat
+import data/sing
+import data/string
+
+-- Ordinary user data type + pure functions (no type family boilerplate!).
+data Layout
+  | RowMajor: Layout
+  | ColMajor: Layout
+
+flip-layout: Layout -> Layout
+flip-layout l = case l of
+  RowMajor -> ColMajor
+  ColMajor -> RowMajor
+
+-- Multi-equation recursive functions promoted automatically!
+fact: Nat -> Nat
+fact 0 = 1
+fact n = n * fact (n - 1)
+
+add-nat: Nat -> Nat -> Nat
+add-nat a b = a + b
+
+label-pair: String -> String -> String
+label-pair a b = string-concat a b
+
+data Tagged (l: Layout) (name: String)
+  | MkTagged: Int -> Tagged l name
+
+-- Verify promoted functions work directly in types AND `using` obligations!
+check-facts:
+  (fact 5 == 120, dims-product (dims-append [2, 3] [4]) == 24, dims-rank [10, 20, 30] == 3) =>
+  Int -> Int
+check-facts x = x
+
+-- Symbolic arithmetic promotion: `add-nat m 0` reduces to `m` and `add-nat m 1` reduces to `m + 1`!
+check-sym-add: forall (m: Nat). (add-nat m 0 == m, add-nat m 1 == m + 1) => Sing m -> Nat
+check-sym-add s = from-sing s
+
+-- Symbolic partial list evaluation: `dims-append [2, 3] rest` reduces to `Cons 2 (Cons 3 rest)`!
+partial-append: forall (rest: List Nat).
+  NDView (dims-append [2, 3] rest) F32 -> NDView (Cons 2 (Cons 3 rest)) F32
+partial-append v = v
+
+-- Promoted ADT & String functions in types!
+flip-tagged: Tagged RowMajor (label-pair "img-" "batch") -> Tagged (flip-layout ColMajor) "img-batch"
+flip-tagged t = t
+
+-- Promoted shape algebra from `Data.Sing` directly indexing `NDView`!
+transpose-eq:
+  NDView (dims-transpose2 [2, 3, 4]) F32 -> NDView (dims-reverse [4, 2, 3]) F32
+transpose-eq v = v
+
+main: Int
+main =
+  let t = flip-tagged (MkTagged 7)
+      v = case t of
+            MkTagged n -> n
+      r1 = fact 5
+      r2 = dims-product (dims-append [2, 3] [4])
+      r3 = flip-layout RowMajor
+      ok-l = case r3 of
+        ColMajor -> True
+        RowMajor -> False
+  in if v == 7 && r1 == 120 && r2 == 24 && ok-l && check-sym-add (sing: Sing 5) == 5
+     then check-facts 0
+     else 1

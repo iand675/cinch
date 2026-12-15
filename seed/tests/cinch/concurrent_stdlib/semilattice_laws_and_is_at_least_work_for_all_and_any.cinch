@@ -1,0 +1,13 @@
+
+import algebra/semigroup
+import algebra/monoid
+import algebra/semilattice
+import data/bool
+
+main: Unit -> Int
+main u =
+  let a = is-at-least (Any False) (Any True) in
+  let b = is-at-least (Any True) (Any False) in
+  let c = is-at-least (All True) (All False) in
+  let d = is-at-least (All False) (All True) in
+  if a && (not b) && c && (not d) then 0 else 1

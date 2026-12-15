@@ -1,0 +1,239 @@
+
+import data/bool
+import data/bytes
+import data/machine
+import data/nat
+import data/string
+import engine/types
+import net/http/types
+import net/http/v1/parser
+import net/http/v1/conn
+import prim/atomic
+
+copy-bytes-to-dma: Bytes -> Nat -> I64 -> Nat -> [MVar] Unit
+copy-bytes-to-dma b i dst n =
+  if i >= n then ()
+  else if i < bytes-len b then
+    let _ = raw-store-u8 (wrapping-add-i64 dst (nat-to-i64 i)) (bytes-get-u8 b i) in
+    copy-bytes-to-dma b (i + 1) dst n
+  else ()
+
+copy-str-to-dma: String -> I64 -> [MVar] U32
+copy-str-to-dma s dst =
+  let b = string-to-bytes s in
+  let n = bytes-len b in
+  let _ = copy-bytes-to-dma b 0 dst n in
+  wrapping-i64-to-u32 (nat-to-i64 n)
+
+dma-eq-bytes: I64 -> U32 -> Bytes -> Nat -> Nat -> [MVar] Bool
+dma-eq-bytes base off b i n =
+  if i >= n then True
+  else if i < bytes-len b then
+    let got = raw-load-u8 (wrapping-add-i64 base (wrapping-add-i64 (u32-to-i64 off) (nat-to-i64 i))) in
+    let exp = bytes-get-u8 b i in
+    if eq-u8 got exp then dma-eq-bytes base off b (i + 1) n
+    else False
+  else False
+
+dma-eq-str: I64 -> U32 -> U32 -> String -> [MVar] Bool
+dma-eq-str base off len expected =
+  let b = string-to-bytes expected in
+  if u32-to-nat len /= bytes-len b then False
+  else dma-eq-bytes base off b 0 (bytes-len b)
+
+copy-dma-slice: I64 -> U32 -> I64 -> U32 -> U32 -> [MVar] Unit
+copy-dma-slice src soff dst doff rem =
+  if eq-u32 rem 0 then ()
+  else
+    let b = raw-load-u8 (wrapping-add-i64 src (u32-to-i64 soff)) in
+    let _ = raw-store-u8 (wrapping-add-i64 dst (u32-to-i64 doff)) b in
+    copy-dma-slice src (wrapping-add-u32 soff 1) dst (wrapping-add-u32 doff 1) (wrapping-sub-u32 rem 1)
+
+-- Drain all steps available up to `avail-end` from `rx-off`, appending body
+-- bytes into `body-out` at `body-pos`. Returns packed U64: `(body-pos << 32) | rx-off`.
+drain-avail: I64 -> I64 -> U32 -> U32 -> I64 -> I64 -> I64 -> U32 -> U32 -> [MVar] U64
+drain-avail conn-addr rx-base rx-off avail-end hdrs resp-out body-out body-pos budget =
+  if eq-u32 budget 0 then bit-or-u64 (wrapping-shl-u64 (u32-to-u64 body-pos) 32) (u32-to-u64 rx-off)
+  else
+    let ev = h1-client-conn-step-dma conn-addr rx-base rx-off avail-end hdrs 64 resp-out in
+    if eq-u8 ev.cev-kind h1c-ev-need-more then
+      bit-or-u64 (wrapping-shl-u64 (u32-to-u64 body-pos) 32) (u32-to-u64 rx-off)
+    else if eq-u8 ev.cev-kind h1c-ev-error || eq-u8 ev.cev-kind h1c-ev-closed || eq-u8 ev.cev-kind h1c-ev-upgraded then
+      bit-or-u64 (wrapping-shl-u64 (u32-to-u64 body-pos) 32) (u32-to-u64 (wrapping-add-u32 rx-off ev.cev-consumed))
+    else
+      let next-bpos = (
+        if eq-u8 ev.cev-kind h1c-ev-body-chunk && gt-u32 ev.cev-data-len 0 then
+          let _c = copy-dma-slice rx-base ev.cev-data-off body-out body-pos ev.cev-data-len in
+          wrapping-add-u32 body-pos ev.cev-data-len
+        else body-pos) in
+      let next-off = wrapping-add-u32 rx-off ev.cev-consumed in
+      if eq-u8 ev.cev-next-state h1c-state-complete then
+        bit-or-u64 (wrapping-shl-u64 (u32-to-u64 next-bpos) 32) (u32-to-u64 next-off)
+      else if eq-u32 ev.cev-consumed 0 then
+        bit-or-u64 (wrapping-shl-u64 (u32-to-u64 next-bpos) 32) (u32-to-u64 next-off)
+      else
+        drain-avail conn-addr rx-base next-off avail-end hdrs resp-out body-out next-bpos (wrapping-sub-u32 budget 1)
+
+-- Feed `rx-base[0..total-len)` strictly 1 byte at a time!
+feed-byte-by-byte: I64 -> I64 -> U32 -> U32 -> U32 -> I64 -> I64 -> I64 -> U32 -> [MVar] U64
+feed-byte-by-byte conn-addr rx-base rx-off avail-end total-len hdrs resp-out body-out body-pos =
+  if gt-u32 avail-end total-len then
+    bit-or-u64 (wrapping-shl-u64 (u32-to-u64 body-pos) 32) (u32-to-u64 rx-off)
+  else
+    let res = drain-avail conn-addr rx-base rx-off avail-end hdrs resp-out body-out body-pos 64 in
+    let next-off = wrapping-u64-to-u32 res in
+    let next-bpos = wrapping-u64-to-u32 (wrapping-shr-u64 res 32) in
+    feed-byte-by-byte conn-addr rx-base next-off (wrapping-add-u32 avail-end 1) total-len hdrs resp-out body-out next-bpos
+
+main: [IO, MVar] Int
+main =
+  let dma = engine-dma-alloc 32768 4096 in
+  if eq-u64 dma 0 then 99
+  else
+    let slab = wrapping-u64-to-i64 dma in
+    let rx = slab in
+    let body-out = wrapping-add-i64 slab 8192 in
+    let hdrs = wrapping-add-i64 slab 16384 in
+    let conn-addr = wrapping-add-i64 slab 20480 in
+    let resp-slot = wrapping-add-i64 slab 20608 in
+
+    -- === Test 1: Multi-1xx chain (100 Continue + 103 Early Hints + 200 OK fixed body) byte-by-byte ===
+    let _i1 = h1-client-conn-slot-init conn-addr 8 4096 in
+    let _b1 = h1-client-conn-store-dma conn-addr (h1-client-conn-begin-request (h1-client-conn-load-dma conn-addr) False) in
+    let w1 = "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 103 Early Hints\r\nLink: </app.css>; rel=preload\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\nhello world" in
+    let n1 = copy-str-to-dma w1 rx in
+    let r1 = feed-byte-by-byte conn-addr rx 0 1 n1 hdrs resp-slot body-out 0 in
+    let cons1 = wrapping-u64-to-u32 r1 in
+    let blen1 = wrapping-u64-to-u32 (wrapping-shr-u64 r1 32) in
+    let c1 = h1-client-conn-load-dma conn-addr in
+    let t1-ok = (
+      eq-u32 cons1 n1
+        && eq-u32 blen1 11
+        && dma-eq-str body-out 0 blen1 "hello world"
+        && eq-u8 c1.cc-state h1c-state-complete
+        && eq-u8 c1.cc-interim-count 2
+        && eq-u16 c1.cc-last-status 200
+        && eq-u32 c1.cc-requests-completed 1
+        && h1-client-conn-can-reuse c1) in
+
+    -- === Test 2: Reuse the exact same keep-alive connection for a chunked + trailers response byte-by-byte! ===
+    let c2-idle = h1-client-conn-reset-for-reuse c1 in
+    let _b2 = h1-client-conn-store-dma conn-addr (h1-client-conn-begin-request c2-idle False) in
+    let w2 = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n6;ext=1\r\n world\r\n0\r\nX-Checksum: ok\r\n\r\n" in
+    let n2 = copy-str-to-dma w2 rx in
+    let r2 = feed-byte-by-byte conn-addr rx 0 1 n2 hdrs resp-slot body-out 0 in
+    let cons2 = wrapping-u64-to-u32 r2 in
+    let blen2 = wrapping-u64-to-u32 (wrapping-shr-u64 r2 32) in
+    let c2 = h1-client-conn-load-dma conn-addr in
+    let t2-ok = (
+      eq-u8 c2-idle.cc-state h1c-state-idle
+        && eq-u32 cons2 n2
+        && eq-u32 blen2 11
+        && dma-eq-str body-out 0 blen2 "hello world"
+        && eq-u8 c2.cc-state h1c-state-complete
+        && eq-u32 c2.cc-requests-completed 2
+        && h1-client-conn-can-reuse c2) in
+
+    -- === Test 3: Reuse same connection for HEAD response with Content-Length: 5000 (bodyless!) ===
+    let c3-idle = h1-client-conn-reset-for-reuse c2 in
+    let _b3 = h1-client-conn-store-dma conn-addr (h1-client-conn-begin-request c3-idle True) in
+    let w3 = "HTTP/1.1 200 OK\r\nContent-Length: 5000\r\n\r\n" in
+    let n3 = copy-str-to-dma w3 rx in
+    let ev3 = h1-client-conn-step-dma conn-addr rx 0 n3 hdrs 64 resp-slot in
+    let c3 = h1-client-conn-load-dma conn-addr in
+    let t3-ok = (
+      eq-u8 ev3.cev-kind h1c-ev-response-head
+        && eq-u8 ev3.cev-next-state h1c-state-complete
+        && eq-u32 ev3.cev-consumed n3
+        && eq-u32 c3.cc-requests-completed 3
+        && h1-client-conn-can-reuse c3) in
+
+    -- === Test 4: Infinite-1xx DoS protection (cap = 2, 3rd 100 Continue MUST trigger ProtocolError!) ===
+    let _i4 = h1-client-conn-slot-init conn-addr 2 4096 in
+    let _b4 = h1-client-conn-store-dma conn-addr (h1-client-conn-begin-request (h1-client-conn-load-dma conn-addr) False) in
+    let w4 = "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 100 Continue\r\n\r\n" in
+    let n4 = copy-str-to-dma w4 rx in
+    let _r4 = drain-avail conn-addr rx 0 n4 hdrs resp-slot body-out 0 16 in
+    let c4 = h1-client-conn-load-dma conn-addr in
+    let t4-ok = (
+      eq-u8 c4.cc-state h1c-state-protocol-error
+        && eq-u8 c4.cc-last-err h1c-err-too-many-interim
+        && not (h1-client-conn-can-reuse c4)) in
+
+    -- === Test 5: 101 Switching Protocols -> ClientUpgraded (NOT reusable!) ===
+    let _i5 = h1-client-conn-slot-init conn-addr 8 4096 in
+    let _b5 = h1-client-conn-store-dma conn-addr (h1-client-conn-begin-request (h1-client-conn-load-dma conn-addr) False) in
+    let w5 = "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n" in
+    let n5 = copy-str-to-dma w5 rx in
+    let ev5 = h1-client-conn-step-dma conn-addr rx 0 n5 hdrs 64 resp-slot in
+    let c5 = h1-client-conn-load-dma conn-addr in
+    let t5-ok = (
+      eq-u8 ev5.cev-kind h1c-ev-upgraded
+        && eq-u8 c5.cc-state h1c-state-upgraded
+        && eq-u32 ev5.cev-consumed n5
+        && not (h1-client-conn-can-reuse c5)) in
+
+    -- === Test 6: Close-delimited EOF body byte-by-byte -> finishes on on-eof, can-reuse MUST be False! ===
+    let _i6 = h1-client-conn-slot-init conn-addr 8 4096 in
+    let _b6 = h1-client-conn-store-dma conn-addr (h1-client-conn-begin-request (h1-client-conn-load-dma conn-addr) False) in
+    let w6 = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\neof-body-data" in
+    let n6 = copy-str-to-dma w6 rx in
+    let r6 = feed-byte-by-byte conn-addr rx 0 1 n6 hdrs resp-slot body-out 0 in
+    let blen6 = wrapping-u64-to-u32 (wrapping-shr-u64 r6 32) in
+    let c6-mid = h1-client-conn-load-dma conn-addr in
+    let c6-end = h1-client-conn-on-eof c6-mid in
+    let t6-ok = (
+      eq-u8 c6-mid.cc-state h1c-state-reading-eof-body
+        && eq-u32 blen6 13
+        && dma-eq-str body-out 0 blen6 "eof-body-data"
+        && eq-u8 c6-end.cc-state h1c-state-complete
+        && not (h1-client-conn-can-reuse c6-end)) in
+
+    -- === Test 7: Connection: close, HTTP/1.0 default, mid-body EOF truncation, & max-body-bytes cap ===
+    -- 7a: Connection: close -> Complete, can-reuse == False
+    let _i7a = h1-client-conn-slot-init conn-addr 8 4096 in
+    let _b7a = h1-client-conn-store-dma conn-addr (h1-client-conn-begin-request (h1-client-conn-load-dma conn-addr) False) in
+    let n7a = copy-str-to-dma "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 2\r\n\r\nhi" rx in
+    let _r7a = drain-avail conn-addr rx 0 n7a hdrs resp-slot body-out 0 16 in
+    let c7a = h1-client-conn-load-dma conn-addr in
+    let c7a-rst = h1-client-conn-reset-for-reuse c7a in
+    -- 7b: HTTP/1.0 default -> Complete, can-reuse == False
+    let _i7b = h1-client-conn-slot-init conn-addr 8 4096 in
+    let _b7b = h1-client-conn-store-dma conn-addr (h1-client-conn-begin-request (h1-client-conn-load-dma conn-addr) False) in
+    let n7b = copy-str-to-dma "HTTP/1.0 200 OK\r\nContent-Length: 2\r\n\r\nhi" rx in
+    let _r7b = drain-avail conn-addr rx 0 n7b hdrs resp-slot body-out 0 16 in
+    let c7b = h1-client-conn-load-dma conn-addr in
+    -- 7c: Mid-body EOF truncation -> ProtocolError, can-reuse == False
+    let _i7c = h1-client-conn-slot-init conn-addr 8 4096 in
+    let _b7c = h1-client-conn-store-dma conn-addr (h1-client-conn-begin-request (h1-client-conn-load-dma conn-addr) False) in
+    let n7c = copy-str-to-dma "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nshort" rx in
+    let _r7c = drain-avail conn-addr rx 0 n7c hdrs resp-slot body-out 0 16 in
+    let c7c = h1-client-conn-on-eof (h1-client-conn-load-dma conn-addr) in
+    -- 7d: max-body-bytes cap exceeded (cap = 10, fixed CL = 11) -> ProtocolError
+    let _i7d = h1-client-conn-slot-init conn-addr 8 10 in
+    let _b7d = h1-client-conn-store-dma conn-addr (h1-client-conn-begin-request (h1-client-conn-load-dma conn-addr) False) in
+    let n7d = copy-str-to-dma "HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\nhello world" rx in
+    let _r7d = drain-avail conn-addr rx 0 n7d hdrs resp-slot body-out 0 16 in
+    let c7d = h1-client-conn-load-dma conn-addr in
+    -- 7e: max-body-bytes cap exceeded on chunked body (cap = 8, chunk = 10) -> ProtocolError
+    let _i7e = h1-client-conn-slot-init conn-addr 8 8 in
+    let _b7e = h1-client-conn-store-dma conn-addr (h1-client-conn-begin-request (h1-client-conn-load-dma conn-addr) False) in
+    let n7e = copy-str-to-dma "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\na\r\n0123456789\r\n0\r\n\r\n" rx in
+    let _r7e = drain-avail conn-addr rx 0 n7e hdrs resp-slot body-out 0 16 in
+    let c7e = h1-client-conn-load-dma conn-addr in
+    let t7-ok = (
+      eq-u8 c7a.cc-state h1c-state-complete && not (h1-client-conn-can-reuse c7a) && eq-u8 c7a-rst.cc-state h1c-state-closing
+        && eq-u8 c7b.cc-state h1c-state-complete && not (h1-client-conn-can-reuse c7b)
+        && eq-u8 c7c.cc-state h1c-state-protocol-error && eq-u8 c7c.cc-last-err h1c-err-unexpected-eof && not (h1-client-conn-can-reuse c7c)
+        && eq-u8 c7d.cc-state h1c-state-protocol-error && eq-u8 c7d.cc-last-err h1c-err-body-too-large
+        && eq-u8 c7e.cc-state h1c-state-protocol-error && eq-u8 c7e.cc-last-err h1c-err-body-too-large) in
+
+    let _free = engine-dma-free dma 32768 in
+    if not t1-ok then 1
+    else if not t2-ok then 2
+    else if not t3-ok then 3
+    else if not t4-ok then 4
+    else if not t5-ok then 5
+    else if not t6-ok then 6
+    else if not t7-ok then 7
+    else 0

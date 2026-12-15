@@ -1,0 +1,13 @@
+
+  main: Int
+  main =
+    let src = "base: &b\n  x: 1\n  y: 2\nfirst: *b\nsecond: *b\npair: [*b, *b]\n" in
+    let r = yaml-parse src in
+    let bj = JObj "x" (JNum 1) (JObj "y" (JNum 2) JObjEnd) in
+    let c1 = if field-is "first" bj r then 0 else 1 in
+    let c2 = if field-is "second" bj r then 0 else 2 in
+    let c3 = if fields-equal "first" "second" r then 0 else 4 in
+    let c4 = if fields-equal "base" "first" r then 0 else 8 in
+    let c5 = if field-is "pair" (arr (Cons bj (Cons bj Nil))) r then 0 else 16 in
+    let c6 = if round-trips r then 0 else 32 in
+    c1 + c2 + c3 + c4 + c5 + c6

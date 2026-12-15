@@ -1,0 +1,25 @@
+
+import data/bool
+import data/machine
+import engine/timer
+import engine/types
+import net/http/types
+import net/http/v1/parser
+import net/http/v1/conn
+
+#[no-alloc]
+audit-hot-path: I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> CoarseClockCache -> [MVar] U32
+audit-hot-path conn-addr rx-base hdrs-out req-out tx-base iov-base clk =
+  let _init = h1-conn-slot-init conn-addr 16 in
+  let rv = h1-parse-request-dma rx-base 0 64 0 hdrs-out in
+  let _cs = h1-parse-chunk-size rx-base 0 16 in
+  let _cc = h1-parse-chunk-crlf rx-base 0 2 in
+  let _tr = h1-parse-trailers rx-base 0 2 8 in
+  let ev = h1-conn-step-dma conn-addr rx-base 0 64 0 hdrs-out req-out in
+  let _c0 = h1-conn-on-response-sent (h1-conn-on-head (h1-conn-init 8) rv) in
+  let n = h1-serialize-response-dma tx-base 0 1024 (status-ok ()) clk (eq-u32 0 0) 0 0 0 0 in
+  let niov = h1-build-response-iovec iov-base 0 tx-base n 0 0 in
+  wrapping-add-u32 ev.ev-consumed niov
+
+main: Int
+main = 0

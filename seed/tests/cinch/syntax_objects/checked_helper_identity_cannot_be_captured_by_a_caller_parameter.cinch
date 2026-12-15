@@ -1,0 +1,12 @@
+module Library
+  export wrap
+  helper: Int
+  helper = 2
+  macro wrap: Syntax -> Code Int
+  macro wrap value = [| helper + $(value) |]
+module main
+  import stage Library
+  call: Int -> Int
+  call helper = wrap!(helper)
+  main: Int
+  main = call 40

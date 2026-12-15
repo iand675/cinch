@@ -1,0 +1,3 @@
+
+  probe: forall region. Mut region Nat -> Nat
+  probe m = if copyOut m < 5 then small (copyOut m) else 0

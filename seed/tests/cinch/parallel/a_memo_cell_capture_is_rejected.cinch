@@ -1,0 +1,10 @@
+
+import data/array
+import data/bytes
+
+bad: Unit -> Int
+bad u = let ~y = bytes-len (bytes-new 2) in case parBoth (\() -> copyOut (demand y)) (\() -> 1) of
+  (a, b) -> 0
+
+main: Int
+main = 0

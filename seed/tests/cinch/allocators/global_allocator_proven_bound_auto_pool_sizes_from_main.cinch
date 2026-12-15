@@ -1,0 +1,16 @@
+#[global-allocator("pool")]
+  #[alloc("bounded(2)")]
+  make-pair: Int -> List Int
+  make-pair x = Cons x (Cons (x + 1) Nil)
+
+  #[no-alloc]
+  sum-list: List Int -> Int
+  sum-list xs = case xs of
+    Nil -> 0
+    Cons h t -> h + sum-list t
+
+  #[alloc("bounded(3)")]
+  main: Int
+  main =
+    let xs = make-pair 20 in
+    sum-list xs + 1

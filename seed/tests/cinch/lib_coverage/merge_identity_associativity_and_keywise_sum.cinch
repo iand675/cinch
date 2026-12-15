@@ -1,0 +1,16 @@
+
+  main: Int
+  main =
+    let e = coverage-new in
+    let p = coverage-hit "a" (coverage-hit "b" e) in
+    let q = coverage-hit "c" (coverage-hit "b" (coverage-hit "b" e)) in
+    let r = coverage-hit "a" e in
+    let k1 = if same (coverage-counts (coverage-merge e p)) (coverage-counts p) then 0 else 1 in
+    let k2 = if same (coverage-counts (coverage-merge p e)) (coverage-counts p) then 0 else 2 in
+    let k3 = if same (coverage-counts (coverage-merge e e)) Nil then 0 else 4 in
+    let k4 = if same (coverage-counts (coverage-merge (coverage-merge p q) r)) (coverage-counts (coverage-merge p (coverage-merge q r))) then 0 else 8 in
+    let k5 = if same (coverage-counts (coverage-merge p q)) (Cons ("a", 1) (Cons ("b", 3) (Cons ("c", 1) Nil))) then 0 else 16 in
+    let k6 = if same (coverage-counts (coverage-merge p q)) (coverage-counts (coverage-merge q p)) then 0 else 32 in
+    let k7 = if same (coverage-counts (coverage-merge p p)) (Cons ("a", 2) (Cons ("b", 2) Nil)) then 0 else 64 in
+    let k8 = if coverage-total (coverage-merge p q) == 5 then 0 else 128 in
+    k1 + k2 + k3 + k4 + k5 + k6 + k7 + k8

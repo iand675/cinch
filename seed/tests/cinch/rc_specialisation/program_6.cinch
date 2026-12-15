@@ -1,0 +1,13 @@
+
+import data/list
+
+step: List Int -> List Int
+step xs = case xs of
+  Nil -> Nil
+  Cons h t -> if h > 0 then Cons h t else Nil
+
+spin: Int -> Int -> Int
+spin n k = if n == 0 then 0 else spin (n - 1) (length (step (Cons k Nil)))
+
+main: Int
+main = if spin 3 0 == 0 then 0 else 1

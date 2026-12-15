@@ -329,21 +329,7 @@ fn body_owners_keep_longest_dot_boundary_prefixes_for_utf8_identities() {
         "same (body-node-owner index (string-concat {} suffix)) {} && same (body-node-owner reversed (string-concat {} suffix)) {}",
         quote(identity), quote(owner), quote(identity), quote(owner),
     )).collect::<Vec<_>>().join(" &&\n          ");
-    let program = format!(r#"import cinch/load
-import data/path (path-from-string)
-import effect/fs (fs-read)
-same: String -> String -> Bool
-same a b = string-compare a b == 0
-main: [IO r] Int
-main = case fs-read (path-from-string "nonce.txt") of
-  Err error -> 90
-  Ok input -> case load-interface-set [{interfaces}] of
-    Err error -> 91
-    Ok loaded -> let index = index-interfaces loaded in
-      let reversed = index-interfaces (reverse loaded) in
-      let suffix = string-repeat (bytes-len input) "λ" in
-      if {checks} then 0 else 1
-"#);
+    let program = common::cinch_corpus::fill(&common::cinch_corpus::source("bootstrap_load", "body_owners_keep_longest_dot_boundary_prefixes_for_utf8_identities"), &[("interfaces", &(interfaces).to_string()), ("checks", &(checks).to_string())]);
     // Expose the private lookup and the index that feeds it only in this
     // test's owned module copy. Production exports and admission paths
     // retain their existing boundary.
@@ -387,29 +373,7 @@ fn the_body_loader_prunes_stale_importers_and_keeps_dependency_order() {
     };
     let stale = documents(&[&leaf, &middle, &independent, &root, &stale]);
     let ordered = documents(&[&child, &root, &independent]);
-    let main = format!(r#"import cinch/interface (iface-parse)
-import cinch/load (LoadedInterface, InterfaceSet, load-checked-body-interface-set-from-documents)
-import cinch/document (Json)
-documents: List (String, String, String) -> Option (List (String, String, Json))
-documents rows = case rows of
-  Nil -> Some Nil
-  Cons (name, hash, source) rest -> case (iface-parse (string-to-bytes source), documents rest) of
-    (Some doc, Some more) -> Some (Cons (name, hash, doc) more)
-    other -> None
-same-modules: List String -> List String -> Bool
-same-modules actual expected = case (actual, expected) of
-  (Nil, Nil) -> True
-  (Cons a rest, Cons b more) -> string-compare a b == 0 && same-modules rest more
-  other -> False
-admits: List (String, String, String) -> List String -> Bool
-admits rows expected = case documents rows of
-  None -> False
-  Some docs -> case load-checked-body-interface-set-from-documents docs of
-    Err error -> False
-    Ok checked -> same-modules (map (\i -> (i: LoadedInterface).name) checked.set-members) expected
-main: Int
-main = if admits [{stale}] ["Independent", "Root"] && admits [{ordered}] ["Root", "Child", "Independent"] then 0 else 1
-"#);
+    let main = common::cinch_corpus::fill(&common::cinch_corpus::source("bootstrap_load", "the_body_loader_prunes_stale_importers_and_keeps_dependency_order"), &[("stale", &(stale).to_string()), ("ordered", &(ordered).to_string())]);
     let dir = common::project("stale_body_closure", &[
         ("cinch/ast.cinch", include_str!("../../compiler/cinch/ast.cinch")),
         ("cinch/report.cinch", include_str!("../../compiler/cinch/report.cinch")),

@@ -1,0 +1,11 @@
+inc2: I64 -> I64
+inc2 x = wrapping-add-i64 x 2
+
+#[inline(never)]
+repeat-apply: (I64 -> I64) -> I64 -> I64 -> I64
+repeat-apply f n acc =
+  if n == 0 then acc
+  else repeat-apply f (wrapping-sub-i64 n 1) (f acc)
+
+main: Int
+main = int-from-i64 (repeat-apply inc2 21 0)

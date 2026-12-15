@@ -1,0 +1,5 @@
+
+take-u8: U8 -> Int
+take-u8 _ = 0
+main: Int
+main = let x = 300 in take-u8 x

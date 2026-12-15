@@ -1,0 +1,3 @@
+
+  probe: forall view changed. Ref view Nat -> Mut changed Nat -> Nat
+  probe r m = if copyOut r < 5 then (let u = refSet m 9 in small (copyOut r)) else 0

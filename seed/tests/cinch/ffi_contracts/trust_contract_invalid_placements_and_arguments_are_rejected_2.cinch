@@ -1,0 +1,4 @@
+
+#[trust-contract]
+data Foo
+  | MkFoo: Foo

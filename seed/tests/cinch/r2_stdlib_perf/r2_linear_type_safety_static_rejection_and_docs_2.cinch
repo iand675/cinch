@@ -1,0 +1,8 @@
+import data/bytes
+import data/result
+
+bad-drop: Bool -> Bytes %1 -> Result Nat Bytes
+bad-drop ok b = if ok then Ok b else Err 1
+
+main: Int
+main = 0

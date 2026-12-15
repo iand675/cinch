@@ -1,0 +1,235 @@
+
+import data/bool
+import data/list
+import data/machine
+import data/nat
+import data/option
+import data/result
+import effect/test/property
+import engine/types
+import net/http/v2/frame
+import net/http/v2/stream
+import net/http/v2/conn
+import net/http/v2/spec
+import prim/atomic
+
+-- Pure generators for Effect.Test.Property M7 machine verification
+gen-fin2-with: Fin 2 -> Fin 2 -> Gen (Fin 2)
+gen-fin2-with f0 f1 = gen-one-of [gen-pure f0, gen-pure f1]
+
+gen-fault-kind: Gen FaultKind
+gen-fault-kind = gen-one-of [
+  gen-pure FaultContInterleave,
+  gen-pure FaultClosedReopen,
+  gen-pure FaultWindowOverflow
+]
+
+h2-actions-with: Fin 2 -> Fin 2 -> List (StepAction H2ModelState)
+h2-actions-with f0 f1 =
+  let g2 = gen-fin2-with f0 f1 in [
+    step-action "preface" h2-step-preface,
+    step-action-gen "open-direct" g2 (\sid s -> h2-step-open-stream sid OpenDirect s),
+    step-action-gen "open-cont" g2 (\sid s -> h2-step-open-stream sid OpenWithCont s),
+    step-action "continuation" h2-step-continuation,
+    step-action-gen "recv-end-stream" g2 h2-step-recv-end-stream,
+    step-action "window-update" h2-step-window-update,
+    step-action-gen "send-response" g2 h2-step-send-response,
+    step-action-gen "rst-stream" g2 h2-step-rst-stream,
+    step-action-gen "fault" gen-fault-kind h2-step-fault,
+    step-action "close" h2-step-close
+  ]
+
+-- Write a valid 1-byte or 3-byte HPACK GET header frame
+write-hdr-frame: I64 -> U32 -> U8 -> U32 -> [MVar] U32
+write-hdr-frame rx sid flags len =
+  let p = h2-frame-write-header-dma rx 0 256 (H2FrameHeader len h2-frame-headers flags 0 sid) in
+  let _ = raw-store-u8 (wrapping-add-i64 rx (u32-to-i64 p)) 0x82 in
+  let _ = if ge-u32 len 2 then raw-store-u8 (wrapping-add-i64 rx (u32-to-i64 (wrapping-add-u32 p 1))) 0x86 else () in
+  let _ = if ge-u32 len 3 then raw-store-u8 (wrapping-add-i64 rx (u32-to-i64 (wrapping-add-u32 p 2))) 0x84 else () in
+  wrapping-add-u32 p len
+
+-- Map M7 model stream index (0 -> sid 1, 1 -> sid 3)
+model-sid: Nat -> U32
+model-sid idx = if idx == 0 then 1 else 3
+
+-- Verify concrete H2Conn matches M7 H2ModelState on every step
+conn-matches-model: H2Conn -> H2ModelState -> [MVar] Bool
+conn-matches-model conn s =
+  let st = h2-conn-streams conn in
+  let cs = h2-conn-state conn in
+  let phase-ok = (
+    case s.conn-phase of
+      MPreface -> eq-u8 cs h2-conn-preface
+      MOpen -> eq-u8 cs h2-conn-open
+      MGoAway -> eq-u8 cs h2-conn-goaway
+      MClosed -> True) in
+  let lock-ok = (
+    if s.cont-lock == 0 then eq-u32 (h2-conn-cont-stream-id conn) 0
+    else if s.cont-lock == 1 then eq-u32 (h2-conn-cont-stream-id conn) 1
+    else eq-u32 (h2-conn-cont-stream-id conn) 3) in
+  let s1-active = h2-ms-eq s.s1 MSHeadersCont || h2-ms-eq s.s1 MSOpen || h2-ms-eq s.s1 MSHalfClosedRemote in
+  let s2-active = h2-ms-eq s.s2 MSHeadersCont || h2-ms-eq s.s2 MSOpen || h2-ms-eq s.s2 MSHalfClosedRemote in
+  let exp-active = (if s1-active then 1 else 0) + (if s2-active then 1 else 0) in
+  let act-ok = (
+    if h2-mphase-eq s.conn-phase MClosed || h2-mphase-eq s.conn-phase MGoAway then True
+    else u32-to-nat (h2-stream-table-active-count st) == exp-active) in
+  let rst-ok = u32-to-nat (h2-conn-rst-count conn) == s.rst-count in
+  h2-safety-ok s && phase-ok && lock-ok && act-ok && rst-ok
+
+-- Execute one differential step (op in 0..10) against BOTH M7 model & real DMA H2Conn!
+diff-step: Fin 2 -> Fin 2 -> H2Conn -> I64 -> I64 -> I64 -> Nat -> H2ModelState -> [MVar] H2ModelState
+diff-step f0 f1 conn rx tx body op s =
+  if op == 0 then
+    case h2-step-preface s of
+      None -> s
+      Some s1 ->
+        let n = h2-preface-write-dma rx 0 256 in
+        let _ = h2-conn-feed conn rx 0 n tx 0 256 in
+        s1
+  else if op == 1 || op == 2 then
+    let fsid = if op == 1 then f0 else f1 in
+    let sid = if op == 1 then 1 else 3 in
+    case h2-step-open-stream fsid OpenDirect s of
+      None -> s
+      Some s1 ->
+        let n = write-hdr-frame rx sid h2-flag-end-headers 3 in
+        let _ = h2-conn-feed conn rx 0 n tx 0 256 in
+        s1
+  else if op == 3 || op == 4 then
+    let fsid = if op == 3 then f0 else f1 in
+    let sid = if op == 3 then 1 else 3 in
+    case h2-step-open-stream fsid OpenWithCont s of
+      None -> s
+      Some s1 ->
+        let n = write-hdr-frame rx sid h2-flag-none 1 in
+        let _ = h2-conn-feed conn rx 0 n tx 0 256 in
+        s1
+  else if op == 5 then
+    case h2-step-continuation s of
+      None -> s
+      Some s1 ->
+        let sid = if s.cont-lock == 1 then 1 else 3 in
+        let p = h2-frame-write-header-dma rx 0 256 (H2FrameHeader 2 h2-frame-continuation h2-flag-end-headers 0 sid) in
+        let _ = raw-store-u8 (wrapping-add-i64 rx (u32-to-i64 p)) 0x86 in
+        let _ = raw-store-u8 (wrapping-add-i64 rx (u32-to-i64 (wrapping-add-u32 p 1))) 0x84 in
+        let _ = h2-conn-feed conn rx 0 (wrapping-add-u32 p 2) tx 0 256 in
+        s1
+  else if op == 6 then
+    let fsid = if h2-ms-eq s.s1 MSOpen then f0 else f1 in
+    let sid = if h2-ms-eq s.s1 MSOpen then 1 else 3 in
+    case h2-step-recv-end-stream fsid s of
+      None -> s
+      Some s1 ->
+        let n = h2-frame-write-header-dma rx 0 256 (H2FrameHeader 0 h2-frame-data h2-flag-end-stream 0 sid) in
+        let _ = h2-conn-feed conn rx 0 n tx 0 256 in
+        s1
+  else if op == 7 then
+    case h2-step-window-update s of
+      None -> s
+      Some s1 ->
+        let n = h2-write-window-update-dma rx 0 256 0 1024 in
+        let _ = h2-conn-feed conn rx 0 n tx 0 256 in
+        s1
+  else if op == 8 then
+    let fsid = if h2-ms-eq s.s1 MSOpen || h2-ms-eq s.s1 MSHalfClosedRemote then f0 else f1 in
+    let sid = if h2-ms-eq s.s1 MSOpen || h2-ms-eq s.s1 MSHalfClosedRemote then 1 else 3 in
+    case h2-step-send-response fsid s of
+      None -> s
+      Some s1 ->
+        -- Close cleanly: if stream was still MSOpen, send END_STREAM first on wire so server closes slot on response
+        let _ = (
+          if (sid == 1 && h2-ms-eq s.s1 MSOpen) || (sid == 3 && h2-ms-eq s.s2 MSOpen) then
+            let dn = h2-frame-write-header-dma rx 0 256 (H2FrameHeader 0 h2-frame-data h2-flag-end-stream 0 sid) in
+            let _ = h2-conn-feed conn rx 0 dn tx 0 256 in
+            ()
+          else ()) in
+        let _ = h2-conn-send-response conn sid 200 body 4 tx 0 256 in
+        s1
+  else if op == 9 then
+    let fsid = if h2-ms-eq s.s1 MSOpen || h2-ms-eq s.s1 MSHalfClosedRemote then f0 else f1 in
+    let sid = if h2-ms-eq s.s1 MSOpen || h2-ms-eq s.s1 MSHalfClosedRemote then 1 else 3 in
+    case h2-step-rst-stream fsid s of
+      None -> s
+      Some s1 ->
+        let n = h2-write-rst-stream-dma rx 0 256 sid h2-err-cancel in
+        let _ = h2-conn-feed conn rx 0 n tx 0 256 in
+        s1
+  else if op == 10 then
+    -- Protocol faults: CONTINUATION interleave / closed-stream reopen / window overflow
+    if s.cont-lock /= 0 then
+      case h2-step-fault FaultContInterleave s of
+        None -> s
+        Some s1 ->
+          let n = h2-write-ping-dma rx 0 256 h2-flag-none body in
+          let _ = h2-conn-feed conn rx 0 n tx 0 256 in
+          s1
+    else if s.s1-closed-ever || s.s2-closed-ever then
+      case h2-step-fault FaultClosedReopen s of
+        None -> s
+        Some s1 ->
+          let bad-sid = if s.s1-closed-ever then 1 else 3 in
+          let n = write-hdr-frame rx bad-sid h2-flag-end-headers 3 in
+          let _ = h2-conn-feed conn rx 0 n tx 0 256 in
+          s1
+    else
+      case h2-step-fault FaultWindowOverflow s of
+        None -> s
+        Some s1 ->
+          let n = h2-write-window-update-dma rx 0 256 0 2147483647 in
+          let _ = h2-conn-feed conn rx 0 n tx 0 256 in
+          s1
+  else
+    case h2-step-close s of
+      None -> s
+      Some s1 -> s1
+
+run-diff-trace: Fin 2 -> Fin 2 -> H2Conn -> I64 -> I64 -> I64 -> U64 -> Nat -> H2ModelState -> [MVar] Bool
+run-diff-trace f0 f1 conn rx tx body rng steps s =
+  if not (conn-matches-model conn s) then False
+  else if steps == 0 then True
+  else
+    let rng1 = wrapping-add-u64 (wrapping-mul-u64 rng 6364136223846793005) 1442695040888963407 in
+    let op = u32-to-nat (wrapping-u64-to-u32 (rem-u64 (wrapping-shr-u64 rng1 33) 12)) in
+    let s1 = diff-step f0 f1 conn rx tx body op s in
+    run-diff-trace f0 f1 conn rx tx body rng1 (steps - 1) s1
+
+run-diff-trials: Fin 2 -> Fin 2 -> I64 -> I64 -> I64 -> U64 -> U64 -> [IO, MVar] Bool
+run-diff-trials f0 f1 rx tx body trial total =
+  if ge-u64 trial total then True
+  else
+    let conn = h2-conn-new h2-role-server 8 in
+    if not (h2-conn-valid conn) then False
+    else
+      let _ = h2-conn-set-flood-limits conn 1 64 in -- matches M7 rst-count >= 2 => GOAWAY!
+      let seed = wrapping-mul-u64 (wrapping-add-u64 trial 1) 0x9E3779B97F4A7C15 in
+      let ok = run-diff-trace f0 f1 conn rx tx body seed 20 h2-model-init in
+      let _ = h2-conn-destroy conn in
+      if ok then run-diff-trials f0 f1 rx tx body (wrapping-add-u64 trial 1) total
+      else False
+
+main: [IO, MVar] Int
+main =
+  case decide (0 < 2) of
+    No _ -> 90
+    Yes w0 -> case decide (1 < 2) of
+      No _ -> 91
+      Yes w1 ->
+        let f0 = Fin 0 w0 in
+        let f1 = Fin 1 w1 in
+        -- 1. 1,000-trial Effect.Test.Property machine check over M7 Http2Machine
+        let cfg = PropConfig 1000 256 60 (prop-seed 9113) in
+        let acts = h2-actions-with f0 f1 in
+        case prop-check-machine-with cfg 28 h2-model-init acts h2-safety-ok of
+          Err _ -> 1
+          Ok _ ->
+            -- 2. 1,000-trial differential torture test over real DMA H2Conn vs M7 oracle
+            let dma = engine-dma-alloc 8192 4096 in
+            if eq-u64 dma 0 then 2
+            else
+              let rx = wrapping-u64-to-i64 dma in
+              let tx = wrapping-add-i64 rx 4096 in
+              let body = wrapping-add-i64 tx 2048 in
+              let _ = raw-store-u32 body 0x41424344 in
+              let ok = run-diff-trials f0 f1 rx tx body 0 1000 in
+              let _ = engine-dma-free dma 8192 in
+              if ok then 0 else 3

@@ -1,0 +1,10 @@
+
+data Three
+  | Z: Three
+  | S: Three -> Three
+
+spec spin: Three -> Nat
+spin t = spin t
+
+main: Int
+main = 0

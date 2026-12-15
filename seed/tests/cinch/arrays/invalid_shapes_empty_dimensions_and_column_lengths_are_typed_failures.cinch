@@ -1,0 +1,18 @@
+
+  words: Array Int
+  words = array-replicate 6 42
+  empty: Array Int
+  empty = array-from-list []
+  main: Int
+  main = if is-none (tensor-reshape (array-from-list [2, 4]) words)
+    && is-none (tensor-reshape (array-from-list [9223372036854775807, 9223372036854775807]) words)
+    && is-none (array-set words 6 99)
+    && is-none (array-slice words 5 2)
+    && is-none (columnar-zip (columnar-column words) (columnar-column empty))
+    then case tensor-reshape (array-from-list [99999999999999999999999999, 0]) empty of
+      None -> 1
+      Some zero -> case tensor-reshape (array-from-list []) (array-replicate 1 (7: Int)) of
+        None -> 2
+        Some scalar -> if same (tensor-get scalar (array-from-list [])) 7
+          && is-none (tensor-get zero (array-from-list [0, 0])) then 0 else 3
+    else 4

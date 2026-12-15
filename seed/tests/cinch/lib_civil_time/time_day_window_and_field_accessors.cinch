@@ -1,0 +1,62 @@
+
+import data/machine
+import data/option
+import relation/eq
+import data/time/date (Date, date, min-date)
+import data/time/time-of-day as T
+import data/time/date-time as DT
+import text/time/iso (date-to-string)
+
+mk: I64 -> I64 -> I64 -> Date
+mk y mo d = case date y mo d of
+  None -> min-date
+  Some x -> x
+
+mk-dt: I64 -> I64 -> I64 -> I64 -> DT/DateTime
+mk-dt y mo d n = case T/from-nanos-of-day n of
+  None -> DT/from-date min-date
+  Some tod -> DT/datetime (mk y mo d) tod
+
+accepts: I64 -> Bool
+accepts n = case T/from-nanos-of-day n of
+  None -> False
+  Some _ -> True
+
+fields-at: I64 -> (I64, I64, I64, I64)
+fields-at n = case T/from-nanos-of-day n of
+  None -> (99, 99, 99, 99)
+  Some tod ->
+    let x = DT/datetime (mk 2024 2 29) tod in
+    (DT/hour x, DT/minute x, DT/second x, DT/subsec-nanosecond x)
+
+check-day-window: Int
+check-day-window =
+  if accepts 0 then
+    if accepts 86399999999999 then
+      if accepts 86400000000000 then 1 else 0
+    else 1
+  else 1
+
+check-midday-fields: Int
+check-midday-fields = case fields-at 45296123456789 of
+  (12, 34, 56, 123456789) -> 0
+  _ -> 2
+
+check-midnight-fields: Int
+check-midnight-fields = case fields-at 0 of
+  (0, 0, 0, 0) -> 0
+  _ -> 4
+
+check-day-end-fields: Int
+check-day-end-fields = case fields-at 86399999999999 of
+  (23, 59, 59, 999999999) -> 0
+  _ -> 8
+
+check-observations: Int
+check-observations =
+  if T/to-nanos-of-day (DT/time-part (mk-dt 2024 2 29 123)) == 123 then
+    if date-to-string (DT/date-part (mk-dt 2024 2 29 456)) == "2024-02-29" then 0 else 16
+  else 16
+
+main: Int
+main = check-day-window + check-midday-fields + check-midnight-fields + check-day-end-fields + check-observations

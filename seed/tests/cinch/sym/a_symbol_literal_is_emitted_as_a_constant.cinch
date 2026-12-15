@@ -1,0 +1,8 @@
+
+keep: Symbol -> Symbol
+keep s = s
+
+main: Int
+main = case keep 'foo of
+  'foo -> 0
+  _ -> 1

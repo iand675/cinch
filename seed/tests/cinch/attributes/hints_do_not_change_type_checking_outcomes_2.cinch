@@ -1,0 +1,8 @@
+
+#[inline(always)]
+f: Bool -> Nat
+f #[likely] True = 1
+f #[unlikely] False = 0
+
+main: Int
+main = if f True == 1 then 0 else 1

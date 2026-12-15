@@ -1,0 +1,55 @@
+import data/core
+import data/int
+import data/array
+import data/array/packed
+import data/array/compute
+import data/array/nd
+import data/machine
+import data/nat
+import data/bool
+import data/ad
+
+approx: F32 -> F32 -> F32 -> Bool
+approx a b tol = flt-f32 (abs-f32 (sub-f32 a b)) tol
+
+get-f32: Array F32 -> Nat -> F32
+get-f32 a i = case array-get a i of
+  Some v -> v
+  None -> 0.0
+
+-- Rank-polymorphic loss on a 2D view (Shape2 2 3):
+-- square every element, reduce along the last axis (2x3 -> 2), then dot with weights!
+nd-loss: NDView (Shape1 2) F32 -> NDView (Shape2 2 3) F32 -> F32
+nd-loss w v =
+  let sq = nd-map-f32 (\x -> mul-f32 x x) v
+      red = nd-reduce-last-f32 sq FloatExactTree
+  in nd-dot-f32 red w FloatExactTree
+
+main: Int
+main =
+  let s23 = SWDim 2 (SWDim 3 SWZ)
+      s2 = SWDim 2 SWZ
+      raw-x = array-from-f32s (Cons 1.0 (Cons 2.0 (Cons 3.0 (Cons 4.0 (Cons 5.0 (Cons 6.0 Nil))))))
+      raw-w = array-from-f32s (Cons 2.0 (Cons 3.0 Nil))
+      raw-dx = array-from-f32s (Cons 0.5 (Cons 1.0 (Cons (neg-f32 0.5) (Cons 0.25 (Cons 0.75 (Cons (neg-f32 1.0) Nil))))))
+  in case nd-from-array s23 raw-x of
+    None -> 2
+    Some vx -> case nd-from-array s2 raw-w of
+      None -> 3
+      Some vw -> case nd-from-array s23 raw-dx of
+        None -> 4
+        Some vdx ->
+          case value-and-grad-f32 (\m -> nd-loss vw m) vx of
+            (loss-v, gvx) -> case jvp2 (\m -> nd-loss vw m) vx vdx of
+              (loss-j, dloss-j) ->
+                let ga = nd-data gvx
+                    dloss-v = array-dot-f32 ga raw-dx 10
+                    ok-val = approx loss-v 259.0 0.001 && approx loss-j 259.0 0.001
+                    ok-adj = approx dloss-j dloss-v 0.005
+                    ok-grad = approx (get-f32 ga 0) 4.0 0.001
+                           && approx (get-f32 ga 1) 8.0 0.001
+                           && approx (get-f32 ga 2) 12.0 0.001
+                           && approx (get-f32 ga 3) 24.0 0.001
+                           && approx (get-f32 ga 4) 30.0 0.001
+                           && approx (get-f32 ga 5) 36.0 0.001
+                in if ok-val then (if ok-adj then (if ok-grad then 0 else 30) else 20) else 10

@@ -1,0 +1,12 @@
+data Alpha a
+  | MkAlpha: a -> Alpha a
+data Beta a
+  | MkBeta: a -> Beta a
+signature Fit a b
+  fits: a -> b -> Bool
+instance FitAlpha a: Fit (List a) (Alpha a)
+  fits x y = True
+instance FitBeta a: Fit (List a) (Beta a)
+  fits x y = True
+main: Int
+main = 0

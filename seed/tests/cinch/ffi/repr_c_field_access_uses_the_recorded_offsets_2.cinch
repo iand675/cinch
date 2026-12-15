@@ -1,0 +1,15 @@
+
+#[repr(C)]
+data CP = {
+  a: U8,
+  b: U32,
+
+}
+foreign import ccall "fix_read_cp" readCp: CP -> [Foreign Fix, IO] I64
+
+main: [Foreign Fix, IO] Int
+main =
+  let p = CP { a = 5, b = 600 } in
+  let x = readCp p in
+  let y = p.b in
+  if x == 5600 then if y == 600 then 0 else 1 else 2

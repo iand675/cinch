@@ -1,0 +1,5 @@
+{{common}}
+main: [IO r] Int
+main = with-background (
+  let q = [| \() -> spin () |] in
+  (eval [| $(q) |]) ()) 0

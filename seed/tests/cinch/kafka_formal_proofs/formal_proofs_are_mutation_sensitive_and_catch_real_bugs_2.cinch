@@ -1,0 +1,25 @@
+import data/bool
+import data/int
+import data/nat
+import data/option
+
+data BadRebal = {
+  c0-owns-p1: Bool,
+  c1-owns-p1: Bool,
+
+}
+c1-grab-unsafe: BadRebal -> Option BadRebal
+c1-grab-unsafe s =
+  if not s.c1-owns-p1 then Some (BadRebal { c0-owns-p1 = s.c0-owns-p1, c1-owns-p1 = True })
+  else None
+
+machine BadRebalMachine
+  state = BadRebal
+  init = BadRebal { c0-owns-p1 = True, c1-owns-p1 = False }
+  actions = [c1-grab-unsafe]
+
+contract safety noSplitBrain for BadRebalMachine where
+  always = (\s -> not (s.c0-owns-p1 && s.c1-owns-p1))
+
+main: Int
+main = 0

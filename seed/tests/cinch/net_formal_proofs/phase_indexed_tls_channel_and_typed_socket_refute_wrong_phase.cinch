@@ -1,0 +1,12 @@
+
+import net/tls/fast
+import effect/net
+
+main: [IO, MVar] Int
+main =
+  let tls-ch = TlsChanClosed in
+  let p1 = tls-typed-phase tls-ch in
+  let p2 = tls-typed-phase (tls-typed-close tls-ch) in
+  let sock-cl = TypedSocketClosed in
+  let sp = net-typed-phase sock-cl in
+  if p1 == 2 && p2 == 2 && sp == 0 then 0 else 1

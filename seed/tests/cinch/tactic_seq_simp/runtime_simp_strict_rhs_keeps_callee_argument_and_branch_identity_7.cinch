@@ -1,0 +1,8 @@
+
+  rec-f: Nat -> Nat
+  rec-f x = case x of
+    0 -> 2
+    n -> rec-f (n - 1) + 2
+  #[simp]
+  proof rec-f-zero: Eq (rec-f 0) 1
+  rec-f-zero = by refl

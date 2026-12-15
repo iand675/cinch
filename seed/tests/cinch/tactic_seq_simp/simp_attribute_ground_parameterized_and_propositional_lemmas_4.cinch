@@ -1,0 +1,6 @@
+
+  #[simp]
+  data Pair = {
+    fst-v: Nat,
+    snd-v: Nat,
+  }

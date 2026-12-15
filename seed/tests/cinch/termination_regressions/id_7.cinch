@@ -1,0 +1,27 @@
+
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+signature Sel a
+  sel: forall x. a -> x -> x -> x
+
+instance Sel_Bool: Sel Bool
+  sel _ x _ = x
+
+instance Sel_Int: Sel Int
+  sel _ _ y = y
+
+run-bg: (Unit -> Unit) -> Int
+run-bg g = let _ = g () in 0
+
+noop: (Unit -> Unit) -> Int
+noop _ = 0
+
+wrap-m: forall a b (e: Row) s. Sel s => s -> a -> a -> (a -> [..e] b) -> [..e] b
+wrap-m u h1 h2 k = k (sel u h1 h2)
+
+main: [IO r] Int
+main = with-background (
+  let _ = wrap-m True run-bg noop (\f -> f (\() -> ())) in
+  let _ = wrap-m (0: Int) run-bg noop (\f -> f (\() -> spin ())) in ()) 0

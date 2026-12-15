@@ -1,0 +1,16 @@
+
+main: Int
+main =
+  if saturating-add-u8 255 1 == 255 then
+    if saturating-sub-u8 0 1 == 0 then
+      if saturating-mul-i8 127 2 == 127 then
+        if saturating-add-i8 127 1 == 127 then
+          if saturating-sub-i8 min-bound-i8 1 == min-bound-i8 then
+            if saturating-neg-i8 min-bound-i8 == 127 then
+              if saturating-mul-u8 255 2 == 255 then 0 else 8
+            else 7
+          else 6
+        else 5
+      else 4
+    else 3
+  else 1

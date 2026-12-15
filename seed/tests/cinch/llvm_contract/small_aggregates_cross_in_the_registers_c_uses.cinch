@@ -1,0 +1,84 @@
+
+#[repr(C)]
+data Pair = {
+  a: I64,
+  b: I64,
+
+}
+#[repr(C)]
+data Mix = {
+  x: F64,
+  n: I64,
+
+}
+#[repr(C)]
+data F3 = {
+  a: F32,
+  b: F32,
+  c: F32,
+
+}
+#[repr(C)]
+data D3 = {
+  a: F64,
+  b: F64,
+  c: F64,
+
+}
+#[sret]
+#[diverges]
+foreign import ccall "mk_pair" mkPair: I64 -> [Foreign Fix] Pair
+#[byval]
+#[diverges]
+foreign import ccall "sum_pair" sumPair: Pair -> [Foreign Fix] I64
+#[sret]
+#[diverges]
+foreign import ccall "mk_mix" mkMix: I64 -> [Foreign Fix] Mix
+#[byval]
+#[diverges]
+foreign import ccall "read_mix" readMix: Mix -> [Foreign Fix] I64
+#[sret]
+#[diverges]
+foreign import ccall "mk_f3" mkF3: I64 -> [Foreign Fix] F3
+#[byval]
+#[diverges]
+foreign import ccall "read_f3" readF3: F3 -> [Foreign Fix] I64
+#[sret]
+#[diverges]
+foreign import ccall "mk_d3" mkD3: I64 -> [Foreign Fix] D3
+#[byval]
+#[diverges]
+foreign import ccall "read_d3" readD3: D3 -> [Foreign Fix] I64
+#[byval]
+#[diverges]
+foreign import ccall "late_pair" latePair: I64 -> I64 -> I64 -> I64 -> I64 -> Pair -> I64 -> [Foreign Fix] I64
+#[diverges]
+foreign import ccall "call_back" callBack: I64 -> [Foreign Fix] I64
+
+cinchSumPair: Pair -> I64
+cinchSumPair p = wrapping-add-i64 p.a p.b
+
+#[byval]
+foreign export ccall "cinch_sum_pair" cinchSumPair: Pair -> I64
+
+cinchSwap: Pair -> Pair
+cinchSwap p = Pair { a = p.b, b = p.a }
+
+#[byval]
+#[sret]
+foreign export ccall "cinch_swap" cinchSwap: Pair -> Pair
+
+#[diverges]
+main: [Foreign Fix] Int
+main =
+  if sumPair (mkPair 5) == 11 then
+    (if readMix (mkMix 3) == 73 then
+      (if readF3 (mkF3 1) == 15 then
+        (if readD3 (mkD3 1) == 15 then
+          (if latePair 1 2 3 4 5 (mkPair 7) 9 == 98715 then
+            (if callBack 3 == 963 then 0 else 6)
+          else 5)
+        else 4)
+      else 3)
+    else 2)
+  else 1

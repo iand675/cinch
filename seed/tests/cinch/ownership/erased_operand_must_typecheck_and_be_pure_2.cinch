@@ -1,0 +1,6 @@
+-- expect: refuse "multiplicity %0" "erased argument cannot perform effects"
+foreign import ccall "fix_read" read-word: I64 -> [Foreign Fix, IO] I64
+discard-word: I64 %0 -> Int
+discard-word _ = 7
+main: Int
+main = discard-word (read-word 0)

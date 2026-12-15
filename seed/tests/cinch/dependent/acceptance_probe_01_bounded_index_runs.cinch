@@ -1,0 +1,20 @@
+
+checkedIndex: (n: Nat) -> Nat -> Option (Fin n)
+checkedIndex n i = case decide (i < n) of
+  Yes bound -> Some (Fin i bound)
+  No _ -> None
+
+tryGet: forall a n region. (copy: Copy a) =>
+          Ref region (Vec n a) -> Nat -> Option a
+tryGet xs i = case checkedIndex n i of
+  Some index -> Some (Vec/getCopy xs index)
+  None -> None
+
+main: Int
+main = case tryGet (borrow (Cons 10 (Cons 20 (Cons 30 Nil)))) 0 of
+  Some a -> case tryGet (borrow (Cons 10 (Cons 20 (Cons 30 Nil)))) 2 of
+    Some c -> case tryGet (borrow (Cons 10 (Cons 20 (Cons 30 Nil)))) 3 of
+      Some _ -> 1
+      None -> if a == 10 && c == 30 then 0 else 2
+    None -> 3
+  None -> 4

@@ -1,5 +1,7 @@
 //! Canonical documentation and real public-CLI quoted-printable runtime regressions.
 
+mod common;
+
 #[path = "common/corpus_frontend.rs"]
 mod corpus_frontend;
 #[path = "common/corpus_runner.rs"]
@@ -158,21 +160,7 @@ fn build_qp_fixture_objects(
     std::fs::write(&qp_path, qp_src).unwrap();
     std::fs::write(
         probe.join("Main.cinch"),
-        r#"-- | Root pure-Cinch Text.QuotedPrintable SIMD kernel for foreign-object oracle verification.
-import data/bytes
-import data/machine
-import data/wide
-import text/quoted-printable
--- | Non-inlinable wrapper around Text.QuotedPrintable.classify-sixteen-mask.
-#[noinline]
-probe-classify: U128 -> U8 -> I64 -> U32
-probe-classify v m k = if lt-i64 k 0 then probe-classify v m (wrapping-add-i64 k 1) else classify-sixteen-mask v m
--- | Keep pure-Cinch classify-sixteen-mask reachable in emitted LLVM IR with dynamic inputs.
-main: Int
-main =
-  let b = bytes-new 16 in
-  int-from-i64 (u32-to-i64 (probe-classify (bytes-load-u128-at b 0) (bytes-get-u8-at b 0) 0))
-"#,
+        common::cinch_corpus::source("lib_quoted_printable", "build_qp_fixture_objects"),
     )
     .unwrap();
     let raw_ir = probe.join("probe.ll");

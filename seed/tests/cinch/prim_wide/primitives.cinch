@@ -1,0 +1,79 @@
+-- | Wide scalar inline-LLVM ABI consumers.
+import data/machine
+import data/wide
+-- | Pack a high and low machine word into one unsigned wide result.
+prim pack: U64 -> U64 -> U128
+  llvm {
+    %high = zext i64 %0 to i128
+    %low = zext i64 %1 to i128
+    %upper = shl i128 %high, 64
+    %result = or i128 %upper, %low
+    ret i128 %result
+  }
+-- | Observe the complete upper word of a wide argument.
+prim high: U128 -> U64
+  llvm {
+    %shifted = lshr i128 %0, 64
+    %result = trunc i128 %shifted to i64
+    ret i64 %result
+  }
+-- | Observe the complete lower word of a wide argument.
+prim low: U128 -> U64
+  llvm {
+    %result = trunc i128 %0 to i64
+    ret i64 %result
+  }
+-- | Combine two wide arguments without changing their representation.
+prim wide-xor: U128 -> U128 -> U128
+  llvm {
+    %result = xor i128 %0, %1
+    ret i128 %result
+  }
+-- | Construct an IEEE payload without relying on a floating-literal syntax.
+prim float-bits: U64 -> F64
+  llvm {
+    %result = bitcast i64 %0 to double
+    ret double %result
+  }
+-- | Apply narrow signedness and floating payload bits to a signed wide value.
+prim mixed: U8 -> I128 -> I8 -> F64 -> I128
+  llvm {
+    %unsigned = zext i8 %0 to i128
+    %signed = sext i8 %2 to i128
+    %bits = bitcast double %3 to i64
+    %top = lshr i64 %bits, 62
+    %floating = zext i64 %top to i128
+    %a = add i128 %1, %unsigned
+    %b = add i128 %a, %signed
+    %result = add i128 %b, %floating
+    ret i128 %result
+  }
+-- | Preserve sign bits in the upper half of a signed wide argument.
+prim signed-high: I128 -> I64
+  llvm {
+    %shifted = ashr i128 %0, 64
+    %result = trunc i128 %shifted to i64
+    ret i64 %result
+  }
+-- | Observe the low bits of a signed wide argument as an unsigned machine word.
+prim signed-low: I128 -> U64
+  llvm {
+    %result = trunc i128 %0 to i64
+    ret i64 %result
+  }
+-- | Change only the selected low byte while retaining the captured wide state.
+prim amend: U128 -> U8 -> U128
+  llvm {
+    %byte = zext i8 %1 to i128
+    %result = xor i128 %0, %byte
+    ret i128 %result
+  }
+-- | Return a partial application whose captured argument outlives this function.
+make: U128 -> (U8 -> U128)
+make value = amend value
+-- | Invoke a callback across a boxed closure frame rather than a known direct call.
+invoke: (U8 -> U128) -> U8 -> U128
+invoke callback byte = callback byte
+-- | Consume an even number of full-width xor steps in constant stack space.
+loop: U128 -> Nat -> U128
+loop value count = if count == 0 then value else loop (wide-xor value 0xFEDCBA987654321089ABCDEF01234567) (count - 1)

@@ -1,0 +1,30 @@
+-- expect: run 0
+build: Int -> List Int -> List Int
+build n acc = if n == 0 then acc else build (n - 1) (Cons n acc)
+
+twice: Int -> Int
+twice n =
+  let xs = build n Nil in
+  if length xs == 2 * n && length xs > 0 then 0 else 1
+
+doubled: Int -> Int
+doubled n =
+  let xs = build n Nil in
+  if length (append-l xs xs) == 2 * n then 0 else 1
+
+append-l: forall a. List a -> List a -> List a
+append-l xs ys = case xs of
+  Nil -> ys
+  Cons h t -> Cons h (append-l t ys)
+
+once: Int -> Int
+once n = case length (build n Nil) == n of
+  True -> 0
+  False -> 1
+
+pair: Int -> (List Nat, List Nat) -> Int
+pair n p = case p of
+  (v, vs) -> if length v == n + 1 && length vs == 3 then 0 else 4
+
+main: Int
+main = if twice 0 == 1 && twice 3 == 1 && doubled 3 == 0 && once 4 == 0 && pair 0 (Cons 7 Nil, Cons 1 (Cons 2 (Cons 3 Nil))) == 0 then 0 else 1

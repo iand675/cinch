@@ -1,0 +1,13 @@
+
+#[diverges]
+spin: Unit -> Int
+spin u = spin u
+
+data Box | Box (Unit -> Int)
+
+main: [IO r] Int
+main =
+  case Box (\() -> spin ()) of
+    Box f -> case timeout 100 (f ()) of
+      None -> 0
+      Some x -> x

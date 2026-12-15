@@ -1,0 +1,17 @@
+
+
+import data/bytes
+import data/nat
+
+export sha512, sha1, md5, hmac-sha256
+export random-bytes, fs-mkdir, fs-remove, fs-temp-dir, signal-send
+
+foreign import ccall "cinch.runtime.textSha512" sha512: Bytes -> Bytes
+foreign import ccall "cinch.runtime.textSha1" sha1: Bytes -> Bytes
+foreign import ccall "cinch.runtime.textMd5" md5: Bytes -> Bytes
+foreign import ccall "cinch.runtime.textHmacSha256" hmac-sha256: Bytes -> Bytes -> Bytes
+foreign import ccall "cinch.runtime.randomBytes" random-bytes: Nat -> Bytes
+foreign import ccall "cinch.runtime.fsMkdir" fs-mkdir: Bytes -> Bool -> I64
+foreign import ccall "cinch.runtime.fsRemove" fs-remove: Bytes -> Bool -> I64
+foreign import ccall "cinch.runtime.fsTempDir" fs-temp-dir: Unit -> Bytes
+foreign import ccall "cinch.runtime.signalSend" signal-send: I64 -> I64 -> I64

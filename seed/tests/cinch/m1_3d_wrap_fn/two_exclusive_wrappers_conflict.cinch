@@ -1,0 +1,37 @@
+
+observe-a: Symbol -> [IO r] Unit
+observe-a m = case m of
+  _ -> ()
+observe-b: Symbol -> [IO r] Unit
+observe-b m = case m of
+  _ -> ()
+
+compute: Int -> [IO r] Int
+compute x = x
+
+meta rule wrap-twice = do
+  f <- package/meta/functions
+  guard (f.symbol == 'Main/compute)
+  insert (compiler/WrapFn {
+    target = 'Main/compute,
+    wrapper = 'Main/observe-a,
+    mode = 'Observe,
+    priority = 10,
+    exclusive = True,
+    scope = 'Package,
+    static_meta = DynSymbol 'Main/span,
+    span = f.span
+  })
+  insert (compiler/WrapFn {
+    target = 'Main/compute,
+    wrapper = 'Main/observe-b,
+    mode = 'Observe,
+    priority = 20,
+    exclusive = True,
+    scope = 'Package,
+    static_meta = DynSymbol 'Main/span,
+    span = f.span
+  })
+
+main: Unit -> [IO r] Int
+main u = compute 1

@@ -1,0 +1,14 @@
+
+data Peano | Pz | Ps Peano
+signature Run a
+  run: a -> Peano -> Nat
+both: (Run a, Run b) => a -> b -> Peano -> Nat
+both x y p = run x p + run y p
+data A | A0: A
+data B | B0: B
+instance Run_A: Run A
+  run _ _ = 1
+instance Run_B: Run B
+  run b p = both A0 b p
+main: Nat
+main = run B0 Pz

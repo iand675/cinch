@@ -1,0 +1,85 @@
+
+  eq-list-nat: List Nat -> List Nat -> Bool
+  eq-list-nat xs ys = case xs of
+    Nil -> case ys of
+      Nil -> True
+      Cons _ _ -> False
+    Cons a ar -> case ys of
+      Nil -> False
+      Cons b bs -> if a == b then eq-list-nat ar bs else False
+
+  eq-opt-nat: Option Nat -> Option Nat -> Bool
+  eq-opt-nat x y = case x of
+    None -> case y of
+      None -> True
+      Some _ -> False
+    Some a -> case y of
+      None -> False
+      Some b -> a == b
+
+  eq-opt-int: Option Int -> Option Int -> Bool
+  eq-opt-int x y = case x of
+    None -> case y of
+      None -> True
+      Some _ -> False
+    Some a -> case y of
+      None -> False
+      Some b -> a == b
+
+  eq-opt-list-nat: Option (List Nat) -> Option (List Nat) -> Bool
+  eq-opt-list-nat x y = case x of
+    None -> case y of
+      None -> True
+      Some _ -> False
+    Some a -> case y of
+      None -> False
+      Some b -> eq-list-nat a b
+
+  eq-list-list-nat: List (List Nat) -> List (List Nat) -> Bool
+  eq-list-list-nat xs ys = case xs of
+    Nil -> case ys of
+      Nil -> True
+      Cons _ _ -> False
+    Cons a ar -> case ys of
+      Nil -> False
+      Cons b bs -> if eq-list-nat a b then eq-list-list-nat ar bs else False
+
+  eq-pair-nat: (Nat, Nat) -> (Nat, Nat) -> Bool
+  eq-pair-nat x y = case x of
+    (a, b) -> case y of
+      (c, d) -> if a == c then b == d else False
+
+  eq-list-pair-nat: List (Nat, Nat) -> List (Nat, Nat) -> Bool
+  eq-list-pair-nat xs ys = case xs of
+    Nil -> case ys of
+      Nil -> True
+      Cons _ _ -> False
+    Cons a ar -> case ys of
+      Nil -> False
+      Cons b bs -> if eq-pair-nat a b then eq-list-pair-nat ar bs else False
+
+  eq-pair-list-nat: (List Nat, List Nat) -> (List Nat, List Nat) -> Bool
+  eq-pair-list-nat x y = case x of
+    (a, b) -> case y of
+      (c, d) -> if eq-list-nat a c then eq-list-nat b d else False
+
+  pfst: forall a b. (a, b) -> a
+  pfst p = case p of
+    (a, b) -> a
+
+  nat-cmp3: Nat -> Nat -> Ordering
+  nat-cmp3 x y = case x < y of
+    True -> LT
+    False -> case x > y of
+      True -> GT
+      False -> EQ
+
+  rev-cmp: Nat -> Nat -> Ordering
+  rev-cmp x y = case x < y of
+    True -> GT
+    False -> case x > y of
+      True -> LT
+      False -> EQ
+
+  pair-first-cmp: (Nat, Nat) -> (Nat, Nat) -> Ordering
+  pair-first-cmp x y = nat-cmp3 (pfst x) (pfst y)

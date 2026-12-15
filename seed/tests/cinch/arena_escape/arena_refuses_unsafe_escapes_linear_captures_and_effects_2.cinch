@@ -1,0 +1,9 @@
+import data/result
+import data/string (String)
+import effect/arena
+
+bad: Result Int String
+bad = with-arena (\tok -> "nope")
+
+main: Int
+main = 0

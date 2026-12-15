@@ -1,0 +1,7 @@
+
+data P = {
+  x: Int,
+  erased y: Int,
+}
+main: Int
+main = 0

@@ -1,0 +1,19 @@
+
+#[diverges]
+ping-walk: forall region. Mut region Nat -> List Nat -> List Nat -> Nat
+ping-walk m xs ys = case xs of
+  Cons _ xrest ->
+    let u = refSet m 3 in
+    ping-walk m xrest (Cons 0 (Cons 0 ys))
+  Nil -> case ys of
+    Cons _ yrest ->
+      let u = refSet m 3 in
+      ping-walk m (Cons 0 (Cons 0 xs)) yrest
+    Nil -> copyOut m
+
+#[recurrence(ping-walk)]
+pingRec: forall region. Mut region Nat -> List Nat -> List Nat -> Bool
+pingRec m xs ys = copyOut m < 5
+
+main: Int
+main = 0

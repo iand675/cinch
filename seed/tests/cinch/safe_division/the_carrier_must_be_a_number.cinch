@@ -1,0 +1,6 @@
+-- expect: refuse "`NonZero` decides" "Bool"
+f: NonZero Bool -> Int
+f b = 0
+
+main: Int
+main = 0

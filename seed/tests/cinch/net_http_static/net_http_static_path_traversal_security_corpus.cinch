@@ -1,0 +1,95 @@
+
+import data/bool
+import data/bytes
+import data/machine
+import data/nat
+import data/result
+import data/string
+import engine/types
+import net/http/static
+import prim/atomic
+
+is-rejected: String -> [MVar] Bool
+is-rejected req =
+  case static-resolve-path "/srv/www" req "index.html" of
+    Err _ -> True
+    Ok _ -> False
+
+resolves-to: String -> String -> String -> [MVar] Bool
+resolves-to req idx expected =
+  case static-resolve-path "/srv/www" req idx of
+    Ok got -> got == expected
+    Err _ -> False
+
+fill-a: I64 -> U32 -> U32 -> [MVar] Unit
+fill-a base i n =
+  if ge-u32 i n then ()
+  else
+    let _ = raw-store-u8 (wrapping-add-i64 base (u32-to-i64 i)) 97 in
+    fill-a base (wrapping-add-u32 i 1) n
+
+main: [IO, MVar] Int
+main =
+  -- 26 String-level attack vectors covering every traversal & smuggling class
+  if not (is-rejected "/../etc/passwd") then 1
+  else if not (is-rejected "/..") then 2
+  else if not (is-rejected "/a/../../secret") then 3
+  else if not (is-rejected "/a/b/..") then 4
+  else if not (is-rejected "/%2e%2e/secret") then 5
+  else if not (is-rejected "/%2E%2E/secret") then 6
+  else if not (is-rejected "/.%2e/secret") then 7
+  else if not (is-rejected "/%2e./secret") then 8
+  else if not (is-rejected "/..%2fsecret") then 9
+  else if not (is-rejected "/%2e%2e%2fsecret") then 10
+  else if not (is-rejected "/%2e%2e%2Fsecret") then 11
+  else if not (is-rejected "/%2e%2e%5csecret") then 12
+  else if not (is-rejected "/%2e%2e%5Csecret") then 13
+  else if not (is-rejected "/foo\\bar") then 14
+  else if not (is-rejected "/a/b\\..\\c") then 15
+  else if not (is-rejected "/foo%00.html") then 16
+  else if not (is-rejected "/%252e%252e/etc/passwd") then 17
+  else if not (is-rejected "/%252fetc/passwd") then 18
+  else if not (is-rejected "/%255csecret") then 19
+  else if not (is-rejected "/foo%2") then 20
+  else if not (is-rejected "/foo%ZZ") then 21
+  else if not (is-rejected "/foo%0abar") then 22
+  else if not (is-rejected "/%c0%afetc/passwd") then 23
+  else if not (is-rejected "") then 24
+  else if not (is-rejected "etc/passwd") then 25
+  else if not (is-rejected "../etc/passwd") then 26
+  -- Bad index filename must be rejected
+  else if (case static-resolve-path "/srv/www" "/" "../evil" of Err _ -> False; Ok _ -> True) then 27
+  else
+    -- DMA-level attack vectors: raw NUL byte & overlong > 1024B path
+    let dma = engine-dma-alloc 4096 4096 in
+    if eq-u64 dma 0 then 28
+    else
+      let buf = wrapping-u64-to-i64 dma in
+      let out = wrapping-add-i64 buf 2048 in
+      -- Vector 27: raw NUL byte `"/a\0b"`
+      let _0 = raw-store-u8 buf 47 in
+      let _1 = raw-store-u8 (wrapping-add-i64 buf 1) 97 in
+      let _2 = raw-store-u8 (wrapping-add-i64 buf 2) 0 in
+      let _3 = raw-store-u8 (wrapping-add-i64 buf 3) 98 in
+      let r-nul = static-resolve-path-dma buf 4 0 0 out 1024 in
+      -- Vector 28: overlong 1025-byte path `"/aaa...a"`
+      let _4 = raw-store-u8 buf 47 in
+      let _5 = fill-a buf 1 1025 in
+      let r-long = static-resolve-path-dma buf 1025 0 0 out 1536 in
+      -- Vector 29: exact 1024-byte path succeeds cleanly
+      let r-max-ok = static-resolve-path-dma buf 1024 0 0 out 1536 in
+      let _f = engine-dma-free dma 4096 in
+      if ne-u8 r-nul.sp-status static-path-err-nul-byte then 29
+      else if ne-u8 r-long.sp-status static-path-err-too-long then 30
+      else if ne-u8 r-max-ok.sp-status static-path-ok || ne-u32 r-max-ok.sp-len 1023 then 31
+      -- Legitimate path confinement & normalization checks
+      else if not (resolves-to "/" "index.html" "/srv/www/index.html") then 32
+      else if not (resolves-to "///" "index.html" "/srv/www/index.html") then 33
+      else if not (resolves-to "/docs/" "index.html" "/srv/www/docs/index.html") then 34
+      else if not (resolves-to "/css///app.css" "index.html" "/srv/www/css/app.css") then 35
+      else if not (resolves-to "/a/./b.js" "index.html" "/srv/www/a/b.js") then 36
+      else if not (resolves-to "/." "index.html" "/srv/www/index.html") then 37
+      else if not (resolves-to "/hello%20world.txt" "index.html" "/srv/www/hello world.txt") then 38
+      else if not (resolves-to "/app.js?v=42" "index.html" "/srv/www/app.js") then 39
+      else if not (resolves-to "/blog/" "home.htm" "/srv/www/blog/home.htm") then 40
+      else 0

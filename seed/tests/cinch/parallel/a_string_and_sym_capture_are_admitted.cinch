@@ -1,0 +1,11 @@
+
+import data/array
+import data/nat
+import data/string (String, string-length)
+import data/symbol (intern)
+
+table: String -> Symbol -> Nat
+table s k = array-length (parTabulate 4 (\i -> string-length s + (if k == intern "ok" then i else 0)))
+
+main: Int
+main = if table "hello" (intern "ok") == 4 then 0 else 1

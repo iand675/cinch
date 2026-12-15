@@ -1,0 +1,37 @@
+
+build: Int -> List Int -> List Int
+build n acc = if n == 0 then acc else build (n - 1) (Cons n acc)
+
+append-l: forall a. List a -> List a -> List a
+append-l xs ys = case xs of
+  Nil -> ys
+  Cons h t -> Cons h (append-l t ys)
+
+same: String -> String -> Bool
+same a b = string-compare a b == 0
+
+fst: forall a. (a, a) -> a
+fst p = case p of
+  (a, b) -> a
+
+snd: forall a. (a, a) -> a
+snd p = case p of
+  (a, b) -> b
+
+check-twice: Int -> Int
+check-twice n =
+  let twice = \k x -> k x x in
+  let xs = twice (\a b -> append-l a b) (build n Nil) in
+  let m = twice (\a b -> a + b) n in
+  let s = twice (\a b -> string-concat a b) "ab" in
+  if length xs == 2 * n && sum-list 0 xs == n * (n + 1) && m == 2 * n && same s "abab" then 0 else 1
+
+check-pair: Int -> Int
+check-pair n =
+  let dup = \y -> (y, y) in
+  let p = dup (n * 1000000000000000000000) in
+  let q = dup (build n Nil) in
+  if fst p == snd p && length (append-l (fst q) (snd q)) == 2 * n then 0 else 2
+
+main: Int
+main = check-twice 30 + check-pair 30

@@ -1,0 +1,14 @@
+
+signature Step a
+  step: a -> Nat -> Int
+data T | T0: T
+named instance Step_Loop: Step T
+  step t n = outer True t n
+named instance Step_Leaf: Step T
+  step _ _ = 0
+outer: Bool -> T -> Nat -> Int
+outer flag t n =
+  let d = if flag then Step_Loop else Step_Leaf
+  in with (dict = d) in step t n
+main: Int
+main = outer True T0 0

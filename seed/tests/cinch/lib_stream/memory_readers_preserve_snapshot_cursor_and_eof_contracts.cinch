@@ -1,0 +1,22 @@
+
+  equals: Bytes -> String -> Bool
+  equals b text = eq-i64 (bytes-compare b (string-to-bytes text)) 0
+
+  main: [IO r] Int
+  main = let input = string-to-bytes "abc" in
+    let reader = reader-from-bytes input in
+    let changed = if 0 < bytes-len input then bytes-set input 0 88 else () in
+    case stream-read reader 0 of
+      (Err _, _) -> 1
+      (Ok empty, start) ->
+        if bytes-len empty /= 0 then 2 else
+        case stream-read start 2 of
+          (Err _, _) -> 3
+          (Ok first, after) -> if not (equals first "ab") then 4 else
+            case stream-read-exact after 3 of
+              (Err (StreamUnexpectedEnd required got), consumed) ->
+                if required /= 3 || got /= 1 then 5 else
+                case stream-read consumed 1 of
+                  (Ok last, _) -> if bytes-len last == 0 then 0 else 6
+                  _ -> 7
+              _ -> 8

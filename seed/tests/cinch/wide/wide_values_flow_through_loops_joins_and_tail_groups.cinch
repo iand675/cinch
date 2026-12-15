@@ -1,0 +1,27 @@
+
+import data/wide
+
+sumTo: U128 -> U128 -> U128
+sumTo acc n = if eq-u128 n 0 then acc else sumTo (wrapping-add-u128 acc n) (wrapping-sub-u128 n 1)
+
+#[inline(never)]
+pick: Bool -> I128 -> I128 -> I128
+pick b x y =
+  let z = if b then x else y in
+  wrapping-add-i128 z 1
+
+#[inline(never)]
+isEven: U128 -> Bool
+isEven n = if eq-u128 n 0 then True else isOdd (wrapping-sub-u128 n 1)
+
+#[inline(never)]
+isOdd: U128 -> Bool
+isOdd n = if eq-u128 n 0 then False else isEven (wrapping-sub-u128 n 1)
+
+main: Int
+main =
+  if eq-u128 (sumTo 0 1000000) 500000500000 then
+    (if eq-i128 (pick False 7 (-170141183460469231731687303715884105728)) (-170141183460469231731687303715884105727) then
+      (if isEven 100001 then 3 else 0)
+    else 2)
+  else 1

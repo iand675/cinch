@@ -1,0 +1,17 @@
+
+import data/list
+
+build: Int -> List Int -> List Int
+build n acc = case n == 0 of
+  True -> acc
+  False -> build (n - 1) (Cons n acc)
+
+churn: Int -> Int
+churn k = case k == 0 of
+  True -> 0
+  False -> case length (build 1000 Nil) == 1000 of
+    True -> churn (k - 1)
+    False -> 1
+
+main: Unit -> Int
+main u = churn 4000

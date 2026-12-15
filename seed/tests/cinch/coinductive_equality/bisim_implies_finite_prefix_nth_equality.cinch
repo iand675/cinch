@@ -1,0 +1,18 @@
+
+{{STREAM_PRELUDE}}
+
+  data Count
+    | Z: Count
+    | S: Count -> Count
+
+  nth: forall a. Count -> Stream a -> a
+  nth Z xs = xs.head
+  nth (S k) xs = nth k (force xs.tail)
+
+  proof bisim-nth: forall a. (k: Count) -> (xs: Stream a) -> (ys: Stream a) -> Bisim xs ys -> Eq (nth k xs) (nth k ys)
+  bisim-nth k xs ys h = case k of
+    Z -> h.head
+    S k2 -> bisim-nth k2 (force xs.tail) (force ys.tail) (force h.tail)
+
+  main: Int
+  main = 0

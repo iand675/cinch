@@ -79,159 +79,36 @@ fn expect_clean(tag: &str, src: &str, runs: usize) {
 
 /// The parent and four tasks read one list at the same time, then drop
 /// it: the list's cells are counted from five threads at once.
-const SHARED_LIST: &str = r#"
-import data/list
-
-build: Int -> List Int -> List Int
-build n acc = if n == 0 then acc else build (n - 1) (Cons n acc)
-
-sumL: List Int -> Int -> Int
-sumL xs acc = case xs of
-  Nil -> acc
-  Cons h t -> sumL t (acc + h)
-
-sweep: List Int -> Int -> Int -> Int
-sweep xs k acc = if k == 0 then acc else sweep xs (k - 1) (acc + sumL xs 0)
-
-#[diverges]
-work: forall r. List Int -> [Async r, Cancel r] Result LoadError Int
-work xs = withScope $ \s -> do
-  a <- spawn s (\() -> Ok (sweep xs 150 0))
-  b <- spawn s (\() -> Ok (sweep xs 150 0))
-  c <- spawn s (\() -> Ok (sweep xs 150 0))
-  d <- spawn s (\() -> Ok (sweep xs 150 0))
-  m <- sweep xs 150 0
-  case joinAllOrCancel s a b c d of
-    Ok r -> case r of
-      (p, q, v, w) -> Ok (p + q + v + w + m)
-    Err e -> Err e
-
-#[diverges]
-main: [Async r, Cancel r] Int
-main = case work (build 1000 Nil) of
-  Ok n -> if n == 5 * 150 * 500500 then 0 else 1
-  Err e -> 2
-"#;
+fn shared_list_src() -> &'static str {
+    common::cinch_corpus::source("reclamation_tasks", "shared_list")
+}
 
 #[test]
 fn tasks_share_a_list_with_their_parent_and_drop_it() {
-    expect_clean("shared_list", SHARED_LIST, 20);
+    expect_clean("shared_list", shared_list_src(), 20);
 }
 
 /// Task results cross back to the parent: one task's join is its own
 /// `Ok` block; two tasks' join is a tuple whose map follows the payloads
 /// (a list, counted, beside a raw `Bool`); a failed join keeps the `Err`
 /// and drops the other member's list.
-const JOINED_RESULTS: &str = r#"
-import data/list
-
-build: Int -> List Int -> List Int
-build n acc = if n == 0 then acc else build (n - 1) (Cons n acc)
-
-sumL: List Int -> Int -> Int
-sumL xs acc = case xs of
-  Nil -> acc
-  Cons h t -> sumL t (acc + h)
-
-#[diverges]
-one: forall r. Int -> [Async r, Cancel r] Result LoadError (List Int)
-one n = withScope $ \s -> do
-  h <- spawn s (\() -> Ok (build n Nil))
-  joinAllOrCancel s h
-
-#[diverges]
-two: forall r. Int -> [Async r, Cancel r] Result LoadError (List Int, Bool)
-two n = withScope $ \s -> do
-  h <- spawn s (\() -> Ok (build n Nil))
-  g <- spawn s (\() -> Ok (n > 10))
-  joinAllOrCancel s h g
-
-#[diverges]
-bad: forall r. Int -> [Async r, Cancel r] Result LoadError (List Int, List Int)
-bad n = withScope $ \s -> do
-  h <- spawn s (\() -> Ok (build n Nil))
-  g <- spawn s (\() -> Err (LoadError 7))
-  joinAllOrCancel s h g
-
-fromOne: Result LoadError (List Int) -> Int
-fromOne r = case r of
-  Ok xs -> sumL xs 0
-  Err e -> 0 - 1000000
-
-fromTwo: Result LoadError (List Int, Bool) -> Int
-fromTwo r = case r of
-  Ok p -> case p of
-    (xs, big) -> if big then sumL xs 0 else 0 - 1000000
-  Err e -> 0 - 1000000
-
-fromBad: Result LoadError (List Int, List Int) -> Int
-fromBad r = case r of
-  Ok p -> 0 - 1000000
-  Err e -> case e of
-    LoadError k -> if k == 7 then 7 else 0 - 1000000
-
-#[diverges]
-round: forall r. Int -> [Async r, Cancel r] Int
-round n = fromOne (one n) + fromTwo (two n) + fromBad (bad n)
-
-#[diverges]
-rounds: forall r. Int -> Int -> [Async r, Cancel r] Int
-rounds k acc = if k == 0 then acc else rounds (k - 1) (acc + round 1000)
-
-#[diverges]
-main: [Async r, Cancel r] Int
-main = if rounds 50 0 == 50 * (2 * 500500 + 7) then 0 else 1
-"#;
+fn joined_results_src() -> &'static str {
+    common::cinch_corpus::source("reclamation_tasks", "joined_results")
+}
 
 #[test]
 fn a_child_returns_fresh_structures_through_join() {
-    expect_clean("joined", JOINED_RESULTS, 3);
+    expect_clean("joined", joined_results_src(), 3);
 }
 
 /// The parent's only reference to each tree moves into four tasks that
 /// finish at different times: the last of them frees it, on its own
 /// thread.
-const LAST_DROPS: &str = r#"
-data Tree
-  | Leaf: Tree
-  | Node: Tree -> Int -> Tree -> Tree
-
-grow: Int -> Int -> Tree
-grow lo hi = if lo > hi then Leaf else
-  let mid = (lo + hi) / 2 in Node (grow lo (mid - 1)) mid (grow (mid + 1) hi)
-
-total: Tree -> Int
-total t = case t of
-  Leaf -> 0
-  Node l v r -> total l + v + total r
-
-sweep: Tree -> Int -> Int -> Int
-sweep t k acc = if k == 0 then acc else sweep t (k - 1) (acc + total t)
-
-#[diverges]
-work: forall r. Tree -> [Async r, Cancel r] Result LoadError Int
-work t = withScope $ \s -> do
-  a <- spawn s (\() -> Ok (sweep t 10 0))
-  b <- spawn s (\() -> Ok (sweep t 20 0))
-  c <- spawn s (\() -> Ok (sweep t 30 0))
-  d <- spawn s (\() -> Ok (sweep t 40 0))
-  case joinAllOrCancel s a b c d of
-    Ok r -> case r of
-      (p, q, v, w) -> Ok (p + q + v + w)
-    Err e -> Err e
-
-#[diverges]
-rounds: forall r. Int -> Int -> [Async r, Cancel r] Int
-rounds k acc = if k == 0 then acc else case work (grow 1 2047) of
-  Ok n -> rounds (k - 1) (acc + n)
-  Err e -> 0 - 1
-
-#[diverges]
-main: [Async r, Cancel r] Int
-main = if rounds 4 0 == 4 * 100 * 2096128 then 0 else 1
-"#;
+fn last_drops_src() -> &'static str {
+    common::cinch_corpus::source("reclamation_tasks", "last_drops")
+}
 
 #[test]
 fn the_last_task_to_finish_frees_a_shared_tree() {
-    expect_clean("last_drops", LAST_DROPS, 5);
+    expect_clean("last_drops", last_drops_src(), 5);
 }

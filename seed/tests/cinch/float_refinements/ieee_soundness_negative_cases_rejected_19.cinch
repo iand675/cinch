@@ -1,0 +1,9 @@
+
+need: NotNaN F32 -> F32
+need x = unrefine x
+
+bad: F32
+bad = let z = div-f32 0.0 0.00000000000000000000000000000000000000000000000001 in need z
+
+main: Int
+main = 0

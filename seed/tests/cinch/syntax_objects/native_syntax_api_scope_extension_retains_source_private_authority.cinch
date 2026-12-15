@@ -1,0 +1,14 @@
+module Library
+  export outer
+  hidden: Int
+  hidden = 40
+  macro once: forall a. Syntax -> Name -> Syntax -> Code a
+  macro once rhs name body = let binding = Syntax.newBinding name in Syntax.letIn binding (Syntax.capture rhs) (Syntax.captureUnder binding body)
+  macro outer: Syntax -> Code Int
+  macro outer ignored = once!(1, x, x + hidden + 1)
+module main
+  import stage Library (outer)
+  hidden: Int
+  hidden = 1
+  main: Int
+  main = outer!(0)

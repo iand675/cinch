@@ -1,0 +1,8 @@
+
+import net/tls/ktls
+
+proof wrong-ktls-size: SizeOf Tls12CryptoInfoAesGcm128 == 32
+wrong-ktls-size = by decide
+
+main: Int
+main = 0

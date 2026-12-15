@@ -1,0 +1,12 @@
+
+#[diverges]
+work: forall r. [Async r, Cancel r] Result LoadError Nat
+work = withScope $ \s -> do
+  h <- spawn s (\() -> Ok 7)
+  joinAllOrCancel s h
+
+#[diverges]
+main: [Async r, Cancel r] Int
+main = case work () of
+  Ok n -> if n == 7 then 0 else 1
+  Err e -> 2

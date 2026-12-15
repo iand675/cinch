@@ -1,0 +1,6 @@
+
+data ChannelCell a
+  | Forged: a -> ChannelCell a
+
+main: Int
+main = 0

@@ -1,0 +1,39 @@
+
+import data/machine
+import engine/types
+import stream/log/partition
+import stream/log/broker
+
+#[no-alloc]
+probe-partition-no-alloc: LogPartition -> I64 -> I64 -> [MVar] U64
+probe-partition-no-alloc part kbuf vbuf =
+  let off = partition-produce-stage part (time-ns-of 1000) kbuf 4 vbuf 8 in
+  let lk = sparse-index-lookup (partition-index part) 0 in
+  let sp = partition-fetch-splice-plan part 0 4096 in
+  let _sq1 = partition-splice-sqe-file-to-pipe sp (fd-of 10) (io-token-pack op-code-splice 1 1) in
+  let _sq2 = partition-splice-sqe-pipe-to-sock sp (fd-of 11) (fd-of 12) (io-token-pack op-code-splice 1 2) in
+  wrapping-add-u64 off (u32-to-u64 lk.slr-byte-pos)
+
+#[no-alloc]
+probe-broker-no-alloc: StreamBroker -> I64 -> I64 -> I64 -> [MVar] U32
+probe-broker-no-alloc b kbuf vbuf wire-buf =
+  let pid = broker-partition-for-key kbuf 4 4 in
+  let own-core = broker-owner-core pid 2 in
+  let _st = broker-commit-offset b 0 pid 10 in
+  let co = broker-consumer-offset b 0 pid in
+  let n1 = broker-wire-encode-produce wire-buf 256 1 pid broker-flag-auto-commit (time-ns-of 42) kbuf 4 vbuf 8 in
+  let pr = broker-wire-decode-produce wire-buf n1 in
+  let n2 = broker-wire-encode-fetch wire-buf 256 2 pid co.bor-offset 4096 16 in
+  let fr = broker-wire-decode-fetch wire-buf n2 in
+  let n3 = broker-wire-encode-commit wire-buf 256 3 pid 0 11 in
+  let cr = broker-wire-decode-commit wire-buf n3 in
+  wrapping-add-u32 (wrapping-add-u32 (u16-to-u32 own-core) (u16-to-u32 pr.bpr-status))
+    (wrapping-add-u32 (u16-to-u32 fr.bfr-status) (u16-to-u32 cr.bcr-status))
+
+main: Int
+main =
+  if eq-u32 partition-record-header-size 24
+    && eq-u32 partition-default-index-interval 4096
+    && eq-u32 broker-wire-header-size 24
+    && eq-u16 (broker-owner-core 3 2) 1
+  then 0 else 1

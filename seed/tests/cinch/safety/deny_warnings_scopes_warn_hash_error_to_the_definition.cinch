@@ -1,0 +1,7 @@
+
+#[deny-warnings]
+clean: Bool -> Int
+clean a = if a then 1 else 2
+
+main: Int
+main = 0

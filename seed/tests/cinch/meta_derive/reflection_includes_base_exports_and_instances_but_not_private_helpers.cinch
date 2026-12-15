@@ -1,0 +1,19 @@
+
+import meta/compiler (package, world, local)
+import meta/derive (has-instance, ctors-of)
+
+meta table BaseSeen = { ctors: Nat, local-ctors: Nat, written: Nat, has: Bool, public-count: Nat, private-count: Nat }
+
+meta rule inspect-base = do
+  t <- package/meta/types { symbol = 'data/core/List }
+  insert BaseSeen {
+    ctors = count (ctors-of world t.symbol),
+    local-ctors = count (ctors-of local t.symbol),
+    written = count (world/meta/source-instances { symbol = 'data/list/Eq_List }),
+    has = has-instance package 'relation/eq/Eq t.symbol,
+    public-count = count (world/meta/functions { symbol = 'data/list/reverse }),
+    private-count = count (world/meta/functions { symbol = 'data/list/reverse-into }),
+  }
+
+main: Int
+main = 0

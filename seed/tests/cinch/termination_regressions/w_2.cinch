@@ -1,0 +1,17 @@
+
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+data Inner
+  | InnerOf: (Unit -> Unit) -> Int -> Inner
+
+data Outer = {
+  #[unpack] inner: Inner,
+}
+
+main: [IO r] Int
+main = with-background (
+  let o = Outer { inner = InnerOf (\() -> spin ()) 1 } in
+  case o.inner of
+    InnerOf f _ -> f ()) 0

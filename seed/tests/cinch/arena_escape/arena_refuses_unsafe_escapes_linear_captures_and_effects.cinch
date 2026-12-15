@@ -1,0 +1,9 @@
+import data/list (List, Nil, Cons)
+import data/result
+import effect/arena
+
+bad: Result Int (List Int)
+bad = with-arena (\tok -> Cons 1 Nil)
+
+main: Int
+main = 0

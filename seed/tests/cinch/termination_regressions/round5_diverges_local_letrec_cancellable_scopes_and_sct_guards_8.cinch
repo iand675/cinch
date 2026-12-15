@@ -1,0 +1,12 @@
+
+named instance FakeSub: Sub Nat
+  (-) a _ = a
+
+loop-fake-sub: Nat -> Nat
+loop-fake-sub n =
+  if n == 0
+  then 0
+  else loop-fake-sub (with (dict = FakeSub) in (n - 1))
+
+main: Int
+main = 0

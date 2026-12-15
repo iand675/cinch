@@ -1,0 +1,26 @@
+
+import data/bool
+import data/list
+import data/machine
+import data/string
+import effect/test/mutate
+
+-- Domain-specific pure-Cinch mutator plugin: replaces any `wrapping-add-u8 a b` with `a` (drops increment!)
+#[mutator]
+drop-u8-increment: MutateCtx -> CoreExpr -> List Mutant
+drop-u8-increment _ expr = case expr of
+  CCall _ (CGlobal _ operator) [a, _] -> case core-value wrapping-add-u8 of
+    CGlobal _ expected -> if symbol-equal operator expected then [mutant "drop u8 increment" a] else Nil
+    _ -> Nil
+  _ -> Nil
+
+#[check_mutations(mutators = [drop-u8-increment])]
+bump-epoch: U8 -> U8
+bump-epoch e = wrapping-add-u8 e 1
+
+-- Proof catches the custom `drop-u8-increment` mutant!
+proof bump-changes: (e: U8) -> Eq (ne-u8 (bump-epoch e) e) True
+bump-changes e = by bv_decide
+
+main: Unit -> Int
+main _ = if eq-u8 (bump-epoch 5) 6 then 0 else 1

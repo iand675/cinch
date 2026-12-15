@@ -1,0 +1,3 @@
+
+  natural-unsupported-order: Nat -> Nat -> Bool
+  natural-unsupported-order a b = if a < b then True else True

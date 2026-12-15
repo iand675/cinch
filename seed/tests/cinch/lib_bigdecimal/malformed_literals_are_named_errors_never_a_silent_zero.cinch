@@ -1,0 +1,18 @@
+  main: Int
+  main =
+    let signs = Cons "" (Cons "+" (Cons "-" Nil)) in
+    let points = Cons "." (Cons "1." (Cons "+." Nil)) in
+    let exponents = Cons "e10" (Cons "1e10" (Cons "1E5" Nil)) in
+    let junk = Cons "1.5x" (Cons "x" (Cons "1 2" (Cons " 1" (Cons "1 " Nil)))) in
+    let structure = Cons "1.2.3" (Cons "--1" (Cons "1-" (Cons "1,5" (Cons "++1" Nil)))) in
+    let specials = Cons "NaN" (Cons "Infinity" (Cons "-Infinity" Nil)) in
+    let c1 = if refused-all signs then 0 else 1 in
+    let c2 = if refused-all points then 0 else 2 in
+    let c3 = if refused-all exponents then 0 else 4 in
+    let c4 = if refused-all junk then 0 else 8 in
+    let c5 = if refused-all structure then 0 else 16 in
+    let c6 = if refused-all specials then 0 else 32 in
+    let good = Cons "007" (Cons "0" (Cons "+0.0" (Cons "-0" Nil))) in
+    let c7 = if to-string (lit "007") == "7" then (if lit "-0" == from-int 0 then (if lit "+0.0" == from-int 0 then 0 else 64) else 64) else 64 in
+    let c8 = if render-of "1x" == "malformed-literal: 1x is not a decimal literal (the accepted form is [+-]? digits? ( . digits )?)" then (if render-of "NaN" == render-of "1x" then 128 else 0) else 128 in
+    c1 + c2 + c3 + c4 + c5 + c6 + c7 + c8

@@ -1,0 +1,69 @@
+import data/array-list
+import data/mutable/vec
+import data/option
+import data/nat
+import algebra/semigroup
+import relation/eq
+
+build-al: Int -> Int -> ArrayList Int -> ArrayList Int
+build-al i n acc =
+  if i < n then build-al (i + 1) n (arraylist-push acc i)
+  else acc
+
+unwrap-al: forall a. Option (ArrayList a) -> ArrayList a
+unwrap-al o = case o of
+  Some x -> x
+  None -> arraylist-empty
+
+unwrap-int: Option Int -> Int
+unwrap-int o = case o of
+  Some x -> x
+  None -> -1
+
+get-al-cell: ArrayList (ArrayList Int) -> U64 -> U64 -> Int
+get-al-cell g r c = case arraylist-get g r of
+  Some row -> unwrap-int (arraylist-get row c)
+  None -> -1
+
+main: Int
+main =
+  -- Build 100 elements via push (tests 4->8->16->32->64->128 unique move-grow)
+  let xs = build-al 0 100 arraylist-empty in
+  let ok-len = arraylist-length xs == 100 in
+  let ok-ends = (unwrap-int (arraylist-first xs) == 0 && unwrap-int (arraylist-last xs) == 99) in
+  -- Snapshot persistence: mutate ys while xs stays untouched
+  let ys = unwrap-al (arraylist-set xs 50 999) in
+  let ok-cow = (unwrap-int (arraylist-get xs 50) == 50 && unwrap-int (arraylist-get ys 50) == 999) in
+  -- Seamless O(1) slicing + mutating a slice without touching parent
+  let sl = unwrap-al (arraylist-slice xs 10 20) in
+  let sl2 = unwrap-al (arraylist-set sl 0 555) in
+  let ok-slice = (arraylist-length sl == 20 && unwrap-int (arraylist-get sl 0) == 10 && unwrap-int (arraylist-get sl 19) == 29 && unwrap-int (arraylist-get sl2 0) == 555 && unwrap-int (arraylist-get xs 10) == 10) in
+  -- tail / drop / take / split-at
+  let tl = unwrap-al (arraylist-tail sl) in
+  let ok-tail = (arraylist-length tl == 19 && unwrap-int (arraylist-first tl) == 11) in
+  -- Nested ArrayList (ArrayList Int) via update-at (unique + shared)
+  let r0 = ([1, 2, 3]: ArrayList Int) in
+  let r1 = ([4, 5, 6]: ArrayList Int) in
+  let grid = arraylist-push (arraylist-push arraylist-empty r0) r1 in
+  let grid2 = unwrap-al (arraylist-update-at grid 0 (\r -> unwrap-al (arraylist-set r 2 88))) in
+  let grid3 = unwrap-al (arraylist-update-at grid2 0 (\r -> unwrap-al (arraylist-set r 2 77))) in
+  let ok-nested = (get-al-cell grid2 0 2 == 88 && get-al-cell grid3 0 2 == 77) in
+  -- In-place reverse, filter, map-in-place, sort, and with-mut
+  let small = ([5, 1, 4, 2, 3]: ArrayList Int) in
+  let sorted = arraylist-sort small in
+  let ok-sort = (sorted == ([1, 2, 3, 4, 5]: ArrayList Int) && small == ([5, 1, 4, 2, 3]: ArrayList Int)) in
+  let rev = arraylist-reverse sorted in
+  let evens = arraylist-filter (\x -> x == 2 || x == 4) rev in
+  let doubled = arraylist-map-in-place (\x -> x * 10) evens in
+  let ok-bulk = (doubled == ([40, 20]: ArrayList Int)) in
+  -- with-mut & with-mut-result
+  let wm = arraylist-with-mut ([10, 20]: ArrayList Int) (\v ->
+    let u1 = vec-push v 30 in
+    let u2 = vec-swap v 0 2 in
+    ()) in
+  let ok-wm = (wm == ([30, 20, 10]: ArrayList Int)) in
+  -- append (<>), pop, insert, remove
+  let cat-al = ([1, 2]: ArrayList Int) <> ([3, 4]: ArrayList Int) in
+  let ok-cat = (cat-al == ([1, 2, 3, 4]: ArrayList Int)) in
+  if ok-len && ok-ends && ok-cow && ok-slice && ok-tail && ok-nested && ok-sort && ok-bulk && ok-wm && ok-cat
+  then 42 else 1

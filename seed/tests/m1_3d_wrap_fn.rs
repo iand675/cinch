@@ -14,6 +14,8 @@
 //! * `#[no-instrument]` honoured and reported;
 //! * the Mach-O / ELF world-wrap link argument construction.
 
+mod common;
+
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -90,36 +92,9 @@ fn run_check(dir: &Path) -> (bool, String) {
 // 1. Observe: the hook runs, the result is unchanged
 // ---------------------------------------------------------------------------
 
-const OBSERVE_MAIN: &str = r#"
-foreign import ccall "wrap_probe_enter" probe-enter: Unit -> [IO r] I64
-
--- The observer takes the `Symbol` static meta first (the `on-enter` hook
--- shape) and its own declared row, which the target also carries.
-observe-span: Symbol -> [IO r] Unit
-observe-span m = case probe-enter () of
-  0 -> ()
-  _ -> ()
-
-compute: Int -> [IO r] Int
-compute x = x
-
-meta rule instrument-compute = do
-  f <- package/meta/functions
-  guard (f.symbol == 'Main/compute)
-  insert (compiler/WrapFn {
-    target = 'Main/compute,
-    wrapper = 'Main/observe-span,
-    mode = 'Observe,
-    priority = 10,
-    exclusive = False,
-    scope = 'Package,
-    static_meta = DynSymbol f.symbol,
-    span = f.span
-  })
-
-main: Unit -> [IO r] Int
-main u = compute 41
-"#;
+fn observe_main_src() -> &'static str {
+    common::cinch_corpus::source("m1_3d_wrap_fn", "observe_main")
+}
 
 const OBSERVE_PROBE: &str = r#"
 #include <stdint.h>
@@ -131,7 +106,7 @@ int64_t wrap_probe_enter(void) { printf("enter\n"); return 0; }
 fn observe_wrap_runs_and_leaves_the_result_unchanged() {
     let dir = project(
         "observe",
-        OBSERVE_MAIN,
+        observe_main_src(),
         base_manifest("acme/observe", r#"[{ "path": "Main.cinch", "name": "Main", "exposed": true }]"#),
     );
     std::fs::write(dir.join("probe.c"), OBSERVE_PROBE).unwrap();
@@ -171,37 +146,15 @@ fn observe_wrap_runs_and_leaves_the_result_unchanged() {
 /// The proposal's `on-enter` hook takes `StaticMeta`, the `MetaDyn` the
 /// row's `static_meta` column holds (section 3 Tier 1), so an observer
 /// typed `MetaDyn` receives the value `wrap/meta` gave, here a span name.
-const OBSERVE_META_DYN_MAIN: &str = r#"
-import meta/compiler (wrap)
-import relation/eq ((==))
-
-foreign import ccall "wrap_probe_enter" probe-enter: Unit -> [IO r] I64
-
-hit: Unit -> [IO r] Unit
-hit u = case probe-enter () of
-  0 -> ()
-  _ -> ()
-
-observe-span: MetaDyn -> [IO r] Unit
-observe-span m = case m of
-  DynString name -> if name == "GET /users/:id" then hit () else ()
-  _ -> ()
-
-compute: Int -> [IO r] Int
-compute x = x
-
-meta rule instrument-compute = do
-  insert compiler/WrapFn (wrap/observe 'Main/compute 'Main/observe-span |> wrap/meta (DynString "GET /users/:id"))
-
-main: Unit -> [IO r] Int
-main u = compute 41
-"#;
+fn observe_meta_dyn_main_src() -> &'static str {
+    common::cinch_corpus::source("m1_3d_wrap_fn", "observe_meta_dyn_main")
+}
 
 #[test]
 fn observe_wrapper_receives_its_meta_dyn_metadata() {
     let dir = project(
         "observe_meta_dyn",
-        OBSERVE_META_DYN_MAIN,
+        observe_meta_dyn_main_src(),
         base_manifest("acme/observe-meta-dyn", r#"[{ "path": "Main.cinch", "name": "Main", "exposed": true }]"#),
     );
     std::fs::write(dir.join("probe.c"), OBSERVE_PROBE).unwrap();
@@ -234,40 +187,15 @@ fn observe_wrapper_receives_its_meta_dyn_metadata() {
 // 2. Around: changes behaviour
 // ---------------------------------------------------------------------------
 
-const AROUND_MAIN: &str = r#"
--- The `Around` contract: `(static_meta, proceed, args...)`, with
--- `proceed` typed exactly as the target.
-with-bump: Symbol -> (Int -> Int) -> Int -> Int
-with-bump m proceed x = case proceed x of
-  41 -> 42
-  _ -> 0
-
-compute: Int -> Int
-compute x = x
-
-meta rule wrap-compute = do
-  f <- package/meta/functions
-  guard (f.symbol == 'Main/compute)
-  insert (compiler/WrapFn {
-    target = 'Main/compute,
-    wrapper = 'Main/with-bump,
-    mode = 'Around,
-    priority = 20,
-    exclusive = False,
-    scope = 'Package,
-    static_meta = DynSymbol f.symbol,
-    span = f.span
-  })
-
-main: Unit -> Int
-main u = compute 41
-"#;
+fn around_main_src() -> &'static str {
+    common::cinch_corpus::source("m1_3d_wrap_fn", "around_main")
+}
 
 #[test]
 fn around_wrap_changes_behaviour() {
     let dir = project(
         "around",
-        AROUND_MAIN,
+        around_main_src(),
         base_manifest("acme/around", r#"[{ "path": "Main.cinch", "name": "Main", "exposed": true }]"#),
     );
     let exe = dir.join("app");
@@ -322,76 +250,13 @@ fn build_and_run(tag: &str, source: &str) -> Result<Option<i32>, String> {
 /// Every `MetaDyn` constructor reaches a wrapper whose first parameter is
 /// `MetaDyn` as the value `wrap/meta` gave (the column's type, proposal
 /// section 2), baked into the wrapper body as a constant.
-const AROUND_META_DYN_MAIN: &str = r#"
-import meta/compiler (wrap)
-import data/bytes (bytes-from-list, bytes-len)
-import relation/eq ((==))
-
-score: MetaDyn -> Int
-score m = case m of
-  DynUnit -> 1
-  DynBool b -> if b then 2 else 0
-  DynInt n -> n
-  DynNat n -> if n == 7 then 4 else 40
-  DynString s -> if s == "GET /users" then 5 else 50
-  DynSymbol s -> if s == 'Main/f-symbol then 6 else 60
-  DynBytes b -> if bytes-len b == 3 then 7 else 70
-  DynList xs -> case xs of
-    Cons x rest -> 8 + score x
-    Nil -> 0
-  DynRecord fs -> case fs of
-    Cons (k, v) rest -> if k == "attempts" then 9 + score v else 90
-    Nil -> 0
-
-with-meta: MetaDyn -> (Int -> Int) -> Int -> Int
-with-meta m proceed x = proceed x * 100 + score m
-
-f-unit: Int -> Int
-f-unit x = x
-f-bool: Int -> Int
-f-bool x = x
-f-int: Int -> Int
-f-int x = x
-f-nat: Int -> Int
-f-nat x = x
-f-string: Int -> Int
-f-string x = x
-f-symbol: Int -> Int
-f-symbol x = x
-f-bytes: Int -> Int
-f-bytes x = x
-f-list: Int -> Int
-f-list x = x
-f-record: Int -> Int
-f-record x = x
-
-meta rule wrap-all = do
-  insert compiler/WrapFn (wrap/around 'Main/f-unit 'Main/with-meta |> wrap/meta DynUnit)
-  insert compiler/WrapFn (wrap/around 'Main/f-bool 'Main/with-meta |> wrap/meta (DynBool True))
-  insert compiler/WrapFn (wrap/around 'Main/f-int 'Main/with-meta |> wrap/meta (DynInt 3))
-  insert compiler/WrapFn (wrap/around 'Main/f-nat 'Main/with-meta |> wrap/meta (DynNat 7))
-  insert compiler/WrapFn (wrap/around 'Main/f-string 'Main/with-meta |> wrap/meta (DynString "GET /users"))
-  insert compiler/WrapFn (wrap/around 'Main/f-symbol 'Main/with-meta)
-  insert compiler/WrapFn (wrap/around 'Main/f-bytes 'Main/with-meta |> wrap/meta (DynBytes (bytes-from-list [1, 2, 3])))
-  insert compiler/WrapFn (wrap/around 'Main/f-list 'Main/with-meta |> wrap/meta (DynList [DynInt 2]))
-  insert compiler/WrapFn (wrap/around 'Main/f-record 'Main/with-meta |> wrap/meta (DynRecord [("attempts", DynInt 3)]))
-
-main: Int
-main = if f-unit 1 /= 101 then 1
-  else if f-bool 1 /= 102 then 2
-  else if f-int 1 /= 103 then 3
-  else if f-nat 1 /= 104 then 4
-  else if f-string 1 /= 105 then 5
-  else if f-symbol 1 /= 106 then 6
-  else if f-bytes 1 /= 107 then 7
-  else if f-list 1 /= 110 then 8
-  else if f-record 1 /= 112 then 9
-  else 42
-"#;
+fn around_meta_dyn_main_src() -> &'static str {
+    common::cinch_corpus::source("m1_3d_wrap_fn", "around_meta_dyn_main")
+}
 
 #[test]
 fn around_wrapper_receives_every_meta_dyn_constructor() {
-    let code = build_and_run("around_meta_dyn", AROUND_META_DYN_MAIN).unwrap_or_else(|out| panic!("build failed:\n{out}"));
+    let code = build_and_run("around_meta_dyn", around_meta_dyn_main_src()).unwrap_or_else(|out| panic!("build failed:\n{out}"));
     assert_eq!(code, Some(42), "exit 1-9 names the first constructor the wrapper received wrongly");
 }
 
@@ -400,21 +265,7 @@ fn around_wrapper_receives_every_meta_dyn_constructor() {
 /// of the wrong kind.
 #[test]
 fn a_symbol_meta_parameter_refuses_a_non_symbol_value() {
-    let src = r#"
-import meta/compiler (wrap)
-
-with-bump: Symbol -> (Int -> Int) -> Int -> Int
-with-bump m proceed x = proceed x + 1
-
-compute: Int -> Int
-compute x = x
-
-meta rule wrap-compute = do
-  insert compiler/WrapFn (wrap/around 'Main/compute 'Main/with-bump |> wrap/meta (DynInt 3))
-
-main: Int
-main = compute 41
-"#;
+    let src = common::cinch_corpus::source("m1_3d_wrap_fn", "a_symbol_meta_parameter_refuses_a_non_symbol_value");
     let out = build_and_run("around_symbol_meta", src).expect_err("a Symbol parameter given DynInt must be refused");
     assert!(
         out.contains("E-META-WRAP-TYPE") && out.contains("DynInt 3") && out.contains("MetaDyn"),
@@ -426,35 +277,15 @@ main = compute 41
 // 3. MockReplace: test-only confinement
 // ---------------------------------------------------------------------------
 
-const MOCK_MAIN: &str = r#"
-stubbed: Int -> Int
-stubbed x = x
-real-thing: Int -> Int
-real-thing x = x
-
-meta rule mock-real-thing = do
-  f <- package/meta/functions
-  guard (f.symbol == 'Main/real-thing)
-  insert (compiler/WrapFn {
-    target = 'Main/real-thing,
-    wrapper = 'Main/stubbed,
-    mode = 'MockReplace,
-    priority = 0,
-    exclusive = False,
-    scope = 'Package,
-    static_meta = DynSymbol 'Main/span,
-    span = f.span
-  })
-
-main: Int
-main = real-thing 1
-"#;
+fn mock_main_src() -> &'static str {
+    common::cinch_corpus::source("m1_3d_wrap_fn", "mock_main")
+}
 
 #[test]
 fn mock_replace_is_refused_in_a_build() {
     let dir = project(
         "mock_prod",
-        MOCK_MAIN,
+        mock_main_src(),
         base_manifest("acme/mock-prod", r#"[{ "path": "Main.cinch", "name": "Main", "exposed": true }]"#),
     );
     let (ok, text) = run_check(&dir);
@@ -470,7 +301,7 @@ fn mock_replace_is_refused_in_a_build() {
 fn mock_replace_is_accepted_under_cinch_test() {
     let dir = project(
         "mock_test",
-        MOCK_MAIN,
+        mock_main_src(),
         base_manifest("acme/mock-test", r#"[{ "path": "Main.cinch", "name": "Main", "exposed": true }]"#),
     );
     let out = cinch_cmd(&dir)
@@ -499,34 +330,7 @@ fn mock_replace_is_accepted_under_cinch_test() {
 
 #[test]
 fn wrapping_a_prim_is_forbidden() {
-    let src = r#"
-prim bump: I64 -> I64
-  llvm {
-    %r = add i64 %0, %1
-    ret i64 %r
-  }
-
-observe-span: Symbol -> [IO r] Unit
-observe-span m = case m of
-  _ -> ()
-
-meta rule wrap-prim = do
-  f <- package/meta/functions
-  guard (f.symbol == 'Main/bump)
-  insert (compiler/WrapFn {
-    target = 'Main/bump,
-    wrapper = 'Main/observe-span,
-    mode = 'Observe,
-    priority = 0,
-    exclusive = False,
-    scope = 'Package,
-    static_meta = DynSymbol 'Main/span,
-    span = f.span
-  })
-
-main: Int
-main = 0
-"#;
+    let src = common::cinch_corpus::source("m1_3d_wrap_fn", "wrapping_a_prim_is_forbidden");
     let dir = project(
         "forbid_prim",
         src,
@@ -541,48 +345,15 @@ main = 0
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-const VERIFIED_MAIN: &str = r#"
-data Option a | None | Some a
-data Step | S0 | S1
-data Counter = { val: Step }
-
-inc: Counter -> Option Counter
-inc s = case s.val of
-  S0 -> Some (Counter { val = S1 })
-  S1 -> None
-
-machine CounterM
-  state = Counter
-  init = Counter { val = S0 }
-  max_states = 8
-  actions = [inc]
-
-with-bump: Symbol -> (Counter -> Option Counter) -> Counter -> Option Counter
-with-bump m proceed x = proceed x
-
-meta rule wrap-inc = do
-  f <- package/meta/functions
-  guard (f.symbol == 'Main/inc)
-  insert (compiler/WrapFn {
-    target = 'Main/inc,
-    wrapper = 'Main/with-bump,
-    mode = 'Around,
-    priority = 0,
-    exclusive = False,
-    scope = 'Package,
-    static_meta = DynSymbol 'Main/span,
-    span = f.span
-  })
-
-main: Int
-main = 0
-"#;
+fn verified_main_src() -> &'static str {
+    common::cinch_corpus::source("m1_3d_wrap_fn", "verified_main")
+}
 
 #[test]
 fn around_on_a_verified_target_is_refused() {
     let dir = project(
         "verified",
-        VERIFIED_MAIN,
+        verified_main_src(),
         base_manifest("acme/verified", r#"[{ "path": "Main.cinch", "name": "Main", "exposed": true }]"#),
     );
     let (ok, text) = run_check(&dir);
@@ -596,7 +367,7 @@ fn around_on_a_verified_target_is_refused() {
 
 #[test]
 fn allow_wrap_permits_around_on_a_verified_target() {
-    let src = VERIFIED_MAIN.replace(
+    let src = verified_main_src().replace(
         "inc: Counter -> Option Counter",
         "#[allow-wrap]\ninc: Counter -> Option Counter",
     );
@@ -612,30 +383,7 @@ fn allow_wrap_permits_around_on_a_verified_target() {
 
 #[test]
 fn around_wrapper_with_the_wrong_signature_is_refused() {
-    let src = r#"
-wrong: Symbol -> Int -> Int
-wrong m x = x
-
-compute: Int -> Int
-compute x = x
-
-meta rule wrap-compute = do
-  f <- package/meta/functions
-  guard (f.symbol == 'Main/compute)
-  insert (compiler/WrapFn {
-    target = 'Main/compute,
-    wrapper = 'Main/wrong,
-    mode = 'Around,
-    priority = 0,
-    exclusive = False,
-    scope = 'Package,
-    static_meta = DynSymbol 'Main/span,
-    span = f.span
-  })
-
-main: Int
-main = compute 1
-"#;
+    let src = common::cinch_corpus::source("m1_3d_wrap_fn", "around_wrapper_with_the_wrong_signature_is_refused");
     let dir = project(
         "wrap_type",
         src,
@@ -652,44 +400,7 @@ main = compute 1
 
 #[test]
 fn two_exclusive_wrappers_conflict() {
-    let src = r#"
-observe-a: Symbol -> [IO r] Unit
-observe-a m = case m of
-  _ -> ()
-observe-b: Symbol -> [IO r] Unit
-observe-b m = case m of
-  _ -> ()
-
-compute: Int -> [IO r] Int
-compute x = x
-
-meta rule wrap-twice = do
-  f <- package/meta/functions
-  guard (f.symbol == 'Main/compute)
-  insert (compiler/WrapFn {
-    target = 'Main/compute,
-    wrapper = 'Main/observe-a,
-    mode = 'Observe,
-    priority = 10,
-    exclusive = True,
-    scope = 'Package,
-    static_meta = DynSymbol 'Main/span,
-    span = f.span
-  })
-  insert (compiler/WrapFn {
-    target = 'Main/compute,
-    wrapper = 'Main/observe-b,
-    mode = 'Observe,
-    priority = 20,
-    exclusive = True,
-    scope = 'Package,
-    static_meta = DynSymbol 'Main/span,
-    span = f.span
-  })
-
-main: Unit -> [IO r] Int
-main u = compute 1
-"#;
+    let src = common::cinch_corpus::source("m1_3d_wrap_fn", "two_exclusive_wrappers_conflict");
     let dir = project(
         "conflict",
         src,
@@ -708,34 +419,13 @@ main u = compute 1
 // 5. Capability grants (section 7.1)
 // ---------------------------------------------------------------------------
 
-const PLUGIN_SOURCE: &str = r#"
-export instrument
-meta rule instrument = do
-  f <- package/meta/functions
-  guard (f.symbol == 'Main/compute)
-  insert (compiler/WrapFn {
-    target = 'Main/compute,
-    wrapper = 'Main/observe-span,
-    mode = 'Observe,
-    priority = 0,
-    exclusive = False,
-    scope = 'Package,
-    static_meta = DynSymbol 'Main/span,
-    span = f.span
-  })
-"#;
+fn plugin_source_src() -> &'static str {
+    common::cinch_corpus::source("m1_3d_wrap_fn", "plugin_source")
+}
 
-const GRANT_APP: &str = r#"
-import plugin
-use meta plugin as plugin-alias
-observe-span: Symbol -> [IO r] Unit
-observe-span m = case m of
-  _ -> ()
-compute: Int -> [IO r] Int
-compute x = x
-main: Unit -> [IO r] Int
-main u = compute 1
-"#;
+fn grant_app_src() -> &'static str {
+    common::cinch_corpus::source("m1_3d_wrap_fn", "grant_app")
+}
 
 fn grant_project(tag: &str, plugins_json: &str) -> PathBuf {
     let dir = scratch_dir(tag);
@@ -745,7 +435,7 @@ fn grant_project(tag: &str, plugins_json: &str) -> PathBuf {
         base_manifest("acme/wp", r#"[{ "path": "Plugin.cinch", "name": "plugin", "exposed": true }]"#),
     )
     .unwrap();
-    std::fs::write(dir.join("vendor/wp/Plugin.cinch"), PLUGIN_SOURCE).unwrap();
+    std::fs::write(dir.join("vendor/wp/Plugin.cinch"), plugin_source_src()).unwrap();
     std::fs::write(
         dir.join("package.toml"),
         manifest_with_plugins(
@@ -755,7 +445,7 @@ fn grant_project(tag: &str, plugins_json: &str) -> PathBuf {
         ),
     )
     .unwrap();
-    std::fs::write(dir.join("Main.cinch"), GRANT_APP).unwrap();
+    std::fs::write(dir.join("Main.cinch"), grant_app_src()).unwrap();
     dir
 }
 
@@ -785,34 +475,7 @@ fn a_granted_wrap_is_accepted() {
 
 #[test]
 fn observing_a_linear_parameter_is_refused() {
-    let src = r#"
-data Handle | MkHandle Int
-
-observe-span: Symbol -> [IO r] Unit
-observe-span m = case m of
-  _ -> ()
-
-consume: Handle %1 -> [IO r] Int
-consume h = case h of
-  MkHandle n -> n
-
-meta rule wrap-consume = do
-  f <- package/meta/functions
-  guard (f.symbol == 'Main/consume)
-  insert (compiler/WrapFn {
-    target = 'Main/consume,
-    wrapper = 'Main/observe-span,
-    mode = 'Observe,
-    priority = 0,
-    exclusive = False,
-    scope = 'Package,
-    static_meta = DynSymbol 'Main/span,
-    span = f.span
-  })
-
-main: Int
-main = 0
-"#;
+    let src = common::cinch_corpus::source("m1_3d_wrap_fn", "observing_a_linear_parameter_is_refused");
     let dir = project(
         "linear_observe",
         src,
@@ -831,34 +494,7 @@ main = 0
 fn around_with_a_non_linear_proceed_on_a_linear_target_is_refused() {
     // `proceed` is taken `%many`, so it could run the target twice and
     // duplicate the linear handle.
-    let src = r#"
-data Handle | MkHandle Int
-
-bad: Symbol -> (Handle %1 -> Int) -> Handle %1 -> Int
-bad m proceed h = case proceed h of
-  n -> n
-
-consume: Handle %1 -> Int
-consume h = case h of
-  MkHandle n -> n
-
-meta rule wrap-consume = do
-  f <- package/meta/functions
-  guard (f.symbol == 'Main/consume)
-  insert (compiler/WrapFn {
-    target = 'Main/consume,
-    wrapper = 'Main/bad,
-    mode = 'Around,
-    priority = 0,
-    exclusive = False,
-    scope = 'Package,
-    static_meta = DynSymbol 'Main/span,
-    span = f.span
-  })
-
-main: Int
-main = 0
-"#;
+    let src = common::cinch_corpus::source("m1_3d_wrap_fn", "around_with_a_non_linear_proceed_on_a_linear_target_is_refused");
     let dir = project(
         "linear_around",
         src,
@@ -879,32 +515,7 @@ main = 0
 
 #[test]
 fn no_instrument_excludes_the_target() {
-    let src = r#"
-observe-span: Symbol -> [IO r] Unit
-observe-span m = case m of
-  _ -> ()
-
-#[no-instrument]
-compute: Int -> [IO r] Int
-compute x = x
-
-meta rule wrap-compute = do
-  f <- package/meta/functions
-  guard (f.symbol == 'Main/compute)
-  insert (compiler/WrapFn {
-    target = 'Main/compute,
-    wrapper = 'Main/observe-span,
-    mode = 'Observe,
-    priority = 0,
-    exclusive = False,
-    scope = 'Package,
-    static_meta = DynSymbol 'Main/span,
-    span = f.span
-  })
-
-main: Unit -> [IO r] Int
-main u = compute 1
-"#;
+    let src = common::cinch_corpus::source("m1_3d_wrap_fn", "no_instrument_excludes_the_target");
     let dir = project(
         "no_instrument",
         src,
@@ -941,22 +552,7 @@ fn a_world_scoped_row_is_refused_not_silently_dropped() {
     .unwrap();
     std::fs::write(
         dir.join("vendor/world-wrap/Plugin.cinch"),
-        r#"
-export world-wrap
-meta rule world-wrap = do
-  f <- package/meta/functions
-  guard (f.symbol == 'Main/compute)
-  insert (compiler/WrapFn {
-    target = 'Main/compute,
-    wrapper = 'Main/observe-span,
-    mode = 'Observe,
-    priority = 0,
-    exclusive = False,
-    scope = 'World,
-    static_meta = DynSymbol 'Main/span,
-    span = f.span
-  })
-"#,
+        common::cinch_corpus::source("m1_3d_wrap_fn", "a_world_scoped_row_is_refused_not_silently_dropped"),
     )
     .unwrap();
     std::fs::write(
@@ -970,17 +566,7 @@ meta rule world-wrap = do
     .unwrap();
     std::fs::write(
         dir.join("Main.cinch"),
-        r#"
-import world-wrap
-use meta world-wrap as ww
-compute: Int -> [IO r] Int
-compute x = x
-observe-span: Symbol -> [IO r] Unit
-observe-span m = case m of
-  _ -> ()
-main: Unit -> [IO r] Int
-main u = compute 1
-"#,
+        common::cinch_corpus::source("m1_3d_wrap_fn", "a_world_scoped_row_is_refused_not_silently_dropped_2"),
     )
     .unwrap();
     let (ok, text) = run_check(&dir);

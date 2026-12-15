@@ -1,0 +1,36 @@
+
+  import data/machine
+
+  #[repr(C)]
+  data WireHdr = {
+    magic: U16,
+    flags: U8,
+    len: U32,
+    seq: U64,
+
+  }
+  proof wire-hdr-abi:
+    SizeOf U8 == 1
+    && SizeOf U32 == 4
+    && SizeOf U64 == 8
+    && SizeOf (FixedArray 16 U8) == 16
+    && SizeOf WireHdr == 16
+    && AlignOf WireHdr == 8
+    && OffsetOf WireHdr magic == 0
+    && OffsetOf WireHdr flags == 2
+    && OffsetOf WireHdr len == 4
+    && OffsetOf WireHdr seq == 8
+  wire-hdr-abi = Proof.search "decide"
+
+  align32: U32 -> U32
+  align32 n = bit-and-u32 (wrapping-add-u32 n 31) 4294967264
+
+  rewrite align32-idempotent forall (x: U32). where
+    match align32 (align32 x)
+    replace align32 x
+    justify verify
+
+  rewrite align32-low-bits-zero forall (x: U32). where
+    match bit-and-u32 (align32 x) 31
+    replace 0
+    justify verify

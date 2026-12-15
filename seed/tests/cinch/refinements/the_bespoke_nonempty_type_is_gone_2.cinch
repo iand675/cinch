@@ -1,0 +1,9 @@
+-- expect: refuse "transparent constructor" "no constructor patterns"
+import data/non-empty
+
+f: NonEmpty Int -> Int
+f ne = case ne of
+  NonEmpty h t -> h
+
+main: Int
+main = 0

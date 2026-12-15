@@ -1,0 +1,15 @@
+import data/bytes
+import data/nat
+import data/wide
+
+read-tail: Bytes -> U128
+read-tail buf =
+  let nl = bytes-len buf in
+  if 16 <= nl then bytes-load-u128 buf (nl - 16) else (0: U128)
+
+main: Int
+main =
+  let buf = bytes-new 32 in
+  let _ = bytes-set buf 16 42 in
+  let w = read-tail buf in
+  if nat-from-u128 w == 42 then 42 else 1

@@ -1,0 +1,5 @@
+
+main: Int
+main = case 5 of
+  0 -> 1
+  1 -> 2

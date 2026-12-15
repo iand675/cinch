@@ -1,0 +1,11 @@
+
+  main: Int
+  main =
+    let m = un (Cons (row3 (ff "1") (ff "2") (ff "3")) (Cons (row3 (ff "4") (ff "5") (ff "6")) Nil)) in
+    let left = mul (identity 2) m in
+    let right = mul m (identity 3) in
+    let c1 = if is-ok left then 0 else 1 in
+    let c2 = if is-ok right then 0 else 2 in
+    let c3 = if result-eq left m then 0 else 4 in
+    let c4 = if result-eq right m then 0 else 8 in
+    c1 + c2 + c3 + c4

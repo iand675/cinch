@@ -1,0 +1,15 @@
+
+main: Int
+main =
+  case u32-to-char 0xD800 of
+    None ->
+      case u32-to-char 0xDFFF of
+        None ->
+          case u32-to-char 0x110000 of
+            None ->
+              case u32-to-char 0x10FFFF of
+                Some c -> if char-to-u32 c == 1114111 then 0 else 5
+                None -> 4
+            Some _ -> 3
+        Some _ -> 2
+    Some _ -> 1

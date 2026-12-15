@@ -1,0 +1,8 @@
+
+import data/core as Core
+only: Vec 0 Int -> Int
+only xs = case xs of Nil -> 42
+main: Int
+main = case (Core/Nil: List Int) of
+  Core/Nil -> only Nil
+  Core/Cons x xs -> 1

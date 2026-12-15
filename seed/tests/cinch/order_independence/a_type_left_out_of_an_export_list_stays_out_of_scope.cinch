@@ -1,0 +1,7 @@
+export h-secret
+
+data T a
+  | MkT: a -> T a
+
+h-secret: Nat
+h-secret = 1

@@ -1,0 +1,10 @@
+
+  import data/machine
+
+  xor-rounds: U32 -> U32 -> U32 -> U32
+  xor-rounds rem k acc =
+    if eq-u32 rem 0 then acc
+    else xor-rounds (wrapping-sub-u32 rem 1) k (bit-xor-u32 acc k)
+
+  proof broken-xor-three-rounds: (k: U32) -> (x: U32) -> Eq (xor-rounds 3 k x) x
+  broken-xor-three-rounds k x = by bv_decide

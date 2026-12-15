@@ -1,0 +1,11 @@
+
+  mapL: forall a b. (a -> b) -> List a -> List b
+  mapL f xs = case xs of
+    Nil -> Nil
+    Cons x rest -> Cons (f x) (mapL f rest)
+
+  mapLC: forall a b c. (b -> c) -> (a -> b) -> List a -> List c
+  mapLC f g xs = mapL (\x -> f (g x)) xs
+
+  signature OptLaws
+    mapPair: forall a b c. (f: b -> c) -> (g: a -> b) -> (xs: List a) -> Eq (mapL f (mapL g xs)) (mapLC f g xs)

@@ -1,0 +1,24 @@
+-- | OS-entropy seed independence test for Effect.MapHash.
+import data/bytes
+import data/machine
+import data/map-hash
+import data/option
+import effect/map-hash
+import relation/eq
+
+-- | Draw 4 OS-entropy seeds and check pairwise distinctness, 16-byte round-trip, and distinct digests.
+main: [IO r] Int
+main = let s1 = maphash-make-seed () in
+  let s2 = maphash-make-seed () in
+  let s3 = maphash-make-seed () in
+  let s4 = maphash-make-seed () in
+  let b1 = maphash-seed-bytes s1 in
+  let rt1 = (case maphash-seed-from-bytes b1 of Some x -> x == s1; None -> False) in
+  let d1 = maphash-string s1 "cinch maphash entropy check" in
+  let d2 = maphash-string s2 "cinch maphash entropy check" in
+  let d3 = maphash-string s3 "cinch maphash entropy check" in
+  let d4 = maphash-string s4 "cinch maphash entropy check" in
+  if s1 == s2 || s1 == s3 || s1 == s4 || s2 == s3 || s2 == s4 || s3 == s4 then 1
+  else if not (bytes-len b1 == 16 && rt1) then 2
+  else if eq-u64 d1 d2 || eq-u64 d1 d3 || eq-u64 d1 d4 || eq-u64 d2 d3 || eq-u64 d2 d4 || eq-u64 d3 d4 then 3
+  else 200

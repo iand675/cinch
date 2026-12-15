@@ -1,0 +1,6 @@
+-- expect: refuse "Global" "effect"
+#[static_mut]
+static g: U64
+
+bad: Unit -> RawPtr U64
+bad () = g ()

@@ -1,0 +1,6 @@
+-- expect: refuse "multiplicity %aff" "used 2 time"
+twice: Nat %aff -> Nat
+twice x = x + x
+
+main: Int
+main = 0

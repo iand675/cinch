@@ -1,0 +1,7 @@
+import data/bytes
+same: (a == b) => (a: Nat) -> (b: Nat) -> Nat
+same a b = a
+compare: forall r. ( [IO r] { p: Nat | p < 10 }) -> [IO r] Nat
+compare provider = same (provider) (provider)
+main: Int
+main = 0

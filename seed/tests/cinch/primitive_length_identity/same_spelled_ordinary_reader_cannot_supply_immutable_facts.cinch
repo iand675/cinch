@@ -1,0 +1,11 @@
+
+foreign import ccall "cinch.runtime.bytesLen" extent: Bytes -> Nat
+foreign import ccall "cinch.runtime.bytesGet" raw-get: Bytes -> Nat -> InRange 0 255 Nat
+bytes-len: Bytes -> Nat
+bytes-len b = raw-get b 0
+positive: NonZero Nat -> Nat
+positive n = nat-div 1 n
+attempt: (extent b > 0) => (b: Bytes) -> Nat
+attempt b = if bytes-len b > 0 then let u = bytes-set b 0 0 in positive (bytes-len b) else 0
+main: Int
+main = 0

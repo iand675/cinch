@@ -1,0 +1,13 @@
+export Vec, VNil, VCons, Empty, Handle, Mapper, reveal, lift
+data Vec (n: Nat) a
+  | VNil: Vec 0 a
+  | VCons: forall (k: Nat). a -> Vec k a -> Vec (k + 1) a
+data Empty {a: Type}
+opaque type Handle a: Type
+lift: forall (f: Type -> Type) a. f a -> f a
+lift x = x
+signature Mapper (f: Type -> Type)
+  map-item: forall a b. (a -> b) -> f a -> f b
+signature Hidden a
+  reveal: a -> a
+  private-method: a -> a

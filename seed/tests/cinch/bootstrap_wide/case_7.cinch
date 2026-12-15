@@ -1,0 +1,4 @@
+  later: Unit -> I128
+  later = \u -> plus 1 1
+  main: Int
+  main = if equal (later ()) 2 then 0 else 1

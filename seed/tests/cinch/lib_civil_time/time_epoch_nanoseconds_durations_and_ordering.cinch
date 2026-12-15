@@ -1,0 +1,130 @@
+
+import data/machine
+import data/option
+import data/ordering
+import relation/eq
+import data/time/date (Date, date, min-date)
+import data/time/time-of-day as T
+import data/time/date-time as DT
+import data/time/duration
+import data/time/timestamp
+import text/time/iso
+
+mk: I64 -> I64 -> I64 -> Date
+mk y mo d = case date y mo d of
+  None -> min-date
+  Some x -> x
+
+mk-dt: I64 -> I64 -> I64 -> I64 -> DT/DateTime
+mk-dt y mo d n = case T/from-nanos-of-day n of
+  None -> DT/from-date min-date
+  Some tod -> DT/datetime (mk y mo d) tod
+
+ts-of: I64 -> I64 -> I64 -> I64 -> Timestamp
+ts-of y mo d n =
+  let pair = DT/to-epoch-seconds-nanos-utc (mk-dt y mo d n) in
+  case pair of
+    (s, ns) -> case timestamp-from-unix-seconds-and-nanos s ns of
+      None -> timestamp-epoch
+      Some ts -> ts
+
+dt-from-unix-nanos: I64 -> DT/DateTime
+dt-from-unix-nanos ns =
+  let ts = timestamp-from-unix-nanos ns in
+  let pair = timestamp-to-unix-seconds-and-nanos ts in
+  case pair of
+    (s, sub) -> case DT/from-epoch-seconds-nanos-utc s sub of
+      None -> DT/min-datetime
+      Some dt -> dt
+
+plus-ms: I64 -> I64 -> I64 -> I64 -> I64 -> String
+plus-ms y mo d n ms =
+  let secs = case checked-div-i64 ms 1000 of Some q -> q; None -> 0 in
+  let rem-ms = case checked-rem-i64 ms 1000 of Some r -> r; None -> 0 in
+  let nanos = wrapping-mul-i64 rem-ms 1000000 in
+  case DT/add-seconds-nanos secs nanos (mk-dt y mo d n) of
+    None -> "?"
+    Some dt -> datetime-to-string dt
+
+wall-from-u64: U64 -> Option I64
+wall-from-u64 w = checked-u64-to-i64 w
+
+minus-ms: I64 -> I64 -> I64 -> I64 -> I64 -> String
+minus-ms y mo d n ms = plus-ms y mo d n (wrapping-sub-i64 0 ms)
+
+cmp-tag: DT/DateTime -> DT/DateTime -> I64
+cmp-tag a b = case DT/cmp a b of
+  LT -> 1
+  EQ -> 2
+  GT -> 3
+
+opt-eq-i64: Option I64 -> I64 -> Bool
+opt-eq-i64 o v = case o of
+  None -> False
+  Some x -> x == v
+
+check-epoch-origin: Int
+check-epoch-origin =
+  if opt-eq-i64 (timestamp-to-unix-nanos-i64 (ts-of 1970 1 1 0)) 0 then
+    if opt-eq-i64 (timestamp-to-unix-nanos-i64 (ts-of 1970 1 1 1)) 1 then 0 else 1
+  else 1
+
+check-from-epoch-nanos: Int
+check-from-epoch-nanos =
+  if datetime-to-string (dt-from-unix-nanos 0) == "1970-01-01T00:00:00" then
+    if datetime-to-string (dt-from-unix-nanos (-1)) == "1969-12-31T23:59:59.999999999" then 0 else 2
+  else 2
+
+check-nanos-round-trip: Int
+check-nanos-round-trip =
+  let ts = ts-of 2024 2 29 45296123456789 in
+  case timestamp-to-unix-nanos-i64 ts of
+    None -> 4
+    Some raw ->
+      let rt = dt-from-unix-nanos raw in
+      if opt-eq-i64 (timestamp-to-unix-nanos-i64 (ts-of (DT/year rt) (DT/month rt) (DT/day rt) (T/to-nanos-of-day (DT/time-part rt)))) raw then
+        if datetime-to-string rt == "2024-02-29T12:34:56.123456789" then 0 else 4
+      else 4
+
+check-add-duration-carries-the-day: Int
+check-add-duration-carries-the-day =
+  if plus-ms 2024 2 28 86399500000000 500 == "2024-02-29T00:00:00" then
+    if plus-ms 2023 2 28 86399000000000 1000 == "2023-03-01T00:00:00" then 0 else 8
+  else 8
+
+check-sub-duration-carries-the-day: Int
+check-sub-duration-carries-the-day =
+  if minus-ms 2024 1 1 0 1000 == "2023-12-31T23:59:59" then
+    if minus-ms 2023 3 1 0 1000 == "2023-02-28T23:59:59" then 0 else 16
+  else 16
+
+check-diff: Int
+check-diff =
+  let t0 = ts-of 2024 2 29 0 in
+  let t1 = ts-of 2024 2 29 1500000000 in
+  let t2 = ts-of 2024 2 29 500000 in
+  if opt-eq-i64 (duration-to-millis (timestamp-until t0 t1)) 1500 then
+    if opt-eq-i64 (duration-to-millis (timestamp-until t1 t0)) (-1500) then
+      if opt-eq-i64 (duration-to-millis (timestamp-until t0 t2)) 0 then 0 else 32
+    else 32
+  else 32
+
+check-ordering: Int
+check-ordering =
+  if cmp-tag (mk-dt 2024 2 29 0) (mk-dt 2024 2 29 1) == 1 then
+    if cmp-tag (mk-dt 2024 2 29 1) (mk-dt 2024 2 29 1) == 2 then
+      if cmp-tag (mk-dt 2024 3 1 0) (mk-dt 2024 2 29 0) == 3 then
+        if (mk-dt 2024 2 29 7) == (mk-dt 2024 2 29 7) then 0 else 64
+      else 64
+    else 64
+  else 64
+
+check-clock-pairing: Int
+check-clock-pairing =
+  case wall-from-u64 45296123456789 of
+    None -> 128
+    Some wall ->
+      if opt-eq-i64 (timestamp-to-unix-nanos-i64 (timestamp-from-unix-nanos wall)) wall then 0 else 128
+
+main: Int
+main = check-epoch-origin + check-from-epoch-nanos + check-nanos-round-trip + check-add-duration-carries-the-day + check-sub-duration-carries-the-day + check-diff + check-ordering + check-clock-pairing

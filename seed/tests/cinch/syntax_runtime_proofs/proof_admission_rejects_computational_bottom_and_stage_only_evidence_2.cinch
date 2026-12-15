@@ -1,0 +1,7 @@
+bottom: forall a. Unit -> a
+bottom unit = bottom unit
+type Zero = { value: Nat | Eq value 0 }
+make: Nat -> Zero
+make value = Zero value (let forged: Eq value 0; forged = bottom () in forged)
+main: Int
+main = 42

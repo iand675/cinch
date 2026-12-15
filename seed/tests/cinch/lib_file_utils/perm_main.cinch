@@ -1,0 +1,20 @@
+
+
+import data/path
+import data/result
+import data/string
+import effect/fs
+import effect/file-utils
+
+root: Path
+root = path-from-string __DIR__
+
+under: Path -> String -> Path
+under p n = path-join p (path-from-string n)
+
+main: [IO r] Int
+main = case cp (under root "psrc.txt") (under root "ro/out.txt") of
+    Ok _ -> 2
+    Err e -> case e of
+      FileUtilsPermissionDenied -> 0
+      _ -> 1

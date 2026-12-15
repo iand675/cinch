@@ -1,0 +1,69 @@
+
+import data/set
+
+eq-list: forall a. (ea: Eq a) => List a -> List a -> Bool
+eq-list a b = case a of
+  Nil -> case b of
+    Nil -> True
+    Cons _ _ -> False
+  Cons x xs -> case b of
+    Nil -> False
+    Cons y ys -> if x == y then eq-list xs ys else False
+
+sample-list: Nat -> List Nat
+sample-list t =
+  if t == 0 then Nil
+  else if t == 1 then Cons 3 Nil
+  else if t == 2 then Cons 1 (Cons 2 Nil)
+  else Cons 2 (Cons 3 (Cons 3 Nil))
+
+insert-all: List Nat -> Set Nat -> Set Nat
+insert-all xs s = case xs of
+  Nil -> s
+  Cons y ys -> insert-all ys (set-insert y s)
+
+set-union: Set Nat -> Set Nat -> Set Nat
+set-union a b = insert-all (set-to-list a) b
+
+dup-law: Nat -> Bool
+dup-law n =
+  if n == 0 then True
+  else
+    let m = n - 1 in
+    let s = set-from-list (sample-list (m / 5)) in
+    let one = set-insert (m % 5) s in
+    let two = set-insert (m % 5) one in
+    if set-size two == set-size one && eq-list (set-to-list two) (set-to-list one) then dup-law m
+    else False
+
+lookup-law: Nat -> Bool
+lookup-law n =
+  if n == 0 then True
+  else
+    let m = n - 1 in
+    let s = set-from-list (sample-list (m / 5)) in
+    if set-member (m % 5) (set-insert (m % 5) s) then lookup-law m else False
+
+union-law: Nat -> Bool
+union-law n =
+  if n == 0 then True
+  else
+    let m = n - 1 in
+    let a = set-from-list (sample-list ((m / 20) % 4)) in
+    let b = set-from-list (sample-list ((m / 5) % 4)) in
+    if set-member (m % 5) (set-union a b) == (set-member (m % 5) a || set-member (m % 5) b) then union-law m
+    else False
+
+main: Int
+main =
+  if dup-law 20 then
+    (if lookup-law 20 then
+      (if union-law 80 then
+        (if eq-list (set-to-list (set-union (set-from-list (Cons (1: Nat) (Cons 2 Nil))) (set-from-list (Cons 2 (Cons 3 Nil))))) (Cons 1 (Cons 2 (Cons 3 Nil))) then
+          (if set-size (set-from-list (Cons (2: Nat) (Cons 1 (Cons 2 (Cons 1 Nil))))) == 2 then
+            (if set-member (3: Nat) (set-insert 3 set-empty) && not (set-member (4: Nat) (set-insert 3 set-empty)) then 0 else 6)
+          else 5)
+        else 4)
+      else 3)
+    else 2)
+  else 1

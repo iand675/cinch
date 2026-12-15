@@ -1,0 +1,40 @@
+
+import crypto/tls
+import data/bool
+import data/bytes
+import data/nat
+import data/result
+import data/string
+import effect/clock
+import effect/net
+import effect/tls
+
+deadline: forall r. U64 -> [IO r] I64
+deadline duration = case checked-add-u64 (clock-monotonic-ns ()) duration of
+  None -> 9223372036854775807
+  Some total -> case checked-u64-to-i64 total of
+    None -> 9223372036854775807
+    Some n -> n
+
+exercise: forall r. Socket -> [IO r, Cancel r] Int
+exercise sock =
+  let cfg = tls-config-with-curves [CurveX25519] (tls-config-with-server-name "broker.test" tls-config-default) in
+  case tls-client-until sock cfg (deadline 1000000000) __HONOR__ of
+    Err (TlsIoNet NetTimedOut) -> case net-write-deadline sock (string-to-bytes "T") (deadline 1000000000) of
+      Ok 1 -> 0
+      _ -> 1
+    Ok conn -> case tls-abort conn of
+      Ok _ -> 2
+      Err _ -> 2
+    Err _ -> 3
+
+main: [IO r, Cancel r] Int
+main = case net-connect-until "127.0.0.1" __PORT__ (deadline 5000000000) of
+    Err _ -> 4
+    Ok sock ->
+      let result = exercise sock in
+      case net-close sock of
+        Ok _ -> result
+        Err _ -> case result of
+          0 -> 5
+          n -> n

@@ -1,0 +1,13 @@
+export Probe, observe
+signature Probe a
+  observe: a -> a
+  hidden: a -> a
+  loop: a -> a
+  generic: forall b. b -> b
+instance AtNat: Probe Nat
+  observe n = private-helper n
+  hidden n = n
+  loop n = loop n
+  generic x = x
+private-helper: Nat -> Nat
+private-helper n = nat-add n 1

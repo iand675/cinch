@@ -531,9 +531,7 @@ fn checked_source_library_replacement(dir: &Path, exe: &Path, manifest: &Path, l
     assert_eq!(status, Some(4), "{diagnostics}");
     assert!(diagnostics.contains("unknown type constructor or unbound type variable: Data.Core.List"), "{diagnostics}");
 
-    let copy_array = r#"from-shared: forall r. Ref r (Array Int) -> Array Int
-from-shared value = copyOut value
-"#;
+    let copy_array = common::cinch_corpus::source("bootstrap_pipeline", "checked_source_library_replacement");
     let (status, diagnostics) = invoke("--check", copy_array, "copy-immutable-array");
     assert_eq!(status, Some(0), "{diagnostics}");
     let affine_elements = copy_array.replace("Array Int", "Array (Thunk {} Int)");
@@ -555,15 +553,7 @@ from-shared value = copyOut value
     assert_eq!(status, Some(4), "{diagnostics}");
     assert!(diagnostics.contains("name is not in scope: not-in-law-scope"), "{diagnostics}");
 
-    let function_former = r#"signature Mapping (f: Type -> Type)
-  project: forall a b. (a -> b) -> f a -> f b
-instance Mapping_Function r: Mapping ((->) r)
-  project f g x = f (g x)
-direct: ((->) Int) Int
-direct x = x
-use-project: Int -> Int
-use-project = project (\n -> n + 1) direct
-"#;
+    let function_former = common::cinch_corpus::source("bootstrap_pipeline", "checked_source_library_replacement_2");
     let (status, diagnostics) = invoke("--check", function_former, "structural-function-instance");
     assert_eq!(status, Some(0), "{diagnostics}");
     let too_many = function_former.replace("((->) Int) Int", "(->) Int Int Int");
@@ -583,21 +573,7 @@ use-project = project (\n -> n + 1) direct
     assert_eq!(status, Some(4), "{diagnostics}");
     assert!(diagnostics.contains("instance `Restore_Bool` breaks class law `LawExample.Restore.involution` on a Boolean sample"), "{diagnostics}");
     assert!(!dir.join("refused-boolean-law.cpk").exists());
-    let finite_law = r#"data Comparison
-  | Less: Comparison
-  | Same: Comparison
-  | Greater: Comparison
-signature Combine a
-  combine: a -> a -> a
-  law associate: (x: a) -> (y: a) -> (z: a) -> Eq (combine (combine x y) z) (combine x (combine y z))
-signature UnitOf a
-  unit-of: a
-  law left-unit: (x: a) -> Eq (combine unit-of x) x
-instance CombineComparison: Combine Comparison
-  combine x y = case x of Less -> Less; Same -> y; Greater -> Greater
-instance UnitComparison: UnitOf Comparison
-  unit-of = Same
-"#;
+    let finite_law = common::cinch_corpus::source("bootstrap_pipeline", "checked_source_library_replacement_3");
     let (status, diagnostics) = invoke("--emit-interfaces", finite_law, "sampled-finite-law");
     assert_eq!(status, Some(0), "{diagnostics}");
     let sampled = load_packed("sampled-finite-law", "EnumLaw");

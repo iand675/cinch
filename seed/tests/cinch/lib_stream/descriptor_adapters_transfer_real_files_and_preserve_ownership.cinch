@@ -1,0 +1,15 @@
+
+  main: [IO r] Int
+  main = case sys-create {{path}} of
+      Err _ -> 1
+      Ok fd -> case stream-write-string (writer-from-fd fd) "streamed bytes" of
+        (Err _, _) -> 2
+        (Ok count, _) -> case sys-close fd of
+          Err _ -> 3
+          Ok _ -> case sys-open-read {{path}} of
+            Err _ -> 4
+            Ok input -> case stream-read-all 3 (reader-from-fd input) of
+              (Err _, _) -> 5
+              (Ok b, _) -> case sys-close input of
+                Err _ -> 6
+                Ok _ -> if count == 14 && eq-i64 (bytes-compare b (string-to-bytes "streamed bytes")) 0 then 0 else 7

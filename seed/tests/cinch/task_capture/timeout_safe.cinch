@@ -1,0 +1,5 @@
+
+work: forall r. Runtime r => Nat -> [Async r, IO r, Cancel r] Option Nat
+work count = timeout 100 (count + 1)
+main: Int
+main = 0

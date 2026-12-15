@@ -1,0 +1,7 @@
+
+data Choice
+  | One: Int -> Choice
+  | Two: Bool -> Choice
+data Row = {
+  #[unpack] choice: Choice,
+}

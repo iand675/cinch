@@ -1,0 +1,105 @@
+-- | Verify all Go encoding/gob reference vectors and re-encode roundtrips.
+import data/bool
+import data/bytes
+import data/float (f64-bits, f64-from-bits)
+import data/list
+import data/machine
+import data/nat
+import data/option
+import data/result
+import data/string
+import text/gob
+import text/hex
+
+-- | Decode hex literal for test inputs.
+must-hex: String -> Bytes
+must-hex s = case hex-decode s of
+  Ok bs -> bs
+  Err _ -> bytes-new 0
+
+-- | Check whether a (key, value) pair is present in a map entries list.
+map-has: (GobValue, GobValue) -> List (GobValue, GobValue) -> Bool
+map-has item entries = case entries of
+  Nil -> False
+  Cons e rest -> case item of
+    (k1, v1) -> case e of
+      (k2, v2) -> if gob-value-eq k1 k2 && gob-value-eq v1 v2 then True else map-has item rest
+
+-- | Check whether every pair in xs appears in ys.
+map-subset: List (GobValue, GobValue) -> List (GobValue, GobValue) -> Bool
+map-subset xs ys = case xs of
+  Nil -> True
+  Cons x rest -> map-has x ys && map-subset rest ys
+
+-- | Count list items.
+len-of: forall a. List a -> Nat -> Nat
+len-of xs n = case xs of Nil -> n; Cons _ r -> len-of r (n + 1)
+
+-- | Order-independent equality for GobMap values.
+map-eq-unordered: List (GobValue, GobValue) -> List (GobValue, GobValue) -> Bool
+map-eq-unordered a b = len-of a 0 == len-of b 0 && map-subset a b && map-subset b a
+
+-- | Decode one Go wire vector, check value equality, re-encode, and verify roundtrip.
+check-one: String -> GobValue -> Bool
+check-one hex-wire expected =
+  let wire = must-hex hex-wire in
+  case gob-decode wire of
+    Err _ -> False
+    Ok pair -> case pair of
+      (ty, val) ->
+        if not (gob-value-eq val expected) then False
+        else case gob-encode ty val of
+          Err _ -> False
+          Ok rewired -> case gob-decode-as ty rewired of
+            Err _ -> False
+            Ok val2 -> gob-value-eq val2 expected
+
+-- | Decode one Go map wire vector (unordered entries) and verify roundtrip.
+check-map: String -> List (GobValue, GobValue) -> Bool
+check-map hex-wire expected =
+  let wire = must-hex hex-wire in
+  case gob-decode wire of
+    Err _ -> False
+    Ok pair -> case pair of
+      (ty, val) ->
+        let entries = gob-map-entries val in
+        if not (map-eq-unordered entries expected) then False
+        else case gob-encode ty val of
+          Err _ -> False
+          Ok rewired -> case gob-decode-as ty rewired of
+            Err _ -> False
+            Ok val2 -> map-eq-unordered (gob-map-entries val2) expected
+
+-- | Compare decoded stream values with expected values in order.
+stream-vals-eq: List (GobType, GobValue) -> List GobValue -> Bool
+stream-vals-eq got want = case got of
+  Nil -> case want of Nil -> True; Cons _ _ -> False
+  Cons g gr -> case want of
+    Nil -> False
+    Cons w wr -> case g of (_, gv) -> gob-value-eq gv w && stream-vals-eq gr wr
+
+-- | Decode a multi-message Go stream, verify every item, re-encode stream, and re-decode.
+check-stream: String -> List GobValue -> Bool
+check-stream hex-wire expected =
+  let wire = must-hex hex-wire in
+  case gob-decode-stream wire of
+    Err _ -> False
+    Ok items ->
+      if not (stream-vals-eq items expected) then False
+      else case gob-encode-stream items of
+        Err _ -> False
+        Ok rewired -> case gob-decode-stream rewired of
+          Err _ -> False
+          Ok items2 -> stream-vals-eq items2 expected
+
+-- | Return 200 if all checks pass, or 1-based index of the first failing vector.
+run-checks: List Bool -> Int -> Int
+run-checks xs idx = case xs of
+  Nil -> 200
+  Cons ok rest -> if ok then run-checks rest (idx + 1) else idx
+
+-- | Run all 76 Go reference vector checks.
+main: Int
+main = run-checks [
+  {{_p0}}
+] 1

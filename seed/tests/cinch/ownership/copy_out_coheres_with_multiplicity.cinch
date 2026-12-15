@@ -1,0 +1,6 @@
+-- expect: refuse "multiplicity %1" "copyOut"
+steal: Nat %1 -> Nat
+steal x = copyOut x
+
+main: Int
+main = 0

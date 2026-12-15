@@ -1,0 +1,36 @@
+import algebra/semigroup
+import data/string (String, string-length)
+import data/nat (nat-to-int)
+
+data Outcome
+  | Fail: String -> Outcome
+  | Done: Int -> Outcome
+
+classify: Int -> Outcome
+classify n =
+  if n < 0 then Fail ("bad" <> "-input")
+  else Done (n * 2)
+
+-- Direct case-scrutinized path (unboxed CSR)
+eval-direct: Int -> Int
+eval-direct n = case classify n of
+  Fail s -> nat-to-int (string-length s)
+  Done v -> v
+
+-- Escaping / higher-order path (boxed via C wrapper)
+apply-outcome: (Int -> Outcome) -> Int -> Outcome
+apply-outcome f x = f x
+
+unwrap-outcome: Outcome -> Int
+unwrap-outcome o = case o of
+  Fail s -> nat-to-int (string-length s)
+  Done v -> v
+
+main: Int
+main =
+  let a = eval-direct 15 in
+  let b = eval-direct (0 - 1) in
+  let c = unwrap-outcome (apply-outcome classify 3) in
+  let d = unwrap-outcome (apply-outcome classify (0 - 2)) in
+  -- a=30, b=9, c=6, d=9 -> 30 + 9 + 6 - 9 + 6 = 42
+  if a == 30 && b == 9 && c == 6 && d == 9 then 42 else 1

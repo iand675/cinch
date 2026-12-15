@@ -1,0 +1,5 @@
+-- expect: refuse "String"
+main: Int
+main =
+  let u = bytes-set "abc" 0 65 in
+  0

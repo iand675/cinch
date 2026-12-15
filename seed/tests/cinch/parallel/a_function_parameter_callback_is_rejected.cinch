@@ -1,0 +1,10 @@
+
+import data/array
+import data/nat
+
+bad: (Nat -> Nat) -> Int
+bad f = case parTabulate 4 f of
+  _ -> 0
+
+main: Int
+main = 0

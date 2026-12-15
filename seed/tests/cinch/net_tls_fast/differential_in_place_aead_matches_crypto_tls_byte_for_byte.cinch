@@ -1,0 +1,119 @@
+
+import crypto/tls
+import data/bool
+import data/bytes
+import data/list
+import data/machine
+import data/nat
+import data/result
+import engine/types
+import net/tls/fast
+import prim/atomic
+
+make-pattern: Nat -> U8 -> Bytes
+make-pattern n seed =
+  let b = bytes-new n in
+  let _ = fill-pat b 0 n seed in
+  b
+
+fill-pat: Bytes -> Nat -> Nat -> U8 -> Unit
+fill-pat b i n seed =
+  if i >= n then ()
+  else if i < bytes-len b then
+    let v = wrapping-add-u8 (wrapping-mul-u8 (wrapping-i64-to-u8 (nat-to-i64 i)) 37) seed in
+    let _ = bytes-set-u8 b i v in
+    fill-pat b (i + 1) n seed
+  else ()
+
+copy-to-dma: Bytes -> Nat -> I64 -> Nat -> [MVar] Unit
+copy-to-dma src i dst n =
+  if i >= n then ()
+  else if i < bytes-len src then
+    let _ = raw-store-u8 (wrapping-add-i64 dst (nat-to-i64 i)) (bytes-get-u8 src i) in
+    copy-to-dma src (i + 1) dst n
+  else ()
+
+dma-eq-bytes: I64 -> Bytes -> Nat -> Nat -> [MVar] Bool
+dma-eq-bytes addr expected i n =
+  if i >= n then True
+  else if i < bytes-len expected then
+    let got = raw-load-u8 (wrapping-add-i64 addr (nat-to-i64 i)) in
+    let exp = bytes-get-u8 expected i in
+    if eq-u8 got exp then dma-eq-bytes addr expected (i + 1) n
+    else False
+  else False
+
+dma-all-zero: I64 -> Nat -> Nat -> [MVar] Bool
+dma-all-zero addr i n =
+  if i >= n then True
+  else if i <= 9223372036854775807 then
+    let b = raw-load-u8 (wrapping-add-i64 addr (nat-to-i64 i)) in
+    if eq-u8 b 0 then dma-all-zero addr (i + 1) n
+    else False
+  else False
+
+check-one-case: TlsCipherSuite -> TlsAeadKey -> Bytes -> Bytes -> I64 -> Nat -> Nat -> U8 -> [MVar] Bool
+check-one-case suite fast-key raw-key iv dma-buf seq-nat plen inner-type =
+  if seq-nat > 100000 || plen > 16384 then False
+  else
+    let pt = make-pattern plen (wrapping-i64-to-u8 (nat-to-i64 (seq-nat + plen + 11))) in
+    case tls-record-seal suite raw-key iv seq-nat (u8-to-nat inner-type) pt of
+      Err _ -> False
+      Ok ref-wire ->
+        let _ = copy-to-dma pt 0 (wrapping-add-i64 dma-buf 5) plen in
+        let seq-u64 = wrapping-i64-to-u64 (nat-to-i64 seq-nat) in
+        let plen-u32 = wrapping-i64-to-u32 (nat-to-i64 plen) in
+        let wire-len = tls-fast-record-seal-in-place fast-key seq-u64 dma-buf plen-u32 inner-type in
+        let expected-wire-len = plen + 22 in
+        if u32-to-nat wire-len /= expected-wire-len || bytes-len ref-wire /= expected-wire-len then False
+        else if not (dma-eq-bytes dma-buf ref-wire 0 expected-wire-len) then False
+        else
+          -- Open in-place and verify exact plaintext + inner content type
+          let opened = tls-fast-record-open-in-place fast-key seq-u64 dma-buf wire-len in
+          if not (tls-fast-record-ok opened) then False
+          else if u32-to-nat (tls-fast-record-len opened) /= plen then False
+          else if ne-u8 (tls-fast-record-type opened) inner-type then False
+          else if not (dma-eq-bytes (tls-fast-record-addr opened) pt 0 plen) then False
+          else
+            -- Re-seal, flip one bit in the auth tag, verify open FAILS and zeroes plaintext region!
+            let w2 = tls-fast-record-seal-in-place fast-key seq-u64 dma-buf plen-u32 inner-type in
+            let tag-last = wrapping-add-i64 dma-buf (wrapping-sub-i64 (u32-to-i64 w2) 1) in
+            let orig-byte = raw-load-u8 tag-last in
+            let _ = raw-store-u8 tag-last (bit-xor-u8 orig-byte 1) in
+            let bad = tls-fast-record-open-in-place fast-key seq-u64 dma-buf w2 in
+            if tls-fast-record-ok bad then False
+            else dma-all-zero (wrapping-add-i64 dma-buf 5) 0 (plen + 1)
+
+check-lengths: TlsCipherSuite -> TlsAeadKey -> Bytes -> Bytes -> I64 -> Nat -> List Nat -> [MVar] Bool
+check-lengths suite fast-key raw-key iv dma-buf seq lengths = case lengths of
+  Nil -> True
+  Cons n rest ->
+    if check-one-case suite fast-key raw-key iv dma-buf seq n 23 then
+      check-lengths suite fast-key raw-key iv dma-buf (seq + 17) rest
+    else False
+
+check-suite: TlsCipherSuite -> Nat -> U8 -> I64 -> [IO, MVar] Bool
+check-suite suite klen seed dma-buf =
+  let key = make-pattern klen seed in
+  let iv = make-pattern 12 (wrapping-add-u8 seed 99) in
+  let fk = tls-aead-key-new suite key iv in
+  if not (tls-aead-key-is-valid fk) then False
+  else
+    let ok = check-lengths suite fk key iv dma-buf 0 [0, 1, 15, 16, 17, 31, 48, 63, 64, 65, 80, 127, 128, 129, 255, 256, 271, 383, 384, 385, 511, 512, 513, 575, 576, 1023, 1024, 1025, 1167, 1168, 1535, 1536, 4096, 16384] in
+    let _ = tls-aead-key-destroy fk in
+    ok
+
+main: [IO, MVar] Int
+main =
+  let dma = engine-dma-alloc 32768 4096 in
+  if eq-u64 dma 0 then 99
+  else
+    let buf = wrapping-u64-to-i64 dma in
+    let ok1 = check-suite TlsAes128GcmSha256 16 13 buf in
+    let ok2 = check-suite TlsAes256GcmSha384 32 41 buf in
+    let ok3 = check-suite TlsChacha20Poly1305Sha256 32 73 buf in
+    let _ = engine-dma-free dma 32768 in
+    if ok1 && ok2 && ok3 then 0
+    else if not ok1 then 1
+    else if not ok2 then 2
+    else 3

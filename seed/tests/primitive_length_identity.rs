@@ -3,62 +3,28 @@ mod common;
 
 #[test]
 fn fresh_primitive_declaration_supplies_stable_length_facts() {
-    let dir=common::project("length_primitive_alias", &[("Main.cinch", r#"
-foreign import ccall "cinch.runtime.bytesLen" extent: Bytes -> Nat
-first: Bytes -> Nat
-first b = if extent b > 0 then bytes-get b 0 else 0
-main: Int
-main = let b = bytes-new 1 in let u = bytes-set b 0 7 in if first b == 7 then 0 else 1
-"#)]);
+    let dir=common::project("length_primitive_alias", &[("Main.cinch", common::cinch_corpus::source("primitive_length_identity", "fresh_primitive_declaration_supplies_stable_length_facts"))]);
     assert_eq!(common::run(&dir,"Main.cinch"),0);
     common::cleanup(&dir);
 }
 
 #[test]
 fn primitive_index_witness_executes_the_operation_not_a_missing_global() {
-    let dir=common::project("length_index_witness", &[("Main.cinch", r#"
-foreign import ccall "cinch.runtime.bytesLen" extent: Bytes -> Nat
-data Mark (n: Nat)
-  | Mark: Mark n
-make: (b: Bytes) -> Mark (extent b)
-make b = Mark
-width: forall (n: Nat). Mark n -> Nat
-width value = n
-main: Int
-main = let b = bytes-new 3 in if width (make b) == 3 then 0 else 1
-"#)]);
+    let dir=common::project("length_index_witness", &[("Main.cinch", common::cinch_corpus::source("primitive_length_identity", "primitive_index_witness_executes_the_operation_not_a_missing_global"))]);
     assert_eq!(common::run(&dir,"Main.cinch"),0);
     common::cleanup(&dir);
 }
 
 #[test]
 fn allocation_promise_agrees_with_an_actual_primitive_alias() {
-    let dir=common::project("length_allocation_promise", &[("Main.cinch", r#"
-foreign import ccall "cinch.runtime.bytesLen" extent: Bytes -> Nat
-foreign import ccall "cinch.runtime.bytesNew" make-bytes: (n: Nat) -> { out: Bytes | extent out == n }
-make: (n: Nat) -> { out: Bytes | extent out == n }
-make n = make-bytes n
-main: Int
-main = let b = make 4 in if extent b == 4 then 0 else 1
-"#)]);
+    let dir=common::project("length_allocation_promise", &[("Main.cinch", common::cinch_corpus::source("primitive_length_identity", "allocation_promise_agrees_with_an_actual_primitive_alias"))]);
     assert_eq!(common::run(&dir,"Main.cinch"),0);
     common::cleanup(&dir);
 }
 
 #[test]
 fn same_spelled_ordinary_reader_cannot_supply_immutable_facts() {
-    let dir=common::project("length_ordinary_reader", &[("Main.cinch", r#"
-foreign import ccall "cinch.runtime.bytesLen" extent: Bytes -> Nat
-foreign import ccall "cinch.runtime.bytesGet" raw-get: Bytes -> Nat -> InRange 0 255 Nat
-bytes-len: Bytes -> Nat
-bytes-len b = raw-get b 0
-positive: NonZero Nat -> Nat
-positive n = nat-div 1 n
-attempt: (extent b > 0) => (b: Bytes) -> Nat
-attempt b = if bytes-len b > 0 then let u = bytes-set b 0 0 in positive (bytes-len b) else 0
-main: Int
-main = 0
-"#)]);
+    let dir=common::project("length_ordinary_reader", &[("Main.cinch", common::cinch_corpus::source("primitive_length_identity", "same_spelled_ordinary_reader_cannot_supply_immutable_facts"))]);
     let error=common::check(&dir,"Main.cinch").expect_err("ordinary mutable-content reader must not become the length primitive");
     assert!(error.contains("obligation") || error.contains("NonZero"),"{error}");
     common::cleanup(&dir);
@@ -99,17 +65,7 @@ fn index_operands_use_forall_and_nested_application_carriers() {
 
 #[test]
 fn refined_byte_operands_and_polymorphic_helpers_keep_their_carriers() {
-    let dir=common::project("length_typed_operands", &[("Main.cinch", r#"
-foreign import ccall "cinch.runtime.bytesLen" extent: Bytes -> Nat
-id: forall a. a -> a
-id x = x
-data Mark (n: Nat)
-  | Mark: Mark n
-make: (b: { out: Bytes | extent out >= 0 }) -> Mark (extent (id b))
-make b = Mark
-main: Int
-main = 0
-"#)]);
+    let dir=common::project("length_typed_operands", &[("Main.cinch", common::cinch_corpus::source("primitive_length_identity", "refined_byte_operands_and_polymorphic_helpers_keep_their_carriers"))]);
     common::check(&dir,"Main.cinch").expect("refined Bytes and instantiated helper result are valid observation operands");
     common::cleanup(&dir);
 }

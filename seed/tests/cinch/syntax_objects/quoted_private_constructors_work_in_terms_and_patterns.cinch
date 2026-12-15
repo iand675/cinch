@@ -1,0 +1,12 @@
+module Library
+  export Box, make, inspect
+  data Box
+    | Hide: Int -> Box
+  macro make: Syntax -> Code Box
+  macro make ignored = [| Hide 42 |]
+  macro inspect: Syntax -> Code Int
+  macro inspect value = [| case ($(value): Box) of { Hide x -> x } |]
+module main
+  import stage Library
+  main: Int
+  main = inspect!(make!(()))

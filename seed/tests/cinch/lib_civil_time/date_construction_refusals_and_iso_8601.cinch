@@ -1,0 +1,111 @@
+
+import data/machine
+import data/option
+import data/result
+import relation/eq
+import data/time/date
+import text/time/iso
+
+valid: I64 -> I64 -> I64 -> Bool
+valid y m d = case date y m d of
+  None -> False
+  Some _ -> True
+
+text-of: I64 -> I64 -> I64 -> String
+text-of y m d = case date y m d of
+  None -> "?"
+  Some x -> date-to-string x
+
+round-text: I64 -> I64 -> I64 -> Bool
+round-text y m d = case date y m d of
+  None -> False
+  Some x -> case date-from-string (date-to-string x) of
+    Err _ -> False
+    Ok z -> x == z
+
+-- 0 = Ok, 1 = shape/syntax refusal, 2 = calendar/field refusal
+parse-kind: String -> I64
+parse-kind s = case date-from-string s of
+  Ok _ -> 0
+  Err e -> case e of
+    IsoDayOutOfRange _ -> 2
+    IsoMonthOutOfRange _ -> 2
+    IsoYearOutOfRange _ -> 2
+    IsoNegativeZeroYear _ -> 2
+    _ -> 1
+
+check-accepts-real-dates: Int
+check-accepts-real-dates =
+  if valid 2024 2 29 then
+    if valid 2024 12 31 then
+      if valid 1 1 1 then 0 else 1
+    else 1
+  else 1
+
+check-refuses-impossible-days: Int
+check-refuses-impossible-days =
+  if valid 2023 2 29 then 2
+  else if valid 2023 4 31 then 2
+  else if valid 1900 2 29 then 2
+  else if valid 2024 1 0 then 2
+  else if valid 2024 0 1 then 2
+  else if valid 2024 13 1 then 2
+  else if valid 10000 1 1 then 2
+  else if valid (-10000) 12 31 then 2
+  else 0
+
+check-renders: Int
+check-renders =
+  if text-of 2024 2 29 == "2024-02-29" then
+    if text-of 2026 10 29 == "2026-10-29" then 0 else 4
+  else 4
+
+check-pads-and-signs-years: Int
+check-pads-and-signs-years =
+  if text-of 5 1 1 == "0005-01-01" then
+    if text-of (-44) 3 15 == "-000044-03-15" then
+      if text-of 9999 12 31 == "9999-12-31" then 0 else 8
+    else 8
+  else 8
+
+check-round-trips: Int
+check-round-trips =
+  if round-text 2024 2 29 then
+    if round-text 2026 10 29 then
+      if round-text 5 1 1 then
+        if round-text (-44) 3 15 then
+          if round-text 1970 1 1 then 0 else 16
+        else 16
+      else 16
+    else 16
+  else 16
+
+check-refuses-fields-on-parse: Int
+check-refuses-fields-on-parse = if parse-kind "2023-02-29" == 2 then 0 else 32
+
+check-refuses-shapes-on-parse: Int
+check-refuses-shapes-on-parse =
+  if parse-kind "2024-2-9" == 1 then
+    if parse-kind "junk" == 1 then
+      if parse-kind "" == 1 then
+        if parse-kind "2024-02-29T00:00:00" == 1 then
+          if parse-kind "2024-02-29 " == 1 then
+            if parse-kind "2024/02/29" == 1 then
+              if parse-kind "123-01-01" == 1 then 0 else 64
+            else 64
+          else 64
+        else 64
+      else 64
+    else 64
+  else 64
+
+check-parses-padded-and-negative-years: Int
+check-parses-padded-and-negative-years =
+  if parse-kind "-000044-03-15" == 0 then
+    if parse-kind "0005-01-01" == 0 then
+      if parse-kind "-0044-03-15" == 1 then 0 else 128
+    else 128
+  else 128
+
+main: Int
+main = check-accepts-real-dates + check-refuses-impossible-days + check-renders + check-pads-and-signs-years + check-round-trips + check-refuses-fields-on-parse + check-refuses-shapes-on-parse + check-parses-padded-and-negative-years

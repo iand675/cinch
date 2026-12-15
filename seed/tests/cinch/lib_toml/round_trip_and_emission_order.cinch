@@ -1,0 +1,25 @@
+
+mk-doc: Nat -> Json
+mk-doc _ = obj-of [("title", JStr "toml sample"), ("owner", obj-of [("name", JStr "cinch"), ("ports", arr-of [JNum 80, JNum 443]), ("enabled", JBool True)]), ("servers", arr-of [obj-of [("host", JStr "alpha"), ("port", JNum 8001)], obj-of [("host", JStr "beta"), ("port", JNum 8002)]])]
+
+check1: Int
+check1 = case toml-print (mk-doc 0) of
+  Err _ -> 1
+  Ok s -> case toml-parse s of
+    Err _ -> 1
+    Ok v2 -> if same v2 (mk-doc 0) then 0 else 1
+
+check2: Int
+check2 = case toml-print (mk-doc 0) of
+  Err _ -> 2
+  Ok s -> if eq-i64 (string-compare s "title = \"toml sample\"\n[owner]\nname = \"cinch\"\nports = [80, 443]\nenabled = true\n[[servers]]\nhost = \"alpha\"\nport = 8001\n[[servers]]\nhost = \"beta\"\nport = 8002") 0 then 0 else 2
+
+check3: Int
+check3 = case toml-print (obj-of [("k", JStr "a\nb\"c")]) of
+  Err _ -> 4
+  Ok s -> case toml-parse s of
+    Err _ -> 4
+    Ok v2 -> if same v2 (obj-of [("k", JStr "a\nb\"c")]) then 0 else 4
+
+main: Int
+main = check1 + check2 + check3

@@ -1,0 +1,44 @@
+import data/wide
+import prim/wide
+import prim/machine
+import data/nat
+import data/string (string-concat, string-to-bytes)
+import text/show (nat-to-string)
+
+u64-to-nat-local: U64 -> Nat
+u64-to-nat-local x =
+  let hi = u32-to-nat (wrapping-u64-to-u32 (wrapping-shr-u64 x 32)) in
+  let lo = u32-to-nat (wrapping-u64-to-u32 x) in
+  hi * 4294967296 + lo
+
+sw-clmul-loop: U64 -> U64 -> U32 -> U128 -> U128
+sw-clmul-loop a b i acc =
+  if ge-u32 i 64 then acc
+  else
+    let bit = bit-and-u64 (wrapping-shr-u64 b i) 1 in
+    let next = if ne-u64 bit 0 then bit-xor-u128 acc (wrapping-shl-u128 (u64-to-u128 a) i) else acc in
+    sw-clmul-loop a b (wrapping-add-u32 i 1) next
+
+#[multiversion]
+#[no-alloc]
+clmul-dispatch-rounds: U32 -> U64 -> U64 -> U128 -> U128
+clmul-dispatch-rounds n a b acc =
+  if eq-u32 n 0 then acc
+  else
+    let prod = if ne-u32 (cpu-has-clmul 0) 0 then clmul-u64 a b else sw-clmul-loop a b 0 0 in
+    let next-acc = bit-xor-u128 acc prod in
+    let next-a = wrapping-add-u64 (wrapping-mul-u64 a 6364136223846793005) 1442695040888963407 in
+    let next-b = wrapping-add-u64 (wrapping-mul-u64 b 2862933555777941757) 3037000493 in
+    clmul-dispatch-rounds (wrapping-sub-u32 n 1) next-a next-b next-acc
+
+run-check: forall r. [IO r] Int
+run-check =
+  let res = clmul-dispatch-rounds 64 0x0123456789ABCDEF 0xFEDCBA9876543210 0 in
+  let lo = wrapping-u128-to-u64 res in
+  let hi = wrapping-u128-to-u64 (wrapping-shr-u128 res 64) in
+  let digest = bit-xor-u64 (wrapping-mul-u64 lo 1099511628211) hi in
+  let _ = ioWrite (string-to-bytes (string-concat (nat-to-string (u64-to-nat-local digest)) "\n")) in
+  0
+
+main: [IO r] Int
+main = run-check

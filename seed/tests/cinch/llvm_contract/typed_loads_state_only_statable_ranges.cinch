@@ -1,0 +1,27 @@
+
+#[repr(C)]
+data Ch = {
+  c: Char,
+
+}
+#[repr(C)]
+data Fl = {
+  b: Bool,
+
+}
+#[repr(C)]
+data Wd = {
+  x: U32,
+
+}
+getC: Ch -> Char
+getC r = r.c
+
+getB: Fl -> Bool
+getB r = r.b
+
+getX: Wd -> U32
+getX r = r.x
+
+main: Int
+main = if getX (Wd { x = 7 }) == 7 then 0 else 1

@@ -1,0 +1,12 @@
+maker: Bool
+maker = False
+macro expose: Syntax -> Declarations
+macro expose source = quoteDecls where {
+  maker: Int;
+  maker = 42;
+  result: Int;
+  result = $(Syntax.capture source) }
+generate do
+  emit (Syntax.renameDeclarations (sym-to-name 'maker) (sym-to-name 'private-maker) (expose!((maker))))
+main: Int
+main = result

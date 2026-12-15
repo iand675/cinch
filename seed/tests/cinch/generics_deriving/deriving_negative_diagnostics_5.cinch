@@ -1,0 +1,10 @@
+
+signature TagClass a
+  tag-val: a -> Int
+  tag-val _ = 123
+
+data CustomTagged
+  | CT: Int -> CustomTagged
+  deriving (TagClass)
+main: Int
+main = 0

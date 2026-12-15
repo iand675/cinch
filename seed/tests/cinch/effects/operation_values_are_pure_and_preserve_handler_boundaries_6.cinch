@@ -1,0 +1,8 @@
+effect Poke
+  poke: [Poke] Int
+effect Other
+  outside: [Other] Int
+apply: ( [Other] Int) -> Int
+apply f = 0
+main: Int
+main = apply poke

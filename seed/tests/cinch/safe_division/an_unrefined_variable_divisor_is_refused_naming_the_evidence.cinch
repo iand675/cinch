@@ -1,0 +1,6 @@
+-- expect: refuse "NonZero"
+per: Nat -> Nat -> Nat
+per n d = nat-div n d
+
+main: Int
+main = if per 10 2 == 5 then 0 else 1

@@ -1,0 +1,39 @@
+
+import effect/stm
+import effect/stm/tmap
+import effect/concurrent
+import data/result
+import data/option (Option, Some, None)
+
+transfer: TMap String Nat -> String -> String -> Nat -> STM Unit
+transfer m src-key dst-key amt =
+  stm-bind (tmap-lookup m src-key) (\src ->
+    case src of
+      None -> retry
+      Some bal ->
+        if bal < amt then retry
+        else stm-bind (tmap-insert m src-key (saturating-sub bal amt)) (\_ ->
+          stm-bind (tmap-modify m dst-key (\cur -> case cur of None -> Some amt; Some v -> Some (v + amt))) (\_ ->
+            stm-pure ())))
+
+#[diverges]
+run-pair: forall r. TMap String Nat -> [Async r, Cancel r, STM] Result LoadError (Nat, Nat)
+run-pair m = withScope $ \s -> do
+  waiter <- spawn s (\() -> Ok (atomically (tmap-await-key m "bob")))
+  sender <- spawn s (\() ->
+    let _ = atomically (transfer m "alice" "bob" 40) in
+    Ok 1)
+  joinAllOrCancel s waiter sender
+
+#[diverges]
+main: [Async r, Cancel r, STM] Int
+main = let m = tmap-new-io () in
+  let _ = atomically (tmap-insert m "alice" 100) in
+  case run-pair m of
+    Err _ -> 1
+    Ok (bob-val, _) ->
+      let alice-val = atomically (tmap-lookup m "alice") in
+      let sz = atomically (tmap-size m) in
+      case alice-val of
+        Some 60 -> if bob-val == 40 && sz == 2 then 0 else 2
+        _ -> 3

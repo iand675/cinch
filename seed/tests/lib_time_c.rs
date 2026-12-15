@@ -184,24 +184,7 @@ fn a_failed_check_is_named_by_its_bit() {
     // trips exits with 4 and nothing else. `EST5EDT` has no rule.
     expect_exit(
         "bit-names-the-failed-check",
-        r#"
-import data/result
-import data/time/zone/posix
-
-check-a: Int
-check-a = 0
-
-check-b: Int
-check-b = 0
-
-check-c: Int
-check-c = case parse-posix-tz "EST5EDT" of
-  Ok _ -> 0
-  Err _ -> 4
-
-main: Int
-main = check-a + check-b + check-c
-"#,
+        common::cinch_corpus::source("lib_time_c", "a_failed_check_is_named_by_its_bit"),
         4,
     );
 }

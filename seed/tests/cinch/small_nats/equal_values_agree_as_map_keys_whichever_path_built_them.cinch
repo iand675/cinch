@@ -1,0 +1,24 @@
+
+  checks: Nat -> List Bool
+  checks z =
+    let m63 = (9223372036854775808 + z) - 1 in
+    let p63 = (4611686018427387904 + z) * 2 in
+    let p64 = p63 + p63 in
+    let nats = hash-map-insert p64 3 (hash-map-insert p63 2 (hash-map-insert m63 1 hash-map-empty)) in
+    let zi = nat-to-int z in
+    let above = (4611686018427387903 + zi) + 1 in
+    let imin = (zi - 4611686018427387905) + 1 in
+    let ints = hash-map-insert imin 2 (hash-map-insert above 1 hash-map-empty) in
+    [ nat-found 9223372036854775807 1 nats
+    , nat-found 9223372036854775808 2 nats
+    , nat-found 18446744073709551616 3 nats
+    , nat-found (nat-from-i64 max-bound-i64) 1 nats
+    , nat-found (parse-nat "9223372036854775808") 2 nats
+    , nat-found (p64 / 2) 2 nats
+    , hash-map-size nats == 3
+    , int-found 4611686018427387904 1 ints
+    , int-found (int-neg (zi - 4611686018427387904)) 1 ints
+    , int-found (0 - 4611686018427387904) 2 ints
+    , int-found (parse-int "-4611686018427387904") 2 ints
+    , hash-map-size ints == 2
+    ]

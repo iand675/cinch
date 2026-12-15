@@ -1,0 +1,16 @@
+
+id-ref: forall (r1: Region). Ref r1 Int -> Ref r1 Int
+id-ref x = x
+
+run-r: (forall (r: Region). Ref r Int -> Unit) -> Unit
+run-r _ = ()
+
+pair-same: forall a. a -> a -> Unit
+pair-same _ _ = ()
+
+badFlexRegionSkolem: Unit -> Unit
+badFlexRegionSkolem _ =
+  (\p -> run-r (\g -> let h = id-ref in let _ = p h in pair-same h (\x -> let _ = pair-same x g in x))) (\_ -> ())
+
+main: Int
+main = 0

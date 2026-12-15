@@ -1,0 +1,8 @@
+module Library
+  export once
+  macro once: Syntax -> Name -> Syntax -> Code Int
+  macro once rhs name body = let binding = Syntax.newBinding name in Syntax.letIn binding (Syntax.capture rhs) (Syntax.captureUnder binding body)
+module main
+  import stage Library (once)
+  main: Int
+  main = let x = 40 in once!(x + 1, x, x + 1)

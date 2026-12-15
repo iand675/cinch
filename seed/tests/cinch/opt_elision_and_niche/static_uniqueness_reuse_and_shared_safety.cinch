@@ -1,0 +1,21 @@
+data Pair
+  | Pair: I64 -> I64 -> Pair
+
+bump: Pair -> Pair
+bump p = case p of
+  Pair a b -> Pair (wrapping-add-i64 a 1) (wrapping-add-i64 b 2)
+
+sum-pair: Pair -> I64
+sum-pair p = case p of
+  Pair a b -> wrapping-add-i64 a b
+
+main: Int
+main =
+  let fresh = bump (Pair 10 20) in
+  let shared = Pair 1 2 in
+  let copy1 = bump shared in
+  let copy2 = bump shared in
+  let s1 = wrapping-add-i64 (sum-pair copy1) (sum-pair copy2) in
+  let s2 = wrapping-add-i64 (sum-pair fresh) s1 in
+  let total = wrapping-sub-i64 s2 (sum-pair shared) in
+  if total == 42 then 42 else 1

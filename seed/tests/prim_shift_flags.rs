@@ -65,23 +65,15 @@ fn shift_poison_matches_wide_arithmetic_for_every_i8_pair() {
     }
 }
 
-const ACCEPTED: &str = r#"
-prim safe-shift: U8 -> U8
-  llvm {
-    %x = and i8 %0, 63
-    %l = shl nuw nsw i8 %x, 1
-    %r = lshr exact i8 %l, 1
-    ret i8 %r
-  } justify verify
-main: Int
-main = if safe-shift 255 == 63 then 0 else 1
-"#;
+fn accepted_src() -> &'static str {
+    common::cinch_corpus::source("prim_shift_flags", "accepted")
+}
 
 #[test]
 fn selected_frontend_checks_shift_flags_before_emitting_programs() {
-    source_frontend::check_sources(ACCEPTED, "Main.cinch").expect("bounded round trip verifies");
+    source_frontend::check_sources(accepted_src(), "Main.cinch").expect("bounded round trip verifies");
     assert_eq!(
-        source_frontend::run_source(ACCEPTED).expect("run verified shift"),
+        source_frontend::run_source(accepted_src()).expect("run verified shift"),
         0
     );
 
@@ -93,17 +85,7 @@ fn selected_frontend_checks_shift_flags_before_emitting_programs() {
         ("ashr exact", "i8", "1"),
         ("shl", "i8", "8"),
     ] {
-        let source = format!(
-            r#"
-prim check-shift: U8 -> U8
-  llvm {{
-    %r = {op} {ty} %0, {count}
-    ret i8 %r
-  }} justify verify
-main: Int
-main = 0
-"#
-        );
+        let source = common::cinch_corpus::fill(&common::cinch_corpus::source("prim_shift_flags", "selected_frontend_checks_shift_flags_before_emitting_programs"), &[("op", &(op).to_string()), ("ty", &(ty).to_string()), ("count", &(count).to_string())]);
         let error = source_frontend::check_sources(&source, "Main.cinch")
             .expect_err(&format!("{op} with count {count} must fail verification"));
         assert!(
@@ -120,23 +102,8 @@ fn selected_frontend_keeps_shift_poison_local_to_its_vector_lane() {
         ("shl nsw", 64, 1),
         ("lshr exact", 1, 2),
     ] {
-        let source = |lane| {
-            format!(
-                r#"
-prim check-lane: U8 -> U8
-  llvm {{
-    %first = insertelement <2 x i8> zeroinitializer, i8 {bad}, i32 0
-    %values = insertelement <2 x i8> %first, i8 {good}, i32 1
-    %count = insertelement <2 x i8> zeroinitializer, i8 1, i32 0
-    %counts = insertelement <2 x i8> %count, i8 1, i32 1
-    %r = {op} <2 x i8> %values, %counts
-    %selected = extractelement <2 x i8> %r, i32 {lane}
-    ret i8 %selected
-  }} justify verify
-main: Int
-main = 0
-"#
-            )
+        let source = |lane: i32| {
+            common::cinch_corpus::fill(&common::cinch_corpus::source("prim_shift_flags", "selected_frontend_keeps_shift_poison_local_to_its_vector_lane"), &[("bad", &(bad).to_string()), ("good", &(good).to_string()), ("op", &(op).to_string()), ("lane", &(lane).to_string())])
         };
         source_frontend::check_sources(&source(1), "Main.cinch").expect("clean lane verifies");
         let error = source_frontend::check_sources(&source(0), "Main.cinch")

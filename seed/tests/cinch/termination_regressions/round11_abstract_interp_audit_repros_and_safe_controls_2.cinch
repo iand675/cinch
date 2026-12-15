@@ -1,0 +1,16 @@
+
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+apply2: forall a b c (e: Row). (a -> b -> [..e] c) -> a -> b -> [..e] c
+apply2 f x y = f x y
+
+pick-first: forall a b. a -> b -> a
+pick-first a _ = a
+
+run-bg: (Unit -> Unit) -> Int
+run-bg g = let _ = g () in 0
+
+main: [IO r] Int
+main = with-background (let _ = apply2 (pick-first run-bg) () (\() -> spin ()) in ()) 0

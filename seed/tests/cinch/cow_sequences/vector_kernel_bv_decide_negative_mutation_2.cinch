@@ -1,0 +1,16 @@
+import data/bool
+import data/core
+import data/machine
+
+bad-split-midpoint: U64 -> U64
+bad-split-midpoint total = wrapping-shr-u64 total (2: U32)
+
+proof bad-midpoint-balanced:
+  (total: U64) ->
+  (hlo: Eq (le-u64 33 total) True) ->
+  (hhi: Eq (le-u64 total 64) True) ->
+  Eq (le-u64 16 (bad-split-midpoint total)) True
+bad-midpoint-balanced total hlo hhi = by bv_decide
+
+main: Int
+main = 0

@@ -1,0 +1,7 @@
+
+  keep-natural-result: (value: Nat) -> { out: Nat | out == value }
+  keep-natural-result value = value
+  forward-natural-result: (start: Nat) -> (advance: Nat) -> { out: Nat | start <= out }
+  forward-natural-result start advance =
+    let shifted = start + advance in
+    keep-natural-result shifted

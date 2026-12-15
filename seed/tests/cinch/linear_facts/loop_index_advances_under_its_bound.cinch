@@ -1,0 +1,3 @@
+
+  sum-from: (i <= n) => (i: Nat) -> (n: Nat) -> Nat -> Nat
+  sum-from i n acc = if i < n then sum-from (i + 1) n (acc + i) else acc

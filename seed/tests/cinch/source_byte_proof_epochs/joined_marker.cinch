@@ -1,0 +1,11 @@
+
+  joinedCopy: Bytes -> Bytes
+  joinedCopy input =
+    let size = bytes-len input in
+    let output = bytes-new size in
+    let copied = bytes-copy-range output input 0 0 size in
+    output
+
+  proof joinedCopyContents: Bool -> (input: Bytes) -> Eq (bytes-compare (joinedCopy input) input) 0
+  joinedCopyContents flag input | flag = by simp
+  joinedCopyContents _ input = by simp

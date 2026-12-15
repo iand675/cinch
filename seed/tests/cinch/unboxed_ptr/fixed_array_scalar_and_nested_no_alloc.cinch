@@ -1,0 +1,21 @@
+
+#[repr(value)]
+data Pair = {
+  lo: U32,
+  hi: U32,
+
+}
+#[no-alloc]
+testArrays: Unit -> U64
+testArrays _ =
+  let a = fixedArrayRepeat 4 (7: U64) in
+  let ps = fixedArrayRepeat 3 (Pair 2 5) in
+  let p1 = fixedArrayGet ps 1 in
+  let n = fixedArrayLen a in
+  let s0 = wrapping-add-u64 (fixedArrayGet a 0) (fixedArrayGet a 3) in
+  let s1 = wrapping-add-u64 (u32-to-u64 p1.lo) (u32-to-u64 p1.hi) in
+  wrapping-add-u64 (wrapping-add-u64 s0 s1) (wrapping-usize-to-u64 n)
+
+main: Unit -> Int
+main _ =
+  if testArrays () == 25 then 0 else 1

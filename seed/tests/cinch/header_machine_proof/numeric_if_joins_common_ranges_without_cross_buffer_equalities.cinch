@@ -1,0 +1,41 @@
+
+import data/bytes
+import data/machine
+import data/nat
+import data/string
+
+minimum: Bytes -> Bytes -> Nat
+minimum a b =
+  let la = bytes-len-i64 a in
+  let lb = bytes-len-i64 b in
+  let lim = if lt-i64 la lb then la else lb in
+  nat-from-i64 lim
+
+reverse-minimum: Bytes -> Bytes -> Nat
+reverse-minimum a b =
+  let la = bytes-len-i64 a in
+  let lb = bytes-len-i64 b in
+  let lim = if lt-i64 lb la then lb else la in
+  nat-from-i64 lim
+
+with-literal: Bool -> Bytes -> I64
+with-literal pick a =
+  let la = bytes-len-i64 a in
+  let value = if pick then la else 0 in
+  wrapping-add-i64 value 1
+
+with-literal-first: Bool -> Bytes -> I64
+with-literal-first pick a =
+  let la = bytes-len-i64 a in
+  let value = if pick then 0 else la in
+  wrapping-add-i64 value 1
+
+main: Int
+main =
+  let a = string-to-bytes "abc" in
+  let b = string-to-bytes "12345" in
+  if nat-to-int (minimum a b) == 3 && nat-to-int (minimum b a) == 3
+    && nat-to-int (reverse-minimum a b) == 3 && nat-to-int (reverse-minimum b a) == 3
+    && eq-i64 (with-literal True a) 4 && eq-i64 (with-literal False a) 1
+    && eq-i64 (with-literal-first True a) 1 && eq-i64 (with-literal-first False a) 4
+  then 0 else 1

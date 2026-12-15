@@ -1,0 +1,6 @@
+import data/core (Result, Err, Ok)
+#[diverges]
+bad: forall r. [Async r, Cancel r] Nat
+bad = withScope $ \s -> spawn s
+main: Int
+main = 0

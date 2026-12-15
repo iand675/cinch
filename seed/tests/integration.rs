@@ -29,10 +29,7 @@ fn expect_err(name: &str, src: &str, needle: &str) {
 fn arithmetic_through_class_methods() {
     expect_ok(
         "arith",
-        r#"
-main: Int
-main = if 2 + 3 * 4 == 14 then 0 else 1
-"#,
+        common::cinch_corpus::source("integration", "arithmetic_through_class_methods"),
         0,
     );
 }
@@ -41,28 +38,7 @@ main = if 2 + 3 * 4 == 14 then 0 else 1
 fn custom_class_custom_operator_custom_instance() {
     expect_ok(
         "custom-class",
-        r#"
-signature Box a
-  unbox: a -> Int
-
-infixl 5 |+|
-
-(|+|): Int -> Int -> Int
-(|+|) x y = x + y
-
-data Wrap
-  | W: Int -> Wrap
-
-instance Box_Wrap: Box Wrap
-  unbox w = case w of
-    W n -> n
-
-twice: forall a. (b: Box a) => a -> Int
-twice w = unbox w + unbox w
-
-main: Int
-main = if twice (W 3) |+| (1 |+| 1) == 8 then 0 else 1
-"#,
+        common::cinch_corpus::source("integration", "custom_class_custom_operator_custom_instance"),
         0,
     );
 }
@@ -71,19 +47,7 @@ main = if twice (W 3) |+| (1 |+| 1) == 8 then 0 else 1
 fn generic_constraint_and_partial_application() {
     expect_ok(
         "partial",
-        r#"
-addN: forall a. (add: Add a) => a -> a -> a
-addN x y = x + y
-
-applyTwice: (Int -> Int) -> Int -> Int
-applyTwice f x = f (f x)
-
-inc: Int -> Int
-inc = addN 1
-
-main: Int
-main = if applyTwice inc 0 == 2 then 0 else 1
-"#,
+        common::cinch_corpus::source("integration", "generic_constraint_and_partial_application"),
         0,
     );
 }
@@ -92,18 +56,7 @@ main = if applyTwice inc 0 == 2 then 0 else 1
 fn constructor_patterns_in_equations() {
     expect_ok(
         "match",
-        r#"
-data Tree
-  | Leaf: Int -> Tree
-  | Node: Tree -> Tree -> Tree
-
-sumTree: Tree -> Int
-sumTree (Leaf n) = n
-sumTree (Node l r) = sumTree l + sumTree r
-
-main: Int
-main = if sumTree (Node (Leaf 1) (Node (Leaf 2) (Leaf 3))) == 6 then 0 else 1
-"#,
+        common::cinch_corpus::source("integration", "constructor_patterns_in_equations"),
         0,
     );
 }
@@ -112,18 +65,7 @@ main = if sumTree (Node (Leaf 1) (Node (Leaf 2) (Leaf 3))) == 6 then 0 else 1
 fn lambdas_capture_and_prelude_folds() {
     expect_ok(
         "folds",
-        r#"
-addSquares: List Int -> Int
-addSquares xs = foldr (\x acc -> x * x + acc) 0 xs
-
-scale: Int -> List Int -> Int
-scale k xs = foldr (\x acc -> x * k + acc) 0 xs
-
-main: Int
-main = if addSquares (Cons 1 (Cons 2 (Cons 3 Nil))) == 14 then
-         (if scale 2 (Cons 1 (Cons 2 (Cons 3 Nil))) == 12 then 0 else 1)
-       else 1
-"#,
+        common::cinch_corpus::source("integration", "lambdas_capture_and_prelude_folds"),
         0,
     );
 }
@@ -132,19 +74,7 @@ main = if addSquares (Cons 1 (Cons 2 (Cons 3 Nil))) == 14 then
 fn recursion_negation_and_bool_operators() {
     expect_ok(
         "fib",
-        r#"
-fib: Int -> Int
-fib n = if n == 0 then 0 else if n == 1 then 1 else fib (n - 1) + fib (n - 2)
-
-pick: Bool -> Int
-pick b = case b of
-  True -> 10
-  False -> 20
-
-main: Int
-main = if fib 10 == 55 && -(3) == -3 && pick (not False && True || False) == 10
-       then 0 else 1
-"#,
+        common::cinch_corpus::source("integration", "recursion_negation_and_bool_operators"),
         0,
     );
 }
@@ -153,10 +83,7 @@ main = if fib 10 == 55 && -(3) == -3 && pick (not False && True || False) == 10
 fn prelude_sum_list_generic() {
     expect_ok(
         "sum",
-        r#"
-main: Int
-main = if sum-list 0 (Cons 1 (Cons 2 (Cons 3 Nil))) == 6 then 0 else 1
-"#,
+        common::cinch_corpus::source("integration", "prelude_sum_list_generic"),
         0,
     );
 }
@@ -165,15 +92,7 @@ main = if sum-list 0 (Cons 1 (Cons 2 (Cons 3 Nil))) == 6 then 0 else 1
 fn where_clauses_in_equations() {
     expect_ok(
         "where",
-        r#"
-hyp: Int -> Int -> Int
-hyp a b = square + triple
-  where square = a * a
-        triple = b * 3
-
-main: Int
-main = if hyp 2 3 == 13 then 0 else 1
-"#,
+        common::cinch_corpus::source("integration", "where_clauses_in_equations"),
         0,
     );
 }
@@ -184,13 +103,7 @@ main = if hyp 2 3 == 13 then 0 else 1
 fn thunks_delay_and_force() {
     expect_ok(
         "thunk",
-        r#"
-expensive: Int -> Int
-expensive x = x * x
-
-main: Int
-main = if force (delay (\u -> expensive 6)) == 36 then 0 else 1
-"#,
+        common::cinch_corpus::source("integration", "thunks_delay_and_force"),
         0,
     );
 }
@@ -202,34 +115,17 @@ fn memo_bindings_demand_on_use() {
     // stays pure).
     expect_ok(
         "memo",
-        r#"
-main: Int
-main = if y * 2 == 42 then 0 else 1
-  where ~y = 20 + 1
-"#,
+        common::cinch_corpus::source("integration", "memo_bindings_demand_on_use"),
         0,
     );
     expect_ok(
         "memo-boxed",
-        r#"
-main: Int
-main = if shared == 18446744073709551616 && shared == 18446744073709551616 then 0 else 1
-  where ~shared = 18446744073709551616
-"#,
+        common::cinch_corpus::source("integration", "memo_bindings_demand_on_use_2"),
         0,
     );
     expect_ok(
         "memo-strict-order",
-        r#"
-main: Int
-main =
-  let input = 41
-      first = ready
-      ~ready = input + 1
-      ~other = later
-      later = 123
-  in if first == 42 && other == 123 then 0 else 1
-"#,
+        common::cinch_corpus::source("integration", "memo_bindings_demand_on_use_3"),
         0,
     );
 }
@@ -238,14 +134,7 @@ main =
 fn memo_cells_with_signatures_and_shared_use() {
     expect_ok(
         "memo-shared",
-        r#"
-main: Int
-main = if a + b + a == 44 then 0 else 1
-  where a: Int
-        ~a = 2
-        b: Int
-        ~b = 40
-"#,
+        common::cinch_corpus::source("integration", "memo_cells_with_signatures_and_shared_use"),
         0,
     );
 }
@@ -254,11 +143,7 @@ main = if a + b + a == 44 then 0 else 1
 fn local_let_polymorphism() {
     expect_ok(
         "let-poly",
-        r#"
-main: Int
-main = let ident = \x -> x in
-         if ident True then (if ident 3 == 3 then 0 else 1) else 1
-"#,
+        common::cinch_corpus::source("integration", "local_let_polymorphism"),
         0,
     );
 }
@@ -267,23 +152,12 @@ main = let ident = \x -> x in
 fn memo_group_black_hole_is_rejected() {
     expect_err(
         "blackhole",
-        r#"
-main: Int
-main = x
-  where ~x = x + 1
-"#,
+        common::cinch_corpus::source("integration", "memo_group_black_hole_is_rejected"),
         "memo group",
     );
     expect_err(
         "memo-before-strict-capture",
-        r#"
-main: Int
-main =
-  let first = delayed
-      ~delayed = later
-      later = 42
-  in first
-"#,
+        common::cinch_corpus::source("integration", "memo_group_black_hole_is_rejected_2"),
         "before its captured locals are initialized",
     );
 }
@@ -292,12 +166,7 @@ main =
 fn memo_group_mutual_demand_is_rejected() {
     expect_err(
         "memo-cycle",
-        r#"
-main: Int
-main = a
-  where ~a = b
-        ~b = a
-"#,
+        common::cinch_corpus::source("integration", "memo_group_mutual_demand_is_rejected"),
         "memo group",
     );
 }
@@ -306,10 +175,7 @@ main = a
 fn rejects_missing_instance() {
     expect_err(
         "no-instance",
-        r#"
-main: Int
-main = if True + False == True then 0 else 1
-"#,
+        common::cinch_corpus::source("integration", "rejects_missing_instance"),
         "no instance for Add Bool",
     );
 }
@@ -318,13 +184,7 @@ main = if True + False == True then 0 else 1
 fn rejects_type_mismatch() {
     expect_err(
         "mismatch",
-        r#"
-f: Int -> Int
-f x = True
-
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("integration", "rejects_type_mismatch"),
         "type mismatch",
     );
 }
@@ -336,41 +196,20 @@ fn effect_rows_are_typed_and_honest() {
     // it checks, and the unused function is fine.
     expect_ok(
         "eff-rows",
-        r#"
-f: forall e. Int -> [IO, ..e] Int
-f x = x
-
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("integration", "effect_rows_are_typed_and_honest"),
         0,
     );
     // Performing an effect in a nullary (pure) definition is rejected: a
     // definition without an arrow has no row to carry `IO`.
     expect_err(
         "hidden-effect",
-        r#"
-f: Int -> [IO] Int
-f x = x
-
-main: Int
-main = f 1
-"#,
+        common::cinch_corpus::source("integration", "effect_rows_are_typed_and_honest_2"),
         "must be pure",
     );
     // Declaring pure while performing an effect is rejected too.
     expect_err(
         "undeclared-effect",
-        r#"
-f: Int -> [IO] Int
-f x = x
-
-g: Int -> Int
-g x = f x
-
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("integration", "effect_rows_are_typed_and_honest_3"),
         "effect rows do not match",
     );
 }
@@ -379,18 +218,7 @@ main = 0
 fn rejects_non_exhaustive_match() {
     expect_err(
         "coverage",
-        r#"
-data Color
-  | Red: Color
-  | Green: Color
-
-go: Color -> Int
-go c = case c of
-  Red -> 1
-
-main: Int
-main = go Red
-"#,
+        common::cinch_corpus::source("integration", "rejects_non_exhaustive_match"),
         "non-exhaustive",
     );
 }
@@ -399,10 +227,7 @@ main = go Red
 fn rejects_unknown_name() {
     expect_err(
         "unknown",
-        r#"
-main: Int
-main = if missingName == 1 then 0 else 1
-"#,
+        common::cinch_corpus::source("integration", "rejects_unknown_name"),
         "unknown name",
     );
 }
@@ -411,10 +236,7 @@ main = if missingName == 1 then 0 else 1
 fn rejects_wrong_main_type() {
     expect_err(
         "main-type",
-        r#"
-main: Bool
-main = True
-"#,
+        common::cinch_corpus::source("integration", "rejects_wrong_main_type"),
         "main must have type Int",
     );
 }
@@ -423,10 +245,7 @@ main = True
 fn rejects_undeclared_operator() {
     expect_err(
         "undeclared-op",
-        r#"
-main: Int
-main = if 1 <> 2 then 0 else 1
-"#,
+        common::cinch_corpus::source("integration", "rejects_undeclared_operator"),
         "undeclared operator",
     );
 }
@@ -437,31 +256,7 @@ main = if 1 <> 2 then 0 else 1
 fn tuples_through_functions() {
     expect_ok(
         "tuples",
-        r#"
-swap: (Int, Bool) -> (Bool, Int)
-swap p = case p of
-  (a, b) -> (b, a)
-
-fst3: (Int, Int, Int) -> Int
-fst3 (a, b, c) = a
-
-snd3: (Int, Int, Int) -> Int
-snd3 (a, b, c) = b
-
-sumPair: (Int, Int) -> Int
-sumPair (a, b) = a + b
-
-nested: ((Int, Int), Int) -> Int
-nested t = case t of
-  ((a, b), c) -> a * 100 + b * 10 + c
-
-main: Int
-main = case swap (7, True) of
-  (t, n) ->
-    if t && n == 7 && fst3 (1, 2, 3) == 1 && snd3 (1, 2, 3) == 2
-       && sumPair (3, 4) == 7 && nested ((1, 2), 3) == 123
-    then 0 else 1
-"#,
+        common::cinch_corpus::source("integration", "tuples_through_functions"),
         0,
     );
 }
@@ -470,16 +265,7 @@ main = case swap (7, True) of
 fn tuple_let_destructuring_and_types() {
     expect_ok(
         "tuple-let",
-        r#"
-point: (Int, (Int, Int))
-point = (1, (2, 3))
-
-main: Int
-main = let (a, (b, c)) = point in
-         let p = (a + b, c): (Int, Int) in
-           case p of
-             (x, y) -> x * 10 + y
-"#,
+        common::cinch_corpus::source("integration", "tuple_let_destructuring_and_types"),
         33,
     );
 }
@@ -488,28 +274,7 @@ main = let (a, (b, c)) = point in
 fn list_literals_and_list_patterns() {
     expect_ok(
         "lists",
-        r#"
-describe: List Int -> Int
-describe xs = case xs of
-  [a, b] -> a + b
-  [a] -> a
-  [] -> 0
-  Cons _ _ -> 99
-
-total: List (List Int) -> Int
-total xss = case xss of
-  [] -> 0
-  [ys] -> sum-list 0 ys
-  [ys, zs] -> sum-list 0 ys + 10 * sum-list 0 zs
-  Cons _ _ -> -1
-
-main: Int
-main = if describe [1, 2] == 3 && describe [5] == 5 && describe [] == 0
-          && describe [1, 2, 3] == 99
-          && total [[1, 2], [3, 4]] == 73 && total [[5]] == 5 && total [] == 0
-          && sum-list 0 [1, 2, 3, 4] == 10
-       then 0 else 1
-"#,
+        common::cinch_corpus::source("integration", "list_literals_and_list_patterns"),
         0,
     );
 }
@@ -518,31 +283,7 @@ main = if describe [1, 2] == 3 && describe [5] == 5 && describe [] == 0
 fn literal_patterns_fall_through_in_source_order() {
     expect_ok(
         "literals",
-        r#"
-classify: Int -> Int
-classify n = case n of
-  0 -> 10
-  0 -> 20
-  1 -> 30
-  n -> n
-
-negateIf: Int -> Int
-negateIf n = case n of
-  -3 -> 30
-  3 -> 31
-  n -> n
-
-inEquations: Int -> Int
-inEquations 0 = 7
-inEquations 0 = 8
-inEquations n = n
-
-main: Int
-main = if classify 0 == 10 && classify 1 == 30 && classify 5 == 5
-          && negateIf (-3) == 30 && negateIf 3 == 31 && negateIf 0 == 0
-          && inEquations 0 == 7 && inEquations 4 == 4
-       then 0 else 1
-"#,
+        common::cinch_corpus::source("integration", "literal_patterns_fall_through_in_source_order"),
         0,
     );
 }
@@ -551,32 +292,7 @@ main = if classify 0 == 10 && classify 1 == 30 && classify 5 == 5
 fn nested_constructor_patterns() {
     expect_ok(
         "nested",
-        r#"
-pick: List (Option Int) -> Int
-pick xs = case xs of
-  Cons (Some y) rest -> y
-  Cons None rest -> pick rest
-  Nil -> 0
-
-depth: List (Option (List Int)) -> Int
-depth xs = case xs of
-  Cons (Some [n]) rest -> n + depth rest
-  Cons (Some []) rest -> 100 + depth rest
-  Cons (Some _) rest -> 200 + depth rest
-  Cons None rest -> depth rest
-  Nil -> 0
-
-pairUp: Option (Int, Int) -> Int
-pairUp o = case o of
-  Some (a, b) -> a * 10 + b
-  None -> 0
-
-main: Int
-main = if pick (Cons None (Cons (Some 42) Nil)) == 42
-          && depth (Cons (Some [1]) (Cons (Some []) (Cons (Some [2, 3]) (Cons None Nil)))) == 301
-          && pairUp (Some (4, 5)) == 45 && pairUp None == 0
-       then 0 else 1
-"#,
+        common::cinch_corpus::source("integration", "nested_constructor_patterns"),
         0,
     );
 }
@@ -585,32 +301,7 @@ main = if pick (Cons None (Cons (Some 42) Nil)) == 42
 fn case_guards_fall_through_to_later_rows() {
     expect_ok(
         "guards",
-        r#"
-grade: Int -> Int
-grade n = case n of
-  x | x > 90 -> 1
-  x | x > 80 -> 2
-  x -> 3
-
-pickFirst: Int -> Int -> Int
-pickFirst a b = case (a, b) of
-  (x, y) | x > y -> x
-  (x, y) | y > x -> y
-  (x, y) -> 0
-
-onlyBig: List Int -> Int
-onlyBig xs = case xs of
-  Cons x rest | x > 10 -> x
-  Cons x rest -> onlyBig rest
-  Nil -> -1
-
-main: Int
-main = if grade 95 == 1 && grade 85 == 2 && grade 10 == 3
-          && pickFirst 3 4 == 4 && pickFirst 4 3 == 4 && pickFirst 2 2 == 0
-          && onlyBig (Cons 1 (Cons 2 (Cons 55 Nil))) == 55
-          && onlyBig (Cons 1 Nil) == -1
-       then 0 else 1
-"#,
+        common::cinch_corpus::source("integration", "case_guards_fall_through_to_later_rows"),
         0,
     );
 }
@@ -621,14 +312,7 @@ fn guard_failure_with_covered_patterns_is_rejected() {
     // guard, so the match is rejected rather than faulting at runtime.
     expect_err(
         "guard-fault",
-        r#"
-f: Int -> Int
-f n = case n of
-  n | n > 10 -> 1
-
-main: Int
-main = f 5
-"#,
+        common::cinch_corpus::source("integration", "guard_failure_with_covered_patterns_is_rejected"),
         "a scrutinee value is not covered by an unguarded row",
     );
 }
@@ -639,16 +323,7 @@ fn guard_failure_on_boxed_result_is_rejected() {
     // longer reaches a runtime fallback at all.
     expect_err(
         "guard-fault-boxed",
-        r#"
-h: Int -> Option Int
-h n = case n of
-  n | n > 0 -> Some n
-
-main: Int
-main = case h 0 of
-  Some x -> x
-  None -> 7
-"#,
+        common::cinch_corpus::source("integration", "guard_failure_on_boxed_result_is_rejected"),
         "a scrutinee value is not covered by an unguarded row",
     );
 }
@@ -659,28 +334,12 @@ fn constructor_from_another_type_is_rejected() {
     // against the same-position tag of the scrutinee's type.
     expect_err(
         "foreign-ctor",
-        r#"
-f: Option Int -> Int
-f o = case o of
-  Nil -> 5
-  Some x -> x
-
-main: Int
-main = f (Some 1)
-"#,
+        common::cinch_corpus::source("integration", "constructor_from_another_type_is_rejected"),
         "does not belong to type",
     );
     expect_err(
         "foreign-ctor-arity",
-        r#"
-f: Option Int -> Int
-f o = case o of
-  Cons x xs -> x
-  None -> 5
-
-main: Int
-main = f (Some 1)
-"#,
+        common::cinch_corpus::source("integration", "constructor_from_another_type_is_rejected_2"),
         "does not belong to type",
     );
 }
@@ -689,21 +348,12 @@ main = f (Some 1)
 fn duplicate_binders_in_one_pattern_are_rejected() {
     expect_err(
         "dup-binders",
-        r#"
-main: Int
-main = case (1, 2) of
-  (x, x) -> x
-"#,
+        common::cinch_corpus::source("integration", "duplicate_binders_in_one_pattern_are_rejected"),
         "bound twice",
     );
     expect_err(
         "dup-binders-as",
-        r#"
-main: Int
-main = case Some 1 of
-  x@(Some x) -> x
-  None -> 0
-"#,
+        common::cinch_corpus::source("integration", "duplicate_binders_in_one_pattern_are_rejected_2"),
         "bound twice",
     );
 }
@@ -714,24 +364,12 @@ fn integer_match_without_catch_all_is_rejected() {
     // catch-all row; without one it is a compile error, never a fault.
     expect_err(
         "literal-fault",
-        r#"
-f: Int -> Int
-f 0 = 1
-f 1 = 2
-
-main: Int
-main = f 5
-"#,
+        common::cinch_corpus::source("integration", "integer_match_without_catch_all_is_rejected"),
         "a value other than 0, 1 is not covered",
     );
     expect_err(
         "literal-fault-case",
-        r#"
-main: Int
-main = case 5 of
-  0 -> 1
-  1 -> 2
-"#,
+        common::cinch_corpus::source("integration", "integer_match_without_catch_all_is_rejected_2"),
         "a value other than 0, 1 is not covered",
     );
 }
@@ -740,34 +378,7 @@ main = case 5 of
 fn records_construction_projection_and_patterns() {
     expect_ok(
         "records",
-        r#"
-data Point = {
-  x: Int,
-  y: Int,
-
-}
-data Box a = {
-  value: a,
-  weight: Int,
-
-}
-sumP: Point -> Int
-sumP p = p.x + p.y
-
-flip: Point -> Point
-flip p = case p of
-  Point { y = b, x = a } -> Point { y = a, x = b }
-
-main: Int
-main = case flip (Point { y = 2, x = 1 }) of
-  Point { x = a, y = b } ->
-    if sumP (Point { x = 3, y = 4 }) == 7 && a == 2 && b == 1
-          && (Point { x = 5, y = 6 }).y == 6
-    then
-      case Box { weight = 9, value = 33 } of
-        Box { value = l, weight = r } -> if l == 33 && r == 9 then 0 else 1
-    else 1
-"#,
+        common::cinch_corpus::source("integration", "records_construction_projection_and_patterns"),
         0,
     );
 }
@@ -776,53 +387,22 @@ main = case flip (Point { y = 2, x = 1 }) of
 fn record_rejections() {
     expect_err(
         "record-missing-field",
-        r#"
-data P = {
-  x: Int,
-  y: Int,
-}
-main: Int
-main = case P { x = 1 } of
-  _ -> 0
-"#,
+        common::cinch_corpus::source("integration", "record_rejections"),
         "missing field",
     );
     expect_err(
         "record-unknown-field",
-        r#"
-data P = {
-  x: Int,
-  y: Int,
-}
-main: Int
-main = case P { x = 1, y = 2, z = 3 } of
-  _ -> 0
-"#,
+        common::cinch_corpus::source("integration", "record_rejections_2"),
         "unknown record field",
     );
     expect_err(
         "record-pattern-missing-field",
-        r#"
-data P = {
-  x: Int,
-  y: Int,
-}
-main: Int
-main = case P { x = 1, y = 2 } of
-  P { x = a } -> a
-"#,
+        common::cinch_corpus::source("integration", "record_rejections_3"),
         "missing field",
     );
     expect_err(
         "record-erased-field",
-        r#"
-data P = {
-  x: Int,
-  erased y: Int,
-}
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("integration", "record_rejections_4"),
         "an `erased` field is evidence",
     );
 }
@@ -831,22 +411,12 @@ main = 0
 fn tuple_arity_mismatch_rejected() {
     expect_err(
         "tuple-pattern-arity",
-        r#"
-main: Int
-main = case (1, 2) of
-  (a, b, c) -> 0
-"#,
+        common::cinch_corpus::source("integration", "tuple_arity_mismatch_rejected"),
         "tuple pattern has 3 components",
     );
     expect_err(
         "tuple-type-arity",
-        r#"
-f: (Int, Int, Int) -> Int
-f (a, b) = a
-
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("integration", "tuple_arity_mismatch_rejected_2"),
         "tuple pattern has 2 components",
     );
 }
@@ -855,26 +425,7 @@ main = 0
 fn nested_patterns_keep_source_order_fall_through() {
     expect_ok(
         "order",
-        r#"
-firstOf: List (Option Int) -> Int
-firstOf xs = case xs of
-  _ -> 1
-  Cons (Some y) rest -> y
-
-overlap: Option Int -> Int
-overlap o = case o of
-  Some 0 -> 1
-  Some n -> 2
-  Some 0 -> 3
-  None -> 4
-
-main: Int
-main = if firstOf (Cons (Some 9) Nil) == 1
-          && overlap (Some 0) == 1
-          && overlap (Some 7) == 2
-          && overlap None == 4
-       then 0 else 1
-"#,
+        common::cinch_corpus::source("integration", "nested_patterns_keep_source_order_fall_through"),
         0,
     );
 }
@@ -967,46 +518,7 @@ fn wrong_main_type_still_rejected() {
 fn immediate_arithmetic_keeps_its_edges() {
     expect_ok(
         "immediate arithmetic edges",
-        r#"-- Operands reach each operation through a call, so nothing is folded
--- before the emitted code runs.
-keep-int: Int -> Int -> Int
-keep-int x y = if y == 0 then x else x
-keep-nat: Nat -> Nat -> Nat
-keep-nat x y = if y == 0 then x else x
-
-check: Int -> Bool -> Int -> Int
-check code ok rest = if ok then rest else code
-
-main: Int
-main =
-  let top = keep-int 4611686018427387903 0 in
-  let bottom = keep-int (0 - 4611686018427387904) 0 in
-  let one = keep-int 1 0 in
-  let big = keep-nat 9223372036854775807 0 in
-  let unit = keep-nat 1 0 in
-  check 1 (top + one == 4611686018427387904)
-  (check 2 ((top + one) - one == top)
-  (check 3 (top + one > top)
-  (check 4 (bottom - one == 0 - 4611686018427387905)
-  (check 5 (bottom - one < bottom)
-  (check 6 ((bottom - one) + one == bottom)
-  (check 7 (top - bottom == 9223372036854775807)
-  (check 8 (bottom + bottom == 0 - 9223372036854775808)
-  (check 9 (keep-int (0 - 5) 0 + keep-int 3 0 == 0 - 2)
-  (check 10 (keep-int 3 0 - keep-int 5 0 == 0 - 2)
-  (check 11 (keep-int (0 - 3) 0 < keep-int 2 0)
-  (check 12 (not (keep-int 2 0 < keep-int (0 - 3) 0))
-  (check 13 (big + unit == 9223372036854775808)
-  (check 14 (big + unit > big)
-  (check 15 (big + big == 18446744073709551614)
-  (check 16 (big + unit /= big)
-  (check 17 (keep-nat 0 0 + keep-nat 0 0 == 0)
-  (check 18 (keep-nat 7 0 <= keep-nat 7 0 && keep-nat 7 0 >= keep-nat 7 0 && not (keep-nat 7 0 < keep-nat 7 0))
-  (check 19 (big + unit >= big + unit && big + unit <= big + unit)
-  (check 20 (top + top == 9223372036854775806)
-  (check 21 (keep-nat 3 0 < big && big > keep-nat 3 0)
-  0))))))))))))))))))))
-"#,
+        common::cinch_corpus::source("integration", "immediate_arithmetic_keeps_its_edges"),
         0,
     );
 }

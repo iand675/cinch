@@ -666,16 +666,7 @@ fn source_absent_mvar_intrinsics_reject_contradictory_authority() {
 /// A source-owned operation with kernel spelling cannot justify an actual MVar primitive declaration.
 #[test]
 fn ordinary_user_mvar_effect_cannot_authorize_kernel_intrinsics() {
-    let source = r#"-- | An ordinary effect cannot replace the kernel operation's actual checked row.
-effect MVar
-  -- | This signal has a declaration-owned identity.
-  signal: [MVar] Unit
--- | The runtime intrinsic requires its own kernel effect identity.
-foreign import ccall "cinch.runtime.mvarNew" false-new: forall a. a -> [MVar] MVarCell a
--- | No runtime call is executed by the refusal control.
-main: Int
-main = 0
-"#;
+    let source = common::cinch_corpus::source("interface_mvar_contracts", "ordinary_user_mvar_effect_cannot_authorize_kernel_intrinsics");
     let directory = ProjectEvidence(common::project(
         "mvar_owned_effect_refusal",
         &[("Main.cinch", source)],
@@ -1018,21 +1009,7 @@ fn ordinary_kernel_spelling_effects_keep_their_own_handlers_and_forward_headers(
         "ThreadAffine",
         "Notice",
     ] {
-        let source = format!(
-            r#"-- | Keep ordinary operation dispatch independent from a kernel label's spelling.
--- | Header reservation must select the same declaration identity before its body is collected.
-before: [{name}] Int
--- | A source effect remains legal even when a kernel label has the same spelling.
-effect {name}
-  -- | Return one value through this declaration's handler.
-  signal: [{name}] Int
--- | Check the forward signature's actual operation row.
-before = signal
--- | Handle the ordinary effect without granting access to any kernel operation.
-main: Int
-main = handle signal () with (handler {name} where {{ return value -> value; signal _ resume k -> k 42 }})
-"#
-        );
+        let source = common::cinch_corpus::fill(&common::cinch_corpus::source("interface_mvar_contracts", "ordinary_kernel_spelling_effects_keep_their_own_handlers_and_forward_headers"), &[("name", &(name).to_string())]);
         let directory = ProjectEvidence(common::project(
             "declared_kernel_effect",
             &[("Main.cinch", &source)],
@@ -1107,19 +1084,7 @@ main = handle signal () with (handler {name} where {{ return value -> value; sig
 /// A custom termination label cannot discharge the canonical blocking intrinsic's divergence.
 #[test]
 fn ordinary_diverge_effect_cannot_authorize_blocking_mvar_intrinsics() {
-    let source = r#"-- | Keep an ordinary termination-spelling effect distinct from actual divergence.
--- | This declaration supplies only its own operation table.
-effect Diverge
-  -- | Yield to a local handler without authorizing kernel blocking.
-  #[diverges]
-  signal: Unit
--- | The real primitive needs canonical MVar and Diverge, not this declaration's row.
-#[diverges]
-foreign import ccall "cinch.runtime.mvarRead" false-read: forall a. MVarCell a -> [MVar] a
--- | Never execute the invalid declaration.
-main: Int
-main = 0
-"#;
+    let source = common::cinch_corpus::source("interface_mvar_contracts", "ordinary_diverge_effect_cannot_authorize_blocking_mvar_intrinsics");
     let directory = ProjectEvidence(common::project(
         "declared_diverge_intrinsic",
         &[("Main.cinch", source)],
@@ -1137,26 +1102,7 @@ main = 0
 /// Removing an ordinary operation table must leave actual MVar mutation in the residual row.
 #[test]
 fn ordinary_mvar_handler_cannot_hide_a_real_kernel_operation() {
-    let source = r#"-- | Declare the genuine primitive in a module with no ordinary MVar effect.
-module Kernel
-  export make-cell
-  -- | Only the canonical row authorizes this actual compiler intrinsic.
-  foreign import ccall "cinch.runtime.mvarNew" new-cell: forall a. a -> [MVar] MVarCell a
-  -- | Allocate through a checked helper rather than a local operation table.
-  make-cell: I64 -> [MVar] MVarCell I64
-  make-cell value = new-cell value
-
--- | An ordinary handler cannot remove a kernel effect by sharing its display name.
-module main
-  import Kernel
-  -- | Keep this legal source effect separate from the kernel effect.
-  effect MVar
-    -- | A handler can intercept this operation only.
-    signal: [MVar] Int
-  -- | A pure result must still refuse the unhandled kernel mutation.
-  main: Int
-  main = handle (let cell = make-cell (0: I64) in 0) with (handler MVar where { return value -> value; signal _ resume k -> k 7 })
-"#;
+    let source = common::cinch_corpus::source("interface_mvar_contracts", "ordinary_mvar_handler_cannot_hide_a_real_kernel_operation");
     let directory = ProjectEvidence(common::project(
         "declared_mvar_handler_refusal",
         &[("Main.cinch", source)],
@@ -1174,30 +1120,7 @@ module main
 /// Qualified imports preserve distinct declarations with equal kernel-spelling surface names.
 #[test]
 fn qualified_ordinary_mvar_handlers_keep_their_defining_owner() {
-    let source = r#"-- | Define one independently handleable ordinary operation table.
-module Left
-  export MVar, left-signal
-  -- | This label belongs to Left, not the runtime kernel.
-  effect MVar
-    -- | Return a left-owned value.
-    left-signal: [MVar] Int
-
--- | Define a second table with the same surface spelling.
-module Right
-  export MVar, right-signal
-  -- | This label remains distinct from Left and the kernel.
-  effect MVar
-    -- | Return a right-owned value.
-    right-signal: [MVar] Int
-
--- | Select an actual declaration through an ordinary qualified import.
-module main
-  import Left (MVar as LeftMVar, left-signal)
-  import Right (MVar as RightMVar, right-signal)
-  -- | The matching handler can discharge only the left-owned operation.
-  main: Int
-  main = handle left/left-signal () with (handler left/LeftMVar where { return value -> value; left-signal _ resume k -> k 43 })
-"#;
+    let source = common::cinch_corpus::source("interface_mvar_contracts", "qualified_ordinary_mvar_handlers_keep_their_defining_owner");
     for (label, body, accepted) in [
         ("matching", source.to_string(), true),
         (

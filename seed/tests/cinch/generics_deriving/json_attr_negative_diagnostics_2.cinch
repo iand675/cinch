@@ -1,0 +1,6 @@
+
+#[json(bogus_option = true)]
+data Bad = { x: Int }
+  deriving (ToJSON)
+main: Int
+main = 0

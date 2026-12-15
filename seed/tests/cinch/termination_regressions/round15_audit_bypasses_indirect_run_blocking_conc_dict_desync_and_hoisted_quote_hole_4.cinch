@@ -1,0 +1,9 @@
+{{common}}
+#[profile "jpl"]
+jpl-indirect: forall (r: Region). Runtime r => Unit -> [Async r] Int
+jpl-indirect _ =
+  let rb = run-blocking in
+  rb (raw-block 1)
+
+main: [IO r] Int
+main = 0

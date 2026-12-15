@@ -1,0 +1,4 @@
+    emit (Syntax.renameDeclarations (sym-to-name 'answer) (sym-to-name 'second)
+      (Syntax.renameDeclarations (sym-to-name 'poke) (sym-to-name 'second-poke)
+        (Syntax.renameDeclarations (sym-to-name 'Poke) (sym-to-name 'SecondPoke) family)))
+  main: Int

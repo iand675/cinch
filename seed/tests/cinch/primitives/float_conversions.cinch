@@ -1,0 +1,57 @@
+
+totalRound: Bool
+totalRound = feq-f64 (i64-to-f64 3) 3 && feq-f64 (f32-to-f64 (u8-to-f32 3)) 3
+
+checkedMax: Bool
+checkedMax = case checked-f64-to-i32 (i64-to-f64 2147483647) of
+  Some v -> v == 2147483647
+  None -> False
+
+checkedBig: Bool
+checkedBig = case checked-f64-to-i32 (i64-to-f64 2147483648) of
+  None -> True
+  Some _ -> False
+
+checkedNan: Bool
+checkedNan = case checked-f64-to-i32 (div-f64 0 0) of
+  None -> True
+  Some _ -> False
+
+saturatingNan: Bool
+saturatingNan = saturating-f64-to-i32 (div-f64 0 0) == 0
+
+saturatingBig: Bool
+saturatingBig = saturating-f64-to-i32 (i64-to-f64 3000000000) == 2147483647
+
+float32Checked: Bool
+float32Checked = case checked-f32-to-u8 (u32-to-f32 300) of
+  None -> True
+  Some _ -> False
+
+float32Saturating: Bool
+float32Saturating = saturating-f32-to-u8 (u32-to-f32 300) == 255
+
+alwaysSome: Bool
+alwaysSome = case checked-u8-to-i64 255 of
+  Some v -> v == 255
+  None -> False
+
+main: Int
+main =
+  if totalRound then
+    if checkedMax then
+      if checkedBig then
+        if checkedNan then
+          if saturatingNan then
+            if saturatingBig then
+              if float32Checked then
+                if float32Saturating then
+                  if alwaysSome then 0 else 9
+                else 8
+              else 7
+            else 6
+          else 5
+        else 4
+      else 3
+    else 2
+  else 1

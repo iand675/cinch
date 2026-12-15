@@ -1,0 +1,46 @@
+
+
+import data/list
+import data/path
+import effect/process
+
+data Case
+  | Case: String -> Command -> String -> U64 -> String -> Case
+
+report: forall r. String -> String -> [IO r] Unit
+report name verdict = ioWrite (string-to-bytes (string-concat (string-concat "case " name) verdict))
+
+#[diverges]
+run-case: forall r. Case -> [IO r] Bool
+run-case c = case c of
+  Case name cmd input expected out -> case process-run cmd input of
+    Err e -> case report name ": FAIL (spawn error)\n" of
+      _ -> False
+    Ok p -> case p of
+      (code, ob) -> case string-from-bytes ob of
+        None -> case report name ": FAIL (bad output)\n" of
+          _ -> False
+        Some s -> case code == expected && s == out of
+          True -> case report name ": ok\n" of
+            _ -> True
+          False -> case report name ": FAIL\n" of
+            _ -> False
+
+#[diverges]
+run-all: forall r. List Case -> Nat -> Nat -> [IO r] (Nat, Nat)
+run-all cases passed failed = case cases of
+  Nil -> case ioWrite (string-to-bytes (string-concat (nat-to-string passed) (string-concat " passed, " (string-concat (nat-to-string failed) " failed\n")))) of
+    _ -> (passed, failed)
+  Cons c rest -> case run-case c of
+    True -> run-all rest (passed + 1) failed
+    False -> run-all rest passed (failed + 1)
+
+#[diverges]
+main: [IO r] Int
+main = let sh = path-from-string "/bin/sh" in
+  let cat = path-from-string "/bin/cat" in
+  let cases = Cons (Case "echo-args" (command sh (Cons "-c" (Cons "echo \"$1 $2\"" (Cons "sh" (Cons "x" (Cons "y" Nil)))))) "" 0 "x y\n") (Cons (Case "env-echo" (command-with-env sh (Cons "-c" (Cons "echo \"env:$PROBE\"" Nil)) (Cons ("PROBE", "visible") Nil)) "" 0 "env:visible\n") (Cons (Case "exit-seven" (command sh (Cons "-c" (Cons "exit 7" Nil))) "" 7 "") (Cons (Case "stdin-cat" (command cat Nil) "payload" 0 "payload") Nil))) in
+  case run-all cases 0 0 of
+    (p, f) -> case f == 0 of
+      True -> 0
+      False -> 1

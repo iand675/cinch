@@ -1,0 +1,21 @@
+{{HELPERS}}
+  proof conj-hyp-and-goal: (a: Nat) -> (b: Nat) -> (c: Nat) -> (h: (a == b && b == c) && c < 10) -> f a == f c && a < 10
+  conj-hyp-and-goal a b c h = by grind
+
+  proof disj-goal: (a: Nat) -> (b: Nat) -> (h: a == b) -> f a == f b || a == 999
+  disj-goal a b h = by grind
+
+  proof disj-hyp-split: (a: Nat) -> (b: Nat) -> (c: Nat) -> (h: a == b || a == c) -> (h1: f b == 10) -> (h2: f c == 10) -> f a == 10
+  disj-hyp-split a b c h h1 h2 = by grind
+
+  proof demorgan-split: (a: Nat) -> (h1: f a == 0) -> (h2: Not (a == 1 && f a == 0)) -> a /= 1
+  demorgan-split a h1 h2 = by grind
+
+  proof diseq-lt-split: (a: Nat) -> (b: Nat) -> (h1: a /= b) -> (h2: a <= b) -> a < b
+  diseq-lt-split a b h1 h2 = by grind
+
+  proof prop-disj-elim: forall (p: Prop) (q: Prop). (h: p || q) -> (hnp: Not p) -> q
+  prop-disj-elim h hnp = by grind
+
+  proof disj-preserves-or-goal: (a: Nat) -> (h: a == 0 || a == 1) -> f a == f 0 || f a == f 1
+  disj-preserves-or-goal a h = by grind

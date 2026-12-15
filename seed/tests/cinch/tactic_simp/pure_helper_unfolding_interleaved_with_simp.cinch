@@ -1,0 +1,25 @@
+
+  double: Nat -> Nat
+  double n = n + n
+
+  bump: Nat -> Nat
+  bump n = n + 1
+
+  is-zero: Nat -> Nat
+  is-zero 0 = 1
+  is-zero n = 0
+
+  proof unfold-double-zero: (x: Nat) -> Eq (double (x + 0)) (2 * x)
+  unfold-double-zero x = by simp
+
+  proof unfold-double-eq: (x: Nat) -> (y: Nat) -> (h: y == x) -> Eq (double (x + 0)) (double y)
+  unfold-double-eq x y h = by simp
+
+  proof unfold-bump-eq: (x: Nat) -> (h: x == 4) -> Eq (bump (x + 0)) 5
+  unfold-bump-eq x h = by simp
+
+  proof unfold-is-zero-fwd: (x: Nat) -> (h: x == 0) -> Eq (is-zero (x + 0)) 1
+  unfold-is-zero-fwd x h = by simp
+
+  proof unfold-is-zero-rev: (x: Nat) -> (h: 0 == x) -> Eq (is-zero x) 1
+  unfold-is-zero-rev x h = by simp

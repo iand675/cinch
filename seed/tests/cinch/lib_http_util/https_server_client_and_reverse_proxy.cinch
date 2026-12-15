@@ -1,0 +1,150 @@
+-- | Live TLS 1.3 HTTPS server, client, cookies/redirects, and HTTPS ReverseProxy checks.
+import crypto/tls
+import crypto/x509
+import data/bool
+import data/bytes
+import data/cookie-jar
+import data/int
+import data/machine
+import data/nat
+import data/option
+import data/result
+import data/string
+import effect/concurrent
+import effect/http
+import effect/http/server
+import effect/http/util
+import effect/net
+import effect/tls
+import text/cookie
+import text/http
+import text/show (nat-to-string)
+
+-- | Fixture ECDSA P-256 root CA PEM.
+ec-root: Bytes
+ec-root = string-to-bytes {{ec_root}}
+
+-- | Fixture ECDSA P-256 certificate chain PEM.
+ec-chain: Bytes
+ec-chain = string-to-bytes {{ec_chain}}
+
+-- | Fixture ECDSA P-256 private key PEM.
+ec-key: Bytes
+ec-key = string-to-bytes {{ec_key}}
+
+-- | Verification timestamp inside fixture validity window.
+valid-now: I64
+valid-now = 1700003600
+
+-- | Decode bytes to UTF-8 text.
+text: Bytes -> String
+text b = case string-from-bytes b of Some s -> s; None -> ""
+
+-- | Load a root CA CertPool from PEM bytes.
+pool-from-pem: Bytes -> CertPool
+pool-from-pem pem = case cert-pool-append-pem cert-pool-new pem of (p, _) -> p
+
+-- | Build client TlsConfig verifying against the ECDSA test CA for "ecdsa.test".
+client-tls-cfg: Unit -> TlsConfig
+client-tls-cfg u =
+  tls-config-with-now valid-now
+    (tls-config-with-roots (pool-from-pem ec-root)
+      (tls-config-with-server-name "ecdsa.test" tls-config-client-default))
+
+-- | Build server TlsConfig from the ECDSA certificate chain and private key.
+server-tls-cfg: Unit -> Option TlsConfig
+server-tls-cfg u = case tls-load-x509-key-pair ec-chain ec-key of
+  Err _ -> None
+  Ok cert -> Some (tls-config-with-versions [{{version}}] (tls-config-with-certificate cert tls-config-server-default))
+
+-- | Parse the port number from "<host>:<port>".
+parse-addr-port: String -> Nat
+parse-addr-port s =
+  let b = string-to-bytes s in
+  let n = bytes-len b in
+  parse-port-after-colon b n n
+
+-- | Locate last colon and parse trailing decimal digits.
+parse-port-after-colon: Bytes -> Nat -> Nat -> Nat
+parse-port-after-colon b idx n =
+  if idx == 0 then 0
+  else
+    let prev = idx - 1 in
+    if prev < bytes-len b && bytes-get b prev == 58 then parse-dec-from b idx n 0
+    else parse-port-after-colon b prev n
+
+-- | Parse decimal digits in [i, n).
+parse-dec-from: Bytes -> Nat -> Nat -> Nat -> Nat
+parse-dec-from b i n acc =
+  if i >= n || i >= bytes-len b then acc
+  else
+    let c = bytes-get b i in
+    if c >= 48 && c <= 57 then parse-dec-from b (i + 1) n (acc * 10 + (if 48 <= c then c - 48 else 0))
+    else acc
+
+-- | Run HTTPS server and clients concurrently in a dedicated scope.
+#[diverges]
+run-https-scope: forall r. Listener -> Nat -> [Async r, IO r, Cancel r] Result Int (Int, Int)
+run-https-scope listener port = withScope (\sc -> do
+  t-srv <- spawn sc (\() -> case server-tls-cfg () of
+    None -> let u1 = net-listener-close listener in Err 30
+    Some srv-tls ->
+      let h = http-handler-pure (\req ->
+        let p = req-path req in
+        if p == "/hello" then http-response-text status-ok "tls-hello-ok"
+        else if p == "/login" then
+          let c = cookie-new "sid" "tls42" in
+          resp-add-cookie (http-response-redirect status-found "/me") c
+        else if p == "/me" then
+          let sid = case req-cookie req "sid" of Some c -> cookie-value c; None -> "" in
+          http-response-text status-ok (string-concat "me-tls:" sid)
+        else if p == "/echo" then
+          http-response-text status-ok (string-concat "post:" (text (req-body req)))
+        else if p == "/api/proxy-check" then
+          http-response-text status-ok (string-concat "https-proxied:" (text (req-body req)))
+        else http-response-error status-not-found "missing") in
+      let sres = http-serve-tls-listener-n http-server-config-default srv-tls listener 5 h in
+      let u1 = net-listener-close listener in
+      case sres of
+        Ok 5 -> Ok 1
+        _ -> Err 33)
+  t-cli <- spawn sc (\() ->
+    let cli-tls = client-tls-cfg () in
+    let u1 = string-concat-all ["https://127.0.0.1:", nat-to-string port, "/hello"] in
+    case http-get-tls cli-tls u1 of
+      Err _ -> Err 34
+      Ok r1 ->
+        if not (http-status r1 == 200 && text (http-body r1) == "tls-hello-ok") then Err 35
+        else
+          let jar0 = cookie-jar-new None in
+          let c0 = http-client-with-tls (http-client-with-time 1700003600 (http-client-with-jar jar0 http-client-default)) cli-tls in
+          let u2 = string-concat-all ["https://127.0.0.1:", nat-to-string port, "/login"] in
+          case http-client-get-tls c0 u2 of
+            Err _ -> Err 36
+            Ok (r2, c1) ->
+              if not (resp-status r2 == 200 && text (resp-body r2) == "me-tls:tls42") then Err 37
+              else
+                let u3 = string-concat-all ["https://127.0.0.1:", nat-to-string port, "/echo"] in
+                case http-client-post-tls c1 u3 "text/plain" (string-to-bytes "tls-post-body") of
+                  Err _ -> Err 38
+                  Ok (r3, _) ->
+                    if not (resp-status r3 == 200 && text (resp-body r3) == "post:tls-post-body") then Err 39
+                    else
+                      let skip-tls = tls-config-with-insecure-skip-verify True tls-config-client-default in
+                      let rp = reverse-proxy-with-tls (reverse-proxy-single-host "https" "127.0.0.1" port "/api") skip-tls in
+                      let r4 = reverse-proxy-forward-tls rp (http-new-request method-post "/proxy-check" (string-to-bytes "secret")) in
+                      if resp-status r4 == 200 && text (resp-body r4) == "https-proxied:secret" then Ok 1
+                      else Err 40)
+  joinAllOrCancel sc t-srv t-cli)
+
+-- | Entry point.
+#[diverges]
+main: [Async r, IO r, Cancel r] Int
+main = case net-listen "127.0.0.1" 0 of
+    Err _ -> 31
+    Ok listener -> case net-listener-addr listener of
+      Err _ -> let u1 = net-listener-close listener in 32
+      Ok addr -> case run-https-scope listener (parse-addr-port addr) of
+        Ok (1, 1) -> 200
+        Err e -> e
+        _ -> 41

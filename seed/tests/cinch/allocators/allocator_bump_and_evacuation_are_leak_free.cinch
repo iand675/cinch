@@ -1,0 +1,29 @@
+import effect/allocator
+import data/string (String, string-length)
+import algebra/semigroup
+
+build: Int -> List Int
+build n =
+  if n <= 0 then Nil
+  else Cons n (build (n - 1))
+
+sum-list: List Int -> Int
+sum-list xs = case xs of
+  Nil -> 0
+  Cons h t -> h + sum-list t
+
+check-two-strings: List String -> Bool
+check-two-strings xs = case xs of
+  Cons a (Cons b Nil) -> string-length a == 7 && string-length b == 7
+  _ -> False
+
+main: Int
+main =
+  let evacuated = with-bump-allocator (\alloc ->
+    let scratch = build 50 in
+    let _ = sum-list scratch in
+    let used = alloc-used-bytes alloc in
+    if used > 0 then build 10 else Nil) in
+  let strs = with-bump-allocator (\_alloc ->
+    Cons ("hi-" <> "bump") (Cons ("ok-" <> "evac") Nil)) in
+  if sum-list evacuated == 55 && check-two-strings strs then 42 else 1

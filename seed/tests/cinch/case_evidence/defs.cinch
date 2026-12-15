@@ -1,0 +1,22 @@
+
+  type NZ = { n: Int | NonZero n }
+  type Small = { k: Nat | k < 5 }
+
+  -- A division-shaped operation: its divisor must be non-zero.
+  scaled: Int -> NZ -> Int
+  scaled n d = n * 10 + unrefine d
+
+  quotient: (NonZero d) => (n: Int) -> (d: Int) -> Int
+  quotient n d = n * 100 + d
+
+  slot: Small -> Nat
+  slot s = unrefine s + 1
+
+  small: (x < 5) => (x: Nat) -> Nat
+  small x = x
+
+  below: (i < n) => (i: Nat) -> (n: Nat) -> Nat
+  below i n = n + i * 10
+
+  at-or-above: (i >= n) => (i: Nat) -> (n: Nat) -> Nat
+  at-or-above i n = i + n * 10

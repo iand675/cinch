@@ -1,0 +1,9 @@
+
+  eq-list-nat: List Nat -> List Nat -> Bool
+  eq-list-nat a b = case a of
+    Nil -> case b of
+      Nil -> True
+      Cons _ _ -> False
+    Cons x xs -> case b of
+      Nil -> False
+      Cons y ys -> if x == y then eq-list-nat xs ys else False

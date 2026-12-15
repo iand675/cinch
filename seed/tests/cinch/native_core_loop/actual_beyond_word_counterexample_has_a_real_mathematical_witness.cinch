@@ -1,0 +1,4 @@
+
+  natural-big-false: Nat -> Bool
+  natural-big-false value =
+    if value > (18446744073709551615: Nat) then value == 0 else True

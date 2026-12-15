@@ -1,0 +1,14 @@
+import Dep
+export take-box, wrap-one, unbox, one, use-handle, poke
+effect Notice
+  poke: Nat -> [Notice] Nat
+take-box: Box Nat -> Nat
+take-box b = case b of Box n -> n
+wrap-one: Wrapped
+wrap-one = Wrapped { n = 1, b = Box 2 }
+unbox: Wrapped -> Nat
+unbox w = case w of Wrapped { n = n, b = b } -> n
+one: Pos
+one = 1
+use-handle: Handle -> Handle
+use-handle h = h

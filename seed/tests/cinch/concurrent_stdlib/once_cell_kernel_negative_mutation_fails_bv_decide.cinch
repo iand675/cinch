@@ -1,0 +1,29 @@
+
+import data/bool
+import data/machine
+
+once-empty: U64
+once-empty = 0
+
+once-computing: U64
+once-computing = 1
+
+once-ready: U64
+once-ready = 2
+
+once-evt-claim: U8
+once-evt-claim = 0
+
+once-broken-step: U64 -> U8 -> U64
+once-broken-step state evt =
+  if eq-u8 evt once-evt-claim then
+    if eq-u64 state once-ready then once-empty else once-computing
+  else state
+
+proof broken-ready-absorbing:
+  (evt: U8) ->
+  Eq (once-broken-step once-ready evt) once-ready
+broken-ready-absorbing evt = by bv_decide
+
+main: Unit -> Int
+main u = 0

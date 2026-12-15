@@ -1,0 +1,44 @@
+
+
+import data/bytes
+import data/list
+import data/nat
+import data/path
+import effect/process
+import effect/signal
+
+is-digit: Nat -> Bool
+is-digit c = if c >= 48 then c <= 57 else False
+
+digits-nat: Bytes -> Nat -> Nat -> Nat
+digits-nat b i acc = case i >= bytes-len b of
+  True -> acc
+  False -> case is-digit (bytes-get b i) of
+    True -> digits-nat b (i + 1) (acc * 10 + (bytes-get b i % 16))
+    False -> acc
+
+#[diverges]
+self-pid: forall r. Path -> [IO r] Nat
+self-pid sh = case process-run (command sh (Cons "-c" (Cons "echo $PPID" Nil))) "" of
+  Err e -> 0
+  Ok p -> case p of
+    (code, out) -> digits-nat out 0 0
+
+probe-ok: forall r. I64 -> [IO r] Bool
+probe-ok pid = case signal-probe pid of
+  Ok u -> True
+  Err e -> False
+
+-- The probe against `pid`, as the exit-code bit it contributes.
+probe-bit: forall r. Nat -> [IO r] Int
+probe-bit pid = case checked-nat-to-i64 pid of
+  Some p -> if probe-ok p then 0 else 2
+  None -> 2
+
+#[diverges]
+main: [IO r] Int
+main = let pid = self-pid (path-from-string "/bin/sh") in
+  let c1 = if pid > 0 then 0 else 1 in
+  let c2 = probe-bit pid in
+  let c3 = if probe-ok 0 then 0 else 4 in
+  c1 + c2 + c3

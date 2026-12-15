@@ -1,0 +1,3 @@
+
+  proof sq-nonneg: (x: Int) -> x * x >= 0
+  sq-nonneg x = by omega

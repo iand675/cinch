@@ -1,0 +1,65 @@
+insert-ord: forall a. (a -> a -> Ordering) -> a -> List a -> List a
+insert-ord cmp x xs = case xs of
+  Nil -> Cons x Nil
+  Cons y ys -> case cmp x y of
+    GT -> Cons y (insert-ord cmp x ys)
+    _ -> Cons x xs
+
+sort-ord: forall a. (a -> a -> Ordering) -> List a -> List a
+sort-ord cmp xs = case xs of
+  Nil -> Nil
+  Cons y ys -> insert-ord cmp y (sort-ord cmp ys)
+
+same-pair: (Int, Int) -> (Int, Int) -> Bool
+same-pair x y = if fst x == fst y then snd x == snd y else False
+
+same-pairs: List (Int, Int) -> List (Int, Int) -> Bool
+same-pairs a b = case a of
+  Nil -> case b of
+    Nil -> True
+    Cons _ _ -> False
+  Cons x xs -> case b of
+    Nil -> False
+    Cons y ys -> if same-pair x y then same-pairs xs ys else False
+
+firsts: List (Int, Int) -> List Int
+firsts xs = case xs of
+  Nil -> Nil
+  Cons p ps -> Cons (fst p) (firsts ps)
+
+same-ints: List Int -> List Int -> Bool
+same-ints a b = case a of
+  Nil -> case b of
+    Nil -> True
+    Cons _ _ -> False
+  Cons x xs -> case b of
+    Nil -> False
+    Cons y ys -> if x == y then same-ints xs ys else False
+
+-- `Ordering` ships no `Eq` (Data.Ordering), so the three-way result is
+-- compared by matching.
+ord-is: Ordering -> Ordering -> Bool
+ord-is a b = case a of
+  LT -> case b of
+    LT -> True
+    _ -> False
+  EQ -> case b of
+    EQ -> True
+    _ -> False
+  GT -> case b of
+    GT -> True
+    _ -> False
+
+main: Int
+main =
+  let ps = Cons (3: Int, 30) (Cons (1, 10) (Cons (2, 20) Nil)) in
+  let asc = sort-ord (comparing fst) ps in
+  let desc = sort-ord (comparing (\p -> Down (fst p))) ps in
+  let c1 = if same-pairs asc (Cons (1, 10) (Cons (2, 20) (Cons (3, 30) Nil))) then 0 else 1 in
+  let c2 = if same-pairs desc (Cons (3, 30) (Cons (2, 20) (Cons (1, 10) Nil))) then 0 else 2 in
+  let c3 = if same-ints (firsts asc) (Cons 1 (Cons 2 (Cons 3 Nil))) then 0 else 4 in
+  let c4 = if same-ints (firsts desc) (Cons 3 (Cons 2 (Cons 1 Nil))) then 0 else 8 in
+  let c5 = if ord-is (comparing fst (1: Int, 10: Int) (1: Int, 20: Int)) EQ then 0 else 16 in
+  let c6 = if ord-is (comparing fst (1: Int, 10: Int) (2: Int, 20: Int)) LT then 0 else 32 in
+  let c7 = if ord-is (comparing fst (2: Int, 20: Int) (1: Int, 10: Int)) GT then 0 else 64 in
+  c1 + c2 + c3 + c4 + c5 + c6 + c7

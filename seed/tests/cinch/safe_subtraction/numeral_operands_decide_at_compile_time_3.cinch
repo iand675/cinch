@@ -1,0 +1,6 @@
+-- expect: refuse "the obligation `1 <= 0` of this call is false"
+x: Nat
+x = nat-sub 0 1
+
+main: Int
+main = 0

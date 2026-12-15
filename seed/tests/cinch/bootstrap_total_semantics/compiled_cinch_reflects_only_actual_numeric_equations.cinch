@@ -1,0 +1,20 @@
+add: Nat -> Nat -> Nat
+add a b = a + b
+multiply: Nat -> Nat -> Nat
+multiply a b = a * b
+subtract: Int -> Int -> Int
+subtract a b = a - b
+less: Nat -> Nat -> Bool
+less a b = a < b
+swapped: Nat -> Nat -> Bool
+swapped a b = b < a
+constant: Nat -> Nat -> Bool
+constant a b = False
+altered: Nat -> Nat -> Nat
+altered a b = a + 2 * b
+alias: Nat -> Nat -> Nat
+alias a b = let same = a in same + b
+forward: Nat -> Nat -> Nat
+forward a b = add a b
+main: Int
+main = 0

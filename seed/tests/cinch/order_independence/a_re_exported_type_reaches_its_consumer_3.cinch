@@ -1,0 +1,11 @@
+import Re
+
+unwrap: forall a. T a -> a
+unwrap t = case t of
+  MkT x -> x
+
+value: T Nat
+value = MkT 7
+
+main: Int
+main = if unwrap value == 7 then 0 else 1

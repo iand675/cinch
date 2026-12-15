@@ -1,0 +1,10 @@
+{{common}}
+bypass-race: forall r e. (Runtime r, Concurrent e) => (Unit -> [..e] Unit) -> [Async r, Cancel r, ..e] Unit
+bypass-race branch =
+  let rc = race in
+  rc (ok ()) (branch ())
+
+main: [IO r] Int
+main =
+  let _ = bypass-race (\() -> spin ()) in
+  0

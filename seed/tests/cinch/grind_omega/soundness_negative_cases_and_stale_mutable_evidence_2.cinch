@@ -1,0 +1,4 @@
+{{HELPERS}}
+  -- f a = 2 satisfies 2 * f a <= 4, so f b <= 1 does NOT hold.
+  proof bad-cc-gcd: (a: Nat) -> (b: Nat) -> (h1: a == b) -> (h2: 2 * f a <= 4) -> f b <= 1
+  bad-cc-gcd a b h1 h2 = by grind

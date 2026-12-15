@@ -1,0 +1,5 @@
+{{common_preamble}}
+main: [IO r] Int
+main = with-background (
+  let f = with-bump-allocator (\_ -> \() -> spin ()) in
+  f ()) 0

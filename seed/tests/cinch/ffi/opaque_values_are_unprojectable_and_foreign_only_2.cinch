@@ -1,0 +1,15 @@
+
+opaque type H: Type
+#[diverges]
+foreign import ccall "h_open" hOpen: () -> [Foreign Fix] Owned FixHeap H
+foreign import ccall "h_read" hRead: Borrowed H -> [Foreign Fix, IO] I64
+#[diverges]
+foreign import ccall "h_close" hClose: Owned FixHeap H -> [Foreign Fix] Unit
+
+#[diverges]
+main: [Foreign Fix, IO] Int
+main =
+  let h = hOpen () in
+  let n = hRead h in
+  let u = hClose h in
+  if n == 7 then 0 else 1

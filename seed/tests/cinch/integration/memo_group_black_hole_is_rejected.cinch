@@ -1,0 +1,4 @@
+
+main: Int
+main = x
+  where ~x = x + 1

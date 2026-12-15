@@ -1,0 +1,5 @@
+  data Payload
+    | Payload: Bool -> Payload
+  identity: forall a. a -> a
+  identity value = value
+  main: Int

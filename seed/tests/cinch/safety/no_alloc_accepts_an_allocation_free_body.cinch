@@ -1,0 +1,7 @@
+
+#[no-alloc]
+arith: Int -> Int
+arith x = x * x + x
+
+main: Int
+main = if arith 3 == 12 then 0 else 1

@@ -1,0 +1,10 @@
+import data/bytes
+import data/bytes-builder
+import data/machine
+
+main: Unit -> Int
+main unit =
+  let bb = bb-with-headroom 9223372036854775800 100 in
+  let (c, bb1) = bb-cap bb in
+  let out = bb-finish bb1 in
+  if eq-i64 c 0 && eq-i64 (bytes-len-i64 out) 0 then 0 else 1

@@ -1,0 +1,7 @@
+
+wrap: Int -> List Nat -> List Nat
+wrap x xs = case decide (x < 5) of
+  Yes _ -> case decide (x < 3) of
+    Yes _ -> Cons 1 xs
+    No _ -> xs
+  No _ -> Cons 2 xs

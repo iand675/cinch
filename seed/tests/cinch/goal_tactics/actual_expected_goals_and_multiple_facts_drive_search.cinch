@@ -1,0 +1,9 @@
+
+  safe: (i: Nat) -> Nat -> (n: Nat) -> Option (Fin n)
+  safe i j n = if i <= j then
+    if j + 1 <= n then Some (Fin i (Proof.search "assumption linear")) else None
+    else None
+  direct: (i: Nat) -> (n: Nat) -> Option (Fin n)
+  direct i n = case decide (i < n) of
+    Yes bound -> Some (Fin i (Proof.search "assumption"))
+    No _ -> None

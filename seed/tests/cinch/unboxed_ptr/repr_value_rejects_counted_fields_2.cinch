@@ -1,0 +1,7 @@
+-- expect: refuse "POD" "non-refcounted" "repr(value)"
+#[repr(value)]
+data Bad = {
+  n: Int,
+}
+main: Unit -> Int
+main _ = 0

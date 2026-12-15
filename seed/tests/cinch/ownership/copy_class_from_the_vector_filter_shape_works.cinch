@@ -1,0 +1,20 @@
+
+data List2 a
+  | Nil2: List2 a
+  | Cons2: a -> List2 a -> List2 a
+
+filter2: forall a region. (copy: Copy a) =>
+           (a -> Bool) -> Ref region (List2 a) -> List2 a
+filter2 predicate xs = case xs of
+  Nil2 -> Nil2
+  Cons2 x rest ->
+    let keep = predicate (copyOut x)
+    in if keep then Cons2 (copyOut x) (filter2 predicate rest)
+       else filter2 predicate rest
+
+main: Int
+main = case filter2 (\x -> x == 2) (borrow (Cons2 1 (Cons2 2 (Cons2 2 Nil2)))) of
+  Cons2 a (Cons2 b Nil2) -> if a == 2 && b == 2 then 0 else 1
+  Nil2 -> 2
+  Cons2 a Nil2 -> 3
+  Cons2 a (Cons2 b (Cons2 c rest)) -> 4

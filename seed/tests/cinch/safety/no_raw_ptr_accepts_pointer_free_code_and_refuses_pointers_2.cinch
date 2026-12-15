@@ -1,0 +1,9 @@
+
+#[no-raw-ptr]
+ptrFn: RawPtr U8 -> Nat -> Nat
+ptrFn p x = case decide (x < 5) of
+  Yes _ -> 1
+  No _ -> 2
+
+main: Int
+main = 0

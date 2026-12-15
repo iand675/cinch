@@ -1,0 +1,5 @@
+
+open data Box (scope = world) | MkBox Int Bool
+data Row = {
+  #[unpack] payload: Box,
+}

@@ -1,0 +1,8 @@
+module Library
+  export outer
+  macro outer: Syntax -> Code Int
+  macro outer arg = [| case ($(arg): Vec 0 Int) of { Nil -> 42 } |]
+module main
+  import Library (outer)
+  main: Int
+  main = outer!(Nil)

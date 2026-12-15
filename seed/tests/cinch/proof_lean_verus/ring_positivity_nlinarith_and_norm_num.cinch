@@ -1,0 +1,34 @@
+
+  -- Binomial square identity via `by ring`.
+  proof sq-sum: (a: Int) -> (b: Int) -> Eq ((a + b) * (a + b)) (a * a + 2 * a * b + b * b)
+  sq-sum a b = by ring
+
+  -- Difference of squares via `by ring`.
+  proof diff-sq: (a: Int) -> (b: Int) -> Eq ((a + b) * (a - b)) (a * a - b * b)
+  diff-sq a b = by ring
+
+  -- Cubic identity (classic Mathlib / Physics algebra check).
+  proof cube-sum: (x: Int) -> (y: Int) -> Eq ((x + y) * (x + y) * (x + y)) (x * x * x + 3 * x * x * y + 3 * x * y * y + y * y * y)
+  cube-sum x y = by ring
+
+  -- AM-GM inequality `2 * a * b <= a * a + b * b` via `by positivity` and `by nlinarith`.
+  proof am-gm-pos: (a: Int) -> (b: Int) -> 2 * a * b <= a * a + b * b
+  am-gm-pos a b = by positivity
+
+  proof am-gm-nlin: (a: Int) -> (b: Int) -> 2 * a * b <= a * a + b * b
+  am-gm-nlin a b = by nlinarith
+
+  -- Squares are always nonnegative; sum of squares + 1 is strictly positive.
+  proof sq-nonneg: (x: Int) -> 0 <= x * x
+  sq-nonneg x = by positivity
+
+  proof sos-pos: (x: Int) -> (y: Int) -> 0 < x * x + y * y + 1
+  sos-pos x y = by positivity
+
+  -- Nonlinear monotonicity: `0 <= a && a <= b && 0 <= c && c <= d ==> a * c <= b * d`.
+  proof mul-mono: (a: Int) -> (b: Int) -> (c: Int) -> (d: Int) -> (ha: 0 <= a) -> (hab: a <= b) -> (hc: 0 <= c) -> (hcd: c <= d) -> a * c <= b * d
+  mul-mono a b c d ha hab hc hcd = by nlinarith
+
+  -- Exact ground arithmetic via `by norm_num`.
+  proof arith-ground: (17 * 23 + 9 == 400) && (2 * 2 * 2 * 2 * 2 == 32)
+  arith-ground = by norm_num

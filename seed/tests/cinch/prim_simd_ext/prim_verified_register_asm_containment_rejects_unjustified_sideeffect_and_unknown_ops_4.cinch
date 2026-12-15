@@ -1,0 +1,7 @@
+prim bad-nop: U32 -> U32
+  llvm {
+    %r = call i32 asm "nop", "=r,0"(i32 %0)
+    ret i32 %r
+  } justify verify
+main: Int
+main = 0

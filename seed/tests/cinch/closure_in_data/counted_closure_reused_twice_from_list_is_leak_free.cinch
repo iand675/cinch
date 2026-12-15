@@ -1,0 +1,15 @@
+str-len-i64: String -> I64
+str-len-i64 s = let n = string-length s in if n <= 1000 then nat-to-i64 n else 0
+build-ops: I64 -> String -> List (I64 -> I64)
+build-ops n s =
+  if n == 0 then Nil
+  else if n == 1 then Cons (\x -> wrapping-add-i64 x (str-len-i64 s)) (build-ops 0 s)
+  else Cons (\x -> wrapping-add-i64 x 5) (build-ops (wrapping-sub-i64 n 1) s)
+apply-twice-all: List (I64 -> I64) -> I64 -> I64
+apply-twice-all fs acc = case fs of
+  Nil -> acc
+  Cons f rest -> apply-twice-all rest (f (f acc))
+main: Int
+main =
+  let s = string-concat "abc" "defg" in
+  int-from-i64 (apply-twice-all (build-ops 3 s) 8)

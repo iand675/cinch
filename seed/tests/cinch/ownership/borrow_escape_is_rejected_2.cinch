@@ -1,0 +1,6 @@
+-- expect: refuse "region" "escape"
+ignore: forall a. a -> Int
+ignore x = 1
+
+main: Int
+main = ignore (let ~y = 2 in delay (\u -> copyOut (demand y)))

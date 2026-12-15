@@ -1,0 +1,6 @@
+
+main: Int
+main = do
+  let ~ y = 40
+  z <- pure (copyOut (demand y) + 1)
+  pure z

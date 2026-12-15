@@ -1,0 +1,156 @@
+
+
+import data/bool
+import data/list
+import data/nat
+import data/option
+import data/result
+import data/string
+import relation/eq
+import text/user
+
+-- | Compare two string lists for exact equality.
+eq-strs: List String -> List String -> Bool
+eq-strs xs ys = case xs of
+  Nil -> case ys of
+    Nil -> True
+    Cons _ _ -> False
+  Cons x xr -> case ys of
+    Nil -> False
+    Cons y yr -> if x == y then eq-strs xr yr else False
+
+-- | Check passwd parsing, GECOS trimming, CRLF handling, and comment/malformed skipping.
+check-passwd: Unit -> Bool
+check-passwd u =
+  let sample = "# comment\n   # indented comment\n\nroot:x:0:0:root:/root:/bin/bash\nalice:x:1000:1000:Alice Example,Room 42,555-0100,:/home/alice:/bin/zsh\r\nbob:x:1001:1001:Bob Builder:/home/bob\ncharlie:x:1002:1002:,Office 2:/home/charlie:\nshort:x:1003\n:x:1004:1004:NoName:/home/x:/bin/sh\nnouid:x::1005:NoUid:/home/y:/bin/sh\nsoren:x:1006:1006:Søren Kierkegaard,Copenhagen:/home/soren:/bin/sh" in
+  let users = parse-passwd sample in
+  let ok-len = list-length users == 5 in
+  let ok-alice = (
+    case lookup-user-in users "alice" of
+      Ok a ->
+        user-uid a == "1000"
+          && user-gid a == "1000"
+          && user-username a == "alice"
+          && user-name a == "Alice Example"
+          && user-home-dir a == "/home/alice"
+          && user-shell a == "/bin/zsh"
+      Err _ -> False
+  ) in
+  let ok-bob = (
+    case lookup-user-id-in users "1001" of
+      Ok b ->
+        user-username b == "bob"
+          && user-name b == "Bob Builder"
+          && user-home-dir b == "/home/bob"
+          && user-shell b == ""
+      Err _ -> False
+  ) in
+  let ok-charlie = (
+    case lookup-user-in users "charlie" of
+      Ok c -> user-name c == "" && user-shell c == ""
+      Err _ -> False
+  ) in
+  let ok-soren = (
+    case lookup-user-id-in users "1006" of
+      Ok s -> user-username s == "soren" && user-name s == "Søren Kierkegaard"
+      Err _ -> False
+  ) in
+  let ok-miss-user = (
+    case lookup-user-in users "missing" of
+      Err e -> e == UnknownUserError "missing" && user-error-message e == "user: unknown user missing"
+      Ok _ -> False
+  ) in
+  let ok-miss-uid = (
+    case lookup-user-id-in users "99999" of
+      Err e -> e == UnknownUserIdError "99999" && user-error-message e == "user: unknown userid 99999"
+      Ok _ -> False
+  ) in
+  ok-len && ok-alice && ok-bob && ok-charlie && ok-soren && ok-miss-user && ok-miss-uid
+
+-- | Check group parsing, lookup, and deduplicated user-group-ids-in.
+check-group: Unit -> Bool
+check-group u =
+  let sample = "# groups\n\nroot:x:0:\nstaff:x:50:alice,bob\r\nwheel:x:10:,alice,,carol,\nprimary:x:1000:alice\ndupwheel:x:10:alice\nthreefield:x:77\nbad:line\n:x:88:alice" in
+  let groups = parse-group sample in
+  let ok-len = list-length groups == 6 in
+  let ok-wheel = (
+    case lookup-group-in groups "wheel" of
+      Ok g -> group-gid g == "10" && group-name g == "wheel" && eq-strs (group-members g) ["alice", "carol"]
+      Err _ -> False
+  ) in
+  let ok-three = (
+    case lookup-group-id-in groups "77" of
+      Ok g -> group-name g == "threefield" && eq-strs (group-members g) Nil
+      Err _ -> False
+  ) in
+  let ok-root = (
+    case lookup-group-in groups "root" of
+      Ok g -> group-gid g == "0" && eq-strs (group-members g) Nil
+      Err _ -> False
+  ) in
+  let ok-miss-g = (
+    case lookup-group-in groups "nogrp" of
+      Err e -> e == UnknownGroupError "nogrp" && user-error-message e == "group: unknown group nogrp"
+      Ok _ -> False
+  ) in
+  let ok-miss-gid = (
+    case lookup-group-id-in groups "424242" of
+      Err e -> e == UnknownGroupIdError "424242" && user-error-message e == "group: unknown groupid 424242"
+      Ok _ -> False
+  ) in
+  let alice = UserInfo "1000" "1000" "alice" "Alice" "/home/alice" "/bin/sh" in
+  let ok-gids = eq-strs (user-group-ids-in alice groups) ["1000", "50", "10"] in
+  let ok-io-err = user-error-message (UserIoError "permission denied") == "user: permission denied" in
+  ok-len && ok-wheel && ok-three && ok-root && ok-miss-g && ok-miss-gid && ok-gids && ok-io-err
+
+-- | Check Linux /proc/self/status parsing across full, empty-groups, and malformed inputs.
+check-proc-status: Unit -> Bool
+check-proc-status u =
+  let full = "Name:\tcinch\nState:\tR (running)\nUid:\t1000\t0\t0\t0\nGid:\t1000\t42\t42\t42\r\nGroups:\t27 990 1000 \n" in
+  let ok-full = (
+    case parse-proc-status full of
+      Some p ->
+        proc-real-uid p == "1000"
+          && proc-effective-uid p == "0"
+          && proc-real-gid p == "1000"
+          && proc-effective-gid p == "42"
+          && eq-strs (proc-supplementary-gids p) ["27", "990", "1000"]
+          && p == ProcIdentity "1000" "0" "1000" "42" ["27", "990", "1000"]
+      None -> False
+  ) in
+  let empty-groups = "Uid: 500 500 500 500\nGid: 500 500 500 500\nGroups:\t\n" in
+  let ok-empty-g = (
+    case parse-proc-status empty-groups of
+      Some p -> proc-real-uid p == "500" && eq-strs (proc-supplementary-gids p) Nil
+      None -> False
+  ) in
+  let no-groups = "Uid:\t100\t100\nGid:\t200\t200\n" in
+  let ok-no-g = (
+    case parse-proc-status no-groups of
+      Some p -> proc-real-uid p == "100" && proc-real-gid p == "200" && eq-strs (proc-supplementary-gids p) Nil
+      None -> False
+  ) in
+  let ok-missing-gid = (
+    case parse-proc-status "Uid:\t100\t100\n" of
+      None -> True
+      Some _ -> False
+  ) in
+  let ok-missing-uid = (
+    case parse-proc-status "Gid:\t100\t100\n" of
+      None -> True
+      Some _ -> False
+  ) in
+  let ok-empty = (
+    case parse-proc-status "" of
+      None -> True
+      Some _ -> False
+  ) in
+  ok-full && ok-empty-g && ok-no-g && ok-missing-gid && ok-missing-uid && ok-empty
+
+-- | Return 0 on full pass or a bitmask naming the failed pure checks.
+main: Int
+main =
+  let c1 = if check-passwd () then 0 else 1 in
+  let c2 = if check-group () then 0 else 2 in
+  let c3 = if check-proc-status () then 0 else 4 in
+  c1 + c2 + c3

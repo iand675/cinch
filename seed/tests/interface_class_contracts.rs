@@ -7,39 +7,11 @@ use cinch::interface::{verify_chain, Iface, SCHEMA_VERSION};
 #[test]
 fn class_contexts_methods_and_private_contracts_keep_their_definitions() {
     let dir = common::project("class_contracts", &[
-        ("A.cinch", r#"import category/applicative (Applicative)
-export choose, Mapper, Consumer, Exists, HideAny
-data Hidden
-  | Secret: Hidden
-data Exists
-  | HideAny: forall t. t -> Exists
-signature Gate a
-  z-first: a -> Hidden
-  a-last: forall b. (eq: Eq b) => (a -> b) -> a -> b
-signature Mapper (f: Type -> Type)
-  map-item: forall a b. (a -> b) -> f a -> f b
-signature Consumer a
-  transform: forall f b. (app: Applicative f) => (a -> f b) -> a -> f b
-choose: forall a. (gate: Gate a) => a -> a
-choose x = x
-named instance Gate_Int: Gate Int
-  z-first x = Secret
-  a-last f x = f x
-instance Gate_List a: (eq: Eq a) => Gate (List a)
-  z-first x = Secret
-  a-last f x = f x
-"#),
+        ("A.cinch", common::cinch_corpus::source("interface_class_contracts", "class_contexts_methods_and_private_contracts_keep_their_definitions")),
         ("Left.cinch", "signature Choice a\n  left-item: a -> a\n"),
         ("Right.cinch", "signature Choice a\n  right-item: a -> a\n"),
         ("Facade.cinch", "import A (choose as use)\nexport use\n"),
-        ("Main.cinch", r#"import Left as L
-import Right as R
-import Facade
-pair: forall a. (left: L/Choice a, right: R/Choice a) => a -> a
-pair x = x
-main: Int
-main = 0
-"#),
+        ("Main.cinch", common::cinch_corpus::source("interface_class_contracts", "class_contexts_methods_and_private_contracts_keep_their_definitions_2")),
     ]);
     common::check(&dir, "Main.cinch").expect("emit class contracts");
     let read = |module: &str| common::project_interface(&dir, "Main.cinch", module);

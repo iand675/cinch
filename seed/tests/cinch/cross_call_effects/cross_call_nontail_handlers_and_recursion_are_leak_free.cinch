@@ -1,0 +1,23 @@
+import algebra/semigroup
+import data/string (String, string-length)
+import data/nat (nat-to-int)
+
+effect Shift
+  shift: String -> [Shift] Int
+
+helper: Int -> String -> [Shift] Int
+helper n tag =
+  let prefix = tag <> "!" in
+  if n == 0 then shift prefix
+  else
+    let sub = helper (n - 1) prefix in
+    sub + nat-to-int (string-length prefix)
+
+main: Int
+main =
+  -- prefix lengths: depth 2 -> "a!" (2), depth 1 -> "a!!" (3), depth 0 -> "a!!!" (4)
+  -- shift "a!!!" receives len=4, handler runs k (4 + 10) + 5 = k 14 + 5
+  -- body returns 14 + 3 + 2 = 19; return clause adds 18 -> 37; handler adds 5 -> 42.
+  handle helper 2 "a" with (handler Shift
+    return x -> x + 18
+    shift s resume k -> k (nat-to-int (string-length s) + 10) + 5)

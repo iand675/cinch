@@ -1,0 +1,27 @@
+import data/core
+import data/array
+import data/array/packed
+import data/array/compute
+import data/device
+import data/machine
+import data/result
+
+ignore: forall a. a -> Unit
+ignore _ = ()
+
+fused-dot: Array F32 -> Array F32 -> F32
+fused-dot xs ys =
+  case array-zip-binop-f32 xs ys 2 of
+    None -> 0.0
+    Some prod -> array-reduce-f32 prod (float-mode-code FloatRelaxed)
+
+main: Int
+main =
+  let xs = array-from-f32s [1, 2, 3, 4]
+      ys = array-from-f32s [5, 6, 7, 8]
+      d = fused-dot xs ys
+  in case device-open-webgpu () of
+    Err _ -> 1
+    Ok dev ->
+      let _ = ignore (device-close dev)
+      in if saturating-f32-to-i64 d == 70 then 0 else 1

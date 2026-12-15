@@ -1,0 +1,46 @@
+import algebra/semigroup
+import data/string (String, string-length)
+import data/nat (nat-to-int)
+
+find-pos: Int -> Option Int
+find-pos n =
+  if n <= 0 then None
+  else if n == 7 then Some 42
+  else find-pos (n - 1)
+
+maybe-tag: Int -> Option String
+maybe-tag n =
+  if n == 0 then None
+  else Some ("tag:" <> "ok")
+
+get-pos: Int -> Int
+get-pos n = case find-pos n of
+  None -> 0
+  Some v -> v
+
+tag-len: Int -> Int
+tag-len n = case maybe-tag n of
+  None -> 0
+  Some s -> nat-to-int (string-length s)
+
+tag-flag: Int -> Int
+tag-flag n = case maybe-tag n of
+  None -> 1
+  _ -> 2
+
+sum-opts: Int -> Int -> Int
+sum-opts n acc =
+  if n == 0 then acc
+  else
+    let a = get-pos 10 in
+    let b = tag-len (n - 1) in
+    let c = tag-flag n in
+    sum-opts (n - 1) (acc + a + b + c)
+
+main: Int
+main =
+  let r = sum-opts 1000 0 in
+  let missed = case find-pos 3 of
+        None -> 42
+        Some x -> x in
+  if r > 0 && missed == 42 then 42 else 1

@@ -1,0 +1,9 @@
+
+run: Later Int -> Int
+run t = force t
+
+leak: forall e. Thunk {e} Int -> Int
+leak t = run t
+
+main: Int
+main = 0

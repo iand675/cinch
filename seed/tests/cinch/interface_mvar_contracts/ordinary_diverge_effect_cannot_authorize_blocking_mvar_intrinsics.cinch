@@ -1,0 +1,12 @@
+-- | Keep an ordinary termination-spelling effect distinct from actual divergence.
+-- | This declaration supplies only its own operation table.
+effect Diverge
+  -- | Yield to a local handler without authorizing kernel blocking.
+  #[diverges]
+  signal: Unit
+-- | The real primitive needs canonical MVar and Diverge, not this declaration's row.
+#[diverges]
+foreign import ccall "cinch.runtime.mvarRead" false-read: forall a. MVarCell a -> [MVar] a
+-- | Never execute the invalid declaration.
+main: Int
+main = 0

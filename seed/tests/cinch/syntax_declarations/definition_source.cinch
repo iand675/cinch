@@ -1,0 +1,21 @@
+module Library
+  export declare, makeToken, inspectToken
+  data Token
+    | Token: Int -> Token
+  makeToken: Int -> Token
+  makeToken value = Token value
+  inspectToken: Token -> Int
+  inspectToken token = case token of Token value -> value
+  macro fields: Syntax -> Syntax
+  macro fields source = source
+  macro declare: Name -> Declarations
+  macro declare name = Syntax.recordDeclaration name (fields!({payload: Token; callback: Token -> Int}))
+module main
+  import Library
+  import stage Library
+  data Token
+    | Token: Bool -> Token
+  generate do
+    emit (declare!(Envelope))
+  main: Int
+  main = let row = Envelope {payload = makeToken 42, callback = inspectToken} in row.callback row.payload

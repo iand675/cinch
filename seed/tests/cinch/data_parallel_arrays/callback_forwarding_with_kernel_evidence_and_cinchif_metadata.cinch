@@ -1,0 +1,8 @@
+import data/array
+export par-tabulate-with, pure-scale
+
+par-tabulate-with: (k: Kernel (Nat -> Nat)) => (Nat -> Nat) -> Nat -> Array Nat
+par-tabulate-with f n = parTabulate n f
+
+pure-scale: Array F32 -> F32 -> Array F32
+pure-scale xs c = xs

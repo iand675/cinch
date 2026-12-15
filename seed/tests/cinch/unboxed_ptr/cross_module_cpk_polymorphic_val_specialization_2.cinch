@@ -1,0 +1,20 @@
+
+import Lib
+
+#[repr(value)]
+data Vec3 = {
+  x: U64,
+  y: U64,
+  z: U64,
+
+}
+main: Unit -> Int
+main _ =
+  let a = polyId (Vec3 10 20 30) in
+  let b = unwrap (MkWrap (Vec3 1 2 3)) in
+  let c = polyFirst (Vec3 4 5 6) libBase in
+  if a.x == 10 && a.z == 30
+    && b.x == 1 && b.y == 2 && b.z == 3
+    && c.x == 4 && c.z == 6
+    && libBase == 7
+  then 0 else 1

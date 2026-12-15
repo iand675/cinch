@@ -1,0 +1,25 @@
+
+signature Div a
+  div-m: a -> Unit
+
+data T | T0: T
+
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+instance Div_T: Div T
+  div-m _ = spin ()
+
+poly: Div a => a -> Unit
+poly x = div-m x
+
+#[diverges]
+div-wrap: (Div a, Runtime r) => a -> [Async r, Cancel r] Int
+div-wrap x =
+  if poll-cancel ()
+  then 0
+  else with-background (let _ = poly x in ()) 0
+
+main: [IO r] Int
+main = div-wrap T0

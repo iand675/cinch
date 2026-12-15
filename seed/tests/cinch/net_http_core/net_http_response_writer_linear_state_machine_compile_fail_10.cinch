@@ -1,0 +1,16 @@
+
+import net/http/types
+
+good-pipeline: ResponseHeadPending %1 -> I64 -> U32 -> I64 -> U32 -> [MVar] U32
+good-pipeline w0 va vl ba bl =
+  let w1 = response-write-status w0 (status-ok ()) in
+  let w2 = response-write-header-known w1 hdr-content-type va vl in
+  let b0 = response-finish-head w2 in
+  let b1 = response-write-body b0 ba bl in
+  case response-end b1 of
+    (closed, total) ->
+      let _ = response-finish-closed closed in
+      total
+
+main: Int
+main = 0

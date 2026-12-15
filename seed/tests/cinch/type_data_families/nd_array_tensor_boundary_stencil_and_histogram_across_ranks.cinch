@@ -1,0 +1,47 @@
+import data/array
+import data/array/packed
+import data/tensor
+import data/array/compute
+import data/array/nd
+import data/machine
+
+main: Int
+main =
+  -- Build a 4D Tensor (2 cameras x 2 frames x 3 height x 3 width = 36 pixels)
+  -- and validate dynamically into `NDView (Shape4 2 2 3 3) U8` via `nd-from-tensor`.
+  let raw = array-tabulate-u8 36 (\k -> if k + 10 <= 1000000 then wrapping-i64-to-u8 (nat-to-i64 (k + 10)) else 0)
+      dims = array-from-list [2, 2, 3, 3]
+      w4 = SWDim 2 (SWDim 2 (SWDim 3 (SWDim 3 SWZ)))
+      batch2 = SWDim 2 (SWDim 2 SWZ)
+      id-weights = array-from-i32s [0, 0, 0, 0, 1, 0, 0, 0, 0]
+  in case tensor-reshape dims raw of
+    None -> 1
+    Some t ->
+      -- Wrong rank witness (3D) must fail runtime validation cleanly!
+      let bad-w3 = SWDim 4 (SWDim 3 (SWDim 3 SWZ))
+      in if is-some (nd-from-tensor bad-w3 t) then 2
+         else case nd-from-tensor w4 t of
+           None -> 3
+           Some v4 ->
+             -- Apply rank-polymorphic 2D stencil over 4D batch (`AppendShape (Shape2 2 2) (Shape2 3 3)`)!
+             case nd-stencil2d-batch-u8 batch2 v4 id-weights 1 EdgeClamp 2 of
+               None -> 4
+               Some blurred ->
+                 -- Apply rank-polymorphic histogram over the innermost axis (`ReplaceLast (Shape4 2 2 3 3) 64` -> `2 x 2 x 3 x 64`)!
+                 case nd-histogram-last-u8 blurred 64 of
+                   None -> 5
+                   Some hist4 ->
+                     -- Rank stays 4, size becomes 2*2*3*64 = 768!
+                     -- Row (0, 0, 0) had pixels [10, 11, 12], so bin 10 has count 1!
+                     if nd-rank hist4 /= 4 || nd-size hist4 /= 768 then 6
+                     else case decide (0 < 2) of
+                       No _ -> 7
+                       Yes b02 -> case decide (0 < 3) of
+                         No _ -> 8
+                         Yes b03 -> case decide (10 < 64) of
+                           No _ -> 9
+                           Yes b10 ->
+                             let c = CoordCons (Fin 0 b02) (CoordCons (Fin 0 b02) (CoordCons (Fin 0 b03) (CoordCons (Fin 10 b10) CoordZ)))
+                             in case nd-get hist4 c of
+                               None -> 10
+                               Some cnt -> if u32-to-i64 cnt == 1 then 0 else 11

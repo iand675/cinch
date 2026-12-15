@@ -1,0 +1,39 @@
+
+import data/bool
+import data/machine
+import engine/types
+import net/http/types
+import net/http/web-socket/frame
+import net/http/web-socket/hub
+
+#[no-alloc]
+audit-ws-hot-path: WsHub -> I64 -> I64 -> I64 -> [MVar] U32
+audit-ws-hot-path hub rx-buf tx-buf key-buf =
+  let _acc = ws-compute-accept-dma key-buf 24 tx-buf in
+  let _vk = ws-handshake-validate-h1-key-dma key-buf 24 in
+  let n101 = ws-handshake-write-upgrade-dma tx-buf 0 256 key-buf 24 in
+  let _c84 = ws-rfc8441-validate-connect-dma method-code-connect rx-buf 0 9 rx-buf 0 5 4 4 rx-buf 0 2 in
+  let _h2 = ws-rfc8441-write-ok-h2-dma tx-buf 0 16 in
+  let _h3 = ws-rfc8441-write-ok-h3-dma tx-buf 0 16 in
+  let _u1 = ws-utf8-validate-step ws-utf8-accept 65 in
+  let _u2 = ws-utf8-validate-raw ws-utf8-accept rx-buf 16 in
+  let ps = ws-parser-init-server ws-default-max-frame-size in
+  let _hdr = ws-parse-header-dma ps rx-buf 0 32 in
+  let fr = ws-parse-frame-dma ps rx-buf 0 32 in
+  let _ps2 = ws-parser-apply ps fr in
+  let _e1 = ws-frame-encode-raw tx-buf 256 (eq-u32 0 0) ws-op-text rx-buf 8 in
+  let _e2 = ws-frame-encode-headroom-raw (wrapping-add-i64 tx-buf 16) 8 (eq-u32 0 0) ws-op-binary in
+  let _e3 = ws-frame-encode-masked-raw tx-buf 256 (eq-u32 0 0) ws-op-text 305419896 rx-buf 8 in
+  let _ep = ws-encode-pong-dma tx-buf 256 rx-buf 4 in
+  let _ec = ws-encode-close-dma tx-buf 256 ws-close-normal rx-buf 0 in
+  let conn = ws-hub-connect hub (fd-of 7) 0 in
+  let sub = ws-hub-subscribe hub conn 0 in
+  let _pub = ws-hub-publish hub 0 ws-op-text (wrapping-i64-to-u64 rx-buf) 8 1 100 in
+  let _dr = ws-hub-drain-remote hub 16 200 in
+  let _ct = ws-hub-handle-control-dma hub conn fr rx-buf tx-buf 256 in
+  let _un = ws-hub-unsubscribe hub sub in
+  let _dc = ws-hub-disconnect hub conn in
+  wrapping-add-u32 n101 (wrapping-add-u32 _pub.pub-local-delivered _dr.drain-delivered)
+
+main: Int
+main = 0

@@ -1,0 +1,5 @@
+
+main: Int
+main = do
+  Some x <- pure 3
+  pure x

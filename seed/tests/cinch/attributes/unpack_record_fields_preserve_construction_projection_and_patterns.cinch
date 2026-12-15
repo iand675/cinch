@@ -1,0 +1,24 @@
+
+data Pair a
+  | MkPair: a -> a -> Pair a
+
+data Entry = {
+  key: Int,
+  #[unpack] pair: Pair Int,
+  #[nounpack] other: Pair Int,
+
+}
+#[noinline]
+project: Entry -> Pair Int
+project e = e.pair
+
+#[noinline]
+sumEntry: Entry -> Int
+sumEntry (Entry k (MkPair a b) (MkPair c d)) = k + a + b + c + d
+
+sumPair: Pair Int -> Int
+sumPair (MkPair a b) = a + b
+
+main: Int
+main = let e = Entry { key = 1, pair = MkPair 2 4, other = MkPair 8 16 }
+       in sumEntry e + sumPair (project e)

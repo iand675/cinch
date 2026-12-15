@@ -1,0 +1,8 @@
+macro number: Syntax -> Code Int
+macro number source = Syntax.capture source
+stage wrong: Code Int
+stage wrong = number!(True)
+generate do
+  emit (quoteDecls where
+    main: Int
+    main = if $(wrong) then 42 else 0)

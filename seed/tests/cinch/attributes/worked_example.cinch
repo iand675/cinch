@@ -1,0 +1,30 @@
+
+
+-- Layout: this type is the C ABI of a foreign record.
+#[repr(C)]
+data Header = {
+  #[repr(align(8))] magic: U64,
+  len: U32,
+
+}
+-- Branch weights: hot parse loop, cold error arm.
+classify: U8 -> Nat
+classify b =
+  case b of
+    #[weight(2000)] 0 -> 0
+    #[weight(1)]    _ -> 1
+
+-- The wrappers, mixed with a manual weight (complete annotation).
+fastPath: Bool -> Bool -> Nat
+fastPath a b =
+  if #[likely] a
+  then if #[weight(100)] b then 1 else 2
+  else 0
+
+-- Inline hint with weights preserved through inlining.
+#[inline]
+saturating: Nat -> Nat
+saturating n =
+  case n of
+    #[cold] 0 -> 0
+    #[weight(2000)] _ -> n

@@ -1,0 +1,8 @@
+
+#[max-lines(2)]
+three: Int -> Int
+three x = if x == 0 then 1
+  else 2
+
+main: Int
+main = 0

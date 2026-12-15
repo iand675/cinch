@@ -1,0 +1,47 @@
+
+#[repr(value)]
+data Inner = {
+  x: U64,
+  y: U64,
+
+}
+#[repr(value)]
+data Outer = {
+  inner: Inner,
+  tag: U64,
+
+}
+#[no-alloc]
+bumpInner: forall r. Mut r Inner -> [State r] Unit
+bumpInner m =
+  let _ = refSet m.x (wrapping-add-u64 m.x 10) in
+  refSet m.y (wrapping-add-u64 m.y 20)
+
+#[no-alloc]
+readInner: forall r. Ref r Inner -> [State r] U64
+readInner r = wrapping-add-u64 r.x r.y
+
+#[no-alloc]
+runLocal: Unit -> U64
+runLocal _ =
+  let s = withLocal (5: U64) (\m ->
+    let _ = refSet m 12 in
+    copyOut m
+  ) in
+  let v = withLocal (Outer (Inner 1 2) 3) (\m ->
+    let _ = refSet m.inner.x 100 in
+    let _ = refSet m.tag 7 in
+    let _ = bumpInner (mutBorrow m.inner) in
+    wrapping-add-u64 (readInner (borrow m.inner)) m.tag
+  ) in
+  let arrSum = withLocal (fixedArrayRepeat 4 (1: U64)) (\buf ->
+    let _ = fixedArraySet buf 0 10 in
+    let _ = fixedArraySet buf 3 40 in
+    wrapping-add-u64 (wrapping-add-u64 (fixedArrayGet buf 0) (fixedArrayGet buf 1)) (fixedArrayGet buf 3)
+  ) in
+  wrapping-add-u64 (wrapping-add-u64 s v) arrSum
+
+main: Unit -> Int
+main _ =
+  -- s = 12, v = (110 + 22) + 7 = 139, arrSum = 10 + 1 + 40 = 51 => total 202
+  if runLocal () == 202 then 0 else 1

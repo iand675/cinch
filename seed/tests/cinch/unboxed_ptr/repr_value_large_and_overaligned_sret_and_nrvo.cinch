@@ -1,0 +1,32 @@
+
+#[repr(value)]
+data Big4 = {
+  a: U64,
+  b: U64,
+  c: U64,
+  d: U64,
+
+}
+#[repr(value, align(64))]
+data CacheLine = {
+  val: U64,
+
+}
+#[no-alloc]
+addBig: Big4 -> Big4 -> Big4
+addBig x y =
+  Big4
+    (wrapping-add-u64 x.a y.a)
+    (wrapping-add-u64 x.b y.b)
+    (wrapping-add-u64 x.c y.c)
+    (wrapping-add-u64 x.d y.d)
+
+#[no-alloc]
+bumpCache: CacheLine -> CacheLine
+bumpCache c = CacheLine (wrapping-add-u64 c.val 1)
+
+main: Unit -> Int
+main _ =
+  let r = addBig (Big4 1 2 3 4) (Big4 10 20 30 40) in
+  let c = bumpCache (CacheLine 41) in
+  if r.a == 11 && r.b == 22 && r.c == 33 && r.d == 44 && c.val == 42 then 0 else 1

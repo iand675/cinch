@@ -1,0 +1,6 @@
+
+main: Int
+main =
+  if (5: Nat) - 3 == 2 then
+    if (3: Nat) - 3 == 0 then 0 else 2
+  else 1

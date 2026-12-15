@@ -1,0 +1,19 @@
+
+#[repr(C)]
+data Big = {
+  a: I64,
+  b: I64,
+  c: I64,
+
+}
+#[byval]
+#[diverges]
+foreign import ccall "sum_big" sumBig: Big -> [Foreign Fix] I64
+
+#[sret]
+#[diverges]
+foreign import ccall "mk_big" mkBig: I64 -> [Foreign Fix] Big
+
+#[diverges]
+main: [Foreign Fix] Int
+main = if sumBig (mkBig 5) == 18 then 0 else 1

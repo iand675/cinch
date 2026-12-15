@@ -1,0 +1,13 @@
+
+prim check-lane: U8 -> U8
+  llvm {
+    %first = insertelement <2 x i8> zeroinitializer, i8 {{bad}}, i32 0
+    %values = insertelement <2 x i8> %first, i8 {{good}}, i32 1
+    %count = insertelement <2 x i8> zeroinitializer, i8 1, i32 0
+    %counts = insertelement <2 x i8> %count, i8 1, i32 1
+    %r = {{op}} <2 x i8> %values, %counts
+    %selected = extractelement <2 x i8> %r, i32 {{lane}}
+    ret i8 %selected
+  } justify verify
+main: Int
+main = 0

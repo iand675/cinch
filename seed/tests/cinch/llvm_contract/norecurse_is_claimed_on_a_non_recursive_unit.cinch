@@ -1,0 +1,7 @@
+
+#[inline(never)]
+plain: U8 -> U8
+plain x = x
+
+main: Int
+main = if plain 7 == 7 then 0 else 1

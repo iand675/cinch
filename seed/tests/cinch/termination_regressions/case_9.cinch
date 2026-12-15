@@ -1,0 +1,18 @@
+
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+effect GetFn
+  get-fn: Unit -> [GetFn] (Unit -> Unit)
+
+ok: Unit -> Unit
+ok _ = ()
+
+unused: Unit -> Unit
+unused _ = spin ()
+
+main: [IO r] Int
+main = with-background (handle (let f = get-fn () in f ()) with (handler GetFn
+  return x -> x
+  get-fn _ resume k -> k ok)) 0

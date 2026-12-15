@@ -1,0 +1,18 @@
+data Parcel a
+  | Parcel: a -> Parcel a
+identity: forall a. a -> a
+identity x = x
+wrap: Int -> Parcel Int
+wrap x = Parcel x
+unwrap: Parcel Int -> Int
+unwrap p = case p of Parcel x -> x
+helper: Int -> Int
+helper n = n + 1
+answer: Int
+answer = helper 41
+partial: Int -> Int -> Int
+partial n = \x -> n + x
+apply: (Int -> Int) -> Int -> Int
+apply f n = f n
+dead: Int
+dead = 99

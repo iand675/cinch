@@ -1,0 +1,8 @@
+import data/core (Result, Err, Ok)
+#[diverges]
+bad: forall r. [Async r, Cancel r] Result Int (Nat, Nat)
+bad = withScope $ \s -> do
+  h <- spawn s (\() -> Ok 7)
+  joinAllOrCancel s h h
+main: Int
+main = 0

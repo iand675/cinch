@@ -1,0 +1,6 @@
+{{_p0}}
+  export Applicative, pure, (<*>), lift-a2, Applicative_Function, void, when, unless, ap, replicate-m, makeToken
+  data Token
+    | OToken: Token
+  makeToken: Token
+  makeToken = OToken

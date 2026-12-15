@@ -1,0 +1,8 @@
+
+import prim/machine
+
+bad: I64 -> I64 -> I64
+bad a b = raw-sdiv-i64 a b
+
+main: Int
+main = 0

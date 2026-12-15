@@ -1,0 +1,333 @@
+
+import data/bool
+import data/machine
+import data/option
+import data/result
+import engine/mem/arena
+import engine/mem/dma-pool
+import engine/reactor/darwin
+import engine/ring/spsc
+import engine/runtime
+import engine/timer
+import engine/types
+import prim/atomic
+
+foreign import ccall "rt_get_worker_closure" getWorkerClo: [IO] I64
+
+-- Shared test coordination slab (`cfg-user-ctx` points here, 4096B DMA):
+--   +0  : atomic client-done :: I64 (0 -> 1 once client verified all 64 TCP echoes & SPSC acks)
+--   +8  : atomic server-echoes :: I64
+--   +16 : atomic client-echoes :: I64
+--   +24 : atomic spsc-pongs :: I64
+--   +32 : atomic error-code :: I64
+
+total-echoes: U64
+total-echoes = 64
+
+-- Per-worker local state slab layout (4096B DMA):
+--   +0   : listen-fd :: I32 (server only)
+--   +4   : peer-fd :: I32 (accepted conn on server, connected sock on client)
+--   +8   : state :: U32 (client: 0=wait-port, 1=connecting/send, 2=recv, 3=done)
+--   +12  : rx-got :: U32
+--   +16  : seq :: U64
+--   +24  : spsc-acks :: U64
+--   +32  : timer-fired :: U64
+--   +64  : tx-buf (32B)
+--   +128 : rx-buf (32B)
+
+fill-msg32: I64 -> U64 -> [MVar] Unit
+fill-msg32 buf seq =
+  let _a = raw-store-u64 buf seq in
+  let _b = raw-store-u64 (wrapping-add-i64 buf 8) (bit-xor-u64 (wrapping-mul-u64 seq 0x9E3779B97F4A7C15) 0xA5A55A5A11223344) in
+  let _c = raw-store-u64 (wrapping-add-i64 buf 16) (wrapping-add-u64 seq 777) in
+  raw-store-u64 (wrapping-add-i64 buf 24) (bit-not-u64 seq)
+
+verify-msg32: I64 -> U64 -> [MVar] Bool
+verify-msg32 buf seq =
+  eq-u64 (raw-load-u64 buf) seq
+    && eq-u64 (raw-load-u64 (wrapping-add-i64 buf 8)) (bit-xor-u64 (wrapping-mul-u64 seq 0x9E3779B97F4A7C15) 0xA5A55A5A11223344)
+    && eq-u64 (raw-load-u64 (wrapping-add-i64 buf 16)) (wrapping-add-u64 seq 777)
+    && eq-u64 (raw-load-u64 (wrapping-add-i64 buf 24)) (bit-not-u64 seq)
+
+send-all-nb: Fd -> I64 -> U32 -> U32 -> U32 -> [IO, MVar] Bool
+send-all-nb fd buf sent total budget =
+  if ge-u32 sent total then True
+  else if eq-u32 budget 0 then False
+  else
+    let rem = wrapping-sub-u32 total sent in
+    let nw = darwin-send-dma fd (wrapping-add-i64 buf (u32-to-i64 sent)) rem in
+    if gt-i32 nw 0 then send-all-nb fd buf (wrapping-add-u32 sent (wrapping-i32-to-u32 nw)) total budget
+    else if eq-i32 nw -35 || eq-i32 nw -4 then
+      let _p = cpu-pause () in
+      send-all-nb fd buf sent total (wrapping-sub-u32 budget 1)
+    else False
+
+-- Core 0: Live Darwin kqueue TCP echo server + CoreMesh SPSC peer
+run-server-worker: I64 -> WorkerState -> I64 -> [IO, MVar] I64
+run-server-worker slot-addr ws coord =
+  case darwin-reactor-new 128 of
+    Err _ -> -10
+    Ok drx ->
+      case darwin-tcp-listen-reuseport 0 64 of
+        Err _ ->
+          let _d = darwin-reactor-destroy drx in
+          -11
+        Ok (lfd, bound-port) ->
+          let lslab-u = engine-dma-alloc 4096 4096 in
+          if eq-u64 lslab-u 0 then
+            let _cl = darwin-close-fd lfd in
+            let _d = darwin-reactor-destroy drx in
+            -12
+          else
+            let lslab = wrapping-u64-to-i64 lslab-u in
+            let rx-buf = wrapping-add-i64 lslab 128 in
+            let _i0 = raw-store-u32 lslab (wrapping-i32-to-u32 lfd.fd-raw) in
+            let _i1 = raw-store-u32 (wrapping-add-i64 lslab 4) (wrapping-i32-to-u32 (-1)) in
+            let _arm = darwin-reactor-arm-read drx lfd (io-token-pack op-code-accept 1 1) in
+            let _f0 = darwin-reactor-poll drx 0 (worker-cqe-scratch-addr ws) 16 in
+            let _rf = worker-set-reactor-fd ws (darwin-reactor-kq-fd drx) in
+            -- Schedule a heartbeat timer 2ms out
+            let now0 = div-u64 (darwin-clock-monotonic-ns ()) 1000000 in
+            let _tm = timer-wheel-schedule (worker-timers ws) (wrapping-add-u64 now0 2) (io-token-pack 7 1 55) in
+            -- Enqueue SPSC announcement carrying our live bound TCP port to Core 1!
+            let announce = msg-envelope-make 100 (core-id 0) (core-id 1) 1 (u16-to-u64 bound-port) 0 0 0 0 0 in
+            let _enq = worker-enqueue-msg ws (core-id 1) announce in
+            let _rdy = runtime-boot-mark-ready slot-addr in
+            let hdl = RawTickHandler {
+              raw-on-msg = (\msg ->
+                let _a = worker-arena-alloc ws 64 64 in
+                if eq-u32 msg.msg-kind 200 then
+                  -- Echo SPSC ping from Core 1 back as kind 201 pong
+                  let pong = msg-envelope-make 201 (core-id 0) (core-id 1) msg.msg-seq (wrapping-add-u64 msg.msg-w0 1) 0 0 0 0 0 in
+                  let _q = worker-enqueue-msg ws (core-id 1) pong in
+                  ()
+                else ()),
+              raw-on-poll = (\timeout ->
+                let cqe-buf = worker-cqe-scratch-addr ws in
+                let nev = darwin-reactor-poll drx (time-ns-value timeout) cqe-buf 32 in
+                -- Try accepting if no client connected yet
+                let cur-peer = wrapping-u32-to-i32 (raw-load-u32 (wrapping-add-i64 lslab 4)) in
+                let peer-fd = (if lt-i32 cur-peer 0 then
+                  case darwin-tcp-accept-nonblock lfd of
+                    Ok cfd ->
+                      let _sp = raw-store-u32 (wrapping-add-i64 lslab 4) (wrapping-i32-to-u32 cfd.fd-raw) in
+                      let _ar = darwin-reactor-arm-read drx cfd (io-token-pack op-code-recv 1 2) in
+                      cfd
+                    Err _ -> fd-invalid ()
+                  else fd-of cur-peer) in
+                -- Drain readable bytes on peer socket and echo 32-byte frames immediately
+                let _io = (if fd-is-valid peer-fd then
+                  let got = raw-load-u32 (wrapping-add-i64 lslab 12) in
+                  let rem = wrapping-sub-u32 32 got in
+                  let nr = darwin-recv-dma peer-fd (wrapping-add-i64 rx-buf (u32-to-i64 got)) rem in
+                  if gt-i32 nr 0 then
+                    let got2 = wrapping-add-u32 got (wrapping-i32-to-u32 nr) in
+                    if ge-u32 got2 32 then
+                      let _clr = raw-store-u32 (wrapping-add-i64 lslab 12) 0 in
+                      let ok-s = send-all-nb peer-fd rx-buf 0 32 10000 in
+                      if ok-s then
+                        let _inc = atomic-fetch-add-acqrel-i64 (wrapping-add-i64 coord 8) 1 in
+                        ()
+                      else
+                        atomic-store-release-i64 (wrapping-add-i64 coord 32) (-20)
+                    else
+                      raw-store-u32 (wrapping-add-i64 lslab 12) got2
+                  else ()
+                  else ()) in
+                if gt-i32 nev 0 then wrapping-i32-to-u32 nev else 0),
+              raw-on-timer = (\tok ->
+                if eq-u32 (io-token-slot tok) 55 then
+                  raw-store-u64 (wrapping-add-i64 lslab 32) 1
+                else ()),
+              raw-on-flush = (\_ ->
+                let cl = darwin-reactor-changelist-len drx in
+                if gt-u32 cl 0 then
+                  let _ = darwin-reactor-poll drx 0 (worker-cqe-scratch-addr ws) 16 in
+                  cl
+                else 0),
+              raw-mono-ns = (\_ -> time-ns-of (darwin-clock-monotonic-ns ())),
+              raw-wall-ns = (\_ -> time-ns-of (darwin-clock-wall-ns ()))
+            } in
+            let _m = runtime-run-raw ws hdl 0 in
+            let peer-raw = wrapping-u32-to-i32 (raw-load-u32 (wrapping-add-i64 lslab 4)) in
+            let _cp = if ge-i32 peer-raw 0 then darwin-close-fd (fd-of peer-raw) else IoOk in
+            let _cl = darwin-close-fd lfd in
+            let _dr = darwin-reactor-destroy drx in
+            let tfire = raw-load-u64 (wrapping-add-i64 lslab 32) in
+            let _fl = engine-dma-free lslab-u 4096 in
+            let _pub = runtime-boot-publish-and-done slot-addr ws 0 0 (wrapping-u64-to-i64 tfire) in
+            0
+
+-- Core 1: Live Darwin kqueue TCP echo client + CoreMesh SPSC peer
+run-client-worker: I64 -> WorkerState -> I64 -> [IO, MVar] I64
+run-client-worker slot-addr ws coord =
+  case darwin-reactor-new 128 of
+    Err _ -> -30
+    Ok drx ->
+      let lslab-u = engine-dma-alloc 4096 4096 in
+      if eq-u64 lslab-u 0 then
+        let _d = darwin-reactor-destroy drx in
+        -31
+      else
+        let lslab = wrapping-u64-to-i64 lslab-u in
+        let tx-buf = wrapping-add-i64 lslab 64 in
+        let rx-buf = wrapping-add-i64 lslab 128 in
+        let _i0 = raw-store-u32 (wrapping-add-i64 lslab 4) (wrapping-i32-to-u32 (-1)) in
+        let _i1 = raw-store-u32 (wrapping-add-i64 lslab 8) 0 in
+        let _rf = worker-set-reactor-fd ws (darwin-reactor-kq-fd drx) in
+        let _rdy = runtime-boot-mark-ready slot-addr in
+        let hdl = RawTickHandler {
+          raw-on-msg = (\msg ->
+            let _a = worker-arena-alloc ws 64 64 in
+            if eq-u32 msg.msg-kind 100 then
+              -- Received server's bound TCP port via CoreMesh SPSC! Connect via Darwin TCP!
+              let port = wrapping-u64-to-u16 msg.msg-w0 in
+              case darwin-tcp-connect-nonblock ipv4-loopback port of
+                Err _ -> atomic-store-release-i64 (wrapping-add-i64 coord 32) -32
+                Ok cfd ->
+                  let _sp = raw-store-u32 (wrapping-add-i64 lslab 4) (wrapping-i32-to-u32 cfd.fd-raw) in
+                  let _ar = darwin-reactor-arm-read drx cfd (io-token-pack op-code-recv 1 10) in
+                  let _aw = darwin-reactor-arm-write drx cfd (io-token-pack op-code-send 1 11) in
+                  let _st = raw-store-u32 (wrapping-add-i64 lslab 8) 1 in
+                  -- Also send an SPSC ping to Core 0!
+                  let ping = msg-envelope-make 200 (core-id 1) (core-id 0) 1 41 0 0 0 0 0 in
+                  let _q = worker-enqueue-msg ws (core-id 0) ping in
+                  ()
+            else if eq-u32 msg.msg-kind 201 then
+              -- Received SPSC pong from Core 0!
+              if eq-u64 msg.msg-w0 42 then
+                let _pa = atomic-fetch-add-acqrel-i64 (wrapping-add-i64 coord 24) 1 in
+                raw-store-u64 (wrapping-add-i64 lslab 24) 1
+              else atomic-store-release-i64 (wrapping-add-i64 coord 32) -33
+            else ()),
+          raw-on-poll = (\timeout ->
+            let cqe-buf = worker-cqe-scratch-addr ws in
+            let nev = darwin-reactor-poll drx (time-ns-value timeout) cqe-buf 32 in
+            let st-mode = raw-load-u32 (wrapping-add-i64 lslab 8) in
+            let peer-raw = wrapping-u32-to-i32 (raw-load-u32 (wrapping-add-i64 lslab 4)) in
+            let _step = (if eq-u32 st-mode 1 && ge-i32 peer-raw 0 then
+              -- Send next 32B frame
+              let seq = raw-load-u64 (wrapping-add-i64 lslab 16) in
+              let _fm = fill-msg32 tx-buf seq in
+              let nw = darwin-send-dma (fd-of peer-raw) tx-buf 32 in
+              if eq-i32 nw 32 then
+                let _cg = raw-store-u32 (wrapping-add-i64 lslab 12) 0 in
+                raw-store-u32 (wrapping-add-i64 lslab 8) 2
+              else if gt-i32 nw 0 then
+                let ok-rest = send-all-nb (fd-of peer-raw) tx-buf (wrapping-i32-to-u32 nw) 32 10000 in
+                if ok-rest then
+                  let _cg = raw-store-u32 (wrapping-add-i64 lslab 12) 0 in
+                  raw-store-u32 (wrapping-add-i64 lslab 8) 2
+                else atomic-store-release-i64 (wrapping-add-i64 coord 32) -34
+              else ()
+            else if eq-u32 st-mode 2 && ge-i32 peer-raw 0 then
+              -- Receive 32B echo frame and verify bit-exact contents
+              let got = raw-load-u32 (wrapping-add-i64 lslab 12) in
+              let rem = wrapping-sub-u32 32 got in
+              let nr = darwin-recv-dma (fd-of peer-raw) (wrapping-add-i64 rx-buf (u32-to-i64 got)) rem in
+              if gt-i32 nr 0 then
+                let got2 = wrapping-add-u32 got (wrapping-i32-to-u32 nr) in
+                if ge-u32 got2 32 then
+                  let seq = raw-load-u64 (wrapping-add-i64 lslab 16) in
+                  if verify-msg32 rx-buf seq then
+                    let next-seq = wrapping-add-u64 seq 1 in
+                    let _ns = raw-store-u64 (wrapping-add-i64 lslab 16) next-seq in
+                    let _ce = atomic-fetch-add-acqrel-i64 (wrapping-add-i64 coord 16) 1 in
+                    if ge-u64 next-seq total-echoes then
+                      raw-store-u32 (wrapping-add-i64 lslab 8) 3
+                    else
+                      raw-store-u32 (wrapping-add-i64 lslab 8) 1
+                  else atomic-store-release-i64 (wrapping-add-i64 coord 32) -35
+                else
+                  raw-store-u32 (wrapping-add-i64 lslab 12) got2
+              else ()
+            else if eq-u32 st-mode 3 then
+              -- Once both all 64 TCP echoes AND SPSC ping-pong succeeded, signal coordinator!
+              if eq-u64 (raw-load-u64 (wrapping-add-i64 lslab 24)) 1 then
+                let _d = atomic-store-release-i64 coord 1 in
+                raw-store-u32 (wrapping-add-i64 lslab 8) 4
+              else ()
+            else ()) in
+            if gt-i32 nev 0 then wrapping-i32-to-u32 nev else 0),
+          raw-on-timer = (\_ -> ()),
+          raw-on-flush = (\_ ->
+            let cl = darwin-reactor-changelist-len drx in
+            if gt-u32 cl 0 then
+              let _ = darwin-reactor-poll drx 0 (worker-cqe-scratch-addr ws) 16 in
+              cl
+            else 0),
+          raw-mono-ns = (\_ -> time-ns-of (darwin-clock-monotonic-ns ())),
+          raw-wall-ns = (\_ -> time-ns-of (darwin-clock-wall-ns ()))
+        } in
+        let _m = runtime-run-raw ws hdl 0 in
+        let peer-raw = wrapping-u32-to-i32 (raw-load-u32 (wrapping-add-i64 lslab 4)) in
+        let _cp = if ge-i32 peer-raw 0 then darwin-close-fd (fd-of peer-raw) else IoOk in
+        let _dr = darwin-reactor-destroy drx in
+        let done-echoes = raw-load-u64 (wrapping-add-i64 lslab 16) in
+        let _fl = engine-dma-free lslab-u 4096 in
+        let _pub = runtime-boot-publish-and-done slot-addr ws 0 0 (wrapping-u64-to-i64 done-echoes) in
+        0
+
+worker-entry: I64 -> [IO, MVar] I64
+worker-entry slot-addr =
+  let now-ms = div-u64 (darwin-clock-monotonic-ns ()) 1000000 in
+  case runtime-boot-init slot-addr now-ms of
+    None -> -1
+    Some ws ->
+      let coord = runtime-boot-user-ctx slot-addr in
+      let cid = core-id-value (worker-core-id ws) in
+      let rc = if eq-u16 cid 0 then run-server-worker slot-addr ws coord else run-client-worker slot-addr ws coord in
+      let _dw = worker-state-destroy ws in
+      rc
+
+foreign export ccall "rt_pinned_worker_entry" worker-entry: I64 -> [IO, MVar] I64
+
+wait-coord-done: I64 -> U64 -> [MVar] Bool
+wait-coord-done coord rem =
+  if ne-i64 (atomic-load-acquire-i64 coord) 0 then True
+  else if ne-i64 (atomic-load-acquire-i64 (wrapping-add-i64 coord 32)) 0 then False
+  else if eq-u64 rem 0 then False
+  else
+    let _p = cpu-pause () in
+    wait-coord-done coord (wrapping-sub-u64 rem 1)
+
+main: [IO, MVar] Int
+main =
+  let coord-u = engine-dma-alloc 4096 4096 in
+  if eq-u64 coord-u 0 then 1
+  else
+    let coord = wrapping-u64-to-i64 coord-u in
+    let cfg = WorkerConfig 2 4096 8 32 32 32 256 4 16384 64 500000 coord in
+    let clo = wrapping-i64-to-u64 (getWorkerClo ()) in
+    case runtime-spawn-workers cfg clo of
+      None ->
+        let _fc = engine-dma-free coord-u 4096 in
+        2
+      Some rt ->
+        let rdy = runtime-wait-all-ready rt 100000000 in
+        let done-ok = if rdy then wait-coord-done coord 200000000 else False in
+        let _sh = runtime-request-shutdown rt in
+        let join-rc = runtime-join-all rt in
+        let r0 = runtime-worker-result rt (core-id 0) in
+        let r1 = runtime-worker-result rt (core-id 1) in
+        let m0 = runtime-worker-slot-metrics rt (core-id 0) in
+        let m1 = runtime-worker-slot-metrics rt (core-id 1) in
+        let done-cnt = runtime-done-count rt in
+        let srv-e = atomic-load-acquire-i64 (wrapping-add-i64 coord 8) in
+        let cli-e = atomic-load-acquire-i64 (wrapping-add-i64 coord 16) in
+        let pongs = atomic-load-acquire-i64 (wrapping-add-i64 coord 24) in
+        let err-c = atomic-load-acquire-i64 (wrapping-add-i64 coord 32) in
+        let dest-err = runtime-destroy rt in
+        let _fc = engine-dma-free coord-u 4096 in
+        if not rdy then 3
+        else if not done-ok || ne-i64 err-c 0 then 4
+        else if ne-i64 join-rc 0 || ne-i64 r0 0 || ne-i64 r1 0 then 5
+        else if ne-u32 done-cnt 2 then 6
+        else if ne-i64 srv-e 64 || ne-i64 cli-e 64 || ne-i64 pongs 1 then 7
+        else if eq-u64 m0.metric-ticks 0 || eq-u64 m1.metric-ticks 0 then 8
+        else if ne-u64 m0.metric-arena-resets m0.metric-ticks || ne-u64 m1.metric-arena-resets m1.metric-ticks then 9
+        else if eq-u64 m0.metric-msgs-drained 0 || eq-u64 m1.metric-msgs-drained 0 then 10
+        else if eq-u64 m0.metric-msgs-sent 0 || eq-u64 m1.metric-msgs-sent 0 then 11
+        else if eq-u64 m0.metric-cqes-reaped 0 || eq-u64 m1.metric-cqes-reaped 0 then 12
+        else if not (io-error-is-ok dest-err) then 13
+        else 0

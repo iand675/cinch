@@ -1,0 +1,10 @@
+data Tagged (n: Nat)
+  | Tag: Int -> Tagged n
+measure: forall a. ({{constraint}}) => a -> Nat
+measure value = let unit = ignore value in 40
+macro wrap: Syntax -> Code Int
+macro wrap arg = Syntax.capture arg
+use: (payload: Int) -> Tagged (measure payload) -> Int
+use payload tag = {{body}}
+main: Int
+main = use 7 (Tag 42)

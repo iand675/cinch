@@ -1,0 +1,15 @@
+  main: Int
+  main =
+    let a = lit "0.1" in
+    let b = lit "0.10" in
+    let x = lit "2.50" in
+    let zero-difference = add x (neg x) in
+    let c1 = if a == b then 0 else 1 in
+    let c2 = if unscaled b == 1 then (if exponent b == -1 then 0 else 2) else 2 in
+    let c3 = if to-string (big-decimal 100 (-2)) == "1" then 0 else 4 in
+    let c4 = if unscaled (big-decimal 0 (-3)) == 0 then (if exponent (big-decimal 0 (-3)) == 0 then 0 else 8) else 8 in
+    let c5 = if to-string x == "2.5" then 0 else 16 in
+    let c6 = if to-string (neg x) == "-2.5" then (if abs (neg x) == x then (if abs (lit "-2.5") == x then 0 else 32) else 32) else 32 in
+    let c7 = if unscaled zero-difference == 0 then (if exponent zero-difference == 0 then 0 else 64) else 64 in
+    let c8 = if to-string (lit "0.000") == "0" then (if exponent (lit "-0") == 0 then 0 else 128) else 128 in
+    c1 + c2 + c3 + c4 + c5 + c6 + c7 + c8

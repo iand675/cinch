@@ -1,0 +1,25 @@
+
+pick: List (Option Int) -> Int
+pick xs = case xs of
+  Cons (Some y) rest -> y
+  Cons None rest -> pick rest
+  Nil -> 0
+
+depth: List (Option (List Int)) -> Int
+depth xs = case xs of
+  Cons (Some [n]) rest -> n + depth rest
+  Cons (Some []) rest -> 100 + depth rest
+  Cons (Some _) rest -> 200 + depth rest
+  Cons None rest -> depth rest
+  Nil -> 0
+
+pairUp: Option (Int, Int) -> Int
+pairUp o = case o of
+  Some (a, b) -> a * 10 + b
+  None -> 0
+
+main: Int
+main = if pick (Cons None (Cons (Some 42) Nil)) == 42
+          && depth (Cons (Some [1]) (Cons (Some []) (Cons (Some [2, 3]) (Cons None Nil)))) == 301
+          && pairUp (Some (4, 5)) == 45 && pairUp None == 0
+       then 0 else 1

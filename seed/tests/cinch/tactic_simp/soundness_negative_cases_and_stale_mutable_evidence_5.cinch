@@ -1,0 +1,3 @@
+
+  proof bad: forall (p: Prop) (q: Prop). (h: p || q) -> p
+  bad h = by simp

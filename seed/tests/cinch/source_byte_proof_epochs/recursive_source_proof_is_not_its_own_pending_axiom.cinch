@@ -1,0 +1,4 @@
+
+  proof circular: (left: Bytes) -> (right: Bytes) -> Eq (bytes-compare left right) 0
+  circular left right =
+    letrec forged: Eq (bytes-compare left right) 0; forged = by simp [forged] in forged

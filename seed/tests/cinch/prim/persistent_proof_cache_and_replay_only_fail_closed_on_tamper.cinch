@@ -1,0 +1,12 @@
+
+spec add1-spec: U32 -> U32
+add1-spec x = wrapping-add-u32 x 1
+
+prim add1-cached: U32 -> U32 spec add1-spec
+  llvm {
+    %r = add i32 %0, 1
+    ret i32 %r
+  } justify verify
+
+main: Int
+main = if add1-cached 41 == 42 then 0 else 1

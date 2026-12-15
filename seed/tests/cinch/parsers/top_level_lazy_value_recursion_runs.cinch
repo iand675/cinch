@@ -1,0 +1,7 @@
+
+va: Int -> Int
+va = \n -> if n == 0 then 0 else vb (n - 1)
+vb: Int -> Int
+vb = \n -> if n == 0 then 1 else va (n - 1)
+main: Int
+main = if va 4 == 0 then (if vb 5 == 0 then (if vb 4 == 1 then 0 else 1) else 1) else 1

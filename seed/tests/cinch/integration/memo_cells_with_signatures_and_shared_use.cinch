@@ -1,0 +1,7 @@
+
+main: Int
+main = if a + b + a == 44 then 0 else 1
+  where a: Int
+        ~a = 2
+        b: Int
+        ~b = 40

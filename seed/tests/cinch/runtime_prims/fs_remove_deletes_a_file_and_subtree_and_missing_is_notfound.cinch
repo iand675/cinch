@@ -1,0 +1,36 @@
+
+
+import data/path
+import data/string
+import effect/fs
+import Prims
+
+gone: forall r. Path -> [IO r] Bool
+gone p = case fs-metadata p of
+  Ok m -> False
+  Err e -> case e of
+    NotFound -> True
+    _ -> False
+
+wrote: forall r. Path -> [IO r] Bool
+wrote p = case fs-write p (string-to-bytes "hi") of
+  Ok _ -> True
+  Err e -> False
+
+main: [IO r] Int
+main = let dir = path-from-string __DIR__ in
+  let f = path-join dir (path-from-string "f.txt") in
+  let c0 = if wrote f then 0 else 32 in
+  let rm1 = fs-remove (string-to-bytes (path-to-string f)) False in
+  let c1 = if rm1 == 0 then 0 else 1 in
+  let c2 = if gone f then 0 else 2 in
+  let sub = path-join dir (path-from-string "sub") in
+  let deep = path-join sub (path-from-string "deep") in
+  let mk = fs-mkdir (string-to-bytes (path-to-string deep)) True in
+  let rm2 = fs-remove (string-to-bytes (path-to-string sub)) True in
+  let c3 = if rm2 == 0 then 0 else 4 in
+  let c4 = if gone sub then 0 else 8 in
+  let miss = path-join dir (path-from-string "nope") in
+  let rm3 = fs-remove (string-to-bytes (path-to-string miss)) False in
+  let c5 = if rm3 == -1 then 0 else 16 in
+  c0 + c1 + c2 + c3 + c4 + c5

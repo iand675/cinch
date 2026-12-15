@@ -1,0 +1,24 @@
+
+import data/mutable (run-mut)
+import data/result (Result, Ok, Err)
+import effect/allocator (with-bump-allocator)
+import effect/concurrent
+
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+ok: Unit -> Unit
+ok _ = ()
+
+unused: Unit -> Unit
+unused _ = spin ()
+
+effect Ask a
+  ask: Unit -> [Ask a] a
+
+effect GetFn
+  get-fn: Unit -> [GetFn] (Unit -> Unit)
+
+ask-poly: forall a. (a -> Int) -> [Ask a] Int
+ask-poly use = use (ask ())

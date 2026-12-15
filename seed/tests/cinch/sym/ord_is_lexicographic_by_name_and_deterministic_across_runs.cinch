@@ -1,0 +1,21 @@
+
+insert-s: Symbol -> List Symbol -> List Symbol
+insert-s x xs = case xs of
+  Nil -> Cons x Nil
+  Cons y ys -> if x < y then Cons x (Cons y ys) else Cons y (insert-s x ys)
+
+sort-s: List Symbol -> List Symbol
+sort-s xs = case xs of
+  Nil -> Nil
+  Cons y ys -> insert-s y (sort-s ys)
+
+order-ok: List Symbol -> Bool
+order-ok xs = case xs of
+  Cons a (Cons b (Cons c (Cons d Nil))) ->
+    if a == 'bar then
+      (if b == 'baz then (if c == 'foo then d == 'int-digits-into else False) else False)
+    else False
+  _ -> False
+
+main: Int
+main = if order-ok (sort-s (Cons 'foo (Cons 'bar (Cons 'int-digits-into (Cons 'baz Nil))))) then 0 else 1

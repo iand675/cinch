@@ -1,0 +1,411 @@
+
+import data/bool
+import data/bytes
+import data/machine
+import data/nat
+import data/option
+import data/string
+import engine/types
+import net/http/types
+import net/http/web-socket/frame
+import net/http/web-socket/hub
+import prim/atomic
+
+copy-str-to-dma: String -> I64 -> [MVar] U32
+copy-str-to-dma s dst =
+  let b = string-to-bytes s in
+  let n = bytes-len b in
+  let _ = copy-bytes-to-dma b 0 dst n in
+  wrapping-i64-to-u32 (nat-to-i64 n)
+
+copy-bytes-to-dma: Bytes -> Nat -> I64 -> Nat -> [MVar] Unit
+copy-bytes-to-dma b i dst n =
+  if i >= n then ()
+  else if i < bytes-len b then
+    let _ = raw-store-u8 (wrapping-add-i64 dst (nat-to-i64 i)) (bytes-get-u8 b i) in
+    copy-bytes-to-dma b (i + 1) dst n
+  else ()
+
+dma-eq-str: I64 -> U32 -> U32 -> String -> [MVar] Bool
+dma-eq-str base off len expected =
+  let b = string-to-bytes expected in
+  if u32-to-nat len /= bytes-len b then False
+  else dma-eq-bytes base off b 0 (bytes-len b)
+
+dma-eq-bytes: I64 -> U32 -> Bytes -> Nat -> Nat -> [MVar] Bool
+dma-eq-bytes base off b i n =
+  if i >= n then True
+  else if i < bytes-len b then
+    let got = raw-load-u8 (wrapping-add-i64 base (wrapping-add-i64 (u32-to-i64 off) (nat-to-i64 i))) in
+    let exp = bytes-get-u8 b i in
+    if eq-u8 got exp then dma-eq-bytes base off b (i + 1) n else False
+  else False
+
+fill-pattern: I64 -> U32 -> U32 -> [MVar] Unit
+fill-pattern dst i n =
+  if ge-u32 i n then ()
+  else
+    let v = wrapping-add-u8 (wrapping-u32-to-u8 (rem-u32 i 94)) 33 in
+    let _ = raw-store-u8 (wrapping-add-i64 dst (u32-to-i64 i)) v in
+    fill-pattern dst (wrapping-add-u32 i 1) n
+
+verify-pattern: I64 -> U32 -> U32 -> [MVar] Bool
+verify-pattern src i n =
+  if ge-u32 i n then True
+  else
+    let exp = wrapping-add-u8 (wrapping-u32-to-u8 (rem-u32 i 94)) 33 in
+    let got = raw-load-u8 (wrapping-add-i64 src (u32-to-i64 i)) in
+    if eq-u8 got exp then verify-pattern src (wrapping-add-u32 i 1) n else False
+
+-- Encode a masked client frame with `plen` bytes of deterministic ASCII pattern,
+-- verify incremental NeedMore on partial header/payload, parse + SIMD unmask, and check exact payload!
+test-payload-class: I64 -> I64 -> U32 -> U32 -> U32 -> [MVar] Bool
+test-payload-class src-buf wire-buf plen mask-key expect-hdr-len =
+  let _f = fill-pattern src-buf 0 plen in
+  let wlen = ws-frame-encode-masked-raw wire-buf 131072 True ws-op-binary mask-key src-buf plen in
+  let ps = ws-parser-init-server 131072 in
+  -- Check incremental NeedMore at 1 byte and at wlen - 1 (when wlen > 1)
+  let r-short1 = ws-parse-frame-dma ps wire-buf 0 1 in
+  let r-short2 = ws-parse-frame-dma ps wire-buf 0 (wrapping-sub-u32 wlen 1) in
+  let r-full = ws-parse-frame-dma ps wire-buf 0 wlen in
+  eq-u32 wlen (wrapping-add-u32 expect-hdr-len plen)
+    && eq-u8 r-short1.wfr-status ws-parse-need-more
+    && eq-u8 r-short2.wfr-status ws-parse-need-more
+    && eq-u8 r-full.wfr-status ws-parse-ok
+    && eq-u16 r-full.wfr-header-len (wrapping-u32-to-u16 expect-hdr-len)
+    && eq-u32 r-full.wfr-payload-len plen
+    && eq-u32 r-full.wfr-consumed wlen
+    && eq-u8 r-full.wfr-opcode ws-op-binary
+    && eq-u8 r-full.wfr-fin 1
+    && verify-pattern (wrapping-add-i64 wire-buf (u32-to-i64 r-full.wfr-payload-off)) 0 plen
+
+-- Helper: check a raw 2-byte header + masked payload triggers expected status & close code.
+check-raw-text-bytes: I64 -> I64 -> U32 -> U8 -> U16 -> [MVar] Bool
+check-raw-text-bytes payload wire plen want-status want-code =
+  let wlen = ws-frame-encode-masked-raw wire 4096 True ws-op-text 0x37FA213D payload plen in
+  let ps = ws-parser-init-server 4096 in
+  let res = ws-parse-frame-dma ps wire 0 wlen in
+  eq-u8 res.wfr-status want-status && eq-u16 res.wfr-close-code want-code
+
+-- Helper: test a Close frame with given 16-bit status code (masked client -> server).
+check-close-code: I64 -> I64 -> U16 -> U8 -> U16 -> [MVar] Bool
+check-close-code pbuf wire code want-status want-close =
+  let _0 = raw-store-u8 pbuf (wrapping-u16-to-u8 (wrapping-shr-u16 code 8)) in
+  let _1 = raw-store-u8 (wrapping-add-i64 pbuf 1) (wrapping-u16-to-u8 code) in
+  let wlen = ws-frame-encode-masked-raw wire 256 True ws-op-close 0x11223344 pbuf 2 in
+  let ps = ws-parser-init-server 4096 in
+  let res = ws-parse-frame-dma ps wire 0 wlen in
+  eq-u8 res.wfr-status want-status && eq-u16 res.wfr-close-code want-close
+
+-- Part 1 + 2: RFC 6455 §1.3 Handshake + RFC 8441 Extended CONNECT
+test-part1-and2: I64 -> I64 -> I64 -> [MVar] Int
+test-part1-and2 key-buf out-buf pbuf =
+  let acc-str = ws-compute-accept "dGhlIHNhbXBsZSBub25jZQ==" in
+  let klen = copy-str-to-dma "dGhlIHNhbXBsZSBub25jZQ==" key-buf in
+  let acc-len = ws-compute-accept-dma key-buf klen out-buf in
+  let key-ok = ws-handshake-validate-h1-key-dma key-buf klen in
+  let bad-klen = copy-str-to-dma "not-a-valid-key" pbuf in
+  let key-bad = not (ws-handshake-validate-h1-key-dma pbuf bad-klen) in
+  let resp-len = ws-handshake-write-upgrade-dma out-buf 64 512 key-buf klen in
+  let ok-h1 = (
+    string-compare acc-str "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=" == 0
+      && eq-u32 acc-len 28
+      && dma-eq-str out-buf 0 28 "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+      && key-ok && key-bad
+      && eq-u32 resp-len 193
+      && dma-eq-str out-buf 64 129 "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n") in
+  if not ok-h1 then 10
+  else
+    let p-ws = copy-str-to-dma "websocket" pbuf in
+    let p-bad = copy-str-to-dma "webtransp" (wrapping-add-i64 pbuf 32) in
+    let s-https = copy-str-to-dma "https" (wrapping-add-i64 pbuf 64) in
+    let s-ftp = copy-str-to-dma "ftp" (wrapping-add-i64 pbuf 96) in
+    let v13 = copy-str-to-dma "13" (wrapping-add-i64 pbuf 128) in
+    let v12 = copy-str-to-dma "12" (wrapping-add-i64 pbuf 144) in
+    let r84-ok = ws-rfc8441-validate-connect-dma method-code-connect pbuf 0 p-ws pbuf 64 s-https 10 5 pbuf 128 v13 in
+    let r84-bad-meth = not (ws-rfc8441-validate-connect-dma method-code-get pbuf 0 p-ws pbuf 64 s-https 10 5 pbuf 128 v13) in
+    let r84-bad-proto = not (ws-rfc8441-validate-connect-dma method-code-connect pbuf 32 p-bad pbuf 64 s-https 10 5 pbuf 128 v13) in
+    let r84-bad-scheme = not (ws-rfc8441-validate-connect-dma method-code-connect pbuf 0 p-ws pbuf 96 s-ftp 10 5 pbuf 128 v13) in
+    let r84-bad-ver = not (ws-rfc8441-validate-connect-dma method-code-connect pbuf 0 p-ws pbuf 64 s-https 10 5 pbuf 144 v12) in
+    let r84-bad-auth = not (ws-rfc8441-validate-connect-dma method-code-connect pbuf 0 p-ws pbuf 64 s-https 0 5 pbuf 128 v13) in
+    let h2-n = ws-rfc8441-write-ok-h2-dma out-buf 0 16 in
+    let h3-n = ws-rfc8441-write-ok-h3-dma out-buf 16 32 in
+    let ok-r84 = (
+      r84-ok && r84-bad-meth && r84-bad-proto && r84-bad-scheme && r84-bad-ver && r84-bad-auth
+        && eq-u32 h2-n 1 && eq-u8 (raw-load-u8 out-buf) 136
+        && eq-u32 h3-n 19
+        && eq-u8 (raw-load-u8 (wrapping-add-i64 out-buf 16)) 0
+        && eq-u8 (raw-load-u8 (wrapping-add-i64 out-buf 17)) 0
+        && eq-u8 (raw-load-u8 (wrapping-add-i64 out-buf 18)) 217
+        && eq-u16 (ws-rfc8441-ok-status ()).status-code 200) in
+    if not ok-r84 then 11 else 0
+
+-- Part 3: All 3 payload length classes (<=125, 126/16-bit, 127/64-bit) + MSB=1 + max-frame-size
+test-part3-lengths: I64 -> I64 -> [MVar] Int
+test-part3-lengths src-buf wire-buf =
+  let ok-l0 = test-payload-class src-buf wire-buf 0 0xAABBCCDD 6 in
+  let ok-l1 = test-payload-class src-buf wire-buf 1 0x12345678 6 in
+  let ok-l125 = test-payload-class src-buf wire-buf 125 0xDEADBEEF 6 in
+  let ok-l126 = test-payload-class src-buf wire-buf 126 0xCAFEBABE 8 in
+  let ok-l1000 = test-payload-class src-buf wire-buf 1000 0x01020304 8 in
+  let ok-l65535 = test-payload-class src-buf wire-buf 65535 0x55AA33CC 8 in
+  let ok-l70000 = test-payload-class src-buf wire-buf 70000 0x99887766 14 in
+  let _msb0 = raw-store-u8 wire-buf 130 in
+  let _msb1 = raw-store-u8 (wrapping-add-i64 wire-buf 1) 255 in
+  let _msb2 = raw-store-u64 (wrapping-add-i64 wire-buf 2) (swap-bytes-u64 9223372036854775809) in
+  let _msb3 = raw-store-u32 (wrapping-add-i64 wire-buf 10) 0x11223344 in
+  let r-msb = ws-parse-header-dma (ws-parser-init-server ws-default-max-frame-size) wire-buf 0 14 in
+  let _big = ws-frame-encode-header-dma wire-buf 64 True ws-op-binary True 0x11223344 2048 in
+  let r-big = ws-parse-header-dma (ws-parser-init-server 1024) wire-buf 0 16 in
+  let ok-lens = (
+    ok-l0 && ok-l1 && ok-l125 && ok-l126 && ok-l1000 && ok-l65535 && ok-l70000
+      && eq-u8 r-msb.wfh-status ws-parse-err-protocol && eq-u16 r-msb.wfh-close-code ws-close-protocol-error
+      && eq-u8 r-big.wfh-status ws-parse-err-too-big && eq-u16 r-big.wfh-close-code ws-close-message-too-big) in
+  if ok-lens then 0 else 12
+
+-- Part 4: Fragmented multi-frame Text with split 4-byte UTF-8 + interleaved Ping/Pong
+test-part4-fragments: I64 -> I64 -> [MVar] (Int, WsFrameResult)
+test-part4-fragments pbuf wire-buf =
+  let _e0 = raw-store-u8 pbuf 240 in
+  let _e1 = raw-store-u8 (wrapping-add-i64 pbuf 1) 159 in
+  let _e2 = raw-store-u8 (wrapping-add-i64 pbuf 2) 154 in
+  let _e3 = raw-store-u8 (wrapping-add-i64 pbuf 3) 128 in
+  let ping-len = copy-str-to-dma "hi-ping" (wrapping-add-i64 pbuf 16) in
+  let f1-n = ws-frame-encode-masked-raw wire-buf 256 False ws-op-text 0x10203040 pbuf 1 in
+  let f2-n = ws-frame-encode-masked-raw (wrapping-add-i64 wire-buf (u32-to-i64 f1-n)) 256 False ws-op-cont 0x20304050 (wrapping-add-i64 pbuf 1) 1 in
+  let fp-n = ws-frame-encode-masked-raw (wrapping-add-i64 wire-buf (u32-to-i64 (wrapping-add-u32 f1-n f2-n))) 256 True ws-op-ping 0x30405060 (wrapping-add-i64 pbuf 16) ping-len in
+  let off-f3 = wrapping-add-u32 (wrapping-add-u32 f1-n f2-n) fp-n in
+  let f3-n = ws-frame-encode-masked-raw (wrapping-add-i64 wire-buf (u32-to-i64 off-f3)) 256 False ws-op-cont 0x40506070 (wrapping-add-i64 pbuf 2) 1 in
+  let off-f4 = wrapping-add-u32 off-f3 f3-n in
+  let f4-n = ws-frame-encode-masked-raw (wrapping-add-i64 wire-buf (u32-to-i64 off-f4)) 256 True ws-op-cont 0x50607080 (wrapping-add-i64 pbuf 3) 1 in
+  let tot-frag = wrapping-add-u32 off-f4 f4-n in
+  let ps0 = ws-parser-init-server 4096 in
+  let rf1 = ws-parse-frame-dma ps0 wire-buf 0 tot-frag in
+  let ps1 = ws-parser-apply ps0 rf1 in
+  let rf2 = ws-parse-frame-dma ps1 wire-buf rf1.wfr-consumed tot-frag in
+  let ps2 = ws-parser-apply ps1 rf2 in
+  let off2 = wrapping-add-u32 rf1.wfr-consumed rf2.wfr-consumed in
+  let rfp = ws-parse-frame-dma ps2 wire-buf off2 tot-frag in
+  let ps3 = ws-parser-apply ps2 rfp in
+  let off3 = wrapping-add-u32 off2 rfp.wfr-consumed in
+  let rf3 = ws-parse-frame-dma ps3 wire-buf off3 tot-frag in
+  let ps4 = ws-parser-apply ps3 rf3 in
+  let off4 = wrapping-add-u32 off3 rf3.wfr-consumed in
+  let rf4 = ws-parse-frame-dma ps4 wire-buf off4 tot-frag in
+  let ps5 = ws-parser-apply ps4 rf4 in
+  -- Also test interleaved new Text while fragmented message in progress (ps1) -> 1002
+  let _iv0 = raw-store-u8 (wrapping-add-i64 wire-buf 512) 129 in
+  let _iv1 = raw-store-u8 (wrapping-add-i64 wire-buf 513) 128 in
+  let _iv2 = raw-store-u32 (wrapping-add-i64 wire-buf 514) 0 in
+  let e-interleave = eq-u16 (ws-parse-frame-dma ps1 wire-buf 512 518).wfr-close-code 1002 in
+  let ok-frag = (
+    eq-u8 rf1.wfr-status ws-parse-ok && eq-u8 rf1.wfr-fin 0 && eq-u8 ps1.ws-ps-frag-opcode ws-op-text
+      && eq-u8 rf2.wfr-status ws-parse-ok && eq-u8 rf2.wfr-msg-opcode ws-op-text
+      && eq-u8 rfp.wfr-status ws-parse-ok && eq-u8 rfp.wfr-opcode ws-op-ping
+      && dma-eq-str wire-buf rfp.wfr-payload-off rfp.wfr-payload-len "hi-ping"
+      && eq-u8 ps3.ws-ps-frag-opcode ws-op-text
+      && eq-u8 rf3.wfr-status ws-parse-ok
+      && eq-u8 rf4.wfr-status ws-parse-ok && eq-u8 rf4.wfr-fin 1
+      && eq-u8 ps5.ws-ps-frag-opcode 0 && eq-u8 ps5.ws-ps-utf8-state ws-utf8-accept
+      && e-interleave) in
+  (if ok-frag then 0 else 13, rfp)
+
+-- Part 5: Strict UTF-8 Autobahn torture cases (valid + invalid -> 1007)
+test-part5-utf8: I64 -> I64 -> [MVar] Int
+test-part5-utf8 pbuf wire-buf =
+  let vlen = copy-str-to-dma "Hello WebSocket SIMD UTF-8: café € 日本語 🚀" pbuf in
+  let u-valid = check-raw-text-bytes pbuf wire-buf vlen ws-parse-ok 0 in
+  let _ = raw-store-u8 pbuf 192 in
+  let _ = raw-store-u8 (wrapping-add-i64 pbuf 1) 175 in
+  let u-ov2 = check-raw-text-bytes pbuf wire-buf 2 ws-parse-err-invalid-utf8 ws-close-invalid-payload in
+  let _ = raw-store-u8 pbuf 224 in
+  let _ = raw-store-u8 (wrapping-add-i64 pbuf 1) 128 in
+  let _ = raw-store-u8 (wrapping-add-i64 pbuf 2) 128 in
+  let u-ov3 = check-raw-text-bytes pbuf wire-buf 3 ws-parse-err-invalid-utf8 ws-close-invalid-payload in
+  let _ = raw-store-u8 pbuf 240 in
+  let _ = raw-store-u8 (wrapping-add-i64 pbuf 1) 128 in
+  let _ = raw-store-u8 (wrapping-add-i64 pbuf 2) 128 in
+  let _ = raw-store-u8 (wrapping-add-i64 pbuf 3) 128 in
+  let u-ov4 = check-raw-text-bytes pbuf wire-buf 4 ws-parse-err-invalid-utf8 ws-close-invalid-payload in
+  let _ = raw-store-u8 pbuf 237 in
+  let _ = raw-store-u8 (wrapping-add-i64 pbuf 1) 160 in
+  let _ = raw-store-u8 (wrapping-add-i64 pbuf 2) 128 in
+  let u-sur1 = check-raw-text-bytes pbuf wire-buf 3 ws-parse-err-invalid-utf8 ws-close-invalid-payload in
+  let _ = raw-store-u8 pbuf 237 in
+  let _ = raw-store-u8 (wrapping-add-i64 pbuf 1) 191 in
+  let _ = raw-store-u8 (wrapping-add-i64 pbuf 2) 191 in
+  let u-sur2 = check-raw-text-bytes pbuf wire-buf 3 ws-parse-err-invalid-utf8 ws-close-invalid-payload in
+  let _ = raw-store-u8 pbuf 244 in
+  let _ = raw-store-u8 (wrapping-add-i64 pbuf 1) 144 in
+  let _ = raw-store-u8 (wrapping-add-i64 pbuf 2) 128 in
+  let _ = raw-store-u8 (wrapping-add-i64 pbuf 3) 128 in
+  let u-hi1 = check-raw-text-bytes pbuf wire-buf 4 ws-parse-err-invalid-utf8 ws-close-invalid-payload in
+  let _ = raw-store-u8 pbuf 245 in
+  let u-hi2 = check-raw-text-bytes pbuf wire-buf 1 ws-parse-err-invalid-utf8 ws-close-invalid-payload in
+  let _ = raw-store-u8 pbuf 128 in
+  let u-cont = check-raw-text-bytes pbuf wire-buf 1 ws-parse-err-invalid-utf8 ws-close-invalid-payload in
+  let _ = raw-store-u8 pbuf 226 in
+  let _ = raw-store-u8 (wrapping-add-i64 pbuf 1) 130 in
+  let u-trunc = check-raw-text-bytes pbuf wire-buf 2 ws-parse-err-invalid-utf8 ws-close-invalid-payload in
+  let _ = raw-store-u8 pbuf 3 in
+  let _ = raw-store-u8 (wrapping-add-i64 pbuf 1) 232 in
+  let _ = raw-store-u8 (wrapping-add-i64 pbuf 2) 255 in
+  let cl-bad-u-len = ws-frame-encode-masked-raw wire-buf 256 True ws-op-close 0x12341234 pbuf 3 in
+  let cl-bad-u = ws-parse-frame-dma (ws-parser-init-server 4096) wire-buf 0 cl-bad-u-len in
+  let ok-utf8 = (
+    u-valid && u-ov2 && u-ov3 && u-ov4 && u-sur1 && u-sur2 && u-hi1 && u-hi2 && u-cont && u-trunc
+      && eq-u8 cl-bad-u.wfr-status ws-parse-err-invalid-utf8
+      && eq-u16 cl-bad-u.wfr-close-code ws-close-invalid-payload) in
+  if ok-utf8 then 0 else 14
+
+-- Part 6: All RFC 6455 protocol error cases -> 1002
+test-part6-proto: I64 -> I64 -> [MVar] Int
+test-part6-proto pbuf wire-buf =
+  let ps-srv = ws-parser-init-server 4096 in
+  let ps-cli = ws-parser-init-client 4096 in
+  let _ = raw-store-u8 wire-buf 193 in
+  let _ = raw-store-u8 (wrapping-add-i64 wire-buf 1) 128 in
+  let _ = raw-store-u32 (wrapping-add-i64 wire-buf 2) 0 in
+  let e-rsv1 = eq-u16 (ws-parse-frame-dma ps-srv wire-buf 0 6).wfr-close-code 1002 in
+  let _ = raw-store-u8 wire-buf 161 in
+  let e-rsv2 = eq-u16 (ws-parse-frame-dma ps-srv wire-buf 0 6).wfr-close-code 1002 in
+  let _ = raw-store-u8 wire-buf 145 in
+  let e-rsv3 = eq-u16 (ws-parse-frame-dma ps-srv wire-buf 0 6).wfr-close-code 1002 in
+  let _ = raw-store-u8 wire-buf 129 in
+  let _ = raw-store-u8 (wrapping-add-i64 wire-buf 1) 0 in
+  let e-unmasked = eq-u16 (ws-parse-frame-dma ps-srv wire-buf 0 2).wfr-close-code 1002 in
+  let _ = raw-store-u8 wire-buf 129 in
+  let _ = raw-store-u8 (wrapping-add-i64 wire-buf 1) 128 in
+  let e-masked-s = eq-u16 (ws-parse-frame-dma ps-cli wire-buf 0 6).wfr-close-code 1002 in
+  let _ = raw-store-u8 wire-buf 9 in
+  let _ = raw-store-u8 (wrapping-add-i64 wire-buf 1) 128 in
+  let e-fping = eq-u16 (ws-parse-frame-dma ps-srv wire-buf 0 6).wfr-close-code 1002 in
+  let _ = raw-store-u8 wire-buf 8 in
+  let e-fclose = eq-u16 (ws-parse-frame-dma ps-srv wire-buf 0 6).wfr-close-code 1002 in
+  let _ = raw-store-u8 wire-buf 137 in
+  let _ = raw-store-u8 (wrapping-add-i64 wire-buf 1) 254 in
+  let e-bigctrl = eq-u16 (ws-parse-frame-dma ps-srv wire-buf 0 8).wfr-close-code 1002 in
+  let _ = raw-store-u8 wire-buf 131 in
+  let _ = raw-store-u8 (wrapping-add-i64 wire-buf 1) 128 in
+  let e-op3 = eq-u16 (ws-parse-frame-dma ps-srv wire-buf 0 6).wfr-close-code 1002 in
+  let _ = raw-store-u8 wire-buf 135 in
+  let e-op7 = eq-u16 (ws-parse-frame-dma ps-srv wire-buf 0 6).wfr-close-code 1002 in
+  let _ = raw-store-u8 wire-buf 139 in
+  let e-opb = eq-u16 (ws-parse-frame-dma ps-srv wire-buf 0 6).wfr-close-code 1002 in
+  let _ = raw-store-u8 wire-buf 143 in
+  let e-opf = eq-u16 (ws-parse-frame-dma ps-srv wire-buf 0 6).wfr-close-code 1002 in
+  let _ = raw-store-u8 wire-buf 128 in
+  let _ = raw-store-u8 (wrapping-add-i64 wire-buf 1) 128 in
+  let e-stray-cont = eq-u16 (ws-parse-frame-dma ps-srv wire-buf 0 6).wfr-close-code 1002 in
+  let ok-a = e-rsv1 && e-rsv2 && e-rsv3 && e-unmasked && e-masked-s && e-fping && e-fclose && e-bigctrl && e-op3 && e-op7 && e-opb && e-opf && e-stray-cont in
+  if not ok-a then 15
+  else test-part6-close-codes pbuf wire-buf
+
+test-part6-close-codes: I64 -> I64 -> [MVar] Int
+test-part6-close-codes pbuf wire-buf =
+  let ps-srv = ws-parser-init-server 4096 in
+  let e-cl0 = check-close-code pbuf wire-buf 0 ws-parse-err-protocol 1002 in
+  let e-cl999 = check-close-code pbuf wire-buf 999 ws-parse-err-protocol 1002 in
+  let e-cl1004 = check-close-code pbuf wire-buf 1004 ws-parse-err-protocol 1002 in
+  let e-cl1005 = check-close-code pbuf wire-buf 1005 ws-parse-err-protocol 1002 in
+  let e-cl1006 = check-close-code pbuf wire-buf 1006 ws-parse-err-protocol 1002 in
+  let e-cl1015 = check-close-code pbuf wire-buf 1015 ws-parse-err-protocol 1002 in
+  let e-cl2999 = check-close-code pbuf wire-buf 2999 ws-parse-err-protocol 1002 in
+  let e-cl5000 = check-close-code pbuf wire-buf 5000 ws-parse-err-protocol 1002 in
+  let v-cl1000 = check-close-code pbuf wire-buf 1000 ws-parse-ok 1000 in
+  let v-cl3000 = check-close-code pbuf wire-buf 3000 ws-parse-ok 3000 in
+  let v-cl4999 = check-close-code pbuf wire-buf 4999 ws-parse-ok 4999 in
+  let _ = raw-store-u8 pbuf 42 in
+  let cl1-len = ws-frame-encode-masked-raw wire-buf 64 True ws-op-close 0x55555555 pbuf 1 in
+  let e-cl1b = eq-u16 (ws-parse-frame-dma ps-srv wire-buf 0 cl1-len).wfr-close-code 1002 in
+  let ok-b = (
+    e-cl0 && e-cl999 && e-cl1004 && e-cl1005 && e-cl1006 && e-cl1015 && e-cl2999 && e-cl5000
+      && v-cl1000 && v-cl3000 && v-cl4999 && e-cl1b) in
+  if ok-b then 0 else 16
+
+-- Part 7: Zero-copy headroom encoder + WsHub O(1) sub/unsub & automatic Ping/Close echo
+test-part7-headroom-hub: I64 -> I64 -> I64 -> [IO, MVar] Int
+test-part7-headroom-hub pbuf out-buf wire-buf =
+  let ps-srv = ws-parser-init-server 4096 in
+  let ps-cli = ws-parser-init-client 4096 in
+  let hr-payload = wrapping-add-i64 out-buf 64 in
+  let hr-len = copy-str-to-dma "headroom-zero-copy" hr-payload in
+  let hr-hdr = ws-frame-encode-headroom-raw hr-payload hr-len True ws-op-text in
+  let hr-start = wrapping-sub-i64 hr-payload (u32-to-i64 hr-hdr) in
+  let hr-res = ws-parse-frame-dma ps-cli hr-start 0 (wrapping-add-u32 hr-hdr hr-len) in
+  let ok-hr = (
+    eq-u32 hr-hdr 2 && eq-u8 hr-res.wfr-status ws-parse-ok
+      && dma-eq-str hr-start hr-res.wfr-payload-off hr-res.wfr-payload-len "headroom-zero-copy") in
+  case ws-hub-new-standalone (core-id 0) 64 16 128 of
+    None -> 17
+    Some hub ->
+      let c1 = ws-hub-connect hub (fd-of 10) 1 in
+      let c2 = ws-hub-connect hub (fd-of 11) 2 in
+      let c3 = ws-hub-connect hub (fd-of 12) 3 in
+      let s1 = ws-hub-subscribe hub c1 5 in
+      let s2 = ws-hub-subscribe hub c2 5 in
+      let s3 = ws-hub-subscribe hub c3 5 in
+      let un2 = ws-hub-unsubscribe hub s2 in
+      let un2-dup = not (ws-hub-unsubscribe hub s2) in
+      let ps-pub = ws-hub-publish hub 5 ws-op-text (wrapping-i64-to-u64 hr-payload) hr-len 77 0 in
+      let st1 = ws-hub-conn-stats hub c1 in
+      let st2 = ws-hub-conn-stats hub c2 in
+      let st3 = ws-hub-conn-stats hub c3 in
+      let ping-len = copy-str-to-dma "hi-ping" pbuf in
+      let ping-wire = ws-frame-encode-masked-raw wire-buf 128 True ws-op-ping 0x33445566 pbuf ping-len in
+      let rfp = ws-parse-frame-dma ps-srv wire-buf 0 ping-wire in
+      let act-pong = ws-hub-handle-control-dma hub c1 rfp wire-buf out-buf 256 in
+      let pong-parsed = ws-parse-frame-dma ps-cli out-buf 0 act-pong.ctrl-tx-len in
+      let pong-payload-ok = dma-eq-str out-buf pong-parsed.wfr-payload-off pong-parsed.wfr-payload-len "hi-ping" in
+      let cl-out = wrapping-add-i64 out-buf 256 in
+      let cl-ok-n = ws-frame-encode-masked-raw wire-buf 64 True ws-op-close 0x12345678 pbuf 0 in
+      let cl-parsed = ws-parse-frame-dma ps-srv wire-buf 0 cl-ok-n in
+      let act-cl = ws-hub-handle-control-dma hub c1 cl-parsed wire-buf cl-out 256 in
+      let cl-echo-parsed = ws-parse-frame-dma ps-cli cl-out 0 act-cl.ctrl-tx-len in
+      let dc1 = ws-hub-disconnect hub c1 in
+      let dc3 = ws-hub-disconnect hub c3 in
+      let rem-subs = ws-hub-topic-sub-count hub 5 in
+      let _dh = ws-hub-destroy hub in
+      let ok-hub = (
+        ok-hr && un2 && un2-dup
+          && eq-u32 ps-pub.pub-local-delivered 2
+          && eq-u64 st1.cs-frames-sent 1 && eq-u64 st2.cs-frames-sent 0 && eq-u64 st3.cs-frames-sent 1
+          && eq-u8 act-pong.ctrl-kind ws-ctrl-send-pong
+          && eq-u8 pong-parsed.wfr-status ws-parse-ok && eq-u8 pong-parsed.wfr-opcode ws-op-pong
+          && pong-payload-ok
+          && eq-u8 act-cl.ctrl-kind ws-ctrl-send-close && eq-u16 act-cl.ctrl-close-code 1000
+          && eq-u8 cl-echo-parsed.wfr-status ws-parse-ok && eq-u8 cl-echo-parsed.wfr-opcode ws-op-close
+          && eq-u16 cl-echo-parsed.wfr-close-code 1000
+          && dc1 && dc3 && eq-u32 rem-subs 0) in
+      if ok-hub then 0 else 18
+
+main: [IO, MVar] Int
+main =
+  let dma = engine-dma-alloc 393216 4096 in
+  if eq-u64 dma 0 then 99
+  else
+    let base = wrapping-u64-to-i64 dma in
+    let key-buf = base in
+    let out-buf = wrapping-add-i64 base 4096 in
+    let pbuf = wrapping-add-i64 base 8192 in
+    let src-buf = wrapping-add-i64 base 16384 in
+    let wire-buf = wrapping-add-i64 base 163840 in
+    let r12 = test-part1-and2 key-buf out-buf pbuf in
+    if r12 /= 0 then let _ = engine-dma-free dma 393216 in r12
+    else
+      let r3 = test-part3-lengths src-buf wire-buf in
+      if r3 /= 0 then let _ = engine-dma-free dma 393216 in r3
+      else
+        case test-part4-fragments pbuf wire-buf of
+          (r4, _) ->
+            if r4 /= 0 then let _ = engine-dma-free dma 393216 in r4
+            else
+              let r5 = test-part5-utf8 pbuf wire-buf in
+              if r5 /= 0 then let _ = engine-dma-free dma 393216 in r5
+              else
+                let r6 = test-part6-proto pbuf wire-buf in
+                if r6 /= 0 then let _ = engine-dma-free dma 393216 in r6
+                else
+                  let r7 = test-part7-headroom-hub pbuf out-buf wire-buf in
+                  let _ = engine-dma-free dma 393216 in
+                  r7

@@ -1,0 +1,19 @@
+
+check1: Int
+check1 = expect-parse "a = [1, 2, 3]\n" (obj-of [("a", arr-of [JNum 1, JNum 2, JNum 3])]) 1
+check2: Int
+check2 = expect-parse "a = [\n  1,\n  2, # two\n]\n" (obj-of [("a", arr-of [JNum 1, JNum 2])]) 2
+check3: Int
+check3 = expect-parse "a = [1, \"two\", true]\n" (obj-of [("a", arr-of [JNum 1, JStr "two", JBool True])]) 4
+check4: Int
+check4 = expect-parse "a = { x = 1, y = \"z\" }\n" (obj-of [("a", obj-of [("x", JNum 1), ("y", JStr "z")])]) 8
+check5: Int
+check5 = expect-parse "a.b.c = 1\n" (obj-of [("a", obj-of [("b", obj-of [("c", JNum 1)])])]) 16
+check6: Int
+check6 = expect-parse "[table]\na = 1\n\n[table.sub]\nc = true\n" (obj-of [("table", obj-of [("a", JNum 1), ("sub", obj-of [("c", JBool True)])])]) 32
+check7: Int
+check7 = expect-parse "[[servers]]\nhost = \"a\"\n\n[[servers]]\nhost = \"b\"\n" (obj-of [("servers", arr-of [obj-of [("host", JStr "a")], obj-of [("host", JStr "b")]])]) 64
+check8: Int
+check8 = expect-parse "\"quoted key\" = 1\nbare-key_2 = 2\n" (obj-of [("quoted key", JNum 1), ("bare-key_2", JNum 2)]) 128
+main: Int
+main = check1 + check2 + check3 + check4 + check5 + check6 + check7 + check8

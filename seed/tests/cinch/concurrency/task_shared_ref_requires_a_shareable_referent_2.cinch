@@ -1,0 +1,12 @@
+
+data Parcel
+  | Pack: forall g. Ref g Bytes -> Parcel
+touch: Parcel -> Nat
+touch parcel = 42
+#[diverges]
+inspect: forall r. Parcel %1 -> [Async r, Cancel r] Result LoadError Nat
+inspect parcel = withScope $ \s -> do
+  h <- spawn s (\() -> Ok (touch parcel))
+  joinAllOrCancel s h
+main: Int
+main = 0

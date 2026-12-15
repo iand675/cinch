@@ -1,0 +1,29 @@
+xs: List Nat
+xs = Cons 10 (Cons 20 (Cons 30 Nil))
+
+second: Option Nat
+second = nth 1 xs
+
+second-value: Nat
+second-value = from-option 0 second
+
+kept: List Nat
+kept = cat-options (Cons (Some 7) (Cons None (Cons (Some 9) Nil)))
+
+emptied: List Nat
+emptied = cat-options (Cons None (Cons None Nil))
+
+folded-ok: Nat
+folded-ok = either (\e -> 0) (\x -> x) (Ok 5: Result Nat Nat)
+
+folded-err: Nat
+folded-err = either (\e -> 0) (\x -> x) (Err 9: Result Nat Nat)
+
+ok-flag: Bool
+ok-flag = is-ok (Ok 4: Result Nat Nat)
+
+err-flag: Bool
+err-flag = is-err (Err 9: Result Nat Nat)
+
+main: Int
+main = (if second-value == 20 then 0 else 1) + (if length kept == 2 then 0 else 2) + (if length emptied == 0 then 0 else 4) + (if folded-ok == 5 then 0 else 8) + (if folded-err == 0 then 0 else 16) + (if ok-flag then 0 else 32) + (if err-flag then 0 else 64)

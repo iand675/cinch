@@ -1,0 +1,37 @@
+
+#[repr(C, value)]
+data Vec2 = {
+  x: U64,
+  y: U64,
+
+}
+#[repr(C, value)]
+data Big4 = {
+  a: U64,
+  b: U64,
+  c: U64,
+  d: U64,
+
+}
+#[byval]
+#[sret]
+foreign import ccall "c_add_vec2" cAddVec2: Vec2 -> Vec2 -> [Foreign C] Vec2
+
+#[byval]
+#[sret]
+foreign import ccall "c_sum_big4" cSumBig4: Big4 -> Big4 -> [Foreign C] Big4
+
+foreign import ccall "c_bump_vec2_ptr" cBumpPtr: RawPtr Vec2 -> U64 -> U64 -> [Foreign C] Unit
+
+main: [Foreign C] Int
+main =
+  let v = cAddVec2 (Vec2 10 20) (Vec2 3 4) in
+  let b = cSumBig4 (Big4 1 2 3 4) (Big4 10 20 30 40) in
+  let bumped = withLocal v (\m ->
+    let _ = cBumpPtr (mutAsPtr m) 5 6 in
+    wrapping-add-u64 m.x m.y
+  ) in
+  if v.x == 13 && v.y == 24
+    && b.a == 11 && b.b == 22 && b.c == 33 && b.d == 44
+    && bumped == 48
+  then 0 else 1

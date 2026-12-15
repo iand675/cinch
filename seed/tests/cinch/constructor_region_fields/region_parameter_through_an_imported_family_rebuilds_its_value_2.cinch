@@ -1,0 +1,12 @@
+import Src
+data Wrap r
+  | Wrapped: Nat -> Src r -> Wrap r
+rewrap: forall r. Wrap r -> Nat -> Wrap r
+rewrap w n = case w of
+  Wrapped _ s -> Wrapped n s
+run: forall r. Wrap r -> [IO r] Nat
+run w = case w of
+  Wrapped n s -> case s of
+    Pull f -> f n
+main: [IO r] Int
+main = if run (rewrap (Wrapped 0 (Pull (\n -> n + 1))) 41) == 42 then 42 else 1

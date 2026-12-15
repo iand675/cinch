@@ -483,17 +483,7 @@ fn interface_checking_never_reads_the_dependency_s_source() {
 
 #[test]
 fn foreign_export_is_defined_only_by_the_linked_package() {
-    let (dir, object) = linked_with(r#"module main
-import text/util
-
-foreign import ccall "cinch_package_identity" from-package: forall r. I64 -> [IO r] I64
-main: [IO r] Int
-main = if from-package (identity64 42) == 42 then 42 else 1
-"#, r#"export identity64
-identity64: I64 -> I64
-identity64 x = x
-foreign export ccall "cinch_package_identity" identity64: I64 -> I64
-"#);
+    let (dir, object) = linked_with(common::cinch_corpus::source("interface_differential", "foreign_export_is_defined_only_by_the_linked_package"), common::cinch_corpus::source("interface_differential", "foreign_export_is_defined_only_by_the_linked_package_2"));
     let expected = linked_outputs(dir.path(), &object, "source", "module");
     std::fs::remove_file(dir.path().join("vendor/acme/util/0.1.0/text/util.cinch")).unwrap();
     let actual = linked_outputs(dir.path(), &object, "interface", "module");
@@ -515,40 +505,7 @@ foreign export ccall "cinch_package_identity" identity64: I64 -> I64
 
 #[test]
 fn a_generator_evaluates_the_packages_private_helpers_without_source() {
-    let (dir, object) = linked_with(r#"module main
-import text/util
-import meta/compiler (decl)
-
-private-step: Int -> Int
-private-step n = 0
-
-meta selected: ValueDeclAst
-meta selected = if choose True 20 == 42 && choose True 0 == 7 && choose False 3 == 8
-  then quote-value { answer: Int; answer = 42 }
-  else quote-value { answer: Int; answer = 1 }
-
-meta rule emit = do
-  m <- meta/modules { path = module-path "main" }
-  insert compiler/ValueDecl (decl/here selected)
-
-main: Int
-main = answer
-"#, r#"export choose
-private-step: Int -> Int
-private-step n = n + 1
-
-positive: Bool
-positive = False
-
-choose: Bool -> Int -> Int
-choose True n | positive = let x = private-step n in x + x
-  where
-    positive = n > 0
-choose True _ = 7
-choose False n = private-step n
-  where
-    private-step m = private-step m * 2
-"#);
+    let (dir, object) = linked_with(common::cinch_corpus::source("interface_differential", "a_generator_evaluates_the_packages_private_helpers_without_source"), common::cinch_corpus::source("interface_differential", "a_generator_evaluates_the_packages_private_helpers_without_source_2"));
     let expected = linked_outputs(dir.path(), &object, "source", "module");
     std::fs::remove_file(dir.path().join("vendor/acme/util/0.1.0/text/util.cinch")).unwrap();
     let actual = linked_outputs(dir.path(), &object, "interface", "module");
@@ -558,29 +515,7 @@ choose False n = private-step n
 
 #[test]
 fn reflection_of_a_source_removed_package_preserves_visibility_and_instance_identity() {
-    let (dir, object) = linked_with(r#"module main
-import text/util
-import meta/compiler (world, package)
-data Client | Client
-named instance Twin: Describe Client
-  describe _ = 1
-
-meta table Witness = { label: String }
-meta rule check-visibility = do
-  guard (any? (world/meta/types { symbol = 'text/util/Visible }))
-  guard (none? (world/meta/types { symbol = 'text/util/Hidden }))
-  guard (none? (world/meta/ctors { owner = 'text/util/Abstract }))
-  guard (none? (world/meta/functions { symbol = 'text/util/private-helper }))
-  guard (any? (world/meta/functions { symbol = 'text/util/answer }))
-  guard (any? (world/meta/source-instances { symbol = 'text/util/Twin, head_ctor = 'text/util/Visible }))
-  guard (any? (world/meta/source-instances { symbol = 'main/Twin, head_ctor = 'main/Client }))
-  guard (any? (package/meta/instances { head_ctor = 'text/util/Hidden }))
-  guard (any? (world/meta/source-instances { symbol = 'data/list/Eq_List }))
-  insert Witness { label = "visible-with-hidden-instance" }
-
-main: Int
-main = answer
-"#, "\
+    let (dir, object) = linked_with(common::cinch_corpus::source("interface_differential", "reflection_of_a_source_removed_package_preserves_visibility_and_instance_identity"), "\
 export Visible, Abstract, Describe, describe, answer
 signature Describe a
   describe: a -> Int
@@ -667,16 +602,7 @@ fn meta_snapshot_replays_the_producers_rows_not_the_consumers_file() {
         ("main.cinch", "module main\nimport text/util\nmain: Int\nmain = bump 41\n"),
         ("vendor/acme/util/0.1.0/package.toml", UTIL_MANIFEST),
         ("vendor/acme/util/0.1.0/text/rows.json", r#"[{"label":"frozen","unused":"not-published"}]"#),
-        ("vendor/acme/util/0.1.0/text/util.cinch", r#"export bump
-meta table SeedRow = { label: String }
-meta table DerivedRow = { label: String }
-snapshot items into SeedRow = "rows.json"
-meta rule copy-row = do
-  r <- local/SeedRow { label = "frozen" }
-  insert DerivedRow { label = r.label }
-bump: Int -> Int
-bump x = x + 1
-"#),
+        ("vendor/acme/util/0.1.0/text/util.cinch", common::cinch_corpus::source("interface_differential", "meta_snapshot_replays_the_producers_rows_not_the_consumers_file")),
     ]);
     let package = dir.path().join("vendor/acme/util/0.1.0");
     let object = build_util(&package, &cinch::core::TargetProfile::native());
@@ -708,19 +634,7 @@ import text/util
 
 main: Int
 main = bump 41
-", r#"export bump
-
-meta table SeedRow = { label: String }
-meta table DerivedRow = { label: String }
-fact SeedRow { label = "from-artifact" }
-
-meta rule copy-row = do
-  r <- local/SeedRow { label = "from-artifact" }
-  insert DerivedRow { label = r.label }
-
-bump: Int -> Int
-bump x = x + 1
-"#);
+", common::cinch_corpus::source("interface_differential", "meta_tables_facts_and_rules_survive_removing_the_dependency_source"));
     let expected = linked_outputs(dir.path(), &object, "source", "module");
     std::fs::remove_file(dir.path().join("vendor/acme/util/0.1.0/text/util.cinch")).unwrap();
     let actual = linked_outputs(dir.path(), &object, "interface", "module");
@@ -1235,17 +1149,7 @@ main = observe (make-click 32) + observe Close + observe (Another 0)
 
 #[test]
 fn staged_quotes_keep_the_producers_private_names_and_the_splices_outer_scope() {
-    let (dir, object) = linked_with(r#"module main
-import text/util (answer-decl)
-import meta/compiler (decl)
-hidden: Bool
-hidden = False
-meta rule emit = do
-  m <- meta/modules { path = module-path "main" }
-  insert compiler/ValueDecl (decl/here (answer-decl [| 2 |]))
-main: Int
-main = answer 0
-"#, "\
+    let (dir, object) = linked_with(common::cinch_corpus::source("interface_differential", "staged_quotes_keep_the_producers_private_names_and_the_splices_outer_scope"), "\
 export answer-decl
 hidden: Int
 hidden = 40
@@ -1263,17 +1167,7 @@ meta answer-decl n = quote-value
 
 #[test]
 fn staged_quote_failure_names_the_template_after_the_producer_is_removed() {
-    let (dir, object) = linked_with(r#"module main
-import text/util (bad)
-import meta/compiler (decl)
-wrong: Int
-wrong = 42
-meta rule emit = do
-  m <- meta/modules { path = module-path "main" }
-  insert compiler/ValueDecl (decl/here bad)
-main: Int
-main = answer
-"#, "\
+    let (dir, object) = linked_with(common::cinch_corpus::source("interface_differential", "staged_quote_failure_names_the_template_after_the_producer_is_removed"), "\
 export bad
 wrong: Bool
 wrong = False
@@ -1354,21 +1248,7 @@ instance ShapeScore: Score Shape
   score (Square x) = private-step x
   score (Circle _) = 0
 ";
-    let (dir, object) = linked_with(r#"module main
-import text/util
-import meta/compiler (decl)
-private-step: Int -> Int
-private-step _ = 0
-meta selected: ValueDeclAst
-meta selected = if score (Square 39) == 40 && bonus (Circle 1) == 2 && score (Circle 1) == 0
-  then quote-value { total: Int; total = score (Square 39) + bonus (Circle 1) }
-  else quote-value { total: Int; total = 1 }
-meta rule emit = do
-  m <- meta/modules { path = module-path "main" }
-  insert compiler/ValueDecl (decl/here selected)
-main: Int
-main = total
-"#, util);
+    let (dir, object) = linked_with(common::cinch_corpus::source("interface_differential", "staged_instance_uses_packaged_clauses_and_inherited_defaults"), util);
     let expected = linked_outputs(dir.path(), &object, "source", "module");
     std::fs::remove_file(dir.path().join("vendor/acme/util/0.1.0/text/util.cinch")).unwrap();
     let actual = linked_outputs(dir.path(), &object, "interface", "module");
@@ -1378,35 +1258,8 @@ main = total
 
 #[test]
 fn world_methods_finalize_explicit_and_default_slots_without_sources() {
-    let util = r#"open data Event (scope = world) | Click Int
-export Event, Click, Score, score, bonus
-signature Score a
-  score: a -> Int
-  bonus: a -> Event -> Int
-  bonus _ e = case e of
-    Click x -> x
-    _ -> 2
-instance ScoreEvent: Score Event
-  score (Click n) = n
-  score _ = 40
-"#;
-    let (dir, object) = linked_with(r#"module main
-import text/util
-import meta/compiler (decl)
-extend Event | Extra
-
-meta selected: ValueDeclAst
-meta selected = if score Extra == 40 && bonus Extra Extra == 2
-  then quote-value { total: Int; total = score Extra + bonus Extra Extra }
-  else quote-value { total: Int; total = 1 }
-
-meta rule emit = do
-  m <- meta/modules { path = module-path "main" }
-  insert compiler/ValueDecl (decl/here selected)
-
-main: Int
-main = total
-"#, util);
+    let util = common::cinch_corpus::source("interface_differential", "world_methods_finalize_explicit_and_default_slots_without_sources");
+    let (dir, object) = linked_with(common::cinch_corpus::source("interface_differential", "world_methods_finalize_explicit_and_default_slots_without_sources_2"), util);
     let package = object.parent().unwrap().join("build/package.cpk");
     let iface = cinch::interface::read_package(&package).unwrap().into_iter()
         .find(|(i, _)| i.module == "text/util").unwrap().0;
@@ -3189,104 +3042,8 @@ run-bg g = let _ = g () in 0
 
 #[test]
 fn a_source_removed_dependency_round13_ev_poly_run_mut_and_cell_flows_refuse_diverges() {
-    let util = r#"
-import data/mutable (run-mut)
-import data/result (Result, Ok, Err)
-import effect/concurrent
-
-export ok-cb, run-eff-ty-arg, run-eff-ty-arg-ok, run-mut-cb, run-mut-cb-ok, join-cb, join-cb-ok, make-cell-pair, make-cell-pair-ok, blocking-helper-util, CellBox, CellBoxOf
-
-#[diverges]
-spin-util: Unit -> Unit
-spin-util u = spin-util u
-
-ok-cb: Unit -> Unit
-ok-cb _ = ()
-
-unused-spin: Unit -> Unit
-unused-spin _ = spin-util ()
-
-effect Ask a
-  ask: Unit -> [Ask a] a
-
-ask-int-util: Unit -> [Ask Int] Int
-ask-int-util _ = ask ()
-
-ask-fn-util: Unit -> [Ask (Unit -> Unit)] (Unit -> Unit)
-ask-fn-util _ = ask ()
-
-run-eff-ty-arg: Unit -> (Unit -> Unit)
-run-eff-ty-arg _ = handle (handle (let _ = ask-int-util () in ask-fn-util ()) with (handler Ask Int
-  return x -> x
-  ask _ resume k -> k 42)) with (handler Ask (Unit -> Unit)
-  return x -> x
-  ask _ resume k -> k (\() -> spin-util ()))
-
-run-eff-ty-arg-ok: Unit -> (Unit -> Unit)
-run-eff-ty-arg-ok _ = handle (handle (let _ = ask-int-util () in ask-fn-util ()) with (handler Ask Int
-  return x -> x
-  ask _ resume k -> k 42)) with (handler Ask (Unit -> Unit)
-  return x -> x
-  ask _ resume k -> k ok-cb)
-
-mut-ret-spin: forall (r: Region). [Mut r] (Unit -> Unit)
-mut-ret-spin = \() -> spin-util ()
-
-mut-ret-ok: forall (r: Region). [Mut r] (Unit -> Unit)
-mut-ret-ok = ok-cb
-
-run-mut-cb: Unit -> (Unit -> Unit)
-run-mut-cb _ = run-mut mut-ret-spin
-
-run-mut-cb-ok: Unit -> (Unit -> Unit)
-run-mut-cb-ok _ = run-mut mut-ret-ok
-
-join-cb: forall (r: Region). Runtime r => Unit -> [IO r, Async r, Cancel r] (Unit -> Unit)
-join-cb _ = withScope (\s ->
-  let h = spawn s (\() -> Ok 1) in
-  case joinAllOrCancel s h of
-    Ok _ -> (\() -> spin-util ())
-    Err _ -> ok-cb)
-
-join-cb-ok: forall (r: Region). Runtime r => Unit -> [IO r, Async r, Cancel r] (Unit -> Unit)
-join-cb-ok _ = withScope (\s ->
-  let h = spawn s (\() -> Ok 1) in
-  case joinAllOrCancel s h of
-    Ok _ -> ok-cb
-    Err _ -> ok-cb)
-
-data CellBox
-  | CellBoxOf: (Unit -> Unit) -> CellBox
-
-private-lazy: Unit -> (Unit -> Unit)
-private-lazy _ =
-  letrec th = delay (\() -> (\() -> spin-util ()))
-  in force th
-
-private-lazy-ok: Unit -> (Unit -> Unit)
-private-lazy-ok _ =
-  letrec th = delay (\() -> ok-cb)
-  in force th
-
-make-cell-pair: Unit -> CellBox
-make-cell-pair _ = CellBoxOf (private-lazy ())
-
-make-cell-pair-ok: Unit -> CellBox
-make-cell-pair-ok _ = CellBoxOf (private-lazy-ok ())
-
-raw-block-util: Int -> [Blocking] Int
-raw-block-util x = x
-
-blocking-helper-util: forall (r: Region). Runtime r => Int -> [Async r] Int
-blocking-helper-util x = run-blocking (raw-block-util x)
-"#;
-    let header = r#"
-import text/util (ok-cb, run-eff-ty-arg, run-eff-ty-arg-ok, run-mut-cb, run-mut-cb-ok, join-cb, join-cb-ok, make-cell-pair, make-cell-pair-ok, blocking-helper-util, CellBox, CellBoxOf)
-
-#[diverges]
-spin: Unit -> Unit
-spin u = spin u
-"#;
+    let util = common::cinch_corpus::source("interface_differential", "a_source_removed_dependency_round13_ev_poly_run_mut_and_cell_flows_refuse_diverges");
+    let header = common::cinch_corpus::source("interface_differential", "a_source_removed_dependency_round13_ev_poly_run_mut_and_cell_flows_refuse_diverges_2");
     let dir = project(&[
         ("package.toml", APP_MANIFEST),
         ("main.cinch", "main: Int\nmain = 0\n"),

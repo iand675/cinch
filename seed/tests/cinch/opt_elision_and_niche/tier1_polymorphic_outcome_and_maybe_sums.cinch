@@ -1,0 +1,64 @@
+-- Polymorphic Result-like and Option-like user sums:
+-- fuse to 1-word pointer-tagged TObj when payload params specialize to Obj,
+-- and fall back cleanly to boxed Obj when instantiated with Raw (e.g. I64).
+data Outcome e a
+  | Fail: e -> Outcome e a
+  | Good: a -> Outcome e a
+
+data Maybe a
+  | Nothing: Maybe a
+  | Just: a -> Maybe a
+
+data Lookup a
+  | Missing: Lookup a
+  | Denied: Lookup a
+  | Found: a -> Lookup a
+
+map-good: forall e a b. (a -> b) -> Outcome e a -> Outcome e b
+map-good f r = case r of
+  Fail e -> Fail e
+  Good x -> Good (f x)
+
+unwrap-maybe: forall a. a -> Maybe a -> a
+unwrap-maybe d m = case m of
+  Nothing -> d
+  Just x -> x
+
+score-lookup: forall a. (a -> I64) -> Lookup a -> I64
+score-lookup f l = case l of
+  Missing -> 1
+  Denied -> 2
+  Found x -> f x
+
+tag-outcome: forall e a. Outcome e a -> I64
+tag-outcome r = case r of
+  Fail _ -> 10
+  Good _ -> 20
+
+loop-poly: I64 -> String -> Bytes -> I64 -> I64
+loop-poly i s b acc =
+  if i <= 0 then acc
+  else
+    let o1 = map-good (\x -> x) (Good b: Outcome String Bytes) in
+    let o2 = map-good (\x -> x) (Fail s: Outcome String Bytes) in
+    let m1 = unwrap-maybe s (Just s) in
+    let m2 = unwrap-maybe s Nothing in
+    let l1 = score-lookup (\_ -> 3) (Missing: Lookup Bytes) in
+    let l2 = score-lookup (\_ -> 3) (Denied: Lookup Bytes) in
+    let l3 = score-lookup (\_ -> 3) (Found b) in
+    let t = wrapping-add-i64 (tag-outcome o1) (tag-outcome o2) in
+    let ls = wrapping-add-i64 l1 (wrapping-add-i64 l2 l3) in
+    let ok-m = if m1 == m2 then 1 else 0 in
+    loop-poly (wrapping-sub-i64 i 1) s b (wrapping-add-i64 acc (wrapping-add-i64 t (wrapping-add-i64 ls ok-m)))
+
+main: Int
+main =
+  let s = "err" in
+  let b = string-to-bytes "ok" in
+  let total = loop-poly 2000 s b 0 in
+  -- Also test boxed fallback (Raw payload) AND cross-representation conversion (Raw -> Obj)!
+  let raw-to-obj = map-good (\_ -> b) (Good (42: I64): Outcome String I64) in
+  let raw-fail = map-good (\_ -> b) (Fail s: Outcome String I64) in
+  let nested = case Just (Just s) of Nothing -> 0; Just Nothing -> 1; Just (Just _) -> 2 in
+  -- Per iteration: (20+10) + (1+2+3) + 1 = 37 -> 2000 * 37 = 74000.
+  if total == 74000 && tag-outcome raw-to-obj == 20 && tag-outcome raw-fail == 10 && nested == 2 then 42 else 1

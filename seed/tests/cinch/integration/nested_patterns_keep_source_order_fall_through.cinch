@@ -1,0 +1,19 @@
+
+firstOf: List (Option Int) -> Int
+firstOf xs = case xs of
+  _ -> 1
+  Cons (Some y) rest -> y
+
+overlap: Option Int -> Int
+overlap o = case o of
+  Some 0 -> 1
+  Some n -> 2
+  Some 0 -> 3
+  None -> 4
+
+main: Int
+main = if firstOf (Cons (Some 9) Nil) == 1
+          && overlap (Some 0) == 1
+          && overlap (Some 7) == 2
+          && overlap None == 4
+       then 0 else 1

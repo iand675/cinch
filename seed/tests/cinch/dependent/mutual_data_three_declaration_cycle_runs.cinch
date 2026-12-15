@@ -1,0 +1,28 @@
+
+data A
+  | AHere: Nat -> A
+  | AToB: B -> A
+
+data C
+  | CToA: A -> C
+  | CEnd: C
+
+data B
+  | BToC: C -> B
+
+depth: A -> Nat
+depth a = case a of
+  AHere n -> n
+  AToB b -> depthB b
+
+depthB: B -> Nat
+depthB b = case b of
+  BToC c -> depthC c
+
+depthC: C -> Nat
+depthC c = case c of
+  CToA a -> depth a + 1
+  CEnd -> 0
+
+main: Int
+main = if depth (AToB (BToC (CToA (AHere 4)))) == 5 then 0 else 1

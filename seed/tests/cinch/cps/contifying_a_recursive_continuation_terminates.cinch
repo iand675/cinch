@@ -1,0 +1,18 @@
+and-then: forall e a b. Result e a -> (a -> Result e b) -> Result e b
+and-then r k = case r of
+  Err e -> Err e
+  Ok v -> k v
+digit: Nat -> Result String Nat
+digit k = if k < 10 then Ok k else Err "bad"
+digits: List Nat -> Result String (List Nat)
+digits xs = case xs of
+  Nil -> Ok Nil
+  Cons h t -> and-then (digit h) (\d -> and-then (digits t) (\ds -> Ok (Cons d ds)))
+total: List Nat -> Nat
+total xs = case xs of
+  Nil -> 0
+  Cons h t -> h + total t
+main: Int
+main = case digits (Cons 1 (Cons 2 (Cons 4 Nil))) of
+  Err e -> 1
+  Ok v -> if total v == 7 then 42 else 2

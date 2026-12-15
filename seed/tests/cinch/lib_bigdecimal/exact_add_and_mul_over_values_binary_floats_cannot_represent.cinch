@@ -1,0 +1,16 @@
+  main: Int
+  main =
+    let tenth = lit "0.1" in
+    let two-tenths = lit "0.2" in
+    let three-tenths = lit "0.3" in
+    let sum = add tenth two-tenths in
+    let product = mul tenth three-tenths in
+    let c1 = if unscaled sum == 3 then 0 else 1 in
+    let c2 = if exponent sum == -1 then 0 else 2 in
+    let c3 = if to-string sum == "0.3" then 0 else 4 in
+    let c4 = if sum == three-tenths then 0 else 8 in
+    let c5 = if to-string product == "0.03" then 0 else 16 in
+    let c6 = if unscaled product == 3 then 0 else 32 in
+    let c7 = if to-string (add (lit "0.7") tenth) == "0.8" then 0 else 64 in
+    let c8 = if to-string (mul (lit "123456789012345678901234567890.5") (from-int 2)) == "246913578024691357802469135781" then 0 else 128 in
+    c1 + c2 + c3 + c4 + c5 + c6 + c7 + c8

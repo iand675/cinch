@@ -1,0 +1,25 @@
+
+  import data/bool
+  import data/option
+  import data/result
+  import data/nat
+  import data/int
+  import data/list
+
+  proof use-bool-laws: (b: Bool) -> not (not b) == b
+  use-bool-laws b = not-not b
+
+  proof use-option-laws: (x: Int) -> from-option 0 (Some x) == x
+  use-option-laws x = from-option-some 0 x
+
+  proof use-result-laws: (x: Int) -> from-result x (Err 1) == x
+  use-result-laws x = from-result-err x 1
+
+  bounded-decrement: (a: Nat) -> (b: Nat) -> { r: Nat | r <= a }
+  bounded-decrement a b = saturating-sub-bounded a b
+
+  proof use-int-laws: (x: Int) -> 0 <= x^2
+  use-int-laws x = int-square-nonneg x
+
+  proof use-list-laws: (xs: List Int) -> append-list xs Nil == xs
+  use-list-laws xs = append-list-right-identity xs

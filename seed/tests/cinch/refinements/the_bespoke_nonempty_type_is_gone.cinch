@@ -1,0 +1,6 @@
+-- expect: refuse "type mismatch" "List"
+import data/non-empty
+
+main: Int
+main = case NonEmpty (1: Int) (Cons 2 Nil) of
+  ne -> 0

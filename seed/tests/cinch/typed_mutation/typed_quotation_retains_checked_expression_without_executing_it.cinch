@@ -1,0 +1,10 @@
+
+import data/list
+import effect/test/mutate
+#[diverges]
+forever: Int
+forever = forever
+quoted: CoreExpr
+quoted = core-value (forever ())
+main: Unit -> Int
+main _ = case quoted of CCall _ _ [_] -> 0; COpaque _ _ -> 0; _ -> 1

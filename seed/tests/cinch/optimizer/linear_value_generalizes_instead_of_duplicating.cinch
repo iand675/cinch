@@ -1,0 +1,9 @@
+
+dup2: Nat -> Nat
+dup2 x = nat-add x x
+
+consume1: Nat %1 -> Nat
+consume1 y = dup2 y
+
+main: Int
+main = if consume1 5 == 10 then 0 else 1

@@ -1,0 +1,14 @@
+effect Ask
+  ask: [Ask] Int
+helper: Int
+helper = 40
+stage quoted: Code Int
+stage quoted = [| handle {{body}} with (handler Ask
+  return helper -> helper
+  ask unit resume continuation -> helper) |]
+generate do
+  emit (quoteDecls where
+    answer: Int
+    answer = $(quoted))
+main: Int
+main = answer

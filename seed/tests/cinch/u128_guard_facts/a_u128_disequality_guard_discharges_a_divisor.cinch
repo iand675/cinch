@@ -1,0 +1,14 @@
+
+import data/wide
+
+#[inline(never)]
+probe: U64 -> U128 -> U128
+probe denom num = let d128 = u64-to-u128 denom in if d128 /= 0 then div-u128 num d128 else 0
+
+main: Int
+main =
+  if eq-u128 (probe 7 100) 14 then
+    (if eq-u128 (probe 0 100) 0 then
+      (if eq-u128 (probe 3 340282366920938463463374607431768211455) 113427455640312821154458202477256070485 then 0 else 3)
+    else 2)
+  else 1

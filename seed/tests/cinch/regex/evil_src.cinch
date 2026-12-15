@@ -1,0 +1,74 @@
+import text/regex
+import data/nat
+import data/bytes
+import data/string
+import data/list
+import data/option
+import text/show
+
+run-of: Nat -> String
+run-of n =
+  let buf = bytes-new n in
+  let u = fill buf 0 n 97 in
+  case string-from-bytes buf of
+    None -> empty-string
+    Some t -> t
+
+run-of-b: Nat -> String
+run-of-b n = string-concat (run-of n) "b"
+
+fill: (n <= bytes-len b) => (b: Bytes) -> (i: Nat) -> (n: Nat) -> InRange 0 255 Nat -> Unit
+fill b i n v =
+  if i >= n then ()
+  else
+    let u = bytes-set b i v in
+    fill b (i + 1) n v
+
+fields: List String -> String
+fields xs = case xs of
+  Nil -> empty-string
+  Cons y ys -> case ys of
+    Nil -> y
+    _ -> string-concat y (string-concat " " (fields ys))
+
+none-flag: Option Match -> String
+none-flag m = case m of
+  None -> "0"
+  Some _ -> "1"
+
+fail-line: Regex -> Nat -> String
+fail-line re n =
+  case regex-match-counted re (run-of n) of
+    (m, steps) -> fields (Cons "fail" (Cons (nat-to-string n) (Cons (nat-to-string steps) (Cons (none-flag m) Nil))))
+
+ok-line: Regex -> Nat -> String
+ok-line re n =
+  case regex-match-counted re (run-of-b n) of
+    (m, steps) -> case m of
+      None -> "ok nomatch"
+      Some mm -> fields (Cons "ok" (Cons (nat-to-string n) (Cons (nat-to-string steps) (Cons (nat-to-string (match-start mm)) (Cons (nat-to-string (match-end mm)) (Cons (nat-to-string (string-length (match-text mm))) (Cons (group1-len mm) Nil)))))))
+
+group1-len: Match -> String
+group1-len mm = case match-group mm 1 of
+  None -> "-"
+  Some g -> nat-to-string (string-length g)
+
+#[diverges]
+main: [IO r] Int
+main = case work of
+  n -> n
+
+#[diverges]
+work: forall r. [IO r] Int
+work =
+  case parse-regex "(a+)+b" of
+    Err e -> case ioWrite (string-to-bytes (render-regex-error e)) of
+      w -> 1
+    Ok re ->
+      let l1 = fail-line re 2500 in
+      let l2 = fail-line re 5000 in
+      let l3 = fail-line re 10000 in
+      let l4 = ok-line re 10000 in
+      let all = string-concat l1 (string-concat "\n" (string-concat l2 (string-concat "\n" (string-concat l3 (string-concat "\n" (string-concat l4 "\n")))))) in
+      case ioWrite (string-to-bytes all) of
+        w -> 0

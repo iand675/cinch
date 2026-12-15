@@ -1,0 +1,22 @@
+
+import data/machine
+import data/option
+import relation/eq
+import data/time/date (Date, date, to-epoch-days)
+import data/time/time-of-day (TimeOfDay, from-nanos-of-day, to-nanos-of-day)
+import data/time/date-time (DateTime, datetime, time-part)
+
+epoch: Int
+epoch = case date 2024 2 29 of
+  None -> 1
+  Some d -> if to-epoch-days d == 19782 then 0 else 2
+
+nanos: Int
+nanos = case (date 1970 1 1, from-nanos-of-day 123) of
+  (Some d, Some tod) ->
+    let dt = datetime d tod in
+    if to-nanos-of-day (time-part dt) == 123 then 0 else 8
+  _ -> 4
+
+main: Int
+main = epoch + nanos

@@ -1,0 +1,23 @@
+  check1: Int
+  check1 = if option-flag-present (pb cluster) "verbose" then 0 else 1
+
+  check2: Int
+  check2 = if int-of (pb cluster) "count" == 3 then 0 else 2
+
+  check3: Int
+  check3 = if eq-list-str (option-positionals (pb cluster)) (Cons "tail" Nil) then 0 else 4
+
+  check4: Int
+  check4 = if int-of (pb (Cons "-c=7" Nil)) "count" == 7 then 0 else 8
+
+  check5: Int
+  check5 = if str-eq (value-of (pb (Cons "-n" (Cons "bob" Nil))) "name") "bob" then 0 else 16
+
+  check6: Int
+  check6 = if is-missing (parse-options specsb (Cons "-vc" Nil)) then 0 else 32
+
+  check7: Int
+  check7 = if is-unknown (parse-options specsb (Cons "-vz" Nil)) then 0 else 64
+
+  check8: Int
+  check8 = if eq-list-str (option-positionals (pb (Cons "-" Nil))) (Cons "-" Nil) then 0 else 128

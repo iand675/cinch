@@ -1,0 +1,23 @@
+
+  unterminated-span: String -> (U64, U64, U64)
+  unterminated-span src = case csv-parse src of
+    Ok rows -> (0, 0, 0)
+    Err e -> case e of
+      CsvUnterminatedQuote s -> (span-start s, span-line s, span-col s)
+      CsvStrayQuote s -> (0, 0, 0)
+      CsvTextAfterQuote s -> (0, 0, 0)
+      CsvBareCarriageReturn s -> (0, 0, 0)
+      CsvRowArity s expected actual -> (0, 0, 0)
+
+  span-is: String -> U64 -> U64 -> U64 -> Bool
+  span-is src off line col = case unterminated-span src of
+    (o, l, c) -> o == off && l == line && c == col
+
+  check1: Int
+  check1 = if row-refusal (csv-parse "\"abc") == 1 && row-refusal (csv-parse "\"a,b") == 1 then 0 else 1
+
+  check2: Int
+  check2 = if span-is "\"abc" 0 1 1 && span-is "a,b\n\"abc" 4 2 1 && span-is "\u{e9},\"abc" 3 1 3 then 0 else 2
+
+  main: Int
+  main = check1 + check2

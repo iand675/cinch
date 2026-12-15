@@ -1,0 +1,6 @@
+
+spinFn: Unit -> Int
+spinFn = laterFix (\f -> \() -> (force f) ())
+
+main: Int
+main = 0

@@ -1,0 +1,9 @@
+
+effect Poke
+  poke: [Poke] Int
+
+f: Int -> Int
+f x = poke
+
+main: Int
+main = 0

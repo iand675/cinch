@@ -61,28 +61,7 @@ fn explicit_nominal_region_headers_and_resolved_reexports_agree() {
 /// Sibling quantifiers and separate declarations may reuse a spelling without sharing its role.
 #[test]
 fn nominal_region_kind_notes_stay_with_their_lexical_binders() {
-    let source = r#"-- | Exercise distinct kind-note scopes that deliberately reuse one spelling.
--- | This carrier supplies checked Region authority to its own argument slot.
-data Carrier (r: Region) a
--- | A pure selector infers its identity role from the defining carrier alone.
-region-first: forall r a. Carrier r a -> Carrier r a
-region-first value = value
--- | A later declaration's same-spelling ordinary type has a separate telescope.
-type-second: forall (r: Type). r -> r
-type-second value = value
--- | Reversing declaration order preserves the same lexical separation.
-region-third: forall (r: Region) a. Carrier r a -> Carrier r a
-region-third value = value
--- | Region then Type siblings keep their locally quantified names separate.
-region-then-type: (forall (r: Region). Carrier r Nat -> Carrier r Nat) -> (forall (r: Type). r -> r) -> Unit
-region-then-type first second = ()
--- | Type then Region siblings also retain independent quantifier roles.
-type-then-region: (forall (r: Type). r -> r) -> (forall (r: Region). Carrier r Nat -> Carrier r Nat) -> Unit
-type-then-region first second = ()
--- | Keep the scope check independent from runtime mutation.
-main: Int
-main = 0
-"#;
+    let source = common::cinch_corpus::source("interface_nominal_regions", "nominal_region_kind_notes_stay_with_their_lexical_binders");
     let dir = common::project("nominal_region_lexical_scopes", &[("Main.cinch", source)]);
     let interfaces = common::check_interfaces(&dir, "Main.cinch").expect("independent binders do not share kind notes");
     let main = interfaces.iter().find(|row| row.module == "Main").unwrap();

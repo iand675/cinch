@@ -47,18 +47,9 @@ fn expect_err(name: &str, src: &str, needle: &str) {
 
 /// The eager map library and its law: `mapLC` is the fused form of
 /// `mapL f (mapL g xs)`, and `OptLaws.mapPair` states the equation.
-const EAGER_LIB: &str = r#"
-  mapL: forall a b. (a -> b) -> List a -> List b
-  mapL f xs = case xs of
-    Nil -> Nil
-    Cons x rest -> Cons (f x) (mapL f rest)
-
-  mapLC: forall a b c. (b -> c) -> (a -> b) -> List a -> List c
-  mapLC f g xs = mapL (\x -> f (g x)) xs
-
-  signature OptLaws
-    mapPair: forall a b c. (f: b -> c) -> (g: a -> b) -> (xs: List a) -> Eq (mapL f (mapL g xs)) (mapLC f g xs)
-"#;
+fn eager_lib_src() -> &'static str {
+    common::cinch_corpus::source("optimizer", "eager_lib")
+}
 
 // ------------------------------------------- rewrite declarations (section 5)
 
@@ -66,31 +57,7 @@ const EAGER_LIB: &str = r#"
 fn rewrite_rule_fires_and_report_names_it() {
     let (program, report) = opt_of(
         "rule-fire",
-        &format!(
-            r#"
-{EAGER_LIB}
-  rewrite mapMap forall (f: U32 -> U32) (g: U32 -> U32) (xs: List U32). where
-    match mapL f (mapL g xs)
-    replace mapLC f g xs
-    justify OptLaws.mapPair f g xs
-
-  double: U32 -> U32
-  double x = wrapping-add-u32 x x
-
-  incr: U32 -> U32
-  incr x = wrapping-add-u32 x 1
-
-  sumL: List U32 -> U32
-  sumL xs = case xs of
-    Nil -> 0
-    Cons x rest -> wrapping-add-u32 x (sumL rest)
-
-  main: Int
-  main =
-    let xs = Cons 1 (Cons 2 Nil) in
-    if sumL (mapL double (mapL incr xs)) == 10 then 0 else 1
-"#
-        ),
+        &common::cinch_corpus::fill(&common::cinch_corpus::source("optimizer", "rewrite_rule_fires_and_report_names_it"), &[("EAGER_LIB", &(eager_lib_src()).to_string())]),
         &TargetProfile::native(),
     );
     assert!(
@@ -110,31 +77,7 @@ fn rewrite_rule_fires_and_report_names_it() {
     // The fused pipeline computes the same list: (1+1)*2 + (2+1)*2 = 10.
     let code = run(
         "rule-fire-run",
-        &format!(
-            r#"
-{EAGER_LIB}
-  rewrite mapMap forall (f: U32 -> U32) (g: U32 -> U32) (xs: List U32). where
-    match mapL f (mapL g xs)
-    replace mapLC f g xs
-    justify OptLaws.mapPair f g xs
-
-  double: U32 -> U32
-  double x = wrapping-add-u32 x x
-
-  incr: U32 -> U32
-  incr x = wrapping-add-u32 x 1
-
-  sumL: List U32 -> U32
-  sumL xs = case xs of
-    Nil -> 0
-    Cons x rest -> wrapping-add-u32 x (sumL rest)
-
-  main: Int
-  main =
-    let xs = Cons 1 (Cons 2 Nil) in
-    if sumL (mapL double (mapL incr xs)) == 10 then 0 else 1
-"#
-        ),
+        &common::cinch_corpus::fill(&common::cinch_corpus::source("optimizer", "rewrite_rule_fires_and_report_names_it_2"), &[("EAGER_LIB", &(eager_lib_src()).to_string())]),
         &TargetProfile::native(),
     );
     assert_eq!(code, 0);
@@ -146,15 +89,7 @@ fn justify_failing_rule_is_rejected() {
     // claims a different equation and its justification does not prove it.
     expect_err(
         "justify-fail",
-        &format!(
-            r#"
-{EAGER_LIB}
-  rewrite wrongMap forall (f: U32 -> U32) (g: U32 -> U32) (xs: List U32). where
-    match mapL f (mapL g xs)
-    replace mapL f xs
-    justify OptLaws.mapPair f g xs
-"#
-        ),
+        &common::cinch_corpus::fill(&common::cinch_corpus::source("optimizer", "justify_failing_rule_is_rejected"), &[("EAGER_LIB", &(eager_lib_src()).to_string())]),
         "justification does not prove",
     );
 }
@@ -164,24 +99,14 @@ fn rule_that_would_change_definitional_equality_is_rejected() {
     // A bare variable pattern would rewrite every term of its type.
     expect_err(
         "defeq-var",
-        r#"
-rewrite everything forall (x: U32) (y: U32). where
-  match x
-  replace y
-  justify refl
-"#,
+        common::cinch_corpus::source("optimizer", "rule_that_would_change_definitional_equality_is_rejected"),
         "change definitional equality",
     );
     // A rule over erased evidence would break proof irrelevance (the
     // pattern's type is a proposition).
     expect_err(
         "defeq-erased",
-        r#"
-rewrite overProof forall (x: Nat) (h: Eq x x). where
-  match h
-  replace h
-  justify refl
-"#,
+        common::cinch_corpus::source("optimizer", "rule_that_would_change_definitional_equality_is_rejected_2"),
         "definitional equality",
     );
 }
@@ -192,18 +117,7 @@ fn rewrites_do_not_extend_conversion() {
     // equality: conversion is exactly the D28 rules.
     expect_err(
         "conversion-unchanged",
-        &format!(
-            r#"
-{EAGER_LIB}
-  rewrite mapMap forall (f: U32 -> U32) (g: U32 -> U32) (xs: List U32). where
-    match mapL f (mapL g xs)
-    replace mapLC f g xs
-    justify OptLaws.mapPair f g xs
-
-  bogus: (f: U32 -> U32) -> (g: U32 -> U32) -> (xs: List U32) -> Eq (mapL f (mapL g xs)) (mapLC f g xs)
-  bogus f g xs = refl
-"#
-        ),
+        &common::cinch_corpus::fill(&common::cinch_corpus::source("optimizer", "rewrites_do_not_extend_conversion"), &[("EAGER_LIB", &(eager_lib_src()).to_string())]),
         "Eq",
     );
 }
@@ -213,57 +127,16 @@ fn rewrites_do_not_extend_conversion() {
 /// The producer library's step form is in the prelude: `Step s a` with
 /// `Done`/`Skip`/`Yield`, `Producer s a`, `prod-map`, `prod-take` and
 /// `prod-fold`.
-const PRODUCER: &str = r#"
-  step3: Nat -> Step Nat Nat
-  step3 k = case k of
-    0 -> Yield 3 1
-    1 -> Yield 5 2
-    _ -> Done
-
-  srcP: Producer Nat Nat
-  srcP = Producer step3 0
-
-  doubleN: Nat -> Nat
-  doubleN x = nat-add x x
-
-  tripleN: Nat -> Nat
-  tripleN x = nat-add x (nat-add x x)
-
-  sumP: Nat
-  sumP = prod-fold 0 nat-add (prod-map doubleN (prod-map tripleN srcP))
-"#;
+fn producer_src() -> &'static str {
+    common::cinch_corpus::source("optimizer", "producer")
+}
 
 #[test]
 fn map_fusion_preserves_values_and_effect_order() {
     // The fused pipeline (fuel 8) and the unfused baseline (fuel 0)
     // compute the same values and perform the callbacks in the same
     // observable order.
-    let trace = r#"
-step3: Nat -> Step Nat Nat
-step3 k = case k of
-  0 -> Yield 3 1
-  1 -> Yield 5 2
-  _ -> Done
-
-srcP: Producer Nat Nat
-srcP = Producer step3 0
-
-trace: Nat
-trace =
-  let log = bytes-new 1 in
-  let bump m = bytes-set log 0 (nat-rem (nat-add (nat-mul (bytes-get log 0) 4) m) 256) in
-  let g x = let _r = bump 1 in nat-add x (nat-add x x) in
-  let f x = let _q = bump 2 in nat-add x x in
-  let k acc x = let _p = bump 3 in nat-add acc x in
-  let _v = prod-fold 0 k (prod-map f (prod-map g srcP)) in
-  bytes-get log 0
-
-main: Int
--- Per element the callbacks run inner-map (1), outer-map (2), fold
--- (3): the log records 1,2,3 then 1,2,3 (order preserved under
--- fusion), which is 219 under the `*4 + m` accumulator.
-main = if trace == 219 then 0 else 1
-"#;
+    let trace = common::cinch_corpus::source("optimizer", "map_fusion_preserves_values_and_effect_order");
     let fused = run("trace-fused", trace, &TargetProfile::native());
     let base = run("trace-base", trace, &TargetProfile { fuel: 0, ..TargetProfile::native() });
     assert_eq!(fused, 0, "the fused run must keep values and effect order");
@@ -283,36 +156,7 @@ fn map_headed_fusion_composes_every_stage() {
     // map-headed fusion path. Every stage's callback must run: the head's
     // own (`addHundred`) as well as the inner ones. Each dropped-stage
     // combination gives a distinct sum, so the exit code says which.
-    let src = r#"
-step3: Nat -> Step Nat Nat
-step3 k = case k of
-  0 -> Yield 3 1
-  1 -> Yield 5 2
-  _ -> Done
-
-srcP: Producer Nat Nat
-srcP = Producer step3 0
-
-addOne: Nat -> Nat
-addOne x = nat-add x 1
-
-timesTen: Nat -> Nat
-timesTen x = nat-mul x 10
-
-addHundred: Nat -> Nat
-addHundred x = nat-add x 100
-
-#[inline(never)]
-pipe: Producer Nat Nat
-pipe = prod-map addHundred (prod-map timesTen (prod-map addOne srcP))
-
-main: Int
--- (3+1)*10+100 + (5+1)*10+100 = 300; addOne alone gives 10, without
--- the head 100, without addOne 280
-main =
-  let t = prod-fold 0 nat-add pipe in
-  if t == 300 then 0 else if t == 10 then 3 else if t == 100 then 4 else if t == 280 then 5 else 1
-"#;
+    let src = common::cinch_corpus::source("optimizer", "map_headed_fusion_composes_every_stage");
     let base = run("map-head-base", src, &TargetProfile { fuel: 0, ..TargetProfile::native() });
     assert_eq!(base, 0, "the unfused baseline must compute 300");
     let fused = run("map-head-fused", src, &TargetProfile::native());
@@ -323,23 +167,7 @@ main =
 fn fusion_preserves_the_pull_boundary() {
     // A producer whose third step records that it ran: `prod-take 2`
     // means the fused pipeline must never pull it, so the log stays 0.
-    let src = r#"
-stepF: (0 < bytes-len log) => (log: Bytes) -> Nat -> Step Nat Nat
-stepF log k = case k of
-  0 -> Yield 3 1
-  1 -> Yield 5 2
-  _ -> let _p = bytes-set log 0 1 in Done
-
-doubleN: Nat -> Nat
-doubleN x = nat-add x x
-
-main: Int
-main =
-  let log = bytes-new 1 in
-  let s = Producer (stepF log) 0 in
-  let taken = prod-take 2 (prod-map doubleN s) in
-  if prod-fold 0 nat-add taken == 16 && bytes-get log 0 == 0 then 0 else 1
-"#;
+    let src = common::cinch_corpus::source("optimizer", "fusion_preserves_the_pull_boundary");
     let fused = run("pull-fused", src, &TargetProfile::native());
     assert_eq!(fused, 0, "the fused pipeline must pull exactly two steps");
     let base = run(
@@ -354,21 +182,7 @@ main =
 fn blocked_fusion_names_the_blocker() {
     // An allocation in a callback blocks fusion (memo structure may not
     // be reordered relative to its demand).
-    let alloc = r#"
-step3: Nat -> Step Nat Nat
-step3 k = case k of
-  0 -> Yield 3 1
-  1 -> Yield 5 2
-  _ -> Done
-
-mem: Nat -> Nat
-mem x = let ~y = nat-add x x in copyOut (demand y)
-
-main: Int
-main =
-  let s = Producer step3 0 in
-  if prod-fold 0 nat-add (prod-map mem (prod-map mem s)) == 8 then 0 else 1
-"#;
+    let alloc = common::cinch_corpus::source("optimizer", "blocked_fusion_names_the_blocker");
     let (_p, report) = opt_of("alloc-block", alloc, &TargetProfile::native());
     assert!(
         report
@@ -380,29 +194,7 @@ main =
     );
     // An effectful callback blocks the eager map rule: its pure
     // justification does not authorize the interleaving fusion performs.
-    let eager = format!(
-        r#"
-{EAGER_LIB}
-  rewrite mapMap forall (f: U32 -> U32) (g: U32 -> U32) (xs: List U32). where
-    match mapL f (mapL g xs)
-    replace mapLC f g xs
-    justify OptLaws.mapPair f g xs
-
-  traceRun: Nat
-  traceRun =
-    let log = bytes-new 1 in
-    let bump m = bytes-set log 0 (nat-rem (nat-add (nat-mul (bytes-get log 0) 4) m) 256) in
-    let g x = let _q = bump 1 in wrapping-add-u32 x 2 in
-    let f x = let _p = bump 2 in wrapping-add-u32 x 1 in
-    let _v = mapL f (mapL g (Cons 1 (Cons 2 Nil))) in
-    bytes-get log 0
-
-  main: Int
-  -- Unfused order: the inner map runs to completion (1,1) then the
-  -- outer (2,2), which is 90 under the `*4 + m` accumulator.
-  main = if traceRun == 90 then 0 else 1
-"#
-    );
+    let eager = common::cinch_corpus::fill(&common::cinch_corpus::source("optimizer", "blocked_fusion_names_the_blocker_2"), &[("EAGER_LIB", &(eager_lib_src()).to_string())]);
     let (_p, report) = opt_of("effect-block", &eager, &TargetProfile::native());
     assert!(
         report.sites.iter().any(|s| {
@@ -433,16 +225,7 @@ const TARGET_RULE: &str = r#"
 
 #[test]
 fn target_rewrite_applies_in_capability_scope_only() {
-    let src = format!(
-        r#"
-{TARGET_RULE}
-  fast: forall t w n region. (vectors: VecU32Target t w) => Ref region (Vec n U32) -> U32
-  fast xs = Scalar.sum-wrap32 xs
-
-  slow: forall n region. Ref region (Vec n U32) -> U32
-  slow xs = Scalar.sum-wrap32 xs
-"#
-    );
+    let src = common::cinch_corpus::fill(&common::cinch_corpus::source("optimizer", "target_rewrite_applies_in_capability_scope_only"), &[("TARGET_RULE", &(TARGET_RULE).to_string())]);
     let (program, report) = opt_of("target-scope", &src, &TargetProfile::native());
     let fires = report
         .sites
@@ -476,23 +259,7 @@ fn weights_survive_optimization() {
     // inner 200:100 merges to 3000:58000:29000, reduced to 3:58:29.
     let merged = ir_of(
         "weight-merge",
-        r#"
-data Tri
-  | A: Tri
-  | B: Tri
-  | C: Tri
-
-merged: Tri -> Nat
-merged x = case x of
-  #[weight(10)] A -> 1
-  #[weight(290)] y -> case x of
-    #[weight(200)] B -> 2
-    #[weight(100)] C -> 3
-    #[weight(7)] y2 -> 4
-
-main: Int
-main = if merged A == 1 then 0 else 1
-"#,
+        common::cinch_corpus::source("optimizer", "weights_survive_optimization"),
         &TargetProfile::native(),
     );
     assert!(
@@ -505,23 +272,7 @@ main = if merged A == 1 then 0 else 1
     // 20:10, which is exactly the conditional ratio.
     let dead = ir_of(
         "weight-dead",
-        r#"
-data Tri
-  | A: Tri
-  | B: Tri
-  | C: Tri
-
-dead: Tri -> Nat
-dead x = case x of
-  #[weight(10)] A -> 1
-  #[weight(290)] y -> let w = nat-add 1 2 in case x of
-    #[weight(10)] A -> 2
-    #[weight(20)] B -> 3
-    #[weight(10)] C -> 4
-
-main: Int
-main = if dead A == 1 then 0 else 1
-"#,
+        common::cinch_corpus::source("optimizer", "weights_survive_optimization_2"),
         &TargetProfile::native(),
     );
     assert!(
@@ -537,21 +288,7 @@ main = if dead A == 1 then 0 else 1
     // keeps its original weights.
     let pushed = ir_of(
         "weight-push",
-        r#"
-data Tri
-  | A: Tri
-  | B: Tri
-  | C: Tri
-
-pushed: Bool -> Tri -> Nat
-pushed b x = case (if b then x else x) of
-  #[weight(5)] A -> 1
-  #[weight(7)] B -> 2
-  #[weight(11)] C -> 3
-
-main: Int
-main = if pushed True A == 1 then 0 else 1
-"#,
+        common::cinch_corpus::source("optimizer", "weights_survive_optimization_3"),
         &TargetProfile::native(),
     );
     let copies = pushed.matches("i32 5, i32 7, i32 11").count();
@@ -565,16 +302,7 @@ main = if pushed True A == 1 then 0 else 1
 
 #[test]
 fn linear_value_generalizes_instead_of_duplicating() {
-    let src = r#"
-dup2: Nat -> Nat
-dup2 x = nat-add x x
-
-consume1: Nat %1 -> Nat
-consume1 y = dup2 y
-
-main: Int
-main = if consume1 5 == 10 then 0 else 1
-"#;
+    let src = common::cinch_corpus::source("optimizer", "linear_value_generalizes_instead_of_duplicating");
     let (_p, report) = opt_of("linear", src, &TargetProfile::native());
     assert!(
         report.sites.iter().any(|s| {
@@ -592,13 +320,7 @@ main = if consume1 5 == 10 then 0 else 1
 
 #[test]
 fn fuel_exhaustion_preserves_behavior() {
-    let src = format!(
-        r#"
-{PRODUCER}
-  main: Int
-  main = if sumP == 48 then 0 else 1
-"#
-    );
+    let src = common::cinch_corpus::fill(&common::cinch_corpus::source("optimizer", "fuel_exhaustion_preserves_behavior"), &[("PRODUCER", &(producer_src()).to_string())]);
     let native = TargetProfile::native();
     let zero = TargetProfile { fuel: 0, ..TargetProfile::native() };
     let one = TargetProfile { fuel: 1, ..TargetProfile::native() };
@@ -637,13 +359,7 @@ fn write_project(files: &[(&str, &str)]) -> PathBuf {
 fn manifest_records_trust_level_and_target_conditions() {
     let dir = write_project(&[(
         "Main.cinch",
-        &format!(
-            r#"
-{TARGET_RULE}
-  main: Int
-  main = 0
-"#
-        ),
+        &common::cinch_corpus::fill(&common::cinch_corpus::source("optimizer", "manifest_records_trust_level_and_target_conditions"), &[("TARGET_RULE", &(TARGET_RULE).to_string())]),
     )]);
     common::drive(Mode::Run, &dir, "Main.cinch", None).expect("project run");
     let manifest =
@@ -665,13 +381,7 @@ fn manifest_records_trust_level_and_target_conditions() {
 fn contract_identity_is_unchanged_by_specialization() {
     // Specialization is representation-only: the units, arities and
     // instances of the residual program are the generic form's.
-    let src = format!(
-        r#"
-{PRODUCER}
-  main: Int
-  main = if sumP == 48 then 0 else 1
-"#
-    );
+    let src = common::cinch_corpus::fill(&common::cinch_corpus::source("optimizer", "contract_identity_is_unchanged_by_specialization"), &[("PRODUCER", &(producer_src()).to_string())]);
     let generic = checked("identity", &src);
     let (residual, _report) = opt_of("identity-opt", &src, &TargetProfile::native());
     assert_eq!(generic.fns.len() >= residual.fns.len() - 8, true);
@@ -689,13 +399,7 @@ fn scalable_profile_does_not_pin_a_width() {
     // 6).
     let dir = write_project(&[(
         "Main.cinch",
-        &format!(
-            r#"
-{TARGET_RULE}
-  main: Int
-  main = 0
-"#
-        ),
+        &common::cinch_corpus::fill(&common::cinch_corpus::source("optimizer", "scalable_profile_does_not_pin_a_width"), &[("TARGET_RULE", &(TARGET_RULE).to_string())]),
     )]);
     let profile = TargetProfile {
         vector_shape: cinch::core::VectorShape::Scalable,

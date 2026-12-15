@@ -1,0 +1,8 @@
+macro answer: Name -> Declarations
+macro answer nm = quoteDecls where
+  value: Int
+  value = 42
+generate do
+  emit (answer!(1 + 2))
+main: Int
+main = value

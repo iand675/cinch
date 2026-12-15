@@ -1,0 +1,24 @@
+
+name-of: List (InRange 0 255 Nat) -> String
+name-of xs = case string-from-bytes (bytes-from-list xs) of
+  Some s -> s
+  None -> empty-string
+
+a-char: Char
+a-char = 'a'
+
+a-sym: Symbol
+a-sym = 'a
+
+ab-sym: Symbol
+ab-sym = 'ab
+
+main: Int
+main =
+  if char-to-u32 a-char == 97 then
+    (if a-char == 'a' then
+      (if sym-name a-sym == name-of (Cons 97 Nil) then
+        (if sym-name ab-sym == name-of (Cons 97 (Cons 98 Nil)) then 0 else 4)
+      else 3)
+    else 2)
+  else 1

@@ -1,0 +1,10 @@
+import data/nat
+import effect/io
+
+foreign import ccall "abs" c-abs: I32 -> [IO] I32
+
+bad: Sing (c-abs 5) -> Int
+bad _ = 0
+
+main: Int
+main = 0

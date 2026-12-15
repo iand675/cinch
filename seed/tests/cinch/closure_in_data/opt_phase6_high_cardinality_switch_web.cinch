@@ -1,0 +1,13 @@
+build-six: I64 -> I64 -> List (I64 -> I64)
+build-six n k =
+  if n <= 0 then Nil
+  else
+    let rem = wrapping-sub-i64 n 1 in
+    let fn-n = (if n == 1 then (\x -> wrapping-add-i64 x k) else if n == 2 then (\x -> wrapping-add-i64 (wrapping-mul-i64 x 2) k) else if n == 3 then (\x -> wrapping-sub-i64 x k) else if n == 4 then (\x -> wrapping-add-i64 x (wrapping-mul-i64 k 2)) else if n == 5 then (\x -> wrapping-add-i64 x 5) else (\x -> wrapping-add-i64 x 7)) in
+    Cons fn-n (build-six rem k)
+apply-all: List (I64 -> I64) -> I64 -> I64
+apply-all fs acc = case fs of
+  Nil -> acc
+  Cons f rest -> apply-all rest (wrapping-add-i64 acc (f 1))
+main: Int
+main = int-from-i64 (wrapping-add-i64 (apply-all (build-six 6 3) 0) 14)

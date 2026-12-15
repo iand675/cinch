@@ -1,0 +1,31 @@
+
+schema = 2
+name = "acme/watch"
+version = "0.1.0"
+prelude = "Acme.Prelude"
+
+[[modules]]
+name = "Watch"
+path = "Watch.cinch"
+
+[link]
+libs = ["base-lib"]
+
+[[link.pkgconfig]]
+name = "gio"
+min = "2.70"
+
+[[select]]
+when = { os = ["darwin"] }
+modules = [
+  { name = "Watch.Kqueue", path = "darwin/kqueue.cinch" },
+  { name = "Watch.Kevent", path = "darwin/kevent.cinch", exposed = true },
+]
+link = { frameworks = ["CoreServices"] }
+
+[[select]]
+when = { os = ["linux"], libc = ["glibc"] }
+modules = [
+  { name = "Watch.Inotify", path = "linux/inotify.cinch", exposed = false },
+]
+link = { raw = { ldflags = ["-Wl,--as-needed"] } }

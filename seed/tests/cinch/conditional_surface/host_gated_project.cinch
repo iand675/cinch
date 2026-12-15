@@ -1,0 +1,11 @@
+schema = 2
+name = "acme/app"
+version = "0.1.0"
+
+[[modules]]
+name = "Main"
+path = "Main.cinch"
+
+[[select]]
+when = { os = ["{{os}}"] }
+modules = [{ name = "Host.Only", path = "host/Host.cinch" }]

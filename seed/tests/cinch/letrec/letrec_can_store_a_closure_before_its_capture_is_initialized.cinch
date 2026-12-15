@@ -1,0 +1,7 @@
+
+inspect: forall g. Mut g Nat -> Nat
+inspect m =
+  letrec pair: (Nat, Unit -> Nat); pair = (copyOut m, f); f: Unit -> Nat; f u = later; later: Nat; later = copyOut m
+  in case pair of (x, g) -> x + g ()
+main: Int
+main = 0

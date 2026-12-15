@@ -1,0 +1,5 @@
+-- expect: refuse "2 < (Data.Bytes.bytes-len b)"
+main: Int
+main =
+  let b = bytes-new 2 in
+  if bytes-get b 2 == 0 then 0 else 1

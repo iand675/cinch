@@ -1,0 +1,9 @@
+
+  main: Int
+  main =
+    let a = un (Cons (row3 (ff "1") (ff "2") (ff "3")) (Cons (row3 (ff "4") (ff "5") (ff "6")) (Cons (row3 (ff "7") (ff "8") (ff "10")) Nil))) in
+    let c1 = if det-eq (determinant a) (ff "-3") then 0 else 1 in
+    let c2 = if det-eq (determinant (identity 3)) (ff "1") then 0 else 2 in
+    let sing = un (Cons (row2 (ff "1") (ff "2")) (Cons (row2 (ff "2") (ff "4")) Nil)) in
+    let c3 = if det-eq (determinant sing) (ff "0") then 0 else 4 in
+    c1 + c2 + c3

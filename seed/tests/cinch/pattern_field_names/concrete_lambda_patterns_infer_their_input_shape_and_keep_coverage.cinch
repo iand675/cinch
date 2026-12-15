@@ -1,0 +1,9 @@
+data Leaf
+  | End: Leaf
+data Box a
+  | Box: a -> Box a
+main: Int
+main = if (\End value -> value) End 42 == 42
+  && (\(Box value) next -> value + next) (Box 20) 22 == 42
+  && (\(value, flag) -> if flag then value else 0) (42, True) == 42
+  then 0 else 1

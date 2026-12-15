@@ -1,0 +1,23 @@
+  data Tag
+{{_p0}}    C69: Tag -> Tag
+  data Small
+    | Small: Int -> Small
+  apply: (Tag -> Tag) -> Tag -> Tag
+  apply f value = f value
+  build: Int -> Tag -> Tag
+  build n value = if n == 0 then value else build (n - 1) (apply C69 value)
+  count: Tag -> Int
+  count value = case value of
+    C69 rest -> 1 + count rest
+    C0 -> 0
+    _ -> -1
+  rank: Tag -> Int
+  rank value = case value of
+    C0 -> 0
+    C63 -> 63
+    C64 -> 64
+    C68 -> 68
+    _ -> 99
+  main: Int
+  main = case Small 18446744073709551616 of
+    Small n -> if n == 18446744073709551616 && count (build 12 C0) == 12 && rank C63 + rank C64 + rank C68 + rank (apply C69 C1) == 294 then 141 else 1

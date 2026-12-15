@@ -1,0 +1,6 @@
+-- expect: refuse "the obligation `5 <= 3` of this call is false"
+x: Nat
+x = 3 - 5
+
+main: Int
+main = 0

@@ -1,0 +1,8 @@
+
+prim silent: U32 -> U32
+  asm {
+    nop
+  }
+
+main: Int
+main = 0

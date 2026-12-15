@@ -1,0 +1,64 @@
+
+need-not-nan: (NotNaN x) => (x: F64) -> F64
+need-not-nan x = x
+
+need-finite: (Finite x) => (x: F64) -> F64
+need-finite x = x
+
+need-nonneg: (NonNegative x) => (x: F64) -> F64
+need-nonneg x = x
+
+-- Explicit `*-finite-f64` primitives produce `NotNaN`
+sum-finite: Finite F64 -> Finite F64 -> NotNaN F64
+sum-finite x y = add-finite-f64 x y
+
+diff-finite: Finite F64 -> Finite F64 -> NotNaN F64
+diff-finite x y = sub-finite-f64 x y
+
+prod-finite: Finite F64 -> Finite F64 -> NotNaN F64
+prod-finite x y = mul-finite-f64 x y
+
+quot-finite: Finite F64 -> { d: F64 | Finite d && NonZero d } -> NotNaN F64
+quot-finite x d = div-finite-f64 x d
+
+-- Ordinary `add/sub/mul/div-f64` on `Finite` operands also establish `NotNaN`
+sum-let: (Finite x, Finite y) => (x: F64) -> (y: F64) -> F64
+sum-let x y = let z = add-f64 x y in need-not-nan z
+
+diff-let: (Finite x, Finite y) => (x: F64) -> (y: F64) -> F64
+diff-let x y = let z = sub-f64 x y in need-not-nan z
+
+prod-let: (Finite x, Finite y) => (x: F64) -> (y: F64) -> F64
+prod-let x y = let z = mul-f64 x y in need-not-nan z
+
+quot-let: (Finite x, Finite d, NonZero d) => (x: F64) -> (d: F64) -> F64
+quot-let x d = let z = div-f64 x d in need-not-nan z
+
+-- Unary operations: `neg` preserves `Finite`/`NotNaN`; `abs` gives `NonNegative`/`Finite`;
+-- `sqrt` on `NonNegative` gives `NonNegative` (and `Finite` when input is `Finite`).
+unary-facts: (Finite x) => (x: F64) -> F64
+unary-facts x =
+  let a = neg-f64 x in
+  let b = abs-f64 a in
+  let c = sqrt-f64 b in
+  let _ = need-finite a in
+  let _ = need-nonneg b in
+  let _ = need-finite b in
+  let _ = need-nonneg c in
+  need-finite c
+
+-- Total UB-free float-to-integer conversions under `InRange`
+to-i32: InRange (-1000) 1000 F64 -> I32
+to-i32 x = f64-to-i32 x
+
+to-i64: InRange (-1000000) 1000000 F64 -> I64
+to-i64 x = f64-to-i64 x
+
+to-u32: InRange 0 1000 F64 -> U32
+to-u32 x = f64-to-u32 x
+
+f32-to-int: InRange (-500) 500 F32 -> I32
+f32-to-int x = f32-to-i32 x
+
+main: Int
+main = 0

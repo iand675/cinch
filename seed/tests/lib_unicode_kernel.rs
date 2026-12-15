@@ -60,40 +60,7 @@ fn run(source: &str) {
 /// Supplementary case mappings, fold cycles and scalar-invalid numeric inputs stay distinct.
 #[test]
 fn unicode_kernel_scalar_and_custom_case_contracts() {
-    run(r#"-- | Unicode kernel scalar and custom-case integration.
-import data/unicode/kernel
-import data/char
-import data/list
-import data/machine
-import data/option
-import data/result
--- | Validate a private custom rule and its exact observation.
-custom: Unit -> Bool
-custom unit = case unicode-special-case [MkUnicodeCaseRange 65 65 0 0 0] of
-  Err problem -> False
-  Ok rules -> unicode-special-to-lower rules 'A' == 'A'
-    && unicode-special-to-lower rules 'B' == 'b'
-    && unicode-special-affects-ascii rules
-    && unicode-special-case-count rules == 1
--- | Invalid scalar mappings must be refused before owned table construction.
-refusal: Unit -> Bool
-refusal unit = case unicode-special-case [MkUnicodeCaseRange 55296 55296 0 0 0] of
-  Err problem -> True
-  Ok rules -> False
--- | Cover exact fold cycles, supplementary planes, invalid codes and preset overrides.
-main: Int
-main = if unicode-to-upper '\u{10428}' == '\u{10400}'
-  && unicode-to-lower '\u{1E900}' == '\u{1E922}'
-  && unicode-is-letter '\u{16EA0}' && unicode-is-space '\u{202F}'
-  && unicode-equal-fold 'K' '\u{212A}' && unicode-equal-fold '\u{3A3}' '\u{3C2}'
-  && not (unicode-equal-fold 'I' '\u{131}')
-  && not (unicode-is-scalar-code 55296) && not (unicode-is-scalar-code (-1))
-  && unicode-to-lower-code (-1) == (-1) && unicode-simple-fold-code 1114112 == 1114112
-  && unicode-to-code 3 65 == 65533 && unicode-equal-fold-code (-1) (-1)
-  && unicode-special-to-lower unicode-turkish-case 'I' == '\u{131}'
-  && unicode-special-to-upper unicode-azeri-case 'i' == '\u{130}'
-  && unicode-case-range-count == 336 && custom () && refusal () then 0 else 1
-"#);
+    run(common::cinch_corpus::source("lib_unicode_kernel", "unicode_kernel_scalar_and_custom_case_contracts"));
 }
 
 /// The source generator documents every numeric selector, constructor and implementation helper.

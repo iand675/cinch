@@ -1,0 +1,13 @@
+
+data Peano | Pz | Ps Peano
+signature Run2 a
+  run2: a -> Peano -> Peano -> Int
+swap-args: Run2 a => a -> Peano -> Peano -> Int
+swap-args x a b = run2 x b a
+data T | T0: T
+instance Run2_T: Run2 T
+  run2 t p n = case p of
+    Pz -> 0
+    Ps q -> swap-args t n q
+main: Int
+main = run2 T0 (Ps Pz) Pz

@@ -1,0 +1,9 @@
+-- expect: refuse "instance `Sub_Nat`" "applied directly"
+twice-less: forall a. (s: Sub a) => a -> a -> a
+twice-less x y = (x - y) - y
+
+n: Nat
+n = twice-less 10 3
+
+main: Int
+main = 0

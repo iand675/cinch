@@ -1,0 +1,13 @@
+export float32-from-bits, float32-bits, float64-from-bits, float64-bits
+foreign import ccall "cinch_test_from_f32_bits" make32: U32 -> [Global] F32
+foreign import ccall "cinch_test_f32_bits" read32: F32 -> [Global] U32
+foreign import ccall "cinch_test_from_f64_bits" make64: U64 -> [Global] F64
+foreign import ccall "cinch_test_f64_bits" read64: F64 -> [Global] U64
+float32-from-bits: U32 -> [Global] F32
+float32-from-bits bits = make32 bits
+float32-bits: F32 -> [Global] U32
+float32-bits value = read32 value
+float64-from-bits: U64 -> [Global] F64
+float64-from-bits bits = make64 bits
+float64-bits: F64 -> [Global] U64
+float64-bits value = read64 value

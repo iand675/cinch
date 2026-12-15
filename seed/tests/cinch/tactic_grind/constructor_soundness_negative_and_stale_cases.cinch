@@ -1,0 +1,7 @@
+
+  data Tag
+    | MkA: Nat -> Tag
+    | MkB: Nat -> Tag
+
+  proof bad-inj: (x: Nat) -> (y: Nat) -> (h: Eq (MkA x) (MkA y)) -> x == y + 1
+  bad-inj x y h = by grind

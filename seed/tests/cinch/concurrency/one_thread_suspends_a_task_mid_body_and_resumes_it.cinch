@@ -1,0 +1,4 @@
+{{_p0}}
+static long long noted = 0;
+long long fix_note(long long digit) { noted = noted * 10 + digit; return noted; }
+long long fix_noted(long long unused) { return noted; }

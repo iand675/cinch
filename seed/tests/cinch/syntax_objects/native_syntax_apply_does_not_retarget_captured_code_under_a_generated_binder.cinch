@@ -1,0 +1,4 @@
+macro bind: Syntax -> Name -> Code Int
+macro bind function name = let binding = Syntax.newBinding name in Syntax.letIn binding [| (0: Int) |] (Syntax.apply (Syntax.capture function) [| (41: Int) |])
+main: Int
+main = let step value = value + 1 in bind!(step, step)

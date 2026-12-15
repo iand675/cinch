@@ -1,0 +1,256 @@
+-- | Conformance runner for Data.Elf.
+
+import data/bool
+import data/bytes
+import data/elf
+import data/int
+import data/list
+import data/machine
+import data/nat
+import data/option
+import data/result
+import data/string
+import text/hex (hex-decode, hex-encode)
+
+-- | Return 200 when every row passes, or the 0-based index of the first failing row.
+first: List Bool -> Int -> Int
+first xs idx = case xs of
+  Nil -> 200
+  Cons ok rest -> if ok then first rest (idx + 1) else idx
+
+-- | Decode a hex fixture string into Bytes.
+unhex: String -> Bytes
+unhex s = case hex-decode s of
+  Ok b -> b
+  Err _ -> bytes-new 0
+
+-- | Compare two String lists element-by-element.
+eq-strs: List String -> List String -> Bool
+eq-strs a b = case a of
+  Nil -> (case b of
+    Nil -> True
+    Cons _ _ -> False)
+  Cons x xs -> case b of
+    Nil -> False
+    Cons y ys -> x == y && eq-strs xs ys
+
+-- | Expected program header fields.
+data ExpProg
+  -- | Type, flags, off, vaddr, paddr, filesz, memsz, align.
+  | ExpProg: U32 -> U32 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> ExpProg
+
+-- | Expected section header and data fields.
+data ExpSec
+  -- | Name, type, flags, addr, off, size, file-size, link, info, addralign, entsize, hex, data-err.
+  | ExpSec: String -> U32 -> U64 -> U64 -> U64 -> U64 -> U64 -> U32 -> U32 -> U64 -> U64 -> String -> Bool -> ExpSec
+
+-- | Expected symbol entry.
+data ExpSym
+  -- | Name, info, other, section, value, size.
+  | ExpSym: String -> U8 -> U8 -> U32 -> U64 -> U64 -> ExpSym
+
+-- | Expected REL relocation entry.
+data ExpRel
+  -- | Offset, sym, type.
+  | ExpRel: U64 -> U32 -> U32 -> ExpRel
+
+-- | Expected RELA relocation entry.
+data ExpRela
+  -- | Offset, sym, type, addend.
+  | ExpRela: U64 -> U32 -> U32 -> I64 -> ExpRela
+
+-- | Check program headers list against expected entries.
+check-progs: List ElfProgHeader -> List ExpProg -> Bool
+check-progs got want = case got of
+  Nil -> (case want of
+    Nil -> True
+    Cons _ _ -> False)
+  Cons p ps -> case want of
+    Nil -> False
+    Cons w ws -> case w of
+      ExpProg t fl off va pa fs ms al ->
+        eq-u32 (elf-prog-type-code (elf-prog-type p)) t &&
+        eq-u32 (elf-prog-flags p) fl &&
+        eq-u64 (elf-prog-offset p) off &&
+        eq-u64 (elf-prog-vaddr p) va &&
+        eq-u64 (elf-prog-paddr p) pa &&
+        eq-u64 (elf-prog-filesz p) fs &&
+        eq-u64 (elf-prog-memsz p) ms &&
+        eq-u64 (elf-prog-align p) al &&
+        check-progs ps ws
+
+-- | Check sections and section data against expected entries.
+check-secs: ElfFile -> List ElfSectionHeader -> List ExpSec -> Bool
+check-secs f got want = case got of
+  Nil -> (case want of
+    Nil -> True
+    Cons _ _ -> False)
+  Cons s ss -> case want of
+    Nil -> False
+    Cons w ws -> case w of
+      ExpSec nm typ fl addr off sz fsz lnk inf al esz dhex derr ->
+        let meta-ok = (
+          elf-section-name s == nm &&
+          eq-u32 (elf-section-type-code (elf-section-type s)) typ &&
+          eq-u64 (elf-section-flags s) fl &&
+          eq-u64 (elf-section-addr s) addr &&
+          eq-u64 (elf-section-offset s) off &&
+          eq-u64 (elf-section-size s) sz &&
+          eq-u64 (elf-section-file-size s) fsz &&
+          eq-u32 (elf-section-link s) lnk &&
+          eq-u32 (elf-section-info s) inf &&
+          eq-u64 (elf-section-addralign s) al &&
+          eq-u64 (elf-section-entsize s) esz) in
+        let data-ok = (case elf-section-data f s of
+          Err _ -> derr
+          Ok bytes -> not derr && hex-encode bytes == dhex) in
+        meta-ok && data-ok && check-secs f ss ws
+
+-- | Check symbol list against expected entries.
+check-syms: List ElfSymbol -> List ExpSym -> Bool
+check-syms got want = case got of
+  Nil -> (case want of
+    Nil -> True
+    Cons _ _ -> False)
+  Cons s ss -> case want of
+    Nil -> False
+    Cons w ws -> case w of
+      ExpSym nm info other sh val sz ->
+        elf-sym-name s == nm &&
+        eq-u8 (elf-sym-info s) info &&
+        eq-u8 (elf-sym-other s) other &&
+        eq-u32 (elf-sym-section s) sh &&
+        eq-u64 (elf-sym-value s) val &&
+        eq-u64 (elf-sym-size s) sz &&
+        check-syms ss ws
+
+-- | Check REL entries.
+check-rels: List ElfRel -> List ExpRel -> Bool
+check-rels got want = case got of
+  Nil -> (case want of
+    Nil -> True
+    Cons _ _ -> False)
+  Cons r rs -> case want of
+    Nil -> False
+    Cons w ws -> case w of
+      ExpRel off sym typ ->
+        eq-u64 (elf-rel-offset r) off &&
+        eq-u32 (elf-rel-sym r) sym &&
+        eq-u32 (elf-rel-type r) typ &&
+        check-rels rs ws
+
+-- | Check RELA entries.
+check-relas: List ElfRela -> List ExpRela -> Bool
+check-relas got want = case got of
+  Nil -> (case want of
+    Nil -> True
+    Cons _ _ -> False)
+  Cons r rs -> case want of
+    Nil -> False
+    Cons w ws -> case w of
+      ExpRela off sym typ add ->
+        eq-u64 (elf-rela-offset r) off &&
+        eq-u32 (elf-rela-sym r) sym &&
+        eq-u32 (elf-rela-type r) typ &&
+        eq-i64 (elf-rela-addend r) add &&
+        check-relas rs ws
+
+-- | Extract names from imported ELF symbols.
+imp-names: List ElfImportedSymbol -> List String
+imp-names xs = case xs of
+  Nil -> Nil
+  Cons s rest -> Cons (elf-imported-name s) (imp-names rest)
+
+-- | Verify one complete ELF binary fixture.
+check-elf: String -> U8 -> U8 -> U8 -> U8 -> U8 -> U16 -> U16 -> U64 -> List ExpProg -> List ExpSec -> Bool -> List ExpSym -> Bool -> List ExpSym -> List String -> List String -> List String -> List String -> List String -> String -> List ExpRel -> String -> List ExpRela -> Bool
+check-elf hex-raw cls dat ver osabi abiver typ mach entry want-progs want-secs has-syms want-syms has-dsyms want-dsyms want-libs want-imps want-soname want-runpath want-rpath rel-sec want-rels rela-sec want-relas =
+  case elf-parse (unhex hex-raw) of
+    Err _ -> False
+    Ok f ->
+      let h = elf-file-header f in
+      let hdr-ok = (
+        eq-u8 (elf-class-code (elf-class h)) cls &&
+        eq-u8 (elf-data-code (elf-data h)) dat &&
+        eq-u8 (elf-version h) ver &&
+        eq-u8 (elf-osabi-code (elf-osabi h)) osabi &&
+        eq-u8 (elf-abi-version h) abiver &&
+        eq-u16 (elf-type-code (elf-type h)) typ &&
+        eq-u16 (elf-machine-code (elf-machine h)) mach &&
+        eq-u64 (elf-entry h) entry) in
+      let progs-ok = check-progs (elf-progs f) want-progs in
+      let secs-ok = check-secs f (elf-sections f) want-secs in
+      let syms-ok = (case elf-symbols f of
+        Err _ -> not has-syms
+        Ok ss -> has-syms && check-syms ss want-syms) in
+      let dsyms-ok = (case elf-dynamic-symbols f of
+        Err _ -> not has-dsyms
+        Ok ss -> has-dsyms && check-syms ss want-dsyms) in
+      let libs-ok = (case elf-imported-libraries f of
+        Err _ -> False
+        Ok ls -> eq-strs ls want-libs) in
+      let imps-ok = (case elf-imported-symbols f of
+        Err _ -> not has-dsyms
+        Ok isyms -> eq-strs (imp-names isyms) want-imps) in
+      let soname-ok = (case elf-dyn-string f DtSoname of
+        Err _ -> False
+        Ok vs -> eq-strs vs want-soname) in
+      let runpath-ok = (case elf-dyn-string f DtRunpath of
+        Err _ -> False
+        Ok vs -> eq-strs vs want-runpath) in
+      let rpath-ok = (case elf-dyn-string f DtRpath of
+        Err _ -> False
+        Ok vs -> eq-strs vs want-rpath) in
+      let rel-ok = (if string-byte-length rel-sec == 0 then True
+        else case elf-section f rel-sec of
+          None -> False
+          Some s -> case elf-relocations-rel f s of
+            Err _ -> False
+            Ok rs -> check-rels rs want-rels) in
+      let rela-ok = (if string-byte-length rela-sec == 0 then True
+        else case elf-section f rela-sec of
+          None -> False
+          Some s -> case elf-relocations-rela f s of
+            Err _ -> False
+            Ok rs -> check-relas rs want-relas) in
+      hdr-ok && progs-ok && secs-ok && syms-ok && dsyms-ok && libs-ok && imps-ok && soname-ok && runpath-ok && rpath-ok && rel-ok && rela-ok
+
+-- | Verify a malformed ELF binary is rejected with a non-empty error message.
+check-elf-bad: String -> Bool
+check-elf-bad hex-raw = case elf-parse (unhex hex-raw) of
+  Ok _ -> False
+  Err e -> string-byte-length (elf-error-message e) > 0
+
+-- | Verify ELF symbol info/visibility helpers.
+check-elf-helpers: Bool
+check-elf-helpers =
+  let info = elf-st-info StbGlobal SttFunc in
+  eq-u8 info 18 &&
+  eq-u8 (elf-sym-bind-code (elf-st-bind info)) 1 &&
+  eq-u8 (elf-sym-type-code (elf-st-type info)) 2 &&
+  eq-u8 (elf-sym-vis-code (elf-st-visibility 2)) 2
+
+-- | Verify elf-prog-data, elf-dyn-value, non-string elf-dyn-string refusal, and compression metadata.
+check-elf-extras: String -> Bool
+check-elf-extras hex-raw = case elf-parse (unhex hex-raw) of
+  Err _ -> False
+  Ok f ->
+    let prog-ok = (case head (elf-progs f) of
+      None -> False
+      Some p -> case elf-prog-data f p of
+        Err _ -> False
+        Ok bs -> hex-encode bs == "554889e5b82a0000005dc3") in
+    let dynval-ok = (case elf-dyn-value f DtFlags of
+      Err _ -> False
+      Ok vs -> case vs of
+        Cons v Nil -> eq-u64 v 8
+        _ -> False) in
+    let badtag-ok = (case elf-dyn-string f DtFlags of
+      Err (ElfInvalidDynTag _) -> True
+      _ -> False) in
+    let comp-ok = (case elf-section f ".rodata.z" of
+      None -> False
+      Some s -> elf-section-compressed s && eq-u32 (elf-section-compression-type s) elf-compress-zlib) in
+    let plain-ok = (case elf-section f ".text" of
+      None -> False
+      Some s -> not (elf-section-compressed s) && eq-u32 (elf-section-compression-type s) 0) in
+    prog-ok && dynval-ok && badtag-ok && comp-ok && plain-ok

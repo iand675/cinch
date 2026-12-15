@@ -173,22 +173,7 @@ fn every_guarded_row_result_occurs_once_in_linear_scoped_core() {
 }
 
 fn owned_capture_program() -> String {
-    let mut source = String::from(r#"
-import data/string
-choose: String -> Bool -> Bool -> Bool -> Bool -> Bool -> Bool -> String
-choose payload ga gb gc a b c = case (a, b, c) of
-  (True, _, _) | ga -> string-concat payload ":0"
-  (_, True, _) | gb -> string-concat payload ":1"
-  (_, _, True) | gc -> string-concat payload ":2"
-  _ -> string-concat payload ":3"
-agrees: String -> Bool -> Bool -> Bool -> Bool -> Bool -> Bool -> Bool
-agrees payload ga gb gc a b c =
-  let expected = if a && ga then string-concat payload ":0" else if b && gb then string-concat payload ":1" else if c && gc then string-concat payload ":2" else string-concat payload ":3" in
-  choose payload ga gb gc a b c == expected
-check-flags: Bool -> Bool -> Bool -> Bool
-check-flags a b c =
-  let payload = string-concat "owned" "-capture" in
-"#);
+    let mut source = String::from(common::cinch_corpus::source("pattern_matrix_shared_fallbacks", "owned_capture_program"));
     let triples: Vec<_> = (0..8).map(|bits| {
         (0..3).map(|bit| if bits & (1 << bit) != 0 { "True" } else { "False" })
             .collect::<Vec<_>>().join(" ")
@@ -212,18 +197,7 @@ fn shared_fallback_preserves_all_guard_and_column_truth_combinations_with_owned_
 
 #[test]
 fn numeric_guard_refutation_remains_available_to_later_fallback() {
-    let source = r#"
-small: (x < 5) => (x: Nat) -> Nat
-small x = x
-choose: Bool -> Bool -> Bool -> Nat -> Nat
-choose gate a b x = case (a, b) of
-  (True, _) | gate -> 10
-  (_, True) | gate -> 11
-  _ | x >= 5 -> 12
-  _ -> small x
-main: Int
-main = if choose False True True 3 == 3 && choose False True False 7 == 12 && choose False False True 4 == 4 && choose False False False 8 == 12 && choose True True True 9 == 10 && choose True False True 9 == 11 && choose True False False 2 == 2 then 0 else 1
-"#;
+    let source = common::cinch_corpus::source("pattern_matrix_shared_fallbacks", "numeric_guard_refutation_remains_available_to_later_fallback");
     // Evidence-bearing guards may conservatively retain the old path. This
     // tests their consumer, not whether an ineligible path acquired a join.
     assert_eq!(run_source(source).expect("numeric false facts reach the actual fallback obligation"), 0);
@@ -231,14 +205,7 @@ main = if choose False True True 3 == 3 && choose False True False 7 == 12 && ch
 
 #[test]
 fn shared_suffix_cannot_export_an_earlier_rows_pattern_alias() {
-    let source = r#"
-choose: Bool -> Bool -> Bool -> Bool -> Int
-choose gate a b c = case (a, b, c) of
-  (True, rowOnlyPatternAlias, _) | gate -> if rowOnlyPatternAlias then 0 else 1
-  (_, True, _) | gate -> 2
-  (_, _, True) -> if rowOnlyPatternAlias then 3 else 4
-  _ -> 5
-"#;
+    let source = common::cinch_corpus::source("pattern_matrix_shared_fallbacks", "shared_suffix_cannot_export_an_earlier_rows_pattern_alias");
     let error = check_sources(source, "<shared-fallback-alias>")
         .expect_err("a shared later suffix has no earlier row's alias in scope");
     assert!(error.contains("unknown name rowOnlyPatternAlias"),
@@ -247,24 +214,10 @@ choose gate a b c = case (a, b, c) of
 
 #[test]
 fn shared_suffix_does_not_launder_linear_capture_use_counts() {
-    let valid = r#"
-choose: Bool -> Bool -> Bool -> Bool -> Nat %1 -> Nat
-choose gate a b c value = case (a, b, c) of
-  (True, _, _) | gate -> value
-  (_, True, _) | gate -> value
-  (_, _, True) -> value
-  _ -> value
-"#;
+    let valid = common::cinch_corpus::source("pattern_matrix_shared_fallbacks", "shared_suffix_does_not_launder_linear_capture_use_counts");
     check_sources(valid, "<shared-fallback-linear>")
         .expect("exclusive incoming edges may each transfer the owned value once");
-    let invalid = r#"
-choose: Bool -> Bool -> Bool -> Bool -> Nat %1 -> Nat
-choose gate a b c value = case (a, b, c) of
-  (True, _, _) | gate -> value
-  (_, True, _) | gate -> value
-  (_, _, True) -> value + value
-  _ -> value
-"#;
+    let invalid = common::cinch_corpus::source("pattern_matrix_shared_fallbacks", "shared_suffix_does_not_launder_linear_capture_use_counts_2");
     let error = check_sources(invalid, "<shared-fallback-linear-duplicate>")
         .expect_err("the shared suffix still consumes its captured linear value twice");
     assert!(error.contains("multiplicity %1") && error.contains("1 to 2 time"),
@@ -273,37 +226,9 @@ choose gate a b c value = case (a, b, c) of
 
 #[test]
 fn effectful_suffix_preserves_old_scrutinee_but_invalidates_mutable_evidence() {
-    let snapshot = r#"
-write-false: forall r. Mut r Nat -> Bool
-write-false cell = let written = refSet cell 9 in False
-choose: forall r. Mut r Nat -> Bool -> Bool -> Bool -> Bool -> Int
-choose cell gate a b c = case (a, b, c, copyOut cell) of
-  (True, _, _, _) | gate -> 0
-  (_, True, _, _) | gate -> 1
-  (_, _, True, _) | write-false cell -> 2
-  (_, _, _, 0) -> 3
-  _ -> 4
-exercise: forall r. Mut r Nat -> Int
-exercise cell = let result = choose cell False True True True in if result == 3 && copyOut cell == 9 then 0 else 1
-main: Int
-main = exercise (mutBorrow 0)
-"#;
+    let snapshot = common::cinch_corpus::source("pattern_matrix_shared_fallbacks", "effectful_suffix_preserves_old_scrutinee_but_invalidates_mutable_evidence");
     assert_eq!(run_source(snapshot).expect("the shared suffix matches the strict pre-guard snapshot"), 0);
-    let stale = r#"
-small: (x < 5) => (x: Nat) -> Nat
-small x = x
-write-false: forall r. Mut r Nat -> Bool
-write-false cell = let written = refSet cell 9 in False
-choose: forall r. Mut r Nat -> Bool -> Bool -> Bool -> Bool -> Nat
-choose cell gate a b c =
-  if copyOut cell < 5 then
-    (case (a, b, c) of
-      (True, _, _) | gate -> 0
-      (_, True, _) | gate -> 1
-      (_, _, True) | write-false cell -> 2
-      _ -> small (copyOut cell))
-  else 0
-"#;
+    let stale = common::cinch_corpus::source("pattern_matrix_shared_fallbacks", "effectful_suffix_preserves_old_scrutinee_but_invalidates_mutable_evidence_2");
     let error = check_sources(stale, "<shared-fallback-stale>")
         .expect_err("sharing cannot resurrect evidence invalidated by a guard write");
     assert!(error.contains("stale evidence") && error.contains("invalidated by the write"),
@@ -363,16 +288,6 @@ fn unguarded_prefix_cannot_hide_a_later_explicit_invalid_pattern() {
 
 #[test]
 fn actual_package_body_scope_keeps_owned_fallback_captures_alive() {
-    let source = format!("{}\n{}", include_str!("../../compiler/cinch/body-scope.cinch"), r#"
-import data/string (string-concat)
-main: Int
-main =
-  let first = string-concat "first" "-owned" in
-  let scope = body-scope-from-list [first, "second", "third", "fourth"] in
-  case (body-slot 0 scope, body-slot 1 scope, body-slot 2 scope, body-slot 3 scope, body-slot 4 scope) of
-    (Some a, Some b, Some c, Some d, None) ->
-      if a == first && b == "second" && c == "third" && d == "fourth" then 0 else 1
-    other -> 2
-"#);
+    let source = format!("{}\n{}", include_str!("../../compiler/cinch/body-scope.cinch"), common::cinch_corpus::source("pattern_matrix_shared_fallbacks", "actual_package_body_scope_keeps_owned_fallback_captures_alive"));
     assert_eq!(run_source(&source).expect("actual package lexical scope reader with owned captures"), 0);
 }

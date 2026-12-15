@@ -1,0 +1,28 @@
+
+  bad-read: forall r. U64 -> [IO r] (Result StreamError Bytes, ByteReader r)
+  bad-read count = case checked-u64-to-i64 count of
+    Some c -> if 0 <= c then (Ok (bytes-new (nat-from-i64 c + 1)), reader-from-string "") else (Ok (bytes-new 1), reader-from-string "")
+    None -> (Ok (bytes-new 1), reader-from-string "")
+  bad-write: forall r. Bytes -> [IO r] (Result StreamError U64, ByteWriter r)
+  bad-write b = (Ok (wrapping-add-u64 (wrapping-i64-to-u64 (bytes-len-i64 b)) 1), writer-discard)
+  stopped: forall r. Bytes -> [IO r] (Result StreamError U64, ByteWriter r)
+  stopped b = (Ok 0, writer-discard)
+
+  main: [IO r] Int
+  main unit = case stream-read (stream-reader bad-read) 2 of
+      (Err (StreamInvalidCount wanted actual), _) ->
+        if wanted /= 2 || actual /= 3 then 1 else
+        case stream-write (stream-writer bad-write) (string-to-bytes "abc") of
+          (Err (StreamInvalidCount _ _), _) ->
+            case stream-write-all (stream-writer stopped) (string-to-bytes "abc") of
+              (Err (StreamShortWrite expected got), _) ->
+                if expected /= 3 || got /= 0 then 2 else
+                case stream-copy 0 (reader-from-string "abc") writer-discard of
+                  (Err StreamInvalidChunkSize, _) ->
+                    case stream-read-at-least (reader-from-string "abc") 4 3 of
+                      (Err (StreamInvalidCount _ _), _) -> 0
+                      _ -> 3
+                  _ -> 4
+              _ -> 5
+          _ -> 6
+      _ -> 7

@@ -1,0 +1,6 @@
+-- expect: refuse "region" "exclusive"
+use2: forall region. Mut region Nat -> Ref region Nat -> Nat
+use2 a b = copyOut b
+
+main: Int
+main = 0

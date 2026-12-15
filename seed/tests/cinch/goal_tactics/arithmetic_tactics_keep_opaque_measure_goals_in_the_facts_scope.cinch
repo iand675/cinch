@@ -1,0 +1,3 @@
+
+  safe: (name: String) -> (i: Nat) -> Option (Fin (string-length name))
+  safe name i = if {{fact}} then Some (Fin i (Proof.search "{{plan}}")) else None

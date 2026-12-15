@@ -1,0 +1,32 @@
+signature Scorer a
+  score-val: a -> I64 -> I64
+data S1
+  | MkS1: I64 -> S1
+data S2
+  | MkS2: I64 -> S2
+data S3
+  | MkS3: I64 -> S3
+instance Scorer_S1: Scorer S1
+  score-val s x = case s of
+    MkS1 k -> wrapping-add-i64 x k
+instance Scorer_S2: Scorer S2
+  score-val s x = case s of
+    MkS2 k -> wrapping-add-i64 x (wrapping-mul-i64 k 2)
+instance Scorer_S3: Scorer S3
+  score-val s x = case s of
+    MkS3 k -> wrapping-add-i64 x (wrapping-add-i64 k 5)
+data List a
+  | Nil: List a
+  | Cons: a -> List a -> List a
+build-multi: I64 -> List (I64 -> I64)
+build-multi n =
+  if n == 0 then Nil
+  else if n == 1 then Cons (score-val (MkS1 10)) (build-multi 0)
+  else if n == 2 then Cons (score-val (MkS2 6)) (build-multi 1)
+  else Cons (score-val (MkS3 15)) (build-multi 2)
+apply-all: List (I64 -> I64) -> I64 -> I64
+apply-all fs acc = case fs of
+  Nil -> acc
+  Cons f rest -> apply-all rest (f acc)
+main: Int
+main = int-from-i64 (apply-all (build-multi 3) 0)

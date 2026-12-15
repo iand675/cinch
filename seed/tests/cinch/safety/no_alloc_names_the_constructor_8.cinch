@@ -1,0 +1,16 @@
+
+#[no-alloc]
+greet: String
+greet = "hello"
+
+#[no-alloc]
+stage echo: Nat -> Nat
+stage echo n = strNat "42"
+
+generate do
+  emit (quoteDecls where
+    answer: Nat
+    answer = $(quoteNat (echo 1)))
+
+main: Int
+main = nat-to-int answer

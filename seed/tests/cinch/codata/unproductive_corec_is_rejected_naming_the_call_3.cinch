@@ -1,0 +1,7 @@
+
+{{STREAM}}
+  corec worse: Int -> Stream Int
+  corec worse n = worse (n + 1)
+
+  main: Int
+  main = 0

@@ -1,0 +1,12 @@
+
+prim probe: U32 -> U32
+  unsafe asm {
+    windowsmarker
+  } when os windows
+  unsafe asm {
+    portablemarker
+  } when not (os windows)
+
+main: Int
+main =
+  if probe 3 == 0 then 0 else 0

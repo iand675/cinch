@@ -1,0 +1,6 @@
+
+is-empty: forall a. List a -> Bool
+is-empty xs = case xs of Nil -> True; Cons first rest -> False
+main: Int
+main = let empty = [] in
+  if is-empty (empty: List Nat) && is-empty (empty: List Bool) then 0 else 1

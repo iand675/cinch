@@ -1,0 +1,6 @@
+#[profile("jpl")]
+  proof hole: (x: Nat) -> x > 0
+  hole x = by todo "not allowed in flight code"
+
+  main: Int
+  main = 0

@@ -1,0 +1,117 @@
+
+import data/bool
+import data/machine
+import data/option
+import engine/security/dos
+import engine/types
+
+main: [IO, MVar] Int
+main =
+  let pd = dos-policy-default () in
+  let ps = dos-policy-strict () in
+  let pp = dos-policy-permissive () in
+  -- Verify exact documented default & strict thresholds
+  let ok-def = (eq-u64 pd.pol-header-timeout-ns 10000000000
+    && eq-u64 pd.pol-header-grace-ns 2000000000
+    && eq-u32 pd.pol-min-header-rate-bps 256
+    && eq-u32 pd.pol-max-header-bytes 16384
+    && eq-u32 pd.pol-max-header-count 64
+    && eq-u32 pd.pol-max-request-line-bytes 8192
+    && eq-u64 pd.pol-body-timeout-ns 30000000000
+    && eq-u32 pd.pol-min-body-rate-bps 1024
+    && eq-u64 pd.pol-max-body-bytes 10485760
+    && eq-u64 pd.pol-write-timeout-ns 15000000000
+    && eq-u32 pd.pol-min-write-rate-bps 1024
+    && eq-u64 pd.pol-max-zero-window-ns 5000000000
+    && eq-u64 pd.pol-idle-keepalive-timeout-ns 60000000000
+    && eq-u32 pd.pol-max-requests-per-conn 10000
+    && eq-u32 pd.pol-max-conns-per-core 8192
+    && eq-u32 pd.pol-max-conns-per-ip 256
+    && eq-u32 pd.pol-per-ip-conn-rate-per-sec 100
+    && eq-u32 pd.pol-per-ip-conn-burst 200
+    && eq-u32 pd.pol-per-ip-req-rate-per-sec 1000
+    && eq-u32 pd.pol-per-ip-req-burst 2000
+    && eq-u32 pd.pol-h2-max-resets-per-sec 50
+    && eq-u32 pd.pol-h2-reset-burst 100
+    && eq-u32 pd.pol-h2-max-continuations 16
+    && eq-u32 pd.pol-h2-max-ctrl-frames-per-sec 200
+    && eq-u32 pd.pol-h2-max-empty-frames 8
+    && eq-u32 pd.pol-h2-max-concurrent-streams 128
+    && eq-u32 pd.pol-max-decompressed-header-bytes 32768
+    && eq-u32 pd.pol-quic-retry-threshold-pct 50
+    && eq-u32 pd.pol-quic-max-handshakes-in-flight 512
+    && eq-u32 pd.pol-ws-max-frame-bytes 65536
+    && eq-u32 pd.pol-ws-max-message-bytes 1048576
+    && eq-u32 pd.pol-ws-max-fragments 64
+    && eq-u32 pd.pol-shed-load-threshold-pct 90) in
+  let ok-strict = (eq-u64 ps.pol-header-timeout-ns 3000000000
+    && eq-u64 ps.pol-header-grace-ns 1000000000
+    && eq-u32 ps.pol-min-header-rate-bps 1024
+    && eq-u32 ps.pol-max-header-bytes 8192
+    && eq-u32 ps.pol-max-header-count 32
+    && eq-u32 ps.pol-max-request-line-bytes 4096
+    && eq-u64 ps.pol-body-timeout-ns 10000000000
+    && eq-u32 ps.pol-min-body-rate-bps 4096
+    && eq-u64 ps.pol-max-body-bytes 1048576
+    && eq-u64 ps.pol-write-timeout-ns 5000000000
+    && eq-u32 ps.pol-min-write-rate-bps 4096
+    && eq-u64 ps.pol-max-zero-window-ns 2000000000
+    && eq-u64 ps.pol-idle-keepalive-timeout-ns 15000000000
+    && eq-u32 ps.pol-max-requests-per-conn 1000
+    && eq-u32 ps.pol-max-conns-per-core 2048
+    && eq-u32 ps.pol-max-conns-per-ip 32
+    && eq-u32 ps.pol-per-ip-conn-rate-per-sec 20
+    && eq-u32 ps.pol-per-ip-conn-burst 40
+    && eq-u32 ps.pol-per-ip-req-rate-per-sec 100
+    && eq-u32 ps.pol-per-ip-req-burst 200
+    && eq-u32 ps.pol-h2-max-resets-per-sec 10
+    && eq-u32 ps.pol-h2-reset-burst 20
+    && eq-u32 ps.pol-h2-max-continuations 6
+    && eq-u32 ps.pol-h2-max-ctrl-frames-per-sec 60
+    && eq-u32 ps.pol-h2-max-empty-frames 3
+    && eq-u32 ps.pol-h2-max-concurrent-streams 64
+    && eq-u32 ps.pol-max-decompressed-header-bytes 16384
+    && eq-u32 ps.pol-quic-retry-threshold-pct 20
+    && eq-u32 ps.pol-quic-max-handshakes-in-flight 128
+    && eq-u32 ps.pol-ws-max-frame-bytes 16384
+    && eq-u32 ps.pol-ws-max-message-bytes 262144
+    && eq-u32 ps.pol-ws-max-fragments 16
+    && eq-u32 ps.pol-shed-load-threshold-pct 80) in
+  let ok-perm = (gt-u64 pp.pol-header-timeout-ns pd.pol-header-timeout-ns
+    && gt-u32 pp.pol-max-conns-per-core pd.pol-max-conns-per-core) in
+  -- Verify ConnDosState exact 96B stride & DMA round-trip
+  let slab = engine-dma-alloc 4096 4096 in
+  let cds-addr = wrapping-u64-to-i64 slab in
+  let ip = dos-ip-v4 0xC0A8010A in
+  let _init = conn-dos-init-dma cds-addr ps ip 999000000 in
+  let loaded = conn-dos-load-dma cds-addr in
+  let ok-cds = (eq-u32 conn-dos-state-stride 96
+    && eq-u64 loaded.cds-ip-hi ip.ip-hi
+    && eq-u64 loaded.cds-ip-lo ip.ip-lo
+    && eq-u64 loaded.cds-phase-start-ns 999000000
+    && eq-u32 loaded.cds-reset-tokens 20
+    && eq-u32 loaded.cds-ctrl-tokens 60
+    && eq-u8 loaded.cds-phase phase-reading-head
+    && eq-u8 loaded.cds-active 1) in
+  -- Verify DosGuard policy DMA round-trip
+  case dos-guard-new ps 256 of
+    None ->
+      let _f = engine-dma-free slab 4096 in
+      10
+    Some g ->
+      let got-pol = dos-guard-policy g in
+      let tel = dos-telemetry-snapshot g in
+      let ok-guard = (dos-guard-valid g
+        && eq-u32 (dos-guard-table-cap g) 256
+        && eq-u64 got-pol.pol-header-timeout-ns 3000000000
+        && eq-u32 got-pol.pol-shed-load-threshold-pct 80
+        && eq-u64 tel.tel-slowloris 0
+        && eq-u64 tel.tel-ip-evictions 0) in
+      let _dg = dos-guard-destroy g in
+      let _f = engine-dma-free slab 4096 in
+      if not ok-def then 1
+      else if not ok-strict then 2
+      else if not ok-perm then 3
+      else if not ok-cds then 4
+      else if not ok-guard then 5
+      else 0

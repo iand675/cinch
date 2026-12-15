@@ -1,0 +1,11 @@
+  data Wide a
+{{_p0}}  data Token where
+    Token: Int -> Token
+  recover: forall a. a -> Wide a -> a
+  recover fallback wide = case wide of
+    C64 value -> value
+    C69 value -> value
+    _ -> fallback
+  main: Int
+  main = case recover (Token 0) (C69 (Token 18446744073709551616)) of
+    Token n -> if recover False (C64 True) && recover 0 (C69 9223372036854775808) == 9223372036854775808 && n == 18446744073709551616 then 143 else 1

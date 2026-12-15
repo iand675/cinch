@@ -1,0 +1,8 @@
+
+prim bad: U32 -> U32
+  unsafe llvm {
+    ret i32 %0
+  } uses (takes: Bytes -> U32)
+
+main: Int
+main = 0

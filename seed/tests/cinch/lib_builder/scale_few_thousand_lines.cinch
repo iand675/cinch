@@ -1,0 +1,20 @@
+  c1: Int
+  c1 = if builder-chunks scale-builder == 3000 then 0 else 1
+
+  c2: Int
+  c2 = if builder-size scale-builder == u64-of-nat (scale-total 3000) then 0 else 2
+
+  c3: Int
+  c3 = if string-byte-length (builder-run scale-builder) == scale-total 3000 then 0 else 4
+
+  c4: Int
+  c4 = if string-length (builder-run scale-builder) == scale-total 3000 then 0 else 8
+
+  c5: Int
+  c5 = if newline-count (builder-run scale-builder) == 3000 then 0 else 16
+
+  c6: Int
+  c6 = if prefix-eq (builder-run scale-builder) "line-1\n" 7 then 0 else 32
+
+  main: Int
+  main = c1 + c2 + c3 + c4 + c5 + c6

@@ -1,0 +1,30 @@
+
+  proof tls-hkdf-label-out-from-encoded:
+    (bytes-len label1 <= 255, bytes-len context1 <= 255,
+           bytes-len label2 <= 255, bytes-len context2 <= 255) =>
+    (out1: U16) -> (label1: Bytes) -> (context1: Bytes) ->
+    (out2: U16) -> (label2: Bytes) -> (context2: Bytes) ->
+    (h: Eq (bytes-compare (tls-hkdf-label-encode out1 label1 context1)
+                           (tls-hkdf-label-encode out2 label2 context2)) 0) ->
+    Eq out1 out2
+  tls-hkdf-label-out-from-encoded out1 label1 context1 out2 label2 context2 h = by simp
+
+  proof tls-hkdf-label-content-from-encoded:
+    (bytes-len label1 <= 255, bytes-len context1 <= 255,
+           bytes-len label2 <= 255, bytes-len context2 <= 255) =>
+    (out1: U16) -> (label1: Bytes) -> (context1: Bytes) ->
+    (out2: U16) -> (label2: Bytes) -> (context2: Bytes) ->
+    (h: Eq (bytes-compare (tls-hkdf-label-encode out1 label1 context1)
+                           (tls-hkdf-label-encode out2 label2 context2)) 0) ->
+    Eq (bytes-compare label1 label2) 0
+  tls-hkdf-label-content-from-encoded out1 label1 context1 out2 label2 context2 h = by simp
+
+  proof tls-hkdf-label-context-from-encoded:
+    (bytes-len label1 <= 255, bytes-len context1 <= 255,
+           bytes-len label2 <= 255, bytes-len context2 <= 255) =>
+    (out1: U16) -> (label1: Bytes) -> (context1: Bytes) ->
+    (out2: U16) -> (label2: Bytes) -> (context2: Bytes) ->
+    (h: Eq (bytes-compare (tls-hkdf-label-encode out1 label1 context1)
+                           (tls-hkdf-label-encode out2 label2 context2)) 0) ->
+    Eq (bytes-compare context1 context2) 0
+  tls-hkdf-label-context-from-encoded out1 label1 context1 out2 label2 context2 h = by simp

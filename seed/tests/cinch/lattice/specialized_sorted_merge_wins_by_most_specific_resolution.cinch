@@ -1,0 +1,14 @@
+
+  import algebra/semigroup
+  import data/sorted
+
+{{GENERIC_TRANSFER}}
+
+  main: Int
+  main = case to-sorted (Cons 1 (Cons 2 Nil)) of
+    None -> 1
+    Some a -> case to-sorted (Cons 0 (Cons 3 Nil)) of
+      None -> 2
+      Some b -> case to-sorted (unrefine (a <> b)) of
+        None -> 3
+        Some _ -> 0

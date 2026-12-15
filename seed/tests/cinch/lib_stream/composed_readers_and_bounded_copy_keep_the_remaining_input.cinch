@@ -1,0 +1,22 @@
+
+  equals: Bytes -> String -> Bool
+  equals b text = eq-i64 (bytes-compare b (string-to-bytes text)) 0
+
+  main: [IO r] Int
+  main = let joined = reader-concat (Cons (reader-from-string "") (Cons (reader-from-string "ab") (Cons (reader-from-string "cdef") Nil))) in
+    case stream-copy-n 2 3 joined writer-buffer of
+      (Ok count, (after, sink)) ->
+        if count /= 3 then 1 else
+        case writer-bytes sink of
+          None -> 2
+          Some prefix -> if not (equals prefix "abc") then 3 else
+            case stream-read-all 2 after of
+              (Ok suffix, _) -> if not (equals suffix "def") then 4 else
+                case stream-read-all 2 (reader-limit 3 (reader-from-string "hello")) of
+                  (Ok limited, _) -> if not (equals limited "hel") then 5 else
+                    case stream-read-at-least (reader-from-string "abcde") 2 4 of
+                      (Ok minimum, _) -> if equals minimum "abcd" then 0 else 6
+                      _ -> 7
+                  _ -> 8
+              _ -> 9
+      _ -> 10

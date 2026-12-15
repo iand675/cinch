@@ -1,0 +1,4 @@
+  main: Int
+  main = let top = (340282366920938463463374607431768211455: U128) in
+    let half = (170141183460469231731687303715884105728: U128) in
+    if equal-u (plus-u top 1) 0 && equal-u (minus-u 0 1) top && equal-u (plus-u half half) 0 && equal-u (minus-u half 1) 170141183460469231731687303715884105727 then 202 else 1

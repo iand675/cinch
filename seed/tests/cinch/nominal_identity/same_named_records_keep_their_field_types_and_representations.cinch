@@ -1,0 +1,21 @@
+module A
+  data Token = {
+    n: Int,
+  }
+  make: Int -> Token
+  make n = Token { n = n }
+  read: Token -> Int
+  read token = token.n
+module B
+  data Token = {
+    n: Bool,
+  }
+  make: Bool -> Token
+  make n = Token { n = n }
+  read: Token -> Bool
+  read token = token.n
+module main
+  import A (make as makeA, read as readA)
+  import B (make as makeB, read as readB)
+  main: Int
+  main = if readA (makeA 42) == 42 && readB (makeB True) then 0 else 1

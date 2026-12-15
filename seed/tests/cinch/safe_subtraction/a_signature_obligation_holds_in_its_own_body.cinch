@@ -1,0 +1,6 @@
+-- expect: run 0
+unwind: (1 <= depth) => (depth: Nat) -> Nat -> Nat
+unwind depth acc = if depth == 1 then acc else unwind (depth - 1) (acc + 1)
+
+main: Int
+main = if unwind 4 0 == 3 && unwind 1 7 == 7 then 0 else 1

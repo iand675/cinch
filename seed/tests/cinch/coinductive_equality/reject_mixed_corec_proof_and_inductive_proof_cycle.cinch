@@ -1,0 +1,14 @@
+
+{{STREAM_PRELUDE}}
+
+  corec proof a: (xs: Stream Nat) -> Bisim xs xs
+  corec proof a xs = Bisim {
+    head = refl,
+    tail = delay (\() -> b (force xs.tail))
+  }
+
+  proof b: (xs: Stream Nat) -> Bisim xs xs
+  b xs = a xs
+
+  main: Int
+  main = 0

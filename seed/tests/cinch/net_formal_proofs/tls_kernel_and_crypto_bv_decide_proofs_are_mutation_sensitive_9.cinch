@@ -1,0 +1,18 @@
+
+import data/machine
+
+bad-hkdf-header: U16 -> U8 -> U8 -> U32
+bad-hkdf-header out-len label-len ctx-len =
+  bit-or-u32
+    (wrapping-shl-u32 (u16-to-u32 out-len) 16)
+    (bit-or-u32 (wrapping-shl-u32 (u8-to-u32 label-len) 4) (u8-to-u32 ctx-len))
+
+proof bad-hkdf-inj:
+  (l1: U16) -> (n1: U8) -> (c1: U8) ->
+  (l2: U16) -> (n2: U8) -> (c2: U8) ->
+  (h: Eq (bad-hkdf-header l1 n1 c1) (bad-hkdf-header l2 n2 c2)) ->
+  Eq l1 l2 && Eq n1 n2 && Eq c1 c2
+bad-hkdf-inj l1 n1 c1 l2 n2 c2 h = by bv_decide
+
+main: Int
+main = 0

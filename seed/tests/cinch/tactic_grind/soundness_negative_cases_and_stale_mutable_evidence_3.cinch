@@ -1,0 +1,3 @@
+{{HELPERS}}
+  proof bad-split-one-branch: (a: Nat) -> (b: Nat) -> (c: Nat) -> (h: a == b || a == c) -> (h1: f b == 10) -> f a == 10
+  bad-split-one-branch a b c h h1 = by grind

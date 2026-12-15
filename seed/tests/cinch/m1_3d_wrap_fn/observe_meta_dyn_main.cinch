@@ -1,0 +1,24 @@
+
+import meta/compiler (wrap)
+import relation/eq ((==))
+
+foreign import ccall "wrap_probe_enter" probe-enter: Unit -> [IO r] I64
+
+hit: Unit -> [IO r] Unit
+hit u = case probe-enter () of
+  0 -> ()
+  _ -> ()
+
+observe-span: MetaDyn -> [IO r] Unit
+observe-span m = case m of
+  DynString name -> if name == "GET /users/:id" then hit () else ()
+  _ -> ()
+
+compute: Int -> [IO r] Int
+compute x = x
+
+meta rule instrument-compute = do
+  insert compiler/WrapFn (wrap/observe 'Main/compute 'Main/observe-span |> wrap/meta (DynString "GET /users/:id"))
+
+main: Unit -> [IO r] Int
+main u = compute 41

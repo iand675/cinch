@@ -1,0 +1,59 @@
+import data/core
+import data/array
+import data/array/packed
+import data/array/compute
+import data/device
+import data/machine
+import data/result
+import data/nat
+
+ignore: forall a. a -> Unit
+ignore _ = ()
+
+run-dot: DeviceBackend -> Result DeviceError F32
+run-dot backend =
+  let xs = array-from-f32s [1, 2, 3, 4, 5, 6, 7, 8]
+      ys = array-from-f32s [2, 2, 2, 2, 2, 2, 2, 2]
+  in case device-open backend of
+    Err e -> Err e
+    Ok dev ->
+      case device-upload dev xs of
+        Err e ->
+          let _ = ignore (device-close dev)
+          in Err e
+        Ok ba ->
+          case device-upload dev ys of
+            Err e ->
+              let _ = ignore (device-buffer-free ba)
+                  _ = ignore (device-close dev)
+              in Err e
+            Ok bb ->
+              let res = device-dot-f32 dev ba bb 8 FloatExactTree
+                  _ = ignore (device-buffer-free ba)
+                  _ = ignore (device-buffer-free bb)
+                  _ = ignore (device-close dev)
+              in res
+
+expect72: Result DeviceError F32 -> Bool
+expect72 r = case r of
+  Ok v -> saturating-f32-to-i64 v == 72
+  Err _ -> False
+
+expect-no-hw: Result DeviceError Device -> Bool
+expect-no-hw r = case r of
+  Err DeviceNoHardware -> True
+  Err _ -> False
+  Ok d -> let _ = ignore (device-close d) in False
+
+main: Int
+main =
+  let ok-seq = expect72 (run-dot BackendSeq)
+      ok-cpu = expect72 (run-dot BackendCpu)
+      ok-ispc = expect72 (run-dot BackendIspc)
+      ok-ocl = expect72 (run-dot BackendOpenClRequired)
+      ok-mtl = expect72 (run-dot BackendMetalRequired)
+      no-cuda = expect-no-hw (device-open-cuda-required ())
+      no-hip = expect-no-hw (device-open-hip-required ())
+      ok-wgpu-fb = expect72 (run-dot BackendWebGpu)
+      no-wgpu = expect-no-hw (device-open-webgpu-required ())
+  in if ok-seq && ok-cpu && ok-ispc && ok-ocl && ok-mtl && no-cuda && no-hip && ok-wgpu-fb && no-wgpu then 0 else 1

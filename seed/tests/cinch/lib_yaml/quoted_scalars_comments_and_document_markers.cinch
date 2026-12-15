@@ -1,0 +1,10 @@
+
+  main: Int
+  main =
+    let src = "---\n# a leading comment\nsingle: 'it''s here'\ndouble: \"line\\nbreak\"\nplain: hello world  # trailing comment\nempty: ''\n...\n" in
+    let r = yaml-parse src in
+    let c1 = if field-is "single" (JStr "it's here") r then 0 else 1 in
+    let c2 = if field-is "double" (JStr "line\nbreak") r then 0 else 2 in
+    let c3 = if field-is "plain" (JStr "hello world") r then 0 else 4 in
+    let c4 = if field-is "empty" (JStr "") r then 0 else 8 in
+    c1 + c2 + c3 + c4

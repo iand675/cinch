@@ -20,7 +20,7 @@ fn run_batch(rows: &[String]) {
         ("data/bytes/word.cinch", include_str!("../prelude/data/bytes/word.cinch")),
         ("text/hex.cinch", include_str!("../prelude/text/hex.cinch")),
         ("text/binary.cinch", include_str!("../prelude/text/binary.cinch")),
-        ("Main.cinch", &format!("{HELPERS}\n  -- | Every row in this batch.\n  main: Int\n  main = first [{}] 0\n", rows.join(",\n    "))),
+        ("Main.cinch", &format!("{HELPERS}\n  -- | Every row in this batch.\n  main: Int\n  main = first [{}] 0\n", rows.join(",\n    "), HELPERS = helpers_src())),
     ]);
     assert_eq!(common::run(&dir, "Main.cinch"), 200, "the exit status is the first failing row index in the batch; 200 means every row passed");
     common::cleanup(&dir);
@@ -126,98 +126,6 @@ fn p384_declarations_have_canonical_documentation() {
 }
 
 /// Checked consumer helpers.
-const HELPERS: &str = r#"-- | Reference P-384 consumers.
-import crypto/p384
-import crypto/ecdsa
-import data/bytes
-import data/bytes/build
-import data/list
-import data/nat
-import data/result
-import data/string
-import text/hex
-
--- | Decode bytes from hex.
-b: String -> Bytes
-b text = case hex-decode text of Ok v -> v; Err e -> bytes-new 0
-
--- | Flip the low bit of byte idx in a fresh copy of src.
-flip-byte: Bytes -> Nat -> Bytes
-flip-byte src idx =
-  let n = bytes-len src in
-  let out = bytes-new n in
-  let copied = bytes-copy-range out src 0 0 n in
-  if idx < n then
-    let cur = bytes-get out idx in
-    let next = if cur < 128 then cur + 128 else cur - 128 in
-    if next < 256 then let w = bytes-set out idx next in out else out
-  else out
-
--- | Check key derivation, uncompressed & compressed encoding, and compressed decompression roundtrip.
-check-key: String -> String -> String -> Bool
-check-key d-hex pub-hex comp-hex =
-  case p384-private-key (b d-hex) of
-    Err e -> False
-    Ok sk ->
-      let pk = p384-public-key-of sk in
-      let pub-ok = hex-encode (p384-public-key-bytes pk) == pub-hex in
-      let comp-ok = hex-encode (p384-public-key-compressed pk) == comp-hex in
-      let round-uncomp = case p384-public-key (b pub-hex) of Ok pk2 -> p384-public-key-bytes pk2 == p384-public-key-bytes pk; Err e -> False in
-      let round-comp = case p384-public-key (b comp-hex) of Ok pk3 -> p384-public-key-bytes pk3 == p384-public-key-bytes pk; Err e -> False in
-      pub-ok && comp-ok && round-uncomp && round-comp
-
--- | Check P-384 ECDH agreement.
-check-ecdh: String -> String -> String -> Bool
-check-ecdh d-hex peer-hex ss-hex =
-  case p384-private-key (b d-hex) of
-    Err e -> False
-    Ok sk -> case p384-public-key (b peer-hex) of
-      Err e -> False
-      Ok peer -> case p384-ecdh sk peer of
-        Err e -> False
-        Ok ss -> hex-encode ss == ss-hex
-
--- | Check deterministic RFC 6979 signing, hedged signing, DER roundtrip, Go 1.24 DER verification, and tamper rejection.
-check-ecdsa: String -> String -> String -> String -> String -> Bool
-check-ecdsa d-hex pub-hex dig-hex rfc6979-hex go-der-hex =
-  case (p384-private-key (b d-hex), p384-public-key (b pub-hex)) of
-    (Ok sk, Ok pk) ->
-      let dig = b dig-hex in
-      let det-ok = (case ecdsa-p384-sign sk dig of
-        Err e -> False
-        Ok rs -> hex-encode rs == rfc6979-hex && ecdsa-p384-verify pk dig rs && not (ecdsa-p384-verify pk (flip-byte dig 0) rs) && not (ecdsa-p384-verify pk dig (flip-byte rs 0))) in
-      let der-ok = (case ecdsa-p384-sign-der sk dig of
-        Err e -> False
-        Ok der -> ecdsa-p384-verify-der pk dig der && not (ecdsa-p384-verify-der pk (flip-byte dig 47) der)) in
-      let hedged-ok = (case ecdsa-p384-sign-der-hedged sk dig (b "0102030405060708") of
-        Err e -> False
-        Ok hder -> ecdsa-p384-verify-der pk dig hder) in
-      let go-ok = ecdsa-p384-verify-der pk dig (b go-der-hex) && not (ecdsa-p384-verify-der pk (flip-byte dig 10) (b go-der-hex)) in
-      det-ok && der-ok && hedged-ok && go-ok
-    other -> False
-
--- | Check rejection of zero/overflow keys, off-curve points, and malformed inputs.
-check-errors: Unit -> Bool
-check-errors unit =
-  let zero-sk = (case p384-private-key (bytes-new 48) of Err P384InvalidPrivateKey -> True; other -> False) in
-  let short-sk = (case p384-private-key (bytes-new 47) of Err P384InvalidPrivateKey -> True; other -> False) in
-  let max-sk = (case p384-private-key (bytes-repeat 48 (bytes-from-u8s [255])) of Err P384InvalidPrivateKey -> True; other -> False) in
-  let bad-pt = (let buf = bytes-new 97 in let w = bytes-set buf 0 4 in case p384-public-key buf of Err P384InvalidPublicKey -> True; other -> False) in
-  let pt-add-ok = (case p384-scalar (let buf = bytes-new 48 in let w = bytes-set buf 47 3 in buf) of
-    Err e -> False
-    Ok s3 ->
-      let g = p384-base-mult (case p384-scalar (let buf = bytes-new 48 in let w = bytes-set buf 47 1 in buf) of Ok s1 -> s1; Err e -> s3) in
-      let g2 = p384-point-add g g in
-      let g3 = p384-point-add g2 g in
-      let g3b = p384-base-mult s3 in
-      case (p384-point-x-scalar g3, p384-point-x-scalar g3b) of
-        (Some x1, Some x2) -> p384-scalar-bytes x1 == p384-scalar-bytes x2
-        other -> False) in
-  zero-sk && short-sk && max-sk && bad-pt && pt-add-ok
-
--- | Index of the first False entry, or 200 if every entry is True.
-first: List Bool -> Int -> Int
-first rows i = case rows of
-  Nil -> 200
-  Cons ok rest -> if ok then first rest (i + 1) else i
-"#;
+fn helpers_src() -> &'static str {
+    common::cinch_corpus::source("lib_p384", "helpers")
+}

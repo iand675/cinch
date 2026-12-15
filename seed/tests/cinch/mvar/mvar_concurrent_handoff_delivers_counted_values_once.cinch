@@ -1,0 +1,30 @@
+
+import effect/concurrent/mvar
+import data/list
+import data/machine
+
+#[diverges]
+produce: MVar (List Nat) -> I64 -> Nat -> [MVar] Nat
+produce m n x = if n == 0 then 0 else case mvar-put m [x, x + 1] of
+  _ -> produce m (wrapping-sub-i64 n 1) (x + 1)
+
+#[diverges]
+consume: MVar (List Nat) -> I64 -> Nat -> [MVar] Nat
+consume m n total = if n == 0 then total else
+  let xs = mvar-take m in consume m (wrapping-sub-i64 n 1) (total + sum-list 0 xs)
+
+#[diverges]
+work: forall r. MVar (List Nat) -> [Async r, Cancel r, MVar] Result LoadError (Nat, Nat, Nat, Nat)
+work m = withScope $ \s -> do
+  a <- spawn s (\() -> Ok (consume m 1000 0))
+  b <- spawn s (\() -> Ok (consume m 1000 0))
+  c <- spawn s (\() -> Ok (produce m 1000 1))
+  d <- spawn s (\() -> Ok (produce m 1000 1001))
+  joinAllOrCancel s a b c d
+
+#[diverges]
+main: [Async r, Cancel r, MVar] Int
+main = let m = mvar-new-empty () in case work m of
+    Ok p -> (case p of
+      (a, b, _, _) -> if a + b == 4004000 then (if mvar-is-empty m then 0 else 3) else 1)
+    Err _ -> 2

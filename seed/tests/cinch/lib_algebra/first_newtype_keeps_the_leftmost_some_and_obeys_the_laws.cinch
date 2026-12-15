@@ -1,0 +1,28 @@
+
+  assoc: Nat -> Bool
+  assoc n =
+    if n == 0 then True
+    else
+      let m = n - 1 in
+      let x = First (optByTag (m / 9)) in
+      let y = First (optByTag ((m / 3) % 3)) in
+      let z = First (optByTag (m % 3)) in
+      if eqOptNat (fromFirst ((x <> y) <> z)) (fromFirst (x <> (y <> z))) then assoc m else False
+
+  units: Nat -> Bool
+  units n =
+    if n == 0 then True
+    else
+      let x = First (optByTag (n - 1)) in
+      if eqOptNat (fromFirst (mempty <> x)) (fromFirst x) then
+        if eqOptNat (fromFirst (x <> mempty)) (fromFirst x) then units (n - 1) else False
+      else False
+
+  main: Int
+  main =
+    let c1 = assoc 27 in
+    let c2 = units 3 in
+    let c3 = eqOptNat (fromFirst (First (Some 1) <> First (Some 2))) (Some 1) in
+    let c4 = eqOptNat (fromFirst (First None <> First (Some 2))) (Some 2) in
+    let c5 = eqOptNat (fromFirst (mempty)) None in
+    if c1 then (if c2 then (if c3 then (if c4 then (if c5 then 0 else 5) else 4) else 3) else 2) else 1

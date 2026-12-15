@@ -1,0 +1,8 @@
+main: Int
+main =
+  let c1 = if apply-n-times 0 (\x -> x + 1) (5: Int) == 5 then 0 else 1 in
+  let c2 = if apply-n-times 3 (\x -> x + 1) (5: Int) == 8 then 0 else 2 in
+  let c3 = if apply-n-times 3 (\x -> x * 2) (1: Int) == 8 then 0 else 4 in
+  let c4 = if apply-n-times 0 (\x -> x * 2) (7: Int) == 7 then 0 else 8 in
+  let c5 = if apply-n-times 1 (\x -> x * 2) (7: Int) == 14 then 0 else 16 in
+  c1 + c2 + c3 + c4 + c5

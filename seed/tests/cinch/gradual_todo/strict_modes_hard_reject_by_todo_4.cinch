@@ -1,0 +1,5 @@
+proof hole: (x: Nat) -> x > 0
+hole x = by todo "finish before release"
+
+main: Int
+main = 0

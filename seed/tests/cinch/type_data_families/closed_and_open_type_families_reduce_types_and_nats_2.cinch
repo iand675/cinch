@@ -1,0 +1,47 @@
+import data/array/nd
+import data/machine
+import Ext
+
+-- Extend open data family `Ext.Boxed` in Main!
+data instance Boxed Bool
+  | BoxBool: Bool -> Boxed Bool
+
+-- Closed type family with ordered overlapping equations.
+type family IsInt a: Nat {
+  IsInt Int = 1;
+  IsInt _ = 0;
+
+}
+-- Verify `Type`-returning open type family across modules.
+id-accum-f32: AccumType F32 -> F32
+id-accum-f32 x = x
+
+id-accum-u8: AccumType U8 -> U32
+id-accum-u8 x = x
+
+id-accum-int: AccumType Int -> Int
+id-accum-int x = x
+
+-- Verify `Nat`-returning closed type family + `using` proof discharge!
+check-rank: (Rank (Shape3 2 3 4) == 3, Size (Shape3 2 3 4) == 24, LastDim (Shape3 2 3 4) == 4, IsInt Int == 1, IsInt Bool == 0) => Int -> Int
+check-rank x = x
+
+-- Verify cross-module open data family pattern matching + refutation!
+unbox-int: Boxed Int -> Int
+unbox-int b = case b of
+  BoxInt n -> n
+
+unbox-bool: Boxed Bool -> Bool
+unbox-bool b = case b of
+  BoxBool flag -> flag
+
+main: Int
+main =
+  let a = id-accum-int 42
+      b = id-accum-u8 7
+      c = id-accum-f32 1.5
+      d = unbox-int (BoxInt 10)
+      e = unbox-bool (BoxBool True)
+  in if a == 42 && u32-to-i64 b == 7 && saturating-f32-to-i64 c == 1 && d == 10 && e
+     then check-rank 0
+     else 1

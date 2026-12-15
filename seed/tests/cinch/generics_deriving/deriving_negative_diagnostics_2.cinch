@@ -1,0 +1,5 @@
+
+data WithErased = { erased proof: Eq 3 3, val: Int }
+  deriving (Generic)
+main: Int
+main = 0

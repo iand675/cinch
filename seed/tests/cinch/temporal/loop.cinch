@@ -1,0 +1,8 @@
+
+countdown: forall region. Mut region Nat -> Int -> Nat
+countdown m n =
+  if n == 0
+  then copyOut m
+  else
+    let u = refSet m 3 in
+    countdown m (n - 1)

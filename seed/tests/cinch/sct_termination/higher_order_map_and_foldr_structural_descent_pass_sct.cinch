@@ -1,0 +1,19 @@
+data Tree
+  | Node: Nat -> List Tree -> Tree
+
+spec sum-nats: List Nat -> Nat
+sum-nats xs = case xs of
+  [] -> 0
+  x : rest -> x + sum-nats rest
+
+spec tree-sum: Tree -> Nat
+tree-sum (Node x children) = x + sum-nats (map (\c -> tree-sum c) children)
+
+spec tree-sum-eta: Tree -> Nat
+tree-sum-eta (Node x children) = x + sum-nats (map tree-sum-eta children)
+
+spec tree-count: Tree -> Nat
+tree-count (Node _ children) = 1 + foldr (\c acc -> tree-count c + acc) 0 children
+
+main: Int
+main = 42

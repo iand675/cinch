@@ -1,0 +1,4 @@
+print!: Int -> Int
+print! value = value
+main: Int
+main = print!(42)

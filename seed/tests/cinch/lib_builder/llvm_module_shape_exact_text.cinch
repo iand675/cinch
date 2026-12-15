@@ -1,0 +1,11 @@
+  c1: Int
+  c1 = if same-str (builder-run (llvm-module 2 builder-new)) llvm-expected then 0 else 1
+
+  c2: Int
+  c2 = if u64-of-nat (string-byte-length (builder-run (llvm-module 2 builder-new))) == builder-size (llvm-module 2 builder-new) then 0 else 2
+
+  c3: Int
+  c3 = if newline-count (builder-run (llvm-module 2 builder-new)) == 7 then 0 else 4
+
+  main: Int
+  main = c1 + c2 + c3

@@ -1,0 +1,6 @@
+-- expect: refuse "0 <= "
+f: I64 -> I64
+f x = mask-i64 x min-bound-i64
+
+main: Int
+main = 0

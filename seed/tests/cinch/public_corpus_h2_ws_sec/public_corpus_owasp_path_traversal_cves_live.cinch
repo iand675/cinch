@@ -1,0 +1,110 @@
+
+import data/bool
+import data/bytes
+import data/int
+import data/machine
+import data/nat
+import data/string
+import engine/types
+import net/http/static
+import prim/atomic
+
+foreign import ccall "open" c-open: I64 -> I32 -> [IO] I32
+foreign import ccall "read" c-read: I32 -> I64 -> U64 -> [IO] I64
+foreign import ccall "close" c-close: I32 -> [IO] I32
+
+read-u32-le: I64 -> U32 -> [MVar] U32
+read-u32-le base off = raw-load-u32 (wrapping-add-i64 base (u32-to-i64 off))
+
+copy-path-dma: Bytes -> I64 -> Nat -> Nat -> [MVar] Unit
+copy-path-dma src dst i n =
+  if i >= n then ()
+  else if i < bytes-len src then
+    let _ = raw-store-u8 (wrapping-add-i64 dst (nat-to-i64 i)) (bytes-get-u8 src i) in
+    copy-path-dma src dst (i + 1) n
+  else ()
+
+read-all: I32 -> I64 -> I64 -> U64 -> [IO] I64
+read-all fd dst pos cap =
+  if ge-u64 (wrapping-i64-to-u64 pos) cap then pos
+  else
+    let rem = wrapping-sub-u64 cap (wrapping-i64-to-u64 pos) in
+    let n = c-read fd (wrapping-add-i64 dst pos) rem in
+    if le-i64 n 0 then pos
+    else read-all fd dst (wrapping-add-i64 pos n) cap
+
+load-blob: String -> I64 -> U64 -> [IO, MVar] I64
+load-blob path dst cap =
+  let pb = string-to-bytes path in
+  let n = bytes-len pb in
+  let _c = copy-path-dma pb dst 0 n in
+  let _z = raw-store-u8 (wrapping-add-i64 dst (nat-to-i64 n)) 0 in
+  let fd = c-open dst 0 in
+  if lt-i32 fd 0 then -1
+  else
+    let got = read-all fd dst 0 cap in
+    let _cl = c-close fd in
+    got
+
+mem-eq: I64 -> I64 -> U32 -> [MVar] Bool
+mem-eq a b rem =
+  if eq-u32 rem 0 then True
+  else if ne-u8 (raw-load-u8 a) (raw-load-u8 b) then False
+  else mem-eq (wrapping-add-i64 a 1) (wrapping-add-i64 b 1) (wrapping-sub-u32 rem 1)
+
+run-vecs: I64 -> U32 -> U32 -> U32 -> I64 -> I64 -> I64 -> U32 -> [MVar] Int
+run-vecs blob pos idx total out-rel out-full root-addr root-len =
+  if ge-u32 idx total then 0
+  else
+    let exp-ok = ne-u32 (read-u32-le blob pos) 0 in
+    let plen = read-u32-le blob (wrapping-add-u32 pos 4) in
+    let paddr = wrapping-add-i64 blob (u32-to-i64 (wrapping-add-u32 pos 8)) in
+    let p2 = wrapping-add-u32 (wrapping-add-u32 pos 8) plen in
+    let elen = read-u32-le blob p2 in
+    let eaddr = wrapping-add-i64 blob (u32-to-i64 (wrapping-add-u32 p2 4)) in
+    let next-pos = wrapping-add-u32 (wrapping-add-u32 p2 4) elen in
+    let r1 = static-resolve-path-dma paddr plen 0 0 out-rel 2048 in
+    let r2 = static-resolve-full-path-dma root-addr root-len paddr plen 0 0 out-full 2048 in
+    if exp-ok then
+      if ne-u8 r1.sp-status static-path-ok || ne-u8 r2.sp-status static-path-ok then
+        int-from-i64 (u32-to-i64 (wrapping-add-u32 idx 201))
+      else if ne-u32 r1.sp-len elen || not (mem-eq out-rel eaddr elen) then
+        int-from-i64 (u32-to-i64 (wrapping-add-u32 idx 401))
+      else
+        -- Verify full path starts strictly with "/srv/www/"
+        if not (mem-eq out-full root-addr root-len) || ne-u8 (raw-load-u8 (wrapping-add-i64 out-full (u32-to-i64 root-len))) 47 then
+          int-from-i64 (u32-to-i64 (wrapping-add-u32 idx 601))
+        else
+          run-vecs blob next-pos (wrapping-add-u32 idx 1) total out-rel out-full root-addr root-len
+    else
+      if eq-u8 r1.sp-status static-path-ok || eq-u8 r2.sp-status static-path-ok then
+        int-from-i64 (u32-to-i64 (wrapping-add-u32 idx 1))
+      else
+        run-vecs blob next-pos (wrapping-add-u32 idx 1) total out-rel out-full root-addr root-len
+
+main: [IO, MVar] Int
+main =
+  let dma = engine-dma-alloc 65536 4096 in
+  if eq-u64 dma 0 then 999
+  else
+    let blob = wrapping-u64-to-i64 dma in
+    let out-rel = wrapping-add-i64 blob 49152 in
+    let out-full = wrapping-add-i64 out-rel 4096 in
+    let root-addr = wrapping-add-i64 out-full 4096 in
+    -- "/srv/www" (8 bytes)
+    let _0 = raw-store-u8 root-addr 47 in
+    let _1 = raw-store-u8 (wrapping-add-i64 root-addr 1) 115 in
+    let _2 = raw-store-u8 (wrapping-add-i64 root-addr 2) 114 in
+    let _3 = raw-store-u8 (wrapping-add-i64 root-addr 3) 118 in
+    let _4 = raw-store-u8 (wrapping-add-i64 root-addr 4) 47 in
+    let _5 = raw-store-u8 (wrapping-add-i64 root-addr 5) 119 in
+    let _6 = raw-store-u8 (wrapping-add-i64 root-addr 6) 119 in
+    let _7 = raw-store-u8 (wrapping-add-i64 root-addr 7) 119 in
+    let got = load-blob "__CORPUS_PATH__" blob 49152 in
+    if le-i64 got 4 then
+      let _ = engine-dma-free dma 65536 in 998
+    else
+      let total = read-u32-le blob 0 in
+      let rc = run-vecs blob 4 0 total out-rel out-full root-addr 8 in
+      let _ = engine-dma-free dma 65536 in
+      rc

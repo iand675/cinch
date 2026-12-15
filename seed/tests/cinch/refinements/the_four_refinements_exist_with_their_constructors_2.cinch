@@ -1,0 +1,31 @@
+-- expect: run 0
+import data/non-empty
+import data/sorted
+import data/non-zero
+import data/ascii
+import data/string
+
+check1: Int
+check1 = case non-empty (Nil: List Int) of
+  None -> 0
+  Some _ -> 1
+
+check2: Int
+check2 = case to-sorted (Cons 2 (Cons 1 Nil)) of
+  None -> 0
+  Some _ -> 2
+
+check3: Int
+check3 = case non-zero 0 of
+  None -> 0
+  Some _ -> 4
+
+check4: Int
+check4 = case string-from-bytes (bytes-from-list (Cons 195 (Cons 169 Nil))) of
+  None -> 1024
+  Some s -> case to-ascii s of
+    None -> 0
+    Some _ -> 8
+
+main: Int
+main = check1 + check2 + check3 + check4

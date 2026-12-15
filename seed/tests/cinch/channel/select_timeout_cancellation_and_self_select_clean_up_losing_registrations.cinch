@@ -1,0 +1,54 @@
+
+import effect/channel
+import data/list
+
+-- Self-select (send and recv on the SAME capacity-0 channel) must not deadlock,
+-- must time out cleanly, return the unsent message, and leave zero stale waiters.
+#[diverges]
+test-self-select: forall r. [Channel, Cancel r] Bool
+test-self-select = do
+  ch <- channel-new (0: U64)
+  o <- select-send-recv-timeout 15 ch [5, 6, 7] ch
+  pure (case o of
+    SendRecvTimedOut back -> sum-list 0 back == 18
+    _ -> False)
+
+-- Cancelled select-recv2-or-cancel unregisters from BOTH channels cleanly so
+-- subsequent sends/recvs on those channels are never stolen by stale waiters.
+#[diverges]
+test-cancel-cleanup: forall r. [Async r, IO r, Cancel r, Channel] Bool
+test-cancel-cleanup = do
+  c1 <- channel-new (1: U64)
+  c2 <- channel-new (1: U64)
+  res <- withScope $ \s -> do
+    a <- spawn s (\() -> Ok (select-recv2-or-cancel c1 c2))
+    b <- spawn s (\() -> case ioSleep 15 of
+      _ -> Err (LoadError 1))
+    joinAllOrCancel s a b
+  -- After cancellation, both channels must deliver fresh items directly.
+  s1 <- channel-send c1 (101: Nat)
+  s2 <- channel-send c2 (202: Nat)
+  v1 <- channel-try-recv c1
+  v2 <- channel-try-recv c2
+  pure (case (res, s1, s2, v1, v2) of
+    (Err _, Ok (), Ok (), Ok 101, Ok 202) -> True
+    _ -> False)
+
+-- Timeout on select-recv-any-timeout returns SelectTimedOut cleanly.
+#[diverges]
+test-any-timeout: forall r. [Channel, Cancel r] Bool
+test-any-timeout = do
+  c1 <- (channel-new (1: U64): Channel Nat)
+  c2 <- (channel-new (1: U64): Channel Nat)
+  w <- select-recv-any-timeout 15 [c1, c2]
+  pure (case w of
+    SelectTimedOut -> True
+    _ -> False)
+
+#[diverges]
+main: [Async r, IO r, Cancel r, Channel] Int
+main = do
+  b1 <- test-self-select
+  b2 <- test-cancel-cleanup
+  b3 <- test-any-timeout
+  pure (if b1 && b2 && b3 then 0 else 1)

@@ -1,0 +1,30 @@
+import data/bool
+import data/bytes
+import data/nat
+import data/wide
+
+read-u128-slice: Bytes -> Nat -> U128
+read-u128-slice buf off =
+  if off + 16 <= bytes-len buf then bytes-load-u128 buf off else (0: U128)
+
+main: Int
+main =
+  let buf = bytes-new 32 in
+  let _ = bytes-set buf 16 42 in
+  let _ = bytes-set buf 24 1 in
+  let nl = bytes-len buf in
+  if 16 <= nl then
+    let direct = bytes-load-u128 buf (nl - 16) in
+    let loader = read-u128-slice buf in
+    let partial = loader (nl - 16) in
+    let fnval = read-u128-slice in
+    let via-val = fnval buf (nl - 16) in
+    let add-u = wrapping-add-u128 direct (0: U128) in
+    let xor-u = bit-xor-u128 partial (0: U128) in
+    let expected = 18446744073709551658 in
+    if nat-from-u128 direct == expected
+      && direct == partial
+      && direct == via-val
+      && direct == add-u
+      && direct == xor-u then 42 else 1
+  else 2

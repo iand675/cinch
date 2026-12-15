@@ -1,0 +1,6 @@
+next: Int -> Int
+next value = value + 1
+macro invoke: Syntax -> Syntax -> Code Int
+macro invoke function value = Syntax.apply (Syntax.capture function) (Syntax.capture value)
+main: Int
+main = invoke!(next, True)

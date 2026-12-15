@@ -1,0 +1,6 @@
+
+bad: InRange 0 10 F64 -> { r: F64 | Positive r }
+bad x = x
+
+main: Int
+main = 0

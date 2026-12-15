@@ -1,0 +1,33 @@
+
+prim hw-crc32c-u8: U32 -> U8 -> U32
+  llvm {
+    %r = call i32 @llvm.x86.sse42.crc32.32.8(i32 %0, i8 %1)
+    ret i32 %r
+  } when arch x86_64 justify verify
+  llvm {
+    %d = zext i8 %1 to i32
+    %r = call i32 @llvm.aarch64.crc32cb(i32 %0, i32 %d)
+    ret i32 %r
+  } when arch aarch64 justify verify
+
+prim hw-crc32c-u32: U32 -> U32 -> U32
+  llvm {
+    %r = call i32 @llvm.x86.sse42.crc32.32.32(i32 %0, i32 %1)
+    ret i32 %r
+  } when arch x86_64 justify verify
+  llvm {
+    %r = call i32 @llvm.aarch64.crc32cw(i32 %0, i32 %1)
+    ret i32 %r
+  } when arch aarch64 justify verify
+
+prim hw-crc32c-u64: U32 -> U64 -> U32
+  llvm {
+    %a64 = zext i32 %0 to i64
+    %r64 = call i64 @llvm.x86.sse42.crc32.64.64(i64 %a64, i64 %1)
+    %r = trunc i64 %r64 to i32
+    ret i32 %r
+  } when arch x86_64 justify verify
+  llvm {
+    %r = call i32 @llvm.aarch64.crc32cx(i32 %0, i64 %1)
+    ret i32 %r
+  } when arch aarch64 justify verify

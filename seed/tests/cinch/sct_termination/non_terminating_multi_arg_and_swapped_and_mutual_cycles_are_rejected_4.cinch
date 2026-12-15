@@ -1,0 +1,12 @@
+data Count
+  | Z: Count
+  | S: Count -> Count
+
+spec ping: Count -> Count -> Count
+ping x y = pong y x
+
+spec pong: Count -> Count -> Count
+pong x y = ping y x
+
+main: Int
+main = 0

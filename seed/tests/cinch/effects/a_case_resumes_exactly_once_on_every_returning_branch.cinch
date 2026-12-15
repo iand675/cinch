@@ -1,0 +1,14 @@
+
+effect Pick
+  pick: Int -> [Pick] Int
+
+consume: Int %1 -> Int
+consume x = x
+
+run: Int %1 -> Int
+run lin = handle pick 99 + consume lin with Pick
+  return x -> x
+  pick u resume k -> case u of { {{alternatives}}; _ -> k 1 }
+
+main: Int
+main = run 5

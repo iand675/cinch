@@ -1,0 +1,10 @@
+
+
+when os darwin word: I64
+when os darwin word = 1
+
+when os darwin when arch aarch64 word: I64
+when os darwin when arch aarch64 word = 2
+
+main: [IO r] Int
+main = 0

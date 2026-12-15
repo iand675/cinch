@@ -1,0 +1,8 @@
+{{common_preamble}}
+main: [IO r] Int
+main = with-background (
+  let _ = handle (handle (let f = get-fn () in let _ = f () in 0) with (handler GetFn
+        return x -> x
+        get-fn _ resume k -> let g = get-fn () in k g)) with (handler GetFn
+        return x -> x
+        get-fn _ resume k -> k (\() -> spin ())) in ()) 0

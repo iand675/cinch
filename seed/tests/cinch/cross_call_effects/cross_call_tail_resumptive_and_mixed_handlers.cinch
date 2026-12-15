@@ -1,0 +1,54 @@
+import algebra/semigroup
+import data/result
+import data/string (String, string-length)
+import data/nat (nat-to-int)
+
+effect Ask
+  ask: [Ask] Int
+
+effect Parse
+  fail-at: Int -> String -> [Parse] Int
+  note: String -> [Parse] Int
+
+consume: Int %1 -> Int
+consume x = x
+
+use-ask: Int -> [Ask] Int
+use-ask x =
+  let v = ask in
+  v + x
+
+run-ask-linear: Int %1 -> Int
+run-ask-linear lin = handle (let v = ask in v + consume lin) with (handler Ask
+  return r -> r
+  ask u resume k -> k 10)
+
+parse-step: Int -> [Parse] Int
+parse-step n =
+  let w = note ("tok" <> "!") in
+  if n == 0 then fail-at 7 ("eof" <> "!")
+  else w + parse-step (n - 1)
+
+run-parse: Int -> Result Int Int
+run-parse n =
+  handle parse-step n with (handler Parse
+    return x -> Ok x
+    fail-at pos msg -> Err (pos + nat-to-int (string-length msg))
+    note s resume k -> k (nat-to-int (string-length s)))
+
+err-val: Result Int Int -> Int
+err-val r = case r of
+  Err v -> v
+  Ok _ -> 0
+
+run-ask: Int -> Int
+run-ask x = handle use-ask x with (handler Ask
+  return v -> v + 1
+  ask u resume k -> k 20)
+
+main: Int
+main =
+  let a = run-ask 12 in
+  let b = err-val (run-parse 3) in
+  let c = run-ask-linear 5 in
+  if a == 33 && b == 11 && c == 15 then 42 else 1

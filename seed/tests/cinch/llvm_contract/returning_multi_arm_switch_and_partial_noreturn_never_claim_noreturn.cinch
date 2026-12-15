@@ -1,0 +1,20 @@
+
+data Chain
+  | End: Chain
+  | Link: Int -> Chain -> Chain
+
+count: Chain -> Int -> Int
+count xs acc = case xs of
+  End -> acc
+  Link _ rest -> count rest (acc + 1)
+
+#[diverges]
+spin: forall a b. a -> b
+spin x = spin x
+
+#[diverges]
+maybeDie: Bool -> I64 -> I64
+maybeDie die x = if die then spin x else x
+
+main: Int
+main = count (Link 1 End) 0

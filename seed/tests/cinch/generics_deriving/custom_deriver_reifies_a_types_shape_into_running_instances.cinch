@@ -1,0 +1,79 @@
+
+import meta/compiler (decl, package, has-attr)
+import meta/derive (fields-of, ctors-of, derived-constraints, DerivedConstraint)
+import data/string (string-concat, string-join)
+import text/show (int-to-string)
+
+signature Describe a
+  describe: a -> String
+
+data Account deriving (Describe) = { acct-id: Int, acct-owner: String, acct-note: Option String }
+
+data Status deriving (Describe)
+  | Active: Status
+  | Paused: String -> Status
+
+#[repr(transparent)]
+data AccountKey deriving (Describe) = { raw-key: Int }
+
+data Pair a deriving (Describe)
+  | Pair: a -> a -> Pair a
+
+instance Describe Int
+  describe _ = "Int"
+
+-- `record`, `newtype` (a `repr(transparent)` record) or `data`.
+kind-of: Bool -> Bool -> String
+kind-of is-record transparent = if transparent then "newtype" else if is-record then "record" else "data"
+
+-- Each field as `name:type`.
+field-texts: List MetaFields -> List String
+field-texts fs = case fs of
+  Nil -> Nil
+  Cons f rest -> Cons (string-join [f.name, type-expr-text f.field_type] ":") (field-texts rest)
+
+meta describe-inst: TypeExpr -> List DerivedConstraint -> String -> InstanceDeclAst
+meta describe-inst head ctx text = quote-instance
+  instance $(#constraints ctx) => Describe $(head)
+    describe _ = $(quoteString text)
+
+-- The deriver reifies the type's shape and writes it into the instance:
+-- kind, module and name, constructor count, then each field and its type.
+meta rule derive-describe = do
+  req <- compiler/DeriveRequest
+  guard (req.signature == 'main/Describe)
+  ty <- meta/types { symbol = req.target }
+  ctors <- sort-by (.index) (ctors-of package ty.symbol)
+  fields <- sort-by (.index) (fields-of package ty.symbol)
+  ctx <- derived-constraints req.signature ty.symbol
+  let is-record = any? (do c <- ctors-of package ty.symbol; guard c.is_record_ctor; pure c)
+  let text = string-join [
+    kind-of is-record (has-attr ty.symbol "repr"),
+    string-join [module-path-name ty.module, ty.name] ".",
+    int-to-string (length ctors),
+    string-join (field-texts fields) ","] ":"
+  insert compiler/InstanceDecl (decl/here (describe-inst ty.applied_type ctx text))
+
+-- Each field name with `prefix` in front.
+prefixed: String -> List MetaFields -> List String
+prefixed prefix fs = case fs of
+  Nil -> Nil
+  Cons f rest -> Cons (string-concat prefix f.name) (prefixed prefix rest)
+
+-- A value generated from the reified shape: `Account`'s wire keys.
+meta rule account-keys = do
+  ty <- meta/types { name = "Account" }
+  fields <- sort-by (.index) (fields-of package ty.symbol)
+  insert compiler/ValueDecl (decl/here (quote-value
+    account-keys: String
+    account-keys = $(quoteString (string-join (prefixed "x_" fields) ","))))
+
+main: Int
+main =
+  let a = Account { acct-id = 7, acct-owner = "ian", acct-note = None } in
+  if describe a /= "record:main.Account:1:acct-id:Int,acct-owner:data/string.String,acct-note:data/core.Option data/string.String" then 1
+  else if describe Active /= "data:main.Status:2:" then 2
+  else if describe (AccountKey { raw-key = 1 }) /= "newtype:main.AccountKey:1:raw-key:Int" then 3
+  else if describe (Pair 1 2) /= "data:main.Pair:1:" then 4
+  else if account-keys /= "x_acct-id,x_acct-owner,x_acct-note" then 5
+  else 0

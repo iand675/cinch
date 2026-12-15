@@ -1,0 +1,7 @@
+
+opaque type Handle: Type
+foreign import ccall "h_open" open: [Foreign Fix] Borrowed Handle
+foreign import ccall "h_read" read-handle: Borrowed Handle -> [Foreign Fix] I64
+
+main: [Foreign Fix] Int
+main = if read-handle (open ()) == 42 then 0 else 1

@@ -1,0 +1,39 @@
+
+module CarrierLaws
+  import algebra/semigroup
+  import algebra/commutative
+  import data/bool
+  import data/finite
+  import data/list
+  import effect/test/mutate
+  import effect/test/mutate as Laws
+  export Choice, Low, High, Other, Left, Right, certified, uncertified, law-sensitive-swap
+  data Choice
+    | Low: Choice
+    | High: Choice
+  data Other
+    | Left: Other
+    | Right: Other
+  instance Finite_Choice: Finite Choice
+    enumerate _ = [Low, High]
+  instance Finite_Other: Finite Other
+    enumerate _ = [Left, Right]
+  instance Semigroup_Choice: Semigroup Choice
+    (<>) a b = case a of Low -> b; High -> High
+  instance Commutative_Choice: Commutative Choice
+    comm-witness _ = ()
+  instance Idempotent_Choice: Idempotent Choice
+    idempotent-witness _ = ()
+  instance Semigroup_Other: Semigroup Other
+    (<>) a _ = a
+  #[mutator]
+  law-sensitive-swap: MutateCtx -> CoreExpr -> List Mutant
+  law-sensitive-swap ctx expression = case expression of
+    CCall ty fn [a, b] ->
+      if ctx-has-law ctx Laws/commutative-law expression then []
+      else [mutant "no universal law for this carrier and operator" (CCall ty fn [b, a])]
+    _ -> []
+  certified: Choice -> Choice -> Choice
+  certified a b = a <> b
+  uncertified: Other -> Other -> Other
+  uncertified a b = a <> b

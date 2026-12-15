@@ -1,0 +1,18 @@
+data Mode
+  | Scale: I64 -> Mode
+  | Offset: I64 -> Mode
+
+#[inline(never)]
+run-mode: Mode -> I64 -> I64 -> I64
+run-mode mode n acc =
+  if n == 0 then acc
+  else
+    case mode of
+      Scale k -> run-mode mode (wrapping-sub-i64 n 1) (wrapping-add-i64 acc (wrapping-mul-i64 k 2))
+      Offset k -> run-mode mode (wrapping-sub-i64 n 1) (wrapping-add-i64 acc k)
+
+main: Int
+main =
+  let cfg1 = Scale 3 in
+  let cfg2 = Offset 2 in
+  int-from-i64 (wrapping-add-i64 (run-mode cfg1 5 0) (run-mode cfg2 6 0))

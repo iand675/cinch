@@ -1,0 +1,28 @@
+
+main: Int
+main =
+  case checked-div-i32 min-bound-i32 (-1) of
+    None ->
+      case checked-rem-i32 min-bound-i32 (-1) of
+        None ->
+          case checked-div-u8 7 0 of
+            None ->
+              case checked-rem-u8 7 0 of
+                None ->
+                  case checked-div-u8 7 2 of
+                    Some q ->
+                      if q == 3 then
+                        case checked-rem-i8 (-7) 2 of
+                          Some r ->
+                            if r == -1 then
+                              case checked-div-i8 (-7) 2 of
+                                Some d -> if d == -3 then 0 else 10
+                                None -> 9
+                            else 8
+                          None -> 7
+                      else 6
+                    None -> 5
+                Some _ -> 4
+            Some _ -> 3
+        Some _ -> 2
+    Some _ -> 1

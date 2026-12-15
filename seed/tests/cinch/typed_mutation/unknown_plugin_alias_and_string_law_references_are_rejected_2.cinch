@@ -1,0 +1,8 @@
+
+import data/list
+import effect/test/mutate
+#[mutator]
+invalid: MutateCtx -> CoreExpr -> List Mutant
+invalid ctx expression = if ctx-has-law ctx "Commutative" expression then [] else []
+main: Unit -> Int
+main _ = 0

@@ -1,0 +1,4 @@
+bad: forall r. Ref r (Array (Thunk {} Int)) -> Array (Thunk {} Int)
+bad a = copyOut a
+main: Int
+main = 0

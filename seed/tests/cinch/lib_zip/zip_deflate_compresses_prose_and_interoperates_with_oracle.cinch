@@ -1,0 +1,40 @@
+-- | Write a multi-entry zip archive for independent PKZIP verification.
+import data/bytes
+import data/path
+import data/result
+import effect/fs
+import text/flate
+import text/zip
+
+-- | Whether opening an entry produces the expected bytes.
+open-matches: Bytes -> ZipEntry -> Bytes -> Bool
+open-matches raw entry want = case zip-open raw entry of
+  Ok b -> eq-i64 (bytes-compare b want) 0
+  Err _ -> False
+
+-- | Entrypoint writing prose entries at default, best, no-compression, and stored settings.
+main: [IO r] Int
+main = case fs-read (path-from-string "PROSE_PATH") of
+    Err _ -> 1
+    Ok prose ->
+      let files = [
+        zip-file (string-to-bytes "default.json") zip-deflate prose,
+        zip-file-with-level (string-to-bytes "best.json") FlateBestCompression prose,
+        zip-file-with-level (string-to-bytes "nocomp.json") FlateNoCompression prose,
+        zip-file (string-to-bytes "stored.json") zip-store prose
+      ] in
+      case zip-write files (string-to-bytes "cinch-flate") of
+        Err _ -> 2
+        Ok raw ->
+          case zip-read raw of
+            Err _ -> 3
+            Ok archive ->
+              case zip-entries archive of
+                Cons e1 (Cons e2 (Cons e3 (Cons e4 Nil))) ->
+                  let ok-ratio = zip-entry-compressed-size e1 < bytes-len prose && zip-entry-compressed-size e2 < bytes-len prose && zip-entry-compressed-size e4 == bytes-len prose in
+                  let ok-open = open-matches raw e1 prose && open-matches raw e2 prose && open-matches raw e3 prose && open-matches raw e4 prose in
+                  if not (ok-ratio && ok-open) then 4
+                  else case fs-write (path-from-string "ARCHIVE_PATH") raw of
+                    Ok _ -> 0
+                    Err _ -> 5
+                _ -> 6

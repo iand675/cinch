@@ -1,0 +1,6 @@
+-- expect: refuse "v <= 255"
+put: Bytes -> Nat -> Unit
+put b v = if 0 < bytes-len b then bytes-set b 0 v else ()
+
+main: Int
+main = 0

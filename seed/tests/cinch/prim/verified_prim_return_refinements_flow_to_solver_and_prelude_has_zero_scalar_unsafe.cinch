@@ -1,0 +1,14 @@
+
+import data/wide
+
+take-bit-count: { r: U32 | 0 <= r && r <= 8 } -> U32
+take-bit-count n = n
+
+take-byte-wide: { r: U128 | 0 <= r && r <= 255 } -> U128
+take-byte-wide n = n
+
+main: Int
+main =
+  let c = take-bit-count (count-ones-u8 170) in
+  let w = take-byte-wide (u8-to-u128 42) in
+  if c == 4 && w == 42 then 0 else 1

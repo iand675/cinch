@@ -1,0 +1,58 @@
+
+need-not-nan: (NotNaN x) => (x: F64) -> F64
+need-not-nan x = x
+
+need-finite: (Finite x) => (x: F64) -> F64
+need-finite x = x
+
+need-pos: (Positive x) => (x: F64) -> F64
+need-pos x = x
+
+need-nonneg: (NonNegative x) => (x: F64) -> F64
+need-nonneg x = x
+
+need-ge: (x >= y) => (x: F64) -> (y: F64) -> F64
+need-ge x y = x
+
+need-gt: (x > y) => (x: F64) -> (y: F64) -> F64
+need-gt x y = x
+
+-- `is-finite-f64 x` supplies `Finite x` and `NotNaN x`
+branch-finite: F64 -> F64
+branch-finite x = if is-finite-f64 x then need-not-nan (need-finite x) else 0.0
+
+-- `not (is-na-nf64 x)` supplies `NotNaN x`
+branch-not-na-n: F64 -> F64
+branch-not-na-n x = if not (is-na-nf64 x) then need-not-nan x else 0.0
+
+-- IEEE 754: `x == x` holds iff `NotNaN x`
+branch-self-eq: F64 -> F64
+branch-self-eq x = if feq-f64 x x then need-not-nan x else 0.0
+
+-- Ordered comparisons bind both ordering and `NotNaN`
+branch-gt-zero: F64 -> F64
+branch-gt-zero x = if fgt-f64 x 0.0 then need-nonneg (need-pos x) else 0.0
+
+branch-ge-zero: F64 -> F64
+branch-ge-zero x = if fge-f64 x 0.0 then need-not-nan (need-nonneg x) else 0.0
+
+branch-lt-pair: F64 -> F64 -> F64
+branch-lt-pair x y = if flt-f64 x y then let _ = need-not-nan x in need-not-nan y else 0.0
+
+-- IEEE conditional negation: `not (x < y)` implies `x >= y` ONLY when both
+-- operands are already known `NotNaN`!
+branch-not-lt-with-not-nan: (NotNaN x, NotNaN y) => (x: F64) -> (y: F64) -> F64
+branch-not-lt-with-not-nan x y = if flt-f64 x y then y else need-ge x y
+
+branch-not-le-with-not-nan: (NotNaN x, NotNaN y) => (x: F64) -> (y: F64) -> F64
+branch-not-le-with-not-nan x y = if fle-f64 x y then y else need-gt x y
+
+-- F32 branch facts parity
+need-not-nan-f32: (NotNaN x) => (x: F32) -> F32
+need-not-nan-f32 x = x
+
+branch-f32: F32 -> F32
+branch-f32 x = if feq-f32 x x then need-not-nan-f32 x else 0.0
+
+main: Int
+main = 0

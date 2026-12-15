@@ -1,0 +1,6 @@
+-- expect: refuse "the obligation `i < (Data.Bytes.bytes-len b)`"
+sum-to: Bytes -> Nat -> Nat
+sum-to b i = if i <= bytes-len b then bytes-get b i else 0
+
+main: Int
+main = 0

@@ -1,0 +1,25 @@
+
+.section .text.fn_a,"ax",@progbits
+.p2align 2
+.globl fn_a
+.type fn_a, @function
+fn_a:
+    stp x29, x30, [sp, #-16]!
+    add x0, x0, #1
+    ldp x29, x30, [sp], #16
+    ret
+.size fn_a, .-fn_a
+
+.section .text.fn_b,"ax",@progbits
+.p2align 2
+.globl fn_b
+.type fn_b, @function
+fn_b:
+    stp x29, x30, [sp, #-32]!
+    str q0, [sp, #16]
+    bl fn_a
+    ldp x29, x30, [sp], #32
+    ret
+.Lfn_b_pool:
+    .quad 0x0102030405060708
+.size fn_b, .-fn_b

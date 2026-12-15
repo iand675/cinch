@@ -1,0 +1,61 @@
+import data/array/nd
+import data/core
+import data/list
+import data/nat
+import data/sing
+
+double: Nat -> Nat
+double n = n * 2
+
+add-n: Nat -> Nat -> Nat
+add-n k n = k + n
+
+map-nat: (Nat -> Nat) -> List Nat -> List Nat
+map-nat f xs = case xs of
+  Nil -> Nil
+  Cons h t -> Cons (f h) (map-nat f t)
+
+foldl-nat: (Nat -> Nat -> Nat) -> Nat -> List Nat -> Nat
+foldl-nat f acc xs = case xs of
+  Nil -> acc
+  Cons h t -> foldl-nat f (f acc h) t
+
+-- 1. Higher-order promoted function with named function (`map-nat double [2, 3, 4] == [4, 6, 8]`)
+ho-named: NDView (map-nat double [2, 3, 4]) F32 -> NDView [4, 6, 8] F32
+ho-named v = v
+
+-- 2. Higher-order promoted function with inline type-level lambda (`\x -> x * 3`) — ZERO defunctionalization!
+ho-lam: NDView (map-nat (\x -> x * 3) [1, 2, 3]) F32 -> NDView [3, 6, 9] F32
+ho-lam v = v
+
+-- 3. Higher-order promoted function with partial application (`add-n 10`)!
+ho-partial: NDView (map-nat (add-n 10) [1, 2, 3]) F32 -> NDView [11, 12, 13] F32
+ho-partial v = v
+
+-- 4. Higher-order fold in `using` proposition (`foldl-nat add-n 0 [10, 20, 30] == 60`)!
+ho-fold: (foldl-nat add-n 0 [10, 20, 30] == 60) => Int -> Int
+ho-fold x = x
+
+-- 5. Polymorphic `Data.List.reverse` & `Data.List.append` working on BOTH `[Nat]` AND `[(Nat, Type)]`!
+poly-ndarray:
+  NDArray (reverse [(10, Int32), (20, Int32), (30, Int32)]) ->
+  NDArray [(30, Int32), (20, Int32), (10, Int32)]
+poly-ndarray a = a
+
+poly-append-nd:
+  NDArray (list-append [(2, Int32)] [(3, Int32), (4, Int32)]) ->
+  NDArray [(2, Int32), (3, Int32), (4, Int32)]
+poly-append-nd a = a
+
+-- 6. Builtin prelude `Data.List.map` + `Data.List.length`!
+prelude-ho: (length (map double [2, 3, 4]) == 3) =>
+  NDView (map double [2, 3, 4]) F32 -> NDView [4, 6, 8] F32
+prelude-ho v = v
+
+main: Int
+main =
+  let xs = map-nat double [2, 3, 4]
+      s  = foldl-nat add-n 0 [10, 20, 30]
+  in if dims-product xs == 192 && s == 60
+     then ho-fold 0
+     else 1

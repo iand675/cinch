@@ -1,0 +1,52 @@
+
+
+import data/path
+import effect/fs
+
+check-write-read: forall r. Path -> [IO r] Bool
+check-write-read p = case fs-write p (string-to-bytes "hello world") of
+  Err e -> False
+  Ok _ -> case fs-read p of
+    Err e -> False
+    Ok b -> case string-from-bytes b of
+      None -> False
+      Some s -> s == "hello world"
+
+check-meta: forall r. Path -> [IO r] Bool
+check-meta p = case fs-metadata p of
+  Err e -> False
+  Ok m -> case file-meta-kind m of
+    FileIsFile -> file-meta-size m == 11
+    _ -> False
+
+check-list: forall r. Path -> [IO r] Bool
+check-list dir = case fs-list dir of
+  Err e -> False
+  Ok names -> case names of
+    Nil -> False
+    Cons n1 rest -> case n1 == "a.txt" of
+      False -> False
+      True -> case rest of
+        Nil -> True
+        _ -> False
+
+check-missing: forall r. Path -> [IO r] Bool
+check-missing p = case fs-read p of
+  Ok _ -> False
+  Err e -> case e of
+    NotFound -> True
+    _ -> False
+
+main: [IO r] Int
+main = let dir = path-from-string __DIR__ in
+  let p = path-join dir (path-from-string "a.txt") in
+  let missing = path-join dir (path-from-string "missing.txt") in
+  case check-write-read p of
+    False -> 10
+    True -> case check-meta p of
+      False -> 11
+      True -> case check-list dir of
+        False -> 12
+        True -> case check-missing missing of
+          False -> 13
+          True -> 0

@@ -1,0 +1,24 @@
+#[repr(niche)]
+data Color
+  | Red: Color
+  | Green: Color
+  | Blue: Color
+
+#[repr(niche)]
+data OptColor
+  | NoColor: OptColor
+  | HasColor: Color -> OptColor
+
+weight: OptColor -> I64
+weight c = case c of
+  NoColor -> 2
+  HasColor col -> case col of
+    Red -> 10
+    Green -> 13
+    Blue -> 17
+
+main: Int
+main =
+  let ab = wrapping-add-i64 (weight NoColor) (weight (HasColor Red)) in
+  let cd = wrapping-add-i64 (weight (HasColor Green)) (weight (HasColor Blue)) in
+  if wrapping-add-i64 ab cd == 42 then 42 else 1

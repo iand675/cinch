@@ -212,70 +212,26 @@ fn assert_bytes_repeat_exhausts_heap(label: &str, main: &str) {
 fn oversized_bytes_repeat_exhausts_heap_cleanly() {
     assert_bytes_repeat_exhausts_heap(
         "repeat-2p63-a",
-        r#"import data/bytes
-import data/bytes/build
-import data/machine
-import data/string
-
-main: Unit -> Int
-main unit =
-  let out = bytes-repeat 9223372036854775808 (string-to-bytes "a") in
-  if eq-i64 (bytes-len-i64 out) 0 then 0 else 1
-"#,
+        common::cinch_corpus::source("lib_byte_build", "oversized_bytes_repeat_exhausts_heap_cleanly"),
     );
 
     assert_bytes_repeat_exhausts_heap(
         "repeat-u64max-ab",
-        r#"import data/bytes
-import data/bytes/build
-import data/machine
-import data/string
-
-main: Unit -> Int
-main unit =
-  let out = bytes-repeat 18446744073709551615 (string-to-bytes "ab") in
-  if eq-i64 (bytes-len-i64 out) 0 then 0 else 1
-"#,
+        common::cinch_corpus::source("lib_byte_build", "oversized_bytes_repeat_exhausts_heap_cleanly_2"),
     );
 
     assert_bytes_repeat_exhausts_heap(
         "repeat-2p62-ab",
-        r#"import data/bytes
-import data/bytes/build
-import data/machine
-import data/string
-
-main: Unit -> Int
-main unit =
-  let out = bytes-repeat 4611686018427387904 (string-to-bytes "ab") in
-  if eq-i64 (bytes-len-i64 out) 0 then 0 else 1
-"#,
+        common::cinch_corpus::source("lib_byte_build", "oversized_bytes_repeat_exhausts_heap_cleanly_3"),
     );
 
     assert_bytes_repeat_exhausts_heap(
         "repeat-i64max-a",
-        r#"import data/bytes
-import data/bytes/build
-import data/machine
-import data/string
-
-main: Unit -> Int
-main unit =
-  let out = bytes-repeat 9223372036854775807 (string-to-bytes "a") in
-  if eq-i64 (bytes-len-i64 out) 0 then 0 else 1
-"#,
+        common::cinch_corpus::source("lib_byte_build", "oversized_bytes_repeat_exhausts_heap_cleanly_4"),
     );
 
     let (_dir, exe) = build_oversized_probe(
-        r#"import data/bytes
-import data/bytes/build
-import data/machine
-
-main: Unit -> Int
-main unit =
-  let out = bytes-repeat 18446744073709551615 (bytes-new 0) in
-  if eq-i64 (bytes-len-i64 out) 0 then 0 else 1
-"#,
+        common::cinch_corpus::source("lib_byte_build", "oversized_bytes_repeat_exhausts_heap_cleanly_5"),
     );
     let output = std::process::Command::new(&exe)
         .env("CINCH_HEAP_LIMIT", "64M")

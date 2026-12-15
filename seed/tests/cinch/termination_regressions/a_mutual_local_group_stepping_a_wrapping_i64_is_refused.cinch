@@ -1,0 +1,9 @@
+
+main: Int
+main =
+  letrec
+    ev: I64 -> Int
+    od: I64 -> Int
+    ev = \k -> if gt-i64 0 k then 0 else od (wrapping-sub-i64 k 1)
+    od = \k -> if gt-i64 0 k then 1 else ev (wrapping-sub-i64 k 1)
+  in ev 3

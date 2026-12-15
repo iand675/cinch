@@ -1,0 +1,14 @@
+  specsb: List OptionSpec
+  specsb =
+    Cons (OptSpec (Some "v") "verbose" ConvFlag "chatty")
+      (Cons (OptSpec (Some "c") "count" ConvInt "how many")
+        (Cons (OptSpec (Some "n") "name" ConvString "the name")
+          Nil))
+
+  pb: List String -> ParsedOptions
+  pb xs = case parse-options specsb xs of
+    Ok opts -> opts
+    Err _ -> ParsedOptions Nil Nil
+
+  cluster: List String
+  cluster = Cons "-vc3" (Cons "tail" Nil)

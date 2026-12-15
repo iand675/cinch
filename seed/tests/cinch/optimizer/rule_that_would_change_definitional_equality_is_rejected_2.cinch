@@ -1,0 +1,5 @@
+
+rewrite overProof forall (x: Nat) (h: Eq x x). where
+  match h
+  replace h
+  justify refl

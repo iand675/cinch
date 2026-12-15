@@ -1,0 +1,15 @@
+
+import effect/concurrent
+
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+choose-hook: Bool -> (Unit -> Unit) -> (Unit -> Unit) -> (Unit -> Unit)
+choose-hook b x y = if b then x else y
+
+raw-block: Int -> [Blocking] Int
+raw-block x = x
+
+effect Ping
+  ping: Unit -> [Ping] Unit

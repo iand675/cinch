@@ -1,0 +1,19 @@
+
+import crypto/tls/kernel
+import data/machine
+
+mutated-client-hs: U8 -> U8 -> U8
+mutated-client-hs phase mtype =
+  if eq-u8 phase tls-cli-wait-sh then
+    if eq-u8 mtype 2 then tls-cli-established else tls-cli-alert
+  else tls-kernel-step-client-hs phase mtype
+
+proof mutated-requires-finished:
+  (phase: U8) -> (mtype: U8) ->
+  (h1: Eq (ne-u8 phase tls-cli-established) True) ->
+  (h2: Eq (mutated-client-hs phase mtype) tls-cli-established) ->
+  Eq phase tls-cli-wait-fin && Eq mtype 20
+mutated-requires-finished phase mtype h1 h2 = by bv_decide
+
+main: Int
+main = 0

@@ -1,0 +1,13 @@
+
+data Tagged (n: Nat)
+  | Tag: Nat -> Tagged n
+
+bump: (n: Nat) -> Tagged n -> Tagged (n + 1)
+bump n t = Tag 10
+
+readTag: forall (n: Nat). Tagged n -> Nat
+readTag t = case t of
+  Tag k -> k
+
+main: Int
+main = if readTag (bump 2 (Tag 7)) == 10 then 0 else 1

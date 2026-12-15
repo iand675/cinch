@@ -1,0 +1,5 @@
+
+  unsafe-grind-gcd: forall region. Mut region Nat -> Option (Fin 3)
+  unsafe-grind-gcd m = case decide (2 * copyOut m <= 5) of
+    Yes bound -> let u = refSet m 9 in Some (Fin (copyOut m) (by grind))
+    No _ -> None

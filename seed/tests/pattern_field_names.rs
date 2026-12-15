@@ -5,30 +5,13 @@ use common::source_frontend::{check_sources, run_source};
 
 #[test]
 fn nested_json_patterns_can_use_different_row_local_names() {
-    let source = r#"import data/json
-decode: Json -> Int
-decode doc = case doc of
-  JArr (JStr tag) (JArr single JArrEnd) -> 11
-  JArr (JStr tag) (JArr first (JArr second JArrEnd)) -> 22
-  other -> 0
-main: Int
-main = if decode (JArr (JStr "one") (JArr (JNum 7) JArrEnd)) == 11
-  && decode (JArr (JStr "two") (JArr (JNum 8) (JArr (JNum 9) JArrEnd))) == 22
-  then 0 else 1
-"#;
+    let source = common::cinch_corpus::source("pattern_field_names", "nested_json_patterns_can_use_different_row_local_names");
     assert_eq!(run_source(source).expect("compile nested JSON patterns"), 0);
 }
 
 #[test]
 fn independent_evidence_field_names_can_differ_between_rows() {
-    let source = r#"readFin: Fin 10 -> Bool -> Nat
-readFin (Fin x bound) True = x
-readFin (Fin x witness) False = x
-main: Int
-main = case decide (3 < 10) of
-  Yes bound -> if readFin (Fin 3 bound) True == 3 && readFin (Fin 3 bound) False == 3 then 0 else 1
-  No _ -> 2
-"#;
+    let source = common::cinch_corpus::source("pattern_field_names", "independent_evidence_field_names_can_differ_between_rows");
     assert_eq!(
         run_source(source).expect("retain dependent field substitutions"),
         0
@@ -50,12 +33,7 @@ fn fin_constructor_requires_the_exact_decided_bound() {
 
 #[test]
 fn fields_mentioned_by_later_fields_still_require_consistent_names() {
-    let source = r#"readFin: Fin 10 -> Bool -> Nat
-readFin (Fin x bound) True = x
-readFin (Fin y witness) False = y
-main: Int
-main = 0
-"#;
+    let source = common::cinch_corpus::source("pattern_field_names", "fields_mentioned_by_later_fields_still_require_consistent_names");
     let error = match check_sources(source, "dependent-pattern-names") {
         Ok(_) => panic!("dependent field binders were silently mixed across rows"),
         Err(error) => error.to_string(),
@@ -111,15 +89,6 @@ fn concrete_lambda_patterns_infer_their_input_shape_and_keep_coverage() {
         let result = check_sources(&source, "inferred-pattern-shape.cinch");
         assert_eq!(result.is_ok(), valid, "{name}: {result:?}\n{source}");
     }
-    let runtime = r#"data Leaf
-  | End: Leaf
-data Box a
-  | Box: a -> Box a
-main: Int
-main = if (\End value -> value) End 42 == 42
-  && (\(Box value) next -> value + next) (Box 20) 22 == 42
-  && (\(value, flag) -> if flag then value else 0) (42, True) == 42
-  then 0 else 1
-"#;
+    let runtime = common::cinch_corpus::source("pattern_field_names", "concrete_lambda_patterns_infer_their_input_shape_and_keep_coverage");
     assert_eq!(run_source(runtime).expect("compile inferred lambda pattern shapes"), 0);
 }

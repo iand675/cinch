@@ -1,0 +1,12 @@
+
+schema = 2
+name = "acme/dup"
+version = "0.1.0"
+
+[[modules]]
+name = "M"
+path = "one.cinch"
+
+[[select]]
+when = {}
+modules = [{ name = "M", path = "two.cinch" }]

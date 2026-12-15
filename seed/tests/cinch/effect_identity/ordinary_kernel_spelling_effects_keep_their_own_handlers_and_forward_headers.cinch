@@ -1,0 +1,12 @@
+-- | Keep ordinary operation dispatch independent from a kernel label's spelling.
+-- | Header reservation must select the same declaration identity before its body is collected.
+before: [{{name}}] Int
+-- | A source effect remains legal even when a kernel label has the same spelling.
+effect {{name}}
+  -- | Return one value through this declaration's handler.
+  signal: [{{name}}] Int
+-- | Check the forward signature's actual operation row.
+before = signal
+-- | Handle the ordinary effect without granting access to any kernel operation.
+main: Int
+main = handle signal () with (handler {{name}} where { return value -> value; signal _ resume k -> k 42 })

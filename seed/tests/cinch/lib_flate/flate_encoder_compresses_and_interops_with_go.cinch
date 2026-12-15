@@ -1,0 +1,41 @@
+-- | Compress every corpus across levels and preset dictionaries, verify Cinch roundtrip, and write outputs.
+import data/bytes
+import data/list
+import data/machine
+import data/nat
+import data/path
+import data/result
+import effect/fs
+import text/flate
+
+-- | Load a file from disk.
+load: forall r. String -> [IO r] Bytes
+load p = case fs-read (path-from-string p) of
+  Ok b -> b
+  Err _ -> bytes-new 0
+
+-- | Compress plain with optional dict, write compressed stream to out-p, and verify self-roundtrip.
+compress-and-verify: forall r. FlateCompression -> String -> String -> String -> [IO r] Bool
+compress-and-verify lv plain-p dict-p out-p =
+  let plain = load plain-p in
+  let dict = load dict-p in
+  let comp = if bytes-len dict == 0 then flate-compress lv plain else flate-compress-dict lv dict plain in
+  case comp of
+    Err _ -> False
+    Ok packed -> case fs-write (path-from-string out-p) packed of
+      Err _ -> False
+      Ok _ ->
+        let dec = if bytes-len dict == 0 then flate-decompress packed else flate-decompress-dict dict packed in
+        case dec of
+          Err _ -> False
+          Ok (got, consumed) -> got == plain && consumed == bytes-len packed
+
+-- | Return the index of the first failing job, or 200 when all pass.
+run-all: forall r. List ( [IO r] Bool) -> Int -> [IO r] Int
+run-all xs i = case xs of
+  Nil -> 200
+  Cons f rest -> if f () then run-all rest (i + 1) else i
+
+-- | Run all compression jobs.
+main: [IO r] Int
+main = run-all [{{_p0}}] 0

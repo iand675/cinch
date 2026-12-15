@@ -1,0 +1,11 @@
+
+  append: (xs: List Bytes) -> (ys: List Bytes) -> List Bytes
+  append xs ys = case xs of
+    Nil -> ys
+    -- A real implementation mutation: this loses each fragment.
+    Cons x rest -> append rest ys
+
+  proof preserves-fragments: (xs: List Bytes) -> Eq (append xs Nil) xs
+  preserves-fragments xs = case xs of
+    Nil -> refl
+    Cons x rest -> by simp [preserves-fragments rest]

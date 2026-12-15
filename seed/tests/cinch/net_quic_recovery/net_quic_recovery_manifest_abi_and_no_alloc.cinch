@@ -1,0 +1,23 @@
+
+import data/machine
+import data/option
+import net/quic/ack-map
+import net/quic/recovery
+import net/quic/bbr
+import net/quic/pacer
+
+main: [IO, MVar] Int
+main =
+  let am = ack-map-on-recv (ack-map-empty ()) 7 1000 1 in
+  let ps = pacer-init 1200 1000 in
+  case (recovery-new 64, bbr-new 1200 1000, cubic-new 1200) of
+    (Some rec, Some bbr, Some cub) ->
+      let ok = (eq-u64 (ack-map-largest am) 7
+        && eq-u32 (pacer-max-burst-bytes ps) 12000
+        && eq-u8 (bbr-mode-u8 bbr) bbr-mode-startup
+        && eq-u64 (cubic-cwnd cub) 12000) in
+      let _ = recovery-destroy rec in
+      let _ = bbr-destroy bbr in
+      let _ = cubic-destroy cub in
+      if ok then 0 else 2
+    _ -> 1

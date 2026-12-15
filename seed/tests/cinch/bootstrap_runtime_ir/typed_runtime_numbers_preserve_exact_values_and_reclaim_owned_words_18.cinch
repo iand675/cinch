@@ -1,0 +1,13 @@
+  import data/core (Result, Err, Ok)
+  data Box
+    | Box: Nat -> Box
+  #[diverges]
+  work: forall r. [Async r, Cancel r] Result Int Nat
+  work = let value = Box 18446744073709551616 in withScope $ \s -> do
+    h <- spawn s (\() -> case value of Box n -> Ok n)
+    joinAllOrCancel s h
+  #[diverges]
+  main: [Async r, Cancel r] Int
+  main = case work () of
+    Ok n -> if n == 18446744073709551616 then 211 else 1
+    Err e -> 2

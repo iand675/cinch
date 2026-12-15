@@ -57,28 +57,7 @@ fn expect_ok(name: &str, main_src: &str) {
 /// closeness for reals and for complex numbers) then the program body.
 fn main_module(body: &str) -> String {
     let mut src = String::from(
-        r#"
-import data/complex
-
-tol: F64
-tol = f64-from-decimal (string-to-bytes "1e-9")
-
-quarter-pi: F64
-quarter-pi = f64-from-decimal (string-to-bytes "0.7853981633974483")
-
-half-pi: F64
-half-pi = f64-from-decimal (string-to-bytes "1.5707963267948966")
-
-pi-const: F64
-pi-const = f64-from-decimal (string-to-bytes "3.141592653589793")
-
-close: F64 -> F64 -> Bool
-close a b = flt-f64 (abs-f64 (sub-f64 a b)) tol
-
-close-c: Complex -> Complex -> Bool
-close-c x y = close (real-part x) (real-part y) && close (imag-part x) (imag-part y)
-
-"#,
+        common::cinch_corpus::source("lib_complex", "main_module"),
     );
     src.push_str(body);
     src.push('\n');
@@ -91,24 +70,7 @@ fn complex_field_identities_and_boundaries() {
     expect_ok(
         "complex",
         &main_module(
-            r#"  main: Int
-  main =
-    let x = complex 1 2 in
-    let y = complex 3 4 in
-    let z = complex 5 -6 in
-    let i-sq = mul (complex 0 1) (complex 0 1) in
-    let prod = (complex 1 2) * (complex 3 4) in
-    let quo = div prod (complex 3 4) in
-    let c1 = if i-sq == complex -1 0 && from-real 2 == complex 2 0 then 0 else 1 in
-    let c2 = if prod == complex -5 10 && negate y == complex -3 -4 && (x - y) == complex -2 -2 then 0 else 2 in
-    let c3 = if mul x (add y z) == add (mul x y) (mul x z) then 0 else 4 in
-    let c4 = if close (abs (complex 3 4)) 5 then 0 else 8 in
-    let c5 = if conjugate (conjugate (complex 2 -3)) == complex 2 -3 then 0 else 16 in
-    let c6 = if close-c quo x then 0 else 32 in
-    let c7 = if to-string (complex 1 -1) == "1-1i" then (if to-string (complex 3 4) == "3+4i" then 0 else 64) else 64 in
-    let c8 = if close (arg (complex 1 1)) quarter-pi && close (arg (complex 0 1)) half-pi && close (arg (complex -1 0)) pi-const && close (arg (complex 3 0)) 0 then 0 else 128 in
-    if c1 == 0 then (if c2 == 0 then (if c3 == 0 then (if c4 == 0 then (if c5 == 0 then (if c6 == 0 then (if c7 == 0 then (if c8 == 0 then 0 else 128) else 64) else 32) else 16) else 8) else 4) else 2) else 1
-"#,
+            common::cinch_corpus::source("lib_complex", "complex_field_identities_and_boundaries"),
         ),
     );
 }

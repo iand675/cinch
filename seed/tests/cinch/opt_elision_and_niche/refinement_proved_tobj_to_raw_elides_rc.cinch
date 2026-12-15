@@ -1,0 +1,9 @@
+type SmallNat = { n: Nat | n < 1000 }
+
+-- Unused parameter `b` would require a `drop` if `SmallNat` were `TObj`;
+-- refinement-proved `TObj -> Raw` elides every RC operation completely.
+pick-first: SmallNat -> SmallNat -> SmallNat
+pick-first a b = a
+
+main: Int
+main = if pick-first 42 99 == 42 then 42 else 1

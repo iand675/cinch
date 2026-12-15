@@ -1,0 +1,8 @@
+step: Int
+step = 9
+generate do
+  let step = (40: Int)
+  let result = step + 2
+  emit (quoteDecls where { answer: Int; answer = $(quoteInt result) })
+main: Int
+main = if step == 9 then answer else 0

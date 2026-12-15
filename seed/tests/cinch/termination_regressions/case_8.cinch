@@ -1,0 +1,28 @@
+
+data N | Z: N | S: N -> N
+
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+noop: Runtime r => (Unit -> Unit) -> [Async r, Cancel r] Int
+noop _ = 0
+
+ok: Unit -> Unit
+ok _ = ()
+
+loop-wrap: Runtime r => N -> ((Unit -> Unit) -> [Async r, Cancel r] Int) -> ((Unit -> Unit) -> [Async r, Cancel r] Int)
+loop-wrap n h = case n of
+  Z -> h
+  S k -> loop-wrap k (\g -> h g)
+
+nine: N
+nine = S (S (S (S (S (S (S (S (S Z))))))))
+
+unused-spin: Unit -> Unit
+unused-spin _ = spin ()
+
+main: [IO r] Int
+main =
+  let _ = with-background (ok ()) 0 in
+  (loop-wrap nine noop) ok

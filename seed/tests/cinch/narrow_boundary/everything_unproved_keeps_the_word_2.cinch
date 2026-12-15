@@ -1,0 +1,5 @@
+
+g: {{ty}} -> Nat -> Nat
+g x n = if n == 0 then 0 else 1 + g x (n - 1)
+main: Int
+main = if g {{lit}} 3 == 3 then 0 else 1

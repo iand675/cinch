@@ -1,0 +1,53 @@
+import data/core
+import data/int
+import data/machine
+import data/bool
+import data/ad
+
+approx: F64 -> F64 -> F64 -> Bool
+approx a b tol = flt-f64 (abs-f64 (sub-f64 a b)) tol
+
+-- Rosenbrock: f(x, y) = (1 - x)^2 + 100 * (y - x^2)^2
+rosenbrock: (F64, F64) -> F64
+rosenbrock p = case p of
+  (x, y) ->
+    let a = sub-f64 1.0 x
+        b = sub-f64 y (mul-f64 x x)
+    in add-f64 (mul-f64 a a) (mul-f64 100.0 (mul-f64 b b))
+
+-- Vector-to-vector map g(x, y) = (x^2 * y + sin(x), exp(y) - x / (y + 2))
+vec-fn: (F64, F64) -> (F64, F64)
+vec-fn p = case p of
+  (x, y) ->
+    let o1 = add-f64 (mul-f64 (mul-f64 x x) y) (sin-f64 x)
+        o2 = sub-f64 (exp-f64 y) (div-f64 x (add-f64 y 2.0))
+    in (o1, o2)
+
+-- User-defined single-constructor record differentiated by AD
+data Vec2
+  | MkVec2: F64 -> F64 -> Vec2
+
+vec2-energy: Vec2 -> F64
+vec2-energy v = case v of
+  MkVec2 x y -> add-f64 (mul-f64 3.0 (mul-f64 x x)) (mul-f64 x (mul-f64 y y))
+
+main: Int
+main =
+  let pt = (1.5, 2.0)
+      v = (0.7, neg-f64 1.3)
+      u = (2.1, 0.4)
+      grec = grad-f64 vec2-energy (MkVec2 2.0 3.0)
+  in case value-and-grad-f64 rosenbrock pt of
+    (val, grad-ros) -> case grad-ros of
+      (gx, gy) -> case jvp vec-fn pt v of
+        (jv1, jv2) -> case vjp vec-fn pt u of
+          (jtu1, jtu2) ->
+            let ok-ros = approx val 6.5 0.000000001
+                      && approx gx 151.0 0.000000001
+                      && approx gy (neg-f64 50.0) 0.000000001
+                lhs = add-f64 (mul-f64 jv1 2.1) (mul-f64 jv2 0.4)
+                rhs = add-f64 (mul-f64 0.7 jtu1) (mul-f64 (neg-f64 1.3) jtu2)
+                ok-adj = approx lhs rhs 0.0000000001
+                ok-rec = case grec of
+                  MkVec2 rx ry -> approx rx 21.0 0.000000001 && approx ry 12.0 0.000000001
+            in if ok-ros && ok-adj && ok-rec then 0 else 1

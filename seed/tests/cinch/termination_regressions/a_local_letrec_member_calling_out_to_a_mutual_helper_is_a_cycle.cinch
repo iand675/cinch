@@ -1,0 +1,10 @@
+
+data Peano | Pz | Ps Peano
+helper: Peano -> Int
+helper p = case p of
+  Ps q -> other q
+  Pz -> letrec go: Peano -> Int; go = \k -> other k in go p
+other: Peano -> Int
+other p = helper p
+main: Int
+main = helper Pz

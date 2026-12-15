@@ -1,0 +1,60 @@
+
+import data/list
+
+#[repr(value)]
+data Vec3 = {
+  x: U64,
+  y: U64,
+  z: U64,
+
+}
+#[repr(value, align(64))]
+data CacheLine = {
+  v: U64,
+
+}
+data Particle = {
+  tag: String,
+  pos: Vec3,
+  note: String,
+
+}
+addVec3: Vec3 -> Vec3 -> Vec3
+addVec3 a b = Vec3 (wrapping-add-u64 a.x b.x) (wrapping-add-u64 a.y b.y) (wrapping-add-u64 a.z b.z)
+
+sumList: List Vec3 -> Vec3
+sumList xs = case xs of
+  Nil -> Vec3 0 0 0
+  Cons h t -> addVec3 h (sumList t)
+
+unwrapOpt: Option Vec3 -> Vec3
+unwrapOpt o = case o of
+  None -> Vec3 0 0 0
+  Some v -> v
+
+checkTup: (Vec3, CacheLine) -> Bool
+checkTup tup = case tup of
+  (tv, tc) -> tv.x == 7 && tv.z == 9 && tc.v == 99
+
+unboxCl: Box CacheLine -> U64
+unboxCl b = case b of
+  Box cl -> cl.v
+
+main: Unit -> Int
+main _ =
+  let fromOpt = unwrapOpt (Some (Vec3 1 2 3)) in
+  let xs = Cons (Vec3 10 20 30) (Cons (Vec3 1 2 3) Nil) in
+  let tot = sumList xs in
+  let tupOk = checkTup (Vec3 7 8 9, CacheLine 99) in
+  let part = Particle "electron" (Vec3 4 5 6) "ok" in
+  let b = Box (Vec3 11 22 33) in
+  let u = unbox b in
+  let m = unboxCl (Box (CacheLine 55)) in
+  if fromOpt.x == 1 && fromOpt.z == 3
+    && tot.x == 11 && tot.y == 22 && tot.z == 33
+    && tupOk
+    && part.pos.x == 4 && part.pos.y == 5 && part.pos.z == 6
+    && string-compare part.tag "electron" == 0
+    && u.x == 11 && u.y == 22 && u.z == 33
+    && m == 55
+  then 0 else 1

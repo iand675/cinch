@@ -1,0 +1,8 @@
+import Lib (mk-index)
+
+use-lib: Nat
+use-lib = case mk-index 2 5 of
+  Fin i _ -> i
+
+main: Int
+main = if use-lib == 2 then 0 else 1

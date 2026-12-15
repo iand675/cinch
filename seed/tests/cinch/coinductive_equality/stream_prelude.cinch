@@ -1,0 +1,14 @@
+
+  codata Stream (a: Type) = {
+    head: a,
+    tail: Later (Stream a),
+
+  }
+  corec from: Nat -> Stream Nat
+  corec from n = Stream { head = n, tail = delay (\() -> from (n + 1)) }
+
+  corec repeat: forall a. a -> Stream a
+  corec repeat x = Stream { head = x, tail = delay (\() -> repeat x) }
+
+  corec map: forall a b. (a -> b) -> Stream a -> Stream b
+  corec map f xs = Stream { head = f xs.head, tail = delay (\() -> map f (force xs.tail)) }

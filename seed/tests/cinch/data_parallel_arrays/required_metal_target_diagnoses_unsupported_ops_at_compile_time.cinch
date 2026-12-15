@@ -1,0 +1,13 @@
+import data/array
+import data/array/packed
+import data/array/compute
+import data/machine
+
+bad-gpu: Array F32 -> F32
+bad-gpu xs = array-foldl-f32 (\a b -> add-f32 a b) 0.0 xs
+
+main: Int
+main =
+  let xs = array-from-f32s [1.0, 2.0]
+      s = bad-gpu xs
+  in if saturating-f32-to-i64 s == 3 then 0 else 1

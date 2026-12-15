@@ -1,0 +1,9 @@
+
+signature Runner a
+  run-m: a -> (Unit -> Unit) -> Int
+
+instance Runner_Bool: Runner Bool
+  run-m _ g = let _ = g () in 0
+
+main: [IO r] Int
+main = with-background (let _ = run-m True (\() -> ()) in ()) 0

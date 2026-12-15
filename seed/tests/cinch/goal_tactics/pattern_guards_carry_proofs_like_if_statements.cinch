@@ -1,0 +1,74 @@
+
+  import data/bool
+  import data/machine
+  import data/nat (nat-rem)
+  import data/option (Option, None, Some)
+
+  case-con-guard: Nat -> Option Nat -> Nat
+  case-con-guard a opt = case opt of
+    Some n | n > 0 -> a / n
+    _ -> 0
+
+  case-and-natrem: Nat -> Nat -> Option (U64, U64) -> Nat
+  case-and-natrem raw-k w opt = case opt of
+    Some (lo, hi) | eq-u64 hi 0 && lt-u64 lo 256 && w > 0 -> nat-rem raw-k w
+    _ -> 0
+
+  case-wild-fallthrough: Nat -> Nat -> Nat
+  case-wild-fallthrough a w = case w of
+    _ | w == 0 -> 0
+    _ -> a / w
+
+  case-var-same-fallthrough: Nat -> Nat -> Nat
+  case-var-same-fallthrough a w = case w of
+    x | x == 0 -> 0
+    x -> a / x
+
+  case-var-scrut-fallthrough: Nat -> Nat -> Nat
+  case-var-scrut-fallthrough a w = case w of
+    x | x == 0 -> 0
+    _ -> a / w
+
+  case-or-fallthrough: Bool -> Nat -> Nat -> Nat
+  case-or-fallthrough flag a w = case w of
+    _ | flag || w == 0 -> 0
+    _ -> a / w
+
+  case-con-fallthrough: Nat -> Option Nat -> Nat
+  case-con-fallthrough a opt = case opt of
+    Some x | x == 0 -> 0
+    Some x -> a / x
+    None -> 0
+
+  case-con-tuple-fallthrough: Option (Nat, Nat) -> Nat
+  case-con-tuple-fallthrough opt = case opt of
+    Some (a, b) | a >= b -> a - b
+    Some (a, b) -> b - a
+    None -> 0
+
+  case-chained-guards: Nat -> Nat
+  case-chained-guards n = case n of
+    x | x == 0 -> 0
+    x | x < 10 -> 10 - x
+    x -> x - 10
+
+  eq-same-fallthrough: Nat -> Nat -> Nat
+  eq-same-fallthrough a b | b == 0 = 0
+  eq-same-fallthrough a b = a / b
+
+  eq-renamed-fallthrough: Nat -> Nat -> Nat
+  eq-renamed-fallthrough a x | x == 0 = 0
+  eq-renamed-fallthrough a y = a / y
+
+  eq-swapped-fallthrough: Nat -> Nat -> Nat
+  eq-swapped-fallthrough x y | x >= y = x - y
+  eq-swapped-fallthrough y x = x - y
+
+  eq-con-fallthrough: Nat -> Option Nat -> Nat
+  eq-con-fallthrough a (Some x) | x == 0 = 0
+  eq-con-fallthrough a (Some x) = a / x
+  eq-con-fallthrough a None = 0
+
+  eq-nat-sub: Nat -> Nat -> Nat
+  eq-nat-sub x y | x >= y = x - y
+  eq-nat-sub x y = y - x

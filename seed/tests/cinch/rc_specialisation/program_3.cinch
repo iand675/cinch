@@ -1,0 +1,17 @@
+
+import data/list
+
+build: Int -> List Int -> List Int
+build n acc = if n == 0 then acc else build (n - 1) (Cons n acc)
+
+pair: Int -> (Int, Int)
+pair n =
+  let xs = build n Nil in
+  let ys = Cons 0 xs in
+  let rs = reverse xs in
+  (length rs, length ys)
+
+main: Int
+main =
+  let (a, b) = pair 1000 in
+  if a == 1000 then (if b == 1001 then 0 else 2) else 1

@@ -1,0 +1,5 @@
+
+main: Int
+main =
+  let a = 3; b = a + 4; c = a * b in
+  if c == 21 then 0 else 1

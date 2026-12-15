@@ -1,0 +1,21 @@
+{{HELPERS}}
+  proof distinct-numerals: (a: Nat) -> (b: Nat) -> (x: Nat) -> (y: Nat) -> (h1: a == 0) -> (h2: b == 1) -> (h3: a == b) -> x < y
+  distinct-numerals a b x y h1 h2 h3 = by grind
+
+  proof diseq-congr-contra: (a: Nat) -> (b: Nat) -> (x: Nat) -> (y: Nat) -> (h1: a == b) -> (h2: f a /= f b) -> x < y
+  diseq-congr-contra a b x y h1 h2 = by grind
+
+  proof congr-contrapositive: (a: Nat) -> (b: Nat) -> (h: f a /= f b) -> a /= b
+  congr-contrapositive a b h = by grind
+
+  proof bool-distinct-direct: (x: Nat) -> (y: Nat) -> (h: Eq True False) -> x < y
+  bool-distinct-direct x y h = by grind
+
+  proof bool-distinct: (b: Bool) -> (x: Nat) -> (y: Nat) -> (h1: Eq b True) -> (h2: Eq b False) -> x < y
+  bool-distinct b x y h1 h2 = by grind
+
+  proof false-ex-falso: forall (q: Prop). (hf: False) -> q
+  false-ex-falso hf = by grind
+
+  proof prop-contradict: forall (p: Prop) (q: Prop). (hp: p) -> (hnp: Not p) -> q
+  prop-contradict hp hnp = by grind

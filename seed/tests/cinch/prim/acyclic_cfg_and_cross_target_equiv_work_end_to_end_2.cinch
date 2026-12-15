@@ -1,0 +1,9 @@
+
+prim spin: U32 -> U32
+  llvm {
+  loop:
+    br label %loop
+  }
+
+main: Int
+main = 0

@@ -1,0 +1,41 @@
+step-a: Int -> Option Int
+step-a y = Some (y + 1)
+
+step-b: Int -> Option Int
+step-b y = Some (y * 2)
+
+step-fail: Int -> Option Int
+step-fail y = None
+
+add-one: Int -> Result Int Int
+add-one y = Ok (y + 1)
+
+fail-at: Int -> Result Int Int
+fail-at y = Err y
+
+check1: Int
+check1 = if (step-a >=> step-b) 5 == Some (12: Int) then 0 else 1
+
+check2: Int
+check2 = if (step-b <=< step-a) 5 == Some (12: Int) then 0 else 2
+
+check3: Int
+check3 = if (step-a >=> step-a >=> step-a) 0 == Some (3: Int) then 0 else 4
+
+check4: Int
+check4 = case (step-a >=> step-fail) 5 of
+  None -> 0
+  Some _ -> 8
+
+check5: Int
+check5 = case (step-fail <=< step-a) 5 of
+  None -> 0
+  Some _ -> 16
+
+check6: Int
+check6 = case (add-one >=> fail-at) 5 of
+  Err e -> if e == 6 then 0 else 32
+  Ok _ -> 32
+
+main: Int
+main = check1 + check2 + check3 + check4 + check5 + check6

@@ -9,26 +9,7 @@ fn quote(text: &str) -> String {
     out.push('"'); out
 }
 fn fixture(changed: bool) -> Vec<Iface> {
-    let source = r#"module A
-  import algebra/arithmetic (InRange)
-  export width, cap, same-argument, previous
-  hidden: Nat -> InRange 1 4 Nat
-  hidden n = if n < 128 then 1 else 4
-  width: Nat -> InRange 1 4 Nat
-  width n = hidden n
-  cap: (hidden n <= 4) => (n: Nat) -> Nat
-  cap actual = actual
-  same-argument: (width a <= 2) => (a: Nat) -> (b: Nat) -> Nat
-  same-argument a b = b
-  previous: (n > 0) => (n: Nat) -> Nat
-  previous actual = actual - 1
-module Facade
-  import A (width as measure, cap, same-argument, previous)
-  export measure, cap, same-argument, previous
-module main
-  main: Int
-  main = 0
-"#;
+    let source = common::cinch_corpus::source("bootstrap_measure_contracts", "fixture");
     let source = if changed { source.replace("InRange 1 4 Nat", "InRange 5 7 Nat").replace("then 1 else 4", "then 5 else 7") } else { source.to_string() };
     let (_, interfaces) = cinch::driver::check_sources_ifaces(&source, "actual-measure-contracts.cinch").unwrap();
     let a = interfaces.iter().find(|i| i.module == "A").unwrap();

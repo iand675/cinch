@@ -1,0 +1,10 @@
+-- expect: refuse "region escape" "signature" "borrow"
+data List2 a
+  | Nil2: List2 a
+  | Cons2: a -> List2 a -> List2 a
+
+bad: forall region. Ref region (List2 Nat)
+bad = borrow (Cons2 1 Nil2)
+
+main: Int
+main = 0

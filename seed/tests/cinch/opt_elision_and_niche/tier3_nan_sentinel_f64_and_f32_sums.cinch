@@ -1,0 +1,42 @@
+data MaybeF64
+  | NoF64: MaybeF64
+  | HasF64: F64 -> MaybeF64
+
+data OptOptF64
+  | OuterNoF64: OptOptF64
+  | OuterHasF64: MaybeF64 -> OptOptF64
+
+data MaybeF32
+  | NoF32: MaybeF32
+  | HasF32: F32 -> MaybeF32
+
+eval-f64: OptOptF64 -> I64
+eval-f64 o = case o of
+  OuterNoF64 -> 1
+  OuterHasF64 NoF64 -> 2
+  OuterHasF64 (HasF64 x) -> if feq-f64 x 3.5 then 3 else if feq-f64 x 0.0 then 4 else if is-na-nf64 x then 5 else 99
+
+eval-f32: MaybeF32 -> I64
+eval-f32 o = case o of
+  NoF32 -> 10
+  HasF32 x -> if feq-f32 x 1.5 then 20 else 99
+
+loop-f64: I64 -> F64 -> I64 -> I64
+loop-f64 i nan-v acc =
+  if i <= 0 then acc
+  else
+    let a = eval-f64 OuterNoF64 in
+    let b = eval-f64 (OuterHasF64 NoF64) in
+    let c = eval-f64 (OuterHasF64 (HasF64 3.5)) in
+    let d = eval-f64 (OuterHasF64 (HasF64 (sub-f64 0.0 0.0))) in
+    let n = eval-f64 (OuterHasF64 (HasF64 nan-v)) in
+    let e = eval-f32 (HasF32 1.5) in
+    let f = eval-f32 NoF32 in
+    let step = wrapping-add-i64 (wrapping-add-i64 (wrapping-add-i64 a b) n) (wrapping-add-i64 (wrapping-add-i64 c d) (wrapping-add-i64 e f)) in
+    loop-f64 (wrapping-sub-i64 i 1) nan-v (wrapping-add-i64 acc step)
+
+main: Int
+main =
+  let nan-v = div-f64 0.0 0.0 in
+  -- Per iteration: 1 + 2 + 3 + 4 + 5 + 20 + 10 = 45.
+  if loop-f64 2000 nan-v 0 == 90000 then 42 else 1

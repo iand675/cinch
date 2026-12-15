@@ -1,0 +1,12 @@
+
+prim probe: U32 -> U32
+  unsafe asm {
+    nottriplemarker
+  } when not (target aarch64-apple-darwin)
+  unsafe asm {
+    exacttriplemarker
+  } when target aarch64-apple-darwin
+
+main: Int
+main =
+  if probe 3 == 0 then 0 else 0

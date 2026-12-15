@@ -1,0 +1,42 @@
+
+
+import data/bool
+import data/list
+import data/nat
+import data/result
+import data/string
+import effect/resolv
+
+-- The resolution failures the boundary can report for a name: the
+-- platform resolver's failure maps through the shared codes, which is
+-- `ResolvIoError` where the platform reports an uncategorized DNS
+-- failure (macOS/glibc `getaddrinfo`) and `ResolvNotFound` where it
+-- reports a not-found one, so both are accepted.
+is-name-failure: ResolvError -> Bool
+is-name-failure e = case e of
+  ResolvNotFound -> True
+  ResolvIoError -> True
+  _ -> False
+
+is-invalid-argument: ResolvError -> Bool
+is-invalid-argument e = case e of
+  ResolvInvalidArgument -> True
+  _ -> False
+
+check-unresolved: forall r. [IO r] Int
+check-unresolved = case resolve "no-such-host.invalid" 80 of
+  Err e -> if is-name-failure e then 0 else 1
+  Ok _ -> 1
+
+check-bad-port: forall r. [IO r] Int
+check-bad-port = case resolve "localhost" 70000 of
+  Err e -> if is-invalid-argument e then 0 else 2
+  Ok _ -> 2
+
+check-unresolved-not-argument: forall r. [IO r] Int
+check-unresolved-not-argument = case resolve "no-such-host.invalid" 80 of
+  Err e -> if is-invalid-argument e then 4 else 0
+  Ok _ -> 0
+
+main: [IO r] Int
+main = check-unresolved + check-bad-port + check-unresolved-not-argument

@@ -1,0 +1,9 @@
+
+act: (io: Runtime r) => Unit -> Int
+act u = 7
+
+plus: Int -> Int -> Int
+plus x y = x + y
+
+main: Int
+main = plus (act ()) (act @{io = io} ())

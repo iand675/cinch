@@ -1,0 +1,14 @@
+
+small: (x < 5) => (x: Nat) -> Nat
+small x = x
+write-false: forall r. Mut r Nat -> Bool
+write-false cell = let written = refSet cell 9 in False
+choose: forall r. Mut r Nat -> Bool -> Bool -> Bool -> Bool -> Nat
+choose cell gate a b c =
+  if copyOut cell < 5 then
+    (case (a, b, c) of
+      (True, _, _) | gate -> 0
+      (_, True, _) | gate -> 1
+      (_, _, True) | write-false cell -> 2
+      _ -> small (copyOut cell))
+  else 0

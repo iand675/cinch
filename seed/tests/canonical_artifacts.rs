@@ -36,34 +36,9 @@ const MAIN: &str = "import Lib\n\
 
 /// Reads each listed artifact and exits 0 when every one is canonical,
 /// else the 1-based index of the first that is not.
-const LAW: &str = r#"import text/json (parse-json, canonical-bytes)
-import text/parse (ParseOutcome, Parsed, Failed)
-import data/bytes
-import data/list
-import data/path
-import data/result
-import effect/fs
-
-artifacts: List String
-artifacts = __ARTIFACTS__
-
-is-canonical: forall r. String -> [IO r] Bool
-is-canonical p = case fs-read (path-from-string p) of
-  Err e -> False
-  Ok b -> case parse-json p b of
-    Failed x -> False
-    Parsed v soft -> canonical-bytes v == b
-
-first-mismatch: forall r. List String -> Int -> [IO r] Int
-first-mismatch ps i = case ps of
-  Nil -> 0
-  Cons p rest -> case is-canonical p of
-    True -> first-mismatch rest (i + 1)
-    False -> i
-
-main: [IO r] Int
-main = first-mismatch artifacts 1
-"#;
+fn law_src() -> &'static str {
+    common::cinch_corpus::source("canonical_artifacts", "law")
+}
 
 /// A path as a Cinch string literal.
 fn lit(p: &Path) -> String {
@@ -145,7 +120,7 @@ fn written_artifacts_are_canonical_json_for_the_cinch_printer() {
         .iter()
         .rev()
         .fold("Nil".to_string(), |acc, p| format!("(Cons {} {acc})", lit(p)));
-    let law_dir = common::project("canonical-law", &[("Main.cinch", &LAW.replace("__ARTIFACTS__", &list))]);
+    let law_dir = common::project("canonical-law", &[("Main.cinch", &law_src().replace("__ARTIFACTS__", &list))]);
     let code = common::run(&law_dir, "Main.cinch");
     assert_eq!(
         code as usize,

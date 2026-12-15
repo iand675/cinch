@@ -1,0 +1,16 @@
+module Library
+  export invoke, apply
+  hidden: Int -> Int
+  hidden value = value + 1
+  macro helper: forall a. Syntax -> Code a
+  macro helper source = Syntax.capture source
+  macro invoke: Syntax -> Code Int
+  macro invoke value = Syntax.apply (helper!(hidden)) (Syntax.capture value)
+  macro apply: forall a b. Syntax -> Syntax -> Code b
+  macro apply function value = Syntax.apply (Syntax.capture function) (Syntax.capture value)
+module main
+  import stage Library as Macros
+  hidden: Int -> Int
+  hidden value = 0
+  main: Int
+  main = let step value = value + 1 in Macros/apply!(step, Macros/invoke!(40))

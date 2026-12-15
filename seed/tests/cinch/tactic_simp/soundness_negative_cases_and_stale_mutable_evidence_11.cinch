@@ -1,0 +1,8 @@
+
+  safe: forall region. Mut region Nat -> (i: Nat) -> (n: Nat) -> Option (Fin n)
+  safe m i n = case decide (copyOut m < 5) of
+    Yes stale -> let u = refSet m 9 in
+      case decide (i < n) of
+        Yes live -> Some (Fin i (by simp))
+        No _ -> None
+    No _ -> None

@@ -53,20 +53,7 @@ fn dependent_function_applied_at_a_computed_type() {
     // is solved from the argument's type and passed at runtime.
     expect_ok(
         "computed-type",
-        r#"
-data Tagged (n: Nat)
-  | Tag: Nat -> Tagged n
-
-bump: (n: Nat) -> Tagged n -> Tagged (n + 1)
-bump n t = Tag 10
-
-readTag: forall (n: Nat). Tagged n -> Nat
-readTag t = case t of
-  Tag k -> k
-
-main: Int
-main = if readTag (bump 2 (Tag 7)) == 10 then 0 else 1
-"#,
+        common::cinch_corpus::source("dependent", "dependent_function_applied_at_a_computed_type"),
         0,
     );
 }
@@ -78,28 +65,7 @@ fn pi_sigma_construction_and_elimination() {
     // the witness `m` (core specification section 3).
     expect_ok(
         "pi-sigma",
-        r#"
-safeAt: (n: Nat) -> Nat -> Option (Fin n)
-safeAt n i = case decide (i < n) of
-  Yes bound -> Some (Fin i bound)
-  No _ -> None
-
-finVal: (n: Nat) -> Fin n -> Nat
-finVal n f = case f of
-  Fin i b -> i
-
-pack: forall (n: Nat). Vec n Int -> Sigma (m: Nat). Vec m Int
-pack xs = (n, xs)
-
-unpack: (Sigma (m: Nat). Vec m Int) -> Nat
-unpack p = case p of
-  (m, v) -> m
-
-main: Int
-main = case safeAt 3 1 of
-  Some f -> if finVal 3 f == 1 && unpack (pack (Cons 7 Nil)) == 1 then 0 else 1
-  None -> 2
-"#,
+        common::cinch_corpus::source("dependent", "pi_sigma_construction_and_elimination"),
         0,
     );
 }
@@ -110,16 +76,7 @@ fn universe_stratification_rejects_type_in_type() {
     // `Type : Type` is never admitted (core specification section 2).
     expect_err(
         "type-in-type",
-        r#"
-data Box (a: Type)
-  | Box: a -> Box a
-
-f: Box Type -> Nat
-f b = 0
-
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("dependent", "universe_stratification_rejects_type_in_type"),
         "Type : Type",
     );
 }
@@ -130,25 +87,7 @@ fn conversion_on_definitionally_equal_indices() {
     // conversion reduces the arithmetic on numerals (design section 4).
     expect_ok(
         "conversion",
-        r#"
-three: Vec (2 + 1) Int
-three = Cons 1 (Cons 2 (Cons 3 Nil))
-
-sum3: Vec 3 Int -> Int
-sum3 v = case v of
-  Cons x xs -> x + sum2 xs
-
-sum2: Vec 2 Int -> Int
-sum2 v = case v of
-  Cons x xs -> x + sum1 xs
-
-sum1: Vec 1 Int -> Int
-sum1 v = case v of
-  Cons x xs -> x
-
-main: Int
-main = if sum3 three == 6 then 0 else 1
-"#,
+        common::cinch_corpus::source("dependent", "conversion_on_definitionally_equal_indices"),
         0,
     );
 }
@@ -157,20 +96,7 @@ main = if sum3 three == 6 then 0 else 1
 
 #[test]
 fn natural_successor_indices_refine_user_defined_constructors() {
-    let source = r#"
-data Chain (n: Nat)
-  | Empty: Chain 0
-  | Step: forall (k: Nat). Chain k -> Chain (k + 1)
-
-empty: Chain 0 -> Int
-empty chain = case chain of Empty -> 42
-
-one: Chain 1 -> Int
-one chain = case chain of Step tail -> empty tail
-
-main: Int
-main = one (Step Empty)
-"#;
+    let source = common::cinch_corpus::source("dependent", "natural_successor_indices_refine_user_defined_constructors");
     expect_ok("indexed-successor", source, 42);
     expect_err("impossible-successor", &source.replace(
         "case chain of Empty -> 42",
@@ -180,15 +106,7 @@ main = one (Step Empty)
 
 #[test]
 fn qualified_list_constructors_keep_their_family() {
-    let source = r#"
-import data/core as Core
-only: Vec 0 Int -> Int
-only xs = case xs of Nil -> 42
-main: Int
-main = case (Core/Nil: List Int) of
-  Core/Nil -> only Nil
-  Core/Cons x xs -> 1
-"#;
+    let source = common::cinch_corpus::source("dependent", "qualified_list_constructors_keep_their_family");
     expect_ok("qualified-list", source, 42);
     expect_err_any("qualified-list-as-vector", &source.replace("only Nil", "only Core.Nil"), &["Vec", "List"]);
     expect_err_any("qualified-list-pattern", &source.replace("case xs of Nil", "case xs of Core.Nil"), &["Vec", "List"]);
@@ -202,14 +120,7 @@ fn index_refuted_constructor_needs_no_branch() {
     // constructors).
     expect_ok(
         "refuted-coverage",
-        r#"
-onlyNil: Vec 0 Int -> Int
-onlyNil v = case v of
-  Nil -> 5
-
-main: Int
-main = if onlyNil Nil == 5 then 0 else 1
-"#,
+        common::cinch_corpus::source("dependent", "index_refuted_constructor_needs_no_branch"),
         0,
     );
 }
@@ -219,15 +130,7 @@ fn index_refuted_arm_is_rejected() {
     // An arm for a constructor the indices refute can never match.
     expect_err(
         "refuted-arm",
-        r#"
-bad: Vec 0 Int -> Int
-bad v = case v of
-  Nil -> 5
-  Cons x xs -> x
-
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("dependent", "index_refuted_arm_is_rejected"),
         "impossible arm",
     );
 }
@@ -239,34 +142,14 @@ fn fin_construction_bounds_are_enforced() {
     // check must not produce evidence (core specification section 3).
     expect_err(
         "fin-bounds",
-        r#"
-badIndex: Fin 3
-badIndex = Fin 7 refl
-
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("dependent", "fin_construction_bounds_are_enforced"),
         "obligation disproved",
     );
     // The catalogue's checked construction: the bound evidence comes from
     // the successful branch of a static decision.
     expect_ok(
         "fin-bounds-ok",
-        r#"
-mk: Option (Fin 3)
-mk = case decide (2 < 3) of
-  Yes bound -> Some (Fin 2 bound)
-  No _ -> None
-
-take: Option (Fin 3) -> Nat
-take o = case o of
-  Some f -> case f of
-    Fin i b -> i
-  None -> 9
-
-main: Int
-main = if take mk == 2 then 0 else 1
-"#,
+        common::cinch_corpus::source("dependent", "fin_construction_bounds_are_enforced_2"),
         0,
     );
 }
@@ -280,18 +163,7 @@ fn erased_fields_are_absent_from_runtime() {
     // the type and absent from the runtime representation.
     expect_ok(
         "erased-field",
-        r#"
-data Tagged = {
-  erased ok: Eq 3 3,
-  val: Nat,
-
-}
-get: Tagged -> Nat
-get t = t.val
-
-main: Int
-main = if get (Tagged { val = 4, ok = refl }) == 4 then 0 else 1
-"#,
+        common::cinch_corpus::source("dependent", "erased_fields_are_absent_from_runtime"),
         0,
     );
 }
@@ -302,36 +174,14 @@ fn proof_irrelevance_makes_refls_interchangeable() {
     // erase to nothing (core specification section 3).
     expect_ok(
         "proof-irrelevance",
-        r#"
-proof p1: Eq 3 3
-p1 = refl
-proof p2: Eq 3 3
-p2 = refl
-
-use: Eq 3 3 -> Nat -> Nat
-use h x = x + 1
-
-main: Int
-main = if use p1 1 == use p2 1 then 0 else 1
-"#,
+        common::cinch_corpus::source("dependent", "proof_irrelevance_makes_refls_interchangeable"),
         0,
     );
 }
 
 #[test]
 fn closed_proof_aliases_follow_their_declared_proposition() {
-    let source = r#"proof early: Eq 3 3
-early = base
-proof base: Eq 3 3
-base = refl
-proof late: Eq 3 3
-late = early
-
-use: Eq 3 3 -> Int -> Int
-use _ value = value
-main: Int
-main = use late 42
-"#;
+    let source = common::cinch_corpus::source("dependent", "closed_proof_aliases_follow_their_declared_proposition");
     expect_ok("closed proof alias chain", source, 42);
     let wrong = source.replace("late: Eq 3 3", "late: Eq 4 4")
         .replace("use: Eq 3 3", "use: Eq 4 4");
@@ -346,24 +196,12 @@ fn non_positive_data_is_rejected() {
     // specification section 2; roadmap gap A1).
     expect_err(
         "negative-occurrence",
-        r#"
-data Bad
-  | BadC: (Bad -> Bad) -> Bad
-
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("dependent", "non_positive_data_is_rejected"),
         "positivity",
     );
     expect_err(
         "nested-occurrence",
-        r#"
-data Bush
-  | B: List Bush -> Bush
-
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("dependent", "non_positive_data_is_rejected_2"),
         "positivity",
     );
 }
@@ -380,30 +218,7 @@ fn mutual_data_two_declaration_cycle_runs() {
     // stays refused until positivity-preserving nesting is decided.
     expect_ok(
         "mutual-two",
-        r#"
-data Expr
-  | Lit: Nat -> Expr
-  | Block: Stmt -> Expr
-
-data Stmt
-  | Eval: Expr -> Stmt
-  | Seq: Stmt -> Stmt -> Stmt
-  | Skip: Stmt
-
-count: Expr -> Nat
-count e = case e of
-  Lit n -> 1
-  Block s -> countStmt s
-
-countStmt: Stmt -> Nat
-countStmt s = case s of
-  Eval e -> count e
-  Seq a b -> countStmt a + countStmt b
-  Skip -> 0
-
-main: Int
-main = if count (Block (Seq (Eval (Lit 7)) Skip)) == 1 then 0 else 1
-"#,
+        common::cinch_corpus::source("dependent", "mutual_data_two_declaration_cycle_runs"),
         0,
     );
 }
@@ -414,35 +229,7 @@ fn mutual_data_three_declaration_cycle_runs() {
     // middle declaration of the cycle refers both backwards and forwards.
     expect_ok(
         "mutual-three",
-        r#"
-data A
-  | AHere: Nat -> A
-  | AToB: B -> A
-
-data C
-  | CToA: A -> C
-  | CEnd: C
-
-data B
-  | BToC: C -> B
-
-depth: A -> Nat
-depth a = case a of
-  AHere n -> n
-  AToB b -> depthB b
-
-depthB: B -> Nat
-depthB b = case b of
-  BToC c -> depthC c
-
-depthC: C -> Nat
-depthC c = case c of
-  CToA a -> depth a + 1
-  CEnd -> 0
-
-main: Int
-main = if depth (AToB (BToC (CToA (AHere 4)))) == 5 then 0 else 1
-"#,
+        common::cinch_corpus::source("dependent", "mutual_data_three_declaration_cycle_runs"),
         0,
     );
 }
@@ -454,23 +241,7 @@ fn mutual_data_cycle_through_a_record_runs() {
     // block. The occurrence in `Wrap.inner` is the field type itself.
     expect_ok(
         "mutual-record",
-        r#"
-data A
-  | AHere: Nat -> A
-  | AToR: Wrap -> A
-
-data Wrap = {
-  inner: A,
-
-}
-depth: A -> Nat
-depth a = case a of
-  AHere n -> n
-  AToR w -> depth w.inner + 1
-
-main: Int
-main = if depth (AToR (Wrap { inner = AHere 4 })) == 5 then 0 else 1
-"#,
+        common::cinch_corpus::source("dependent", "mutual_data_cycle_through_a_record_runs"),
         0,
     );
 }
@@ -485,62 +256,22 @@ fn mutual_data_rejections_remain() {
     // former) all stay refused.
     expect_err(
         "mutual-negative",
-        r#"
-data A
-  | AHere: A
-  | AToB: (B -> A) -> A
-
-data B
-  | BToA: A -> B
-
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("dependent", "mutual_data_rejections_remain"),
         "positivity",
     );
     expect_err(
         "mutual-nested",
-        r#"
-data A
-  | AHere: A
-  | AToB: List B -> A
-
-data B
-  | BToA: A -> B
-
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("dependent", "mutual_data_rejections_remain_2"),
         "positivity",
     );
     expect_err(
         "mutual-record-negative",
-        r#"
-data A
-  | AHere: A
-  | AToR: Wrap -> A
-
-data Wrap = {
-  f: A -> A,
-
-}
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("dependent", "mutual_data_rejections_remain_3"),
         "positivity",
     );
     expect_err_any(
         "mutual-through-refinement",
-        r#"
-data A
-  | AHere: A
-  | AToR: R -> A
-
-type R = { x: A | x == x }
-
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("dependent", "mutual_data_rejections_remain_4"),
         &["unknown type R", "ill-formed source refinement"],
     );
 }
@@ -554,32 +285,7 @@ fn mutual_data_accepts_a_forward_reference_without_a_cycle() {
     // `Q` and nothing names `R`, so `R`'s group is itself.
     expect_ok(
         "forward-no-cycle",
-        r#"
-data R
-  | RHere: Nat -> R
-  | RQ: Q -> R
-
-data P
-  | PHere: Nat -> P
-  | PQ: Q -> P
-
-data Q
-  | QNil: Q
-  | QCons: P -> Q
-
-size: P -> Nat
-size p = case p of
-  PHere n -> n
-  PQ q -> sizeQ q
-
-sizeQ: Q -> Nat
-sizeQ q = case q of
-  QNil -> 0
-  QCons p -> size p + 1
-
-main: Int
-main = if size (PQ (QCons (PHere 2))) == 3 then 0 else 1
-"#,
+        common::cinch_corpus::source("dependent", "mutual_data_accepts_a_forward_reference_without_a_cycle"),
         0,
     );
 }
@@ -591,27 +297,7 @@ fn acceptance_probe_01_bounded_index_runs() {
     // a library module, and `run` needs `main :: Int` per decision D20).
     expect_ok(
         "probe-01",
-        r#"
-checkedIndex: (n: Nat) -> Nat -> Option (Fin n)
-checkedIndex n i = case decide (i < n) of
-  Yes bound -> Some (Fin i bound)
-  No _ -> None
-
-tryGet: forall a n region. (copy: Copy a) =>
-          Ref region (Vec n a) -> Nat -> Option a
-tryGet xs i = case checkedIndex n i of
-  Some index -> Some (Vec/getCopy xs index)
-  None -> None
-
-main: Int
-main = case tryGet (borrow (Cons 10 (Cons 20 (Cons 30 Nil)))) 0 of
-  Some a -> case tryGet (borrow (Cons 10 (Cons 20 (Cons 30 Nil)))) 2 of
-    Some c -> case tryGet (borrow (Cons 10 (Cons 20 (Cons 30 Nil)))) 3 of
-      Some _ -> 1
-      None -> if a == 10 && c == 30 then 0 else 2
-    None -> 3
-  None -> 4
-"#,
+        common::cinch_corpus::source("dependent", "acceptance_probe_01_bounded_index_runs"),
         0,
     );
 }
@@ -623,26 +309,7 @@ fn decide_success_and_runtime_branches() {
     // evidence is scoped to the examined values.
     expect_ok(
         "decide",
-        r#"
-runtime: Nat -> Nat
-runtime x = case decide (x < 5) of
-  Yes _ -> 1
-  No _ -> 0
-
-staticYes: Nat
-staticYes = case decide (2 < 3) of
-  Yes _ -> 1
-  No _ -> 0
-
-staticNo: Nat
-staticNo = case decide (3 < 2) of
-  Yes _ -> 1
-  No _ -> 0
-
-main: Int
-main = if runtime 3 == 1 && runtime 9 == 0 && staticYes == 1 && staticNo == 0
-       then 0 else 1
-"#,
+        common::cinch_corpus::source("dependent", "decide_success_and_runtime_branches"),
         0,
     );
 }
@@ -652,34 +319,15 @@ fn decide_obligation_statuses_are_distinguished() {
     // Disproved: evidence for a false proposition cannot exist.
     expect_err(
         "status-disproved",
-        r#"
-proof lie: 3 < 2
-lie = refl
-
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("dependent", "decide_obligation_statuses_are_distinguished"),
         "obligation disproved",
     );
     // Negation can reuse a checked runtime decision, including a nested one.
-    expect_ok("runtime-negation", r#"
-f: Nat -> Nat
-f x = case decide (Not (Not (x < 5))) of
-  Yes _ -> 1
-  No _ -> 0
-main: Int
-main = if f 4 == 1 && f 5 == 0 then 0 else 1
-"#, 0);
+    expect_ok("runtime-negation", common::cinch_corpus::source("dependent", "decide_obligation_statuses_are_distinguished_2"), 0);
     // An abstract proposition carries no decision procedure.
     expect_err(
         "status-unsupported",
-        r#"
-choose: forall (p: Prop). Dec p
-choose = decide p
-
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("dependent", "decide_obligation_statuses_are_distinguished_3"),
         "obligation status: unsupported",
     );
     // Timeout: static evaluation runs out of steps on a chain that cannot
@@ -713,19 +361,7 @@ fn logical_definitions_must_terminate() {
     // A structurally recursive `spec` definition checks...
     expect_ok(
         "total-spec",
-        r#"
-data Three
-  | Z: Three
-  | S: Three -> Three
-
-spec size: Three -> Nat
-size t = case t of
-  Z -> 0
-  S u -> 1 + size u
-
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("dependent", "logical_definitions_must_terminate"),
         0,
     );
     // ... and one without a structural decrease is rejected: a looping
@@ -733,47 +369,19 @@ main = 0
     // sections 2 and 8).
     expect_err(
         "nonterminating-spec",
-        r#"
-data Three
-  | Z: Three
-  | S: Three -> Three
-
-spec spin: Three -> Nat
-spin t = spin t
-
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("dependent", "logical_definitions_must_terminate_2"),
         "must terminate",
     );
     expect_err(
         "one decreasing call does not justify another",
-        r#"
-data Three
-  | Z: Three
-  | S: Three -> Three
-spec size: Three -> Nat
-size t = case t of
-  Z -> 0
-  S u -> size u + size t
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("dependent", "logical_definitions_must_terminate_3"),
         "must terminate",
     );
     // Mutual recursion between logical definitions is a cycle, not a
     // termination argument.
     expect_err(
         "mutual-proofs",
-        r#"
-proof a: Eq 3 3
-a = b
-proof b: Eq 3 3
-b = a
-
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("dependent", "logical_definitions_must_terminate_4"),
         "mutually recursive",
     );
 }
@@ -787,47 +395,7 @@ fn rigid_index_gadt_refinement_for_indexed_families() {
     // are refuted), and phase-indexed `TlsChannel`.
     expect_ok(
         "rigid-index-gadt-refinement",
-        r#"
-vmap-head: forall (n: Nat) (a: Type). (a -> a) -> Vec n a -> Vec n a
-vmap-head f xs = case xs of
-  Nil -> Nil
-  Cons x rest -> Cons (f x) rest
-
-vzip-head: forall (n: Nat) (a: Type) (b: Type). Vec n a -> Vec n b -> Option (a, b)
-vzip-head xs ys = case xs of
-  Nil -> case ys of
-    Nil -> None
-  Cons x _ -> case ys of
-    Cons y _ -> Some (x, y)
-
-vhead: forall (n: Nat) (a: Type). Vec (n + 1) a -> a
-vhead xs = case xs of
-  Cons x _ -> x
-
-data TlsChannel (ph: Nat)
-  | ChanHandshake: TlsChannel 0
-  | ChanAppData: Int -> TlsChannel 1
-
-read-app: TlsChannel 1 -> Int
-read-app ch = case ch of
-  ChanAppData tag -> tag
-
-describe: forall (ph: Nat). TlsChannel ph -> Int
-describe ch = case ch of
-  ChanHandshake -> 0
-  ChanAppData tag -> tag
-
-main: Int
-main =
-  let xs = vmap-head (\x -> x + 1) (Cons 9 (Cons 19 Nil)) in
-  let h = vhead xs in
-  let z = (case vzip-head xs (Cons 1 (Cons 2 Nil)) of
-    Some (a, b) -> a + b
-    None -> 0) in
-  let t = read-app (ChanAppData 7) in
-  let d = describe ChanHandshake + describe (ChanAppData 5) in
-  if h == 10 && z == 11 && t == 7 && d == 5 then 0 else 1
-"#,
+        common::cinch_corpus::source("dependent", "rigid_index_gadt_refinement_for_indexed_families"),
         0,
     );
 }

@@ -1,0 +1,6 @@
+
+missing: Nat -> Nat
+proof claimed: (n: Nat) -> Eq (missing n) n
+claimed n = by simp
+main: Int
+main = 0

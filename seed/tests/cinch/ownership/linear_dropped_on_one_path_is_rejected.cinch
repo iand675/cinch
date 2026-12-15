@@ -1,0 +1,6 @@
+-- expect: refuse "multiplicity %1" "unused on some path"
+dropOne: Bool -> Nat %1 -> Nat
+dropOne b x = if b then x else 0
+
+main: Int
+main = 0

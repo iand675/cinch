@@ -1,0 +1,6 @@
+  foreign import ccall "cinch.runtime.bytesLen" extent: Bytes -> Nat
+  foreign import ccall "cinch.runtime.bytesNew" allocate: (n: Nat) -> { out: Bytes | extent out == n }
+  make: (n: Nat) -> { out: Bytes | extent out == n }
+  make n = allocate n
+  main: Int
+  main = if extent (make 4) == 4 then 223 else 1

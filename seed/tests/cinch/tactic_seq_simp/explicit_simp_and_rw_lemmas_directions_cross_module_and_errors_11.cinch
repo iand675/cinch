@@ -1,0 +1,3 @@
+
+  proof bad: (a: Nat) -> (b: Nat) -> (c: Nat) -> (h: Eq a b) -> Eq c c
+  bad a b c h = by rw [h]

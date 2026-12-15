@@ -1,0 +1,62 @@
+{{COMMON_HELPERS}}
+  -- | Compare two Ordering values.
+  eq-ord: Ordering -> Ordering -> Bool
+  eq-ord a b = case a of
+    LT -> case b of LT -> True; _ -> False
+    EQ -> case b of EQ -> True; _ -> False
+    GT -> case b of GT -> True; _ -> False
+
+  -- | Verify Addr comparison, Less, Eq, Ord, and Hash consistency.
+  check-cmp-addr: String -> String -> Ordering -> Bool
+  check-cmp-addr sa sb want =
+    case parse-addr sa of
+      Err _ -> False
+      Ok a -> case parse-addr sb of
+        Err _ -> False
+        Ok b ->
+          let c = addr-compare a b in
+          let ok-c = eq-ord c want in
+          let ok-less = addr-less a b == (a < b) && addr-less a b == eq-ord want LT in
+          let ok-eq = (a == b) == eq-ord want EQ && (a /= b) == not (eq-ord want EQ) in
+          let ok-ord = (a <= b) == not (eq-ord want GT) && (a > b) == eq-ord want GT && (a >= b) == not (eq-ord want LT) in
+          let ok-hash = if a == b then hash a == hash b else True in
+          ok-c && ok-less && ok-eq && ok-ord && ok-hash
+
+  -- | Verify an invalid AddrPort string is rejected.
+  check-bad-ap: String -> Bool
+  check-bad-ap input = case parse-addr-port input of
+    Ok _ -> False
+    Err e -> not (netip-error-message e == "")
+
+  -- | Verify a valid AddrPort string, fields, formatting, Show, constructor, and binary codec.
+  check-ap: String -> String -> String -> U16 -> String -> Bool
+  check-ap input want-str want-addr want-port want-bin =
+    case parse-addr-port input of
+      Err _ -> False
+      Ok ap ->
+        let ok-str = addr-port-to-string ap == want-str && show ap == want-str in
+        let ok-fields = addr-to-string (addr-port-addr ap) == want-addr && addr-port-port ap == want-port in
+        let ok-from = addr-port-from (addr-port-addr ap) (addr-port-port ap) == ap in
+        let bin = addr-port-marshal-binary ap in
+        let ok-bin = bytes-to-hex bin == want-bin && (case addr-port-unmarshal-binary bin of Ok ap2 -> ap2 == ap && hash ap2 == hash ap; Err _ -> False) in
+        let ok-reparse = (case parse-addr-port (addr-port-to-string ap) of Ok ap2 -> ap2 == ap; Err _ -> False) in
+        ok-str && ok-fields && ok-from && ok-bin && ok-reparse
+
+  -- | Verify AddrPort comparison, Eq, Ord, and Hash consistency.
+  check-cmp-ap: String -> String -> Ordering -> Bool
+  check-cmp-ap sa sb want =
+    case parse-addr-port sa of
+      Err _ -> False
+      Ok a -> case parse-addr-port sb of
+        Err _ -> False
+        Ok b ->
+          let c = addr-port-compare a b in
+          let ok-c = eq-ord c want in
+          let ok-eq = (a == b) == eq-ord want EQ && (a /= b) == not (eq-ord want EQ) in
+          let ok-ord = (a < b) == eq-ord want LT && (a <= b) == not (eq-ord want GT) && (a > b) == eq-ord want GT && (a >= b) == not (eq-ord want LT) in
+          let ok-hash = if a == b then hash a == hash b else True in
+          ok-c && ok-eq && ok-ord && ok-hash
+
+  -- | Entry point: 200 if all rows pass, else the 0-based index of the first failing row.
+  main: Int
+  main = first [{{_p0}}] 0

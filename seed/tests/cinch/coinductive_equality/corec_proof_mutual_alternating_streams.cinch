@@ -1,0 +1,29 @@
+
+{{STREAM_PRELUDE}}
+
+  corec alt-a: Nat -> Nat -> Stream Nat
+  corec alt-a x y = Stream { head = x, tail = delay (\() -> alt-b x y) }
+
+  corec alt-b: Nat -> Nat -> Stream Nat
+  corec alt-b x y = Stream { head = y, tail = delay (\() -> alt-a x y) }
+
+  corec pair-alt: Nat -> Nat -> Stream Nat
+  corec pair-alt x y = Stream {
+    head = x,
+    tail = delay (\() -> Stream { head = y, tail = delay (\() -> pair-alt x y) })
+  }
+
+  corec proof alt-a-eq: (x: Nat) -> (y: Nat) -> Bisim (alt-a x y) (pair-alt x y)
+  corec proof alt-a-eq x y = Bisim {
+    head = refl,
+    tail = delay (\() -> alt-b-eq x y)
+  }
+
+  corec proof alt-b-eq: (x: Nat) -> (y: Nat) -> Bisim (alt-b x y) (force (pair-alt x y).tail)
+  corec proof alt-b-eq x y = Bisim {
+    head = refl,
+    tail = delay (\() -> alt-a-eq x y)
+  }
+
+  main: Int
+  main = 0

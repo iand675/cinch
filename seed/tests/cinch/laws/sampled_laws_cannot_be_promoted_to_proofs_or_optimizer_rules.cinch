@@ -1,0 +1,7 @@
+signature Claim a
+  val: a -> Nat
+  law bound: (x: a) -> Eq (val x) 0
+instance ClaimNat: Claim Nat
+  val n = if n < 3 then 0 else 1
+main: Int
+main = if val (6: Nat) == 1 then 42 else 1

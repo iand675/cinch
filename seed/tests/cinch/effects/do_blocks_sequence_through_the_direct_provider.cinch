@@ -1,0 +1,6 @@
+
+main: Int
+main = do
+  x <- 3
+  y <- 4
+  pure (x + y)

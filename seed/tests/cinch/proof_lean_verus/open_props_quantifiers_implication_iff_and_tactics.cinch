@@ -1,0 +1,50 @@
+
+  -- User-defined `prop` predicates in pure ASCII.
+  prop IsEven (n: Nat) = exists (k: Nat). n == 2 * k
+  prop Dvd (a: Nat) (b: Nat) = exists (k: Nat). b == a * k
+
+  -- `intro`, `unfold`, `use`, `ring`: 6 is even.
+  proof six-even: IsEven 6
+  six-even = by { unfold IsEven; use 3; norm_num }
+
+  -- If `n` is even, `n + 2` is even!
+  proof even-add-two: (n: Nat) -> IsEven n ==> IsEven (n + 2)
+  even-add-two n = by { intro h; unfold IsEven; cases h; use (k + 1); omega }
+
+  -- Transitivity of implication via `intros`, `apply`, `exact`.
+  proof imp-chain: (x: Nat) -> (x > 5 ==> x > 3) && (x > 3 ==> x > 0) ==> (x > 5 ==> x > 0)
+  imp-chain x = by { intros; omega }
+
+  -- `Iff` (`<->`) via `constructor`, `intro`, `omega`.
+  proof iff-shift: (a: Int) -> (b: Int) -> (a + 1 <= b + 1) <-> (a <= b)
+  iff-shift a b = by { constructor; intro; omega; intro; omega }
+
+  -- Dependent universal proof and nested `forall` with `intro`.
+  proof forall-sq-top: (x: Int) -> x * x >= 0
+  forall-sq-top x = by positivity
+
+  proof forall-sq-nested: (1 == 1) ==> forall (x: Int). x * x >= 0
+  forall-sq-nested = by { intro h; intro x; positivity }
+
+  -- `left` and `right` for disjunctions.
+  proof or-intro-l: (n: Nat) -> (n == n) || (n + 1 == 0)
+  or-intro-l n = by { left; refl }
+
+  proof or-intro-r: (n: Nat) -> (1 == 2) || (n <= n + 1)
+  or-intro-r n = by { right; omega }
+
+  -- `cases` on disjunction + `omega`.
+  proof or-elim: (x: Int) -> (h: (x == 2) || (x == 5)) -> x >= 2
+  or-elim x h = by { cases h; omega; omega }
+
+  -- `by_contra` + `contradiction`.
+  proof contra-test: (x: Nat) -> (h1: x < 3) -> (h2: x >= 3) -> x == 99
+  contra-test x h1 h2 = by contradiction
+
+  -- Inductive `Prop` family (`data ... :: Prop`).
+  data EvenInd (n: Nat): Prop
+    | EvenZ: EvenInd 0
+    | EvenS: (k: Nat) -> EvenInd k -> EvenInd (k + 2)
+
+  proof four-even-ind: EvenInd 4
+  four-even-ind = EvenS 2 (EvenS 0 EvenZ)

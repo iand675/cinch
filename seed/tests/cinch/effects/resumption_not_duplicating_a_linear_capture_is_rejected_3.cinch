@@ -1,0 +1,14 @@
+
+effect Poke
+  poke: [Poke] Int
+
+consume: Int %1 -> Int
+consume x = x
+
+run: Int %1 -> Int
+run lin = handle poke + consume lin with Poke
+  return x -> x
+  poke resume k -> k 1
+
+main: Int
+main = run 5

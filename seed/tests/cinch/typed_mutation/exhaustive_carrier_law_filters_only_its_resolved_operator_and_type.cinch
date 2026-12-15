@@ -1,0 +1,8 @@
+
+import CarrierLaws (Choice, Other, certified, uncertified)
+import CarrierLaws as Domain
+#[check_mutations(mutators = [Domain/law-sensitive-swap])]
+good: Choice -> Choice -> Choice
+good a b = certified a b
+main: Unit -> Int
+main _ = 0

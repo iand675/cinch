@@ -1,0 +1,44 @@
+foreign import ccall "cinch.runtime.arrayReplicate"
+  arr-fill: forall a. Nat -> a -> Array a
+foreign import ccall "cinch.runtime.arrayGet"
+  arr-get: forall a. Array a -> Nat -> Option a
+
+effect Ask
+  ask: I64 -> [Ask] I64
+
+effect Abort
+  fail: I64 -> [Abort] I64
+
+#[inline(never)]
+invoke-asks: I64 -> [Ask] I64
+invoke-asks base = wrapping-add-i64 (ask base) (ask (wrapping-add-i64 base 1))
+
+#[inline(never)]
+run-tail: I64 -> (I64 -> I64) -> I64
+run-tail offset f =
+  handle invoke-asks 3 with (handler Ask
+    return x -> wrapping-add-i64 x 1
+    ask n resume k -> k (f (wrapping-add-i64 n offset)))
+
+#[inline(never)]
+run-abort: I64 -> I64
+run-abort d =
+  handle wrapping-add-i64 (fail d) 100 with (handler Abort
+    return x -> x
+    fail n resume k -> wrapping-add-i64 n 1)
+
+#[inline(never)]
+run-capture: I64 -> I64
+run-capture d =
+  handle ask d with (handler Ask
+    return x -> x
+    ask n resume k -> wrapping-add-i64 (k n) 0)
+
+main: Int
+main =
+  let dyn = case arr-get (arr-fill 1 (5: I64)) 0 of Some v -> v; None -> 0 in
+  let dbl = \y -> wrapping-mul-i64 y 2 in
+  let r0 = run-tail dyn dbl in
+  let r1 = run-abort (wrapping-sub-i64 dyn 1) in
+  let r2 = run-capture (wrapping-sub-i64 dyn 3) in
+  int-from-i64 (wrapping-add-i64 r0 (wrapping-add-i64 r1 r2))

@@ -1,0 +1,22 @@
+module main
+import text/util
+import meta/compiler (world, package)
+data Client | Client
+named instance Twin: Describe Client
+  describe _ = 1
+
+meta table Witness = { label: String }
+meta rule check-visibility = do
+  guard (any? (world/meta/types { symbol = 'text/util/Visible }))
+  guard (none? (world/meta/types { symbol = 'text/util/Hidden }))
+  guard (none? (world/meta/ctors { owner = 'text/util/Abstract }))
+  guard (none? (world/meta/functions { symbol = 'text/util/private-helper }))
+  guard (any? (world/meta/functions { symbol = 'text/util/answer }))
+  guard (any? (world/meta/source-instances { symbol = 'text/util/Twin, head_ctor = 'text/util/Visible }))
+  guard (any? (world/meta/source-instances { symbol = 'main/Twin, head_ctor = 'main/Client }))
+  guard (any? (package/meta/instances { head_ctor = 'text/util/Hidden }))
+  guard (any? (world/meta/source-instances { symbol = 'data/list/Eq_List }))
+  insert Witness { label = "visible-with-hidden-instance" }
+
+main: Int
+main = answer

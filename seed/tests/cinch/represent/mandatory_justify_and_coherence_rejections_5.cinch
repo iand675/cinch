@@ -1,0 +1,29 @@
+{{BITLIST_DEFS}}
+  named instance DenseA: Represent (List Bool) BitList
+    Nil = bit-list-empty
+    Cons b bs = bit-list-cons b bs
+    view xs = case bit-list-uncons xs of
+      StepEmpty -> Nil
+      StepCons b bs -> Cons b bs
+    justify Nil = BitListLaws.empty-uncons
+    justify Cons b bs = BitListLaws.cons-uncons b bs
+    justify view xs = BitListLaws.uncons-reconstruct xs
+
+  named instance DenseB: Represent (List Bool) BitList
+    Nil = bit-list-empty
+    Cons b bs = bit-list-cons b bs
+    view xs = case bit-list-uncons xs of
+      StepEmpty -> Nil
+      StepCons b bs -> Cons b bs
+    justify Nil = BitListLaws.empty-uncons
+    justify Cons b bs = BitListLaws.cons-uncons b bs
+    justify view xs = BitListLaws.uncons-reconstruct xs
+
+  take-b: List Bool via DenseB -> Int
+  take-b xs = with (List Bool via DenseB) in length xs
+
+  make-a: List Bool via DenseA
+  make-a = with (List Bool via DenseA) in Nil
+
+  main: Int
+  main = take-b make-a

@@ -1,0 +1,6 @@
+
+#[byval]
+foreign import ccall "fix_neg" neg: CInt -> [Foreign Fix, Fail] CInt
+
+main: Int
+main = 0

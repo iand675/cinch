@@ -65,17 +65,7 @@ fn iface_value_names(dir: &Path, module: &str) -> Vec<String> {
 
 #[test]
 fn collection_of_records_with_closed_callbacks_keeps_runtime_construction() {
-    let dir = write_project(&[("Main.cinch", r#"
-data Props = {
-  callback: Unit -> Nat,
-}
-nodes: List Props
-nodes = [Props { callback = \() -> 42 }]
-main: Int
-main = case nodes of
-  Cons props Nil -> if props.callback () == 42 then 0 else 1
-  _ -> 2
-"#)]);
+    let dir = write_project(&[("Main.cinch", common::cinch_corpus::source("surface", "collection_of_records_with_closed_callbacks_keeps_runtime_construction"))]);
     assert_eq!(run_entry(&dir, "Main.cinch").expect("closed callback remains executable"), 0);
     assert_eq!(literal_folds(&dir), vec![("list".to_string(), false)]);
 }
@@ -133,13 +123,7 @@ fn bytes_literal_folds_and_map_literal_round_trips() {
 fn bytes_literal_folding_preserves_unsigned_byte_boundaries() {
     let dir = write_project(&[(
         "Main.cinch",
-        r#"buf: Bytes
-buf = [0, 127, 128, 255]
-main: Int
-main = if bytes-len buf == 4 then
-  if bytes-get buf 0 == 0 && bytes-get buf 1 == 127 && bytes-get buf 2 == 128 && bytes-get buf 3 == 255 then 0 else 1
-  else 2
-"#,
+        common::cinch_corpus::source("surface", "bytes_literal_folding_preserves_unsigned_byte_boundaries"),
     )]);
     assert_eq!(run_entry(&dir, "Main.cinch").expect("run"), 0);
     assert_eq!(literal_folds(&dir), vec![("list".to_string(), true)]);
@@ -172,18 +156,7 @@ fn map_literal_defaults_and_wrong_instance_are_reported() {
 
 #[test]
 fn map_literal_uses_the_expected_containers_dictionary() {
-    let dir = write_project(&[("Main.cinch", r#"
-data ResultBox
-  | Box: Int -> ResultBox
-instance BuildBox: FromMap ResultBox Bool Int
-  from-map xs = case xs of
-    Cons (True, value) Nil -> Box value
-    _ -> Box 0
-choose: Bool -> ResultBox
-choose key = let from-map ignored = Box 0 in {key => 42}
-main: Int
-main = case choose True of Box n -> n
-"#)]);
+    let dir = write_project(&[("Main.cinch", common::cinch_corpus::source("surface", "map_literal_uses_the_expected_containers_dictionary"))]);
     assert_eq!(run_entry(&dir, "Main.cinch").unwrap(), 42);
 }
 
@@ -249,14 +222,7 @@ fn range_literals_desugar_through_the_enum_class() {
 fn range_syntax_keeps_the_library_builders_when_local_functions_shadow_them() {
     let dir = write_project(&[(
         "Main.cinch",
-        r#"enum-from-to: Int -> Int -> List Int
-enum-from-to lo hi = []
-enum-from-then-to: Int -> Int -> Int -> List Int
-enum-from-then-to lo next hi = []
-main: Int
-main = let from-list: List Int -> List Int; from-list ignored = [] in
-  if length ([1..3]: List Int) == 3 && length ([6,4..2]: List Int) == 3 then 42 else 0
-"#,
+        common::cinch_corpus::source("surface", "range_syntax_keeps_the_library_builders_when_local_functions_shadow_them"),
     )]);
     assert_eq!(run_entry(&dir, "Main.cinch").expect("run shadowed ranges"), 42);
 }
@@ -672,13 +638,7 @@ fn converter_failures_name_the_file_and_the_converter() {
 
 #[test]
 fn generalized_empty_collection_dictionaries_keep_each_uses_element_type() {
-    let dir = write_project(&[("Main.cinch", r#"
-is-empty: forall a. List a -> Bool
-is-empty xs = case xs of Nil -> True; Cons first rest -> False
-main: Int
-main = let empty = [] in
-  if is-empty (empty: List Nat) && is-empty (empty: List Bool) then 0 else 1
-"#)]);
+    let dir = write_project(&[("Main.cinch", common::cinch_corpus::source("surface", "generalized_empty_collection_dictionaries_keep_each_uses_element_type"))]);
     assert_eq!(run_entry(&dir, "Main.cinch"), Ok(0));
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -687,36 +647,7 @@ main = let empty = [] in
 fn dollar_operator_works_infix_and_as_first_class_function() {
     let dir = write_project(&[(
         "Main.cinch",
-        r#"
-import data/option
-import data/list
-import function/combinators
-
-inc: Int -> Int
-inc x = x + 1
-
-double: Int -> Int
-double x = x * 2
-
-apply-both: (Int -> Int) -> (Int -> Int) -> Int -> Int
-apply-both f g x = ($) f (($) g x)
-
-main: Int
-main =
-  let
-    a = inc $ inc $ 40
-    b = inc $ case Some 41 of
-      Some n -> n
-      None -> 0
-    c = ($) inc 41
-    d = flip ($) 41 inc
-    e = apply-both inc double 20
-    fs = map (flip ($) 20) [inc, double]
-    f-ok = case fs of
-      [21, 40] -> True
-      _ -> False
-  in if a == 42 && b == 42 && c == 42 && d == 42 && e == 41 && f-ok then 0 else 1
-"#,
+        common::cinch_corpus::source("surface", "dollar_operator_works_infix_and_as_first_class_function"),
     )]);
     assert_eq!(run_entry(&dir, "Main.cinch"), Ok(0));
     let _ = std::fs::remove_dir_all(&dir);
@@ -726,72 +657,7 @@ main =
 fn nested_cases_and_infix_block_operands_parse_without_parens() {
     let dir = write_project(&[(
         "Main.cinch",
-        r#"
-import data/option
-import category/monad
-import effect/sequencing
-
-nested-case: Option Int -> Option Int -> Int
-nested-case ox oy = case ox of
-  Some a -> case oy of
-    Some b -> a + b
-    None -> a
-  None -> 0
-
-infix-cases: Option Int -> Option Int -> Bool
-infix-cases ox oy =
-  case ox of
-    Some a -> a == 1
-    None -> False
-  && case oy of
-    Some b -> b == 2
-    None -> False
-
-case-prec: Option Int -> Int
-case-prec ox =
-  2 * case ox of
-    Some n -> n
-    None -> 0
-  + 1
-
-if-and-let-cases: Bool -> Option Int -> Int
-if-and-let-cases flag ox =
-  let
-    v = case ox of
-      Some n -> n
-      None -> 0
-  in if flag then case ox of
-    Some n -> n + v
-    None -> 0
-  else case ox of
-    Some n -> n
-    None -> 1
-
-do-with-case: (seq: OptionSequencing) => Option Int -> Option Int
-do-with-case ox = do
-  a <- case ox of
-    Some n -> Some (n + 1)
-    None -> None
-  pure a
-
-bind-lambda: Option Int -> Option Int
-bind-lambda ox = ox >>= \x -> Some (x + 22)
-
-main: Int
-main =
-  let
-    ok1 = nested-case (Some 20) (Some 22) == 42
-    ok2 = infix-cases (Some 1) (Some 2) && not (infix-cases (Some 1) None)
-    ok3 = case-prec (Some 3) == 7
-    ok4 = if-and-let-cases True (Some 21) == 42 && if-and-let-cases False None == 1
-    ok5 = case do-with-case (Some 41) of
-      Some 42 -> True
-      _ -> False
-    ok6 = case bind-lambda (Some 20) of
-      Some 42 -> True
-      _ -> False
-  in if ok1 && ok2 && ok3 && ok4 && ok5 && ok6 then 0 else 1
-"#,
+        common::cinch_corpus::source("surface", "nested_cases_and_infix_block_operands_parse_without_parens"),
     )]);
     assert_eq!(run_entry(&dir, "Main.cinch"), Ok(0));
     let _ = std::fs::remove_dir_all(&dir);

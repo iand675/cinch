@@ -1,0 +1,5 @@
+
+first: (NotNull xs) => (xs: List Nat) -> Nat
+first xs = case xs of
+  Cons h _ -> h
+  Nil -> 0

@@ -1,0 +1,6 @@
+  #[diverges]
+  empty: forall r. Int
+  empty u = withScope (\s -> 205)
+  #[diverges]
+  main: Int
+  main u = empty ()

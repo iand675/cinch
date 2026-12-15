@@ -1,0 +1,12 @@
+import prim/wide (aes-enc-round, cpu-has-aes)
+import prim/machine (ne-u32)
+
+#[multiversion]
+probe-once: U128 -> U128 -> U128
+probe-once s k =
+  if ne-u32 (cpu-has-aes 0) 0 then aes-enc-round s k else s
+
+main: Int
+main =
+  let _ = probe-once 1 2 in
+  if ne-u32 (cpu-has-aes 0) 0 then 0 else 0

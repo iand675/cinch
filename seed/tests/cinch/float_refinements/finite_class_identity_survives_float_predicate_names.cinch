@@ -1,0 +1,23 @@
+
+import data/finite
+import data/finite as Domains
+import data/finite (Finite as Domain, enumerate as values)
+import data/machine (Finite as FiniteFloat)
+
+direct: forall a. (d: Finite a) => Unit -> List a
+direct u = enumerate u
+qualified: forall a. (d: Domains/Finite a) => Unit -> List a
+qualified u = Domains/enumerate u
+aliased: forall a. (d: Domain a) => Unit -> List a
+aliased u = values u
+finite-float: FiniteFloat F64 -> NotNaN F64
+finite-float x = x
+main: Int
+main =
+  let xs = (direct (): List Bool) in
+  let ys = (qualified (): List (Option Bool)) in
+  let zs = (aliased (): List Bool) in
+  case (xs, ys, zs) of
+    (Cons False (Cons True Nil), Cons None (Cons (Some False) (Cons (Some True) Nil)), Cons False (Cons True Nil)) ->
+      if feq-f64 (unrefine (finite-float 1.0)) 1.0 then 0 else 1
+    _ -> 1

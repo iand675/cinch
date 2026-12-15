@@ -1,0 +1,50 @@
+
+codata CoTree (a: Type) = {
+  label: a,
+  left: Later (CoTree a),
+  right: Later (CoTree a),
+
+}
+corec const-tree: forall a. a -> CoTree a
+corec const-tree x = CoTree {
+  label = x,
+  left = delay (\() -> const-tree x),
+  right = delay (\() -> const-tree x)
+}
+
+corec map-tree: forall a b. (a -> b) -> CoTree a -> CoTree b
+corec map-tree f t = CoTree {
+  label = f t.label,
+  left = delay (\() -> map-tree f (force t.left)),
+  right = delay (\() -> map-tree f (force t.right))
+}
+
+corec proof map-tree-id: forall a. (t: CoTree a) -> Bisim (map-tree (\x -> x) t) t
+corec proof map-tree-id t = Bisim {
+  label = refl,
+  left = delay (\() -> map-tree-id (force t.left)),
+  right = delay (\() -> map-tree-id (force t.right))
+}
+
+codata Moore (i: Type) (o: Type) = {
+  out: o,
+  step: i -> Later (Moore i o),
+
+}
+corec map-moore: forall i a b. (a -> b) -> Moore i a -> Moore i b
+corec map-moore f m = Moore {
+  out = f m.out,
+  step = \x -> delay (\() -> map-moore f (force (m.step x)))
+}
+
+corec proof map-moore-id: forall i a. (m: Moore i a) -> Bisim (map-moore (\y -> y) m) m
+corec proof map-moore-id m = Bisim {
+  out = refl,
+  step = \x -> delay (\() -> map-moore-id (force (m.step x)))
+}
+
+proof moore-step-bisim: forall i a. (m1: Moore i a) -> (m2: Moore i a) -> (x: i) -> Bisim m1 m2 -> Bisim (force (m1.step x)) (force (m2.step x))
+moore-step-bisim m1 m2 x h = force (h.step x)
+
+main: Int
+main = 0

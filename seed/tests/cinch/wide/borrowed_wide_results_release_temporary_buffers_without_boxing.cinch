@@ -1,0 +1,11 @@
+import data/wide
+-- | Keep the call boundary opaque so argument release happens after a wide result returns.
+#[inline(never)]
+wide-read: Bytes -> U128
+wide-read bytes =
+  let high = u64-to-u128 (wrapping-i64-to-u64 (nat-to-i64 (bytes-len bytes))) in
+  let low = if 0 < bytes-len bytes then u64-to-u128 (wrapping-i64-to-u64 (nat-to-i64 (bytes-get bytes 0))) else 0 in
+  bit-or-u128 (wrapping-shl-u128 high 64) low
+-- | The temporary byte buffer must be released without boxing its wide return.
+main: Int
+main = if eq-u128 (wide-read (bytes-new 16)) 295147905179352825856 then 0 else 1

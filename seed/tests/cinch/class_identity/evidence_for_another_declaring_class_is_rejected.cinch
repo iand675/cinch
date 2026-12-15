@@ -1,0 +1,15 @@
+module A
+  signature Foo a
+    foo: a -> a
+  accept: (dict: Foo Int) => Int -> Int
+  accept x = foo x
+module B
+  signature Foo a
+    foo: a -> a
+  named instance Dict: Foo Int
+    foo x = x + 40
+module main
+  import A as Alpha
+  import B as Beta
+  main: Int
+  main = Alpha/accept @{dict = Beta/Dict} 1

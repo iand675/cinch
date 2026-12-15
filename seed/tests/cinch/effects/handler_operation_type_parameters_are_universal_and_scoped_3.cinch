@@ -1,0 +1,7 @@
+
+effect Fail
+  fail: forall a. [Fail] a
+main: Int
+main = handle (if fail then 1 else 2) with Fail
+  return x -> x
+  fail resume k -> 7

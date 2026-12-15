@@ -1,0 +1,44 @@
+
+  -- `bit` when `inflate` does not refuse the stream in `p` with
+  -- `BadHeader`, 0 when it does.
+  check-bad-header: forall r. Int -> String -> [IO r] Int
+  check-bad-header bit p = case read-bytes p of
+    None -> bit
+    Some b -> case inflate b of
+      Ok _ -> bit
+      Err e -> case e of
+        BadHeader -> 0
+        _ -> bit
+
+  -- `bit` when `inflate` does not refuse the stream in `p` with
+  -- `BadChecksum`, 0 when it does.
+  check-bad-checksum: forall r. Int -> String -> [IO r] Int
+  check-bad-checksum bit p = case read-bytes p of
+    None -> bit
+    Some b -> case inflate b of
+      Ok _ -> bit
+      Err e -> case e of
+        BadChecksum -> 0
+        _ -> bit
+
+  -- `bit` when `inflate` does not refuse the stream in `p` with
+  -- `TruncatedStream`, 0 when it does.
+  check-truncated: forall r. Int -> String -> [IO r] Int
+  check-truncated bit p = case read-bytes p of
+    None -> bit
+    Some b -> case inflate b of
+      Ok _ -> bit
+      Err e -> case e of
+        TruncatedStream -> 0
+        _ -> bit
+
+  -- `bit` when `inflate` does not refuse the stream in `p` with
+  -- `InvalidCode`, 0 when it does.
+  check-invalid: forall r. Int -> String -> [IO r] Int
+  check-invalid bit p = case read-bytes p of
+    None -> bit
+    Some b -> case inflate b of
+      Ok _ -> bit
+      Err e -> case e of
+        InvalidCode -> 0
+        _ -> bit

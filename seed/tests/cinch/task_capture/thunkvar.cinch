@@ -1,0 +1,10 @@
+
+work: Bytes -> [Async r, IO r, Cancel r] Result Int Nat
+work bytes =
+  let body: [] Result Int Nat
+      body = Ok (bytes-len bytes) in
+  withScope $ \s -> do
+    h <- spawn s body
+    joinAllOrCancel s h
+main: Int
+main = 0

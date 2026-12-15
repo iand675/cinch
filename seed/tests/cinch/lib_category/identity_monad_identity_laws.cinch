@@ -1,0 +1,10 @@
+main: Int
+main =
+  let v = (Identity 10: Identity Int) in
+  if monad-left-identity (4: Int) (\x -> Identity (x + 3)) then
+    if monad-right-identity v then
+      if monad-left-identity True (\p -> Identity (if p then False else True)) then
+        if monad-right-identity (Identity False) then 0 else 4
+      else 3
+    else 2
+  else 1

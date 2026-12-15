@@ -1,0 +1,4 @@
+
+{{TARGET_RULE}}
+  main: Int
+  main = 0

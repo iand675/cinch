@@ -1,0 +1,6 @@
+
+f: U8 -> U8
+f x = -x
+
+main: Int
+main = 0

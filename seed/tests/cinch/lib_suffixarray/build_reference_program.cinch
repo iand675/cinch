@@ -1,0 +1,83 @@
+-- | Reference suffix array vector harness.
+  import data/bool
+  import data/bytes
+  import data/int
+  import data/list
+  import data/nat
+  import data/option
+  import data/result
+  import data/suffix-array
+  import text/regex
+
+  -- | Check whether every Boolean in a list is True.
+  all-true: List Bool -> Bool
+  all-true xs = case xs of
+    Nil -> True
+    Cons b rest -> if b then all-true rest else False
+
+  -- | Check equality of two List U64 values.
+  eq-u64-list: List U64 -> List U64 -> Bool
+  eq-u64-list xs ys = case xs of
+    Nil -> case ys of Nil -> True; Cons _ _ -> False
+    Cons x xrest -> case ys of
+      Nil -> False
+      Cons y yrest -> if eq-u64 x y then eq-u64-list xrest yrest else False
+
+  -- | Check equality of two List (U64, U64) values.
+  eq-pair-list: List (U64, U64) -> List (U64, U64) -> Bool
+  eq-pair-list xs ys = case xs of
+    Nil -> case ys of Nil -> True; Cons _ _ -> False
+    Cons a arest -> case ys of
+      Nil -> False
+      Cons b brest -> case a of
+        (a0, a1) -> case b of
+          (b0, b1) -> if eq-u64 a0 b0 && eq-u64 a1 b1 then eq-pair-list arest brest else False
+
+  -- | Check every entry of the suffix array against the reference SA list.
+  check-sa-entries: SuffixArray -> List U64 -> U64 -> Bool
+  check-sa-entries idx want i = case want of
+    Nil -> case suffix-array-at idx i of None -> True; Some _ -> False
+    Cons x rest -> case suffix-array-at idx i of
+      None -> False
+      Some got -> if eq-u64 got x then check-sa-entries idx rest (wrapping-add-u64 i 1) else False
+
+  -- | Check length, snapshot bytes, and every SA entry.
+  check-sa: SuffixArray -> Bytes -> List U64 -> Bool
+  check-sa idx raw want-sa =
+    eq-u64 (suffix-array-len idx) (wrapping-i64-to-u64 (bytes-len-i64 raw)) &&
+    suffix-array-bytes idx == raw &&
+    check-sa-entries idx want-sa 0
+
+  -- | Check binary encode/decode roundtrip preserves bytes, SA, and canonical encoding.
+  check-roundtrip: SuffixArray -> Bytes -> List U64 -> Bool
+  check-roundtrip idx raw want-sa =
+    let enc = suffix-array-encode idx in
+    case suffix-array-decode enc of
+      Err _ -> False
+      Ok dec ->
+        check-sa dec raw want-sa &&
+        suffix-array-encode dec == enc
+
+  -- | Check lookup, sorted lookup, and count against reference expectations.
+  check-lookup: SuffixArray -> Bytes -> I64 -> List U64 -> List U64 -> U64 -> Bool
+  check-lookup idx pat lim want-raw want-sorted want-count =
+    eq-u64-list (suffix-array-lookup idx pat lim) want-raw &&
+    eq-u64-list (suffix-array-lookup-sorted idx pat lim) want-sorted &&
+    eq-u64 (suffix-array-count idx pat) want-count
+
+  -- | Check regex FindAllIndex against reference expectations.
+  check-regex: SuffixArray -> String -> I64 -> List (U64, U64) -> Bool
+  check-regex idx pat lim want = case parse-regex pat of
+    Err _ -> False
+    Ok re -> eq-pair-list (suffix-array-find-all-regex idx re lim) want
+
+  -- | Index of first failing check, or 200 if all pass.
+  first-fail: List Bool -> Int -> Int
+  first-fail xs i = case xs of
+    Nil -> 200
+    Cons b rest -> if b then first-fail rest (i + 1) else i
+
+{{defs}}
+  -- | Run every corpus vector check.
+  main: Int
+  main = first-fail [{{calls}}] 0

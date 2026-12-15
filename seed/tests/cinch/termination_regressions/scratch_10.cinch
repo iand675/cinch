@@ -1,0 +1,16 @@
+
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+apply-hof: forall a b (e: Row). (a -> [..e] b) -> a -> [..e] b
+apply-hof k x = k x
+
+run-bg: (Unit -> Unit) -> Int
+run-bg g = let _ = g () in 0
+
+wrap-cap: ((Unit -> Unit) -> Int) -> Int
+wrap-cap h = apply-hof (\x -> h x) (\() -> spin ())
+
+main: [IO r] Int
+main = with-background (let _ = wrap-cap run-bg in ()) 0

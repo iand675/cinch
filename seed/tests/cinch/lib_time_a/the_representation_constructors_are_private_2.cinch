@@ -1,0 +1,5 @@
+
+import data/time/timestamp
+
+main: Int
+main = if Timestamp 0 == timestamp-epoch then 0 else 1

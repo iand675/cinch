@@ -1,0 +1,10 @@
+
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+signature Runner
+  go: Unit -> Unit
+
+named instance BadRunner: Runner
+  go _ = spin ()

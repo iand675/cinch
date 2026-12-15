@@ -1,0 +1,11 @@
+proof early: Eq 3 3
+early = base
+proof base: Eq 3 3
+base = refl
+proof late: Eq 3 3
+late = early
+
+use: Eq 3 3 -> Int -> Int
+use _ value = value
+main: Int
+main = use late 42

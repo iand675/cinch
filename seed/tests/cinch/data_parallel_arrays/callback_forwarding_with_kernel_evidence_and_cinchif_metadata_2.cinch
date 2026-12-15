@@ -1,0 +1,16 @@
+import data/array
+import ParLib
+
+double-idx: Nat -> Nat
+double-idx i = i + i
+
+main: Int
+main =
+  let k = (7: Nat)
+      a = par-tabulate-with double-idx 5
+      b = par-tabulate-with (\i -> i + k) 4
+  in case array-get a 4 of
+    None -> 1
+    Some v1 -> case array-get b 3 of
+      None -> 2
+      Some v2 -> if v1 == 8 && v2 == 10 then 0 else 3

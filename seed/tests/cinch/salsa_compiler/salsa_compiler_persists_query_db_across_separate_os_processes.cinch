@@ -1,0 +1,40 @@
+import algebra/semigroup
+import cinch/lowering-scope (LoweringLocal)
+import cinch/query/persist (query-cache-build-module)
+import data/result (Result, Ok, Err)
+import data/string (string-to-bytes)
+import effect/concurrent/atomic (SeqCst, atomic-new, atomic-load, atomic-fetch-add)
+import text/show (int-to-string)
+import data/int (int-from-i64)
+import data/machine (wrapping-u64-to-i64)
+
+u64-str: U64 -> String
+u64-str u = int-to-string (int-from-i64 (wrapping-u64-to-i64 u))
+
+#[diverges]
+run-build: forall r. [IO r, IO, MVar] Int
+run-build =
+  let cache = "salsa.query-cache.json" in
+  let file-a = "ModA.cinch" in
+  let file-b = "ModB.cinch" in
+  let checks = atomic-new (0: U64) in
+  let emits = atomic-new (0: U64) in
+  case query-cache-build-module
+         cache
+         file-b
+         [file-a]
+         LoweringLocal
+         (\s _ -> let _ = atomic-fetch-add checks (1: U64) SeqCst in Ok ("chk:" <> s))
+         (\_ s -> let _ = atomic-fetch-add emits (1: U64) SeqCst in Ok ("ir:" <> s)) of
+    Err msg ->
+      let _ = ioWrite (string-to-bytes ("ERR:" <> msg <> "\n")) in
+      1
+    Ok _ ->
+      let c = u64-str (atomic-load checks SeqCst) in
+      let e = u64-str (atomic-load emits SeqCst) in
+      let _ = ioWrite (string-to-bytes ("checks=" <> c <> ",emits=" <> e <> "\n")) in
+      0
+
+#[diverges]
+main: [IO r, IO, MVar] Int
+main = run-build

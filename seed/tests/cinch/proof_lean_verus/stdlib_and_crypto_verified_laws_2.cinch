@@ -1,0 +1,9 @@
+
+  import algebra/bits
+  import data/machine
+
+  broken-select: U64 -> U64 -> U64 -> U64
+  broken-select mask l r = bit-or-u64 (bit-and-u64 l mask) (bit-and-u64 r mask)
+
+  proof broken-select-zero: (l: U64) -> (r: U64) -> broken-select 0 l r == r
+  broken-select-zero l r = by bv_decide

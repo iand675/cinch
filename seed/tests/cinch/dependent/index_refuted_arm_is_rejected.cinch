@@ -1,0 +1,8 @@
+
+bad: Vec 0 Int -> Int
+bad v = case v of
+  Nil -> 5
+  Cons x xs -> x
+
+main: Int
+main = 0

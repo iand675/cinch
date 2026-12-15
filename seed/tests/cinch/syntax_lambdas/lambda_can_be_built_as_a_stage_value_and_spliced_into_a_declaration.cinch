@@ -1,0 +1,8 @@
+stage identity: Code (Int -> Int)
+stage identity = let binding = Syntax.newBinding (sym-to-name 'x) in Syntax.lambda binding (Syntax.reference binding)
+generate do
+  emit (quoteDecls where
+    apply: Int -> Int
+    apply = $(identity))
+main: Int
+main = apply 42

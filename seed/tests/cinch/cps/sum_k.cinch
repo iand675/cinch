@@ -1,0 +1,8 @@
+build: I64 -> List I64 -> List I64
+build n acc = if n == 0 then acc else build (wrapping-sub-i64 n 1) (Cons 1 acc)
+sum-k: List I64 -> (I64 -> I64) -> I64
+sum-k xs k = case xs of
+  Nil -> k 0
+  Cons x rest -> sum-k rest (\s -> k (wrapping-add-i64 s x))
+main: Int
+main = int-from-i64 (sum-k (build 2000000 Nil) (\s -> s)) - 1999958

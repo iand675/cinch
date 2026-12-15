@@ -1,0 +1,11 @@
+-- expect: refuse "bounded(2)" "3" "above the bound of 2"
+#[alloc("bounded(2)")]
+two: Int -> List Int
+two x = Cons x (Cons x Nil)
+
+#[alloc("bounded(2)")]
+threeViaCallee: Int -> List Int
+threeViaCallee x = Cons x (two x)
+
+main: Int
+main = 0

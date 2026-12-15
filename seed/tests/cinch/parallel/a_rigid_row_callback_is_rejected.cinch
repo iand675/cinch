@@ -1,0 +1,10 @@
+
+import data/array
+import data/nat
+
+polymorphic: forall e. ( [..e] Nat) -> Int
+polymorphic f = case parBoth f (\() -> 2) of
+  (a, b) -> 0
+
+main: Int
+main = 0

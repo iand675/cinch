@@ -1,0 +1,6 @@
+
+f: Later Int %many -> Int
+f t = force t
+
+main: Int
+main = 0

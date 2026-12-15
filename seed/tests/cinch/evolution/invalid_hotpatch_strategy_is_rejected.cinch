@@ -1,0 +1,4 @@
+
+#![hotpatch(strategy = "teleport")]
+main: Int
+main = 0

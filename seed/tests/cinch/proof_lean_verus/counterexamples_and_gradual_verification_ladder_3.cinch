@@ -1,0 +1,6 @@
+
+  proof fuzz-ok: (a: Int) -> (b: Int) -> (a + b) * (a + b) == a * a + 2 * a * b + b * b
+  fuzz-ok a b = by fuzz
+
+  proof bounded-ok: (x: Int) -> x * x >= 0
+  bounded-ok x = by bounded "upgrade to positivity"

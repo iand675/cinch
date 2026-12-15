@@ -1,0 +1,5 @@
+import data/array/nd
+bad: Rank (Shape1 3) -> Int
+bad x = 0
+main: Int
+main = 0

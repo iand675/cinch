@@ -1,0 +1,36 @@
+
+import effect/channel
+import data/list
+
+#[diverges]
+main: [Channel] Int
+main = do
+  ch <- channel-new (2: U64)
+  cap <- pure (channel-capacity ch)
+  e0 <- channel-is-empty ch
+  f0 <- channel-is-full ch
+  c0 <- channel-is-closed ch
+  r0 <- channel-try-recv ch
+  s1 <- channel-try-send ch (10: Nat)
+  s2 <- channel-try-send ch (20: Nat)
+  f1 <- channel-is-full ch
+  l1 <- channel-len ch
+  -- Full channel returns SendFull carrying the unsent message intact.
+  s3 <- channel-try-send ch (30: Nat)
+  -- Split endpoints share the same channel.
+  case channel-split ch of
+    (tx, rx) -> do
+      _ <- sender-close tx
+      c1 <- receiver-is-closed rx
+      -- Sending on closed channel returns SendClosed carrying the unsent message.
+      s4 <- sender-send tx 40
+      -- Buffered items remain receivable in strict FIFO order.
+      v1 <- receiver-recv rx
+      v2 <- receiver-try-recv rx
+      v3 <- receiver-recv rx
+      e1 <- channel-is-empty ch
+      pure (if cap == 2 && e0 && not f0 && not c0 && f1 && l1 == 2 && c1 && e1 then
+        (case (r0, s1, s2, s3, s4, v1, v2, v3) of
+          (Err RecvEmpty, Ok (), Ok (), Err (SendFull 30), Err (SendClosed 40), Ok 10, Ok 20, Err RecvClosed) -> 0
+          _ -> 2)
+        else 1)

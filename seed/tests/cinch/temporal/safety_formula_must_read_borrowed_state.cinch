@@ -1,0 +1,10 @@
+-- expect: refuse "temporal safety" "reads no borrowed state"
+countdown: forall region. Mut region Nat -> Int -> Nat
+countdown m n = copyOut m
+
+contract safety stateless for countdown where
+  always = (n < 5)
+  assume = (n < 5)
+
+main: Int
+main = 0

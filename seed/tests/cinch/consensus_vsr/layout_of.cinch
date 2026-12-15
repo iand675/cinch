@@ -1,0 +1,42 @@
+
+#[profile("jpl")]
+  import data/machine
+  import data/nat
+  import consensus/vsr/protocol
+  import consensus/vsr/replica
+
+  vsr-jpl-quorum-check: Nat -> U32 -> U64 -> U32
+  vsr-jpl-quorum-check n-nat mask view =
+    case decide (n-nat < 33) of
+      Yes _ -> case decide (0 < n-nat) of
+        Yes _ ->
+          let n32 = wrapping-i64-to-u32 (nat-to-i64 n-nat) in
+          let q = vsr-quorum-size n32 in
+          let p = vsr-primary-for-view view n32 in
+          let votes = vsr-popcount-u32 mask in
+          if ge-u32 votes q then p else n32
+        No _ -> 0
+      No _ -> 0
+
+  vsr-jpl-step-replica: VsrReplica -> I64 -> U32 -> U64 -> Nat -> [MVar] U32
+  vsr-jpl-step-replica rep buf len tick guard-n =
+    case decide (guard-n < 100) of
+      Yes _ -> case decide (0 < guard-n) of
+        Yes _ ->
+          let _op = vsr-replica-on-client-op rep buf len in
+          let _tk = vsr-replica-on-tick rep tick in
+          let out = vsr-replica-poll-outbox rep buf 256 in
+          vsr-replica-on-msg rep buf out.out-len tick
+        No _ -> vsr-step-ignored
+      No _ -> vsr-step-ignored
+
+  main: Int
+  main =
+    let n = (3: Nat) in
+    case decide (n < 33) of
+      Yes _ -> case decide (0 < n) of
+        Yes _ ->
+          let p = vsr-jpl-quorum-check n 0x3 4 in
+          if eq-u32 p 1 then 0 else 1
+        No _ -> 2
+      No _ -> 3

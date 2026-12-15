@@ -1,0 +1,23 @@
+
+codata CStream (k: Region) (a: Type) = {
+  head: a,
+  tail: Later k (CStream k a),
+
+}
+-- Compositional guarded recursion via `laterFix` (Löb induction) — no syntactic `corec` needed!
+ones: forall k. Unit -> CStream k Nat
+ones u = laterFix (\self -> CStream { head = 1, tail = self })
+
+-- Applicative guarded composition under the same clock `k`:
+addLater: forall k. Later k Nat -> Later k Nat -> Later k Nat
+addLater x y = laterAp (laterAp (laterPure (\a -> \b -> a + b)) x) y
+
+-- Safe clock elimination: `forall k. Later k Nat` has no escaping clock `k` in `Nat`.
+runClosed: (forall k. Later k Nat) -> Nat
+runClosed lx = forceClock lx
+
+main: Int
+main =
+  let s = ones () in
+  let v = runClosed (laterPure (40 + s.head)) in
+  if v == 41 then 0 else 1

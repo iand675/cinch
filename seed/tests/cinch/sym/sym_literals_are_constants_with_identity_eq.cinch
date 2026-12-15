@@ -1,0 +1,20 @@
+
+import text/show
+
+-- The expected `'foo` text, built from its bytes (never through
+-- `show` itself): tick 39, then `foo`.
+tick-foo: String
+tick-foo = case string-from-bytes (bytes-from-list (Cons 39 (Cons 102 (Cons 111 (Cons 111 Nil))))) of
+  Some s -> s
+  None -> empty-string
+
+main: Int
+main =
+  let a = 'foo in
+  let b = 'foo in
+  let c = 'bar in
+  if a == b then
+    (if not (a == c) then
+      (if show 'foo == tick-foo then 0 else 3)
+    else 2)
+  else 1

@@ -1,0 +1,3 @@
+  total: Bool -> Bool
+  total flag = flag
+  main: Int

@@ -1,0 +1,3 @@
+
+  proof bad-gap: (x: Int) -> (h1: 2 * x <= 3) -> (h2: 3 * x >= 3) -> False
+  bad-gap x h1 h2 = by omega

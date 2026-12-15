@@ -1,0 +1,27 @@
+
+main: Int
+main =
+  case checked-u8-to-i64 255 of
+    Some v ->
+      if v == 255 then
+        if u8-to-i32 255 == 255 then
+          case checked-i64-to-u8 256 of
+            None ->
+              case checked-i64-to-u8 255 of
+                Some w ->
+                  if w == 255 then
+                    if saturating-i64-to-u8 256 == 255 then
+                      if saturating-i64-to-u8 (-1) == 0 then
+                        if wrapping-i32-to-u8 256 == 0 then
+                          if wrapping-i32-to-i8 128 == min-bound-i8 then
+                            if u8-to-u8 7 == 7 then 0 else 10
+                          else 9
+                        else 8
+                      else 7
+                    else 6
+                  else 5
+                None -> 4
+            Some _ -> 3
+        else 2
+      else 1
+    None -> 11

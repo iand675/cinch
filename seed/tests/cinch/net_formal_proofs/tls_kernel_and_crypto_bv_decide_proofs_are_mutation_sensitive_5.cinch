@@ -1,0 +1,20 @@
+
+import net/http/v2/frame
+import data/machine
+import data/wide
+
+bad-pack: H2FrameHeader -> U128
+bad-pack hdr =
+  bit-xor-u128 (h2-frame-header-pack-u128 hdr) 1
+
+proof bad-h2-roundtrip:
+  (len: U32) -> (ftype: U8) -> (flags: U8) -> (sid: U32) ->
+  Eq
+    (h2-frame-header-eq
+      (h2-frame-header-unpack-u128 (bad-pack (h2-frame-header-make len ftype flags sid)))
+      (h2-frame-header-make len ftype flags sid))
+    True
+bad-h2-roundtrip len ftype flags sid = by bv_decide
+
+main: Int
+main = 0

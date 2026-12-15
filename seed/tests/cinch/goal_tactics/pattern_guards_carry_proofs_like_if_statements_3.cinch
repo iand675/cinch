@@ -1,0 +1,8 @@
+
+  import data/option (Option, None, Some)
+
+  bad-constructor-leak: Nat -> Nat -> Option Nat -> Nat
+  bad-constructor-leak a w opt = case opt of
+    Some _ | w == 0 -> 0
+    None -> a / w
+    Some _ -> 0

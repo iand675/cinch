@@ -1,0 +1,181 @@
+
+import data/bool
+import data/bytes
+import data/machine
+import data/nat
+import data/option
+import data/string
+import engine/types
+import net/http/types
+import net/http/qpack/static-table
+import net/http/qpack/codec
+import prim/atomic
+
+hex-nibble: U8 -> U8
+hex-nibble c =
+  if ge-u8 c 48 && le-u8 c 57 then wrapping-sub-u8 c 48
+  else if ge-u8 c 97 && le-u8 c 102 then wrapping-add-u8 (wrapping-sub-u8 c 97) 10
+  else if ge-u8 c 65 && le-u8 c 70 then wrapping-add-u8 (wrapping-sub-u8 c 65) 10
+  else 0
+
+hex-loop: Bytes -> I64 -> Nat -> U32 -> [MVar] U32
+hex-loop b dst i out =
+  if i + 1 < bytes-len b then
+    let hi = hex-nibble (bytes-get-u8 b i) in
+    let lo = hex-nibble (bytes-get-u8 b (i + 1)) in
+    let _ = raw-store-u8 (wrapping-add-i64 dst (u32-to-i64 out)) (bit-or-u8 (wrapping-shl-u8 hi 4) lo) in
+    hex-loop b dst (i + 2) (wrapping-add-u32 out 1)
+  else out
+
+put-hex: I64 -> String -> [MVar] U32
+put-hex dst h = hex-loop (string-to-bytes h) dst 0 0
+
+run-tests: QpackDynamicTable -> QpackDynamicTable -> I64 -> [MVar] Int
+run-tests tbl0 tbl220 base =
+  let wire = base in
+  let txt = wrapping-add-i64 base 1024 in
+  let pairs = wrapping-add-i64 base 2048 in
+
+  -- 1. Out-of-range static index 99 (Indexed Static: 0xFF 0x24 => 63 + 36 = 99)
+  let l1 = put-hex wire "0000ff24" in
+  let d1 = qpack-decode-section-zero-hol wire l1 txt 512 pairs 16 in
+  let d1b = qpack-decode-section tbl220 wire l1 txt 512 pairs 16 in
+  if ne-u8 d1.qd-err qpack-err-invalid-static-index
+    | ne-u8 d1b.qd-err qpack-err-invalid-static-index then 10
+  else
+    -- Out-of-range static index 99 in Literal With Name Reference (0x5F 0x54 0x00 => 15 + 84 = 99)
+    let l2 = put-hex wire "00005f5400" in
+    let d2 = qpack-decode-section-zero-hol wire l2 txt 512 pairs 16 in
+    if ne-u8 d2.qd-err qpack-err-invalid-static-index then 11
+    else
+      -- Encoder static index 99 rejected by qpack-encode-indexed-static & encoder stream
+      let e-bad = qpack-encode-indexed-static wire 0 16 99 in
+      let l-enc99 = put-hex wire "ff2400" in
+      let p-enc99 = qpack-process-encoder-stream tbl220 wire 0 l-enc99 in
+      if ne-u8 e-bad.qe-err qpack-err-invalid-static-index
+        | ne-u8 p-enc99.qe-err qpack-err-encoder-stream then 12
+      else
+        -- 2. Bad Required Insert Count:
+        -- (a) enc_ric > 2 * MaxEntries (for cap=220, FullRange=12, enc_ric=13 -> error)
+        let l3 = put-hex wire "0d00" in
+        let p3 = qpack-decode-prefix wire 0 l3 220 0 in
+        -- (b) enc_ric != 0 when max_table_cap == 0
+        let l4 = put-hex wire "0100" in
+        let p4 = qpack-decode-prefix wire 0 l4 0 0 in
+        let d4 = qpack-decode-section-zero-hol wire l4 txt 512 pairs 16 in
+        let d4b = qpack-decode-section tbl0 wire l4 txt 512 pairs 16 in
+        -- (c) Negative Base: S=1, RIC=2, DeltaBase=2 (RIC <= DeltaBase -> invalid base!)
+        let l5 = put-hex wire "0382" in
+        let p5 = qpack-decode-prefix wire 0 l5 220 5 in
+        -- (d) Blocked stream: RIC=2 when table insert_count=0 -> qpack-err-blocked
+        let l6 = put-hex wire "0300" in
+        let d6 = qpack-decode-section tbl220 wire l6 txt 512 pairs 16 in
+        if ne-u8 p3.qp-err qpack-err-invalid-req-insert-count then 20
+        else if ne-u8 p4.qp-err qpack-err-invalid-req-insert-count
+          | ne-u8 d4.qd-err qpack-err-invalid-req-insert-count
+          | ne-u8 d4b.qd-err qpack-err-invalid-req-insert-count then 21
+        else if ne-u8 p5.qp-err qpack-err-invalid-base then 22
+        else if ne-u8 d6.qd-err qpack-err-blocked then 23
+        else
+          -- 3. Bad Huffman padding & EOS attacks:
+          -- (a) Non-1 padding bit at end of "www.example.com" (..f4fe instead of ..f4ff)
+          let lh1 = put-hex wire "f1e3c2e5f23a6ba0ab90f4fe" in
+          let dh1 = qpack-huffman-decode wire 0 lh1 txt 0 256 in
+          -- (b) 8 bits of 1-padding (`0xFF`)
+          let lh2 = put-hex wire "ff" in
+          let dh2 = qpack-huffman-decode wire 0 lh2 txt 0 256 in
+          -- (c) EOS symbol in stream (`0xFFFFFFFF`)
+          let lh3 = put-hex wire "ffffffff" in
+          let dh3 = qpack-huffman-decode wire 0 lh3 txt 0 256 in
+          -- (d) '0' (00000) followed by 000 non-1 padding (`0x00`)
+          let lh4 = put-hex wire "00" in
+          let dh4 = qpack-huffman-decode wire 0 lh4 txt 0 256 in
+          if ne-u8 dh1.qs-err qpack-err-huffman-invalid then 30
+          else if ne-u8 dh2.qs-err qpack-err-huffman-invalid then 31
+          else if ne-u8 dh3.qs-err qpack-err-huffman-invalid then 32
+          else if ne-u8 dh4.qs-err qpack-err-huffman-invalid then 33
+          else
+            -- 4. Varint overflow & overlong continuation DoS attacks:
+            -- (a) > 62-bit value: 0xFF + 8x 0xFF + 0x40 (bit 62 set)
+            let lv1 = put-hex wire "ffffffffffffffffff40" in
+            let iv1 = qpack-decode-int wire 0 lv1 8 in
+            -- (b) Overlong zero-padded 10 continuation bytes (shift reaches 63!)
+            let lv2 = put-hex wire "ff80808080808080808000" in
+            let iv2 = qpack-decode-int wire 0 lv2 8 in
+            -- (c) Truncated continuation byte
+            let lv3 = put-hex wire "ff80" in
+            let iv3 = qpack-decode-int wire 0 lv3 8 in
+            -- (d) Max legal 62-bit integer MUST succeed!
+            let e-max = qpack-encode-int wire 0 32 0 8 4611686018427387903 in
+            let d-max = qpack-decode-int wire 0 e-max.qe-written 8 in
+            if ne-u8 iv1.qi-err qpack-err-int-overflow then 40
+            else if ne-u8 iv2.qi-err qpack-err-int-overflow then 41
+            else if ne-u8 iv3.qi-err qpack-err-truncated then 42
+            else if ne-u8 e-max.qe-err qpack-ok || ne-u8 d-max.qi-err qpack-ok
+              | ne-u64 d-max.qi-val 4611686018427387903 then 43
+            else
+              -- 5. max_table_cap == 0 rejecting ALL dynamic references & encoder instructions!
+              -- (a) Indexed Dynamic (`0000 80`)
+              let lz1 = put-hex wire "000080" in
+              let dz1 = qpack-decode-section-zero-hol wire lz1 txt 512 pairs 16 in
+              let dz1b = qpack-decode-section tbl0 wire lz1 txt 512 pairs 16 in
+              -- (b) Literal Name Ref Dynamic (`0000 40 00`)
+              let lz2 = put-hex wire "00004000" in
+              let dz2 = qpack-decode-section-zero-hol wire lz2 txt 512 pairs 16 in
+              let dz2b = qpack-decode-section tbl0 wire lz2 txt 512 pairs 16 in
+              -- (c) Post-Base Indexed (`0000 10`)
+              let lz3 = put-hex wire "000010" in
+              let dz3 = qpack-decode-section-zero-hol wire lz3 txt 512 pairs 16 in
+              let dz3b = qpack-decode-section tbl0 wire lz3 txt 512 pairs 16 in
+              -- (d) Post-Base Literal Name Ref (`0000 00 00`)
+              let lz4 = put-hex wire "00000000" in
+              let dz4 = qpack-decode-section-zero-hol wire lz4 txt 512 pairs 16 in
+              let dz4b = qpack-decode-section tbl0 wire lz4 txt 512 pairs 16 in
+              -- (e) Encoder stream instruction on max_table_cap == 0 table
+              let lz5 = put-hex wire "20" in
+              let pz5 = qpack-process-encoder-stream tbl0 wire 0 lz5 in
+              if ne-u8 dz1.qd-err qpack-err-decompression-failed
+                | ne-u8 dz1b.qd-err qpack-err-decompression-failed then 50
+              else if ne-u8 dz2.qd-err qpack-err-decompression-failed
+                | ne-u8 dz2b.qd-err qpack-err-decompression-failed then 51
+              else if ne-u8 dz3.qd-err qpack-err-decompression-failed
+                | ne-u8 dz3b.qd-err qpack-err-decompression-failed then 52
+              else if ne-u8 dz4.qd-err qpack-err-decompression-failed
+                | ne-u8 dz4b.qd-err qpack-err-decompression-failed then 53
+              else if ne-u8 pz5.qe-err qpack-err-encoder-stream then 54
+              else
+                -- 6. Encoder & Decoder stream error checks:
+                -- (a) Capacity > max_cap (221 > 220)
+                let ec1 = qpack-table-set-capacity tbl220 221 in
+                -- (b) Decoder Insert Count Increment == 0 (`0x00`)
+                let ld1 = put-hex wire "00" in
+                let dd1 = qpack-decode-decoder-inst wire 0 ld1 in
+                -- (c) Decoder Insert Count Increment > insert_count
+                let ld2 = put-hex wire "01" in
+                let dd2 = qpack-decode-decoder-inst wire 0 ld2 in
+                let da2 = qpack-apply-decoder-inst tbl220 dd2 in
+                if ne-u8 ec1 qpack-err-encoder-stream then 60
+                else if ne-u8 dd1.qdi-err qpack-err-decoder-stream then 61
+                else if ne-u8 da2 qpack-err-decoder-stream then 62
+                else 0
+
+main: [IO, MVar] Int
+main =
+  let dma-u64 = engine-dma-alloc 4096 4096 in
+  if eq-u64 dma-u64 0 then 1
+  else
+    let base = wrapping-u64-to-i64 dma-u64 in
+    case qpack-table-new 0 of
+      None -> let _ = engine-dma-free dma-u64 4096 in 2
+      Some tbl0 ->
+        case qpack-table-new 220 of
+          None ->
+            let _ = qpack-table-destroy tbl0 in
+            let _ = engine-dma-free dma-u64 4096 in
+            3
+          Some tbl220 ->
+            let rc = run-tests tbl0 tbl220 base in
+            let _ = qpack-table-destroy tbl220 in
+            let _ = qpack-table-destroy tbl0 in
+            let _ = engine-dma-free dma-u64 4096 in
+            rc

@@ -1,0 +1,13 @@
+
+import data/bytes
+import data/nat
+import data/string
+
+local-length: Bool -> Nat
+local-length pick =
+  let buffer = string-to-bytes "outer" in
+  let result = if pick then (let buffer = string-to-bytes "x" in bytes-len-i64 buffer) else (let buffer = string-to-bytes "abc" in bytes-len-i64 buffer) in
+  nat-from-i64 result
+
+main: Int
+main = if nat-to-int (local-length True) == 1 && nat-to-int (local-length False) == 3 then 0 else 1

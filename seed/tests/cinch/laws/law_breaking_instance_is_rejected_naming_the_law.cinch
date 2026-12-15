@@ -1,0 +1,13 @@
+
+import algebra/semigroup
+
+data Box
+  | Box: U32 -> Box
+
+instance Semigroup_Box: Semigroup Box
+  (<>) x y = case x of
+    Box a -> case y of
+      Box b -> Box (wrapping-sub-u32 a b)
+
+main: Int
+main = 0

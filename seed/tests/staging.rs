@@ -12,17 +12,7 @@ use std::path::PathBuf;
 
 #[test]
 fn staged_evaluation_runs_recursive_instance_dictionary_methods() {
-    let source = r#"signature Down
-  down: Nat -> Nat
-instance RecursiveDown: Down
-  down n = if n == 0 then 0 else down (n - 1)
-stage done: Bool
-stage done = down 3 == 0
-generate do
-  if done then emit (quoteDecls where { answer: Int; answer = 42 }) else emit (quoteDecls where { answer: Int; answer = 1 })
-main: Int
-main = answer
-"#;
+    let source = common::cinch_corpus::source("staging", "staged_evaluation_runs_recursive_instance_dictionary_methods");
     assert_eq!(run(source).unwrap(), 42);
 }
 
@@ -56,23 +46,7 @@ fn write_project(files: &[(&str, &str)]) -> PathBuf {
 #[test]
 fn integer_widening_and_mathematical_conversions_evaluate_at_compile_time() {
     let code = run(
-        r#"stage signed: Int
-stage signed = int-from-i64 (i8-to-i64 -128)
-stage unsigned: Nat
-stage unsigned = nat-from-i64 (u8-to-i64 255)
-stage wide: Nat
-stage wide = nat-from-i64 (u32-to-i64 4294967295)
-generate do
-  emit (quoteDecls where
-    s: Int
-    s = $(quoteInt signed)
-    u: Nat
-    u = $(quoteNat unsigned)
-    w: Nat
-    w = $(quoteNat wide))
-main: Int
-main = if s == -128 && u == 255 && w == 4294967295 then 0 else 1
-"#,
+        common::cinch_corpus::source("staging", "integer_widening_and_mathematical_conversions_evaluate_at_compile_time"),
     ).expect("compile-time conversions preserve source width and signedness");
     assert_eq!(code, 0);
 }
@@ -99,23 +73,7 @@ fn quote_with_typed_splice_evaluates_at_runtime() {
 
 #[test]
 fn imported_code_arguments_keep_their_scope_and_declared_carrier() {
-    let source = r#"module Gen
-  export add
-  hidden: Int
-  hidden = 40
-  stage add: Code Int -> Code Int
-  stage add operand = [| let score = hidden in score + $(operand) |]
-module main
-  import stage Gen (add)
-  score: Int
-  score = 2
-  hidden: Int
-  hidden = 7
-  generate do
-    emit (quoteDecls where { answer: Int; answer = $(add [| score |]) })
-  main: Int
-  main = answer
-"#;
+    let source = common::cinch_corpus::source("staging", "imported_code_arguments_keep_their_scope_and_declared_carrier");
     assert_eq!(run(source).unwrap(), 42);
     let unused = source.replace("score + $(operand)", "score").replace("[| score |]", "[| True |]");
     let error = run_err(&unused);
@@ -124,17 +82,7 @@ module main
 
 #[test]
 fn generated_expressions_expand_nested_scalar_and_code_splices() {
-    let source = r#"stage n: Int
-stage n = 40
-stage small: Code Int
-stage small = [| 2 |]
-generate do
-  emit (quoteDecls where
-    answer: Int
-    answer = let x = $(quoteInt n) in if True then x + $(small) else 0)
-main: Int
-main = answer
-"#;
+    let source = common::cinch_corpus::source("staging", "generated_expressions_expand_nested_scalar_and_code_splices");
     assert_eq!(run(source).unwrap(), 42);
 }
 
@@ -164,20 +112,7 @@ fn quote_decls_splice_produces_checked_declaration() {
 
 #[test]
 fn macro_expansion_keeps_each_equations_local_binding() {
-    let code = run(r#"macro capture-int: Syntax -> Code Int
-macro capture-int source = Syntax.capture source
-
-data Choice
-  | FirstChoice: Int -> Choice
-  | SecondChoice: Int -> Choice
-
-choose: Choice -> Int
-choose (FirstChoice x) = capture-int!(x + 1)
-choose (SecondChoice y) = capture-int!(y + 2)
-
-main: Int
-main = if choose (FirstChoice 2) == 3 && choose (SecondChoice 2) == 4 then 0 else 1
-"#).expect("macros in both equations elaborate against their own pattern bindings");
+    let code = run(common::cinch_corpus::source("staging", "macro_expansion_keeps_each_equations_local_binding")).expect("macros in both equations elaborate against their own pattern bindings");
     assert_eq!(code, 0);
 }
 
@@ -235,29 +170,7 @@ fn macro_helper_resolves_at_definition_site() {
 
 #[test]
 fn declaration_macro_keeps_its_own_type_and_value_scope() {
-    let source = r#"module Library
-  export build
-  data Local
-    | Here: Local
-  private: Local
-  private = Here
-  macro build: Syntax -> Declarations
-  macro build arg = quoteDecls where
-    picked: Local
-    picked = private
-    value: Int
-    value = case picked of { Here -> $(arg) }
-module main
-  import stage Library (build)
-  data Local
-    | Elsewhere: Local
-  amount: Int
-  amount = 42
-  generate do
-    emit (build!(amount))
-  main: Int
-  main = value
-"#;
+    let source = common::cinch_corpus::source("staging", "declaration_macro_keeps_its_own_type_and_value_scope");
     assert_eq!(run(source).unwrap(), 42);
     let unbound = source.replace("picked = private", "picked = impostor")
         .replace("  amount: Int", "  impostor: Local\n  impostor = Elsewhere\n  amount: Int");
@@ -321,15 +234,7 @@ fn macro_name_members_and_sym_reification_round_trip() {
 /// A Name parameter must receive a single name even if the generated body ignores it.
 #[test]
 fn declaration_macro_checks_unused_name_operands() {
-    let source = r#"macro answer: Name -> Declarations
-macro answer nm = quoteDecls where
-  value: Int
-  value = 42
-generate do
-  emit (answer!(1 + 2))
-main: Int
-main = value
-"#;
+    let source = common::cinch_corpus::source("staging", "declaration_macro_checks_unused_name_operands");
     let err = run_err(source);
     assert!(err.contains("single name"), "{err}");
 }
@@ -507,15 +412,7 @@ fn secret_cannot_be_embedded() {
 
 #[test]
 fn generator_lets_scope_checked_values_over_later_actions() {
-    let program = r#"step: Int
-step = 9
-generate do
-  let step = (40: Int)
-  let result = step + 2
-  emit (quoteDecls where { answer: Int; answer = $(quoteInt result) })
-main: Int
-main = if step == 9 then answer else 0
-"#;
+    let program = common::cinch_corpus::source("staging", "generator_lets_scope_checked_values_over_later_actions");
     assert_eq!(run(program).unwrap(), 42);
     let error = run_err(&program.replace("step + 2", "step + True"));
     assert!(error.contains("Int") && error.contains("Bool"), "{error}");
@@ -626,18 +523,9 @@ fn schema_tool(name: &str, doc: &str) -> String {
 /// The generator and program the schema tests share: `CodecGenerator.derive`
 /// turns the captured snapshot into the row record and its codec pair,
 /// and `main` round-trips a row through them.
-const A6_PROGRAM: &str = r#"generate do
-  snapshot <- Stage.snapshot "billing-schema" (\io ->
-    Stage.withDatabase io (secret "CINCH_TEST_A6_DSN") ReadSchema
-      (\db -> introspectConsistently db))
-  emit (CodecGenerator.derive snapshot)
-main: Int
-main =
-  let row = BillingEvents { id = 42, active = True } in
-  case decodeBillingEvents (encodeBillingEvents row) of
-    Some r -> if r.id == 42 then if r.active then 0 else 1 else 2
-    None -> 3
-"#;
+fn a6_program_src() -> &'static str {
+    common::cinch_corpus::source("staging", "a6_program")
+}
 
 /// The introspection tool, the consistency check and the codec generator
 /// run end to end: the derived row record and codec pair compile as
@@ -651,7 +539,7 @@ fn generate_with_database_introspection_derives_codecs() {
     );
     let mut scx = StagingCx::default();
     scx.schema_tool = Some(tool);
-    let code = run_source_with(A6_PROGRAM, &mut scx).expect("introspection derives codecs");
+    let code = run_source_with(a6_program_src(), &mut scx).expect("introspection derives codecs");
     assert_eq!(code, 0);
 }
 
@@ -667,7 +555,7 @@ fn introspect_consistently_rejects_an_inconsistent_document() {
     );
     let mut scx = StagingCx::default();
     scx.schema_tool = Some(tool);
-    let err = run_source_with(A6_PROGRAM, &mut scx).expect_err("duplicate table rejected");
+    let err = run_source_with(a6_program_src(), &mut scx).expect_err("duplicate table rejected");
     let err = err.to_string();
     assert!(err.contains("inconsistent schema"), "{err}");
     assert!(err.contains("`t` appears twice"), "{err}");
@@ -685,7 +573,7 @@ fn schema_column_types_and_codec_coverage_are_explicit() {
     );
     let mut scx = StagingCx::default();
     scx.schema_tool = Some(tool.clone());
-    let err = run_source_with(A6_PROGRAM, &mut scx).expect_err("unknown column type");
+    let err = run_source_with(a6_program_src(), &mut scx).expect_err("unknown column type");
     let err = err.to_string();
     assert!(err.contains("unsupported column type `JSONB`"), "{err}");
     // TEXT is interpreted but not yet encoded (decision D65).
@@ -695,7 +583,7 @@ fn schema_column_types_and_codec_coverage_are_explicit() {
     );
     let mut scx = StagingCx::default();
     scx.schema_tool = Some(tool);
-    let err = run_source_with(A6_PROGRAM, &mut scx).expect_err("TEXT not encoded");
+    let err = run_source_with(a6_program_src(), &mut scx).expect_err("TEXT not encoded");
     let err = err.to_string();
     assert!(err.contains("the codec generator's column encoders cover INTEGER and BOOLEAN"), "{err}");
 }
@@ -706,7 +594,7 @@ fn schema_column_types_and_codec_coverage_are_explicit() {
 fn with_database_needs_a_configured_introspection_tool() {
     std::env::set_var("CINCH_TEST_A6_DSN", "postgres://test");
     let mut scx = StagingCx::default();
-    let err = run_source_with(A6_PROGRAM, &mut scx).expect_err("no tool configured");
+    let err = run_source_with(a6_program_src(), &mut scx).expect_err("no tool configured");
     let err = err.to_string();
     assert!(err.contains("no schema introspection tool is configured"), "{err}");
 }
@@ -736,7 +624,7 @@ fn stage_replay_uses_the_captured_schema() {
         captured: captured.to_string(),
         live: false,
     }];
-    let code = run_source_with(A6_PROGRAM, &mut scx).expect("replay from the captured schema");
+    let code = run_source_with(a6_program_src(), &mut scx).expect("replay from the captured schema");
     assert_eq!(code, 0);
 }
 
@@ -751,7 +639,7 @@ fn schema_build_identity_records_the_tool_not_the_credential() {
         r#"{"tables": [{"name": "billing_events", "columns": [{"name": "id", "type": "INTEGER"}, {"name": "active", "type": "BOOLEAN"}]}]}"#,
     );
     std::env::set_var("CINCH_SCHEMA_TOOL", &tool);
-    let dir = write_project(&[("Main.cinch", A6_PROGRAM)]);
+    let dir = write_project(&[("Main.cinch", a6_program_src())]);
     let code = drive_with(Mode::Run, StageMode::Refresh, &dir, "Main.cinch", None)
         .expect("schema introspection run");
     assert_eq!(code, 0);
@@ -789,16 +677,6 @@ fn quoted_using_contexts_keep_their_following_argument_binders() {
 
 #[test]
 fn quoted_preconditions_do_not_capture_a_same_named_global() {
-    let source = r#"n: Nat
-n = 0
-stage family: Declarations
-stage family = quoteDecls where {
-  good: (n > 0) => (n: Nat) -> Int;
-  good actual = 42 }
-generate do
-  emit family
-main: Int
-main = good 1
-"#;
+    let source = common::cinch_corpus::source("staging", "quoted_preconditions_do_not_capture_a_same_named_global");
     assert_eq!(run_source(source).unwrap(), 42);
 }

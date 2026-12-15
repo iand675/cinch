@@ -1,0 +1,6 @@
+
+pick: Bool -> U8 -> U8 -> U8
+pick b x y = if b then x else y
+
+main: Int
+main = if pick True 1 2 == 1 then 0 else 1

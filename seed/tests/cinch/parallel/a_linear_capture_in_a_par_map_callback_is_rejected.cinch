@@ -1,0 +1,10 @@
+
+import data/array
+import data/bytes
+
+bad: Bytes %1 -> List Nat -> Int
+bad b xs = case parMap (\x -> bytes-len b + x) xs of
+  _ -> 0
+
+main: Int
+main = 0

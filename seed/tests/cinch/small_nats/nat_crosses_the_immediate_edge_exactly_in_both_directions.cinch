@@ -1,0 +1,68 @@
+
+  -- A runtime divisor is decided before it divides (the divisor is a
+  -- `NonZero`); a zero would fail the check rather than fault.
+  nat-quot-is: Nat -> Nat -> Nat -> Bool
+  nat-quot-is a d q = case decide (NonZero d) of
+    Yes w -> nat-div a (NonZero d w) == q
+    No _ -> False
+
+  nat-rem-is: Nat -> Nat -> Nat -> Bool
+  nat-rem-is a d r = case decide (NonZero d) of
+    Yes w -> nat-rem a (NonZero d w) == r
+    No _ -> False
+
+  -- The edge values are built at runtime from `z`, so no fact orders
+  -- them: each difference goes through `checked-sub` (the runtime
+  -- subtraction on the same words), and a reversed pair would show as a
+  -- failed check, not a fault.
+  minus: Nat -> Nat -> Nat
+  minus a b = case checked-sub a b of
+    Some d -> d
+    None -> 0
+
+  checks: Nat -> List Bool
+  checks z =
+    let m62 = 4611686018427387903 + z in
+    let p62 = m62 + 1 in
+    let m63 = minus (p62 * 2) 1 in
+    let p63 = m63 + 1 in
+    let p64 = p63 * 2 in
+    [ nat-round-trips m62 "4611686018427387903"
+    , nat-round-trips p62 "4611686018427387904"
+    , nat-round-trips m63 "9223372036854775807"
+    , nat-round-trips p63 "9223372036854775808"
+    , nat-round-trips p64 "18446744073709551616"
+    , nat-round-trips z "0"
+    , m63 == 9223372036854775807
+    , p63 == 9223372036854775808
+    , p64 == 18446744073709551616
+    , p63 + m63 == 18446744073709551615
+    , minus p64 p63 == p63
+    , minus (minus p64 p63) 1 == m63
+    , minus p63 m63 == 1
+    , p64 / 2 == p63
+    , nat-quot-is p64 p63 2
+    , nat-rem-is p64 p63 z
+    , p63 / 3 == 3074457345618258602
+    , p63 % 3 == 2
+    , nat-quot-is m63 m63 1
+    , m63 * m63 == 85070591730234615847396907784232501249
+    , nat-quot-is (m63 * m63) m63 m63
+    , minus (m63 + m63) m63 == m63
+    , m63 < p63
+    , p63 > m63
+    , p64 > p63
+    , not (p63 < m63)
+    , nat-cmp p63 9223372036854775808 == 0
+    , i64-of (nat-to-int m63) == max-bound-i64
+    , nat-from-i64 max-bound-i64 == m63
+    , nat-to-u64 p63 == wrapping-i64-to-u64 min-bound-i64
+    , nat-to-u64 (minus p64 1) == max-bound-u64
+    , u64-to-nat max-bound-u64 == minus p64 1
+    , u64-to-nat (nat-to-u64 p63) == p63
+    , u64-to-nat (nat-to-u64 m63) == m63
+    , nat-label m63 == 1
+    , nat-label p63 == 2
+    , nat-label p64 == 3
+    , nat-label (minus p64 1) == 4
+    ]

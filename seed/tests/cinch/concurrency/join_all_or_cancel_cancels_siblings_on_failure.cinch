@@ -1,0 +1,32 @@
+
+-- One-byte buffer: binding `bytes-new 1` gives `bytes-len b == 1`,
+-- which proves index 0; the value is typed as a byte.
+fill: InRange 0 255 Nat -> Bytes
+fill v = let b = bytes-new 1 in case bytes-set b 0 v of
+  _ -> b
+
+putByte: forall r. InRange 0 255 Nat -> [IO r] Unit
+putByte v = ioWrite (fill v)
+
+-- A long-running task: cancellation is observed at a defined point
+-- (the `pollCancel` suspension), then cleanup completes.
+spin: forall r. [IO r, Cancel r] Result LoadError Nat
+spin = case pollCancel () of
+  True -> case putByte 67 of
+    _ -> Ok 0
+  False -> case ioSleep 5 of
+    _ -> spin
+
+#[diverges]
+work: forall r. [Async r, IO r, Cancel r] Result LoadError (Nat, Nat)
+work = withScope $ \s -> do
+  h <- spawn s (\() -> Err (LoadError 2))
+  h2 <- spawn s (\() -> spin)
+  joinAllOrCancel s h h2
+
+#[diverges]
+main: [Async r, IO r, Cancel r] Int
+main = case work () of
+  Ok p -> 1
+  Err e -> case e of
+    LoadError c -> if c == 2 then 0 else 3

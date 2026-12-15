@@ -1,0 +1,6 @@
+
+apply-to-total: ((Unit -> Unit) -> Int) -> Int
+apply-to-total h = h (\() -> ())
+
+main: [IO r] Int
+main = with-background (let _ = apply-to-total (\f -> let _ = f () in 0) in ()) 0

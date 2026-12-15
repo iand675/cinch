@@ -1,0 +1,14 @@
+effect Tick
+  tick: Nat -> [Tick] Nat
+
+next: Nat -> [Tick] Nat
+next u = tick u
+
+ordered: (i <= j) => (i: Nat) -> (j: Nat) -> Nat
+ordered i j = j - i
+
+probe: Nat -> [Tick] Nat
+probe x = ordered (next x) (next x)
+
+main: Int
+main = 0

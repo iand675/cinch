@@ -1,0 +1,7 @@
+stage known: Eq 3 3
+stage known = refl
+type Same = { value: Nat | Eq value value }
+make: Nat -> Same
+make value = Same value known
+main: Int
+main = 42

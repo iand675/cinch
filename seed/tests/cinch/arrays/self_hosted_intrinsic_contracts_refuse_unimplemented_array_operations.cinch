@@ -1,0 +1,5 @@
+import cinch/builtin
+main: Int
+main = if is-none (intrinsic-contract "cinch.runtime.arrayFromList")
+  && is-none (intrinsic-contract "cinch.runtime.tensorGet")
+  && is-none (intrinsic-contract "cinch.runtime.columnarZip") then 0 else 1

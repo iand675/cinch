@@ -1,0 +1,9 @@
+schema = 2
+name = "acme/dep-world"
+version = "0.1.0"
+meta_plugins = []
+
+[[modules]]
+path = "plugin.cinch"
+name = "plugin"
+exposed = true

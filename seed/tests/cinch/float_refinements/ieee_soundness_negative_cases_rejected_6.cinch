@@ -1,0 +1,9 @@
+
+need-not-nan: (NotNaN z) => (z: F64) -> F64
+need-not-nan z = z
+
+bad: (NotNaN x, NotNaN y) => (x: F64) -> (y: F64) -> F64
+bad x y = let z = sub-f64 x y in need-not-nan z
+
+main: Int
+main = 0

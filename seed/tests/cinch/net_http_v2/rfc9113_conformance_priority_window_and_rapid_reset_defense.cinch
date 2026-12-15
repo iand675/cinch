@@ -1,0 +1,293 @@
+
+import data/bool
+import data/bytes
+import data/machine
+import data/nat
+import data/option
+import data/string
+import engine/types
+import engine/mem/dma-pool
+import net/http/types
+import net/http/priority
+import net/http/hpack/codec
+import net/http/v2/frame
+import net/http/v2/stream
+import net/http/v2/conn
+import prim/atomic
+
+copy-str-to-dma: String -> I64 -> [MVar] U32
+copy-str-to-dma s dst =
+  let b = string-to-bytes s in
+  let n = bytes-len b in
+  let _ = copy-bytes-to-dma b 0 dst n in
+  wrapping-i64-to-u32 (nat-to-i64 n)
+
+copy-bytes-to-dma: Bytes -> Nat -> I64 -> Nat -> [MVar] Unit
+copy-bytes-to-dma b i dst n =
+  if i >= n then ()
+  else if i < bytes-len b then
+    let _ = raw-store-u8 (wrapping-add-i64 dst (nat-to-i64 i)) (bytes-get-u8 b i) in
+    copy-bytes-to-dma b (i + 1) dst n
+  else ()
+
+-- Helper: write a HEADERS frame containing static-indexed GET `/` (`0x82 0x86 0x84`)
+write-simple-get-headers: I64 -> U32 -> U32 -> U32 -> U8 -> [MVar] U32
+write-simple-get-headers dst pos cap sid flags =
+  let p1 = h2-frame-write-header-dma dst pos cap (H2FrameHeader 3 h2-frame-headers flags 0 sid) in
+  let _0 = raw-store-u8 (wrapping-add-i64 dst (u32-to-i64 p1)) 0x82 in
+  let _1 = raw-store-u8 (wrapping-add-i64 dst (u32-to-i64 (wrapping-add-u32 p1 1))) 0x86 in
+  let _2 = raw-store-u8 (wrapping-add-i64 dst (u32-to-i64 (wrapping-add-u32 p1 2))) 0x84 in
+  wrapping-add-u32 p1 3
+
+-- Helper: perform preface + client SETTINGS exchange on a freshly created server conn
+handshake-server: H2Conn -> I64 -> I64 -> [MVar] Bool
+handshake-server conn rx tx =
+  let p-end = h2-preface-write-dma rx 0 256 in
+  let fr0 = h2-conn-feed conn rx 0 p-end tx 0 256 in
+  let s0 = h2-frame-write-header-dma rx 0 256 (H2FrameHeader 12 h2-frame-settings h2-flag-none 0 0) in
+  let s1 = h2-write-settings-entry-dma rx s0 256 h2-setting-enable-connect-protocol 1 in
+  let s2 = h2-write-settings-entry-dma rx s1 256 h2-setting-max-frame-size 32768 in
+  let fr1 = h2-conn-feed conn rx 0 s2 tx 0 256 in
+  let ack-hdr = h2-frame-read-header-dma tx 0 in
+  eq-u32 fr0.fr-status h2-feed-ok
+    && eq-u32 fr0.fr-consumed 24
+    && eq-u8 (h2-conn-state conn) h2-conn-open
+    && eq-u32 fr1.fr-status h2-feed-ok
+    && eq-u32 fr1.fr-tx-pos 9
+    && eq-u8 ack-hdr.fh-type h2-frame-settings
+    && eq-u8 ack-hdr.fh-flags h2-flag-ack
+    && h2-conn-peer-connect-enabled conn
+    && eq-u32 (h2-conn-peer-max-frame-size conn) 32768
+
+-- Helper: rapid-reset burst loop (`HEADERS(sid) + RST_STREAM(sid)`) until GOAWAY(ENHANCE_YOUR_CALM)
+rapid-reset-loop: H2Conn -> I64 -> I64 -> U32 -> U32 -> [MVar] U32
+rapid-reset-loop conn rx tx sid remaining =
+  if eq-u32 remaining 0 then 0
+  else
+    let h-end = write-simple-get-headers rx 0 256 sid (bit-or-u8 h2-flag-end-headers h2-flag-end-stream) in
+    let f1 = h2-conn-feed conn rx 0 h-end tx 0 256 in
+    if ne-u32 f1.fr-status h2-feed-headers-ready then f1.fr-error
+    else
+      let r-end = h2-write-rst-stream-dma rx 0 256 sid h2-err-cancel in
+      let f2 = h2-conn-feed conn rx 0 r-end tx 0 256 in
+      if eq-u32 f2.fr-status h2-feed-goaway then f2.fr-error
+      else rapid-reset-loop conn rx tx (wrapping-add-u32 sid 2) (wrapping-sub-u32 remaining 1)
+
+-- Helper: write a DATA frame filled with byte `val`
+fill-bytes: I64 -> U32 -> U8 -> U32 -> [MVar] Unit
+fill-bytes dst i v n =
+  if ge-u32 i n then ()
+  else
+    let _ = raw-store-u8 (wrapping-add-i64 dst (u32-to-i64 i)) v in
+    fill-bytes dst (wrapping-add-u32 i 1) v n
+
+main: [IO, MVar] Int
+main =
+  let dma = engine-dma-alloc 131072 4096 in
+  if eq-u64 dma 0 then 99
+  else
+    let rx = wrapping-u64-to-i64 dma in
+    let tx = wrapping-add-i64 rx 65536 in
+    let body = wrapping-add-i64 tx 32768 in
+
+    -- === Test A: 9-byte headroom DMA framing (`DmaPool` + `h2-frame-write-headroom`) ===
+    let ok-headroom = (
+      case dma-pool-new 4096 4 of
+        None -> False
+        Some pool ->
+          case dma-pool-acquire pool of
+            None -> let _ = dma-pool-destroy pool in False
+            Some h ->
+              let (full-sl, h1) = dma-buf-as-slice h in
+              let res = (
+                case dma-slice-reserve-headroom full-sl 9 of
+                  None -> False
+                  Some (_, payload-sl) ->
+                    let plen = copy-str-to-dma "hello-h2" payload-sl.slice-addr in
+                    let framed = h2-frame-write-headroom payload-sl h2-frame-data h2-flag-end-stream 0x80000007 plen in
+                    let dec-hdr = h2-frame-read-header-dma framed.slice-addr 0 in
+                    eq-u32 framed.slice-off 0
+                      && eq-u32 framed.slice-len (wrapping-add-u32 plen 9)
+                      && eq-u32 dec-hdr.fh-length plen
+                      && eq-u8 dec-hdr.fh-type h2-frame-data
+                      && eq-u8 dec-hdr.fh-flags h2-flag-end-stream
+                      && eq-u32 dec-hdr.fh-stream-id 7 -- reserved bit 31 cleared!
+                      && eq-u8 (raw-load-u8 (wrapping-add-i64 framed.slice-addr 9)) 104) in -- 'h'
+              let _ = dma-pool-release pool h1 in
+              let _ = dma-pool-destroy pool in
+              res) in
+
+    -- === Test B: Preface partial NeedMore & mismatch rejection ===
+    let c-bad-pref = h2-conn-new h2-role-server 16 in
+    let _ = copy-str-to-dma "PRI * HTTP/2.0" rx in -- only 14 bytes
+    let fp-need = h2-conn-feed c-bad-pref rx 0 14 tx 0 256 in
+    let _ = copy-str-to-dma "GET / HTTP/1.1\r\nHost: x\r\n" rx in
+    let fp-bad = h2-conn-feed c-bad-pref rx 0 24 tx 0 256 in
+    let go-hdr-bad = h2-frame-read-header-dma tx 0 in
+    let ok-preface = (
+      eq-u32 fp-need.fr-status h2-feed-need-more
+        && eq-u32 fp-bad.fr-status h2-feed-goaway
+        && eq-u32 fp-bad.fr-error h2-err-protocol-error
+        && eq-u8 go-hdr-bad.fh-type h2-frame-goaway) in
+    let _ = h2-conn-destroy c-bad-pref in
+
+    -- === Test C: HPACK + CONTINUATION reassembly, WINDOW_UPDATE auto-tuning, & response ===
+    let c-main = h2-conn-new h2-role-server 32 in
+    let ok-hs = handshake-server c-main rx tx in
+    -- Stream 1: HEADERS without END_HEADERS (`0x82` = :method GET) + CONTINUATION(END_HEADERS) (`0x86 0x84`)
+    let p0 = h2-frame-write-header-dma rx 0 256 (H2FrameHeader 1 h2-frame-headers h2-flag-none 0 1) in
+    let _ = raw-store-u8 (wrapping-add-i64 rx (u32-to-i64 p0)) 0x82 in
+    let fc1 = h2-conn-feed c-main rx 0 (wrapping-add-u32 p0 1) tx 0 256 in
+    let lock-mid = h2-conn-cont-stream-id c-main in
+    let p1 = h2-frame-write-header-dma rx 0 256 (H2FrameHeader 2 h2-frame-continuation h2-flag-end-headers 0 1) in
+    let _ = raw-store-u8 (wrapping-add-i64 rx (u32-to-i64 p1)) 0x86 in
+    let _ = raw-store-u8 (wrapping-add-i64 rx (u32-to-i64 (wrapping-add-u32 p1 1))) 0x84 in
+    let fc2 = h2-conn-feed c-main rx 0 (wrapping-add-u32 p1 2) tx 0 256 in
+    let ok-cont = (
+      eq-u32 fc1.fr-status h2-feed-ok
+        && eq-u32 lock-mid 1
+        && eq-u32 fc2.fr-status h2-feed-headers-ready
+        && eq-u32 (h2-conn-cont-stream-id c-main) 0
+        && eq-u32 fc2.fr-aux 3
+        && eq-u32 (h2-conn-decoded-hdr-count c-main) 3) in
+
+    -- WINDOW_UPDATE auto-tuning: send 3 x 16384B DATA frames (= 49152B >= 32767B half window!)
+    let _ = fill-bytes (wrapping-add-i64 rx 9) 0 65 16384 in
+    let _ = h2-frame-write-header-dma rx 0 64 (H2FrameHeader 16384 h2-frame-data h2-flag-none 0 1) in
+    let fd1 = h2-conn-feed c-main rx 0 16393 tx 0 256 in
+    let fd2 = h2-conn-feed c-main rx 0 16393 tx 0 256 in
+    -- After 2nd frame (32768B >= 65535/2 = 32767), BOTH connection (sid=0) and stream (sid=1) WINDOW_UPDATE emitted!
+    let wu0 = h2-frame-read-header-dma tx 0 in
+    let wu1 = h2-frame-read-header-dma tx 13 in
+    let wu0-inc = h2-read-be32 (wrapping-add-i64 tx 9) in
+    let wu1-inc = h2-read-be32 (wrapping-add-i64 tx 22) in
+    let ok-wu = (
+      eq-u32 fd1.fr-status h2-feed-data-ready && eq-u32 fd1.fr-tx-pos 0
+        && eq-u32 fd2.fr-status h2-feed-data-ready && eq-u32 fd2.fr-tx-pos 26
+        && eq-u8 wu0.fh-type h2-frame-window-update && eq-u32 wu0.fh-stream-id 0 && eq-u32 wu0-inc 32768
+        && eq-u8 wu1.fh-type h2-frame-window-update && eq-u32 wu1.fh-stream-id 1 && eq-u32 wu1-inc 32768
+        && eq-i64 (h2-conn-recv-window c-main) 65535) in
+
+    -- Send END_STREAM DATA on stream 1 and send response (closing stream 1), then verify closed-stream reopen fails!
+    let _ = h2-frame-write-header-dma rx 0 64 (H2FrameHeader 0 h2-frame-data h2-flag-end-stream 0 1) in
+    let fd3 = h2-conn-feed c-main rx 0 9 tx 0 256 in
+    let blen = copy-str-to-dma "ok-h2" body in
+    let wr1 = h2-conn-send-response c-main 1 200 body blen tx 0 256 in
+    let rh0 = h2-frame-read-header-dma tx 0 in
+    let rd0 = h2-frame-read-header-dma tx (wrapping-add-u32 9 rh0.fh-length) in
+    let reopen-end = write-simple-get-headers rx 0 256 1 h2-flag-end-headers in
+    let f-reopen = h2-conn-feed c-main rx 0 reopen-end tx 0 256 in
+    let ok-reopen = (
+      eq-u32 fd3.fr-status h2-feed-data-ready
+        && eq-u32 wr1.wr-error h2-err-no-error && eq-u32 wr1.wr-bytes-sent blen
+        && eq-u8 rh0.fh-type h2-frame-headers && eq-u32 rh0.fh-stream-id 1
+        && eq-u8 rd0.fh-type h2-frame-data && eq-u8 rd0.fh-flags h2-flag-end-stream && eq-u32 rd0.fh-length blen
+        && eq-u32 (h2-stream-table-active-count (h2-conn-streams c-main)) 0
+        && eq-u32 f-reopen.fr-status h2-feed-goaway
+        && eq-u32 f-reopen.fr-error h2-err-stream-closed) in
+    let _ = h2-conn-destroy c-main in
+
+    -- === Test D: CONTINUATION interleaving rejection (`GOAWAY(PROTOCOL_ERROR)`) ===
+    let c-ci = h2-conn-new h2-role-server 16 in
+    let _ = handshake-server c-ci rx tx in
+    let h-ci = write-simple-get-headers rx 0 256 1 h2-flag-none in -- NO END_HEADERS!
+    let f-ci1 = h2-conn-feed c-ci rx 0 h-ci tx 0 256 in
+    -- Interleave a PING frame while CONTINUATION lock is held on stream 1!
+    let p-ping = h2-write-ping-dma rx 0 256 h2-flag-none body in
+    let f-ci2 = h2-conn-feed c-ci rx 0 p-ping tx 0 256 in
+    let ok-interleave = (
+      eq-u32 f-ci1.fr-status h2-feed-ok
+        && eq-u32 f-ci2.fr-status h2-feed-goaway
+        && eq-u32 f-ci2.fr-error h2-err-protocol-error) in
+    let _ = h2-conn-destroy c-ci in
+
+    -- === Test E: Flow-control overflow (`FLOW_CONTROL_ERROR`) & signed I64 SETTINGS decrease ===
+    let c-fc = h2-conn-new h2-role-server 16 in
+    let _ = handshake-server c-fc rx tx in
+    let h-fc = write-simple-get-headers rx 0 256 1 h2-flag-end-headers in
+    let _ = h2-conn-feed c-fc rx 0 h-fc tx 0 256 in
+    -- Decrease SETTINGS_INITIAL_WINDOW_SIZE from 65535 to 100 after consuming 1000 bytes -> negative send window (-900)!
+    let st-fc = h2-conn-streams c-fc in
+    let sl-fc = h2-stream-lookup st-fc 1 in
+    let _ = h2-stream-consume-send-window st-fc sl-fc 1000 in -- now 64535
+    let d0 = h2-frame-write-header-dma rx 0 256 (H2FrameHeader 6 h2-frame-settings h2-flag-none 0 0) in
+    let d1 = h2-write-settings-entry-dma rx d0 256 h2-setting-initial-window-size 100 in
+    let f-dec = h2-conn-feed c-fc rx 0 d1 tx 0 256 in
+    let neg-win = h2-stream-slot-send-window st-fc sl-fc in -- 64535 + (100 - 65535) = -900!
+    -- Now overflow connection send window (> 0x7FFFFFFF) via WINDOW_UPDATE
+    let wu-ovf = h2-write-window-update-dma rx 0 256 0 2147483647 in
+    let f-ovf = h2-conn-feed c-fc rx 0 wu-ovf tx 0 256 in
+    let ok-fc = (
+      eq-u32 f-dec.fr-status h2-feed-ok
+        && eq-i64 neg-win (-900)
+        && eq-u32 f-ovf.fr-status h2-feed-goaway
+        && eq-u32 f-ovf.fr-error h2-err-flow-control-error) in
+    let _ = h2-conn-destroy c-fc in
+
+    -- === Test F: RFC 9218 PRIORITY_UPDATE + PriorityScheduler across 3 concurrent streams ===
+    let c-pr = h2-conn-new h2-role-server 16 in
+    let _ = handshake-server c-pr rx tx in
+    -- Open streams 1, 3, 5
+    let _ = h2-conn-feed c-pr rx 0 (write-simple-get-headers rx 0 256 1 (bit-or-u8 h2-flag-end-headers h2-flag-end-stream)) tx 0 256 in
+    let _ = h2-conn-feed c-pr rx 0 (write-simple-get-headers rx 0 256 3 (bit-or-u8 h2-flag-end-headers h2-flag-end-stream)) tx 0 256 in
+    let _ = h2-conn-feed c-pr rx 0 (write-simple-get-headers rx 0 256 5 (bit-or-u8 h2-flag-end-headers h2-flag-end-stream)) tx 0 256 in
+    -- Send PRIORITY_UPDATE frames: stream 1 => u=5, stream 3 => u=1, i (incremental), stream 5 => u=1, i (incremental)
+    let pu1-len = copy-str-to-dma "u=5" (wrapping-add-i64 rx 13) in
+    let _ = h2-write-be32 (wrapping-add-i64 rx 9) 1 in
+    let _ = h2-frame-write-header-dma rx 0 64 (H2FrameHeader (wrapping-add-u32 4 pu1-len) h2-frame-priority-update h2-flag-none 0 0) in
+    let _ = h2-conn-feed c-pr rx 0 (wrapping-add-u32 13 pu1-len) tx 0 256 in
+
+    let pu3-len = copy-str-to-dma "u=1, i" (wrapping-add-i64 rx 13) in
+    let _ = h2-write-be32 (wrapping-add-i64 rx 9) 3 in
+    let _ = h2-frame-write-header-dma rx 0 64 (H2FrameHeader (wrapping-add-u32 4 pu3-len) h2-frame-priority-update h2-flag-none 0 0) in
+    let _ = h2-conn-feed c-pr rx 0 (wrapping-add-u32 13 pu3-len) tx 0 256 in
+
+    let pu5-len = copy-str-to-dma "u=1, i" (wrapping-add-i64 rx 13) in
+    let _ = h2-write-be32 (wrapping-add-i64 rx 9) 5 in
+    let _ = h2-frame-write-header-dma rx 0 64 (H2FrameHeader (wrapping-add-u32 4 pu5-len) h2-frame-priority-update h2-flag-none 0 0) in
+    let _ = h2-conn-feed c-pr rx 0 (wrapping-add-u32 13 pu5-len) tx 0 256 in
+
+    -- Queue 8-byte bodies on streams 1, 3, 5, then flush with 4-byte quantum -> must schedule 3, 5, 3, 5, then 1, 1!
+    let _ = fill-bytes body 0 88 8 in
+    let _ = h2-conn-queue-body c-pr 1 200 body 8 tx 0 256 in
+    let _ = h2-conn-queue-body c-pr 3 200 body 8 tx 0 256 in
+    let _ = h2-conn-queue-body c-pr 5 200 body 8 tx 0 256 in
+    let q1 = h2-conn-flush-data c-pr 4 tx 0 256 in
+    let q2 = h2-conn-flush-data c-pr 4 tx 0 256 in
+    let q3 = h2-conn-flush-data c-pr 4 tx 0 256 in
+    let q4 = h2-conn-flush-data c-pr 4 tx 0 256 in
+    let q5 = h2-conn-flush-data c-pr 4 tx 0 256 in
+    let q6 = h2-conn-flush-data c-pr 4 tx 0 256 in
+    let q7 = h2-conn-flush-data c-pr 4 tx 0 256 in
+    let ok-prio = (
+      eq-u32 q1.wr-stream-id 3 && eq-u32 q2.wr-stream-id 5
+        && eq-u32 q3.wr-stream-id 3 && eq-u32 q4.wr-stream-id 5
+        && eq-u32 q5.wr-stream-id 1 && eq-u32 q6.wr-stream-id 1
+        && eq-u32 q7.wr-stream-id 0
+        && eq-u32 (h2-stream-table-active-count (h2-conn-streams c-pr)) 0) in
+    let _ = h2-conn-destroy c-pr in
+
+    -- === Test G: CVE-2023-44487 Rapid-Reset Flood Defense (`GOAWAY(ENHANCE_YOUR_CALM)`) ===
+    let c-rr = h2-conn-new h2-role-server 32 in
+    let _ = handshake-server c-rr rx tx in
+    let _ = h2-conn-set-flood-limits c-rr 8 32 in
+    let rr-err = rapid-reset-loop c-rr rx tx 1 20 in
+    let ok-rr = (
+      eq-u32 rr-err h2-err-enhance-your-calm
+        && eq-u8 (h2-conn-state c-rr) h2-conn-goaway
+        && eq-u32 (h2-conn-goaway-error c-rr) h2-err-enhance-your-calm
+        && eq-u32 (h2-conn-rst-count c-rr) 9) in
+    let _ = h2-conn-destroy c-rr in
+
+    let _ = engine-dma-free dma 131072 in
+    if not ok-headroom then 10
+    else if not ok-preface then 11
+    else if not ok-hs then 12
+    else if not ok-cont then 13
+    else if not ok-wu then 14
+    else if not ok-reopen then 15
+    else if not ok-interleave then 16
+    else if not ok-fc then 17
+    else if not ok-prio then 18
+    else if not ok-rr then 19
+    else 0

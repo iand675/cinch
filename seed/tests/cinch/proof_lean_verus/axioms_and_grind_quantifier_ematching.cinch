@@ -1,0 +1,11 @@
+
+  -- Manifest-tracked erased classical axiom in `Prop`.
+  axiom classical-em: (p: Prop) -> p || Not p
+
+  -- `by grind` with E-matching over universal and implication hypotheses!
+  proof grind-forall-inst: (f: Nat -> Nat) -> (h: forall (x: Nat). Eq (f x) (x + 1)) -> Eq (f 5) 6
+  grind-forall-inst f h = by grind
+
+  -- `by grind` peeling top-level `forall` and `==>` automatically.
+  proof grind-auto-intro: (a: Int) -> (b: Int) -> (a == b) ==> (a + 3 == b + 3)
+  grind-auto-intro a b = by grind

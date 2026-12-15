@@ -1,0 +1,7 @@
+
+onlyNil: Vec 0 Int -> Int
+onlyNil v = case v of
+  Nil -> 5
+
+main: Int
+main = if onlyNil Nil == 5 then 0 else 1

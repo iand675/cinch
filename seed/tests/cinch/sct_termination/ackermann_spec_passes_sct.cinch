@@ -1,0 +1,11 @@
+data Count
+  | Z: Count
+  | S: Count -> Count
+
+spec ack: Count -> Count -> Count
+ack Z n = S n
+ack (S m) Z = ack m (S Z)
+ack (S m) (S n) = ack m (ack (S m) n)
+
+main: Int
+main = 42

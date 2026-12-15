@@ -1,0 +1,132 @@
+-- | Runtime tests for Effect.Expvar.
+import data/bool
+import data/bytes
+import data/int
+import data/json
+import data/list
+import data/machine
+import data/option
+import data/result
+import data/string
+import effect/expvar
+import text/http (resp-status, resp-header, resp-body, http-render-response, http-parse-response)
+import text/json (parse-json, json-eq)
+import text/parse (ParseOutcome, Parsed, Failed)
+
+-- | Extract keys from a list of (String, a) pairs.
+pair-keys: forall a. List (String, a) -> List String
+pair-keys xs = case xs of
+  Nil -> Nil
+  Cons p rest -> case p of (k, _) -> Cons k (pair-keys rest)
+
+-- | Compare two lists of strings for exact equality.
+str-list-eq: List String -> List String -> Bool
+str-list-eq xs ys = case xs of
+  Nil -> case ys of Nil -> True; _ -> False
+  Cons a ra -> case ys of
+    Nil -> False
+    Cons b rb -> a == b && str-list-eq ra rb
+
+-- | Run all Expvar assertions within one mutable region.
+run-expvar: forall (r: Region). [Mut r] Int
+run-expvar =
+  let reg = expvar-registry-new () in
+  let reg2 = expvar-registry-new () in
+  case expvar-publish-int reg "zeta" of
+    Err _ -> 1
+    Ok iv ->
+      let u1 = expvar-int-add iv 10 in
+      let u2 = expvar-int-add iv (wrapping-neg-i64 3) in
+      let ok-int = eq-i64 (expvar-int-value iv) 7 in
+      let u3 = expvar-int-set iv 42 in
+      let ok-int2 = eq-i64 (expvar-int-value iv) 42 in
+      let ok-dup = (case expvar-publish reg "zeta" (VarInt (expvar-new-int 99)) of
+        Err ExpvarAlreadyPublished -> not (expvar-error-message ExpvarAlreadyPublished == "")
+        _ -> False) in
+      let ok-dup2 = (case expvar-publish-int reg "zeta" of
+        Err ExpvarAlreadyPublished -> True
+        _ -> False) in
+      let ok-iso = (case expvar-get reg2 "zeta" of None -> True; Some _ -> False) in
+      case expvar-publish-float reg "alpha" of
+        Err _ -> 2
+        Ok fv ->
+          let uf1 = expvar-float-set fv (div-f64 3 2) in
+          let uf2 = expvar-float-add fv (i64-to-f64 2) in
+          let ok-flt = feq-f64 (expvar-float-value fv) (div-f64 7 2) in
+          case expvar-publish-string reg "middle" of
+            Err _ -> 3
+            Ok sv ->
+              let us1 = expvar-string-set sv "hello \"world\"" in
+              let ok-str = expvar-string-value sv == "hello \"world\"" in
+              case expvar-publish-map reg "beta" of
+                Err _ -> 4
+                Ok mv ->
+                  let um1 = expvar-map-add mv "hits" 5 in
+                  let um2 = expvar-map-add mv "hits" 7 in
+                  let um3 = expvar-map-add-float mv "avg" (div-f64 5 2) in
+                  let um4 = expvar-map-add-float mv "avg" (div-f64 3 2) in
+                  let um5 = expvar-map-set mv "mode" (VarString (expvar-new-string "prod")) in
+                  let um6 = expvar-map-add mv "mode" 99 in
+                  let um7 = expvar-map-add-float mv "hits" (i64-to-f64 1) in
+                  let sub = expvar-new-map () in
+                  let usub = expvar-map-add sub "k" 3 in
+                  let um8 = expvar-map-set mv "nested" (VarMap sub) in
+                  let um9 = expvar-map-set mv "temp" (VarInt (expvar-new-int 1)) in
+                  let um10 = expvar-map-delete mv "temp" in
+                  let ok-map-len = expvar-map-len mv == 4 in
+                  let ok-map-keys = str-list-eq (pair-keys (expvar-map-entries mv)) ["avg", "hits", "mode", "nested"] in
+                  let ok-map-get = (case expvar-map-get mv "hits" of
+                    Some (VarInt h) -> eq-i64 (expvar-int-value h) 12
+                    _ -> False) in
+                  let tmp-map = expvar-new-map () in
+                  let utm = expvar-map-add tmp-map "x" 1 in
+                  let tmp-map2 = expvar-map-init tmp-map in
+                  let ok-init = expvar-map-len tmp-map2 == 0 in
+                  case expvar-publish-func reg "dynamic" (\_ -> JNum (int-from-i64 (wrapping-mul-i64 (expvar-int-value iv) 2))) of
+                    Err _ -> 5
+                    Ok _ ->
+                      let ok-entries = str-list-eq (pair-keys (expvar-entries reg)) ["alpha", "beta", "dynamic", "middle", "zeta"] in
+                      let snap1 = expvar-snapshot-string reg in
+                      let want1 = "{\"alpha\":3.5e0,\"beta\":{\"avg\":4e0,\"hits\":12,\"mode\":\"prod\",\"nested\":{\"k\":3}},\"dynamic\":84,\"middle\":\"hello \\\"world\\\"\",\"zeta\":42}" in
+                      let ok-snap1 = snap1 == want1 in
+                      let u4 = expvar-int-add iv 8 in
+                      let snap2 = expvar-snapshot-string reg in
+                      let want2 = "{\"alpha\":3.5e0,\"beta\":{\"avg\":4e0,\"hits\":12,\"mode\":\"prod\",\"nested\":{\"k\":3}},\"dynamic\":100,\"middle\":\"hello \\\"world\\\"\",\"zeta\":50}" in
+                      let ok-dyn = snap2 == want2 in
+                      let resp = expvar-http-response reg in
+                      let ok-http = (resp-status resp == 200
+                        && (case resp-header resp "Content-Type" of Some ct -> ct == "application/json; charset=utf-8"; None -> False)
+                        && (case string-from-bytes (resp-body resp) of Some b -> b == snap2; None -> False)) in
+                      let wire = http-render-response resp in
+                      let ok-wire = (case http-parse-response wire of
+                        Ok (parsed-resp, _) ->
+                          resp-status parsed-resp == 200
+                          && (case parse-json "vars.json" (resp-body parsed-resp) of
+                            Parsed j _ -> json-eq j (expvar-snapshot-json reg)
+                            Failed _ -> False)
+                        Err _ -> False) in
+                      let ok-get-func = (case expvar-get reg "dynamic" of
+                        Some dv -> expvar-var-string dv == "100"
+                        None -> False) in
+                      if not ok-int then 10
+                      else if not ok-int2 then 11
+                      else if not ok-dup then 12
+                      else if not ok-dup2 then 13
+                      else if not ok-iso then 14
+                      else if not ok-flt then 15
+                      else if not ok-str then 16
+                      else if not ok-map-len then 17
+                      else if not ok-map-keys then 18
+                      else if not ok-map-get then 19
+                      else if not ok-init then 20
+                      else if not ok-entries then 21
+                      else if not ok-snap1 then 22
+                      else if not ok-dyn then 23
+                      else if not ok-http then 24
+                      else if not ok-wire then 25
+                      else if not ok-get-func then 26
+                      else 0
+
+-- | Entry point running Expvar verification.
+main: forall (r: Region). [Mut r] Int
+main = run-expvar

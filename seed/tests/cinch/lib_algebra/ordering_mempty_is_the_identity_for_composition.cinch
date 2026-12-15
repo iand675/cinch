@@ -1,0 +1,23 @@
+
+  mtOrd: Ordering
+  mtOrd = mempty
+
+  leftUnit: Nat -> Bool
+  leftUnit n =
+    if n == 0 then True
+    else
+      let x = ordByTag (n - 1) in
+      if eqOrd (mtOrd <> x) x then leftUnit (n - 1) else False
+
+  rightUnit: Nat -> Bool
+  rightUnit n =
+    if n == 0 then True
+    else
+      let x = ordByTag (n - 1) in
+      if eqOrd (x <> mtOrd) x then rightUnit (n - 1) else False
+
+  main: Int
+  main =
+    let c1 = leftUnit 3 in
+    let c2 = rightUnit 3 in
+    if c1 then (if c2 then (if eqOrd mtOrd EQ then 0 else 3) else 2) else 1

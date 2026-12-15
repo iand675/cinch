@@ -1,0 +1,23 @@
+
+#[inline]
+a: Nat -> Nat
+a x = x
+
+#[inline(always)]
+b: Nat -> Nat
+b x = x
+
+#[noinline]
+c: Nat -> Nat
+c x = x
+
+#[inline(never)]
+d: Nat -> Nat
+d x = x
+
+#[cold]
+e: Nat -> Nat
+e x = x
+
+main: Int
+main = if a (b (c (d (e 1)))) == 1 then 0 else 1

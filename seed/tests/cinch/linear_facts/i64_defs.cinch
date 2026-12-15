@@ -1,0 +1,12 @@
+
+  instance AddI64: Add I64
+    (+) x y = wrapping-add-i64 x y
+
+  lt64: (i < n) => (i: I64) -> (n: I64) -> I64
+  lt64 i n = i
+
+  le64: (i <= n) => (i: I64) -> (n: I64) -> I64
+  le64 i n = i
+
+  under-max: (i < 9223372036854775807) => (i: I64) -> I64
+  under-max i = i

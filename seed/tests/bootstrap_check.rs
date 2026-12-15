@@ -31,55 +31,9 @@ const RUN: &str = include_str!("../../compiler/programs/Run.Check.cinch");
 /// The report file the rung's program writes, pinned byte for byte. Each case
 /// contributes its label, a colon and a newline, then the checker's own
 /// rendering of that program (empty for an accepted one).
-const EXPECTED_REPORT: &str = r#"fib:
-unbound:
-bootstrap.check:5:14: unbound variable: m
-type:
-bootstrap.check:5:11: type mismatch: expected Int, found Bool
-arity:
-bootstrap.check:5:7: arity mismatch: fib: signature arity 1, clause arity 2
-dup-sig:
-bootstrap.check:4:3: duplicate signature for fib
-registry-errors:
-bootstrap.check:5:10: constructor Pz must return Peano
-bootstrap.check:6:10: duplicate constructor: Pz
-bootstrap.check:7:3: duplicate signature for fib
-bootstrap.check:8:3: no signature for extra
-no-sig:
-bootstrap.check:5:3: no signature for fib
-bootstrap.check:8:13: unbound variable: fib
-unmodeled-expr:
-bootstrap.check:5:11: unmodeled expression: let x = 1 in x
-unmodeled-decl:
-bootstrap.check:4:3: unmodeled declaration: type Alias = Int
-unmodeled-type:
-bootstrap.check:4:8: unmodeled type: (a, b) -> Int
-unmodeled-pattern:
-bootstrap.check:10:5: unmodeled pattern: Pz | Ps q
-class:
-instance:
-bootstrap.check:4:3: source instance needs a closed saturated signature target
-fixity:
-bootstrap.check:4:3: fixity declarations are not supported in this rung
-operator:
-bootstrap.check:5:11: unsupported operator: &&
-expression:
-bootstrap.check:5:11: unsupported expression: float literal
-missing-polymorphic-body:
-bootstrap.check:4:3: missing defining equation for id
-pattern:
-bootstrap.check:10:5: unsupported pattern: list literal
-unknown-ctor:
-bootstrap.check:10:5: unknown constructor: Qz
-ctor-arity:
-bootstrap.check:11:5: arity mismatch: constructor Ps: declared arity 1, used arity 2
-ctor-return:
-bootstrap.check:4:10: constructor Pz must return Peano
-unreachable-clause:
-bootstrap.check:6:7: unreachable clause: an earlier clause already matches these patterns
-fragment:
-literals:
-"#;
+fn expected_report_src() -> &'static str {
+    common::cinch_corpus::source("bootstrap_check", "expected_report")
+}
 
 /// The report path the program writes and this test reads (both run with the
 /// same working directory, so the name is all either needs to know).
@@ -107,7 +61,7 @@ fn the_fragment_checker_accepts_fib_and_names_every_refusal() {
         "rung 3 driver exited {code}: that is the 1-based number of the first case whose \
          diagnostics differ from the text pinned for it in compiler/programs/Run.Check.cinch.\n{report}"
     );
-    assert_eq!(report, EXPECTED_REPORT, "the rung's report");
+    assert_eq!(report, expected_report_src(), "the rung's report");
     let _ = std::fs::remove_file(path);
     common::cleanup(&dir);
 }

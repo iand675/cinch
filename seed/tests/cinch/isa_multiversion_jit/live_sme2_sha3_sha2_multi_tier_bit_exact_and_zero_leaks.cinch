@@ -1,0 +1,88 @@
+import data/wide
+import prim/wide
+import prim/machine
+import data/nat
+import data/string (string-concat, string-to-bytes)
+import text/show (nat-to-string)
+
+foreign import ccall "cinch_engine_dma_alloc" test-dma-alloc: U64 -> U64 -> [IO] U64
+foreign import ccall "cinch_engine_dma_free" test-dma-free: U64 -> U64 -> [IO] Unit
+
+prim raw-store-u8: I64 -> U8 -> [MVar] Unit
+  unsafe llvm {
+    %p = inttoptr i64 %0 to ptr
+    store i8 %1, ptr %p, align 1
+    ret void
+  }
+
+prim raw-load-u8: I64 -> [MVar] U8
+  unsafe llvm {
+    %p = inttoptr i64 %0 to ptr
+    %v = load i8, ptr %p, align 1
+    ret i8 %v
+  }
+
+u64-to-nat-local: U64 -> Nat
+u64-to-nat-local x =
+  let hi = u32-to-nat (wrapping-u64-to-u32 (wrapping-shr-u64 x 32)) in
+  let lo = u32-to-nat (wrapping-u64-to-u32 x) in
+  hi * 4294967296 + lo
+
+fill-buf: I64 -> U64 -> U64 -> [MVar] Unit
+fill-buf p i n =
+  if ge-u64 i n then ()
+  else
+    let v = wrapping-u64-to-u8 (wrapping-add-u64 (wrapping-mul-u64 i 13) 7) in
+    let _ = raw-store-u8 (wrapping-add-i64 p (wrapping-u64-to-i64 i)) v in
+    fill-buf p (wrapping-add-u64 i 1) n
+
+fnv-buf: I64 -> U64 -> U64 -> U64 -> [MVar] U64
+fnv-buf p i n acc =
+  if ge-u64 i n then acc
+  else
+    let b = u8-to-u64 (raw-load-u8 (wrapping-add-i64 p (wrapping-u64-to-i64 i))) in
+    let h = wrapping-mul-u64 (bit-xor-u64 acc b) 1099511628211 in
+    fnv-buf p (wrapping-add-u64 i 1) n h
+
+#[multiversion]
+#[no-alloc]
+sha-and-clmul-rounds: U32 -> U128 -> U128 -> U128 -> U128
+sha-and-clmul-rounds n a b c =
+  if eq-u32 n 0 then a
+  else
+    let eor = simd-eor3-u128 a b c in
+    let xar = simd-xar-u64x2 eor c 7 in
+    let s0 = sha256-su0-u128 eor xar in
+    let s1 = sha256-su1-u128 s0 eor xar in
+    let h1 = sha256-h-u128 eor xar s1 in
+    let h2 = sha256-h2-u128 xar eor s1 in
+    let ch = clmul-u64-hi h1 h2 in
+    let clh = clmul-u64-lo-hi h1 h2 in
+    let next-a = bit-xor-u128 (bit-xor-u128 h1 h2) (bit-xor-u128 ch clh) in
+    sha-and-clmul-rounds (wrapping-sub-u32 n 1) next-a h1 h2
+
+run-wide: forall r. [IO r, IO, MVar] Int
+run-wide =
+  let mix = sha-and-clmul-rounds 16 0x11223344556677889900aabbccddeeff 0x0102030405060708090a0b0c0d0e0f10 0xf0e0d0c0b0a090807060504030201000 in
+  let dma = test-dma-alloc 32768 4096 in
+  let key = wrapping-u64-to-i64 dma in
+  let nonce = wrapping-add-i64 key 64 in
+  let buf = wrapping-add-i64 key 256 in
+  let _ = fill-buf key 0 32 in
+  let _ = fill-buf nonce 0 12 in
+  let _ = fill-buf buf 0 16417 in
+  let _ = wide-xor-mask-dma buf 16417 0x11223344 in
+  let h1 = fnv-buf buf 0 16417 14695981039346656037 in
+  let _ = raw-store-u8 (wrapping-add-i64 buf 12345) 0xFE in
+  let pos = wide-find-byte-dma buf 16417 0xFE in
+  let _ = wide-chacha20-xor-blocks-dma key nonce buf 16417 1 in
+  let h2 = fnv-buf buf 0 16417 h1 in
+  let _ = wide-vpclmul4x buf key (wrapping-add-i64 buf 16600) in
+  let h3 = fnv-buf (wrapping-add-i64 buf 16600) 0 64 h2 in
+  let _ = test-dma-free dma 32768 in
+  let digest = bit-xor-u64 (bit-xor-u64 h3 pos) (bit-xor-u64 (wrapping-u128-to-u64 mix) (wrapping-u128-to-u64 (wrapping-shr-u128 mix 64))) in
+  let _ = ioWrite (string-to-bytes (string-concat (nat-to-string (u64-to-nat-local digest)) "\n")) in
+  if eq-u64 pos 12345 then 0 else 2
+
+main: [IO r, IO, MVar] Int
+main = run-wide

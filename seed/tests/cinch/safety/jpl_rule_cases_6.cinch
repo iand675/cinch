@@ -1,0 +1,12 @@
+
+macro mkGen: Syntax -> Declarations
+macro mkGen arg = quoteDecls where
+  gen: Nat -> Nat
+  gen x = case decide (x < 5) of
+    Yes _ -> case decide (x < 3) of
+      Yes _ -> 1
+      No _ -> 2
+    No _ -> 3
+
+generate do
+  emit (mkGen!(z))

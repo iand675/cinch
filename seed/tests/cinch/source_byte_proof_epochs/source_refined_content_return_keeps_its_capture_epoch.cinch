@@ -1,0 +1,6 @@
+
+  staleRefinement: (reference: Bytes) -> (value: { out: Bytes | bytes-compare out reference == 0 }) -> { out: Bytes | bytes-compare out reference == 0 }
+  staleRefinement reference value =
+    let alias = unrefine value in
+    let written = write-first alias in
+    value

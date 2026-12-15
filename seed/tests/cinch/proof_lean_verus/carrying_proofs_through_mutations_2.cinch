@@ -1,0 +1,9 @@
+
+  data Fin (n: Nat)
+    | Fin: (i: Nat) -> (i < n) -> Fin n
+
+  stale-after-second-write: forall r. (m: Mut r Nat) -> Fin 10
+  stale-after-second-write m =
+    let u1 = refSet m 3
+    in let u2 = refSet m 99
+    in Fin (copyOut m) (by omega)

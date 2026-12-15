@@ -1,0 +1,306 @@
+
+import data/bytes
+import data/hash
+import data/machine
+import data/nat
+import data/option
+import data/result
+import engine/types
+import engine/sim/faults
+import engine/sim
+
+make-seq-bytes: Nat -> Bytes
+make-seq-bytes n =
+  let b = bytes-new n in
+  let _ = fill-seq b 0 n in
+  b
+
+fill-seq: Bytes -> Nat -> Nat -> Unit
+fill-seq b i n =
+  if i < n && i < bytes-len b && i < 9223372036854775807 then
+    let _ = bytes-set-u8 b i (wrapping-i64-to-u8 (nat-to-i64 i)) in
+    fill-seq b (i + 1) n
+  else ()
+
+make-tagged-pkt: U8 -> Bytes
+make-tagged-pkt tag =
+  let b = bytes-new 4 in
+  let _ = bytes-set-u8 b 0 tag in
+  let _ = bytes-set-u8 b 1 0x42 in
+  let _ = bytes-set-u8 b 2 0x43 in
+  let _ = bytes-set-u8 b 3 0x44 in
+  b
+
+send-n-udp: forall r. SimWorld r -> Fd -> SimUdpAddr -> U8 -> U8 -> [Mut r] Unit
+send-n-udp w fd dst i limit =
+  if lt-u8 i limit then
+    let _ = sim-udp-send w fd dst (make-tagged-pkt i) in
+    send-n-udp w fd dst (wrapping-add-u8 i 1) limit
+  else ()
+
+count-udp-and-reorders: forall r. SimWorld r -> I32 -> U8 -> U32 -> U32 -> [Mut r] (U32, U32)
+count-udp-and-reorders w fd-raw prev-tag seen reorders =
+  case sim-udp-recv w (fd-of fd-raw) of
+    Err _ -> (seen, reorders)
+    Ok dgram ->
+      let pl = dgram.dgram-payload in
+      let tag = if 0 < bytes-len pl then bytes-get-u8 pl 0 else 0 in
+      let next-reorders = (if gt-u32 seen 0 && lt-u8 tag prev-tag then wrapping-add-u32 reorders 1 else reorders) in
+      count-udp-and-reorders w fd-raw tag (wrapping-add-u32 seen 1) next-reorders
+
+-- | Reassemble partial TCP reads into `out` and verify `partial-count > 0`.
+read-all-tcp: forall r. SimWorld r -> I32 -> Bytes -> Nat -> U32 -> [Mut r] (Nat, U32)
+read-all-tcp w fd-raw out pos reads =
+  case sim-tcp-recv w (fd-of fd-raw) 64 of
+    Ok chunk ->
+      let k = bytes-len chunk in
+      let _ = (if pos + k <= bytes-len out && k <= bytes-len chunk then bytes-copy-range out chunk pos 0 k else ()) in
+      read-all-tcp w fd-raw out (pos + k) (wrapping-add-u32 reads 1)
+    Err _ -> (pos, reads)
+
+-- | Send a full payload over TCP looping through forced partial writes.
+write-all-tcp: forall r. SimWorld r -> Fd -> Bytes -> Nat -> U32 -> [Mut r] U32
+write-all-tcp w fd src pos writes =
+  if pos >= bytes-len src then writes
+  else
+    let rem = bytes-len src - pos in
+    let slice = bytes-new rem in
+    let _ = (if rem <= bytes-len slice && pos + rem <= bytes-len src then bytes-copy-range slice src 0 pos rem else ()) in
+    case sim-tcp-send w fd slice of
+      Ok n -> write-all-tcp w fd src (pos + u32-to-nat n) (wrapping-add-u32 writes 1)
+      Err _ -> writes
+
+-- | Generic protocol routine written STRICTLY against `Engine.Types`
+-- capability dictionaries (`ReactorOps`, `ClockOps`, `EntropyOps`).
+-- Exercises TCP OpSend/OpRecv, UDP OpSendMsg/OpRecvMsg, Disk OpWriteDirect /
+-- OpFsync / OpReadDirect, OpTimeout + OpCancel, ClockOps, and EntropyOps.
+capability-protocol: forall (r: Region).
+     (rx: ReactorOps r, clk: ClockOps r, rng: EntropyOps r)
+  => Fd -> Fd -> Fd -> Fd -> SimUdpAddr -> Fd -> [IO r, Mut r] U64
+capability-protocol tcp-a tcp-b udp-a udp-b udp-b-addr disk-fd =
+  let t0 = engine-clock-mono-ns () in
+  let w0 = engine-clock-wall-ns () in
+  let e64 = engine-entropy-next-u64 () in
+  let e32 = engine-entropy-next-u32 () in
+  -- 1. TCP send + recv through ReactorOps
+  let tx-buf = make-seq-bytes 32 in
+  let rx-buf = bytes-new 32 in
+  let tok-send = io-token-pack op-code-send 1 1 in
+  let tok-recv = io-token-pack op-code-recv 1 2 in
+  let _ = engine-reactor-submit (IoSqe op-code-recv 0 0 tcp-b.fd-raw (wrapping-i64-to-u64 (bytes-data rx-buf)) 32 0 0 tok-recv.io-token-raw) in
+  let _ = engine-reactor-submit (IoSqe op-code-send 0 0 tcp-a.fd-raw (wrapping-i64-to-u64 (bytes-data tx-buf)) 32 0 0 tok-send.io-token-raw) in
+  let _ = engine-reactor-flush () in
+  let _ = engine-reactor-wait (time-ns-of 50000000) in
+  let c1 = engine-reactor-pop-cqe () in
+  let _ = engine-reactor-wait (time-ns-of 50000000) in
+  let c2 = engine-reactor-pop-cqe () in
+  let tcp-ok = (rx-buf == tx-buf) && eq-i32 c1.cqe-res 32 && eq-i32 c2.cqe-res 32 in
+  -- 2. UDP sendmsg + recvmsg through ReactorOps (with packed addr in sqe-aux/cqe-flags)
+  let u-tx = make-tagged-pkt 0x7A in
+  let u-rx = bytes-new 16 in
+  let tok-us = io-token-pack op-code-send-msg 2 1 in
+  let tok-ur = io-token-pack op-code-recv-msg 2 2 in
+  let _ = engine-reactor-submit (IoSqe op-code-recv-msg 0 0 udp-b.fd-raw (wrapping-i64-to-u64 (bytes-data u-rx)) 16 0 0 tok-ur.io-token-raw) in
+  let _ = engine-reactor-submit (IoSqe op-code-send-msg 0 0 udp-a.fd-raw (wrapping-i64-to-u64 (bytes-data u-tx)) 4 (sim-udp-addr-pack udp-b-addr) 0 tok-us.io-token-raw) in
+  let _ = engine-reactor-flush () in
+  let _ = engine-reactor-wait (time-ns-of 50000000) in
+  let cu1 = engine-reactor-pop-cqe () in
+  let _ = engine-reactor-wait (time-ns-of 50000000) in
+  let cu2 = engine-reactor-pop-cqe () in
+  let udp-ok = eq-i32 cu1.cqe-res 4 && eq-i32 cu2.cqe-res 4 && eq-u8 (bytes-get-u8 u-rx 0) 0x7A && gt-u32 cu2.cqe-flags 0 in
+  -- 3. Disk OpWriteDirect + OpFsync + OpReadDirect through ReactorOps
+  let d-tx = make-seq-bytes 64 in
+  let d-rx = bytes-new 64 in
+  let tok-dw = io-token-pack op-code-write-direct 3 1 in
+  let tok-df = io-token-pack op-code-fsync 3 2 in
+  let tok-dr = io-token-pack op-code-read-direct 3 3 in
+  let _ = engine-reactor-submit (IoSqe op-code-write-direct 0 0 disk-fd.fd-raw (wrapping-i64-to-u64 (bytes-data d-tx)) 64 0 512 tok-dw.io-token-raw) in
+  let _ = engine-reactor-wait (time-ns-of 50000000) in
+  let cd1 = engine-reactor-pop-cqe () in
+  let _ = engine-reactor-submit (IoSqe op-code-fsync 0 0 disk-fd.fd-raw 0 0 0 0 tok-df.io-token-raw) in
+  let _ = engine-reactor-wait (time-ns-of 50000000) in
+  let cd2 = engine-reactor-pop-cqe () in
+  let _ = engine-reactor-submit (IoSqe op-code-read-direct 0 0 disk-fd.fd-raw (wrapping-i64-to-u64 (bytes-data d-rx)) 64 0 512 tok-dr.io-token-raw) in
+  let _ = engine-reactor-wait (time-ns-of 50000000) in
+  let cd3 = engine-reactor-pop-cqe () in
+  let disk-ok = (d-rx == d-tx) && eq-i32 cd1.cqe-res 64 && eq-i32 cd2.cqe-res 0 && eq-i32 cd3.cqe-res 64 in
+  -- 4. OpTimeout + OpCancel
+  let tok-tm = io-token-pack op-code-timeout 4 1 in
+  let tok-cn = io-token-pack op-code-cancel 4 2 in
+  let _ = engine-reactor-submit (IoSqe op-code-timeout 0 0 (-1) 0 0 0 1000000 tok-tm.io-token-raw) in
+  let _ = engine-reactor-submit (IoSqe op-code-cancel 0 0 (-1) 0 0 0 tok-tm.io-token-raw tok-cn.io-token-raw) in
+  let _ = engine-reactor-flush () in
+  let c-cn = engine-reactor-pop-cqe () in
+  let _ = engine-reactor-wait (time-ns-of 5000000) in
+  let c-tm = engine-reactor-pop-cqe () in
+  let cancel-ok = eq-i32 c-cn.cqe-res 0 && completion-is-err c-tm in
+  let t1 = engine-clock-mono-ns () in
+  let w1 = engine-clock-wall-ns () in
+  let clk-ok = time-ns-lt t0 t1 && time-ns-lt w0 w1 in
+  -- Hold buffers alive
+  let _ = bytes-len tx-buf in
+  let _ = bytes-len rx-buf in
+  let _ = bytes-len u-tx in
+  let _ = bytes-len u-rx in
+  let _ = bytes-len d-tx in
+  let _ = bytes-len d-rx in
+  if tcp-ok && udp-ok && disk-ok && cancel-ok && clk-ok then
+    sim-mix-u64 (bit-xor-u64 e64 (wrapping-add-u64 (u32-to-u64 e32) (time-ns-value t1)))
+  else 0
+
+run-cap-harness: forall (r: Region). U64 -> [IO r, Mut r] (U64, U64)
+run-cap-harness seed =
+  let cfg = SimFaultConfig {
+    udp-drop-ppm = 0,
+    udp-dup-ppm = 0,
+    udp-reorder-ppm = 0,
+    udp-corrupt-ppm = 0,
+    udp-min-delay-ns = 500000,
+    udp-max-delay-ns = 1500000,
+    tcp-partial-io-ppm = 0,
+    tcp-rst-ppm = 0,
+    disk-write-delay-ns = 250000,
+    disk-torn-sector-ppm = 0,
+    disk-bitflip-ppm = 0,
+    partition-mask = 0
+  } in
+  let w = sim-world-new seed cfg in
+  case sim-tcp-pair w 0 1 of
+    (tcp-a, tcp-b) ->
+      let udp-a = case sim-udp-bind w 0 7000 of Ok f -> f; Err _ -> fd-invalid () in
+      let udp-b = case sim-udp-bind w 1 8000 of Ok f -> f; Err _ -> fd-invalid () in
+      let disk = sim-disk-open w 512 8 in
+      let out = with-engine-ops (sim-reactor-ops w) (sim-clock-ops w) (sim-entropy-ops w) (\() ->
+        capability-protocol tcp-a tcp-b udp-a udp-b (sim-udp-addr-make 1 8000) disk) in
+      (out, sim-world-trace-hash w)
+
+main: forall (r: Region). [IO r, Mut r] Int
+main =
+  -- A. UDP drop / duplicate / reorder / corrupt / NAT rebind
+  let drop-cfg = SimFaultConfig {
+    udp-drop-ppm = 1000000, udp-dup-ppm = 0, udp-reorder-ppm = 0, udp-corrupt-ppm = 0,
+    udp-min-delay-ns = 1000, udp-max-delay-ns = 1000,
+    tcp-partial-io-ppm = 0, tcp-rst-ppm = 0,
+    disk-write-delay-ns = 0, disk-torn-sector-ppm = 0, disk-bitflip-ppm = 0, partition-mask = 0
+  } in
+  let wd = sim-world-new 1 drop-cfg in
+  let da = case sim-udp-bind wd 0 1000 of Ok f -> f; Err _ -> fd-invalid () in
+  let db = case sim-udp-bind wd 1 2000 of Ok f -> f; Err _ -> fd-invalid () in
+  let _ = send-n-udp wd da (sim-udp-addr-make 1 2000) 0 20 in
+  let _ = sim-world-run-until-idle wd in
+  if ne-u32 (sim-udp-pending-count wd db) 0 then 1
+  else
+    -- Duplicate + reorder
+    let dup-reord-cfg = SimFaultConfig {
+      udp-drop-ppm = 0, udp-dup-ppm = 1000000, udp-reorder-ppm = 1000000, udp-corrupt-ppm = 0,
+      udp-min-delay-ns = 100000, udp-max-delay-ns = 5000000,
+      tcp-partial-io-ppm = 0, tcp-rst-ppm = 0,
+      disk-write-delay-ns = 0, disk-torn-sector-ppm = 0, disk-bitflip-ppm = 0, partition-mask = 0
+    } in
+    let wr = sim-world-new 2 dup-reord-cfg in
+    let ra = case sim-udp-bind wr 0 1000 of Ok f -> f; Err _ -> fd-invalid () in
+    let rb = case sim-udp-bind wr 1 2000 of Ok f -> f; Err _ -> fd-invalid () in
+    let _ = send-n-udp wr ra (sim-udp-addr-make 1 2000) 0 30 in
+    let _ = sim-world-run-until-idle wr in
+    case count-udp-and-reorders wr rb.fd-raw 0 0 0 of
+      (seen, reorders) ->
+        if ne-u32 seen 60 || eq-u32 reorders 0 then 2
+        else
+          -- NAT rebind (QUIC connection migration)
+          let wn = sim-world-new 3 faults-clean in
+          let client = case sim-udp-bind wn 0 5000 of Ok f -> f; Err _ -> fd-invalid () in
+          let server = case sim-udp-bind wn 1 443 of Ok f -> f; Err _ -> fd-invalid () in
+          let rebind-ok = (case sim-udp-nat-rebind wn client 6123 of
+            Ok addr -> eq-u16 addr.udp-port 6123
+            Err _ -> False) in
+          let _ = sim-udp-send wn client (sim-udp-addr-make 1 443) (make-tagged-pkt 9) in
+          let _ = sim-world-run-until-idle wn in
+          let migrated-src-ok = (case sim-udp-recv wn server of
+            Ok dg -> eq-u16 dg.dgram-src.udp-port 6123
+            Err _ -> False) in
+          -- Reply to stale port 5000 must drop; reply to migrated port 6123 must arrive
+          let _ = sim-udp-send wn server (sim-udp-addr-make 0 5000) (make-tagged-pkt 1) in
+          let _ = sim-udp-send wn server (sim-udp-addr-make 0 6123) (make-tagged-pkt 2) in
+          let _ = sim-world-run-until-idle wn in
+          let reply-ok = (case sim-udp-recv wn client of
+            Ok dg ->
+              let pl = dg.dgram-payload in
+              (if 0 < bytes-len pl then eq-u8 (bytes-get-u8 pl 0) 2 else False) && eq-u32 (sim-udp-pending-count wn client) 0
+            Err _ -> False) in
+          if not (rebind-ok && migrated-src-ok && reply-ok) then 3
+          else
+            -- B. TCP partial write/read splitting + EOF + RST
+            let part-cfg = SimFaultConfig {
+              udp-drop-ppm = 0, udp-dup-ppm = 0, udp-reorder-ppm = 0, udp-corrupt-ppm = 0,
+              udp-min-delay-ns = 1000, udp-max-delay-ns = 2000,
+              tcp-partial-io-ppm = 1000000, tcp-rst-ppm = 0,
+              disk-write-delay-ns = 0, disk-torn-sector-ppm = 0, disk-bitflip-ppm = 0, partition-mask = 0
+            } in
+            let wt = sim-world-new 4 part-cfg in
+            case sim-tcp-pair wt 0 1 of
+              (ta, tb) ->
+                let full-msg = make-seq-bytes 64 in
+                let writes = write-all-tcp wt ta full-msg 0 0 in
+                let _ = sim-tcp-shutdown-write wt ta in
+                let _ = sim-world-run-until-idle wt in
+                let recv-buf = bytes-new 64 in
+                case read-all-tcp wt tb.fd-raw recv-buf 0 0 of
+                  (got-n, reads) ->
+                    let eof-ok = case sim-tcp-recv wt tb 16 of Err IoEof -> True; _ -> False in
+                    if le-u32 writes 1 || le-u32 reads 1 || got-n /= 64 || not (recv-buf == full-msg) || not eof-ok then 4
+                    else
+                      -- TCP RST injection
+                      let _ = sim-tcp-inject-rst wt ta in
+                      let _ = sim-world-run-until-idle wt in
+                      let rst-ok = case sim-tcp-recv wt tb 16 of Err IoConnReset -> True; _ -> False in
+                      if not rst-ok then 5
+                      else
+                        -- C. Asymmetric partition isolation + heal
+                        let wp = sim-world-new 5 faults-clean in
+                        let pa = case sim-udp-bind wp 0 9000 of Ok f -> f; Err _ -> fd-invalid () in
+                        let pb = case sim-udp-bind wp 1 9001 of Ok f -> f; Err _ -> fd-invalid () in
+                        let _ = sim-world-block-link wp 0 1 in
+                        let _ = sim-udp-send wp pa (sim-udp-addr-make 1 9001) (make-tagged-pkt 10) in
+                        let _ = sim-udp-send wp pb (sim-udp-addr-make 0 9000) (make-tagged-pkt 20) in
+                        let _ = sim-world-run-until-idle wp in
+                        -- 0->1 dropped, 1->0 delivered!
+                        if ne-u32 (sim-udp-pending-count wp pb) 0 || ne-u32 (sim-udp-pending-count wp pa) 1 then 6
+                        else
+                          let _ = sim-world-heal-link wp 0 1 in
+                          let _ = sim-udp-send wp pa (sim-udp-addr-make 1 9001) (make-tagged-pkt 30) in
+                          let _ = sim-world-run-until-idle wp in
+                          if ne-u32 (sim-udp-pending-count wp pb) 1 then 7
+                          else
+                            -- Split-brain preset check: 0->4 blocked, 0->3 open, 4->7 open
+                            if not (partition-is-blocked faults-split-brain.partition-mask 0 4)
+                              | partition-is-blocked faults-split-brain.partition-mask 0 3
+                              | partition-is-blocked faults-split-brain.partition-mask 4 7 then 8
+                            else
+                              -- D. UDP byte corruption (`udp-corrupt-ppm = 1_000_000`) & ChaCha8 PRNG determinism
+                              let cor-cfg = SimFaultConfig {
+                                udp-drop-ppm = 0, udp-dup-ppm = 0, udp-reorder-ppm = 0, udp-corrupt-ppm = 1000000,
+                                udp-min-delay-ns = 1000, udp-max-delay-ns = 1000,
+                                tcp-partial-io-ppm = 0, tcp-rst-ppm = 0,
+                                disk-write-delay-ns = 0, disk-torn-sector-ppm = 0, disk-bitflip-ppm = 0, partition-mask = 0
+                              } in
+                              let wc = sim-world-new 6 cor-cfg in
+                              let ca = case sim-udp-bind wc 0 3000 of Ok f -> f; Err _ -> fd-invalid () in
+                              let cb = case sim-udp-bind wc 1 3001 of Ok f -> f; Err _ -> fd-invalid () in
+                              let orig = make-tagged-pkt 0x55 in
+                              let _ = sim-udp-send wc ca (sim-udp-addr-make 1 3001) orig in
+                              let _ = sim-world-run-until-idle wc in
+                              let corrupt-ok = (case sim-udp-recv wc cb of
+                                Ok dg -> not (dg.dgram-payload == orig)
+                                Err _ -> False) in
+                              let cc1 = sim-rng-u64 (sim-rng-chacha8 12345) in
+                              let cc2 = sim-rng-u64 (sim-rng-chacha8 12345) in
+                              let chacha-ok = (case (cc1, cc2) of ((v1, _), (v2, _)) -> eq-u64 v1 v2 && ne-u64 v1 0) in
+                              if not (corrupt-ok && chacha-ok) then 10
+                              else
+                                -- E. Zero-drift `with-engine-ops` capability dispatch + deterministic replay
+                                case run-cap-harness 424242 of
+                                  (out1, hash1) ->
+                                    case run-cap-harness 424242 of
+                                      (out2, hash2) ->
+                                        if eq-u64 out1 0 || ne-u64 out1 out2 || ne-u64 hash1 hash2 then 9
+                                        else 0

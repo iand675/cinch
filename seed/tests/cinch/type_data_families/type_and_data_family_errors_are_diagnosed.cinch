@@ -1,0 +1,4 @@
+import data/array/nd
+type instance InitShape Int = Int
+main: Int
+main = 0

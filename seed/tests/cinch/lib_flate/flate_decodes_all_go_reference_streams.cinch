@@ -1,0 +1,50 @@
+-- | Verify all Go compress/flate reference streams.
+import data/bytes
+import data/list
+import data/machine
+import data/nat
+import data/option
+import data/path
+import data/result
+import data/string
+import effect/fs
+import text/flate
+import text/hex
+import text/sha256
+
+-- | Read a fixture file from disk.
+load: forall r. String -> [IO r] Bytes
+load p = case fs-read (path-from-string p) of
+  Ok b -> b
+  Err _ -> bytes-new 0
+
+-- | Verify exact byte-for-byte decode and consumed length.
+check-exact: forall r. String -> String -> String -> Nat -> [IO r] Bool
+check-exact packed-p dict-p plain-p want-consumed =
+  let packed = load packed-p in
+  let dict = load dict-p in
+  let plain = load plain-p in
+  let res = if bytes-len dict == 0 then flate-decompress packed else flate-decompress-dict dict packed in
+  case res of
+    Err _ -> False
+    Ok (got, consumed) -> got == plain && consumed == want-consumed
+
+-- | Verify decoded output by exact length, SHA-256 digest, and consumed length.
+check-sha: forall r. String -> String -> Nat -> String -> Nat -> [IO r] Bool
+check-sha packed-p dict-p want-size want-sha want-consumed =
+  let packed = load packed-p in
+  let dict = load dict-p in
+  let res = if bytes-len dict == 0 then flate-decompress packed else flate-decompress-dict dict packed in
+  case res of
+    Err _ -> False
+    Ok (got, consumed) -> bytes-len got == want-size && consumed == want-consumed && hex-encode (sha256-sum got) == want-sha
+
+-- | Return the index of the first failing check, or 200 if every check passed.
+run-all: forall r. List ( [IO r] Bool) -> Int -> [IO r] Int
+run-all xs i = case xs of
+  Nil -> 200
+  Cons f rest -> if f () then run-all rest (i + 1) else i
+
+-- | Execute all reference stream checks.
+main: [IO r] Int
+main = run-all [{{_p0}}] 0

@@ -1,0 +1,6 @@
+buf: Bytes
+buf = [0, 127, 128, 255]
+main: Int
+main = if bytes-len buf == 4 then
+  if bytes-get buf 0 == 0 && bytes-get buf 1 == 127 && bytes-get buf 2 == 128 && bytes-get buf 3 == 255 then 0 else 1
+  else 2

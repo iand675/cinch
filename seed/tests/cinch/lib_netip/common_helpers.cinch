@@ -1,0 +1,45 @@
+-- | Reference test consumer for Data.NetIp.
+import data/net-ip
+import data/ip-addr
+import data/ordering
+import data/bytes
+import data/string
+import data/nat
+import data/int
+import data/machine
+import data/option
+import data/result
+import data/hash
+import text/show (show)
+
+-- | Convert a nibble in 0..=15 to a lowercase ASCII hex byte.
+hex-char-byte: Nat -> InRange 0 255 Nat
+hex-char-byte n = if n < 10 then 48 + n else if n < 16 then 87 + n else 48
+
+-- | Encode a Bytes buffer as lowercase hexadecimal text.
+bytes-to-hex: Bytes -> String
+bytes-to-hex b =
+  let n = bytes-len b in
+  let out = bytes-new (n * 2) in
+  let u = bytes-to-hex-loop b 0 out in
+  case string-from-bytes out of
+    Some s -> s
+    None -> ""
+
+-- | Tail-recursive hex encoding loop.
+bytes-to-hex-loop: Bytes -> Nat -> Bytes -> Unit
+bytes-to-hex-loop b i out =
+  if i < bytes-len b then
+    let x = bytes-get b i in
+    let hi = hex-char-byte (nat-rem (nat-div x 16) 16) in
+    let lo = hex-char-byte (nat-rem x 16) in
+    let u0 = if i * 2 + 1 < bytes-len out then bytes-set out (i * 2) hi else () in
+    let u1 = if i * 2 + 1 < bytes-len out then bytes-set out (i * 2 + 1) lo else () in
+    bytes-to-hex-loop b (i + 1) out
+  else ()
+
+-- | Index of the first False element, or 200 if every element is True.
+first: List Bool -> Int -> Int
+first xs i = case xs of
+  Nil -> 200
+  Cons x rest -> if x then first rest (i + 1) else i

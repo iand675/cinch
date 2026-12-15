@@ -1,0 +1,4 @@
+
+f: Bool -> Nat
+f #[weight(2000)] True = 1
+f #[weight(1)] False = 0

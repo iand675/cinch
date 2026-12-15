@@ -1,0 +1,5 @@
+
+take-nz: NonZero I64 -> I64
+take-nz x = unrefine x
+
+foreign export ccall "fix_take_nz" take-nz: NonZero I64 -> I64

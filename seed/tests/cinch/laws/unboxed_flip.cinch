@@ -1,0 +1,20 @@
+#[repr(unboxed)]
+data Flag
+  | Flagged: Bool -> Flag
+
+signature Flip a
+  flipValue: a -> a
+  law involution: (x: a) -> Eq (flipValue (flipValue x)) x
+
+instance FlipBool: Flip Bool
+  flipValue x = x
+
+instance FlipFlag: Flip Flag
+  flipValue (Flagged x) = Flagged (not x)
+
+applyFlip: forall a. (d: Flip a) => a -> a
+applyFlip x = flipValue x
+
+main: Int
+main = case applyFlip (Flagged False) of
+  Flagged x -> if x && not (applyFlip False) then 0 else 1

@@ -1,0 +1,4 @@
+
+  proof incomplete: (xs: List Bytes) -> Eq xs xs
+  incomplete xs = case xs of
+    Cons x rest -> by simp [incomplete rest]

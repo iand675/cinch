@@ -1,0 +1,11 @@
+module Flipped
+  import relation/ord ((<) as (>))
+  export bounded
+  macro bounded: Syntax -> Code Nat
+  macro bounded arg = [| let n = ($(arg): Nat) in if n > 5 then 5 - n else 0 |]
+module main
+  import stage Flipped
+  result: Nat
+  result = bounded!(3)
+  main: Int
+  main = if result == 2 then 0 else 1

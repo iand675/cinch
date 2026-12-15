@@ -1,0 +1,8 @@
+
+prim probe: U32 -> U32
+  llvm {
+    ret i32 %0
+  } when Available VecU32Target
+
+main: Int
+main = 0

@@ -1,0 +1,48 @@
+
+import effect/stm
+import effect/stm/tbqueue
+import data/machine
+
+push: (seq: StmSequencing) => TBQueue Nat -> TVar U64 -> Nat -> STM Unit
+push q peak x = do
+  _ <- tbqueue-write q x
+  n <- tbqueue-length q
+  m <- tvar-read peak
+  if m < n then tvar-write peak n else pure ()
+
+#[decreases(n)]
+produce: forall r. TBQueue Nat -> TVar U64 -> I64 -> Nat -> [STM, Cancel r] Result LoadError Nat
+produce q peak n x = if n < 1 then Ok 0 else case atomically-or-cancel (push q peak x) of
+  Some _ -> produce q peak (wrapping-sub-i64 n 1) (x + 1)
+  None -> Ok 0
+
+#[decreases(n)]
+consume: forall r. TBQueue Nat -> I64 -> Nat -> [STM, Cancel r] Result LoadError Nat
+consume q n acc = if n < 1 then Ok acc else
+  case atomically-or-cancel (tbqueue-read q) of
+    Some x -> consume q (wrapping-sub-i64 n 1) (acc + x)
+    None -> Ok acc
+
+#[diverges]
+work: forall r. TBQueue Nat -> TVar U64 -> [Async r, IO r, Cancel r, STM] Result LoadError (Nat, Nat, Nat)
+work q peak = withScope $ \s -> do
+  a <- spawn s (\() -> consume q 2000 0)
+  b <- spawn s (\() -> consume q 2000 0)
+  c <- spawn s (\() -> produce q peak 4000 1)
+  joinAllOrCancel s a b c
+
+#[diverges]
+main: [Async r, IO r, Cancel r, STM] Int
+main = let q = tbqueue-new-io 4 in
+  let peak = tvar-new-io (0: U64) in
+  case work q peak of
+    Ok p -> (case p of
+      (x, y, _) ->
+        if x + y == 8002000 then
+          (if tvar-read-io peak <= 4 then
+            (case atomically-or-cancel (tbqueue-is-empty q) of
+              Some e -> if e then 0 else 4
+              None -> 5)
+           else 3)
+        else 1)
+    Err _ -> 2

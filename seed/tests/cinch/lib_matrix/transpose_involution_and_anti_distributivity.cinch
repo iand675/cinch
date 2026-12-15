@@ -1,0 +1,10 @@
+
+  main: Int
+  main =
+    let a = un (Cons (row3 (ff "1") (ff "2") (ff "3")) (Cons (row3 (ff "0") (ff "1") (ff "4")) Nil)) in
+    let b = un (Cons (row2 (ff "1") (ff "0")) (Cons (row2 (ff "2") (ff "1")) (Cons (row2 (ff "3") (ff "1")) Nil))) in
+    let c1 = if equals (transpose (transpose a)) a then 0 else 1 in
+    let ab = mul a b in
+    let rhs = mul (transpose b) (transpose a) in
+    let c2 = if result-eq2 (transpose-of ab) rhs then 0 else 2 in
+    c1 + c2

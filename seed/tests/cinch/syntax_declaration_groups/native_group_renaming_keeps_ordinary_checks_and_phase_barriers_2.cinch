@@ -1,0 +1,5 @@
+generate do
+  emit (Syntax.renameDeclarations (sym-to-name 'Wrap) (sym-to-name 'wrap)
+    (quoteDecls where { data Packet where { Wrap: Int -> Packet } }))
+main: Int
+main = 42

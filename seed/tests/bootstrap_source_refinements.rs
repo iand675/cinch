@@ -115,17 +115,7 @@ fn source_refinements_check_actual_values_and_preserve_effects() {
         ("let temporary = hidden n in if n < 8 then temporary else 6", 4, 0),
         ("if n < 8 then hidden n else 6", 9, 4),
     ] {
-        let source = format!(r#"hidden: forall a. a -> Nat
-hidden value = 6
-wrap: Nat -> Nat
-wrap n = {wrapper}
-bounds: Nat -> Nat
-bounds n = if n < 128 then 1 else {upper}
-use-bounds: Nat -> {{ out: Nat | out >= 1 && out <= 4 }}
-use-bounds n = bounds n
-main: Int
-main = 0
-"#);
+        let source = common::cinch_corpus::fill(&common::cinch_corpus::source("bootstrap_source_refinements", "source_refinements_check_actual_values_and_preserve_effects"), &[("wrapper", &(wrapper).to_string()), ("upper", &(upper).to_string())]);
         std::fs::write(dir.join("source.cinch"), &source).unwrap();
         let output = std::process::Command::new(&exe).current_dir(&dir).output().unwrap();
         let report = common::read_output(&dir, "refinement-report.txt");

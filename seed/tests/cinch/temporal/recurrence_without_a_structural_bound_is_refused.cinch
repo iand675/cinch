@@ -1,0 +1,12 @@
+-- expect: refuse "temporal recurrence" "has no structural depth bound" "refused, never trusted"
+down: forall region. Mut region Nat -> Int -> Nat
+down m 3 = down m 2
+down m 2 = down m 1
+down m 1 = copyOut m
+down m _ = copyOut m
+
+contract recurrence marker for down where
+  recur = (copyOut m < 5)
+
+main: Int
+main = 0

@@ -1,0 +1,38 @@
+#[repr(niche)]
+data OptStr
+  | ONone: OptStr
+  | OSome: String -> OptStr
+
+#[repr(niche)]
+data TriStr
+  | TNone: TriStr
+  | TErr: TriStr
+  | TOk: String -> TriStr
+
+len-opt: OptStr -> Nat
+len-opt o = case o of
+  ONone -> 0
+  OSome s -> string-length s
+
+len-tri: TriStr -> Nat
+len-tri t = case t of
+  TNone -> 1
+  TErr -> 2
+  TOk s -> string-length s
+
+go: Nat -> Nat -> Nat
+go i acc =
+  if i == 0 then acc
+  else
+    let s = string-concat "ab" "cd" in
+    let o = if i == 1 then ONone else OSome s in
+    let t = if i == 2 then TNone else if i == 3 then TErr else TOk (string-concat "xy" "z") in
+    go (i - 1) (acc + len-opt o + len-tri t)
+
+main: Int
+main =
+  -- 10 iterations:
+  -- len-opt: 1*0 + 9*4 = 36
+  -- len-tri: 1*1 + 1*2 + 8*3 = 27
+  -- total = 63
+  if go 10 0 == 63 then 42 else 1

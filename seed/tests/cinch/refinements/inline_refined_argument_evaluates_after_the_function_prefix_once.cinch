@@ -1,0 +1,15 @@
+import data/bytes
+import effect/io
+finish: forall r. Bytes -> Nat -> [IO r] Nat
+finish b n = if 0 < bytes-len b then (if bytes-get b 0 == 2 then n else 99) else 99
+start: forall r. Bytes -> [IO r] (Nat -> [IO r] Nat)
+start b = let written = if 0 < bytes-len b then bytes-set b 0 1 else () in finish b
+argument: forall r. Bytes -> [IO r] { p: Nat | p < 10 }
+argument b = if 0 < bytes-len b then
+  let previous = bytes-get b 0 in
+  let written = bytes-set b 0 (if previous == 1 then 2 else 99) in
+  (7: Nat)
+  else (7: Nat)
+main: [IO r] Int
+main = let b = bytes-new 1 in
+  nat-to-int ((start b) (argument b))

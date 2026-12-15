@@ -1,0 +1,29 @@
+
+pack-probe: Int
+pack-probe =
+  if string-compare (pack (Cons 'h' (Cons '\u{A1}' Nil))) "h\u{A1}" == 0 then
+    if string-byte-length (pack (Cons '\u{1F600}' Nil)) == 4 then
+      if string-byte-length (pack Nil) == 0 then 0 else 3
+    else 2
+  else 1
+
+unpack-probe: Int
+unpack-probe = case unpack "h\u{A1}" of
+  Cons a rest -> case rest of
+    Cons b rest2 -> case rest2 of
+      Nil ->
+        if eq-u32 (char-to-u32 a) 104 then
+          if eq-u32 (char-to-u32 b) 161 then 0 else 3
+        else 2
+      Cons _ _ -> 4
+    Nil -> 5
+  Nil -> 1
+
+round-trip: Int
+round-trip =
+  if string-compare (pack (unpack "h\u{A1}\u{1F600}")) "h\u{A1}\u{1F600}" == 0 then
+    if string-length (pack (unpack "h\u{A1}\u{1F600}")) == 3 then 0 else 2
+  else 1
+
+main: Int
+main = pack-probe + unpack-probe + round-trip

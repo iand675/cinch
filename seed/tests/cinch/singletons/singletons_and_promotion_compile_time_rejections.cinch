@@ -1,0 +1,11 @@
+import data/array/nd
+import effect/io
+
+impure-shape: [IO] List Nat
+impure-shape = [2, 3]
+
+bad: NDView (impure-shape) F32 -> Int
+bad _ = 0
+
+main: Int
+main = 0

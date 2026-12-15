@@ -1,0 +1,15 @@
+import data/bytes/word
+buffer: Nat -> { out: Bytes | bytes-len out == 9 }
+buffer n =
+  let b = bytes-new 9 in
+  let first = bytes-set b 1 (nat-rem n 256) in
+  let last = bytes-set b 8 127 in
+  b
+loop: Nat -> Bool
+loop n =
+  if n == 0 then True
+  else if eq-u64 (bytes-read-le64 (buffer n) 1) (bit-or-u64 0x7F00000000000000 (wrapping-i64-to-u64 (nat-to-i64 (nat-rem n 256))))
+    && eq-u32 (bytes-read-le32 (buffer n) 1) (wrapping-i64-to-u32 (nat-to-i64 (nat-rem n 256)))
+    then loop (n - 1) else False
+main: Int
+main = if loop 1000 then 0 else 1

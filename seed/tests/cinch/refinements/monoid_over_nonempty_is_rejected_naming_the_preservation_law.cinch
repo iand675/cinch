@@ -1,0 +1,9 @@
+-- expect: refuse "preservation law `Data.NonEmpty.NonEmpty.preserve-mempty`"
+import data/non-empty
+import algebra/monoid
+
+instance Monoid_NonEmpty x: Monoid (NonEmpty x)
+  mempty = Nil
+
+main: Int
+main = 0

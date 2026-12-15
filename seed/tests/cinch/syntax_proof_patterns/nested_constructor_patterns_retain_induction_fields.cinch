@@ -1,0 +1,7 @@
+data Count
+  | Z: Count
+  | S: Count -> Count
+same: (value: Count) -> Eq value value
+same value = case value of Z -> refl; S Z -> refl; S (S tail) -> congr S (congr S (same tail))
+main: Int
+main = 42

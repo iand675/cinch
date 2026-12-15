@@ -1,0 +1,32 @@
+
+import crypto/tls/kernel
+import crypto/tls
+import crypto/chacha20-poly1305
+import net/tls/fast
+import net/tls/fast/spec
+import net/quic/varint
+import net/http/v2/frame
+import net/http/web-socket/frame
+import net/aeron/protocol
+import data/machine
+
+main: Int
+main =
+  let st0 = tls-record-state-established 0 0 in
+  let st1 = tls-kernel-step-record st0 tls-evt-seal in
+  let st2 = tls-kernel-step-record st1 tls-evt-tx-key-update in
+  let st3 = tls-kernel-step-record st2 tls-evt-close in
+  let st4 = tls-kernel-step-record st3 tls-evt-seal in
+  let hdr = h2-frame-header-make 1234 1 5 42 in
+  let hdr2 = h2-frame-header-unpack-u128 (h2-frame-header-pack-u128 hdr) in
+  let sm = aeron-sm-header-make 1 2 3 64 4096 9876543210 in
+  if eq-u8 (tls-rs-last-ok st1) 1
+     && eq-u64 (tls-rs-tx-seq st1) 1
+     && eq-u32 (tls-rs-tx-epoch st2) 1
+     && eq-u64 (tls-rs-tx-seq st2) 0
+     && eq-u8 (tls-rs-phase st3) tls-rec-phase-closed
+     && eq-u8 (tls-rs-last-ok st4) 0
+     && h2-frame-header-eq hdr hdr2
+     && eq-i64 (aeron-sm-receiver-id sm) 9876543210
+  then 0
+  else 1

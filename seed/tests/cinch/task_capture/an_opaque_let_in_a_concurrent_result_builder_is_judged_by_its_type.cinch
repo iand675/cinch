@@ -1,0 +1,5 @@
+
+tasks: forall e. Concurrent e => Nat -> List ( [..e] Result LoadError Nat)
+tasks n = let m = n + 1 in Cons (Ok m) Nil
+main: Int
+main = 0

@@ -1,0 +1,6 @@
+macro declare: Name -> Syntax -> Declarations
+macro declare name fields = Syntax.recordDeclaration name fields
+generate do
+  emit (declare!(Envelope, {payload: Int; erased evidence: Eq 42 42}))
+main: Int
+main = let row = Envelope {payload = 42, evidence = refl} in row.payload

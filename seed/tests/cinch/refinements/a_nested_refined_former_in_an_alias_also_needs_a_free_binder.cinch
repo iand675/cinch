@@ -1,0 +1,20 @@
+-- expect: check
+type At (n: Nat) = Option (refined (out == n) Nat)
+type Pair (lo: Int) (hi: Int) a = (refined (lo <= x && x <= hi) a, Nat)
+type Guarded (n: Nat) = (n >= 0) => refined (out == n) Nat
+type Arrowed (n: Nat) = (k: Nat) -> refined (out == k) Nat
+type GuardedOpt (n: Nat) = (n >= 0) => Option (refined (out == n) Nat)
+
+v: At 3
+v = Some 3
+w: Pair 0 10 Nat
+w = (1, 2)
+g: (n: Nat) -> Guarded n
+g n = n
+a: (n: Nat) -> Arrowed n
+a n k = k
+o: (n: Nat) -> GuardedOpt n
+o n = Some n
+
+main: Int
+main = 0

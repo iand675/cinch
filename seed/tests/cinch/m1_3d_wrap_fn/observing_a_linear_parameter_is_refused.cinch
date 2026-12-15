@@ -1,0 +1,27 @@
+
+data Handle | MkHandle Int
+
+observe-span: Symbol -> [IO r] Unit
+observe-span m = case m of
+  _ -> ()
+
+consume: Handle %1 -> [IO r] Int
+consume h = case h of
+  MkHandle n -> n
+
+meta rule wrap-consume = do
+  f <- package/meta/functions
+  guard (f.symbol == 'Main/consume)
+  insert (compiler/WrapFn {
+    target = 'Main/consume,
+    wrapper = 'Main/observe-span,
+    mode = 'Observe,
+    priority = 0,
+    exclusive = False,
+    scope = 'Package,
+    static_meta = DynSymbol 'Main/span,
+    span = f.span
+  })
+
+main: Int
+main = 0

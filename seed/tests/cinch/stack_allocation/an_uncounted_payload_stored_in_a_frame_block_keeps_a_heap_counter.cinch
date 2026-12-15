@@ -1,0 +1,19 @@
+
+-- | Exercise nested frame storage without an independently released payload.
+import data/machine
+-- | Store one raw machine word.
+data Box
+  -- | Construct the raw payload.
+  | Box: I64 -> Box
+-- | Own the raw-payload box.
+data Holder
+  -- | Construct the outer owner.
+  | Holder: Box -> I64 -> Holder
+-- | Inspect both owners within their allocating activation.
+#[inline(never)]
+local: Int
+local = let box = Box 7 in let holder = Holder box 0 in
+  case holder of Holder inner _ -> case inner of Box value -> if eq-i64 value 7 then 7 else 0
+-- | Return the observed word.
+main: Int
+main = local

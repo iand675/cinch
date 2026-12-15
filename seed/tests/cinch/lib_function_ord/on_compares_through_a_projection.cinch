@@ -1,0 +1,10 @@
+main: Int
+main =
+  let p = (1: Int, 9: Int) in
+  let q = (2: Int, 0) in
+  let c1 = if on (<) fst p q then 0 else 1 in
+  let c2 = if on (<) fst q p then 2 else 0 in
+  let c3 = if on (<) snd p q then 4 else 0 in
+  let c4 = if on (<) snd q p then 0 else 8 in
+  let c5 = if on (+) fst p q == 3 then 0 else 16 in
+  c1 + c2 + c3 + c4 + c5

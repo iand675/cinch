@@ -1,0 +1,15 @@
+export choose
+private-step: Int -> Int
+private-step n = n + 1
+
+positive: Bool
+positive = False
+
+choose: Bool -> Int -> Int
+choose True n | positive = let x = private-step n in x + x
+  where
+    positive = n > 0
+choose True _ = 7
+choose False n = private-step n
+  where
+    private-step m = private-step m * 2

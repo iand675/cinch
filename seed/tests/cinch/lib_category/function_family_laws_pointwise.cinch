@@ -1,0 +1,72 @@
+fn-id: Int -> Int
+fn-id x = x
+
+fn-inc: Int -> Int
+fn-inc x = x + 1
+
+fn-double: Int -> Int
+fn-double x = x * 2
+
+fn-plus10: Int -> Int
+fn-plus10 r = r + 10
+
+fn-add: Int -> Int -> Int
+fn-add x r = x + r
+
+fn-mul: Int -> Int -> Int
+fn-mul y r = y * r
+
+fn-sum3: Int -> Int -> Int -> Int
+fn-sum3 x y z = x + y + z
+
+fn-pure6: Int -> Int
+fn-pure6 = pure (6: Int)
+
+fn-homomorphism: Int -> Int
+fn-homomorphism = (<*>) (pure fn-inc) (pure (5: Int))
+
+fn-left-identity: Int -> Int
+fn-left-identity = (>>=) (pure (5: Int)) fn-add
+
+fn-right-identity: Int -> Int
+fn-right-identity = (>>=) fn-inc pure
+
+fn-associativity: Int -> Int
+fn-associativity = (>>=) ((>>=) fn-inc fn-add) fn-mul
+
+fn-associativity-right: Int -> Int
+fn-associativity-right = (>>=) fn-inc (\x -> (>>=) (fn-add x) fn-mul)
+
+fn-join: Int -> Int
+fn-join = join (map join fn-sum3)
+
+fn-join-right: Int -> Int
+fn-join-right = join (join fn-sum3)
+
+check-map-id: Int
+check-map-id = if map fn-id fn-inc (3: Int) == 4 then 0 else 1
+
+check-map-comp: Int
+check-map-comp =
+  if map fn-double (map fn-inc fn-plus10) (3: Int) == map (\x -> (x + 1) * 2) fn-plus10 (3: Int) then 0 else 2
+
+check-homomorphism: Int
+check-homomorphism = if fn-pure6 (0: Int) == fn-homomorphism (0: Int) then 0 else 4
+
+check-lift-a2: Int
+check-lift-a2 = if lift-a2 (\x y -> x + y) fn-inc fn-double (3: Int) == 10 then 0 else 8
+
+check-left-identity: Int
+check-left-identity = if fn-left-identity (3: Int) == 8 then 0 else 16
+
+check-right-identity: Int
+check-right-identity = if fn-right-identity (3: Int) == 4 then 0 else 32
+
+check-associativity: Int
+check-associativity = if fn-associativity (2: Int) == fn-associativity-right (2: Int) then 0 else 64
+
+check-join: Int
+check-join = if fn-join (2: Int) == fn-join-right (2: Int) then 0 else 128
+
+main: Int
+main = check-map-id + check-map-comp + check-homomorphism + check-lift-a2 + check-left-identity + check-right-identity + check-associativity + check-join

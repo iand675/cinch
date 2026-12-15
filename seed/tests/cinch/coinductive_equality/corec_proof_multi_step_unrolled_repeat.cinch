@@ -1,0 +1,23 @@
+
+{{STREAM_PRELUDE}}
+
+  corec repeat2: forall a. a -> Stream a
+  corec repeat2 x = Stream {
+    head = x,
+    tail = delay (\() -> Stream {
+      head = x,
+      tail = delay (\() -> repeat2 x)
+    })
+  }
+
+  corec proof repeat-eq-repeat2: forall a. (x: a) -> Bisim (repeat x) (repeat2 x)
+  corec proof repeat-eq-repeat2 x = Bisim {
+    head = refl,
+    tail = delay (\() -> Bisim {
+      head = refl,
+      tail = delay (\() -> repeat-eq-repeat2 x)
+    })
+  }
+
+  main: Int
+  main = 0

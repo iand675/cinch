@@ -1,0 +1,146 @@
+
+import data/bool
+import data/bytes
+import data/machine
+import data/nat
+import data/string
+import engine/types
+import net/http/types
+import net/http/v1/parser
+import net/http/v1/conn
+import prim/atomic
+
+copy-bytes-to-dma: Bytes -> Nat -> I64 -> Nat -> [MVar] Unit
+copy-bytes-to-dma b i dst n =
+  if i >= n then ()
+  else if i < bytes-len b then
+    let _ = raw-store-u8 (wrapping-add-i64 dst (nat-to-i64 i)) (bytes-get-u8 b i) in
+    copy-bytes-to-dma b (i + 1) dst n
+  else ()
+
+copy-str-to-dma: String -> I64 -> [MVar] U32
+copy-str-to-dma s dst =
+  let b = string-to-bytes s in
+  let n = bytes-len b in
+  let _ = copy-bytes-to-dma b 0 dst n in
+  wrapping-i64-to-u32 (nat-to-i64 n)
+
+dma-eq-bytes: I64 -> U32 -> Bytes -> Nat -> Nat -> [MVar] Bool
+dma-eq-bytes base off b i n =
+  if i >= n then True
+  else if i < bytes-len b then
+    let got = raw-load-u8 (wrapping-add-i64 base (wrapping-add-i64 (u32-to-i64 off) (nat-to-i64 i))) in
+    let exp = bytes-get-u8 b i in
+    if eq-u8 got exp then dma-eq-bytes base off b (i + 1) n
+    else False
+  else False
+
+dma-eq-str: I64 -> U32 -> U32 -> String -> [MVar] Bool
+dma-eq-str base off len expected =
+  let b = string-to-bytes expected in
+  if u32-to-nat len /= bytes-len b then False
+  else dma-eq-bytes base off b 0 (bytes-len b)
+
+main: [IO, MVar] Int
+main =
+  let dma = engine-dma-alloc 32768 4096 in
+  if eq-u64 dma 0 then 99
+  else
+    let slab = wrapping-u64-to-i64 dma in
+    let tx = slab in
+    let s0 = wrapping-add-i64 slab 4096 in
+    let s1 = wrapping-add-i64 slab 4352 in
+    let s2 = wrapping-add-i64 slab 4608 in
+    let s3 = wrapping-add-i64 slab 4864 in
+    let s4 = wrapping-add-i64 slab 5120 in
+    let s5 = wrapping-add-i64 slab 5376 in
+    let extra = wrapping-add-i64 slab 8192 in
+    let hdrs = wrapping-add-i64 slab 12288 in
+    let iov = wrapping-add-i64 slab 16384 in
+
+    -- Valid GET request with default port (443 == 443 -> omits :443) + extra header
+    let mlen = copy-str-to-dma "GET" s0 in
+    let tlen = copy-str-to-dma "/v1/items?limit=10" s1 in
+    let hlen = copy-str-to-dma "api.cinch.dev" s2 in
+    let n0len = copy-str-to-dma "Accept" s3 in
+    let v0len = copy-str-to-dma "application/json" s4 in
+    let _set0 = h1-req-header-set extra 0 s3 n0len s4 v0len in
+    let out1 = h1-serialize-request-dma tx 0 2048 s0 mlen s1 tlen s2 hlen 443 443 True extra 1 0 0 in
+    let rv1 = h1-parse-request-dma tx 0 out1 0 hdrs in
+    let ok-get = (
+      le-u32 out1 2048
+        && dma-eq-str tx 0 out1 "GET /v1/items?limit=10 HTTP/1.1\r\nHost: api.cinch.dev\r\nConnection: keep-alive\r\nAccept: application/json\r\n\r\n"
+        && eq-u8 rv1.rv-status h1-ok
+        && eq-u8 rv1.rv-method method-code-get
+        && eq-u32 rv1.rv-consumed out1) in
+
+    -- Valid POST request with non-default port (8080 != 80 -> includes :8080) + body + iovec
+    let pm-len = copy-str-to-dma "POST" s0 in
+    let pt-len = copy-str-to-dma "/submit" s1 in
+    let ph-len = copy-str-to-dma "127.0.0.1" s2 in
+    let pb-len = copy-str-to-dma "{\"ok\":true}" s5 in
+    let head-len = h1-serialize-request-head-dma tx 0 2048 s0 pm-len s1 pt-len s2 ph-len 8080 80 False False (u32-to-u64 pb-len) 0 0 in
+    let niov = h1-build-request-iovec iov 0 tx head-len s5 pb-len in
+    let full-len = h1-serialize-request-dma tx 0 2048 s0 pm-len s1 pt-len s2 ph-len 8080 80 False 0 0 s5 pb-len in
+    let rv2 = h1-parse-request-dma tx 0 full-len 0 hdrs in
+    let ok-post = (
+      eq-u32 niov 2
+        && eq-u64 (raw-load-u64 (wrapping-add-i64 iov 8)) (u32-to-u64 head-len)
+        && eq-u64 (raw-load-u64 (wrapping-add-i64 iov 24)) (u32-to-u64 pb-len)
+        && dma-eq-str tx 0 full-len "POST /submit HTTP/1.1\r\nHost: 127.0.0.1:8080\r\nConnection: close\r\nContent-Length: 11\r\n\r\n{\"ok\":true}"
+        && eq-u8 rv2.rv-status h1-ok
+        && eq-u64 rv2.rv-body-len 11) in
+
+    -- === Injection attacks MUST all be rejected (> cap) ===
+    let bad-m1 = copy-str-to-dma "GET\r\nEvil" s3 in
+    let bad-m2 = copy-str-to-dma "GET HTTP" s4 in
+    let inj-m1 = gt-u32 (h1-serialize-request-dma tx 0 2048 s3 bad-m1 s1 pt-len s2 ph-len 80 80 True 0 0 0 0) 2048 in
+    let inj-m2 = gt-u32 (h1-serialize-request-dma tx 0 2048 s4 bad-m2 s1 pt-len s2 ph-len 80 80 True 0 0 0 0) 2048 in
+    let inj-m3 = not (h1-validate-method-dma s0 0) in
+
+    -- Target CRLF, space, NUL, DEL
+    let bad-t1 = copy-str-to-dma "/a\r\nX-Inj: 1" s3 in
+    let bad-t2 = copy-str-to-dma "/a b" s4 in
+    let bad-t3 = copy-str-to-dma "/a_b" s5 in
+    let _tnul = raw-store-u8 (wrapping-add-i64 s5 2) 0 in
+    let inj-t1 = gt-u32 (h1-serialize-request-dma tx 0 2048 s0 pm-len s3 bad-t1 s2 ph-len 80 80 True 0 0 0 0) 2048 in
+    let inj-t2 = gt-u32 (h1-serialize-request-dma tx 0 2048 s0 pm-len s4 bad-t2 s2 ph-len 80 80 True 0 0 0 0) 2048 in
+    let inj-t3 = gt-u32 (h1-serialize-request-dma tx 0 2048 s0 pm-len s5 bad-t3 s2 ph-len 80 80 True 0 0 0 0) 2048 in
+
+    -- Host CRLF, path slash, space, NUL
+    let bad-h1 = copy-str-to-dma "a.com\r\nX-Inj: 1" s3 in
+    let bad-h2 = copy-str-to-dma "a.com/evil" s4 in
+    let bad-h3 = copy-str-to-dma "a_com" s5 in
+    let _hnul = raw-store-u8 (wrapping-add-i64 s5 1) 0 in
+    let inj-h1 = gt-u32 (h1-serialize-request-dma tx 0 2048 s0 pm-len s1 pt-len s3 bad-h1 80 80 True 0 0 0 0) 2048 in
+    let inj-h2 = gt-u32 (h1-serialize-request-dma tx 0 2048 s0 pm-len s1 pt-len s4 bad-h2 80 80 True 0 0 0 0) 2048 in
+    let inj-h3 = gt-u32 (h1-serialize-request-dma tx 0 2048 s0 pm-len s1 pt-len s5 bad-h3 80 80 True 0 0 0 0) 2048 in
+
+    -- Header name injection (colon, space, CRLF, empty) & value injection (CRLF, LF, CR, NUL, DEL)
+    let hn-ok = copy-str-to-dma "X-Safe" s3 in
+    let hn-bad1 = copy-str-to-dma "X-Bad\r\n" s4 in
+    let hn-bad2 = copy-str-to-dma "X:Bad" s5 in
+    let inj-hn1 = gt-u32 (h1-write-header-safe-dma tx 0 2048 s4 hn-bad1 s3 hn-ok) 2048 in
+    let inj-hn2 = gt-u32 (h1-write-header-safe-dma tx 0 2048 s5 hn-bad2 s3 hn-ok) 2048 in
+    let inj-hn3 = not (h1-validate-header-name-dma s3 0) in
+
+    let hv-crlf = copy-str-to-dma "val\r\nInjected: 1" s4 in
+    let hv-lf = copy-str-to-dma "val\nInjected: 1" s5 in
+    let _eh = h1-req-header-set extra 0 s3 hn-ok s4 hv-crlf in
+    let inj-hv1 = gt-u32 (h1-serialize-request-dma tx 0 2048 s0 pm-len s1 pt-len s2 ph-len 80 80 True extra 1 0 0) 2048 in
+    let inj-hv2 = gt-u32 (h1-write-header-safe-dma tx 0 2048 s3 hn-ok s5 hv-lf) 2048 in
+    let hv-ctl = copy-str-to-dma "ab_cd" s5 in
+    let _vnul = raw-store-u8 (wrapping-add-i64 s5 2) 0 in
+    let inj-hv3 = not (h1-validate-header-value-dma s5 hv-ctl) in
+    let _vdel = raw-store-u8 (wrapping-add-i64 s5 2) 127 in
+    let inj-hv4 = not (h1-validate-header-value-dma s5 hv-ctl) in
+
+    let _free = engine-dma-free dma 32768 in
+    if not ok-get then 1
+    else if not ok-post then 2
+    else if not (inj-m1 && inj-m2 && inj-m3) then 3
+    else if not (inj-t1 && inj-t2 && inj-t3) then 4
+    else if not (inj-h1 && inj-h2 && inj-h3) then 5
+    else if not (inj-hn1 && inj-hn2 && inj-hn3) then 6
+    else if not (inj-hv1 && inj-hv2 && inj-hv3 && inj-hv4) then 7
+    else 0

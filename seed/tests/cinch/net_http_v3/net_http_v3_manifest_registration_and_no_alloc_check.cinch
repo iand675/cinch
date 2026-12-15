@@ -1,0 +1,46 @@
+
+import data/bool
+import data/machine
+import engine/types
+import net/http/types
+import net/http/priority
+import net/http/qpack/codec
+import net/http/v3/frame
+import net/http/v3/conn
+import net/http/v3/spec
+import net/quic/conn
+
+#[no-alloc]
+audit-h3-frame-hot: I64 -> I64 -> [MVar] U32
+audit-h3-frame-hot buf scratch =
+  let _u = h3-uni-write-type-raw buf 0 64 h3-uni-control in
+  let _ur = h3-uni-read-type-raw buf 0 64 in
+  let _se = h3-settings-encode-raw buf 0 64 (h3-settings-default ()) in
+  let hdr = h3-frame-decode-header-raw buf 0 64 in
+  let _sd = h3-settings-decode-raw buf hdr.h3f-hdr-len 8 in
+  let _ge = h3-frame-encode-goaway-raw buf 0 64 12 in
+  let _gd = h3-frame-decode-goaway-raw buf 2 1 in
+  let _pe = h3-frame-encode-priority-update-raw buf 0 64 4 scratch 3 in
+  let _pd = h3-frame-decode-priority-update-raw buf 4 4 in
+  let _as = h3-format-alt-svc-raw buf 0 64 443 86400 in
+  let _de = h3-dgram-encode-raw buf 0 64 4 scratch 8 in
+  let _dd = h3-dgram-decode-raw buf 0 _de in
+  wrapping-add-u32 _se (wrapping-add-u32 _as _dd.h3dg-payload-len)
+
+#[no-alloc]
+audit-h3-conn-hot: H3Conn -> QuicConn -> I64 -> I64 -> [MVar] U32
+audit-h3-conn-hot conn qconn buf scratch =
+  let _ic = h3-conn-init-quic-streams conn qconn in
+  let _fu = h3-conn-feed-uni conn 2 buf 16 0 in
+  let _fr = h3-conn-feed-request conn 0 buf 16 1 in
+  let _er = h3-encode-request-raw buf 0 256 method-code-get scratch 1 scratch 4 scratch 0 scratch 64 in
+  let _es = h3-encode-response-raw buf 0 256 200 scratch 4 scratch 64 in
+  let _qr = h3-conn-queue-response conn 0 200 scratch 4 in
+  let fl = h3-conn-flush-priority-dma conn 4 buf 0 256 in
+  let _pq = h3-conn-poll-quic conn qconn in
+  let _sd = h3-conn-send-datagram conn qconn 0 scratch 8 in
+  let _rd = h3-conn-recv-datagram conn qconn buf 64 in
+  wrapping-add-u32 _fr.h3fr-consumed (wrapping-add-u32 fl.h3fl-written _rd.h3dg-payload-len)
+
+main: Int
+main = if h3-safety-ok h3-model-init then 0 else 1

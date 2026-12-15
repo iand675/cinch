@@ -1,0 +1,34 @@
+
+import data/list
+
+foreign import ccall "cinch.prim.eqI64" eq64: I64 -> I64 -> Bool
+foreign import ccall "cinch.prim.wrappingSubI64" sub64: I64 -> I64 -> I64
+foreign import ccall "cinch.prim.wrappingAddI64" add64: I64 -> I64 -> I64
+
+build: I64 -> List I64 -> List I64
+build n acc = case eq64 n 0 of
+  True -> acc
+  False -> build (sub64 n 1) (Cons n acc)
+
+bump: I64 -> I64
+bump x = add64 x 1
+
+step: List I64 -> List I64
+step xs = case xs of
+  Nil -> Nil
+  Cons h t -> Cons (bump h) (step t)
+
+again: I64 -> List I64 -> List I64
+again k xs = case eq64 k 0 of
+  True -> xs
+  False -> again (sub64 k 1) (step xs)
+
+count: List I64 -> I64 -> I64
+count xs k = case xs of
+  Nil -> k
+  Cons h t -> count t (add64 k 1)
+
+main: Unit -> Int
+main u = case eq64 (count (again 40 (build 1000 Nil)) 0) 1000 of
+  True -> 0
+  False -> 1

@@ -1,0 +1,32 @@
+{{preamble}}
+  write-ok: forall r. String -> Bytes -> [IO r] Bool
+  write-ok p b = case fs-write (path-from-string p) b of
+    Ok _ -> True
+    Err _ -> False
+
+  round-gz: Bytes -> Bytes -> Bool
+  round-gz plain gz = case gzip-decode gz of
+    Ok got -> bytes-same got plain
+    Err _ -> False
+
+  main: [IO r] Int
+  main unit = case read-bytes {{words_p}} of
+      None -> 1
+      Some words ->
+        let g-def = gzip-encode words in
+        let g-best = gzip-encode-level FlateBestCompression words in
+        let g-fast = gzip-encode-level FlateBestSpeed words in
+        let g-nocomp = gzip-encode-level FlateNoCompression words in
+        let g-stored = gzip-encode-stored words in
+        let ok-rt = round-gz words g-def && round-gz words g-best && round-gz words g-fast && round-gz words g-nocomp && round-gz words g-stored in
+        let ok-ratio = bytes-len g-def < bytes-len words && bytes-len g-best < bytes-len words in
+        let w1 = write-ok {{out_def}} g-def in
+        let w2 = write-ok {{out_best}} g-best in
+        let w3 = write-ok {{out_fast}} g-fast in
+        let w4 = write-ok {{out_nocomp}} g-nocomp in
+        let w5 = write-ok {{out_stored}} g-stored in
+        let ok-w = w1 && w2 && w3 && w4 && w5 in
+        if not ok-rt then 2
+        else if not ok-ratio then 3
+        else if not ok-w then 4
+        else 0

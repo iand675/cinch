@@ -1,0 +1,11 @@
+
+import engine/mem/dma-pool
+
+main: [IO, MVar] Int
+main =
+  case dma-pool-new 4096 4 of
+    None -> 1
+    Some pool ->
+      let cap = dma-pool-capacity pool in
+      let _ = dma-pool-destroy pool in
+      if eq-u32 cap 4 then 0 else 2

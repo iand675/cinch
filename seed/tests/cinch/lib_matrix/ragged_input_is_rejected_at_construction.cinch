@@ -1,0 +1,8 @@
+
+  main: Int
+  main =
+    let short = matrix (Cons (row2 (ff "1") (ff "2")) (Cons (row3 (ff "3") (ff "4") (ff "5")) Nil)) in
+    let long = matrix (Cons (row3 (ff "1") (ff "2") (ff "3")) (Cons (row2 (ff "4") (ff "5")) Nil)) in
+    let c1 = if err-is is-ragged short then 0 else 1 in
+    let c2 = if err-is is-ragged long then 0 else 2 in
+    c1 + c2

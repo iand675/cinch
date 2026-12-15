@@ -1,0 +1,11 @@
+
+import data/list
+
+build: Int -> List Int -> List Int
+build n acc = if n == 0 then acc else build (n - 1) (Cons n acc)
+
+main: Int
+main =
+  let xs = build 1000 Nil in
+  let ys = reverse xs in
+  if length ys == 1000 then 0 else 1

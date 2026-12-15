@@ -1,0 +1,10 @@
+
+
+when os linux platform-word: I64
+when os linux platform-word = 1
+
+when os darwin darwin-word: I64
+when os darwin darwin-word = 2
+
+main: [IO r] Int
+main = 0

@@ -1,0 +1,87 @@
+
+import effect/channel
+
+-- 1. race-ok: fast Err on left does NOT cancel slow Ok on right!
+#[diverges]
+test-race-ok-fallback: forall r. [Async r, IO r, Cancel r] Bool
+test-race-ok-fallback =
+  let res = race-ok
+              (\() -> (Err (1: Nat): Result Nat Nat))
+              (\() -> case ioSleep 15 of _ -> Ok (77: Nat)) in
+  case res of
+    Ok (SelectSecond 77) -> True
+    _ -> False
+
+-- 2. race-ok: when both fail, returns Err (e1, e2).
+#[diverges]
+test-race-ok-both-err: forall r. [Async r, Cancel r] Bool
+test-race-ok-both-err =
+  let res = race-ok
+              (\() -> (Err (10: Nat): Result Nat Nat))
+              (\() -> (Err (20: Nat): Result Nat Nat)) in
+  case res of
+    Err (10, 20) -> True
+    _ -> False
+
+-- 3. race-ok: fast Ok cancels slow sibling and awaits cleanup.
+#[diverges]
+spin-ok: forall r. Channel Nat -> [IO r, Cancel r, Channel] Result Nat Nat
+spin-ok ch = case pollCancel () of
+  True -> case channel-send ch 55 of _ -> Err 0
+  False -> case ioSleep 5 of _ -> spin-ok ch
+
+#[diverges]
+test-race-ok-cancels-loser: forall r. [Async r, IO r, Cancel r, Channel] Bool
+test-race-ok-cancels-loser = do
+  ch <- channel-new (1: U64)
+  res <- pure (race-ok (\() -> (Ok (88: Nat): Result Nat Nat)) (\() -> spin-ok ch))
+  cleaned <- channel-try-recv ch
+  pure (case (res, cleaned) of
+    (Ok (SelectFirst 88), Ok 55) -> True
+    _ -> False)
+
+-- 4. race3: middle branch wins immediately while others wait on cancel.
+#[diverges]
+spin-nat: forall r. [IO r, Cancel r] Nat
+spin-nat = case pollCancel () of
+  True -> 0
+  False -> case ioSleep 5 of _ -> spin-nat
+
+#[diverges]
+test-race3: forall r. [Async r, IO r, Cancel r] Bool
+test-race3 =
+  case race3 (\() -> spin-nat) (\() -> (333: Nat)) (\() -> spin-nat) of
+    Select3Second 333 -> True
+    _ -> False
+
+-- 5. race-timeout: returns Some when work finishes in time, None when deadline wins
+--    (and awaits cleanup!).
+#[diverges]
+test-race-timeout: forall r. [Async r, IO r, Cancel r, Channel] Bool
+test-race-timeout = do
+  fast <- pure (race-timeout 500 (\() -> (123: Nat)))
+  ch <- channel-new (1: U64)
+  slow <- pure (race-timeout 15 (\() -> case spin-ok ch of _ -> (0: Nat)))
+  cleaned <- channel-try-recv ch
+  pure (case (fast, slow, cleaned) of
+    (Some 123, None, Ok 55) -> True
+    _ -> False)
+
+-- 6. concurrently-or-cancel runs two fallible tasks and pairs their results.
+#[diverges]
+test-concurrently: forall r. [Async r, Cancel r] Bool
+test-concurrently =
+  case concurrently-or-cancel (\() -> (Ok (11: Nat): Result Nat Nat)) (\() -> (Ok (22: Nat): Result Nat Nat)) of
+    Ok (11, 22) -> True
+    _ -> False
+
+#[diverges]
+main: [Async r, IO r, Cancel r, Channel] Int
+main = do
+  b1 <- pure (test-race-ok-fallback)
+  b2 <- pure (test-race-ok-both-err)
+  b3 <- test-race-ok-cancels-loser
+  b4 <- pure (test-race3)
+  b5 <- test-race-timeout
+  b6 <- pure (test-concurrently)
+  pure (if b1 && b2 && b3 && b4 && b5 && b6 then 0 else 1)

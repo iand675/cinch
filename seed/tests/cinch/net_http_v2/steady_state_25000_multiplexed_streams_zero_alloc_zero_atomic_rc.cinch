@@ -1,0 +1,112 @@
+
+import data/bool
+import data/machine
+import engine/types
+import net/http/v2/frame
+import net/http/v2/stream
+import net/http/v2/conn
+import prim/atomic
+
+-- Pre-populate a 4-stream multiplexed batch (`HEADERS(END_HEADERS|END_STREAM)`)
+-- for stream IDs `base-sid, base-sid+2, base-sid+4, base-sid+6` (4 x 12 = 48 bytes)
+-- and feed + respond to all 4 streams with 0 heap allocations!
+#[no-alloc]
+write-batch4: I64 -> U32 -> [MVar] U32
+write-batch4 rx sid0 =
+  let flags = bit-or-u8 h2-flag-end-headers h2-flag-end-stream in
+  let p0 = h2-frame-write-header-dma rx 0 256 (H2FrameHeader 3 h2-frame-headers flags 0 sid0) in
+  let _ = raw-store-u8 (wrapping-add-i64 rx (u32-to-i64 p0)) 0x82 in
+  let _ = raw-store-u8 (wrapping-add-i64 rx (u32-to-i64 (wrapping-add-u32 p0 1))) 0x86 in
+  let _ = raw-store-u8 (wrapping-add-i64 rx (u32-to-i64 (wrapping-add-u32 p0 2))) 0x84 in
+  let o1 = wrapping-add-u32 p0 3 in
+  let p1 = h2-frame-write-header-dma rx o1 256 (H2FrameHeader 3 h2-frame-headers flags 0 (wrapping-add-u32 sid0 2)) in
+  let _ = raw-store-u8 (wrapping-add-i64 rx (u32-to-i64 p1)) 0x82 in
+  let _ = raw-store-u8 (wrapping-add-i64 rx (u32-to-i64 (wrapping-add-u32 p1 1))) 0x86 in
+  let _ = raw-store-u8 (wrapping-add-i64 rx (u32-to-i64 (wrapping-add-u32 p1 2))) 0x84 in
+  let o2 = wrapping-add-u32 p1 3 in
+  let p2 = h2-frame-write-header-dma rx o2 256 (H2FrameHeader 3 h2-frame-headers flags 0 (wrapping-add-u32 sid0 4)) in
+  let _ = raw-store-u8 (wrapping-add-i64 rx (u32-to-i64 p2)) 0x82 in
+  let _ = raw-store-u8 (wrapping-add-i64 rx (u32-to-i64 (wrapping-add-u32 p2 1))) 0x86 in
+  let _ = raw-store-u8 (wrapping-add-i64 rx (u32-to-i64 (wrapping-add-u32 p2 2))) 0x84 in
+  let o3 = wrapping-add-u32 p2 3 in
+  let p3 = h2-frame-write-header-dma rx o3 256 (H2FrameHeader 3 h2-frame-headers flags 0 (wrapping-add-u32 sid0 6)) in
+  let _ = raw-store-u8 (wrapping-add-i64 rx (u32-to-i64 p3)) 0x82 in
+  let _ = raw-store-u8 (wrapping-add-i64 rx (u32-to-i64 (wrapping-add-u32 p3 1))) 0x86 in
+  let _ = raw-store-u8 (wrapping-add-i64 rx (u32-to-i64 (wrapping-add-u32 p3 2))) 0x84 in
+  wrapping-add-u32 p3 3
+
+-- 6,250 batches x 4 concurrent multiplexed streams = 25,000 stream cycles!
+-- Every single call inside this loop is `#[no-alloc]`!
+#[no-alloc]
+hot-loop25000: H2Conn -> I64 -> I64 -> I64 -> U32 -> U32 -> U32 -> [MVar] U32
+hot-loop25000 conn rx tx body sid done limit =
+  if ge-u32 done limit then done
+  else
+    let rx-len = write-batch4 rx sid in
+    -- Feed all 4 concurrent request HEADERS frames before sending any response (true multiplexing!)
+    let f0 = h2-conn-feed conn rx 0 rx-len tx 0 2048 in
+    let o1 = f0.fr-consumed in
+    let f1 = h2-conn-feed conn rx o1 rx-len tx 0 2048 in
+    let o2 = wrapping-add-u32 o1 f1.fr-consumed in
+    let f2 = h2-conn-feed conn rx o2 rx-len tx 0 2048 in
+    let o3 = wrapping-add-u32 o2 f2.fr-consumed in
+    let f3 = h2-conn-feed conn rx o3 rx-len tx 0 2048 in
+    if ne-u32 f0.fr-status h2-feed-headers-ready then 0
+    else if ne-u32 f1.fr-status h2-feed-headers-ready then 0
+    else if ne-u32 f2.fr-status h2-feed-headers-ready then 0
+    else if ne-u32 f3.fr-status h2-feed-headers-ready then 0
+    else
+      -- Send responses out-of-order (sid+4, sid, sid+6, sid+2) to stress open-addressed backshift deletion!
+      let r0 = h2-conn-send-response conn (wrapping-add-u32 sid 4) 200 body 8 tx 0 2048 in
+      let r1 = h2-conn-send-response conn sid 200 body 8 tx r0.wr-tx-pos 2048 in
+      let r2 = h2-conn-send-response conn (wrapping-add-u32 sid 6) 200 body 8 tx r1.wr-tx-pos 2048 in
+      let r3 = h2-conn-send-response conn (wrapping-add-u32 sid 2) 200 body 8 tx r2.wr-tx-pos 2048 in
+      if ne-u32 r3.wr-error h2-err-no-error then 0
+      else
+        -- Periodically send connection WINDOW_UPDATE so 25,000 x 8B = 200 KiB never stalls conn send window
+        let _ = (
+          if lt-i64 (h2-conn-send-window conn) 16384 then
+            let wu-len = h2-write-window-update-dma rx 0 64 0 65536 in
+            let _ = h2-conn-feed conn rx 0 wu-len tx 0 256 in
+            let _ = h2-conn-refill-budgets conn 0 1 in
+            ()
+          else ()) in
+        hot-loop25000 conn rx tx body (wrapping-add-u32 sid 8) (wrapping-add-u32 done 4) limit
+
+main: [IO, MVar] Int
+main =
+  let conn = h2-conn-new h2-role-server 64 in
+  if not (h2-conn-valid conn) then 1
+  else
+    let dma = engine-dma-alloc 8192 4096 in
+    if eq-u64 dma 0 then
+      let _ = h2-conn-destroy conn in 2
+    else
+      let rx = wrapping-u64-to-i64 dma in
+      let tx = wrapping-add-i64 rx 4096 in
+      let body = wrapping-add-i64 tx 2048 in
+      let _ = raw-store-u64 body 0x2132682D676E6F70 in -- "pong-h2!"
+      -- Handshake preface once before entering steady-state zero-alloc measurement
+      let plen = h2-preface-write-dma rx 0 64 in
+      let fp = h2-conn-feed conn rx 0 plen tx 0 256 in
+      if ne-u32 fp.fr-status h2-feed-ok then
+        let _ = engine-dma-free dma 8192 in
+        let _ = h2-conn-destroy conn in 3
+      else
+        let _ = engine-thread-counters-reset () in
+        let completed = hot-loop25000 conn rx tx body 1 0 25000 in
+        let allocs = engine-thread-alloc-count () in
+        let atomic-rcs = engine-thread-atomic-rc-count () in
+        let st = h2-conn-streams conn in
+        let active = h2-stream-table-active-count st in
+        let opened = h2-stream-table-total-opened st in
+        let closed = h2-stream-table-total-closed st in
+        let _ = engine-dma-free dma 8192 in
+        let _ = h2-conn-destroy conn in
+        if ne-u32 completed 25000 then 10
+        else if ne-u64 allocs 0 then 11
+        else if ne-u64 atomic-rcs 0 then 12
+        else if ne-u32 active 0 then 13
+        else if ne-u64 opened 25000 then 14
+        else if ne-u64 closed 25000 then 15
+        else 0

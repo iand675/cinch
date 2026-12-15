@@ -1,0 +1,16 @@
+module Library
+  export number, empty
+  hidden: Int
+  hidden = 40
+  macro helper: Syntax -> Code Int
+  macro helper source = Syntax.capture source
+  macro number: Code Int
+  macro number = helper!(hidden + 2)
+  macro empty: Syntax -> Code Int
+  macro empty source = [| 42 |]
+module main
+  import stage Library
+  hidden: Int
+  hidden = 0
+  main: Int
+  main = if empty!() == 42 then number!() else 0

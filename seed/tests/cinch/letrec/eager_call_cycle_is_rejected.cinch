@@ -1,0 +1,5 @@
+
+main: Int
+main =
+  letrec f = \n -> x; x = f 1
+  in x

@@ -32,12 +32,7 @@ fn expect_err(name: &str, src: &str, needle: &str) {
 fn multi_binding_let_group() {
     expect_ok(
         "let-group",
-        r#"
-main: Int
-main =
-  let a = 3; b = a + 4; c = a * b in
-  if c == 21 then 0 else 1
-"#,
+        common::cinch_corpus::source("letrec", "multi_binding_let_group"),
         0,
     );
 }
@@ -46,12 +41,7 @@ main =
 fn letrec_local_function_recurses() {
     expect_ok(
         "letrec-self",
-        r#"
-main: Int
-main =
-  letrec sumTo: Nat -> Nat -> Nat; sumTo = \n acc -> if n == 0 then acc else sumTo (n - 1) (acc + n)
-  in if sumTo 10 0 == 55 then 0 else 1
-"#,
+        common::cinch_corpus::source("letrec", "letrec_local_function_recurses"),
         0,
     );
 }
@@ -60,39 +50,19 @@ main =
 fn letrec_mutual_recursion() {
     expect_ok(
         "letrec-mutual",
-        r#"
-main: Int
-main =
-  letrec even: Nat -> Bool; odd: Nat -> Bool; even = \n -> if n == 0 then True else odd (n - 1); odd = \n -> if n == 0 then False else even (n - 1)
-  in if even 10 then (if odd 7 then 0 else 1) else 1
-"#,
+        common::cinch_corpus::source("letrec", "letrec_mutual_recursion"),
         0,
     );
 }
 
 #[test]
 fn unannotated_mutual_functions_infer_pure_recursive_calls() {
-    expect_ok("inferred mutual calls", r#"
-main: Int
-main =
-  letrec
-    ev: Nat -> Bool -> List Bool
-    od: Nat -> Bool -> List Bool
-    ev = \k x -> if k == 0 then Nil else Cons x (od (k - 1) x)
-    od = \k x -> if k == 0 then Nil else ev (k - 1) x
-  in case ev 3 True of Nil -> 1; _ -> 0
-"#, 0);
+    expect_ok("inferred mutual calls", common::cinch_corpus::source("letrec", "unannotated_mutual_functions_infer_pure_recursive_calls"), 0);
 }
 
 #[test]
 fn recursive_calls_preserve_callback_effects() {
-    let source = r#"
-recur: forall r. (Nat -> [IO r] Int) -> Nat -> [IO r] Int
-recur g n = letrec f = \k -> if k == 0 then g k else case decide (1 <= k) of Yes _ -> f (k - 1); No _ -> g k
-  in f n
-main: Int
-main = 0
-"#;
+    let source = common::cinch_corpus::source("letrec", "recursive_calls_preserve_callback_effects");
     check_sources(source, "Main.cinch").expect("the recursive callback can perform its declared IO");
     let pure = source.replace("-> Nat -> [IO r] Int", "-> Nat -> Int");
     expect_err("recursive callback in a pure function", &pure, "effect");
@@ -102,12 +72,7 @@ main = 0
 fn letrec_group_of_functions_and_values() {
     expect_ok(
         "letrec-mixed",
-        r#"
-main: Int
-main =
-  letrec base: Int; twice: Int -> Int; base = 20; twice = \x -> x + x
-  in if twice base == 40 then 0 else 1
-"#,
+        common::cinch_corpus::source("letrec", "letrec_group_of_functions_and_values"),
         0,
     );
 }
@@ -116,35 +81,22 @@ main =
 fn letrec_strict_forward_dependencies_run() {
     expect_ok(
         "letrec-forward-value",
-        r#"
-main: Int
-main = letrec x: Int; x = y + 1; y: Int; y = 41 in x
-"#,
+        common::cinch_corpus::source("letrec", "letrec_strict_forward_dependencies_run"),
         42,
     );
     expect_ok(
         "letrec-forward-call",
-        r#"
-main: Int
-main = letrec x: Int; x = f (); f: Unit -> Int; f u = y + 1; y: Int; y = 41 in x
-"#,
+        common::cinch_corpus::source("letrec", "letrec_strict_forward_dependencies_run_2"),
         42,
     );
     expect_ok(
         "letrec-forward-partial",
-        r#"
-main: Int
-main = letrec x: Int; x = partial (); partial: Unit -> Int; partial = f (); f: Unit -> Unit -> Int; f u v = y + 1; y: Int; y = 41 in x
-"#,
+        common::cinch_corpus::source("letrec", "letrec_strict_forward_dependencies_run_3"),
         42,
     );
     expect_ok(
         "letrec-forward-boxed-nat",
-        r#"
-main: Int
-main = letrec bigger: Nat; bigger = big + 1; big: Nat; big = 18446744073709551617
-  in if bigger == 18446744073709551618 then 42 else 1
-"#,
+        common::cinch_corpus::source("letrec", "letrec_strict_forward_dependencies_run_4"),
         42,
     );
 }
@@ -153,12 +105,7 @@ main = letrec bigger: Nat; bigger = big + 1; big: Nat; big = 1844674407370955161
 fn letrec_rejects_reordering_mutable_accesses() {
     expect_err(
         "letrec-forward-mutable-read",
-        r#"
-inspect: forall g. Mut g Nat -> Nat
-inspect m = letrec write = refSet m later; later = copyOut m in later
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("letrec", "letrec_rejects_reordering_mutable_accesses"),
         "recursive initializers cannot satisfy their dependencies in source evaluation order",
     );
 }
@@ -166,14 +113,7 @@ main = 0
 #[test]
 fn letrec_can_store_a_closure_before_its_capture_is_initialized() {
     check_sources(
-        r#"
-inspect: forall g. Mut g Nat -> Nat
-inspect m =
-  letrec pair: (Nat, Unit -> Nat); pair = (copyOut m, f); f: Unit -> Nat; f u = later; later: Nat; later = copyOut m
-  in case pair of (x, g) -> x + g ()
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("letrec", "letrec_can_store_a_closure_before_its_capture_is_initialized"),
         "letrec-store-closure",
     )
     .expect("constructing the closure does not read its captured box");
@@ -183,22 +123,12 @@ main = 0
 fn eager_cycle_is_rejected_naming_the_variable() {
     expect_err(
         "letrec-eager-self",
-        r#"
-main: Int
-main =
-  letrec x = x + 1
-  in x
-"#,
+        common::cinch_corpus::source("letrec", "eager_cycle_is_rejected_naming_the_variable"),
         "unguarded recursion",
     );
     expect_err(
         "letrec-eager-mutual",
-        r#"
-main: Int
-main =
-  letrec x = y + 1; y = x + 1
-  in x
-"#,
+        common::cinch_corpus::source("letrec", "eager_cycle_is_rejected_naming_the_variable_2"),
         "unguarded recursion",
     );
 }
@@ -209,12 +139,7 @@ fn eager_call_cycle_is_rejected() {
     // called eagerly from a sibling's binding: an eager cycle.
     expect_err(
         "letrec-eager-call",
-        r#"
-main: Int
-main =
-  letrec f = \n -> x; x = f 1
-  in x
-"#,
+        common::cinch_corpus::source("letrec", "eager_call_cycle_is_rejected"),
         "unguarded recursion",
     );
 }
@@ -224,12 +149,7 @@ fn guarded_delay_cycle_runs() {
     // The self-use sits under `delay`, one of the suspension positions.
     expect_ok(
         "letrec-delay",
-        r#"
-main: Int
-main =
-  letrec f: Nat -> Nat; f = \n -> if n == 0 then 0 else force (delay (\() -> f (n - 1)))
-  in if f 5 == 0 then 0 else 1
-"#,
+        common::cinch_corpus::source("letrec", "guarded_delay_cycle_runs"),
         0,
     );
 }
@@ -242,12 +162,7 @@ fn value_knot_read_under_a_lambda_yields_the_value() {
     // the state handed `case` the word 1 as if it were a block.
     expect_ok(
         "letrec-knot-read",
-        r#"
-main: Int
-main =
-  letrec r: (Nat, Unit -> Nat); r = (41, \u -> case r of (a, g) -> a + 1)
-  in case r of (a, g) -> if g () == 42 then 0 else 1
-"#,
+        common::cinch_corpus::source("letrec", "value_knot_read_under_a_lambda_yields_the_value"),
         0,
     );
 }
@@ -257,12 +172,7 @@ fn guarded_delay_value_cycle_is_accepted() {
     // A cyclic value through `delay`: the group checks (forcing the
     // cycle runs into the black-hole rule, by design).
     check_sources(
-        r#"
-main: Int
-main =
-  letrec x = 1 + force (delay (\() -> x))
-  in 0
-"#,
+        common::cinch_corpus::source("letrec", "guarded_delay_value_cycle_is_accepted"),
         "letrec-delay-value",
     )
     .unwrap_or_else(|e| panic!("letrec-delay-value: a `delay` cycle must check: {e}"));
@@ -271,12 +181,7 @@ main =
 #[test]
 fn guarded_lambda_cycle_is_accepted() {
     check_sources(
-        r#"
-main: Int
-main =
-  letrec f: Nat -> Nat; g: Nat -> Nat; f = \n -> if n == 0 then 0 else g (n - 1); g = \n -> if n == 0 then 1 else f (n - 1)
-  in if f 4 == 0 then 0 else 1
-"#,
+        common::cinch_corpus::source("letrec", "guarded_lambda_cycle_is_accepted"),
         "letrec-lambda",
     )
     .unwrap_or_else(|e| panic!("letrec-lambda: a lambda-guarded cycle must check: {e}"));
@@ -306,20 +211,7 @@ fn recursive_value_cannot_escape_its_region() {
 fn values_independent_of_the_knot_can_escape() {
     expect_ok(
         "letrec-independent-value",
-        r#"
-keep: Unit -> Unit -> Int
-keep u =
-  letrec r: (Nat, Unit -> Nat); base: Int; independent: Unit -> Int; r = (41, \w -> case r of (n, f) -> n + 1); base = 42; independent = \w -> base
-  in independent
-
-project: Unit -> Nat
-project u =
-  letrec r: (Nat, Unit -> Nat); r = (41, \w -> case r of (n, f) -> n + 1)
-  in case r of (n, f) -> n
-
-main: Int
-main = if project () == 41 then keep () () else 1
-"#,
+        common::cinch_corpus::source("letrec", "values_independent_of_the_knot_can_escape"),
         42,
     );
 }
@@ -328,18 +220,7 @@ main = if project () == 41 then keep () () else 1
 fn guarded_value_scope_releases_every_iteration() {
     expect_ok(
         "letrec-knot-teardown",
-        r#"
-consume: Unit -> Nat
-consume u =
-  letrec r: (Nat, Unit -> Nat); r = (41, \w -> case r of (n, f) -> n + 1)
-  in case r of (n, f) -> f ()
-
-loop: Nat -> Nat -> Nat
-loop n total = if n == 0 then total else loop (n - 1) (total + consume ())
-
-main: Int
-main = if loop 128 0 == 5376 then 0 else 1
-"#,
+        common::cinch_corpus::source("letrec", "guarded_value_scope_releases_every_iteration"),
         0,
     );
 }
@@ -348,10 +229,7 @@ main = if loop 128 0 == 5376 then 0 else 1
 fn reading_a_knot_while_it_initializes_faults() {
     expect_ok(
         "letrec-knot-black-hole",
-        r#"
-main: Int
-main = letrec x: Int; x = 1 + force (delay (\() -> x)) in x
-"#,
+        common::cinch_corpus::source("letrec", "reading_a_knot_while_it_initializes_faults"),
         70,
     );
 }

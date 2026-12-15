@@ -1,0 +1,11 @@
+import stage MachineSyntax
+data Payload
+  | Payload: Int -> Payload
+transform: Payload -> (Int, Bool)
+transform value = case value of
+  Payload amount -> (amount + 1, True)
+generate do
+  emit (MachineSyntax.declare!(([(Editing, Payload), (Reviewing, (Int, Bool)), (Complete, Int)]), ([(review, Editing, Reviewing, transform), (submit, Reviewing, Complete, ((\pair -> case pair of { (amount, flag) -> if flag then amount + 1 else 0 }): (Int, Bool) -> Int))])))
+main: Int
+main = case submit (review (Editing (Payload 40))) of
+  Complete answer -> answer

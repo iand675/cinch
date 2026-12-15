@@ -1,0 +1,13 @@
+-- expect: run 0
+import data/non-empty
+
+type Small = { n: Nat | n < 5 }
+type SmallColon = { n : Nat | n < 5 }
+
+main: Int
+main = case non-empty (Cons (1: Int) (Cons 2 Nil)) of
+  None -> 1
+  Some ne ->
+    let s = Small 3 (decide (3 < 5)) in
+    let c = SmallColon 3 (decide (3 < 5)) in
+    if unrefine s == 3 && unrefine c == 3 then 0 else 2

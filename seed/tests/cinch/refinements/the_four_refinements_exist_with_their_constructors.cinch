@@ -1,0 +1,32 @@
+-- expect: run 0
+import category/foldable
+import data/non-empty
+import data/sorted
+import data/non-zero
+import data/ascii
+import data/string
+
+check1: Int
+check1 = case non-empty (Cons (1: Int) Nil) of
+  None -> 1
+  Some ne -> if length ne == 1 then 0 else 2
+
+check2: Int
+check2 = case to-sorted (Cons 1 (Cons 2 (Cons 3 Nil))) of
+  None -> 4
+  Some s -> if length (unrefine s) == 3 then 0 else 8
+
+check3: Int
+check3 = case non-zero (0 - 3) of
+  None -> 16
+  Some z -> if unrefine z == 0 - 3 then 0 else 32
+
+check4: Int
+check4 = case string-from-bytes (bytes-from-list (Cons 65 (Cons 66 Nil))) of
+  None -> 512
+  Some s -> case to-ascii s of
+    None -> 64
+    Some a -> if string-length (unrefine a) == 2 then 0 else 128
+
+main: Int
+main = check1 + check2 + check3 + check4

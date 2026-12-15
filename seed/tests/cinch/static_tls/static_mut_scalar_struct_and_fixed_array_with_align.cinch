@@ -1,0 +1,52 @@
+
+#[repr(value)]
+data Slab = {
+  head: U64,
+  count: U64,
+
+}
+#[static_mut]
+static counter: U64
+
+#[static_mut]
+#[align(64)]
+static slab: Slab
+
+#[static_mut(align(32))]
+static ring: FixedArray 4 U64
+
+prim loadU64: forall a. RawPtr a -> Isize -> [Global] U64
+  unsafe llvm {
+    %p = getelementptr i8, ptr %0, i64 %1
+    %v = load i64, ptr %p, align 8
+    ret i64 %v
+  }
+
+prim storeU64: forall a. RawPtr a -> Isize -> U64 -> [Global] Unit
+  unsafe llvm {
+    %p = getelementptr i8, ptr %0, i64 %1
+    store i64 %2, ptr %p, align 8
+    ret void
+  }
+
+prim atomicAddU64: RawPtr U64 -> U64 -> [Global] U64
+  unsafe llvm {
+    %old = atomicrmw add ptr %0, i64 %1 seq_cst
+    ret i64 %old
+  }
+
+#[no-alloc]
+bumpAll: [Global] U64
+bumpAll =
+  let c0 = atomicAddU64 (counter ()) 10 in
+  let c1 = atomicAddU64 (counter ()) 5 in
+  let s0 = loadU64 (slab ()) 0 in
+  let _ = storeU64 (slab ()) 0 (wrapping-add-u64 (wrapping-add-u64 c0 c1) (wrapping-add-u64 s0 7)) in
+  let _ = storeU64 (slab ()) 8 20 in
+  let _ = storeU64 (ring ()) 24 3 in
+  wrapping-add-u64
+    (wrapping-add-u64 (loadU64 (slab ()) 0) (loadU64 (slab ()) 8))
+    (wrapping-add-u64 (loadU64 (ring ()) 24) (loadU64 (counter ()) 0))
+
+main: [Global] Int
+main = if bumpAll () == 55 then 55 else 1

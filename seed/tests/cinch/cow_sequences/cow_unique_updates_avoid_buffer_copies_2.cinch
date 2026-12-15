@@ -1,0 +1,44 @@
+import data/array-list
+import data/vector
+import data/option
+import data/nat
+import data/machine
+import algebra/arithmetic
+import relation/ord
+
+word: Nat -> U64
+word n = if n <= 9223372036854775807 then wrapping-i64-to-u64 (nat-to-i64 n) else 0
+
+build-al: Int -> Int -> ArrayList Int -> ArrayList Int
+build-al i n acc = if i < n then build-al (i + 1) n (arraylist-push acc i) else acc
+
+build-vec: Int -> Int -> Vector Int -> Vector Int
+build-vec i n acc = if i < n then build-vec (i + 1) n (vector-push acc i) else acc
+
+unwrap-al: Option (ArrayList Int) -> ArrayList Int
+unwrap-al o = case o of Some x -> x; None -> arraylist-empty
+
+unwrap-vec: Option (Vector Int) -> Vector Int
+unwrap-vec o = case o of Some x -> x; None -> vector-empty
+
+al-loop: Nat -> Nat -> ArrayList Int -> ArrayList Int
+al-loop k i xs =
+  if k == 0 then xs
+  else
+    let ni = if i + 17 < 4096 then i + 17 else (i + 17) - 4096 in
+    al-loop (k - 1) ni (unwrap-al (arraylist-set xs (word i) (nat-to-int k)))
+
+vec-loop: Nat -> Nat -> Vector Int -> Vector Int
+vec-loop k i xs =
+  if k == 0 then xs
+  else
+    let ni = if i + 17 < 4096 then i + 17 else (i + 17) - 4096 in
+    vec-loop (k - 1) ni (unwrap-vec (vector-set xs (word i) (nat-to-int k)))
+
+main: Int
+main =
+  let xs = build-al 0 4096 arraylist-empty in
+  let xs2 = al-loop 2000 0 xs in
+  let vs = build-vec 0 4096 vector-empty in
+  let vs2 = vec-loop 2000 0 vs in
+  if arraylist-length xs2 == 4096 && vector-length vs2 == 4096 then 42 else 1

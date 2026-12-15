@@ -1,0 +1,7 @@
+-- expect: refuse "in-place"
+#[alloc("in-place")]
+mkLam: Int -> Int
+mkLam x = let f = \y -> y + 1 in f x
+
+main: Int
+main = 0

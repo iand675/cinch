@@ -1,0 +1,50 @@
+
+  check1: Int
+  check1 =
+    let io0 = string-io-from-bytes (bytes-of (Cons 97 (Cons 98 (Cons 10 (Cons 99 (Cons 100 (Cons 10 Nil))))))) in
+    let (l1, io1) = string-io-read-line io0 in
+    let (l2, io2) = string-io-read-line io1 in
+    let (l3, io3) = string-io-read-line io2 in
+    let ok1 = same l1 (bytes-of (Cons 97 (Cons 98 (Cons 10 Nil)))) in
+    let ok2 = same l2 (bytes-of (Cons 99 (Cons 100 (Cons 10 Nil)))) in
+    let ok3 = bytes-len l3 == 0 in
+    let ok4 = string-io-pos io2 == 6 in
+    let ok5 = string-io-pos io3 == 6 in
+    let ok6 = string-io-eof io2 in
+    if ok1 && ok2 && ok3 && ok4 && ok5 && ok6 then 0 else 1
+
+  check2: Int
+  check2 =
+    let io0 = string-io-from-bytes (bytes-of (Cons 97 (Cons 98 (Cons 10 (Cons 99 (Cons 100 Nil)))))) in
+    let (l1, io1) = string-io-read-line io0 in
+    let (l2, io2) = string-io-read-line io1 in
+    let (l3, io3) = string-io-read-line io2 in
+    let ok1 = same l1 (bytes-of (Cons 97 (Cons 98 (Cons 10 Nil)))) in
+    let ok2 = same l2 (bytes-of (Cons 99 (Cons 100 Nil))) in
+    let ok3 = bytes-len l3 == 0 in
+    let ok4 = string-io-pos io2 == 5 in
+    let ok5 = string-io-eof io2 in
+    if ok1 && ok2 && ok3 && ok4 && ok5 then 0 else 2
+
+  check3: Int
+  check3 =
+    let (l1, io1) = string-io-read-line string-io-new in
+    let ok1 = bytes-len l1 == 0 in
+    let ok2 = string-io-pos io1 == 0 in
+    let ok3 = string-io-eof io1 in
+    if ok1 && ok2 && ok3 then 0 else 4
+
+  check4: Int
+  check4 =
+    let io0 = string-io-from-bytes (bytes-of (Cons 10 (Cons 10 (Cons 97 Nil)))) in
+    let (l1, io1) = string-io-read-line io0 in
+    let (l2, io2) = string-io-read-line io1 in
+    let (l3, io3) = string-io-read-line io2 in
+    let ok1 = same l1 (bytes-of (Cons 10 Nil)) in
+    let ok2 = same l2 (bytes-of (Cons 10 Nil)) in
+    let ok3 = same l3 (bytes-of (Cons 97 Nil)) in
+    let ok4 = string-io-eof io3 in
+    if ok1 && ok2 && ok3 && ok4 then 0 else 8
+
+  main: Int
+  main = check1 + check2 + check3 + check4

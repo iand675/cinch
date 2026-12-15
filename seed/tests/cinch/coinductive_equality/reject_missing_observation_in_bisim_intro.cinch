@@ -1,0 +1,8 @@
+
+{{STREAM_PRELUDE}}
+
+  proof bad: (xs: Stream Nat) -> Bisim xs xs
+  bad xs = Bisim { head = refl }
+
+  main: Int
+  main = 0

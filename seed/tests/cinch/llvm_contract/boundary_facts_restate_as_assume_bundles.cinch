@@ -1,0 +1,17 @@
+
+#[repr(C)]
+data Big = {
+  a: I64,
+  b: I64,
+  c: I64,
+
+}
+#[byval]
+#[diverges]
+foreign import ccall "sum_big" sumBig: Big -> [Foreign Fix] I64
+
+#[diverges]
+foreign import ccall "fix_take" takePtr: RawPtr U8 -> [Foreign Fix] Unit
+
+main: Int
+main = 0

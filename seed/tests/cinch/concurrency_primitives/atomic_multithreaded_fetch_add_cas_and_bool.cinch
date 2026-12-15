@@ -1,0 +1,52 @@
+
+import effect/concurrent/atomic
+import data/machine
+
+#[diverges]
+bump: AtomicI64 -> I64 -> [MVar] I64
+bump counter n = if n == 0 then 0 else case atomic-i64-fetch-add counter 1 AcqRel of
+  _ -> bump counter (wrapping-sub-i64 n 1)
+
+#[diverges]
+cas-add: AtomicI64 -> I64 -> [MVar] Unit
+cas-add counter delta =
+  let cur = atomic-i64-load counter Acquire in
+  if atomic-i64-cas counter cur (wrapping-add-i64 cur delta) AcqRel Acquire then ()
+  else cas-add counter delta
+
+#[diverges]
+cas-loop: AtomicI64 -> I64 -> [MVar] I64
+cas-loop counter n = if n == 0 then 0 else case cas-add counter 2 of
+  _ -> cas-loop counter (wrapping-sub-i64 n 1)
+
+#[diverges]
+work: forall r. AtomicI64 -> AtomicI64 -> [Async r, Cancel r, MVar] Result LoadError (I64, I64, I64, I64)
+work c1 c2 = withScope $ \s -> do
+  a <- spawn s (\() -> Ok (bump c1 2000))
+  b <- spawn s (\() -> Ok (bump c1 2000))
+  c <- spawn s (\() -> Ok (cas-loop c2 500))
+  d <- spawn s (\() -> Ok (cas-loop c2 500))
+  joinAllOrCancel s a b c d
+
+#[diverges]
+main: [Async r, Cancel r, MVar] Int
+main = do
+  c1 <- atomic-i64-new 0
+  c2 <- atomic-i64-new 0
+  flag <- atomic-bool-new False
+  u64c <- atomic-u64-new (10: U64)
+  prev-u <- atomic-u64-fetch-add u64c (5: U64) SeqCst
+  cur-u <- atomic-u64-load u64c SeqCst
+  cas-ok <- atomic-bool-cas flag False True AcqRel Acquire
+  cas-no <- atomic-bool-cas flag False True AcqRel Acquire
+  _ <- atomic-fence SeqCst
+  res <- work c1 c2
+  v1 <- atomic-i64-load c1 SeqCst
+  v2 <- atomic-i64-load c2 SeqCst
+  f <- atomic-bool-load flag Acquire
+  pure (case res of
+    Ok _ ->
+      if v1 == 4000 && v2 == 2000 && f && cas-ok && not cas-no && prev-u == (10: U64) && cur-u == (15: U64)
+      then 0
+      else 1
+    Err _ -> 2)

@@ -1,0 +1,4 @@
+
+  #[simp]
+  data Tag
+    | MkTag: Tag

@@ -1,0 +1,7 @@
+prim bad-sideeffect: U32 -> U8 -> U32
+  llvm {
+    %r = call i32 asm sideeffect "crc32b $2, $0", "=r,0,q"(i32 %0, i8 %1)
+    ret i32 %r
+  } justify verify
+main: Int
+main = 0

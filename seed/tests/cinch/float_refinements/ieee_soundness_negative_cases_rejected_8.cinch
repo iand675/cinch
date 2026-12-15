@@ -1,0 +1,6 @@
+
+bad: { x: F64 | Positive x } -> Finite F64
+bad x = x
+
+main: Int
+main = 0

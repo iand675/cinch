@@ -1,0 +1,12 @@
+
+signature Run a
+  run: a -> Nat -> Int
+data T | T0: T
+instance Run_T: Run T
+  run t n = poly t n
+poly: Run a => a -> Nat -> Int
+poly x n = poly2 x n
+poly2: Run a => a -> Nat -> Int
+poly2 x n = run x n
+main: Int
+main = poly T0 0

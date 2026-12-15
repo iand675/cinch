@@ -1,0 +1,5 @@
+
+#[diverges]
+bad: forall r. [Async r] Unit
+bad = withScope $ \s -> case spawn s (\() -> Ok 1) of
+  h -> ()

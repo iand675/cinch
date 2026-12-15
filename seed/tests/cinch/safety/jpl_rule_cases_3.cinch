@@ -1,0 +1,3 @@
+
+thin: Int -> Int
+thin x = x + 1

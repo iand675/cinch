@@ -1,0 +1,10 @@
+
+prim addB: U32 -> U32 -> U32
+  llvm {
+    %s = add i32 %0, %1
+    ret i32 %s
+  }
+
+main: Int
+main =
+  if addB 40 2 == 42 then 0 else 1

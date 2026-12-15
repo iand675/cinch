@@ -1,0 +1,12 @@
+export Echo, echo, PairOps, z-first, a-last, Mapper, make-one, Tick, tick, Value, value
+signature Echo a
+  echo: a -> a
+signature PairOps a
+  z-first: a -> a
+  a-last: forall b. (extra: Echo b) => b -> a -> a
+signature Mapper (f: Type -> Type)
+  make-one: forall a. a -> f a
+signature Tick a
+  tick: (n: Nat) -> a -> a
+signature Value a
+  value: a

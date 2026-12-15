@@ -1,0 +1,9 @@
+
+data Box (a: Type)
+  | Box: a -> Box a
+
+f: Box Type -> Nat
+f b = 0
+
+main: Int
+main = 0

@@ -1,0 +1,8 @@
+
+step: forall e. (seq: ResultSequencing e, other: OptionSequencing) => Result e Int -> Result e Int
+step r = do
+  x <- r
+  pure x
+
+main: Int
+main = 0

@@ -1,0 +1,2 @@
+from-shared: forall r. Ref r (Array Int) -> Array Int
+from-shared value = copyOut value

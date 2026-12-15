@@ -1,0 +1,10 @@
+
+import net/http/types
+
+bad-hdr-after: ResponseHeadPending %1 -> I64 -> U32 -> [MVar] ResponseHeadPending
+bad-hdr-after w va vl =
+  let body = response-finish-head w in
+  response-write-header-known body hdr-content-type va vl
+
+main: Int
+main = 0

@@ -1,0 +1,7 @@
+
+effect Echo
+  echo: forall a. a -> [Echo] a
+main: Int
+main = handle echo () with Echo
+  return x -> x
+  echo value resume k -> value

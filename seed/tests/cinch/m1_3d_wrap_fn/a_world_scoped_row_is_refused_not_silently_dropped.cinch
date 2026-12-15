@@ -1,0 +1,15 @@
+
+export world-wrap
+meta rule world-wrap = do
+  f <- package/meta/functions
+  guard (f.symbol == 'Main/compute)
+  insert (compiler/WrapFn {
+    target = 'Main/compute,
+    wrapper = 'Main/observe-span,
+    mode = 'Observe,
+    priority = 0,
+    exclusive = False,
+    scope = 'World,
+    static_meta = DynSymbol 'Main/span,
+    span = f.span
+  })

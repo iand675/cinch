@@ -1,0 +1,23 @@
+
+#[diverges]
+foreign import ccall "fix_div_i64" c-div: I64 -> NonZero I64 -> [Foreign Fix] I64
+
+#[diverges]
+foreign import ccall "fix_port_double" c-port: InRange 1 65535 U32 -> [Foreign Fix] U32
+
+#[diverges]
+foreign import ccall "fix_pos_inc" c-pos: { x: I64 | x > 0 } -> [Foreign Fix] I64
+
+#[diverges]
+safe-div: I64 -> I64 -> [Foreign Fix] I64
+safe-div a b = case decide (NonZero b) of
+  Yes w -> c-div a (NonZero b w)
+  No _ -> 0
+
+#[diverges]
+main: [Foreign Fix] Int
+main =
+  let q = safe-div 84 2 in
+  let p = c-port 80 in
+  let r = c-pos 9 in
+  if q == 42 && p == 160 && r == 10 then 0 else 1

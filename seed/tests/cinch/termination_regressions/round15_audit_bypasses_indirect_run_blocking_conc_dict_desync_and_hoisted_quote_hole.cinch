@@ -1,0 +1,19 @@
+
+import data/result (Result, Ok, Err)
+import effect/concurrent
+
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+ok: Unit -> Unit
+ok _ = ()
+
+unused: Unit -> Unit
+unused _ = spin ()
+
+raw-block: Int -> [Blocking] Int
+raw-block x = x
+
+blocking-helper: forall (r: Region). Runtime r => Int -> [Async r] Int
+blocking-helper x = run-blocking (raw-block x)

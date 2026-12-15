@@ -1,0 +1,18 @@
+
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+signature Div a
+  div-m: a -> Unit
+
+data T | T0: T
+
+instance Div_T: Div T
+  div-m _ = spin ()
+
+run-bg: forall r (e: Row). (Runtime r, Concurrent e) => (Unit -> [..e] Unit) -> [Async r, Cancel r, ..e] Int
+run-bg g = with-background (g ()) 0
+
+main: [IO r] Int
+main = run-bg (\() -> div-m T0)

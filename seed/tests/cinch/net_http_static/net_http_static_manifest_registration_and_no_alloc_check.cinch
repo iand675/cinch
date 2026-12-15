@@ -1,0 +1,24 @@
+
+import data/bool
+import data/machine
+import engine/timer
+import net/http/types
+import net/http/static
+
+#[no-alloc]
+audit-static-hot-path: StaticFileCache -> CoarseClockCache -> I64 -> I64 -> I64 -> I64 -> [MVar] U32
+audit-static-hot-path cache clk req-addr out-addr hdr-addr cc-addr =
+  let r0 = static-resolve-path-dma req-addr 11 0 0 out-addr 256 in
+  let mid = static-mime-id-for-path-dma out-addr r0.sp-len in
+  let am = static-parse-accept-encoding-dma req-addr 4 in
+  let _enc = static-negotiate-encoding am accept-enc-any in
+  let elen = static-format-etag-dma out-addr 48 1024 1700000000 (eq-u32 0 1) in
+  let _inm = static-if-none-match-dma out-addr elen out-addr elen in
+  let _rng = static-parse-range-dma req-addr 0 1024 in
+  let view = static-cache-get-hit-dma cache req-addr 11 am 1000 in
+  let plan = static-plan-response-dma method-code-get view 0 0 0 0 in
+  let n = static-format-headers-dma hdr-addr 0 1024 plan clk (eq-u32 0 0) cc-addr 0 in
+  wrapping-add-u32 n (u8-to-u32 mid)
+
+main: Int
+main = 0

@@ -1,0 +1,25 @@
+
+import algebra/group
+import algebra/semiring
+
+inverse-laws: forall a. (ga: Group a, sa: Semiring a, ea: Eq a) => a -> Bool
+inverse-laws x = add (invert x) x == zero && add x (invert x) == zero
+
+sample: Nat -> Int
+sample t =
+  if t == 0 then 0
+  else if t == 1 then 1
+  else if t == 2 then 0 - 1
+  else if t == 3 then 7
+  else if t == 4 then 0 - 7
+  else if t == 5 then 42
+  else 0 - 42
+
+run: Nat -> Bool
+run n =
+  if n == 0 then True
+  else if inverse-laws (sample (n - 1)) then run (n - 1)
+  else False
+
+main: Int
+main = if run 7 then 0 else 1

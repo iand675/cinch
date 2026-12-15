@@ -1,0 +1,12 @@
+import data/array
+import data/array/edit
+import data/option
+
+#[alloc("in-place")]
+bad-double-set: Array Int -> Option (Array Int)
+bad-double-set a =
+  let first = array-set a 0 1 in
+  array-set a 1 2
+
+main: Int
+main = 0

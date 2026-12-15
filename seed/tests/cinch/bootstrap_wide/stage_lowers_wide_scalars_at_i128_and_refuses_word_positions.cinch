@@ -1,0 +1,3 @@
+  foreign import ccall "cinch_test_wide_mix" mix: I128 -> U128 -> [Foreign Wide] I128
+  main: [Foreign Wide] Int
+  main = if equal (mix 18446744073709551616 129127208515966861312) 55340232221128654855 && equal (mix (-5) 0) (-15) then 206 else 1

@@ -1,0 +1,8 @@
+data Resource
+  | Resource: Int -> Resource
+macro once: forall a. Syntax -> Name -> Syntax -> Code a
+macro once rhs name body = let binding = Syntax.newBinding name in Syntax.letIn binding (Syntax.capture rhs) (Syntax.captureUnder binding body)
+use: Resource %1 -> Int
+use resource = once!(resource, item, case item of { Resource value -> value })
+main: Int
+main = use (Resource 42)

@@ -1,0 +1,18 @@
+module Library
+  export outer
+  limit: Nat
+  limit = 40
+  data Tagged (n: Nat)
+    | Tag: Int -> Tagged n
+  read: Tagged library/limit -> Int
+  read tag = case tag of { Tag value -> value }
+  macro inner: Syntax -> Code Int
+  macro inner arg = [| read $(arg) |]
+  macro outer: Syntax -> Code Int
+  macro outer ignored = inner!((Tag 42: Tagged limit))
+module main
+  import Library (outer)
+  limit: Nat
+  limit = 1
+  main: Int
+  main = outer!(0)

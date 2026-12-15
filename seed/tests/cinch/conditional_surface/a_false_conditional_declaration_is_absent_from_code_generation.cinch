@@ -1,0 +1,10 @@
+
+
+when os linux platform-word: I64
+when os linux platform-word = 1
+
+probe: Unit -> I64
+probe u = platform-word
+
+main: [IO r] Int
+main = 0

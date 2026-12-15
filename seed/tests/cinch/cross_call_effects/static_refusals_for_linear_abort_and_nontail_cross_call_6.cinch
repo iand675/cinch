@@ -1,0 +1,10 @@
+effect Amb
+  #[multishot]
+  choose: [Amb] Bool
+
+bad: U64 -> [Amb] U64
+bad x = withLocal x (\m ->
+  if choose () then copyOut m else 0)
+
+main: Int
+main = 0

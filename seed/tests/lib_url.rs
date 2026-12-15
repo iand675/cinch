@@ -337,48 +337,7 @@ fn url_full_public_capabilities_and_ownership_match_independent_results() {
 fn url_hex_pairs_match_complete_independent_domain_digest() {
     let fixture: Value = serde_json::from_str(include_str!("fixtures/url-vectors.json")).unwrap();
     let hash = fixture["hex_pair_hash"].to_string();
-    let source = format!(
-        r#"-- | Every percent-digit pair agrees with an independent public-decoder digest.
-import text/url/codec
-import data/bytes
-import data/machine
-import data/nat
-import data/result
-
--- | Decode one two-byte percent escape through the public URL decoder.
-decode-pair: Bytes -> U8 -> U8 -> U16
-decode-pair buf first last =
-  if 3 <= bytes-len buf then
-    let w0 = bytes-set-u8 buf 0 37 in
-    let w1 = bytes-set-u8 buf 1 first in
-    let w2 = bytes-set-u8 buf 2 last in
-    case url-unescape UrlPath buf of
-      Ok out -> if 0 < bytes-len out then u8-to-u16 (bytes-get-u8 out 0) else 256
-      Err err -> 256
-  else 256
-
--- | Accumulate both little-endian bytes of one independently observed U16 result.
-accumulate: U16 -> U64 -> U64
-accumulate value hash =
-  let low = u16-to-u64 (bit-and-u16 value 255) in
-  let high = u16-to-u64 (wrapping-shr-u16 value 8) in
-  let first = wrapping-mul-u64 (bit-xor-u64 hash low) 1099511628211 in
-  wrapping-mul-u64 (bit-xor-u64 first high) 1099511628211
-
--- | Visit all 65,536 byte pairs using exact unboxed machine counters.
-pairs: Bytes -> U32 -> U64 -> U64
-pairs buf index hash = if lt-u32 index 65536 then
-  let first = wrapping-u32-to-u8 (wrapping-shr-u32 index 8) in
-  let last = wrapping-u32-to-u8 index in
-  let value = decode-pair buf first last in
-  let next = accumulate value hash in pairs buf (wrapping-add-u32 index 1) next
-  else hash
-
--- | Verify every valid and invalid byte pair against independent public decoding.
-main: Int
-main = if eq-u64 (pairs (bytes-new 3) 0 14695981039346656037) {hash} then 0 else 1
-"#
-    );
+    let source = common::cinch_corpus::fill(&common::cinch_corpus::source("lib_url", "url_hex_pairs_match_complete_independent_domain_digest"), &[("hash", &(hash).to_string())]);
     run(&source, &["pairs".to_string()]);
 }
 

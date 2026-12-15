@@ -6,30 +6,7 @@ use cinch::interface::{Iface, SCHEMA_VERSION};
 fn resolved_contracts_keep_region_binders_and_closed_kernel_effects() {
     let dir = common::project("region_contracts", &[
         ("data/mutable/var.cinch", include_str!("../prelude/data/mutable/var.cinch")),
-        ("A.cinch", r#"import data/mutable/var
-export identity-io, write, implicit-region, callback, row-polymorphic, signal, read-cell, mixed-cell, open-cell
-effect Notice
-  signal: Nat -> [Notice] Nat
-identity-io: forall r. Io r -> Io r
-identity-io value = value
-write: forall r. Bytes -> [IO r] Unit
-write bytes = ioWrite bytes
-implicit-region: [IO r] Unit
-implicit-region = ioWrite []
-callback: forall r. ( [IO r] Unit) -> [IO r] Unit
-callback f = f ()
-row-polymorphic: forall e. ( [..e] Unit) -> [..e] Unit
-row-polymorphic f = f ()
--- | Preserve the real mutable cell owner in a closed mutation contract.
-read-cell: forall r. Var r Nat -> [Mut r] Nat
-read-cell cell = var-read cell
--- | Mutation and I/O can refer to the same explicit runtime identity.
-mixed-cell: forall r. Var r Nat -> [IO r, Mut r] Nat
-mixed-cell cell = var-read cell
--- | An open callback row remains outside the closed transport protocol.
-open-cell: forall r e. Var r Nat -> (Nat -> [..e] Nat) -> [Mut r, ..e] Nat
-open-cell cell callback = callback (var-read cell)
-"#),
+        ("A.cinch", common::cinch_corpus::source("interface_region_effects", "resolved_contracts_keep_region_binders_and_closed_kernel_effects")),
         ("Main.cinch", "import A\nmain: Int\nmain = 0\n"),
     ]);
     common::check(&dir, "Main.cinch").expect("emit region/effect contracts");
@@ -75,29 +52,7 @@ open-cell cell callback = callback (var-read cell)
 
 #[test]
 fn scope_and_task_contracts_preserve_kernel_and_source_type_owners() {
-    let source = r#"module scoped
-  inspect: forall r s. Scope r s -> Int
-  inspect token = 7
-  pending: forall s e a. Unit -> Task s e a
-  pending unit = pending unit
-module Shadow
-  data Scope
-    | ScopeValue: Scope
-  identity: shadow/Scope -> shadow/Scope
-  identity value = value
-  -- | A source-owned task is distinct from the kernel task carrier.
-  data Task
-    -- | A normal source constructor cannot mint a kernel task.
-    | TaskValue: Task
-  -- | Preserve the qualified source task identity.
-  task-identity: shadow/Task -> shadow/Task
-  task-identity value = value
-module main
-  import scoped as Scopes
-  import Shadow as Local
-  main: Int
-  main = 0
-"#;
+    let source = common::cinch_corpus::source("interface_region_effects", "scope_and_task_contracts_preserve_kernel_and_source_type_owners");
     let dir = common::project("scope_task_interface", &[("Main.cinch", source)]);
     let interfaces = common::check_interfaces(&dir, "Main.cinch").expect("emit scope and task contracts");
     let scoped = interfaces.iter().find(|i| i.module == "Scoped").unwrap();
@@ -125,17 +80,7 @@ module main
 #[test]
 fn owned_mutation_spelling_is_not_exported_as_a_kernel_effect() {
     let dir = common::project("owned_mutation_contract", &[
-        ("A.cinch", r#"-- | A declaration-owned operation is distinct from kernel mutation.
-stage family: Declarations
-stage family = quoteDecls where {
-  -- | This lexical mutation spelling belongs to this declaration group.
-  effect Mut r where { invoke: [Mut r] Nat };
-  -- | Preserve the owned effect rather than claiming kernel mutation.
-  run: forall r. [Mut r] Nat;
-  run = invoke }
-generate do
-  emit family
-"#),
+        ("A.cinch", common::cinch_corpus::source("interface_region_effects", "owned_mutation_spelling_is_not_exported_as_a_kernel_effect")),
         ("Main.cinch", "-- | Check a declaration-owned effect without executing it.\nimport A\n-- | The consumer keeps the checked import reachable.\nmain: Int\nmain = 0\n"),
     ]);
     let interfaces = common::check_interfaces(&dir, "Main.cinch").expect("owned effect source is valid");
@@ -148,14 +93,7 @@ generate do
 #[test]
 fn a_one_shot_callback_keeps_its_nominal_and_region_contract() {
     let dir = common::project("clock_callback_contract", &[
-        ("ClockWitness.cinch", r#"data Delay
-  | Delay: Nat -> Delay
-data Outcome a
-  | Finished: a -> Outcome a
-#[diverges]
-wait: forall a r. Delay -> ( [IO r, Cancel r] a) %1 -> [Async r, IO r, Cancel r] Outcome a
-wait delay work = Finished (work ())
-"#),
+        ("ClockWitness.cinch", common::cinch_corpus::source("interface_region_effects", "a_one_shot_callback_keeps_its_nominal_and_region_contract")),
         ("Main.cinch", "import ClockWitness\nmain: Int\nmain = 0\n"),
     ]);
     common::check(&dir, "Main.cinch").expect("emit callback contract");

@@ -1,0 +1,11 @@
+
+  main: Int
+  main =
+    let c1 = if refused-as YamlMergeKey "merge key << is not implemented" (yaml-parse "<<: 1\n") then 0 else 1 in
+    let c2 = if refused YamlMultiDocument (yaml-parse "a: 1\n---\nb: 2\n") then 0 else 2 in
+    let c3 = if refused-as YamlUndefinedAlias "no anchor named missing" (yaml-parse "a: *missing\n") then 0 else 4 in
+    let c4 = if refused-as YamlAliasCycle "the alias reaches its own anchor a" (yaml-parse "a: &a [*a]\n") then 0 else 8 in
+    let c5 = if refused-as YamlDirective "directive %YAML" (yaml-parse "%YAML 1.2\na: 1\n") then 0 else 16 in
+    let c6 = if refused YamlComplexKey (yaml-parse "? complex: 1\n") then 0 else 32 in
+    let c7 = if refused-as YamlDuplicateKey "duplicate mapping key a" (yaml-parse "a: 1\na: 2\n") then 0 else 64 in
+    c1 + c2 + c3 + c4 + c5 + c6 + c7

@@ -1,0 +1,11 @@
+{{common}}
+#[diverges]
+bad-arg: forall (r: Region). Unit -> [Cancel r] Nat
+bad-arg _ =
+  let _ = sleep-or-cancel (bad-arg ()) in
+  0
+
+main: [IO r] Int
+main = case timeout 10 (let _ = bad-arg () in 1) of
+  None -> 0
+  Some x -> x

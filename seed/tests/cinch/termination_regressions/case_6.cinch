@@ -1,0 +1,6 @@
+
+module (R: Api/Runner)
+import Api
+
+run-target: Runtime r => Unit -> [Async r, Cancel r] Int
+run-target _ = with-background (Api/go ()) 0

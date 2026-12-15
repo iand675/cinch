@@ -1,0 +1,14 @@
+import effect/reader
+
+read-ref: forall r. (cap: Read (Ref r Int)) => Int
+read-ref =
+  let ref = (ask: Ref r Int) in
+  copyOut ref
+
+run-with-ref: forall r. Ref r Int -> Int
+run-with-ref ref = with (c = Read ref) in read-ref
+
+main: Int
+main =
+  let cfg = 42 in
+  run-with-ref (borrow cfg)

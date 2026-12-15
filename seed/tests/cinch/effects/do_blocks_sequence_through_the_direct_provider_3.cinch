@@ -1,0 +1,8 @@
+
+effect Poke
+  poke: [Poke] Int
+
+main: Int
+main = do
+  let x = poke
+  pure x

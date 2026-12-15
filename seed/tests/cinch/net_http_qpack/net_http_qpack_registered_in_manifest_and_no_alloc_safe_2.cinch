@@ -1,0 +1,8 @@
+
+import data/machine
+import net/http/qpack/static-table
+import net/http/qpack/codec
+
+main: Int
+main =
+  if eq-u8 qpack-static-count 99 && eq-u64 (qpack-max-entries 220) 6 then 0 else 1

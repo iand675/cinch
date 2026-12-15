@@ -1,0 +1,6 @@
+
+forceOnce: Thunk {} Nat %1 -> Nat
+forceOnce t = force t
+
+main: Int
+main = if forceOnce (delay (\u -> 7)) == 7 then 0 else 1

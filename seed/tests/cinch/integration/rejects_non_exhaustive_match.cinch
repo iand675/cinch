@@ -1,0 +1,11 @@
+
+data Color
+  | Red: Color
+  | Green: Color
+
+go: Color -> Int
+go c = case c of
+  Red -> 1
+
+main: Int
+main = go Red

@@ -1,0 +1,8 @@
+if?: Int -> Bool
+if? n = n == 0
+of?: Int -> Int
+of? n = n
+when?: Int -> Int
+when? n = n
+main: Int
+main = if if? 0 then of? (when? 42) else 0

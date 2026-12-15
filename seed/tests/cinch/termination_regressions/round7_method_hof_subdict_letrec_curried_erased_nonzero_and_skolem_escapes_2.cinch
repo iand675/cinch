@@ -1,0 +1,23 @@
+
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+signature Inner a
+  inner-m: a -> Unit
+signature Outer a
+  outer-m: a -> Unit
+
+data Bad | Bad0: Bad
+data Wrap a | Wrap a
+
+instance Inner_Bad: Inner Bad
+  inner-m _ = spin ()
+instance Outer_Wrap: Inner a => Outer (Wrap a)
+  outer-m (Wrap x) = inner-m x
+
+run-bg: forall r (e: Row). (Runtime r, Concurrent e) => (Unit -> [..e] Unit) -> [Async r, Cancel r, ..e] Int
+run-bg g = with-background (g ()) 0
+
+main: [IO r] Int
+main = run-bg (\() -> outer-m (Wrap Bad0))

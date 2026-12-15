@@ -1,0 +1,6 @@
+export Reverse, reverse-value
+signature Reverse a
+  reverse-value: a -> a
+  private-reverse: a -> a
+  law involution: (x: a) -> Eq (reverse-value (reverse-value x)) x
+  law private-involution: (x: a) -> Eq (private-reverse (private-reverse x)) x

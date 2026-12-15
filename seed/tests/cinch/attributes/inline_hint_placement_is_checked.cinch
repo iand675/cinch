@@ -1,0 +1,9 @@
+
+data T
+  | A: T
+  | B: T
+
+f: T -> Nat
+f t = case t of
+  #[inline] A -> 0
+  B -> 1

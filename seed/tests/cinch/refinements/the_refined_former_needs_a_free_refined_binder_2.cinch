@@ -1,0 +1,6 @@
+-- expect: refuse "must mention the refined binder"
+f: (i: Nat) -> refined (i < 5) Nat
+f i = 0
+
+main: Int
+main = 0

@@ -1,0 +1,3 @@
+{{HELPERS}}
+  proof bad-partial-congr: (a: Nat) -> (b: Nat) -> (c: Nat) -> (d: Nat) -> (hac: a == c) -> h a b == h c d
+  bad-partial-congr a b c d hac = by grind

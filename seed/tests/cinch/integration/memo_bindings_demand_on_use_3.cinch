@@ -1,0 +1,9 @@
+
+main: Int
+main =
+  let input = 41
+      first = ready
+      ~ready = input + 1
+      ~other = later
+      later = 123
+  in if first == 42 && other == 123 then 0 else 1

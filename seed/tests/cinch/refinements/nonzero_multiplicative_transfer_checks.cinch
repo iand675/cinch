@@ -1,0 +1,5 @@
+
+import data/non-zero
+
+main: Int
+main = 0

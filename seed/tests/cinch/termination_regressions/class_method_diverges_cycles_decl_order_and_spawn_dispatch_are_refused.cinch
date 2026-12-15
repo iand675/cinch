@@ -1,0 +1,26 @@
+
+#![profile "jpl"]
+export main
+
+signature Step a
+  step: a -> Nat -> Nat
+
+data T | T0: T
+
+#[diverges]
+#[recursion "tail"]
+#[stack "constant"]
+f: Nat -> Nat
+f n = step T0 n
+
+instance Step_T: Step T
+  #[diverges]
+  #[recursion "tail"]
+  #[stack "constant"]
+  step _ n = f n
+
+main: Nat -> Nat
+main x =
+  let _ = decide (x < 100)
+  in let _ = decide (0 < x)
+  in 0

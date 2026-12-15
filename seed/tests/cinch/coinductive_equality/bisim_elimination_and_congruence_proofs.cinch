@@ -1,0 +1,32 @@
+
+{{STREAM_PRELUDE}}
+
+  proof head-eq: forall a. (xs: Stream a) -> (ys: Stream a) -> Bisim xs ys -> Eq xs.head ys.head
+  head-eq xs ys h = h.head
+
+  proof tail-bisim: forall a. (xs: Stream a) -> (ys: Stream a) -> Bisim xs ys -> Bisim (force xs.tail) (force ys.tail)
+  tail-bisim xs ys h = force h.tail
+
+  proof second-eq: forall a. (xs: Stream a) -> (ys: Stream a) -> Bisim xs ys -> Eq (force xs.tail).head (force ys.tail).head
+  second-eq xs ys h = (force h.tail).head
+
+  corec proof manual-sym: forall a. (xs: Stream a) -> (ys: Stream a) -> Bisim xs ys -> Bisim ys xs
+  corec proof manual-sym xs ys h = Bisim {
+    head = sym h.head,
+    tail = delay (\() -> manual-sym (force xs.tail) (force ys.tail) (force h.tail))
+  }
+
+  corec proof manual-trans: forall a. (xs: Stream a) -> (ys: Stream a) -> (zs: Stream a) -> Bisim xs ys -> Bisim ys zs -> Bisim xs zs
+  corec proof manual-trans xs ys zs h1 h2 = Bisim {
+    head = trans h1.head h2.head,
+    tail = delay (\() -> manual-trans (force xs.tail) (force ys.tail) (force zs.tail) (force h1.tail) (force h2.tail))
+  }
+
+  corec proof map-congr: forall a b. (f: a -> b) -> (xs: Stream a) -> (ys: Stream a) -> Bisim xs ys -> Bisim (map f xs) (map f ys)
+  corec proof map-congr f xs ys h = Bisim {
+    head = subst h.head refl,
+    tail = delay (\() -> map-congr f (force xs.tail) (force ys.tail) (force h.tail))
+  }
+
+  main: Int
+  main = 0

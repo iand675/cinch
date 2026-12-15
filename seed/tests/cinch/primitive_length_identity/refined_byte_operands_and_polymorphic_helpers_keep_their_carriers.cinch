@@ -1,0 +1,10 @@
+
+foreign import ccall "cinch.runtime.bytesLen" extent: Bytes -> Nat
+id: forall a. a -> a
+id x = x
+data Mark (n: Nat)
+  | Mark: Mark n
+make: (b: { out: Bytes | extent out >= 0 }) -> Mark (extent (id b))
+make b = Mark
+main: Int
+main = 0

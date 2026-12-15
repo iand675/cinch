@@ -1,0 +1,12 @@
+
+addN: forall a. (add: Add a) => a -> a -> a
+addN x y = x + y
+
+applyTwice: (Int -> Int) -> Int -> Int
+applyTwice f x = f (f x)
+
+inc: Int -> Int
+inc = addN 1
+
+main: Int
+main = if applyTwice inc 0 == 2 then 0 else 1

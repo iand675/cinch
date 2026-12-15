@@ -1,0 +1,12 @@
+import data/int
+import data/machine
+import data/nat
+import kafka/client/murmur2
+import kafka/client/retry-classifier
+main: Int
+main =
+  let b = compute-backoff-ms 100 1000 10 in
+  let bn = compute-backoff-nat 100 1000 10 in
+  let p = to-positive (-12345: I32) in
+  let pol = classify-policy-code 0 1 1 1 0 5 in
+  if eq-i64 b 1000 && bn == 1000 && ge-i32 p 0 && eq-u8 pol 0 then 0 else 1

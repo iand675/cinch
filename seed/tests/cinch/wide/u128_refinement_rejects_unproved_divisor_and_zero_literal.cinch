@@ -1,0 +1,5 @@
+
+import data/wide
+
+main: Int
+main = if eq-u128 (div-u128 10 0) 0 then 0 else 1

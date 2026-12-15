@@ -1,0 +1,42 @@
+
+  check1: Int
+  check1 =
+    let io1 = string-io-from-bytes (bytes-of (Cons 97 (Cons 98 (Cons 99 (Cons 100 Nil))))) in
+    let io2 = string-io-write (seek-or io1 1) (bytes-of (Cons 88 (Cons 89 Nil))) in
+    let ok1 = same (string-io-to-bytes io2) (bytes-of (Cons 97 (Cons 88 (Cons 89 (Cons 100 Nil))))) in
+    let ok2 = string-io-len io2 == 4 in
+    let ok3 = string-io-pos io2 == 3 in
+    if ok1 && ok2 && ok3 then 0 else 1
+
+  check2: Int
+  check2 =
+    let io1 = string-io-from-bytes (bytes-of (Cons 97 (Cons 98 Nil))) in
+    let io2 = string-io-write (seek-or io1 2) (bytes-of (Cons 90 (Cons 90 (Cons 90 Nil)))) in
+    let ok1 = same (string-io-to-bytes io2) (bytes-of (Cons 97 (Cons 98 (Cons 90 (Cons 90 (Cons 90 Nil)))))) in
+    let ok2 = string-io-len io2 == 5 in
+    let ok3 = string-io-pos io2 == 5 in
+    let ok4 = string-io-eof io2 in
+    if ok1 && ok2 && ok3 && ok4 then 0 else 2
+
+  check3: Int
+  check3 =
+    let io1 = string-io-from-bytes (bytes-of (Cons 97 Nil)) in
+    let io2 = string-io-write (seek-or io1 1) (bytes-of Nil) in
+    let ok1 = same (string-io-to-bytes io2) (bytes-of (Cons 97 Nil)) in
+    let ok2 = string-io-pos io2 == 1 in
+    let ok3 = string-io-len io2 == 1 in
+    if ok1 && ok2 && ok3 then 0 else 4
+
+  check4: Int
+  check4 =
+    let io1 = string-io-from-bytes (bytes-of (Cons 97 (Cons 98 (Cons 99 (Cons 100 (Cons 101 (Cons 102 Nil))))))) in
+    let io2 = string-io-truncate io1 3 in
+    let ok1 = same (string-io-to-bytes io2) (bytes-of (Cons 97 (Cons 98 (Cons 99 Nil)))) in
+    let ok2 = string-io-len io2 == 3 in
+    let ok3 = string-io-pos (string-io-truncate (seek-or io1 6) 3) == 3 in
+    let ok4 = same (string-io-to-bytes (string-io-truncate io1 9)) (string-io-to-bytes io1) in
+    let ok5 = string-io-len (string-io-truncate io1 9) == 6 in
+    if ok1 && ok2 && ok3 && ok4 && ok5 then 0 else 8
+
+  main: Int
+  main = check1 + check2 + check3 + check4

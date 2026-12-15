@@ -1,0 +1,6 @@
+import data/mutable/vec
+main: [Mut r] Int
+main =
+  let v = vec-from-list (Cons (1: Int) (Cons 2 Nil)) in
+  let r = vec-reserve v 18446744073709551614 in
+  0

@@ -1,0 +1,11 @@
+open data Event (scope = world) | Click Int
+export Event, Click, Score, score, bonus
+signature Score a
+  score: a -> Int
+  bonus: a -> Event -> Int
+  bonus _ e = case e of
+    Click x -> x
+    _ -> 2
+instance ScoreEvent: Score Event
+  score (Click n) = n
+  score _ = 40

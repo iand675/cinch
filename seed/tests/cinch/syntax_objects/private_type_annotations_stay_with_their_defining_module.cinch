@@ -1,0 +1,10 @@
+module Library
+  export value
+  data Hidden
+    | Hide: Int -> Hidden
+  macro value: Syntax -> Code Int
+  macro value ignored = [| let x: Hidden; x = Hide 42 in case x of { Hide n -> n } |]
+module main
+  import stage Library
+  main: Int
+  main = value!(())

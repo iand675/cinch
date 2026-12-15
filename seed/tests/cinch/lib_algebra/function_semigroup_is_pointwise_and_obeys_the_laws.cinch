@@ -1,0 +1,35 @@
+
+  f1: Nat -> List Nat
+  f1 n = Cons n Nil
+
+  f0: Nat -> List Nat
+  f0 n = Cons 0 Nil
+
+  f2: Nat -> List Nat
+  f2 n = Cons n (Cons n Nil)
+
+  fByTag: Nat -> Nat -> List Nat
+  fByTag t n = if t == 0 then f1 n else if t == 1 then f0 n else f2 n
+
+  -- Agreement is observed by applying at sample points.
+  fEq: (Nat -> List Nat) -> (Nat -> List Nat) -> Bool
+  fEq f g =
+    if eqListNat (f 0) (g 0) then
+      if eqListNat (f 7) (g 7) then eqListNat (f 3) (g 3) else False
+    else False
+
+  assoc: Nat -> Bool
+  assoc n =
+    if n == 0 then True
+    else
+      let m = n - 1 in
+      let x = fByTag (m / 9) in
+      let y = fByTag ((m / 3) % 3) in
+      let z = fByTag (m % 3) in
+      if fEq ((x <> y) <> z) (x <> (y <> z)) then assoc m else False
+
+  main: Int
+  main =
+    let c1 = assoc 27 in
+    let c2 = eqListNat ((f1 <> f0) 9) (Cons 9 (Cons 0 Nil)) in
+    if c1 then (if c2 then 0 else 2) else 1

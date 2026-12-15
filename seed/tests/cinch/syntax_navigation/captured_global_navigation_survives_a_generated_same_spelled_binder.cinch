@@ -1,0 +1,6 @@
+greeting: Int
+greeting = 42
+macro shadow: Syntax -> Name -> Code Int
+macro shadow source name = let binding = Syntax.newBinding name in Syntax.letIn binding [| False |] (Syntax.capture source)
+main: Int
+main = shadow!(greeting, greeting)

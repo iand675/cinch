@@ -1,0 +1,413 @@
+
+import data/bool
+import data/bytes
+import data/machine
+import data/nat
+import data/string
+import engine/types
+import net/http/types
+import prim/atomic
+
+-- Copy Bytes into DMA buffer at `base`.
+copy-bytes-to-dma: Bytes -> I64 -> Nat -> [MVar] Unit
+copy-bytes-to-dma b base i =
+  if i < bytes-len b then
+    let _ = raw-store-u8 (wrapping-add-i64 base (nat-to-i64 i)) (bytes-get-u8 b i) in
+    copy-bytes-to-dma b base (i + 1)
+  else ()
+
+-- Copy DMA [base, base + len) into a fresh Bytes buffer for exact comparison.
+copy-dma-to-bytes-loop: I64 -> Bytes -> Nat -> Nat -> [MVar] Unit
+copy-dma-to-bytes-loop base dst i len =
+  if i < len && i < bytes-len dst then
+    let v = raw-load-u8 (wrapping-add-i64 base (nat-to-i64 i)) in
+    let _ = bytes-set-u8 dst i v in
+    copy-dma-to-bytes-loop base dst (i + 1) len
+  else ()
+
+dma-to-string: I64 -> U32 -> [MVar] String
+dma-to-string base len =
+  let n = u32-to-nat len in
+  let b = bytes-new n in
+  let _ = copy-dma-to-bytes-loop base b 0 n in
+  case string-from-bytes b of
+    Some s -> s
+    None -> ""
+
+-- Transform Bytes ASCII letters: mode 1 = UPPERCASE, mode 2 = alternating MiXeD.
+transform-case: Bytes -> Nat -> U8 -> Unit
+transform-case b i mode =
+  if i < bytes-len b then
+    let c = bytes-get-u8 b i in
+    let upper = if ge-u8 c 97 && le-u8 c 122 then wrapping-sub-u8 c 32 else c in
+    let out = if eq-u8 mode 1 then upper else if nat-rem i 2 == 0 then upper else c in
+    let _ = bytes-set-u8 b i out in
+    transform-case b (i + 1) mode
+  else ()
+
+-- Exact RFC 7541 Appendix A HPACK static table index verification for every KnownHeader.
+exp-hpack: U8 -> U8
+exp-hpack id =
+  if eq-u8 id hdr-authority then 1
+  else if eq-u8 id hdr-method then 2
+  else if eq-u8 id hdr-path then 4
+  else if eq-u8 id hdr-scheme then 6
+  else if eq-u8 id hdr-status then 8
+  else if eq-u8 id hdr-accept then 19
+  else if eq-u8 id hdr-accept-charset then 15
+  else if eq-u8 id hdr-accept-encoding then 16
+  else if eq-u8 id hdr-accept-language then 17
+  else if eq-u8 id hdr-accept-ranges then 18
+  else if eq-u8 id hdr-access-control-allow-origin then 20
+  else if eq-u8 id hdr-age then 21
+  else if eq-u8 id hdr-allow then 22
+  else if eq-u8 id hdr-authorization then 23
+  else if eq-u8 id hdr-cache-control then 24
+  else if eq-u8 id hdr-connection then 0
+  else if eq-u8 id hdr-content-disposition then 25
+  else if eq-u8 id hdr-content-encoding then 26
+  else if eq-u8 id hdr-content-language then 27
+  else if eq-u8 id hdr-content-length then 28
+  else if eq-u8 id hdr-content-location then 29
+  else if eq-u8 id hdr-content-range then 30
+  else if eq-u8 id hdr-content-type then 31
+  else if eq-u8 id hdr-cookie then 32
+  else if eq-u8 id hdr-date then 33
+  else if eq-u8 id hdr-etag then 34
+  else if eq-u8 id hdr-expect then 35
+  else if eq-u8 id hdr-expires then 36
+  else if eq-u8 id hdr-from then 37
+  else if eq-u8 id hdr-host then 38
+  else if eq-u8 id hdr-if-match then 39
+  else if eq-u8 id hdr-if-modified-since then 40
+  else if eq-u8 id hdr-if-none-match then 41
+  else if eq-u8 id hdr-if-range then 42
+  else if eq-u8 id hdr-if-unmodified-since then 43
+  else if eq-u8 id hdr-last-modified then 44
+  else if eq-u8 id hdr-link then 45
+  else if eq-u8 id hdr-location then 46
+  else if eq-u8 id hdr-max-forwards then 47
+  else if eq-u8 id hdr-origin then 0
+  else if eq-u8 id hdr-priority then 0
+  else if eq-u8 id hdr-proxy-authenticate then 48
+  else if eq-u8 id hdr-proxy-authorization then 49
+  else if eq-u8 id hdr-range then 50
+  else if eq-u8 id hdr-referer then 51
+  else if eq-u8 id hdr-refresh then 52
+  else if eq-u8 id hdr-retry-after then 53
+  else if eq-u8 id hdr-sec-websocket-accept then 0
+  else if eq-u8 id hdr-sec-websocket-key then 0
+  else if eq-u8 id hdr-sec-websocket-version then 0
+  else if eq-u8 id hdr-server then 54
+  else if eq-u8 id hdr-set-cookie then 55
+  else if eq-u8 id hdr-strict-transport-security then 56
+  else if eq-u8 id hdr-te then 0
+  else if eq-u8 id hdr-transfer-encoding then 57
+  else if eq-u8 id hdr-upgrade then 0
+  else if eq-u8 id hdr-user-agent then 58
+  else if eq-u8 id hdr-vary then 59
+  else if eq-u8 id hdr-via then 60
+  else if eq-u8 id hdr-www-authenticate then 61
+  else if eq-u8 id hdr-alt-svc then 0
+  else 0
+
+-- Exact RFC 9204 Appendix A QPACK static table index verification for every KnownHeader.
+exp-qpack: U8 -> U8
+exp-qpack id =
+  if eq-u8 id hdr-authority then 0
+  else if eq-u8 id hdr-method then 15
+  else if eq-u8 id hdr-path then 1
+  else if eq-u8 id hdr-scheme then 22
+  else if eq-u8 id hdr-status then 24
+  else if eq-u8 id hdr-accept then 29
+  else if eq-u8 id hdr-accept-charset then 255
+  else if eq-u8 id hdr-accept-encoding then 31
+  else if eq-u8 id hdr-accept-language then 72
+  else if eq-u8 id hdr-accept-ranges then 32
+  else if eq-u8 id hdr-access-control-allow-origin then 35
+  else if eq-u8 id hdr-age then 2
+  else if eq-u8 id hdr-allow then 255
+  else if eq-u8 id hdr-authorization then 84
+  else if eq-u8 id hdr-cache-control then 36
+  else if eq-u8 id hdr-connection then 255
+  else if eq-u8 id hdr-content-disposition then 3
+  else if eq-u8 id hdr-content-encoding then 42
+  else if eq-u8 id hdr-content-language then 255
+  else if eq-u8 id hdr-content-length then 4
+  else if eq-u8 id hdr-content-location then 255
+  else if eq-u8 id hdr-content-range then 255
+  else if eq-u8 id hdr-content-type then 44
+  else if eq-u8 id hdr-cookie then 5
+  else if eq-u8 id hdr-date then 6
+  else if eq-u8 id hdr-etag then 7
+  else if eq-u8 id hdr-expect then 255
+  else if eq-u8 id hdr-expires then 255
+  else if eq-u8 id hdr-from then 255
+  else if eq-u8 id hdr-host then 255
+  else if eq-u8 id hdr-if-match then 255
+  else if eq-u8 id hdr-if-modified-since then 8
+  else if eq-u8 id hdr-if-none-match then 9
+  else if eq-u8 id hdr-if-range then 89
+  else if eq-u8 id hdr-if-unmodified-since then 255
+  else if eq-u8 id hdr-last-modified then 10
+  else if eq-u8 id hdr-link then 11
+  else if eq-u8 id hdr-location then 12
+  else if eq-u8 id hdr-max-forwards then 255
+  else if eq-u8 id hdr-origin then 90
+  else if eq-u8 id hdr-priority then 255
+  else if eq-u8 id hdr-proxy-authenticate then 255
+  else if eq-u8 id hdr-proxy-authorization then 255
+  else if eq-u8 id hdr-range then 55
+  else if eq-u8 id hdr-referer then 13
+  else if eq-u8 id hdr-refresh then 255
+  else if eq-u8 id hdr-retry-after then 255
+  else if eq-u8 id hdr-sec-websocket-accept then 255
+  else if eq-u8 id hdr-sec-websocket-key then 255
+  else if eq-u8 id hdr-sec-websocket-version then 255
+  else if eq-u8 id hdr-server then 92
+  else if eq-u8 id hdr-set-cookie then 14
+  else if eq-u8 id hdr-strict-transport-security then 56
+  else if eq-u8 id hdr-te then 255
+  else if eq-u8 id hdr-transfer-encoding then 255
+  else if eq-u8 id hdr-upgrade then 255
+  else if eq-u8 id hdr-user-agent then 95
+  else if eq-u8 id hdr-vary then 59
+  else if eq-u8 id hdr-via then 255
+  else if eq-u8 id hdr-www-authenticate then 255
+  else if eq-u8 id hdr-alt-svc then 83
+  else 255
+
+write-one-known-hdr: U8 -> I64 -> ResponseHeadPending %1 -> [MVar] U32
+write-one-known-hdr id val-addr w0 =
+  let w1 = response-write-status w0 (status-ok ()) in
+  let w2 = response-write-header-known w1 id val-addr 2 in
+  let b0 = response-finish-head w2 in
+  case response-end b0 of
+    (closed, total) ->
+      let _ = response-finish-closed closed in
+      total
+
+-- Check one header across lowercase, UPPERCASE, MiXeD-CaSe, non-zero offset,
+-- 1-bit mutation rejection (including '-' -> 0x0D and ':' -> 0x1A!), HPACK/QPACK,
+-- bitmask uniqueness, and ResponseWriter known-header wire emission!
+check-header-at: I64 -> I64 -> U8 -> U64 -> [MVar] U64
+check-header-at dma out-dma id seen-mask =
+  if ge-u8 id known-header-count then seen-mask
+  else
+    let bit = known-header-bit id in
+    let expected-bit = wrapping-shl-u64 1 (u8-to-u32 id) in
+    if ne-u64 bit expected-bit then 0
+    else if ne-u64 (bit-and-u64 seen-mask bit) 0 then 0
+    else if ne-u8 (known-header-hpack-index id) (exp-hpack id) then 0
+    else if ne-u8 (known-header-qpack-index id) (exp-qpack id) then 0
+    else
+      let name = known-header-wire-name id in
+      let b-lo = string-to-bytes name in
+      let n = bytes-len b-lo in
+      let n32 = wrapping-i64-to-u32 (nat-to-i64 n) in
+      -- Prefix padding to test non-zero offset in Bytes!
+      let padded = bytes-new (n + 5) in
+      let _ = bytes-copy-range padded b-lo 3 0 n in
+      -- Lowercase match (Bytes + DMA)
+      let _ = copy-bytes-to-dma b-lo dma 0 in
+      let m-lo-b = known-header-match-bytes padded 3 n in
+      let m-lo-d = known-header-match-dma dma n32 in
+      -- UPPERCASE match (Bytes + DMA)
+      let b-up = string-to-bytes name in
+      let _ = transform-case b-up 0 1 in
+      let _ = copy-bytes-to-dma b-up dma 0 in
+      let m-up-b = known-header-match-bytes b-up 0 n in
+      let m-up-d = known-header-match-dma dma n32 in
+      -- MiXeD match (Bytes + DMA)
+      let b-mx = string-to-bytes name in
+      let _ = transform-case b-mx 0 2 in
+      let _ = copy-bytes-to-dma b-mx dma 0 in
+      let m-mx-b = known-header-match-bytes b-mx 0 n in
+      let m-mx-d = known-header-match-dma dma n32 in
+      -- Mutate last byte (flip ASCII letter or punctuation) -> MUST NOT match!
+      let b-bad = string-to-bytes name in
+      let _ = (if n > 0 then
+        let last = n - 1 in
+        if last < bytes-len b-bad then
+          let old = bytes-get-u8 b-bad last in
+          bytes-set-u8 b-bad last (if eq-u8 old 120 then 121 else 120)
+        else ()
+        else ()) in
+      let _ = copy-bytes-to-dma b-bad dma 0 in
+      let m-bad-b = known-header-match-bytes b-bad 0 n in
+      let m-bad-d = known-header-match-dma dma n32 in
+      -- Verify ResponseWriter emits exact `"HTTP/1.1 200 OK\r\n<wire-name>: ok\r\n\r\n"`
+      let val-addr = wrapping-add-i64 dma 512 in
+      let _ = raw-store-u8 val-addr 111 in -- 'o'
+      let _ = raw-store-u8 (wrapping-add-i64 val-addr 1) 107 in -- 'k'
+      let written = response-with-writer out-dma 256 (write-one-known-hdr id val-addr) in
+      let got-wire = dma-to-string out-dma written in
+      let exp-wire = string-concat "HTTP/1.1 200 OK\r\n" (string-concat name ": ok\r\n\r\n") in
+      let wire-ok = eq-i64 (string-compare got-wire exp-wire) 0 in
+      if eq-u8 m-lo-b id && eq-u8 m-lo-d id
+        && eq-u8 m-up-b id && eq-u8 m-up-d id
+        && eq-u8 m-mx-b id && eq-u8 m-mx-d id
+        && eq-u8 m-bad-b hdr-unknown && eq-u8 m-bad-d hdr-unknown
+        && wire-ok
+      then check-header-at dma out-dma (wrapping-add-u8 id 1) (bit-or-u64 seen-mask bit)
+      else 0
+
+-- Verify alpha-mask precision: 0x0D ('\r') MUST NOT match '-' (0x2D),
+-- and 0x1A MUST NOT match ':' (0x3A)!
+check-punctuation-precision: I64 -> [MVar] Bool
+check-punctuation-precision dma =
+  -- "content\rtype" (0x0D instead of '-') must return hdr-unknown!
+  let b1 = string-to-bytes "content-type" in
+  let _ = if 7 < bytes-len b1 then bytes-set-u8 b1 7 13 else () in
+  let _ = copy-bytes-to-dma b1 dma 0 in
+  let r1-b = known-header-match-bytes b1 0 12 in
+  let r1-d = known-header-match-dma dma 12 in
+  -- "\x1Apath" (0x1A instead of ':') must return hdr-unknown!
+  let b2 = string-to-bytes ":path" in
+  let _ = if 0 < bytes-len b2 then bytes-set-u8 b2 0 26 else () in
+  let _ = copy-bytes-to-dma b2 dma 0 in
+  let r2-b = known-header-match-bytes b2 0 5 in
+  let r2-d = known-header-match-dma dma 5 in
+  -- Out-of-bounds Bytes slice and unknown/empty lengths must return hdr-unknown!
+  let r3-b = known-header-match-bytes b1 10 12 in
+  let r4-d = known-header-match-dma dma 0 in
+  let r5-d = known-header-match-dma dma 1 in
+  let r6-d = known-header-match-dma dma 40 in
+  eq-u8 r1-b hdr-unknown && eq-u8 r1-d hdr-unknown
+    && eq-u8 r2-b hdr-unknown && eq-u8 r2-d hdr-unknown
+    && eq-u8 r3-b hdr-unknown && eq-u8 r4-d hdr-unknown
+    && eq-u8 r5-d hdr-unknown && eq-u8 r6-d hdr-unknown
+
+-- Verify all 17 HttpStatus constructors, immortal status lines, and DMA ResponseWriter output.
+check-one-status: I64 -> HttpStatus -> U16 -> String -> [MVar] Bool
+check-one-status out-dma st exp-code exp-line =
+  let line = http-status-line st in
+  let written = response-with-writer out-dma 128 (\w0 ->
+    let w1 = response-write-status w0 st in
+    let b0 = response-finish-head w1 in
+    case response-end b0 of
+      (closed, total) ->
+        let _ = response-finish-closed closed in
+        total) in
+  let got = dma-to-string out-dma written in
+  let exp-full = string-concat exp-line "\r\n" in
+  eq-u16 st.status-code exp-code
+    && eq-i64 (string-compare line exp-line) 0
+    && eq-i64 (string-compare got exp-full) 0
+
+check-all-statuses: I64 -> [MVar] Bool
+check-all-statuses out-dma =
+  check-one-status out-dma (status-ok ()) 200 "HTTP/1.1 200 OK\r\n"
+    && check-one-status out-dma (status-created ()) 201 "HTTP/1.1 201 Created\r\n"
+    && check-one-status out-dma (status-no-content ()) 204 "HTTP/1.1 204 No Content\r\n"
+    && check-one-status out-dma (status-partial-content ()) 206 "HTTP/1.1 206 Partial Content\r\n"
+    && check-one-status out-dma (status-moved-permanently ()) 301 "HTTP/1.1 301 Moved Permanently\r\n"
+    && check-one-status out-dma (status-not-modified ()) 304 "HTTP/1.1 304 Not Modified\r\n"
+    && check-one-status out-dma (status-bad-request ()) 400 "HTTP/1.1 400 Bad Request\r\n"
+    && check-one-status out-dma (status-unauthorized ()) 401 "HTTP/1.1 401 Unauthorized\r\n"
+    && check-one-status out-dma (status-forbidden ()) 403 "HTTP/1.1 403 Forbidden\r\n"
+    && check-one-status out-dma (status-not-found ()) 404 "HTTP/1.1 404 Not Found\r\n"
+    && check-one-status out-dma (status-method-not-allowed ()) 405 "HTTP/1.1 405 Method Not Allowed\r\n"
+    && check-one-status out-dma (status-payload-too-large ()) 413 "HTTP/1.1 413 Payload Too Large\r\n"
+    && check-one-status out-dma (status-too-many-requests ()) 429 "HTTP/1.1 429 Too Many Requests\r\n"
+    && check-one-status out-dma (status-internal-error ()) 500 "HTTP/1.1 500 Internal Server Error\r\n"
+    && check-one-status out-dma (status-bad-gateway ()) 502 "HTTP/1.1 502 Bad Gateway\r\n"
+    && check-one-status out-dma (status-service-unavailable ()) 503 "HTTP/1.1 503 Service Unavailable\r\n"
+    && check-one-status out-dma (status-switching-protocols ()) 101 "HTTP/1.1 101 Switching Protocols\r\n"
+
+check-methods-versions-reqhead: I64 -> [MVar] Bool
+check-methods-versions-reqhead out-dma =
+  let m-ok = (
+    http-method-eq (http-method-from-u8 0) MethodGet
+      && http-method-eq (http-method-from-u8 1) MethodHead
+      && http-method-eq (http-method-from-u8 2) MethodPost
+      && http-method-eq (http-method-from-u8 3) MethodPut
+      && http-method-eq (http-method-from-u8 4) MethodDelete
+      && http-method-eq (http-method-from-u8 5) MethodConnect
+      && http-method-eq (http-method-from-u8 6) MethodOptions
+      && http-method-eq (http-method-from-u8 7) MethodTrace
+      && http-method-eq (http-method-from-u8 8) MethodPatch
+      && http-method-eq (http-method-from-u8 255) MethodCustom
+      && eq-u8 (http-method-to-u8 MethodPatch) 8
+      && eq-u8 (http-method-to-u8 MethodCustom) 255
+      && eq-i64 (string-compare (http-method-name MethodGet) "GET") 0
+      && eq-i64 (string-compare (http-method-name MethodPost) "POST") 0
+      && eq-i64 (string-compare (http-method-name MethodDelete) "DELETE") 0
+      && eq-i64 (string-compare (http-method-name MethodPatch) "PATCH") 0) in
+  let v-ok = (
+    http-version-eq (http-version-from-u8 0) Http10
+      && http-version-eq (http-version-from-u8 1) Http11
+      && http-version-eq (http-version-from-u8 2) Http2
+      && http-version-eq (http-version-from-u8 3) Http3
+      && eq-i64 (string-compare (http-version-name Http11) "HTTP/1.1") 0
+      && eq-i64 (string-compare (http-version-name Http2) "HTTP/2") 0
+      && eq-i64 (string-compare (http-version-name Http3) "HTTP/3") 0) in
+  let mask = bit-or-u64 (known-header-bit hdr-host) (known-header-bit hdr-content-type) in
+  let flags = bit-or-u32 req-flag-keep-alive req-flag-has-cl in
+  let req = RequestHead method-code-post version-code-http11 2 flags 5 10 16 4 64 128 mask in
+  let rh-ok = (
+    req-has-header req hdr-host
+      && req-has-header req hdr-content-type
+      && not (req-has-header req hdr-cookie)
+      && not (req-has-header req hdr-unknown)
+      && req-has-flag req req-flag-keep-alive
+      && req-has-flag req req-flag-has-cl
+      && not (req-has-flag req req-flag-chunked)
+      && not (req-has-flag req req-flag-upgrade)) in
+  -- Full HTTP/1.1 response with status + 2 headers + 2 body chunks
+  let val-ct = string-to-bytes "text/plain" in
+  let val-cl = string-to-bytes "11" in
+  let body1 = string-to-bytes "hello " in
+  let body2 = string-to-bytes "world" in
+  let a-ct = wrapping-add-i64 out-dma 1024 in
+  let a-cl = wrapping-add-i64 out-dma 1056 in
+  let a-b1 = wrapping-add-i64 out-dma 1088 in
+  let a-b2 = wrapping-add-i64 out-dma 1120 in
+  let _ = copy-bytes-to-dma val-ct a-ct 0 in
+  let _ = copy-bytes-to-dma val-cl a-cl 0 in
+  let _ = copy-bytes-to-dma body1 a-b1 0 in
+  let _ = copy-bytes-to-dma body2 a-b2 0 in
+  let total = response-with-writer out-dma 512 (\w0 ->
+    let w1 = response-write-status w0 (status-created ()) in
+    let w2 = response-write-header-known w1 hdr-content-type a-ct 10 in
+    let w3 = response-write-header-known w2 hdr-content-length a-cl 2 in
+    let b0 = response-finish-head w3 in
+    let b1 = response-write-body b0 a-b1 6 in
+    let b2 = response-write-body b1 a-b2 5 in
+    case response-end b2 of
+      (closed, n) ->
+        let _ = response-finish-closed closed in
+        n) in
+  let got-resp = dma-to-string out-dma total in
+  let exp-resp = "HTTP/1.1 201 Created\r\ncontent-type: text/plain\r\ncontent-length: 11\r\n\r\nhello world" in
+  -- Bounds safety: tiny cap (10B) with guard sentinel at byte 10 must never be overwritten!
+  let _ = raw-store-u8 (wrapping-add-i64 out-dma 10) 0xAB in
+  let _ = response-with-writer out-dma 10 (\w0 ->
+    let w1 = response-write-status w0 (status-ok ()) in
+    let b0 = response-finish-head w1 in
+    let b1 = response-write-body b0 a-b1 6 in
+    case response-end b1 of
+      (closed, _) -> response-finish-closed closed) in
+  let guard-ok = eq-u8 (raw-load-u8 (wrapping-add-i64 out-dma 10)) 0xAB in
+  m-ok && v-ok && rh-ok && eq-i64 (string-compare got-resp exp-resp) 0 && guard-ok
+
+main: [IO, MVar] Int
+main =
+  let dma-u64 = engine-dma-alloc 4096 4096 in
+  if eq-u64 dma-u64 0 then 1
+  else
+    let dma = wrapping-u64-to-i64 dma-u64 in
+    let out-dma = wrapping-add-i64 dma 2048 in
+    let mask = check-header-at dma out-dma 0 0 in
+    -- 61 unique bits set => popcount == 61, and unknown has bit 0 / hpack 0 / qpack 255
+    let rc = (
+      if ne-u32 (count-ones-u64 mask) 61 then 2
+      else if ne-u64 (known-header-bit hdr-unknown) 0 then 3
+      else if ne-u8 (known-header-hpack-index hdr-unknown) 0 then 4
+      else if ne-u8 (known-header-qpack-index hdr-unknown) 255 then 5
+      else if not (check-punctuation-precision dma) then 6
+      else if not (check-all-statuses out-dma) then 7
+      else if not (check-methods-versions-reqhead out-dma) then 8
+      else 0) in
+    let _ = engine-dma-free dma-u64 4096 in
+    rc

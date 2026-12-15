@@ -1,0 +1,8 @@
+
+prim pop: U32 -> U32
+  unsafe asm {
+    popcnt
+  } when arch x86_64
+
+main: Int
+main = 0

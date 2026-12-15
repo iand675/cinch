@@ -1,0 +1,114 @@
+
+import data/bool
+import data/machine
+import data/option
+import engine/ring/spsc
+import engine/types
+import prim/atomic
+import stream/log/partition
+import stream/log/broker
+
+-- Pre-populate `SparseIndex` with 256 deterministic 4 KiB-strided entries.
+seed-index: SparseIndex -> U32 -> U32 -> [MVar] Unit
+seed-index idx i limit =
+  if ge-u32 i limit then ()
+  else
+    let boff = wrapping-mul-u64 (u32-to-u64 i) 32 in
+    let bpos = wrapping-add-u32 4096 (wrapping-shl-u32 i 12) in
+    let _ = sparse-index-append idx boff bpos 0 in
+    seed-index idx (wrapping-add-u32 i 1) limit
+
+-- 50,000 steady-state cycles exercising:
+--   1. O(log N) `sparse-index-lookup` across 256 entries
+--   2. `partition-produce-stage` (with `partition-stage-reset` on batch wrap)
+--   3. `broker-partition-for-key` (64-bit wyhash) + `broker-owner-core` +
+--      `broker-commit-offset` + `broker-consumer-offset`
+--   4. Compact binary wire-frame encode + CRC32C validate + decode for
+--      PRODUCE, FETCH, and COMMIT_OFFSET!
+#[no-alloc]
+hot-loop50k: LogPartition -> StreamBroker -> I64 -> I64 -> I64 -> U32 -> U64 -> [MVar] U64
+hot-loop50k part broker kbuf vbuf wire-buf rem acc =
+  if eq-u32 rem 0 then acc
+  else
+    let target-off = wrapping-mul-u64 (u32-to-u64 (bit-and-u32 rem 255)) 32 in
+    let lk = sparse-index-lookup (partition-index part) target-off in
+    let _w = raw-store-u64 kbuf (u32-to-u64 rem) in
+    let _v = raw-store-u64 vbuf target-off in
+    -- Produce stage (reset when 16 KiB batch fills)
+    let off0 = partition-produce-stage part (time-ns-of target-off) kbuf 8 vbuf 32 in
+    let off = (
+      if eq-u64 off0 partition-offset-invalid then
+        let _rst = partition-stage-reset part in
+        partition-produce-stage part (time-ns-of target-off) kbuf 8 vbuf 32
+      else off0) in
+    -- Partition routing + consumer offset table
+    let pid = broker-partition-for-key kbuf 8 4 in
+    let _own = broker-owner-core pid 2 in
+    let _cm = broker-commit-offset broker 0 pid off in
+    let co = broker-consumer-offset broker 0 pid in
+    -- Binary wire frame encode + CRC32C validate + decode (PRODUCE + FETCH + COMMIT_OFFSET)
+    let n1 = broker-wire-encode-produce wire-buf 512 rem pid broker-flag-auto-commit (time-ns-of target-off) kbuf 8 vbuf 32 in
+    let pr = broker-wire-decode-produce wire-buf n1 in
+    let n2 = broker-wire-encode-fetch wire-buf 512 rem pid co.bor-offset 4096 16 in
+    let fr = broker-wire-decode-fetch wire-buf n2 in
+    let n3 = broker-wire-encode-commit wire-buf 512 rem pid 0 off in
+    let cr = broker-wire-decode-commit wire-buf n3 in
+    let ok = (
+      if eq-u8 lk.slr-found 1 then
+        if ne-u64 off partition-offset-invalid then
+          if eq-u16 pr.bpr-status broker-status-ok then
+            if eq-u16 fr.bfr-status broker-status-ok then
+              eq-u16 cr.bcr-status broker-status-ok
+            else eq-u32 0 1
+          else eq-u32 0 1
+        else eq-u32 0 1
+      else eq-u32 0 1) in
+    let next-acc = if ok then wrapping-add-u64 acc 1 else acc in
+    hot-loop50k part broker kbuf vbuf wire-buf (wrapping-sub-u32 rem 1) next-acc
+
+main: [IO, MVar] Int
+main =
+  let dma = engine-dma-alloc 8192 4096 in
+  if eq-u64 dma 0 then 90
+  else
+    let base = wrapping-u64-to-i64 dma in
+    let kbuf = base in
+    let vbuf = wrapping-add-i64 base 128 in
+    let wire-buf = wrapping-add-i64 base 4096 in
+    case partition-new 0 (fd-of 0) 262144 16384 512 4096 1 of
+      None ->
+        let _f = engine-dma-free dma 8192 in 1
+      Some part ->
+        let _si = seed-index (partition-index part) 0 256 in
+        case core-mesh-new 2 64 of
+          None ->
+            let _dp = partition-destroy part in
+            let _f = engine-dma-free dma 8192 in 2
+          Some mesh ->
+            case broker-xcore-pool-new 2 8 of
+              None ->
+                let _dm = core-mesh-destroy mesh in
+                let _dp = partition-destroy part in
+                let _f = engine-dma-free dma 8192 in 3
+              Some bxpool ->
+                case broker-new (core-id 0) 2 4 16 mesh bxpool of
+                  None ->
+                    let _dx = broker-xcore-pool-destroy bxpool in
+                    let _dm = core-mesh-destroy mesh in
+                    let _dp = partition-destroy part in
+                    let _f = engine-dma-free dma 8192 in 4
+                  Some broker ->
+                    -- Reset counters immediately before 50,000-cycle hot loop!
+                    let _rst = engine-thread-counters-reset () in
+                    let done = hot-loop50k part broker kbuf vbuf wire-buf 50000 0 in
+                    let allocs = engine-thread-alloc-count () in
+                    let atomic-rcs = engine-thread-atomic-rc-count () in
+                    let _db = broker-destroy broker in
+                    let _dx = broker-xcore-pool-destroy bxpool in
+                    let _dm = core-mesh-destroy mesh in
+                    let _dp = partition-destroy part in
+                    let _f = engine-dma-free dma 8192 in
+                    if ne-u64 done 50000 then 10
+                    else if ne-u64 allocs 0 then 11
+                    else if ne-u64 atomic-rcs 0 then 12
+                    else 0

@@ -1,0 +1,5 @@
+generate do
+  emit (Syntax.renameDeclarations (sym-to-name 'Hidden) (sym-to-name 'Token)
+    (quoteDecls where { opaque type Hidden: Type; identity: Hidden -> Hidden; identity value = value }))
+main: Int
+main = 42

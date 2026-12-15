@@ -1,0 +1,5 @@
+
+  #[simp]
+  #[simp]
+  proof ok-eq: Eq 1 1
+  ok-eq = by refl

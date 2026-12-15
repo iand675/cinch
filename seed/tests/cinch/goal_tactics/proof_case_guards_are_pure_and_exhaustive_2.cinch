@@ -1,0 +1,4 @@
+
+  proof non-exhaustive-guard: (n: Nat) -> (n == 0)
+  non-exhaustive-guard n = case n of
+    x | x == 0 -> by assumption

@@ -1,0 +1,269 @@
+
+import data/bool
+import data/bytes
+import data/machine
+import data/nat
+import data/option
+import data/string
+import engine/types
+import engine/mem/dma-pool
+import net/http/types
+import net/http/v2/frame
+import net/http/grpc
+import prim/atomic
+
+copy-str: String -> I64 -> [MVar] U32
+copy-str s dst =
+  let b = string-to-bytes s in
+  let n = bytes-len b in
+  let _ = copy-bytes b 0 dst n in
+  wrapping-i64-to-u32 (nat-to-i64 n)
+
+copy-bytes: Bytes -> Nat -> I64 -> Nat -> [MVar] Unit
+copy-bytes b i dst n =
+  if i >= n then ()
+  else if i < bytes-len b then
+    let _ = raw-store-u8 (wrapping-add-i64 dst (nat-to-i64 i)) (bytes-get-u8 b i) in
+    copy-bytes b (i + 1) dst n
+  else ()
+
+dma-eq-str: I64 -> U32 -> String -> [MVar] Bool
+dma-eq-str addr len expected =
+  let b = string-to-bytes expected in
+  let n = wrapping-i64-to-u32 (nat-to-i64 (bytes-len b)) in
+  if ne-u32 len n then False
+  else dma-eq-bytes-loop addr b 0 (bytes-len b)
+
+dma-eq-bytes-loop: I64 -> Bytes -> Nat -> Nat -> [MVar] Bool
+dma-eq-bytes-loop addr b i n =
+  if i >= n then True
+  else if i < bytes-len b then
+    if ne-u8 (raw-load-u8 (wrapping-add-i64 addr (nat-to-i64 i))) (bytes-get-u8 b i) then False
+    else dma-eq-bytes-loop addr b (i + 1) n
+  else False
+
+check-all-statuses: U8 -> Bool
+check-all-statuses code =
+  if gt-u8 code 16 then True
+  else
+    let st = grpc-status-from-u8 code in
+    if ne-u8 (grpc-status-to-u8 st) code then False
+    else check-all-statuses (wrapping-add-u8 code 1)
+
+parse-to-str: I64 -> String -> [MVar] GrpcTimeoutResult
+parse-to-str buf s =
+  let n = copy-str s buf in
+  grpc-parse-timeout-dma buf n
+
+check-ct: I64 -> String -> U8 -> [MVar] Bool
+check-ct buf s exp =
+  let n = copy-str s buf in
+  eq-u8 (grpc-validate-content-type-dma buf n) exp
+
+main: [IO, MVar] Int
+main =
+  -- === A. All 17 canonical status codes + HTTP-to-gRPC mapping ===
+  let ok-statuses = (
+    check-all-statuses 0
+      && grpc-status-eq (grpc-status-from-u8 99) GrpcUnknown
+      && grpc-status-name GrpcOk == "OK"
+      && grpc-status-name GrpcDeadlineExceeded == "DEADLINE_EXCEEDED"
+      && grpc-status-name GrpcResourceExhausted == "RESOURCE_EXHAUSTED"
+      && grpc-status-name GrpcUnimplemented == "UNIMPLEMENTED"
+      && grpc-status-name GrpcUnauthenticated == "UNAUTHENTICATED"
+      && grpc-status-eq (grpc-status-from-http 400) GrpcInternal
+      && grpc-status-eq (grpc-status-from-http 401) GrpcUnauthenticated
+      && grpc-status-eq (grpc-status-from-http 403) GrpcPermissionDenied
+      && grpc-status-eq (grpc-status-from-http 404) GrpcUnimplemented
+      && grpc-status-eq (grpc-status-from-http 429) GrpcUnavailable
+      && grpc-status-eq (grpc-status-from-http 502) GrpcUnavailable
+      && grpc-status-eq (grpc-status-from-http 503) GrpcUnavailable
+      && grpc-status-eq (grpc-status-from-http 504) GrpcUnavailable
+      && grpc-status-eq (grpc-status-from-http 418) GrpcUnknown) in
+
+  let dma = engine-dma-alloc 32768 4096 in
+  if eq-u64 dma 0 then 99
+  else
+    let buf = wrapping-u64-to-i64 dma in
+    let out = wrapping-add-i64 buf 4096 in
+    let scratch = wrapping-add-i64 out 4096 in
+    let dec-out = wrapping-add-i64 scratch 4096 in
+
+    -- === B. 5-byte Framing: headroom zero-copy, multi-chunk split, ResourceExhausted, invalid comp ===
+    let ok-headroom = (
+      case dma-pool-new 4096 4 of
+        None -> False
+        Some pool ->
+          case dma-pool-acquire pool of
+            None -> let _ = dma-pool-destroy pool in False
+            Some h ->
+              let (full-sl, h1) = dma-buf-as-slice h in
+              let res = (
+                case dma-slice-reserve-headroom full-sl grpc-h2-headroom-len of
+                  None -> False
+                  Some (_, payload-sl) ->
+                    let plen = copy-str "hello-grpc-zc" payload-sl.slice-addr in
+                    let gsl = grpc-frame-encode-headroom payload-sl 0 plen in
+                    let h2sl = h2-frame-write-headroom gsl h2-frame-data h2-flag-none 1 gsl.slice-len in
+                    let h2hdr = h2-frame-read-header-dma h2sl.slice-addr 0 in
+                    let gdec = grpc-frame-decode-raw h2sl.slice-addr 9 h2sl.slice-len 1024 in
+                    eq-u32 gsl.slice-off 9
+                      && eq-u32 gsl.slice-len (wrapping-add-u32 plen 5)
+                      && eq-u32 h2sl.slice-off 0
+                      && eq-u32 h2sl.slice-len (wrapping-add-u32 plen 14)
+                      && eq-u32 h2hdr.fh-length (wrapping-add-u32 plen 5)
+                      && eq-u8 gdec.gfd-state grpc-decode-ok
+                      && eq-u8 gdec.gfd-compressed 0
+                      && eq-u32 gdec.gfd-msg-len plen
+                      && dma-eq-str gdec.gfd-msg-addr gdec.gfd-msg-len "hello-grpc-zc") in
+              let _ = dma-pool-release pool h1 in
+              let _ = dma-pool-destroy pool in
+              res) in
+
+    -- Encode 17-byte payload, then split across 4 arbitrary HTTP/2 DATA chunks:
+    -- chunk 1 = 2 bytes (mid-header!), chunk 2 = 3 bytes (rest of header!),
+    -- chunk 3 = 7 bytes (partial body), chunk 4 = 10 bytes (rest of body)!
+    let mlen = copy-str "split-across-data" buf in
+    let fw = grpc-frame-encode-raw out 0 256 1 buf mlen in
+    let asm = grpc-assembler-init scratch 4096 1024 in
+    let r1 = grpc-frame-decode-incremental asm out 0 2 in
+    let r2 = grpc-frame-decode-incremental asm out 2 5 in
+    let r3 = grpc-frame-decode-incremental asm out 5 12 in
+    let r4 = grpc-frame-decode-incremental asm out 12 22 in
+    -- Also verify empty 0-byte gRPC message split across 2+3 bytes!
+    let fw0 = grpc-frame-encode-raw out 0 256 0 buf 0 in
+    let z1 = grpc-frame-decode-incremental asm out 0 2 in
+    let z2 = grpc-frame-decode-incremental asm out 2 5 in
+    -- Oversized message (> max-msg-size = 10) -> GrpcResourceExhausted (8) immediately on header!
+    let _ = raw-store-u8 out 0 in
+    let _ = h2-write-be32 (wrapping-add-i64 out 1) 11 in
+    let r-big = grpc-frame-decode-raw out 0 5 10 in
+    -- Invalid compression flag = 2 -> GrpcInternal (13) immediately!
+    let _ = raw-store-u8 out 0 in
+    let _ = raw-store-u8 out 2 in
+    let _ = h2-write-be32 (wrapping-add-i64 out 1) 4 in
+    let r-comp = grpc-frame-decode-raw out 0 9 1024 in
+    let ok-framing = (
+      eq-u8 fw.gfw-status grpc-code-ok && eq-u32 fw.gfw-bytes-written 22
+        && eq-u8 r1.gfd-state grpc-decode-need-more && eq-u32 r1.gfd-consumed 2
+        && eq-u8 r2.gfd-state grpc-decode-need-more && eq-u32 r2.gfd-consumed 3
+        && eq-u8 r3.gfd-state grpc-decode-need-more && eq-u32 r3.gfd-consumed 7
+        && eq-u8 r4.gfd-state grpc-decode-ok && eq-u8 r4.gfd-compressed 1
+        && eq-u32 r4.gfd-msg-len 17 && eq-u32 r4.gfd-consumed 10
+        && dma-eq-str r4.gfd-msg-addr r4.gfd-msg-len "split-across-data"
+        && eq-u32 fw0.gfw-bytes-written 5
+        && eq-u8 z1.gfd-state grpc-decode-need-more
+        && eq-u8 z2.gfd-state grpc-decode-ok && eq-u32 z2.gfd-msg-len 0
+        && eq-u8 r-big.gfd-state grpc-decode-error && eq-u8 r-big.gfd-grpc-status grpc-code-resource-exhausted
+        && eq-u8 r-comp.gfd-state grpc-decode-error && eq-u8 r-comp.gfd-grpc-status grpc-code-internal) in
+
+    -- === C. All 6 grpc-timeout units (H/M/S/m/u/n) + formatter round-trip + overflow/invalid ===
+    let th = parse-to-str buf "2H" in
+    let tm = parse-to-str buf "15M" in
+    let ts = parse-to-str buf "30S" in
+    let tms = parse-to-str buf "250m" in
+    let tus = parse-to-str buf "500u" in
+    let tns = parse-to-str buf "42n" in
+    let t-ovf = parse-to-str buf "99999999H" in
+    let t-long = parse-to-str buf "123456789n" in
+    let t-unit = parse-to-str buf "10x" in
+    let t-neg = parse-to-str buf "-5S" in
+    let t-empty = parse-to-str buf "S" in
+    -- Formatter tests
+    let fh = grpc-format-timeout-dma 7200000000000 out 0 64 in
+    let ok-fh = dma-eq-str out fh "2H" in
+    let fm = grpc-format-timeout-dma 900000000000 out 0 64 in
+    let ok-fm = dma-eq-str out fm "15M" in
+    let fs = grpc-format-timeout-dma 30000000000 out 0 64 in
+    let ok-fs = dma-eq-str out fs "30S" in
+    let fms = grpc-format-timeout-dma 250000000 out 0 64 in
+    let ok-fms = dma-eq-str out fms "250m" in
+    let fus = grpc-format-timeout-dma 500000 out 0 64 in
+    let ok-fus = dma-eq-str out fus "500u" in
+    let fns = grpc-format-timeout-dma 42 out 0 64 in
+    let ok-fns = dma-eq-str out fns "42n" in
+    let f0 = grpc-format-timeout-dma 0 out 0 64 in
+    let ok-f0 = dma-eq-str out f0 "0n" in
+    let ok-timeout = (
+      eq-u8 th.gt-ok 1 && eq-u64 th.gt-nanos 7200000000000
+        && eq-u8 tm.gt-ok 1 && eq-u64 tm.gt-nanos 900000000000
+        && eq-u8 ts.gt-ok 1 && eq-u64 ts.gt-nanos 30000000000
+        && eq-u8 tms.gt-ok 1 && eq-u64 tms.gt-nanos 250000000
+        && eq-u8 tus.gt-ok 1 && eq-u64 tus.gt-nanos 500000
+        && eq-u8 tns.gt-ok 1 && eq-u64 tns.gt-nanos 42
+        && eq-u8 t-ovf.gt-ok 0 && eq-u8 t-ovf.gt-err grpc-timeout-err-overflow
+        && eq-u8 t-long.gt-ok 0 && eq-u8 t-long.gt-err grpc-timeout-err-too-long
+        && eq-u8 t-unit.gt-ok 0 && eq-u8 t-unit.gt-err grpc-timeout-err-bad-unit
+        && eq-u8 t-neg.gt-ok 0 && eq-u8 t-neg.gt-err grpc-timeout-err-bad-digit
+        && eq-u8 t-empty.gt-ok 0 && eq-u8 t-empty.gt-err grpc-timeout-err-short
+        && ok-fh && ok-fm && ok-fs && ok-fms && ok-fus && ok-fns && ok-f0) in
+
+    -- === D. grpc-message percent-encoding & decoding (ASCII, %, CR/LF, UTF-8 non-ASCII, tolerant invalid) ===
+    -- Build raw message: "100% ok\n" + UTF-8 'é' (0xC3 0xA9)
+    let p0 = copy-str "100% ok\n" buf in
+    let _ = raw-store-u8 (wrapping-add-i64 buf (u32-to-i64 p0)) 0xC3 in
+    let _ = raw-store-u8 (wrapping-add-i64 buf (u32-to-i64 (wrapping-add-u32 p0 1))) 0xA9 in
+    let raw-mlen = wrapping-add-u32 p0 2 in
+    let enc = grpc-message-encode-dma buf raw-mlen out 0 256 in
+    let ok-enc-wire = dma-eq-str out enc.gc-written "100%25 ok%0A%C3%A9" in
+    let dec = grpc-message-decode-dma out enc.gc-written dec-out 0 256 in
+    -- Verify exact byte-for-byte round-trip including 0xC3 0xA9
+    let ok-rt = (
+      eq-u8 dec.gc-ok 1 && eq-u8 dec.gc-had-invalid 0
+        && eq-u32 dec.gc-written raw-mlen
+        && eq-u8 (raw-load-u8 (wrapping-add-i64 dec-out 8)) 0xC3
+        && eq-u8 (raw-load-u8 (wrapping-add-i64 dec-out 9)) 0xA9) in
+    -- Tolerant decode of broken "%ZZ%2" leaves verbatim and flags gc-had-invalid=1
+    let blen = copy-str "a%ZZ%2" buf in
+    let bdec = grpc-message-decode-dma buf blen dec-out 0 64 in
+    let ok-msg = (
+      eq-u8 enc.gc-ok 1 && ok-enc-wire && ok-rt
+        && eq-u8 bdec.gc-ok 1 && eq-u8 bdec.gc-had-invalid 1
+        && dma-eq-str dec-out bdec.gc-written "a%ZZ%2") in
+
+    -- === E. Content-Type & /<package>.<Service>/<Method> path validation ===
+    let ok-ct = (
+      check-ct buf "application/grpc" grpc-ct-default
+        && check-ct buf "application/grpc+proto" grpc-ct-proto
+        && check-ct buf "application/grpc+json" grpc-ct-json
+        && check-ct buf "application/grpc+proto; charset=utf-8" grpc-ct-proto
+        && check-ct buf "application/grpc+thrift" grpc-ct-other
+        && check-ct buf "application/grpc; foo=bar" grpc-ct-default
+        && check-ct buf "application/grpc-web" grpc-ct-invalid
+        && check-ct buf "application/json" grpc-ct-invalid) in
+
+    let plen1 = copy-str "/acme.v1.Greeter/SayHello" buf in
+    let ps1 = grpc-parse-path-dma buf plen1 in
+    let ok-p1 = (
+      eq-u8 ps1.gp-valid 1 && eq-u8 ps1.gp-has-package 1
+        && dma-eq-str (wrapping-add-i64 buf (u32-to-i64 ps1.gp-full-service-off)) ps1.gp-full-service-len "acme.v1.Greeter"
+        && dma-eq-str (wrapping-add-i64 buf (u32-to-i64 ps1.gp-package-off)) ps1.gp-package-len "acme.v1"
+        && dma-eq-str (wrapping-add-i64 buf (u32-to-i64 ps1.gp-service-off)) ps1.gp-service-len "Greeter"
+        && dma-eq-str (wrapping-add-i64 buf (u32-to-i64 ps1.gp-method-off)) ps1.gp-method-len "SayHello") in
+
+    let plen2 = copy-str "/Echo/Ping" buf in
+    let ps2 = grpc-parse-path-dma buf plen2 in
+    let ok-p2 = (
+      eq-u8 ps2.gp-valid 1 && eq-u8 ps2.gp-has-package 0
+        && dma-eq-str (wrapping-add-i64 buf (u32-to-i64 ps2.gp-service-off)) ps2.gp-service-len "Echo"
+        && dma-eq-str (wrapping-add-i64 buf (u32-to-i64 ps2.gp-method-off)) ps2.gp-method-len "Ping") in
+
+    let pb1 = grpc-parse-path-dma buf (copy-str "no-leading-slash/M" buf) in
+    let pb2 = grpc-parse-path-dma buf (copy-str "/a/b/c" buf) in
+    let pb3 = grpc-parse-path-dma buf (copy-str "/Svc/" buf) in
+    let pb4 = grpc-parse-path-dma buf (copy-str "//Method" buf) in
+    let pb5 = grpc-parse-path-dma buf (copy-str "/.Svc/Method" buf) in
+    let ok-path = (
+      ok-p1 && ok-p2
+        && eq-u8 pb1.gp-valid 0 && eq-u8 pb2.gp-valid 0
+        && eq-u8 pb3.gp-valid 0 && eq-u8 pb4.gp-valid 0 && eq-u8 pb5.gp-valid 0) in
+
+    let _ = engine-dma-free dma 32768 in
+    if not ok-statuses then 10
+    else if not ok-headroom then 11
+    else if not ok-framing then 12
+    else if not ok-timeout then 13
+    else if not ok-msg then 14
+    else if not ok-ct then 15
+    else if not ok-path then 16
+    else 0

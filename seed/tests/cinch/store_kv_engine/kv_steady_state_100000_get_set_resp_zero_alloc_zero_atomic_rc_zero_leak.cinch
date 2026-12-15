@@ -1,0 +1,69 @@
+
+import data/bool
+import data/bytes
+import data/machine
+import data/nat
+import data/option
+import data/string
+import engine/types
+import prim/atomic
+import store/kv/engine
+import store/kv/resp
+import store/kv/server
+
+copy-str-dma: String -> I64 -> [MVar] U32
+copy-str-dma s dst =
+  let b = string-to-bytes s in
+  let n = bytes-len b in
+  let _ = copy-bytes-dma b 0 dst n in
+  wrapping-i64-to-u32 (nat-to-i64 n)
+
+copy-bytes-dma: Bytes -> Nat -> I64 -> Nat -> [MVar] Unit
+copy-bytes-dma b i dst n =
+  if i >= n then ()
+  else if i < bytes-len b then
+    let _ = raw-store-u8 (wrapping-add-i64 dst (nat-to-i64 i)) (bytes-get-u8 b i) in
+    copy-bytes-dma b (i + 1) dst n
+  else ()
+
+-- Execute 50,000 pipelined (SET + GET) pairs = 100,000 RESP commands end-to-end
+-- through SIMD RESP parse -> KvShard SwissTable + DMA arena -> coalesced RESP encode!
+hot-loop: KvShard -> I64 -> U32 -> I64 -> I64 -> I64 -> U32 -> U64 -> [MVar] U64
+hot-loop sh rx rx-len tx cmds args rem ok-cmds =
+  if eq-u32 rem 0 then ok-cmds
+  else
+    let res = kv-server-handle-conn-dma sh rx rx-len tx 4096 cmds args 2 1000 in
+    if eq-u32 res.kcr-cmds-handled 2 && eq-u32 res.kcr-tx-written 16 then
+      hot-loop sh rx rx-len tx cmds args (wrapping-sub-u32 rem 1) (wrapping-add-u64 ok-cmds 2)
+    else ok-cmds
+
+main: [IO, MVar] Int
+main =
+  let dma = engine-dma-alloc 16384 4096 in
+  if eq-u64 dma 0 then 90
+  else
+    let base = wrapping-u64-to-i64 dma in
+    let rx = base in
+    let tx = wrapping-add-i64 base 4096 in
+    let cmds = wrapping-add-i64 base 8192 in
+    let args = wrapping-add-i64 base 10240 in
+    -- 2-command pipelined batch: SET k001 val01 (+OK\r\n = 5B) + GET k001 ($5\r\nval01\r\n = 11B) = 16B TX
+    let wire = "*3\r\n$3\r\nSET\r\n$4\r\nk001\r\n$5\r\nval01\r\n*2\r\n$3\r\nGET\r\n$4\r\nk001\r\n" in
+    let rx-len = copy-str-dma wire rx in
+    case kv-shard-new (core-id 0) 256 65536 64 1000 of
+      None ->
+        let _f = engine-dma-free dma 16384 in 91
+      Some sh ->
+        -- Warm up key once before resetting counters
+        let _warm = kv-server-handle-conn-dma sh rx rx-len tx 4096 cmds args 2 1000 in
+        -- Reset thread allocation & atomic RC counters immediately before 100,000-op hot loop!
+        let _rst = engine-thread-counters-reset () in
+        let handled = hot-loop sh rx rx-len tx cmds args 50000 0 in
+        let allocs = engine-thread-alloc-count () in
+        let atomic-rcs = engine-thread-atomic-rc-count () in
+        let _ds = kv-shard-destroy sh in
+        let _f = engine-dma-free dma 16384 in
+        if ne-u64 handled 100000 then 1
+        else if ne-u64 allocs 0 then 2
+        else if ne-u64 atomic-rcs 0 then 3
+        else 0

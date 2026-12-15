@@ -192,12 +192,7 @@ fn usize_width_and_emission_key_on_the_target() {
 /// program at compile time.
 #[test]
 fn eval_is_profile_gated_and_recorded_as_an_assumption() {
-    let src = r#"
-run: Nat
-run = eval [| 40 + 2 |]
-main: Int
-main = if run == 42 then 0 else 1
-"#;
+    let src = common::cinch_corpus::source("wasm", "eval_is_profile_gated_and_recorded_as_an_assumption");
     let mut no_eval = TargetProfile::native();
     no_eval.allow_eval = false;
     let err = check_sources_profile(src, "<test>", &no_eval)
@@ -228,10 +223,7 @@ main = if run == 42 then 0 else 1
 fn missing_required_capabilities_are_rejected_at_admission() {
     let mut needing = TargetProfile::wasm32(ArtifactProfile::CoreWasm);
     needing.required.push("wasm.simd".to_string());
-    let src = r#"
-main: Int
-main = 0
-"#;
+    let src = common::cinch_corpus::source("wasm", "missing_required_capabilities_are_rejected_at_admission");
     let program = cinch::driver::check_sources_profile(src, "<test>", &needing)
         .expect("checking needs no admission");
     let err = cinch::driver::admit_artifact(&needing, &program, &[])
@@ -252,13 +244,7 @@ main = 0
 /// the quote is typed by construction and its value is the program's.
 #[test]
 fn eval_of_a_typed_quote_runs_end_to_end() {
-    let src = r#"
-run: Nat
-run = eval [| 40 + 2 |]
-
-main: Int
-main = if run == 42 then 0 else 1
-"#;
+    let src = common::cinch_corpus::source("wasm", "eval_of_a_typed_quote_runs_end_to_end");
     let code = run_source(src).expect("the program compiles");
     assert_eq!(code, 0, "eval [| 40 + 2 |] evaluates to 42");
 }
@@ -276,23 +262,7 @@ fn the_canonical_glue_emits_the_codec_marshalling() {
     let dir = std::env::temp_dir().join(format!("cinch-glue-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("temp dir");
     std::fs::write(dir.join("codec.wit"), CODEC_WIT).expect("write codec.wit");
-    let src = r#"
-module Decoder
-  #[diverges]
-  decode: forall region. Ref region Bytes -> U32 -> [Foreign Component] Result DecodeError Bytes
-  decode input limit = Raw.decode input limit
-
-module GlueProbe
-  #[diverges]
-  wrap: forall region. Ref region Bytes -> U32 -> [Foreign Component] Result BoundaryError Bytes
-  wrap input limit =
-    case Raw.decode input limit of
-      Err e -> Err (ForeignError e)
-      Ok bytes -> Ok bytes
-
-  main: Int
-  main = 0
-"#;
+    let src = common::cinch_corpus::source("wasm", "the_canonical_glue_emits_the_codec_marshalling");
     let path = dir.join("client.cinch");
     std::fs::write(&path, src).expect("write client.cinch");
     let wasm = TargetProfile::wasm32(ArtifactProfile::WasiComponent);
@@ -345,14 +315,7 @@ module GlueProbe
 /// the same loader choice.
 #[test]
 fn variant_packaging_selects_before_instantiation_and_round_trips() {
-    let src = r#"
-step: Nat -> Nat
-step n = n + 1
-twice: Nat -> Nat
-twice n = step (step n)
-main: Int
-main = if twice 40 == 42 then 0 else 1
-"#;
+    let src = common::cinch_corpus::source("wasm", "variant_packaging_selects_before_instantiation_and_round_trips");
     let mut specialized = TargetProfile::wasm32(ArtifactProfile::WasiComponent);
     specialized.required.push("wasm.simd".to_string());
     specialized.features.push("wasm.simd".to_string());
@@ -392,12 +355,7 @@ main = if twice 40 == 42 then 0 else 1
 /// code (supercompilation and JIT specification section 6).
 #[test]
 fn the_packaged_variants_round_trip_through_the_variant_machinery() {
-    let src = r#"
-step: Nat -> Nat
-step n = n + 1
-main: Int
-main = if step 41 == 42 then 0 else 1
-"#;
+    let src = common::cinch_corpus::source("wasm", "the_packaged_variants_round_trip_through_the_variant_machinery");
     let mut specialized = TargetProfile::wasm32(ArtifactProfile::WasiComponent);
     specialized.required.push("wasm.simd".to_string());
     specialized.features.push("wasm.simd".to_string());
@@ -457,17 +415,7 @@ fn the_manifest_records_the_wasm_feature_profile_and_adapters() {
     let dir = std::env::temp_dir().join(format!("cinch-manifest-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("temp dir");
     std::fs::write(dir.join("codec.wit"), CODEC_WIT).expect("write codec.wit");
-    let src = r#"
-#[diverges]
-wrap: forall region. Ref region Bytes -> U32 -> [Foreign Component] Result BoundaryError Bytes
-wrap input limit =
-  case Raw.decode input limit of
-    Err e -> Err (ForeignError e)
-    Ok bytes -> Ok bytes
-
-main: Int
-main = 0
-"#;
+    let src = common::cinch_corpus::source("wasm", "the_manifest_records_the_wasm_feature_profile_and_adapters");
     let path = dir.join("client.cinch");
     std::fs::write(&path, src).expect("write client.cinch");
     let wasm = TargetProfile::wasm32(ArtifactProfile::WasiComponent);
@@ -510,15 +458,7 @@ main = 0
 /// half the linker can fill.
 #[test]
 fn static_blocks_and_size_typed_calls_follow_the_pointer_width() {
-    let src = r#"
-import data/list
-double: Int -> Int
-double x = x * 2
-n: Int
-n = length (map double (replicate 2 5))
-main: Int
-main = if n == 2 then 0 else 1
-"#;
+    let src = common::cinch_corpus::source("wasm", "static_blocks_and_size_typed_calls_follow_the_pointer_width");
     let ir = common::source_frontend::emit_ir_profile(
         src,
         &TargetProfile::wasm32(ArtifactProfile::CoreWasm),
@@ -560,17 +500,7 @@ main = if n == 2 then 0 else 1
 /// calls `__wasm_call_ctors` enables counting twice, which is idempotent.
 #[test]
 fn the_wasm_entry_enables_reclamation_itself() {
-    let src = r#"
-import data/list
-add-k: Int -> Int -> Int
-add-k k x = x + k
-shifted: Int -> Int
-shifted = add-k 3
-n: Int
-n = length (map shifted (replicate 2 5))
-main: Int
-main = if n == 2 then 0 else 1
-"#;
+    let src = common::cinch_corpus::source("wasm", "the_wasm_entry_enables_reclamation_itself");
     let ir = common::source_frontend::emit_ir_profile(
         src,
         &TargetProfile::wasm32(ArtifactProfile::CoreWasm),

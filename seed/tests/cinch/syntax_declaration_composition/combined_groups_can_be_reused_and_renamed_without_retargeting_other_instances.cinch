@@ -1,0 +1,18 @@
+stage family: Declarations
+stage family =
+  let context = quoteDecls where { data Destination where { Destination: Int -> Destination } } in
+  let template = quoteDecls where {
+    data Placeholder
+      | Placeholder: Int -> Placeholder
+    unwrap: Placeholder -> Int;
+    unwrap value = case value of { Placeholder amount -> amount } } in
+  Syntax.appendDeclarations context
+    (Syntax.linkDeclarations (sym-to-name 'Placeholder) (sym-to-name 'Destination) context template)
+generate do
+  let base = family
+  emit (Syntax.renameDeclarations (sym-to-name 'unwrap) (sym-to-name 'readFirst)
+    (Syntax.renameDeclarations (sym-to-name 'Destination) (sym-to-name 'First) base))
+  emit (Syntax.renameDeclarations (sym-to-name 'unwrap) (sym-to-name 'readSecond)
+    (Syntax.renameDeclarations (sym-to-name 'Destination) (sym-to-name 'Second) base))
+main: Int
+main = readFirst (First 20) + readSecond (Second 22)

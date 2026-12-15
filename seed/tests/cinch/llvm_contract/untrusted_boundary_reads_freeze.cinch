@@ -1,0 +1,20 @@
+
+#[repr(C)]
+data Pp = {
+  p: RawPtr U8,
+
+}
+#[diverges]
+foreign import ccall "fix_null" nullPtr: () -> [Foreign Fix] RawPtr U8
+
+takePp: Pp -> I64
+takePp r = case r.p of
+  _ -> 1
+
+foreign export ccall "fix_take_pp" takePp: Pp -> I64
+
+idU8: U8 -> U8
+idU8 x = x
+
+main: Int
+main = 0

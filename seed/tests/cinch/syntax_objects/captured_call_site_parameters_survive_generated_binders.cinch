@@ -1,0 +1,6 @@
+macro wrap: Syntax -> Code Int
+macro wrap arg = [| let helper = 2 in $(arg) + helper |]
+call: Int -> Int
+call helper = wrap!(helper)
+main: Int
+main = call 40

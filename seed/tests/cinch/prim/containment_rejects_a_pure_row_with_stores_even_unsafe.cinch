@@ -1,0 +1,9 @@
+
+prim writes: U32 -> U32
+  unsafe llvm {
+    store i32 %0, ptr %1
+    ret i32 %0
+  }
+
+main: Int
+main = 0

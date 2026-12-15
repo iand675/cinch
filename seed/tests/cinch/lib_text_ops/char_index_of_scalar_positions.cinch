@@ -1,0 +1,23 @@
+  c1: Int
+  c1 = if index-is (string-char-index-of 'h' "hello") 0 then 0 else 1
+
+  c2: Int
+  c2 = if index-is (string-char-index-of 'l' "hello") 2 then 0 else 2
+
+  c3: Int
+  c3 = if index-is (string-char-index-of 'o' "hello") 4 then 0 else 4
+
+  c4: Int
+  c4 = if index-none (string-char-index-of 'z' "hello") then 0 else 8
+
+  c5: Int
+  c5 = if index-none (string-char-index-of 'x' "") then 0 else 16
+
+  c6: Int
+  c6 = if index-is (string-char-index-of 'x' "\u{e9}x") 1 then 0 else 32
+
+  c7: Int
+  c7 = if index-is (string-char-index-of '\u{e9}' "\u{e9}x") 0 then 0 else 64
+
+  main: Int
+  main = c1 + c2 + c3 + c4 + c5 + c6 + c7

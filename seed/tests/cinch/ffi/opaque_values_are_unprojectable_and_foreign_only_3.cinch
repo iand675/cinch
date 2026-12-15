@@ -1,0 +1,4 @@
+
+opaque type H: Type
+f: H -> I32
+f x = x.field

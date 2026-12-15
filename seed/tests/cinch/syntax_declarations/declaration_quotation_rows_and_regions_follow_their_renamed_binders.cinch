@@ -1,0 +1,6 @@
+generate do
+  emit (quoteDecls where
+    invoke: forall e. ( [..e] Int) -> [..e] Int
+    invoke action = action ())
+main: Int
+main = invoke (\unit -> 42)

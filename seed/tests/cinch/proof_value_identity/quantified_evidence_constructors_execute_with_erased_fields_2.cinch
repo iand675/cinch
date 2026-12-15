@@ -1,0 +1,6 @@
+reject: forall (p: Prop). (h: Not p) -> Dec p
+reject h = No h
+main: Int
+main = case decide (2 < 1) of
+  Yes _ -> 2
+  No h -> case reject h of Yes _ -> 1; No _ -> 0

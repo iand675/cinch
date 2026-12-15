@@ -1,0 +1,11 @@
+
+effect Poke
+  poke: [Poke] Int
+
+fired: [Poke] Int
+fired = poke
+
+main: Int
+main = handle fired with Poke
+  return x -> x
+  poke resume k -> k 1 + 1

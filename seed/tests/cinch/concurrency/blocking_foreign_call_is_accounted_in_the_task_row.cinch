@@ -1,0 +1,14 @@
+
+foreign import ccall "fix_block_inc" blockingInc: I64 -> [IO, Blocking] I64
+
+#[diverges]
+work: forall r. [Async r, IO, Blocking, Cancel r] Result LoadError I64
+work = withScope $ \s -> do
+  h <- spawn s (\() -> Ok (blockingInc 41))
+  joinAllOrCancel s h
+
+#[diverges]
+main: [Async r, IO, Blocking, Cancel r] Int
+main = case work () of
+  Ok n -> if n == 42 then 0 else 1
+  Err e -> 2

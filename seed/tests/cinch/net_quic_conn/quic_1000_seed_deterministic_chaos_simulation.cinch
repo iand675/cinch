@@ -1,0 +1,187 @@
+
+import data/bool
+import data/bytes
+import data/machine
+import data/nat
+import data/option
+import data/result
+import text/show
+import engine/types
+import engine/sim
+import engine/sim/faults
+import net/quic/types
+import net/quic/stream
+import net/quic/conn
+import net/quic/endpoint
+import prim/atomic
+
+fill-seed-pat: I64 -> U32 -> U32 -> U8 -> [MVar] Unit
+fill-seed-pat addr i n seed =
+  if ge-u32 i n then ()
+  else
+    let v = wrapping-add-u8 (wrapping-mul-u8 (wrapping-u32-to-u8 i) 53) seed in
+    let _ = raw-store-u8 (wrapping-add-i64 addr (u32-to-i64 i)) v in
+    fill-seed-pat addr (wrapping-add-u32 i 1) n seed
+
+verify-seed-pat: I64 -> U32 -> U32 -> U8 -> [MVar] Bool
+verify-seed-pat addr i n seed =
+  if ge-u32 i n then True
+  else
+    let got = raw-load-u8 (wrapping-add-i64 addr (u32-to-i64 i)) in
+    let exp = wrapping-add-u8 (wrapping-mul-u8 (wrapping-u32-to-u8 i) 53) seed in
+    if eq-u8 got exp then verify-seed-pat addr (wrapping-add-u32 i 1) n seed
+    else False
+
+chaos-faults: SimFaultConfig
+chaos-faults = SimFaultConfig {
+  udp-drop-ppm = 50000,
+  udp-dup-ppm = 50000,
+  udp-reorder-ppm = 100000,
+  udp-corrupt-ppm = 0,
+  udp-min-delay-ns = 1000000,
+  udp-max-delay-ns = 5000000,
+  tcp-partial-io-ppm = 0,
+  tcp-rst-ppm = 0,
+  disk-write-delay-ns = 0,
+  disk-torn-sector-ppm = 0,
+  disk-bitflip-ppm = 0,
+  partition-mask = 0
+}
+
+-- Step loop for one chaos seed: handshake -> write 4096B stream -> mid-transfer NAT rebind -> verify exact delivery & migration.
+chaos-tick-loop: forall (r: Region). SimWorld r -> Fd -> Fd -> QuicEndpoint -> QuicEndpoint -> U32 -> I64 -> I64 -> I64 -> U8 -> U8 -> U32 -> U32 -> U32 -> [IO, IO r, Mut r, MVar] Int
+chaos-tick-loop w cfd sfd cep sep cslot scratch tx-data rx-data sent-done migrated srv-rx-off ticks seed =
+  if eq-u32 ticks 0 then
+    let cli = quic-endpoint-conn-at cep cslot in
+    let srv-act = quic-endpoint-active-count sep in
+    let srv = if gt-u32 srv-act 0 then quic-endpoint-conn-at sep 0 else quic-conn-empty () in
+    let line = string-concat "FAIL seed=" (string-concat (show (u32-to-nat seed))
+      (string-concat " now-ms=" (string-concat (show (u32-to-nat (wrapping-u64-to-u32 (div-u64 (sim-world-now-ns w) 1000000))))
+      (string-concat " cli-st=" (string-concat (show (u8-to-nat (quic-conn-state cli)))
+      (string-concat " cli-tx=" (string-concat (show (u32-to-nat (wrapping-u64-to-u32 (quic-conn-pkts-tx cli))))
+      (string-concat " cli-rx=" (string-concat (show (u32-to-nat (wrapping-u64-to-u32 (quic-conn-pkts-rx cli))))
+      (string-concat " srv-st=" (string-concat (if gt-u32 srv-act 0 then show (u8-to-nat (quic-conn-state srv)) else "none")
+      (string-concat " srv-tx=" (string-concat (if gt-u32 srv-act 0 then show (u32-to-nat (wrapping-u64-to-u32 (quic-conn-pkts-tx srv))) else "0")
+      (string-concat " srv-rx=" (string-concat (if gt-u32 srv-act 0 then show (u32-to-nat (wrapping-u64-to-u32 (quic-conn-pkts-rx srv))) else "0")
+      (string-concat " rx-off=" (string-concat (show (u32-to-nat srv-rx-off)) "\n"))))))))))))))))) in
+    let _p = (ioWrite (string-to-bytes line)) in
+    if not (quic-conn-is-established cli) then 213
+    else if eq-u32 srv-act 0 then 216
+    else if lt-u32 srv-rx-off 4096 then 217
+    else
+      let srv = quic-endpoint-conn-at sep 0 in
+      let sslot = quic-conn-stream-find srv (StreamId 0) in
+      if eq-u32 sslot stream-slot-none || not (quic-conn-stream-fin-reached srv sslot) then 218
+      else if eq-u64 (quic-conn-migration-count srv) 0 then 219
+      else 220
+  else
+    let _st1 = quic-endpoint-step w cfd cep scratch 16 in
+    let _st2 = quic-endpoint-step w sfd sep (wrapping-add-i64 scratch 8192) 16 in
+    let cli = quic-endpoint-conn-at cep cslot in
+    let next-sent = (if eq-u8 sent-done 0 && quic-conn-is-established cli then
+      let st = quic-conn-open-stream cli 0 in
+      let _wr = quic-conn-stream-write cli st tx-data 4096 1 in
+      (1: U8)
+    else sent-done) in
+    -- Trigger mid-transfer NAT port rebinding once stream is sent and >= 1 KiB received (or halfway through ticks)
+    let next-mig = (if eq-u8 migrated 0 && ne-u8 next-sent 0 && (ge-u32 srv-rx-off 1024 || le-u32 ticks 400) then
+      let new-port = wrapping-add-u16 20000 (wrapping-u32-to-u16 (bit-and-u32 seed 8191)) in
+      let _rb = sim-udp-nat-rebind w cfd new-port in
+      (1: U8)
+    else migrated) in
+    -- Read any newly reassembled stream bytes on server
+    let srv-active = quic-endpoint-active-count sep in
+    let next-rx-off = (if gt-u32 srv-active 0 then
+      let srv = quic-endpoint-conn-at sep 0 in
+      let sslot = quic-conn-stream-find srv (StreamId 0) in
+      if ne-u32 sslot stream-slot-none then
+        let rem = saturating-sub-u32 4096 srv-rx-off in
+        if gt-u32 rem 0 then
+          let got = quic-conn-stream-read srv sslot (wrapping-add-i64 rx-data (u32-to-i64 srv-rx-off)) rem in
+          wrapping-add-u32 srv-rx-off got
+        else srv-rx-off
+      else srv-rx-off
+    else srv-rx-off) in
+    -- Check completion: all 4096 bytes + FIN delivered AND NAT migration validated!
+    let done = (if gt-u32 srv-active 0 && eq-u32 next-rx-off 4096 && ne-u8 next-mig 0 then
+      let srv = quic-endpoint-conn-at sep 0 in
+      let sslot = quic-conn-stream-find srv (StreamId 0) in
+      ne-u32 sslot stream-slot-none && quic-conn-stream-fin-reached srv sslot && ge-u64 (quic-conn-migration-count srv) 1
+    else False) in
+    if done then 0
+    else
+      -- If stream already delivered after NAT rebind but migration still waiting for a packet from new port, nudge with a small DATAGRAM
+      let _nudge = (if ne-u8 next-mig 0 && eq-u32 next-rx-off 4096 && eq-u32 (bit-and-u32 ticks 3) 0 then
+        let _d = quic-conn-send-datagram cli tx-data 8 in
+        ()
+      else ()) in
+      -- Advance virtual simulation clock: 15ms step when packets are active, or bounded jump toward earliest RFC 9002 timer when quiescent
+      let step-ns = (if eq-u32 _st1 0 && eq-u32 _st2 0 && eq-u64 (sim-world-pending-events w) 0 then
+        if ne-u8 next-mig 0 && eq-u32 next-rx-off 4096 then (50000000: U64)
+        else
+          let now = sim-world-now-ns w in
+          let t-cli = quic-conn-next-timeout-ns cli in
+          let t-srv = if gt-u32 srv-active 0 then quic-conn-next-timeout-ns (quic-endpoint-conn-at sep 0) else 0 in
+          let tgt-ns = (if eq-u64 t-cli 0 then t-srv
+            else if eq-u64 t-srv 0 then t-cli
+            else if lt-u64 t-cli t-srv then t-cli else t-srv) in
+          let diff = if gt-u64 tgt-ns now then saturating-sub-u64 tgt-ns now else (15000000: U64) in
+          if gt-u64 diff 500000000 then (500000000: U64) else diff
+      else (15000000: U64)) in
+      let _adv = sim-world-run-for w step-ns in
+      chaos-tick-loop w cfd sfd cep sep cslot scratch tx-data rx-data next-sent next-mig next-rx-off (wrapping-sub-u32 ticks 1) seed
+
+run-one-chaos-seed: forall (r: Region). U32 -> I64 -> [IO, IO r, Mut r, MVar] Int
+run-one-chaos-seed seed dma =
+  let scratch = dma in
+  let tx-data = wrapping-add-i64 dma 16384 in
+  let rx-data = wrapping-add-i64 dma 24576 in
+  let s8 = wrapping-u32-to-u8 (wrapping-add-u32 seed 17) in
+  let _fp = fill-seed-pat tx-data 0 4096 s8 in
+  let seed64 = u32-to-u64 seed in
+  let w = sim-world-new (wrapping-mul-u64 seed64 0x9e3779b97f4a7c15) chaos-faults in
+  case sim-udp-bind w 1 10000 of
+    Err _ -> 103
+    Ok cfd -> case sim-udp-bind w 2 4433 of
+      Err _ ->
+        let _fc = sim-udp-close w cfd in
+        103
+      Ok sfd ->
+        let cep = quic-endpoint-new (core-id 0) 4 1200 seed64 0x1234 in
+        let sep = quic-endpoint-new (core-id 1) 4 1200 (wrapping-add-u64 seed64 1) 0x5678 in
+        if not (quic-endpoint-is-valid cep) || not (quic-endpoint-is-valid sep) then
+          let _dc = quic-endpoint-destroy cep in
+          let _ds = quic-endpoint-destroy sep in
+          let _fc = sim-udp-close w cfd in
+          let _fs = sim-udp-close w sfd in
+          102
+        else
+          let srv-addr = u32-to-u64 (sim-udp-addr-pack (sim-udp-addr-make 2 4433)) in
+          let cslot = quic-endpoint-connect cep srv-addr 0 (wrapping-add-u64 seed64 99) in
+          let rc = (if eq-u32 cslot ep-slot-none then 101
+            else chaos-tick-loop w cfd sfd cep sep cslot scratch tx-data rx-data 0 0 0 600 seed) in
+          let ok-bytes = if rc == 0 then verify-seed-pat rx-data 0 4096 s8 else False in
+          let _dc = quic-endpoint-destroy cep in
+          let _ds = quic-endpoint-destroy sep in
+          let _fc = sim-udp-close w cfd in
+          let _fs = sim-udp-close w sfd in
+          if rc /= 0 then rc
+          else if not ok-bytes then 201
+          else 0
+
+run-all-seeds: forall (r: Region). U32 -> U32 -> I64 -> [IO, IO r, Mut r, MVar] Int
+run-all-seeds cur total dma =
+  if gt-u32 cur total then 0
+  else
+    let rc = run-one-chaos-seed cur dma in
+    if rc /= 0 then rc
+    else run-all-seeds (wrapping-add-u32 cur 1) total dma
+
+main: forall (r: Region). [IO, IO r, Mut r, MVar] Int
+main =
+  let dma = engine-dma-alloc 32768 4096 in
+  if eq-u64 dma 0 then 99
+  else
+    let rc = run-all-seeds 1 1000 (wrapping-u64-to-i64 dma) in
+    let _ = engine-dma-free dma 32768 in
+    rc

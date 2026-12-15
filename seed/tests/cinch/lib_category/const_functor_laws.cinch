@@ -1,0 +1,10 @@
+main: Int
+main =
+  let c = (Const 11: Const Int Int) in
+  if const-functor-identity c then
+    if const-functor-composition (\x -> x * 2) (\x -> x + 1) c then
+      if const-constant (\x -> x + 1) (\x -> x * 3) c then
+        if const-functor-identity (Const 'q': Const Char Int) then 0 else 4
+      else 3
+    else 2
+  else 1

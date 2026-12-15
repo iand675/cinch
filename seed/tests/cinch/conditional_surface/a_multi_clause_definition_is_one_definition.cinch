@@ -1,0 +1,9 @@
+
+
+word: Bool -> I64
+word True = 1
+word False = 2
+word flag = 3
+
+main: [IO r] Int
+main = if eq-i64 (word False) 2 then 0 else 1

@@ -64,15 +64,9 @@ fn at(level: u8) -> DriverOptions {
 
 /// A continuation-passing sum: every continuation tail-calls the one it
 /// captured, through an unknown closure.
-const SUM_K: &str = r#"build: I64 -> List I64 -> List I64
-build n acc = if n == 0 then acc else build (wrapping-sub-i64 n 1) (Cons 1 acc)
-sum-k: List I64 -> (I64 -> I64) -> I64
-sum-k xs k = case xs of
-  Nil -> k 0
-  Cons x rest -> sum-k rest (\s -> k (wrapping-add-i64 s x))
-main: Int
-main = int-from-i64 (sum-k (build 2000000 Nil) (\s -> s)) - 1999958
-"#;
+fn sum_k_src() -> &'static str {
+    common::cinch_corpus::source("cps", "sum_k")
+}
 
 #[test]
 fn an_unknown_tail_call_is_guaranteed_without_llvm_optimisation() {
@@ -80,8 +74,8 @@ fn an_unknown_tail_call_is_guaranteed_without_llvm_optimisation() {
     // `k (s + x)` keeps a native frame, and an unoptimised build exhausts
     // the stack long before the end. With the rule, `-O0` runs in constant
     // stack.
-    build_and_run("cps-tail-o0", SUM_K, &at(0));
-    let text = ir("cps-tail-ir", SUM_K, &DriverOptions::default());
+    build_and_run("cps-tail-o0", sum_k_src(), &at(0));
+    let text = ir("cps-tail-ir", sum_k_src(), &DriverOptions::default());
     assert!(text.contains("musttail call tailcc"), "the unknown tail call is a musttail call");
     assert!(
         text.contains("prefix <{ i64, i64 }>"),
@@ -92,15 +86,7 @@ fn an_unknown_tail_call_is_guaranteed_without_llvm_optimisation() {
 
 #[test]
 fn a_tail_only_local_continuation_becomes_a_join_point() {
-    let source = r#"classify: I64 -> I64 -> I64
-classify n m =
-  let k = \s -> wrapping-add-i64 (wrapping-mul-i64 s 3) m in
-  if n == 0 then k 1 else if n == 1 then k 2 else k n
-go: I64 -> I64 -> I64
-go i acc = if i == 0 then acc else go (wrapping-sub-i64 i 1) (wrapping-add-i64 acc (classify (if i > 50 then 0 else if i > 20 then 1 else 2) 3))
-main: Int
-main = int-from-i64 (wrapping-sub-i64 (go 100 0) 708)
-"#;
+    let source = common::cinch_corpus::source("cps", "a_tail_only_local_continuation_becomes_a_join_point");
     build_and_run("cps-contify", source, &at(2));
     let text = ir("cps-contify-ir", source, &DriverOptions::default());
     assert!(!text.contains("Main.classify.lam"), "the continuation is a join point, not a closure");
@@ -116,19 +102,7 @@ fn a_contified_continuation_passes_its_counted_captures() {
     // capture must travel as a join argument: reference counting runs after
     // the simplifier and reads a join body's free locals as borrowed, so a
     // free `s` was released before the jump that needed it.
-    let source = r#"opt-then: forall a b. Option a -> (a -> Option b) -> Option b
-opt-then o k = case o of
-  None -> None
-  Some v -> k v
-names: Nat -> List String
-names n = Cons "alpha" (Cons (nat-to-string n) (Cons "gamma" Nil))
-doubled-second: List String -> Option String
-doubled-second xs = opt-then (tail xs) (\t -> opt-then (head t) (\s -> opt-then (string-char-at s 0) (\c -> Some (string-concat s s))))
-main: Int
-main = case doubled-second (names 21) of
-  None -> 1
-  Some s -> if string-compare s "2121" == 0 then 42 else 2
-"#;
+    let source = common::cinch_corpus::source("cps", "a_contified_continuation_passes_its_counted_captures");
     for level in [0, 2] {
         build_and_run(&format!("cps-contify-capture-o{level}"), source, &at(level));
     }
@@ -140,39 +114,13 @@ fn contifying_a_recursive_continuation_terminates() {
     // a copy exposes the same closure beneath it once the callee unfolds,
     // so the rule must not re-enter its own copy: without the guard the
     // simplifier recursed until the compiler's stack overflowed.
-    let source = r#"and-then: forall e a b. Result e a -> (a -> Result e b) -> Result e b
-and-then r k = case r of
-  Err e -> Err e
-  Ok v -> k v
-digit: Nat -> Result String Nat
-digit k = if k < 10 then Ok k else Err "bad"
-digits: List Nat -> Result String (List Nat)
-digits xs = case xs of
-  Nil -> Ok Nil
-  Cons h t -> and-then (digit h) (\d -> and-then (digits t) (\ds -> Ok (Cons d ds)))
-total: List Nat -> Nat
-total xs = case xs of
-  Nil -> 0
-  Cons h t -> h + total t
-main: Int
-main = case digits (Cons 1 (Cons 2 (Cons 4 Nil))) of
-  Err e -> 1
-  Ok v -> if total v == 7 then 42 else 2
-"#;
+    let source = common::cinch_corpus::source("cps", "contifying_a_recursive_continuation_terminates");
     build_and_run("cps-contify-recursive", source, &at(2));
 }
 
 #[test]
 fn a_rank_two_continuation_folds() {
-    let source = r#"data Cont a
-  | Cont: (forall r. (a -> r) -> r) -> Cont a
-pure-c: I64 -> Cont I64
-pure-c x = Cont (\k -> k x)
-run: Cont I64 -> I64
-run c = case c of Cont f -> f (\v -> wrapping-add-i64 v 1)
-main: Int
-main = int-from-i64 (run (pure-c 41))
-"#;
+    let source = common::cinch_corpus::source("cps", "a_rank_two_continuation_folds");
     build_and_run("cps-cont", source, &at(2));
     let text = ir("cps-cont-ir", source, &DriverOptions::default());
     for unit in program_units(&text) {
@@ -182,28 +130,21 @@ main = int-from-i64 (run (pure-c 41))
 
 /// A record of functions threaded unchanged down a loop: the
 /// instrumentation idiom.
-const HOOKS_LOOP: &str = r#"data Hooks
-  | Hooks: (I64 -> I64) -> (I64 -> I64) -> Hooks
-default-hooks: Hooks
-default-hooks = Hooks (\x -> wrapping-add-i64 x 1) (\x -> x)
-run: Hooks -> I64 -> I64 -> I64
-run h i acc = if i == 0 then acc else case h of
-  Hooks before after -> run h (wrapping-sub-i64 i 1) (after (before acc))
-main: Int
-main = int-from-i64 (wrapping-sub-i64 (run default-hooks 1000 42) 1000)
-"#;
+fn hooks_loop_src() -> &'static str {
+    common::cinch_corpus::source("cps", "hooks_loop")
+}
 
 #[test]
 fn a_record_of_functions_is_specialised_into_its_loop() {
-    build_and_run("cps-hooks", HOOKS_LOOP, &at(2));
-    let text = ir("cps-hooks-ir", HOOKS_LOOP, &DriverOptions::default());
+    build_and_run("cps-hooks", hooks_loop_src(), &at(2));
+    let text = ir("cps-hooks-ir", hooks_loop_src(), &DriverOptions::default());
     let run = text
         .split("\ndefine ")
         .find(|d| d.contains("@\"Main.run.sp0\"(") && d.contains('{'))
         .expect("the loop has a copy specialised to the static record");
     assert!(!run.contains("@__apply"), "the hooks are known in every iteration:\n{run}");
     assert!(!run.contains("tail.argv"), "no hook is called through a closure:\n{run}");
-    let off = ir("cps-hooks-off", HOOKS_LOOP, &DriverOptions { no_specialise_arguments: true, ..DriverOptions::default() });
+    let off = ir("cps-hooks-off", hooks_loop_src(), &DriverOptions { no_specialise_arguments: true, ..DriverOptions::default() });
     assert!(!off.contains("Main.run.sp"), "without the rule no copy is made");
 }
 
@@ -211,16 +152,7 @@ fn a_record_of_functions_is_specialised_into_its_loop() {
 fn a_record_built_at_the_call_site_is_specialised() {
     // The record is a constructor application over closures that capture a
     // local, not a static unit: the copy takes the captured word.
-    let source = r#"data Hooks
-  | Hooks: (I64 -> I64) -> (I64 -> I64) -> Hooks
-run: Hooks -> I64 -> I64 -> I64
-run h i acc = if i == 0 then acc else case h of
-  Hooks before after -> run h (wrapping-sub-i64 i 1) (after (before acc))
-start: I64 -> I64
-start d = run (Hooks (\x -> wrapping-add-i64 x d) (\x -> wrapping-sub-i64 x d)) 1000 42
-main: Int
-main = int-from-i64 (start 7)
-"#;
+    let source = common::cinch_corpus::source("cps", "a_record_built_at_the_call_site_is_specialised");
     build_and_run("cps-hooks-local", source, &at(2));
     let text = ir("cps-hooks-local-ir", source, &DriverOptions::default());
     assert!(text.contains("Main.run.sp"), "the call site's record shape has a copy");
@@ -232,22 +164,7 @@ fn a_consumed_continuation_takes_a_frame_slot() {
     // the closure each iteration builds over the counted `b` can live in
     // `go`'s frame: the callee's apply stub releases it. Specialisation and
     // inlining are off so the closure survives to the frame rule.
-    let source = r#"data Box
-  | Box: I64 -> Box
-with-twice: (I64 -> I64) -> I64 -> I64
-with-twice k x = wrapping-add-i64 (k (wrapping-add-i64 x x)) 1
--- A callee that calls its continuation in its own tail position: the
--- apply runs in the callee's replaced frame, and the closure sits in the
--- caller's, which is still live.
-with-tail: (I64 -> I64) -> I64 -> I64
-with-tail k x = k (wrapping-add-i64 x 1)
-go: Box -> I64 -> I64 -> I64
-go b i acc = if i == 0 then acc else
-  let t = with-tail (\y -> case b of Box n -> wrapping-sub-i64 y n) 0 in
-  go b (wrapping-sub-i64 i 1) (with-twice (\y -> case b of Box n -> wrapping-add-i64 (wrapping-add-i64 y acc) (wrapping-add-i64 n t)) 0)
-main: Int
-main = int-from-i64 (wrapping-add-i64 (go (Box 1) 10 0) 22)
-"#;
+    let source = common::cinch_corpus::source("cps", "a_consumed_continuation_takes_a_frame_slot");
     let isolated = DriverOptions { no_specialise_arguments: true, no_inline: true, ..DriverOptions::default() };
     for level in [0, 2] {
         build_and_run(&format!("cps-frame-o{level}"), source, &DriverOptions { opt_level: Some(level), ..isolated.clone() });

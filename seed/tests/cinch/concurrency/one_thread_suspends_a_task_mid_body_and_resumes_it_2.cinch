@@ -1,0 +1,29 @@
+
+foreign import ccall "fix_note" note: I64 -> [IO] I64
+foreign import ccall "fix_noted" noted: I64 -> [IO] I64
+foreign import ccall "cinch_stm_wait_begin" waitBegin: I64 -> [IO] I64
+foreign import ccall "cinch_stm_wait_park" waitPark: I64 -> [IO] I64
+foreign import ccall "cinch_stm_wake" wake: I64 -> [IO] I64
+
+waiter: [IO] Result LoadError I64
+waiter = case note 1 of
+  _ -> case waitBegin 4 of
+    _ -> case waitPark 0 of
+      _ -> Ok (note 3)
+
+waker: [IO] Result LoadError I64
+waker = case note 2 of
+  _ -> Ok (wake 4)
+
+#[diverges]
+work: forall r. [Async r, IO, Cancel r] Result LoadError (I64, I64)
+work = withScope $ \s -> do
+  a <- spawn s (\() -> waiter)
+  b <- spawn s (\() -> waker)
+  joinAllOrCancel s a b
+
+#[diverges]
+main: [Async r, IO, Cancel r] Int
+main = case work () of
+  Ok p -> if noted 0 == 123 then 0 else 1
+  Err e -> 2

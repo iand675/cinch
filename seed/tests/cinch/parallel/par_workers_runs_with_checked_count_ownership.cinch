@@ -1,0 +1,21 @@
+-- | Configure a freshly allocated count obtained from a runtime argument.
+import data/bytes
+import data/list
+import data/nat
+import data/result
+import data/string
+import effect/process (process-args)
+-- | Pass the actual counted natural through the checked participant bridge.
+configure: Nat -> Unit
+configure count = parWorkers count
+-- | Force runtime addition above the immediate range before resetting the budget.
+main: [IO r] Int
+main = case process-args () of
+  Err error -> 1
+  Ok arguments -> case arguments of
+    Cons input Nil ->
+      let count = bytes-len (string-to-bytes input) + 18446744073709551616 in
+      case configure count of
+        () -> case configure 1 of
+          () -> 0
+    other -> 2

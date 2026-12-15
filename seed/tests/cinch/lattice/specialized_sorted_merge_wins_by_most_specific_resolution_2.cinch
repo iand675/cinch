@@ -1,0 +1,11 @@
+
+  import algebra/semigroup
+  import data/sorted
+
+{{GENERIC_TRANSFER}}
+
+  combine: Sorted -> Sorted -> Sorted
+  combine a b = a <> b
+
+  main: Int
+  main = 0

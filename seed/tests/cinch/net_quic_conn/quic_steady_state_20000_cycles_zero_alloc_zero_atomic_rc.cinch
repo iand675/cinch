@@ -1,0 +1,136 @@
+
+import data/bool
+import data/machine
+import data/option
+import engine/types
+import net/quic/types
+import net/quic/stream
+import net/quic/conn
+import prim/atomic
+
+#[no-alloc]
+fill-chunk: I64 -> U32 -> U32 -> U8 -> [MVar] Unit
+fill-chunk addr i n seed =
+  if ge-u32 i n then ()
+  else
+    let _ = raw-store-u8 (wrapping-add-i64 addr (u32-to-i64 i)) (wrapping-add-u8 (wrapping-u32-to-u8 i) seed) in
+    fill-chunk addr (wrapping-add-u32 i 1) n seed
+
+#[no-alloc]
+check-chunk: I64 -> U32 -> U32 -> U8 -> [MVar] Bool
+check-chunk addr i n seed =
+  if ge-u32 i n then eq-u32 0 0
+  else
+    let got = raw-load-u8 (wrapping-add-i64 addr (u32-to-i64 i)) in
+    let exp = wrapping-add-u8 (wrapping-u32-to-u8 i) seed in
+    if eq-u8 got exp then check-chunk addr (wrapping-add-u32 i 1) n seed
+    else eq-u32 0 1
+
+pump-hs-dir: QuicConn -> QuicConn -> U64 -> I64 -> U64 -> U32 -> [IO, MVar] U32
+pump-hs-dir src dst src-addr buf now-ns lim =
+  if eq-u32 lim 0 then 0
+  else
+    let _s1 = if quic-conn-needs-crypto-step src then let _ = quic-conn-step-crypto src now-ns in () else () in
+    let p = quic-conn-poll-tx src buf 2048 now-ns in
+    if eq-u8 p.tx-ok 0 then 0
+    else
+      let _rx = quic-conn-on-datagram dst buf p.tx-len src-addr (wrapping-add-u64 now-ns 1000000) in
+      let _s2 = if quic-conn-needs-crypto-step dst then let _ = quic-conn-step-crypto dst (wrapping-add-u64 now-ns 1000000) in () else () in
+      wrapping-add-u32 1 (pump-hs-dir src dst src-addr buf (wrapping-add-u64 now-ns 100000) (wrapping-sub-u32 lim 1))
+
+complete-hs: QuicConn -> QuicConn -> U64 -> U64 -> I64 -> U64 -> U32 -> [IO, MVar] U64
+complete-hs cli srv cli-addr srv-addr buf now-ns rounds =
+  if eq-u32 rounds 0 then now-ns
+  else if quic-conn-is-established cli && quic-conn-is-established srv && quic-conn-handshake-confirmed cli && quic-conn-handshake-confirmed srv then now-ns
+  else
+    let _a = pump-hs-dir cli srv cli-addr buf now-ns 8 in
+    let t1 = wrapping-add-u64 now-ns 5000000 in
+    let _b = pump-hs-dir srv cli srv-addr buf t1 8 in
+    complete-hs cli srv cli-addr srv-addr buf (wrapping-add-u64 t1 5000000) (wrapping-sub-u32 rounds 1)
+
+-- Steady-state #[no-alloc] hot loop (kept to 7 scalar/handle args for O(1) stack tailcc).
+-- Each cycle: client writes 256B -> poll-tx -> server on-datagram -> server stream-read ->
+-- verify bytes -> server poll-tx (ACK + MAX_DATA/MAX_STREAM_DATA) -> client on-datagram.
+#[no-alloc]
+hot-steady-loop: QuicConn -> QuicConn -> U32 -> U32 -> I64 -> U32 -> U64 -> [MVar] U32
+hot-steady-loop cli srv cslot sslot dma rem now-ns =
+  if eq-u32 rem 0 then 0
+  else
+    let pkt-buf = dma in
+    let tx-buf = wrapping-add-i64 dma 2048 in
+    let rx-buf = wrapping-add-i64 dma 4096 in
+    let seed = wrapping-u32-to-u8 rem in
+    let _f = fill-chunk tx-buf 0 256 seed in
+    let wr = quic-conn-stream-write cli cslot tx-buf 256 0 in
+    if ne-u32 wr 256 then 10
+    else
+      let p = quic-conn-poll-tx cli pkt-buf 2048 now-ns in
+      if eq-u8 p.tx-ok 0 then 11
+      else
+        let rx-st = quic-conn-on-datagram srv pkt-buf p.tx-len 0x01001111 (wrapping-add-u64 now-ns 50000) in
+        if ne-u8 rx-st quic-rx-ok then 12
+        else
+          let rd = quic-conn-stream-read srv sslot rx-buf 256 in
+          if ne-u32 rd 256 then 13
+          else if check-chunk rx-buf 0 256 seed then
+            -- Flush ACK + flow control updates back to client so send ring & SentPacketRing recycle continuously
+            let a1 = quic-conn-poll-tx srv pkt-buf 2048 (wrapping-add-u64 now-ns 100000) in
+            let _r1 = (if ne-u8 a1.tx-ok 0 then
+              let _ = quic-conn-on-datagram cli pkt-buf a1.tx-len 0x02002222 (wrapping-add-u64 now-ns 150000) in
+              ()
+            else ()) in
+            let a2 = quic-conn-poll-tx srv pkt-buf 2048 (wrapping-add-u64 now-ns 160000) in
+            let _r2 = (if ne-u8 a2.tx-ok 0 then
+              let _ = quic-conn-on-datagram cli pkt-buf a2.tx-len 0x02002222 (wrapping-add-u64 now-ns 180000) in
+              ()
+            else ()) in
+            hot-steady-loop cli srv cslot sslot dma (wrapping-sub-u32 rem 1) (wrapping-add-u64 now-ns 1000000)
+          else 14
+
+main: [IO, MVar] Int
+main =
+  let dma = engine-dma-alloc 8192 4096 in
+  if eq-u64 dma 0 then 99
+  else
+    let buf = wrapping-u64-to-i64 dma in
+    let cscid = quic-cid-encode-core (core-id 0) 1 0 8 in
+    let sscid = quic-cid-encode-core (core-id 1) 2 0 8 in
+    let odcid = quic-cid-encode-core (core-id 0) 3 0 8 in
+    let cli-addr = (0x01001111: U64) in
+    let srv-addr = (0x02002222: U64) in
+    let cli = quic-conn-new-client cscid odcid srv-addr 1200 1000 101 in
+    let srv = quic-conn-new-server sscid cscid odcid cli-addr 1200 1000 202 in
+    if not (quic-conn-is-valid cli) || not (quic-conn-is-valid srv) then
+      let _dc = quic-conn-destroy cli in
+      let _ds = quic-conn-destroy srv in
+      let _df = engine-dma-free dma 8192 in
+      98
+    else
+      let t-est = complete-hs cli srv cli-addr srv-addr buf 2000 12 in
+      let cslot = quic-conn-open-stream cli 0 in
+      -- Warm up 1 cycle so server opens remote stream slot 0 and caches active
+      let _w0 = fill-chunk (wrapping-add-i64 buf 2048) 0 64 5 in
+      let _wr0 = quic-conn-stream-write cli cslot (wrapping-add-i64 buf 2048) 64 0 in
+      let p0 = quic-conn-poll-tx cli buf 2048 t-est in
+      let _rx0 = quic-conn-on-datagram srv buf p0.tx-len cli-addr (wrapping-add-u64 t-est 50000) in
+      let sslot = quic-conn-stream-find srv (StreamId 0) in
+      let _rd0 = quic-conn-stream-read srv sslot (wrapping-add-i64 buf 4096) 64 in
+      let a0 = quic-conn-poll-tx srv buf 2048 (wrapping-add-u64 t-est 100000) in
+      let _ra0 = if ne-u8 a0.tx-ok 0 then let _ = quic-conn-on-datagram cli buf a0.tx-len srv-addr (wrapping-add-u64 t-est 150000) in () else () in
+      -- Reset thread alloc & atomic-RC counters and run 20,000 steady-state 1-RTT stream cycles!
+      let _rst = engine-thread-counters-reset () in
+      let loop-rc = hot-steady-loop cli srv cslot sslot buf 20000 (wrapping-add-u64 t-est 1000000) in
+      let allocs = engine-thread-alloc-count () in
+      let atomic-rcs = engine-thread-atomic-rc-count () in
+      let _dc = quic-conn-destroy cli in
+      let _ds = quic-conn-destroy srv in
+      let _df = engine-dma-free dma 8192 in
+      if eq-u32 loop-rc 10 then 10
+      else if eq-u32 loop-rc 11 then 11
+      else if eq-u32 loop-rc 12 then 12
+      else if eq-u32 loop-rc 13 then 13
+      else if eq-u32 loop-rc 14 then 14
+      else if ne-u32 loop-rc 0 then 15
+      else if ne-u64 allocs 0 then 20
+      else if ne-u64 atomic-rcs 0 then 21
+      else 0

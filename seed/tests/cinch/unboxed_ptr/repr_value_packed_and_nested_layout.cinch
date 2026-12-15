@@ -1,0 +1,24 @@
+
+export PackedHdr, Outer
+
+#[repr(C, value, packed(2))]
+data PackedHdr = {
+  tag: U8,
+  len: U32,
+  flags: U16,
+
+}
+#[repr(C, value)]
+data Outer = {
+  hdr: PackedHdr,
+  seq: U64,
+
+}
+#[no-alloc]
+makeOuter: U8 -> U32 -> U16 -> U64 -> Outer
+makeOuter t l f s = Outer (PackedHdr t l f) s
+
+main: Unit -> Int
+main _ =
+  let o = makeOuter 7 1000 55 99999 in
+  if o.hdr.tag == 7 && o.hdr.len == 1000 && o.hdr.flags == 55 && o.seq == 99999 then 0 else 1

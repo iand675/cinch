@@ -1,0 +1,8 @@
+{{common}}
+bypass: forall r e. (Runtime r, Concurrent e) => (Unit -> [..e] Unit) -> [Async r, Cancel r, ..e] Int
+bypass bg =
+  let wb = with-background in
+  wb (bg ()) 0
+
+main: [IO r] Int
+main = bypass (\() -> spin ())

@@ -1,0 +1,15 @@
+
+  main: Int
+  main =
+    let a2 = un (Cons (row2 (ff "1") (ff "2")) (Cons (row2 (ff "3") (ff "4")) Nil)) in
+    let a3 = un (Cons (row3 (ff "1") (ff "0") (ff "0")) (Cons (row3 (ff "0") (ff "1") (ff "0")) (Cons (row3 (ff "0") (ff "0") (ff "1")) Nil))) in
+    let b = un (Cons (row3 (ff "1") (ff "2") (ff "3")) (Cons (row3 (ff "4") (ff "5") (ff "6")) Nil)) in
+    let c = un (Cons (row3 (ff "1") (ff "2") (ff "3")) (Cons (row3 (ff "4") (ff "5") (ff "6")) Nil)) in
+    let c1 = if err-is is-dim (add a2 a3) then 0 else 1 in
+    let c2 = if err-is is-dim (sub a2 a3) then 0 else 2 in
+    let c3 = if err-is is-dim (mul b c) then 0 else 4 in
+    let c4 = if err-is is-index (at a2 5 5) then 0 else 8 in
+    let c5 = if err-is is-notsquare (determinant b) then 0 else 16 in
+    let c6 = if err-is is-vector (mul-vector a2 (row3 (ff "1") (ff "2") (ff "3"))) then 0 else 32 in
+    let c7 = if at-eq (at a2 1 1) (ff "4") then 0 else 64 in
+    c1 + c2 + c3 + c4 + c5 + c6 + c7

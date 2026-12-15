@@ -1,0 +1,25 @@
+-- expect: run 0
+type Smallish = { n: Nat | n < 5 || n > 100 }
+
+check1: Int
+check1 = case decide (3 < 5 || 3 > 100) of
+  Yes _ -> 0
+  No _ -> 1
+
+check2: Int
+check2 = case decide (50 < 5 || 50 > 100) of
+  Yes _ -> 2
+  No _ -> 0
+
+build: Nat -> Option Smallish
+build n = case decide (n < 5 || n > 100) of
+  Yes w -> Some (Smallish n w)
+  No _ -> None
+
+check3: Int
+check3 = case build 3 of
+  None -> 4
+  Some s -> if unrefine s == 3 then 0 else 8
+
+main: Int
+main = check1 + check2 + check3

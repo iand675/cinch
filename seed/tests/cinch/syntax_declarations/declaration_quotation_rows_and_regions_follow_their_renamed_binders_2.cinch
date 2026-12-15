@@ -1,0 +1,6 @@
+generate do
+  emit (quoteDecls where
+    invoke: forall r e. Ref r Int -> ( [Read r, ..e] Int) -> [Read r, ..e] Int
+    invoke value action = action ())
+main: Int
+main = 42

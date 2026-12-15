@@ -1,0 +1,33 @@
+  same-str: String -> String -> Bool
+  same-str a b = string-compare a b == 0
+
+  same-words: List String -> List String -> Bool
+  same-words a b = case a of
+    Nil -> case b of
+      Nil -> True
+      Cons _ _ -> False
+    Cons x xs -> case b of
+      Nil -> False
+      Cons y ys -> if same-str x y then same-words xs ys else False
+
+  ok-words: Result ShellwordsError (List String) -> List String -> Bool
+  ok-words r expected = case r of
+    Err _ -> False
+    Ok ws -> same-words ws expected
+
+  is-sq-err: Result ShellwordsError (List String) -> Bool
+  is-sq-err r = case r of
+    Err e -> case e of
+      UnterminatedSingleQuote -> True
+      UnterminatedDoubleQuote -> False
+    Ok _ -> False
+
+  is-dq-err: Result ShellwordsError (List String) -> Bool
+  is-dq-err r = case r of
+    Err e -> case e of
+      UnterminatedSingleQuote -> False
+      UnterminatedDoubleQuote -> True
+    Ok _ -> False
+
+  round-trip-ok: String -> Bool
+  round-trip-ok s = ok-words (shellwords-split (shellwords-join (Cons s Nil))) (Cons s Nil)

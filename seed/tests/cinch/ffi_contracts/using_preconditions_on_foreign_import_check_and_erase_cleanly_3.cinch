@@ -1,0 +1,7 @@
+
+#[diverges]
+foreign import ccall "fix_span" c-span: (lo <= hi) => (lo: I64) -> (hi: I64) -> [Foreign Fix] I64
+
+#[diverges]
+bad: I64 -> I64 -> [Foreign Fix] I64
+bad a b = c-span a b

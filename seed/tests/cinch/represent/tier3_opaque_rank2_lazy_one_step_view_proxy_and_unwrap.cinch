@@ -1,0 +1,52 @@
+{{BITLIST_DEFS}}
+  instance Bits: Represent (List Bool) BitList
+    Nil = bit-list-empty
+    Cons b bs = bit-list-cons b bs
+    view xs = case bit-list-uncons xs of
+      StepEmpty -> Nil
+      StepCons b bs -> Cons b bs
+    justify Nil = BitListLaws.empty-uncons
+    justify Cons b bs = BitListLaws.cons-uncons b bs
+    justify view xs = BitListLaws.uncons-reconstruct xs
+    specialize length = bit-list-length justify BitListLaws.length-hom
+
+  -- Opaque Rank-2 function: cannot be monomorphized at call site, so the
+  -- compiler crosses the boundary with an O(1) lazy 1-step view proxy!
+  apply-poly-head: (forall a. List a -> Option a) -> List Bool -> Int
+  apply-poly-head f xs = case f xs of
+    None -> 0
+    Some b -> if b then 11 else 22
+
+  -- Opaque Rank-2 identity: exercises outgoing proxy + incoming O(1) proxy unwrap!
+  apply-poly-id: (forall a. List a -> List a) -> List Bool -> List Bool
+  apply-poly-id f xs = f xs
+
+  poly-head: forall a. List a -> Option a
+  poly-head xs = case xs of
+    Nil -> None
+    Cons x _ -> Some x
+
+  poly-id: forall a. List a -> List a
+  poly-id xs = xs
+
+  poly-second: forall a. List a -> Option a
+  poly-second xs = case xs of
+    Nil -> None
+    Cons _ tl -> case tl of
+      Nil -> None
+      Cons y _ -> Some y
+
+  build-n: Int -> List Bool
+  build-n n =
+    if n <= 0 then Nil
+    else Cons (if n == 200 then True else False) (build-n (n - 1))
+
+  main: Int
+  main =
+    let xs = build-n 200 in
+    let h = apply-poly-head poly-head xs in
+    let s = apply-poly-head poly-second xs in
+    let ys = apply-poly-id poly-id xs in
+    let n = length ys in
+    -- h = 11 (head is True), s = 22 (second is False), n = 200 -> 11 + 22 + 200 = 233
+    h + s + n

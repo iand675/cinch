@@ -1,0 +1,21 @@
+-- | Store a mathematical integer outside the immediate representation.
+data Box
+  -- | Keep the integer alive through dictionary value ownership.
+  | Box: Int -> Box
+-- | Supply an owned value rather than a raw capability token.
+signature Stored a
+  -- | Observe the same dictionary-owned value at the end of recursion.
+  stored: a
+-- | Construct an owned dictionary containing a non-immediate payload.
+named instance Selected: Stored Box
+  stored = Box 340282366920938463463374607431768211456
+-- | Pass evidence before a normal source argument.
+left: (chosen: Stored Box) => Nat -> Box
+left n = if n == 0 then stored else right (n - 1) 0
+-- | Use a differently sized source prototype in the same tail cycle.
+right: (chosen: Stored Box) => Nat -> Nat -> Box
+right n extra = if n == 0 then stored else left (n - 1)
+-- | Capture the dictionary in a real partial application before transferring it.
+main: Int
+main = with (chosen = Selected) in let partially = right 100001 in
+  case partially 0 of Box result -> if result == 340282366920938463463374607431768211456 then 0 else 1

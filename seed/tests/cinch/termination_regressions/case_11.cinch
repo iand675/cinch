@@ -1,0 +1,9 @@
+{{rep_preamble}}
+make-wrapped: (Unit -> Unit) -> FnWrap via FnRep
+make-wrapped f = with (FnWrap via FnRep) in FW f
+
+main: [IO r] Int
+main = with-background (
+  let w = make-wrapped (\() -> spin ()) in
+  with (FnWrap via FnRep) in case w of
+    FW f -> f ()) 0

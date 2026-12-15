@@ -1,0 +1,6 @@
+main: Int
+main =
+  let v = (Identity 3: Identity Int) in
+  if monad-associativity v (\x -> Identity (x + 4)) (\x -> Identity (x * 5)) then
+    if monad-join-associativity (Identity (Identity (Identity (6: Int)))) then 0 else 2
+  else 1

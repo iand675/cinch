@@ -1,0 +1,423 @@
+
+import crypto/tls
+import crypto/x509
+import data/bool
+import data/bytes
+import data/list
+import data/machine
+import data/mutable/var
+import data/nat
+import data/option
+import data/result
+import data/string
+import engine/reactor/darwin
+import engine/types
+import net/http/client
+import net/http/client/policy
+import net/http/hpack/codec
+import net/http/types
+import net/http/v2/conn
+import net/tls/fast
+import prim/atomic
+
+foreign import ccall "usleep" c-usleep: U32 -> [IO] I32
+
+-- TLS 1.3 + ALPN h2 + Net.Http.V2.Conn server connection state
+data TlsH2SrvConn
+  | H2SrvIdle: TlsH2SrvConn
+  | H2SrvHs: Fd -> TlsFastHandshake -> TlsH2SrvConn
+  | H2SrvEst: Fd -> TlsFastConn -> H2Conn -> U32 -> U32 -> TlsH2SrvConn
+
+make-entropy: U8 -> Bytes
+make-entropy seed =
+  let b = bytes-new 64 in
+  let _ = fill-ent b 0 64 seed in
+  b
+
+fill-ent: Bytes -> Nat -> Nat -> U8 -> Unit
+fill-ent b i n seed =
+  if i >= n then ()
+  else if i < bytes-len b then
+    let _ = bytes-set-u8 b i (wrapping-add-u8 (wrapping-i64-to-u8 (nat-to-i64 i)) seed) in
+    fill-ent b (i + 1) n seed
+  else ()
+
+copy-bytes-to-dma: Bytes -> Nat -> I64 -> Nat -> [MVar] Unit
+copy-bytes-to-dma src i dst n =
+  if i >= n then ()
+  else if i < bytes-len src then
+    let _ = raw-store-u8 (wrapping-add-i64 dst (nat-to-i64 i)) (bytes-get-u8 src i) in
+    copy-bytes-to-dma src (i + 1) dst n
+  else ()
+
+copy-str-to-dma: String -> I64 -> [MVar] U32
+copy-str-to-dma s dst =
+  let b = string-to-bytes s in
+  let n = bytes-len b in
+  let _ = copy-bytes-to-dma b 0 dst n in
+  wrapping-i64-to-u32 (bytes-len-i64 b)
+
+dma-to-bytes: I64 -> U32 -> [MVar] Bytes
+dma-to-bytes src len =
+  let n = u32-to-nat len in
+  let b = bytes-new n in
+  let _ = copy-dma-loop src b 0 n in
+  b
+
+copy-dma-loop: I64 -> Bytes -> Nat -> Nat -> [MVar] Unit
+copy-dma-loop src dst i n =
+  if i >= n then ()
+  else if i < bytes-len dst then
+    let _ = bytes-set-u8 dst i (raw-load-u8 (wrapping-add-i64 src (nat-to-i64 i))) in
+    copy-dma-loop src dst (i + 1) n
+  else ()
+
+copy-dma-raw: I64 -> I64 -> U32 -> [MVar] Unit
+copy-dma-raw dst src n =
+  if eq-u32 n 0 then ()
+  else
+    let _ = raw-store-u8 dst (raw-load-u8 src) in
+    copy-dma-raw (wrapping-add-i64 dst 1) (wrapping-add-i64 src 1) (wrapping-sub-u32 n 1)
+
+shift-left: I64 -> U32 -> U32 -> U32 -> [MVar] Unit
+shift-left buf i skip rem =
+  if ge-u32 i rem then ()
+  else
+    let v = raw-load-u8 (wrapping-add-i64 buf (u32-to-i64 (wrapping-add-u32 skip i))) in
+    let _ = raw-store-u8 (wrapping-add-i64 buf (u32-to-i64 i)) v in
+    shift-left buf (wrapping-add-u32 i 1) skip rem
+
+send-all-nb: Fd -> I64 -> U32 -> U32 -> [IO, MVar] Unit
+send-all-nb fd addr off len =
+  if ge-u32 off len then ()
+  else
+    let nw = darwin-send-dma fd (wrapping-add-i64 addr (u32-to-i64 off)) (wrapping-sub-u32 len off) in
+    if gt-i32 nw 0 then send-all-nb fd addr (wrapping-add-u32 off (wrapping-i32-to-u32 nw)) len
+    else ()
+
+seal-and-send-h2: Fd -> TlsFastConn -> I64 -> I64 -> U32 -> [IO, MVar] Unit
+seal-and-send-h2 fd fast tx-wire h2-tx h2-len =
+  if eq-u32 h2-len 0 then ()
+  else
+    let take = if lt-u32 h2-len 16384 then h2-len else 16384 in
+    let _cp = copy-dma-raw (wrapping-add-i64 tx-wire 5) h2-tx take in
+    let wlen = tls-fast-conn-seal-in-place fast tx-wire take 23 in
+    let _sd = if gt-u32 wlen 0 then send-all-nb fd tx-wire 0 wlen else () in
+    if gt-u32 h2-len take then
+      seal-and-send-h2 fd fast tx-wire (wrapping-add-i64 h2-tx (u32-to-i64 take)) (wrapping-sub-u32 h2-len take)
+    else ()
+
+data SrvDecRes = {
+  sdr-wlen: U32,
+  sdr-plen: U32,
+  sdr-closed: Bool,
+  sdr-pad: U32,
+
+}
+data H2FeedRes = {
+  hfr-off: U32,
+  hfr-tx: U32,
+  hfr-p1: U32,
+  hfr-p2: U32,
+
+}
+srv-decrypt-loop: TlsFastConn -> I64 -> I64 -> U32 -> U32 -> [MVar] SrvDecRes
+srv-decrypt-loop fast rx-wire rx-plain wlen plen =
+  if lt-u32 wlen 5 then SrvDecRes wlen plen False 0
+  else
+    let b3 = raw-load-u8 (wrapping-add-i64 rx-wire 3) in
+    let b4 = raw-load-u8 (wrapping-add-i64 rx-wire 4) in
+    let rlen = bit-or-u32 (wrapping-shl-u32 (u8-to-u32 b3) 8) (u8-to-u32 b4) in
+    let tot = wrapping-add-u32 rlen 5 in
+    if lt-u32 wlen tot then SrvDecRes wlen plen False 0
+    else
+      let rec = tls-fast-conn-open-in-place fast rx-wire tot in
+      let rem = wrapping-sub-u32 wlen tot in
+      if not (tls-fast-record-ok rec) then SrvDecRes 0 plen True 0
+      else if eq-u8 rec.rec-inner-type 21 then SrvDecRes 0 plen True 0
+      else
+        let pay-len = if eq-u8 rec.rec-inner-type 23 then rec.rec-payload-len else 0 in
+        let _cp = copy-dma-raw (wrapping-add-i64 rx-plain (u32-to-i64 plen)) rec.rec-addr pay-len in
+        let _sh = if gt-u32 rem 0 then shift-left rx-wire 0 tot rem else () in
+        srv-decrypt-loop fast rx-wire rx-plain rem (wrapping-add-u32 plen pay-len)
+
+-- Find `:path` header value in decoded H2 request headers and return its 2nd byte (e.g. 'a','b','c','h').
+find-path-tag: I64 -> I64 -> U32 -> U32 -> [MVar] U8
+find-path-tag hdrs-addr text-addr i cnt =
+  if ge-u32 i cnt then 0
+  else
+    let h = hpack-header-read-at hdrs-addr i in
+    if eq-u8 h.hh-known hdr-path && ge-u32 h.hh-val-len 2 then
+      raw-load-u8 (wrapping-add-i64 text-addr (u32-to-i64 (wrapping-add-u32 h.hh-val-off 1)))
+    else find-path-tag hdrs-addr text-addr (wrapping-add-u32 i 1) cnt
+
+-- Feed all received decrypted H2 bytes into server `H2Conn`, emitting responses into `h2-tx`.
+h2-srv-feed-loop: H2Conn -> I64 -> U32 -> U32 -> I64 -> U32 -> I64 -> [MVar] H2FeedRes
+h2-srv-feed-loop h2 rx-plain rx-off rx-len h2-tx tx-pos body-tmp =
+  if ge-u32 rx-off rx-len then H2FeedRes rx-off tx-pos 0 0
+  else
+    let fr = h2-conn-feed h2 rx-plain rx-off rx-len h2-tx tx-pos 20480 in
+    if eq-u32 fr.fr-status h2-feed-need-more then H2FeedRes rx-off fr.fr-tx-pos 0 0
+    else if eq-u32 fr.fr-status h2-feed-error || eq-u32 fr.fr-status h2-feed-goaway then H2FeedRes rx-len fr.fr-tx-pos 0 0
+    else
+      let next-off = wrapping-add-u32 rx-off fr.fr-consumed in
+      let tx-after = (
+        if eq-u32 fr.fr-status h2-feed-headers-ready then
+          let tag = find-path-tag (h2-conn-decoded-hdrs-addr h2) (h2-conn-decoded-text-addr h2) 0 (h2-conn-decoded-hdr-count h2) in
+          let body-s = (
+            if eq-u8 tag 97 then "stream-alpha"
+            else if eq-u8 tag 98 then "stream-beta"
+            else if eq-u8 tag 103 then "stream-gamma"
+            else "h2-over-tls-fast") in
+          let blen = copy-str-to-dma body-s body-tmp in
+          let wr = h2-conn-send-response h2 fr.fr-stream-id 200 body-tmp blen h2-tx fr.fr-tx-pos 20480 in
+          wr.wr-tx-pos
+        else fr.fr-tx-pos) in
+      if eq-u32 fr.fr-consumed 0 then H2FeedRes next-off tx-after 0 0
+      else h2-srv-feed-loop h2 rx-plain next-off rx-len h2-tx tx-after body-tmp
+
+-- `buf` layout (98304B):
+--   +0..+20479     : rx-wire (20480B)
+--   +20480..+40959 : rx-plain (20480B)
+--   +40960..+61439 : tx-wire (20480B)
+--   +61440..+81919 : h2-tx (20480B)
+--   +81920..+82431 : body-tmp (512B)
+h2-srv-tick: forall r. Fd -> TlsConfig -> I64 -> Var r TlsH2SrvConn -> Var r U32 -> [IO, Mut r, MVar] Unit
+h2-srv-tick lfd srv-cfg buf v-conn v-acc =
+  let rx-wire = buf in
+  let rx-plain = wrapping-add-i64 buf 20480 in
+  let tx-wire = wrapping-add-i64 buf 40960 in
+  let h2-tx = wrapping-add-i64 buf 61440 in
+  let body-tmp = wrapping-add-i64 buf 81920 in
+  case var-read v-conn of
+    H2SrvIdle ->
+      case darwin-tcp-accept-nonblock lfd of
+        Err _ -> ()
+        Ok cfd ->
+          let nacc = wrapping-add-u32 (var-read v-acc) 1 in
+          let _wa = var-write v-acc nacc in
+          case tls-fast-server-new srv-cfg (make-entropy (wrapping-add-u8 88 (wrapping-u32-to-u8 nacc))) of
+            Err _ ->
+              let _cl = darwin-close-fd cfd in ()
+            Ok hs ->
+              var-write v-conn (H2SrvHs cfd hs)
+    H2SrvHs cfd hs ->
+      let nr = darwin-recv-dma cfd rx-wire 16384 in
+      if gt-i32 nr 0 then
+        let chunk = dma-to-bytes rx-wire (wrapping-i32-to-u32 nr) in
+        case tls-fast-server-feed hs chunk of
+          Err _ ->
+            let _cl = darwin-close-fd cfd in
+            var-write v-conn H2SrvIdle
+          Ok (hs2, wire-out, app-out, _) ->
+            let wlen = wrapping-i64-to-u32 (bytes-len-i64 wire-out) in
+            let _sd = if gt-u32 wlen 0 then send-all-nb cfd (bytes-data wire-out) 0 wlen else () in
+            let _kw = bytes-len wire-out in
+            if tls-fast-server-handshake-complete hs2 then
+              let fast = tls-fast-server-handoff hs2 in
+              let h2 = h2-conn-new h2-role-server 32 in
+              if tls-fast-conn-is-valid fast && h2-conn-valid h2 then
+                let wr0 = h2-conn-write-initial-settings h2 h2-tx 0 20480 in
+                let _sd0 = seal-and-send-h2 cfd fast tx-wire h2-tx wr0 in
+                let alen = wrapping-i64-to-u32 (bytes-len-i64 app-out) in
+                let _ca = if gt-u32 alen 0 then copy-bytes-to-dma app-out 0 rx-plain (u32-to-nat alen) else () in
+                var-write v-conn (H2SrvEst cfd fast h2 0 alen)
+              else
+                let _fh = if h2-conn-valid h2 then h2-conn-destroy h2 else () in
+                let _df = if tls-fast-conn-is-valid fast then let _ = tls-fast-conn-destroy fast in () else () in
+                let _cl = darwin-close-fd cfd in
+                var-write v-conn H2SrvIdle
+            else
+              var-write v-conn (H2SrvHs cfd hs2)
+      else if eq-i32 nr 0 then
+        let _cl = darwin-close-fd cfd in
+        var-write v-conn H2SrvIdle
+      else ()
+    H2SrvEst cfd fast h2 wlen0 plen0 ->
+      let nr = darwin-recv-dma cfd (wrapping-add-i64 rx-wire (u32-to-i64 wlen0)) (saturating-sub-u32 20480 wlen0) in
+      if eq-i32 nr 0 then
+        let _fh = h2-conn-destroy h2 in
+        let _df = tls-fast-conn-destroy fast in
+        let _cl = darwin-close-fd cfd in
+        var-write v-conn H2SrvIdle
+      else
+        let wlen1 = if gt-i32 nr 0 then wrapping-add-u32 wlen0 (wrapping-i32-to-u32 nr) else wlen0 in
+        let dres = srv-decrypt-loop fast rx-wire rx-plain wlen1 plen0 in
+        let wlen2 = dres.sdr-wlen in
+        let plen2 = dres.sdr-plen in
+        if dres.sdr-closed then
+          let _fh = h2-conn-destroy h2 in
+          let _df = tls-fast-conn-destroy fast in
+          let _cl = darwin-close-fd cfd in
+          var-write v-conn H2SrvIdle
+        else if gt-u32 plen2 0 then
+          let fres = h2-srv-feed-loop h2 rx-plain 0 plen2 h2-tx 0 body-tmp in
+          let consumed = fres.hfr-off in
+          let tx-len = fres.hfr-tx in
+          let _sd = if gt-u32 tx-len 0 then seal-and-send-h2 cfd fast tx-wire h2-tx tx-len else () in
+          let rem = saturating-sub-u32 plen2 consumed in
+          let _sh = if gt-u32 consumed 0 && gt-u32 rem 0 then shift-left rx-plain 0 consumed rem else () in
+          var-write v-conn (H2SrvEst cfd fast h2 wlen2 rem)
+        else
+          var-write v-conn (H2SrvEst cfd fast h2 wlen2 plen2)
+
+cleanup-h2-srv: forall r. Var r TlsH2SrvConn -> [IO, Mut r, MVar] Unit
+cleanup-h2-srv v = case var-read v of
+  H2SrvIdle -> ()
+  H2SrvHs fd _ ->
+    let _cl = darwin-close-fd fd in
+    var-write v H2SrvIdle
+  H2SrvEst fd fast h2 _ _ ->
+    let _fh = h2-conn-destroy h2 in
+    let _df = tls-fast-conn-destroy fast in
+    let _cl = darwin-close-fd fd in
+    var-write v H2SrvIdle
+
+bytes-to-str: Bytes -> String
+bytes-to-str b = case string-from-bytes b of Some s -> s; None -> ""
+
+str-eq: String -> String -> Bool
+str-eq a b = eq-i64 (string-compare a b) 0
+
+dma-eq-str: I64 -> U32 -> String -> [MVar] Bool
+dma-eq-str addr len s = str-eq (bytes-to-str (dma-to-bytes addr len)) s
+
+run-auto-h2-loop: forall r. HttpClient -> TlsConfig -> String -> ( [IO, Mut r, MVar] Unit) -> U32 -> U32
+  -> [IO r, IO, Mut r, MVar] Bool
+run-auto-h2-loop hc cli-tls url tick i n =
+  if ge-u32 i n then True
+  else
+    case http-client-fetch-url-coop hc (Some cli-tls) "GET" url Nil None tick True of
+      Err _ -> False
+      Ok resp ->
+        let expect-reused = gt-u32 i 0 in
+        if ne-u16 resp.cresp-status 200 then False
+        else if resp.cresp-reused-conn /= expect-reused then False
+        else if not (str-eq (bytes-to-str resp.cresp-body) "h2-over-tls-fast") then False
+        else run-auto-h2-loop hc cli-tls url tick (wrapping-add-u32 i 1) n
+
+pump-mux-four: forall r.
+     HttpClient -> ClientH2Conn -> ClientTlsConn
+  -> ( [IO, Mut r, MVar] Unit) -> U32
+  -> [IO, Mut r, MVar] I32
+pump-mux-four hc h2c ctls tick tries =
+  let _t = tick () in
+  let done = http-client-h2-poll-tls hc h2c ctls in
+  if ge-i32 done 4 || eq-u32 tries 0 then done
+  else
+    let _sl = c-usleep 300 in
+    pump-mux-four hc h2c ctls tick (wrapping-sub-u32 tries 1)
+
+run-test: forall r. [IO r, IO, Mut r, MVar] Int
+run-test =
+  let root-pem = string-to-bytes __ED_ROOT__ in
+  let chain-pem = string-to-bytes __ED_CHAIN__ in
+  let key-pem = string-to-bytes __ED_KEY__ in
+  case cert-pool-append-pem cert-pool-new root-pem of
+    (roots, _) -> case tls-load-x509-key-pair chain-pem key-pem of
+      Err _ -> 10
+      Ok cert ->
+        let srv-cfg = tls-config-with-alpn ["h2", "http/1.1"] (tls-config-with-certificate cert tls-config-default) in
+        let cli-tls = tls-config-with-now __VALID_NOW__ (tls-config-with-roots roots tls-config-default) in
+        case darwin-tcp-listen-reuseport 0 16 of
+          Err _ -> 11
+          Ok (lfd1, port1) ->
+            case darwin-tcp-listen-reuseport 0 16 of
+              Err _ ->
+                let _c1 = darwin-close-fd lfd1 in 12
+              Ok (lfd2, port2) ->
+                let ccfg = http-client-config-with-alpn-h2 True
+                             (http-client-config-with-ssrf (ssrf-policy-allow-loopback ())
+                               (http-client-config-default ())) in
+                case http-client-new ccfg of
+                  Err _ ->
+                    let _c1 = darwin-close-fd lfd1 in
+                    let _c2 = darwin-close-fd lfd2 in 13
+                  Ok hc ->
+                    let sbuf1 = engine-dma-alloc 98304 4096 in
+                    let sbuf2 = engine-dma-alloc 98304 4096 in
+                    let v-c1 = var-new H2SrvIdle in
+                    let v-a1 = var-new (0: U32) in
+                    let v-c2 = var-new H2SrvIdle in
+                    let v-a2 = var-new (0: U32) in
+                    let tick1 = (\_ -> h2-srv-tick lfd1 srv-cfg (wrapping-u64-to-i64 sbuf1) v-c1 v-a1) in
+                    let tick2 = (\_ -> h2-srv-tick lfd2 srv-cfg (wrapping-u64-to-i64 sbuf2) v-c2 v-a2) in
+
+                    -- Part A: Automatic ALPN `h2` upgrade + pooled reuse via `http-client-fetch-url-coop`
+                    let url1 = string-concat "https://127.0.0.1:" (string-concat (string-from-u64 (u16-to-u64 port1)) "/h2-auto") in
+                    let ok-auto = run-auto-h2-loop hc cli-tls url1 tick1 0 4 in
+                    let tst1 = http-client-tls-stats hc in
+                    let cst1 = http-client-stats hc in
+
+                    -- Part B: Explicit 4-stream concurrent HTTP/2 multiplexing over ONE TLS 1.3 Net.Tls.Fast channel
+                    let ok-mux = (
+                      case http-client-tls-connect-coop hc (Some cli-tls) ipv4-loopback port2 "127.0.0.1" tick2 True of
+                        Err _ -> False
+                        Ok ctls ->
+                          let alpn-ok = eq-u8 (http-client-tls-alpn-proto ctls) client-proto-h2
+                                          && str-eq (http-client-tls-alpn-name ctls) "h2" in
+                          case http-client-tls-wrap-h2 hc ctls of
+                            Err _ ->
+                              let _ct = http-client-tls-close ctls in False
+                            Ok h2c ->
+                              let tmp = engine-dma-alloc 4096 4096 in
+                              let tb = wrapping-u64-to-i64 tmp in
+                              let sch-len = copy-str-to-dma "https" tb in
+                              let auth-b = wrapping-add-i64 tb 64 in
+                              let auth-len = copy-str-to-dma "127.0.0.1" auth-b in
+                              let p1 = wrapping-add-i64 tb 128 in
+                              let p1-len = copy-str-to-dma "/alpha" p1 in
+                              let p2 = wrapping-add-i64 tb 192 in
+                              let p2-len = copy-str-to-dma "/beta" p2 in
+                              let p3 = wrapping-add-i64 tb 256 in
+                              let p3-len = copy-str-to-dma "/gamma" p3 in
+                              let p4 = wrapping-add-i64 tb 320 in
+                              let p4-len = copy-str-to-dma "/h2" p4 in
+                              -- Queue all 4 streams concurrently (odd IDs 1, 3, 5, 7) BEFORE polling!
+                              let s1 = http-client-h2-send-request hc h2c method-code-get tb sch-len auth-b auth-len p1 p1-len 0 0 0 0 0 0 in
+                              let s2 = http-client-h2-send-request hc h2c method-code-get tb sch-len auth-b auth-len p2 p2-len 0 0 0 0 0 0 in
+                              let s3 = http-client-h2-send-request hc h2c method-code-get tb sch-len auth-b auth-len p3 p3-len 0 0 0 0 0 0 in
+                              let s4 = http-client-h2-send-request hc h2c method-code-get tb sch-len auth-b auth-len p4 p4-len 0 0 0 0 0 0 in
+                              let done = pump-mux-four hc h2c ctls tick2 200 in
+                              let r1 = http-client-h2-stream-result h2c s1 in
+                              let r2 = http-client-h2-stream-result h2c s2 in
+                              let r3 = http-client-h2-stream-result h2c s3 in
+                              let r4 = http-client-h2-stream-result h2c s4 in
+                              let ok = alpn-ok
+                                         && eq-u32 s1 1 && eq-u32 s2 3 && eq-u32 s3 5 && eq-u32 s4 7
+                                         && ge-i32 done 4
+                                         && ne-u8 r1.h2sr-done 0 && eq-u16 r1.h2sr-status 200 && dma-eq-str r1.h2sr-body-addr r1.h2sr-body-len "stream-alpha"
+                                         && ne-u8 r2.h2sr-done 0 && eq-u16 r2.h2sr-status 200 && dma-eq-str r2.h2sr-body-addr r2.h2sr-body-len "stream-beta"
+                                         && ne-u8 r3.h2sr-done 0 && eq-u16 r3.h2sr-status 200 && dma-eq-str r3.h2sr-body-addr r3.h2sr-body-len "stream-gamma"
+                                         && ne-u8 r4.h2sr-done 0 && eq-u16 r4.h2sr-status 200 && dma-eq-str r4.h2sr-body-addr r4.h2sr-body-len "h2-over-tls-fast" in
+                              let _ft = engine-dma-free tmp 4096 in
+                              let _fh2 = http-client-h2-destroy h2c False in
+                              let _ftls = http-client-tls-close ctls in
+                              ok) in
+
+                    let cst2 = http-client-stats hc in
+                    let acc1 = var-read v-a1 in
+                    let acc2 = var-read v-a2 in
+
+                    let _fhc = http-client-destroy hc in
+                    let _cs1 = cleanup-h2-srv v-c1 in
+                    let _cs2 = cleanup-h2-srv v-c2 in
+                    let _fb1 = engine-dma-free sbuf1 98304 in
+                    let _fb2 = engine-dma-free sbuf2 98304 in
+                    let _cl1 = darwin-close-fd lfd1 in
+                    let _cl2 = darwin-close-fd lfd2 in
+
+                    if not ok-auto then 20
+                    else if ne-u64 tst1.ctls-stat-handshakes 1 then 21
+                    else if ne-u64 tst1.ctls-stat-h2-conns 1 then 22
+                    else if ne-u64 tst1.ctls-stat-pool-hits 3 then 23
+                    else if ne-u64 cst1.cs-h2-requests 4 then 24
+                    else if ne-u64 cst1.cs-h1-requests 0 then 25
+                    else if ne-u32 acc1 1 then 26
+                    else if not ok-mux then 27
+                    else if ne-u64 cst2.cs-h2-requests 8 then 28
+                    else if ne-u32 acc2 1 then 29
+                    else 0
+
+main: [IO r, IO, Mut r, MVar] Int
+main = run-test

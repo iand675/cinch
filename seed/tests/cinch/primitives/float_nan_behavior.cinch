@@ -1,0 +1,16 @@
+
+main: Int
+main =
+  let nan = div-f64 0 0 in
+  let inf = div-f64 1 0 in
+  if feq-f64 nan nan then 1 else
+  if not (fne-f64 nan nan) then 2 else
+  if flt-f64 nan nan then 3 else
+  if fle-f64 nan nan then 4 else
+  if not (is-na-nf64 nan) then 5 else
+  if not (is-infinite-f64 inf) then 6 else
+  if is-infinite-f64 1 then 7 else
+  if not (is-finite-f64 1) then 8 else
+  if not (is-normal-f64 1) then 9 else
+  if is-normal-f64 0 then 10 else
+  if feq-f64 (add-f64 1 2) 3 then 0 else 11

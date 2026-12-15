@@ -1,0 +1,42 @@
+import effect/test
+import data/bool
+import data/list
+import data/machine
+import data/option
+import data/string
+
+adds: TestCase
+adds = TestCase "arithmetic.adds" (\u -> [assert-eq "add" (2: Int) 2, assert "positive" (2 + 2 == 4)])
+
+negates: TestCase
+negates = TestCase "arithmetic.negates" (\u -> [refute "one-is-not-two" (1 == 2)])
+
+borrows: TestCase
+borrows = TestCase "arithmetic.borrows" (\u -> [assert "sanity" True, assert-eq "borrow" (3: Int) 4, assert "never-counted" True])
+
+suite: List TestCase
+suite = [adds, negates, borrows]
+
+first-failure: Report -> Option CaseFailure
+first-failure report = case report-failures report of
+  Nil -> None
+  Cons f rest -> Some f
+
+names-right: Report -> Bool
+names-right report = case first-failure report of
+  None -> False
+  Some f -> failure-case f == "arithmetic.borrows" && failure-assertion f == "borrow" && failure-message f == "expected 3, got 4"
+
+checks: Report -> Int
+checks report =
+  let c1 = if report-runs report == 3 then 0 else 1 in
+  let c2 = if report-assertions report == 5 then 0 else 2 in
+  let c3 = if length (report-failures report) == 1 then 0 else 4 in
+  let c4 = if report-ok report == False then 0 else 8 in
+  let c5 = if names-right report then 0 else 16 in
+  c1 + c2 + c3 + c4 + c5
+
+main: [IO r] Int
+main = case run-suite suite of
+    report -> case ioWrite (string-to-bytes (render-report report)) of
+      w -> checks report

@@ -1,0 +1,18 @@
+
+
+import data/path
+
+n: String -> String
+n s = path-to-string (path-normalize (path-from-string s))
+
+main: Int
+main =
+  let c1 = if n "/a/b/../c" == "/a/c" then 0 else 1 in
+  let c2 = if n "a/b/../../c" == "c" then 0 else 2 in
+  let c3 = if n "../a" == "../a" then 0 else 4 in
+  let c4 = if n "/../a" == "/a" then 0 else 8 in
+  let c5 = if n "a/./b" == "a/b" then 0 else 16 in
+  let c6 = if n "/a/b/" == "/a/b" then 0 else 32 in
+  let c7 = if n "." == "." then 0 else 64 in
+  let c8 = if n "/" == "/" then 0 else 128 in
+  c1 + c2 + c3 + c4 + c5 + c6 + c7 + c8

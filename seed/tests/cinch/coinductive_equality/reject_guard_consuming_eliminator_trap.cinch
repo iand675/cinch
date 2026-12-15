@@ -1,0 +1,17 @@
+
+{{STREAM_PRELUDE}}
+
+  corec alt01: Stream Nat
+  corec alt01 = Stream { head = 0, tail = delay (\() -> Stream { head = 1, tail = delay (\() -> alt01) }) }
+
+  corec alt02: Stream Nat
+  corec alt02 = Stream { head = 0, tail = delay (\() -> Stream { head = 2, tail = delay (\() -> alt02) }) }
+
+  corec proof bogus: Bisim alt01 alt02
+  corec proof bogus = Bisim {
+    head = refl,
+    tail = delay (\() -> force bogus.tail)
+  }
+
+  main: Int
+  main = 0

@@ -1,0 +1,15 @@
+
+  f: Nat -> Nat
+  f x = case x of
+    0 -> 1
+    n -> f (n - 1) + 2
+
+  g: Nat -> Nat
+  g x = case x of
+    0 -> 3
+    n -> g (n - 1) + 1
+
+  h: Nat -> Nat -> Nat
+  h x y = case x of
+    0 -> y
+    n -> h (n - 1) (y + 1)

@@ -1,0 +1,399 @@
+-- | End-to-end test binary for data/sql/kernel, data/sql/dialect, and effect/sql/backend.
+import algebra/semigroup ((<>))
+import category/applicative ((<*>), pure)
+import category/functor ((<$>))
+import category/monad ((>>=))
+import data/bool
+import data/bytes
+import data/bytes-builder (bb-new, bb-push-u32-be, bb-push-bytes, bb-finish)
+import data/int
+import data/list
+import data/machine
+import data/nat
+import data/option hiding (or-else)
+import data/result (Result, Ok, Err, is-ok, is-err)
+import data/sql/dialect
+import data/sql/kernel as kernel
+import data/string
+import effect/sql/backend
+import effect/stm
+import relation/eq (Eq, (==), (/=))
+import relation/ord ((<), (<=), (>), (>=))
+import text/show (show)
+
+export main
+
+-- | Test dialect marker implementing core and PostgreSQL-like capabilities.
+data MockPg
+  | MockPg
+
+-- | SqlDialect instance for MockPg.
+instance SqlDialect MockPg
+  dialect-name _ = "postgres"
+  dialect-placeholder-style _ = DollarIndexed
+  dialect-quote-style _ = DoubleQuoteIdent
+
+-- | MockPg supports RETURNING clauses.
+instance SupportsReturning MockPg
+  supports-returning-tag _ = True
+
+-- | MockPg supports ON CONFLICT upserts.
+instance SupportsOnConflict MockPg
+  supports-on-conflict-tag _ = True
+
+-- | MockPg supports binary COPY streaming.
+instance SupportsCopyBinary MockPg
+  supports-copy-binary-tag _ = True
+
+-- | Big-endian 4-byte I32 test codec for MockPg (`int4` OID 23).
+instance SqlCodec MockPg I32
+  codec-type-ident _ _ = StaticType 23 "int4"
+  codec-wire-format _ _ = BinaryFormat
+  codec-encode _ n bb = bb-push-u32-be bb (wrapping-i32-to-u32 n)
+  codec-decode _ col cell =
+    if cell.type-code /= 23 then Err (TypeCodeMismatch col "int4" cell.type-code)
+    else if cell.view.len /= 4 then Err (MalformedPayload col "expected 4 bytes")
+    else
+      case (byte-view-u8 cell.view 0, byte-view-u8 cell.view 1, byte-view-u8 cell.view 2, byte-view-u8 cell.view 3) of
+        (Some b0, Some b1, Some b2, Some b3) ->
+          let
+            w = bit-or-u32
+              (bit-or-u32 (wrapping-shl-u32 (u8-to-u32 b0) 24) (wrapping-shl-u32 (u8-to-u32 b1) 16))
+              (bit-or-u32 (wrapping-shl-u32 (u8-to-u32 b2) 8) (u8-to-u32 b3))
+          in Ok (wrapping-u32-to-i32 w)
+        _ -> Err (MalformedPayload col "out-of-range view slice")
+
+-- | UTF-8 String test codec for MockPg (`text` OID 25).
+instance SqlCodec MockPg String
+  codec-type-ident _ _ = StaticType 25 "text"
+  codec-wire-format _ _ = BinaryFormat
+  codec-encode _ s bb = bb-push-bytes bb (string-to-bytes s)
+  codec-decode _ col cell =
+    if cell.type-code /= 25 then Err (TypeCodeMismatch col "text" cell.type-code)
+    else
+      let slice = byte-view-to-bytes cell.view in
+      case string-from-bytes slice of
+        Some s -> Ok s
+        None -> Err (MalformedPayload col "invalid UTF-8")
+
+-- | Decoded domain row for RowDecoder tests.
+data UserRow = {
+  id: I32,
+  name: String,
+  nick: Option String,
+}
+
+-- | Structural equality for UserRow.
+instance Eq UserRow
+  (==) a b =
+    let
+      nick-eq = case (a.nick, b.nick) of
+        (None, None) -> True
+        (Some x, Some y) -> x == y
+        _ -> False
+    in a.id == b.id && a.name == b.name && nick-eq
+  (/=) a b = not (a == b)
+
+-- | Mock connection tracking transaction phase, session dirtiness, and command log.
+data MockConn = {
+  phase: TVar kernel/TxPhase,
+  dirty: TVar Bool,
+  broken: TVar Bool,
+  closed-stmts: TVar U64,
+  rollbacks: TVar U64,
+  resets: TVar U64,
+  commits: TVar U64,
+  savepoints: TVar U64,
+}
+
+-- | Shared mock server telemetry counters.
+data MockCounters = {
+  opened: TVar U64,
+  closed: TVar U64,
+  rollbacks: TVar U64,
+  resets: TVar U64,
+  commits: TVar U64,
+  savepoints: TVar U64,
+  closed-stmts: TVar U64,
+}
+
+-- | Allocate fresh mock counters.
+new-counters: [STM] MockCounters
+new-counters = MockCounters {
+  opened = tvar-new-io 0,
+  closed = tvar-new-io 0,
+  rollbacks = tvar-new-io 0,
+  resets = tvar-new-io 0,
+  commits = tvar-new-io 0,
+  savepoints = tvar-new-io 0,
+  closed-stmts = tvar-new-io 0,
+}
+
+-- | Increment a U64 TVar counter by 1.
+bump-tvar: TVar U64 -> [STM] Unit
+bump-tvar tv = atomically (tvar-modify tv (\n -> wrapping-add-u64 n 1))
+
+-- | Build BackendOps wired to MockCounters.
+mock-ops: forall (r: Region). MockCounters -> BackendOps MockPg r MockConn Unit String String U64 String Unit U64
+mock-ops ctrs = BackendOps {
+  dialect = MockPg,
+  connect = \_ ->
+    let
+      _ = bump-tvar ctrs.opened
+      conn = MockConn {
+        phase = tvar-new-io kernel/Idle,
+        dirty = tvar-new-io False,
+        broken = tvar-new-io False,
+        closed-stmts = ctrs.closed-stmts,
+        rollbacks = ctrs.rollbacks,
+        resets = ctrs.resets,
+        commits = ctrs.commits,
+        savepoints = ctrs.savepoints,
+      }
+    in Ok (conn, 1),
+  ping = \c ->
+    if tvar-read-io c.broken then Err (BadConn "broken") else Ok (),
+  close-conn = \_ ->
+    let _ = bump-tvar ctrs.closed in Ok (),
+  close-prepared = \c _ ->
+    let _ = bump-tvar c.closed-stmts in Ok (),
+  begin-tx = \c _ ->
+    let _ = atomically (tvar-write c.phase kernel/Active) in Ok (),
+  commit-tx = \c ->
+    if tvar-read-io c.phase == kernel/Aborted then Err TxAborted
+    else
+      let
+        _ = atomically (tvar-write c.phase kernel/Idle)
+        _ = bump-tvar c.commits
+      in Ok (),
+  rollback-tx = \c ->
+    let
+      _ = atomically (tvar-write c.phase kernel/Idle)
+      _ = bump-tvar c.rollbacks
+    in Ok (),
+  savepoint = \c _ ->
+    let _ = bump-tvar c.savepoints in Ok (),
+  rollback-to = \c _ ->
+    let
+      _ = atomically (tvar-write c.phase kernel/Active)
+      _ = bump-tvar c.rollbacks
+    in Ok (),
+  release-savepoint = \_ _ -> Ok (),
+  reset-session = \c ->
+    let
+      _ = atomically (tvar-write c.dirty False)
+      _ = bump-tvar c.resets
+    in Ok (),
+  cancel-query = \_ -> Ok (),
+  conn-is-broken = \c -> tvar-read-io c.broken,
+  conn-tx-phase = \c -> tvar-read-io c.phase,
+  conn-session-dirty = \c -> tvar-read-io c.dirty,
+}
+
+-- | Pure kernel transitions & hygiene verdicts check.
+check-kernel: Bool
+check-kernel =
+  let
+    s0 = kernel/tx-init
+    -- Idle -> BeginRw -> Savepoint -> StmtFail (Aborted) -> Commit rejected -> RollbackTo -> ReleaseSavepoint -> Commit -> Idle
+    flow-ok = case kernel/step-tx s0 kernel/BeginRw of
+      None -> False
+      Some s1 -> case kernel/step-tx s1 kernel/Savepoint of
+        None -> False
+        Some s2 -> case kernel/step-tx s2 kernel/StmtFail of
+          None -> False
+          Some s3 ->
+            s3.phase == kernel/Aborted
+            && (case kernel/step-tx s3 kernel/Commit of { None -> True; Some _ -> False })
+            && (case kernel/step-tx s3 kernel/QueryRo of { None -> True; Some _ -> False })
+            && (case kernel/step-tx s3 kernel/RollbackTo of
+              None -> False
+              Some s4 ->
+                s4.phase == kernel/Active && s4.sp-depth == 1
+                && (case kernel/step-tx s4 kernel/ReleaseSavepoint of
+                  None -> False
+                  Some s5 -> case kernel/step-tx s5 kernel/Commit of
+                    None -> False
+                    Some s6 -> s6 == kernel/tx-init))
+    -- Read-only rejects QueryRw
+    ro-ok = case kernel/step-tx s0 kernel/BeginRo of
+      None -> False
+      Some sr -> case kernel/step-tx sr kernel/QueryRw of
+        None -> True
+        Some _ -> False
+    -- XA 2PC lifecycle
+    xa-ok = case kernel/step-tx s0 kernel/XaStart of
+      None -> False
+      Some x1 -> case kernel/step-tx x1 kernel/XaEnd of
+        None -> False
+        Some x2 -> case kernel/step-tx x2 kernel/XaPrepare of
+          None -> False
+          Some x3 -> case kernel/step-tx x3 kernel/XaCommit of
+            None -> False
+            Some x4 -> x4 == kernel/tx-init
+    -- Checkin verdicts
+    c-clean = kernel/decide-checkin (kernel/CheckinInput {
+      pool-closed = False, conn-broken = False, tx-phase = kernel/Idle,
+      session-dirty = False, idle-count = 0, max-idle = 2
+    }) == kernel/KeepClean
+    c-rb = kernel/decide-checkin (kernel/CheckinInput {
+      pool-closed = False, conn-broken = False, tx-phase = kernel/Aborted,
+      session-dirty = False, idle-count = 0, max-idle = 2
+    }) == kernel/RollbackThenKeep
+    c-rst = kernel/decide-checkin (kernel/CheckinInput {
+      pool-closed = False, conn-broken = False, tx-phase = kernel/Idle,
+      session-dirty = True, idle-count = 0, max-idle = 2
+    }) == kernel/ResetThenKeep
+    c-both = kernel/decide-checkin (kernel/CheckinInput {
+      pool-closed = False, conn-broken = False, tx-phase = kernel/Active,
+      session-dirty = True, idle-count = 0, max-idle = 2
+    }) == kernel/RollbackAndReset
+    c-cap = kernel/decide-checkin (kernel/CheckinInput {
+      pool-closed = False, conn-broken = False, tx-phase = kernel/Idle,
+      session-dirty = False, idle-count = 2, max-idle = 2
+    }) == kernel/CloseConn
+  in flow-ok && ro-ok && xa-ok && c-clean && c-rb && c-rst && c-both && c-cap
+
+-- | Pure dialect quoting, placeholders, TypeIdent, and typed SQL combinators check.
+check-dialect: Bool
+check-dialect =
+  let
+    q1 = quote-ident DoubleQuoteIdent "user\"name" == "\"user\"\"name\""
+    q2 = quote-ident BacktickQuoteIdent "col`1" == "`col``1`"
+    p1 = format-placeholder DollarIndexed 3 == "$3"
+    p2 = format-placeholder QuestionPositional 1 == "?"
+    p3 = format-placeholder ColonNamed 2 == ":p2"
+    t1 = ExtensionType "vector" "vector" == ExtensionType "vector" "vector"
+    t2 = DomainType "public" "email" 25 /= DomainType "public" "slug" 25
+    -- Typed expression + aggregate + window + table-fn combinators with 3-valued Nullity
+    col-a: Expr MockPg Unit NotNull Int
+    col-a = Expr { node = ColNode "u" "age" }
+    col-b: Expr MockPg Unit Null Int
+    col-b = Expr { node = ColNode "u" "bonus" }
+    -- JoinNull NotNull Null = Null!
+    sum-e: Expr MockPg Unit Null Int
+    sum-e = strict-infix "+" 60 col-a col-b
+    -- coalesce2 refines Null -> NotNull!
+    coal-e: Expr MockPg Unit NotNull Int
+    coal-e = coalesce2 col-b col-a
+    pred-e: Expr MockPg Unit NotNull Bool
+    pred-e = strict-infix "=" 40 col-a coal-e
+    agg-e: Agg MockPg Unit Null Int
+    agg-e = filter-where pred-e (agg1 "sum" sum-e)
+    win-e: Expr MockPg Unit NotNull I64
+    win-e = over-window (partition-by [expr-node col-a, agg-node agg-e] empty-window) count-star
+    tcall: TableFn MockPg Unit Int
+    tcall = table-fn2 "generate_series" col-a coal-e
+    _ = expr-node win-e
+  in q1 && q2 && p1 && p2 && p3 && t1 && t2
+     && supports-returning-tag MockPg
+     && supports-on-conflict-tag MockPg
+     && supports-copy-binary-tag MockPg
+     && tcall.fn-name == "generate_series"
+
+-- | Zero-copy ByteView, RowDecoder Applicative/Monad, and LRU StmtCache check.
+check-decoder-and-cache: Bool
+check-decoder-and-cache =
+  let
+    -- Encode binary wire packet [0,0,0,42, 'a','d','a'] and slice zero-copy cells!
+    packet = bb-finish (codec-encode MockPg "ada" (codec-encode MockPg (42: I32) (bb-new ())))
+    c0 = data-cell (byte-view-slice packet 0 4) 23 -1 BinaryFormat
+    c1 = data-cell (byte-view-slice packet 4 3) 25 -1 BinaryFormat
+    c2 = null-cell 25 -1 BinaryFormat
+    row = WireRow {
+      width = 3,
+      cell-at = \idx ->
+        if idx == 0 then Some c0
+        else if idx == 1 then Some c1
+        else if idx == 2 then Some c2
+        else None,
+    }
+    mk-user: I32 -> String -> Option String -> UserRow
+    mk-user i n nk = UserRow { id = i, name = n, nick = nk }
+    user-dec: RowDecoder MockPg UserRow
+    user-dec = mk-user <$> decode-col 0 <*> decode-col 1 <*> decode-nullable-col 2
+    dec-ok = case run-decoder user-dec MockPg row of
+      Ok u -> u == UserRow { id = 42, name = "ada", nick = None }
+      Err _ -> False
+    -- Monadic tag-dependent decoder
+    monad-dec: RowDecoder MockPg String
+    monad-dec = decode-col 0 >>= (\n -> if (n: I32) == 42 then decode-col 1 else pure "other")
+    monad-ok = case run-decoder monad-dec MockPg row of
+      Ok s -> s == "ada"
+      Err _ -> False
+    -- UnexpectedNull & ColumnOutOfBounds error diagnostics
+    null-err-ok = case run-decoder (decode-col 2: RowDecoder MockPg String) MockPg row of
+      Err (UnexpectedNull 2) -> show (UnexpectedNull 2) == "sql decode: unexpected NULL at column 2"
+      _ -> False
+    oob-err-ok = case run-decoder (decode-col 9: RowDecoder MockPg I32) MockPg row of
+      Err (ColumnOutOfBounds 9 3) -> True
+      _ -> False
+    -- Bounded LRU StmtCache (capacity 2)
+    c-init = new-cache 2 1
+    (c-a, ev1) = insert-stmt "q1" "s1" c-init
+    (c-b, ev2) = insert-stmt "q2" "s2" c-a
+    -- Touch q1 so q2 becomes LRU victim!
+    (_, c-touched) = lookup-stmt "q1" c-b
+    (c-c, ev3) = insert-stmt "q3" "s3" c-touched
+    (hit1, _) = lookup-stmt "q1" c-c
+    (hit2, _) = lookup-stmt "q2" c-c
+    (hit3, _) = lookup-stmt "q3" c-c
+    lru-ok =
+      is-none ev1 && is-none ev2
+      && (case ev3 of { Some s -> s == "s2"; None -> False })
+      && is-some hit1
+      && is-none hit2
+      && is-some hit3
+  in dec-ok && monad-ok && null-err-ok && oob-err-ok && lru-ok
+
+-- | Verified STM Pool, nested Savepoint recovery of Aborted 'E' tx, dirty checkin hygiene, and schema-epoch drain.
+#[diverges]
+check-pool-and-tx: forall (r: Region). [IO r, STM] Bool
+check-pool-and-tx =
+  let
+    ctrs = new-counters
+    pool = open-pool (mock-ops ctrs) () 2 1 4
+    -- 1. Dirty session & uncommitted tx on raw with-conn triggers RollbackAndReset on checkin!
+    r1 = with-conn pool (\slot ->
+      let
+        _ = atomically (tvar-write slot.conn.phase kernel/Active)
+        _ = atomically (tvar-write slot.conn.dirty True)
+        _ = atomically (tvar-modify slot.stmt-cache (\sc ->
+          let (sc2, _) = insert-stmt "sql_1" "prep_1" sc in sc2))
+      in Ok (10: Int))
+    hygiene-ok = is-ok r1
+      && tvar-read-io ctrs.rollbacks == 1
+      && tvar-read-io ctrs.resets == 1
+      && (pool-stats pool).idle-count == 1
+    -- 2. Bump schema-epoch: next checkout drains stale cached statement prep_1!
+    new-ep = bump-schema-epoch pool
+    r2 = with-conn pool (\_ -> Ok (20: Int))
+    epoch-ok = new-ep == 2 && is-ok r2 && tvar-read-io ctrs.closed-stmts == 1
+    -- 3. with-tx + nested with-savepoint: inner savepoint fails (poisoning 'E'), recovers via ROLLBACK TO SAVEPOINT, outer tx COMMITS!
+    r3 = with-tx pool () False (\txh ->
+      let
+        inner-res: Result (BackendError String) Int
+        inner-res = with-savepoint txh (\inner ->
+          let _ = atomically (tvar-write (tx-conn inner).phase kernel/Aborted) in
+          Err (ServerError "23505 unique_violation"))
+      in if is-err inner-res then Ok (99: Int) else Err (ProtocolError "expected inner failure"))
+    sp-recover-ok =
+      (case r3 of { Ok v -> v == 99; Err _ -> False })
+      && tvar-read-io ctrs.savepoints == 1
+      && tvar-read-io ctrs.commits == 1
+    -- 4. Close pool cleanly drains all idle connections
+    _ = close-pool pool
+    st-end = pool-stats pool
+    closed-ok = st-end.open-count == 0 && st-end.idle-count == 0
+      && tvar-read-io ctrs.opened == tvar-read-io ctrs.closed
+  in hygiene-ok && epoch-ok && sp-recover-ok && closed-ok
+
+-- | Entry point returning exit status 200 when every check passes.
+#[diverges]
+main: [IO r, STM] Int
+main =
+  if not check-kernel then 1
+  else if not check-dialect then 2
+  else if not check-decoder-and-cache then 3
+  else if not check-pool-and-tx then 4
+  else 200

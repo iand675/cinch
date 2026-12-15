@@ -1,0 +1,16 @@
+module Library
+  export inner, outer, Tagged, Tag
+  limit: Int
+  limit = -1
+  data Tagged (n: Nat)
+    | Tag: Int -> Tagged n
+  macro inner: Syntax -> Code Int
+  macro inner arg = [| $(arg) |]
+  macro outer: Syntax -> Code Int
+  macro outer ignored = inner!((case (Tag 42: Tagged limit) of { Tag value -> value }))
+module main
+  import Library (inner, outer, Tagged, Tag)
+  limit: Nat
+  limit = 1
+  main: Int
+  main = outer!(0)

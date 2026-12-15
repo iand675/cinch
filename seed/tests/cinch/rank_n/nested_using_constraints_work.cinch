@@ -1,0 +1,7 @@
+import data/string (String)
+
+same-twice: (forall a. (e: Eq a) => a -> a -> Bool) -> Bool
+same-twice f = f 7 7 && f "hi" "hi" && not (f "hi" "bye")
+
+main: Int
+main = if same-twice (\x y -> x == y) then 42 else 1

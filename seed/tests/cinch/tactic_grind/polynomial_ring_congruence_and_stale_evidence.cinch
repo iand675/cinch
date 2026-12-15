@@ -1,0 +1,27 @@
+{{HELPERS}}
+  fi: Int -> Int
+  fi x = case x of
+    0 -> 1
+    n -> n + 1
+
+  proof ring-distrib-congr: (a: Nat) -> (b: Nat) -> (c: Nat) -> f ((a + b) * c) == f (a * c + b * c)
+  ring-distrib-congr a b c = by grind
+
+  proof ring-diff-squares: (a: Int) -> (b: Int) -> fi ((a - b) * (a + b)) == fi (a * a - b * b)
+  ring-diff-squares a b = by grind
+
+  proof ring-subst-factor: (x: Nat) -> (y: Nat) -> (z: Nat) -> (a: Nat) -> (b: Nat) -> (h: x + y == z) -> f (x * (a + b) + y * (a + b)) == f (z * a + z * b)
+  ring-subst-factor x y z a b h = by grind
+
+  proof ring-quadratic-subst: (a: Nat) -> (b: Nat) -> (h: a == b + 1) -> f (a * a) == f (b * b + 2 * b + 1)
+  ring-quadratic-subst a b h = by grind
+
+  proof ring-to-la-bridge: (a: Nat) -> (b: Nat) -> (c: Nat) -> (h: a * (b + c) <= 10) -> a * b + a * c <= 11
+  ring-to-la-bridge a b c h = by grind
+
+  proof ring-cancel-contra: (a: Int) -> (b: Int) -> (c: Int) -> (h: (a + b) * c - a * c - b * c == 1) -> 1 == 2
+  ring-cancel-contra a b c h = by grind
+
+  -- Runtime Fin witness using ring congruence + LA.
+  stride-fin: (rows: Nat) -> (cols: Nat) -> (i: Nat) -> (h: i < rows * cols + cols) -> Fin ((rows + 1) * cols)
+  stride-fin rows cols i h = Fin i (by grind)

@@ -1,0 +1,13 @@
+
+#[diverges]
+spin-walk: forall region. Mut region Nat -> List Nat -> List Nat -> Nat
+spin-walk m xs ys =
+  let u = refSet m 3 in
+  spin-walk m ys xs
+
+#[recurrence(spin-walk)]
+spinRec: forall region. Mut region Nat -> List Nat -> List Nat -> Bool
+spinRec m xs ys = copyOut m < 5
+
+main: Int
+main = 0

@@ -1,0 +1,9 @@
+
+  below: (i < n) => (i: Nat) -> (n: Nat) -> Nat
+  below i n = n + i * 10
+
+  upto: (i <= n) => (i: Nat) -> (n: Nat) -> Nat
+  upto i n = n + i * 10
+
+  positive: (0 < k) => (k: Nat) -> Nat
+  positive k = k

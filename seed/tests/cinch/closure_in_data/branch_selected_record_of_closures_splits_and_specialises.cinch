@@ -1,0 +1,11 @@
+data Hooks
+  | Hooks: (I64 -> I64) -> (I64 -> I64) -> Hooks
+run: Hooks -> I64 -> I64 -> I64
+run h i acc = if i == 0 then acc else case h of
+  Hooks before after -> run h (wrapping-sub-i64 i 1) (after (before acc))
+choose: Bool -> I64 -> I64
+choose flag d =
+  let h = if flag then Hooks (\x -> wrapping-add-i64 x d) (\x -> wrapping-sub-i64 x 1) else Hooks (\x -> wrapping-add-i64 x 1) (\x -> wrapping-add-i64 x d) in
+  run h 10 2
+main: Int
+main = int-from-i64 (choose True 5)

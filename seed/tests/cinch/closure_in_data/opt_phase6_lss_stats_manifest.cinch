@@ -1,0 +1,12 @@
+build: I64 -> I64 -> List (I64 -> I64)
+build n k =
+  if n <= 0 then Nil
+  else if n == 1 then Cons (\x -> wrapping-add-i64 x k) (build 0 k)
+  else if n == 2 then Cons (\x -> wrapping-add-i64 x (wrapping-mul-i64 k 2)) (build 1 k)
+  else Cons (\x -> wrapping-sub-i64 x k) (build (wrapping-sub-i64 n 1) k)
+eval: List (I64 -> I64) -> I64 -> I64
+eval fs acc = case fs of
+  Nil -> acc
+  Cons f rest -> eval rest (wrapping-add-i64 acc (f 10))
+main: Int
+main = int-from-i64 (wrapping-add-i64 (eval (build 3 3) 0) 6)

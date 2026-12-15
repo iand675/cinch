@@ -1,0 +1,8 @@
+-- expect: refuse "the obligation `b <= a`"
+import data/nat as N
+
+f: Nat -> Nat -> Nat
+f a b = N/nat-sub a b
+
+main: Int
+main = 0

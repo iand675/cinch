@@ -1,0 +1,5 @@
+import stage Library
+hidden: Bool
+hidden = False
+main: Int
+main = outer!(0)

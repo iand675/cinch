@@ -1,0 +1,30 @@
+import algebra/semigroup
+import data/result
+import data/string (String, string-length)
+import data/nat (nat-to-int)
+import effect/throw
+
+fail-if-neg: Int -> [Throw String] Int
+fail-if-neg n =
+  if n < 0 then throw ("neg" <> "-val")
+  else n + 10
+
+err-len: Result String Int -> Int
+err-len r = case r of
+  Err s -> nat-to-int (string-length s)
+  Ok _ -> 0
+
+ok-val: Result String Int -> Int
+ok-val r = case r of
+  Ok v -> v
+  Err _ -> 0
+
+main: Int
+main =
+  let r1 = catch (\() -> fail-if-neg (0 - 1)) in
+  let r2 = catch (\() -> fail-if-neg 5) in
+  let r3 = catch (\() -> fail-if-neg (0 - 2)) in
+  let a = err-len r1 in
+  let b = ok-val r2 in
+  let c = err-len r3 in
+  if a == 7 && b == 15 && c == 7 then 42 else 1

@@ -1,0 +1,8 @@
+foreign import ccall "cinch.prim.eqU32" same-word: U32 -> U32 -> Bool
+prim guarded: U32 -> U32
+  llvm { ret i32 101 } when os linux when arch aarch64
+  llvm { ret i32 202 }
+  llvm { ret i32 303 } when arch x86_64 when os linux
+
+main: Int
+main = if same-word (guarded 0) 101 then 0 else 1

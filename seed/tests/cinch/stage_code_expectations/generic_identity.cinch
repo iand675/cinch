@@ -1,0 +1,2 @@
+stage identity: forall a. Code (a -> a)
+stage identity = let binding = Syntax.newBinding (sym-to-name 'x) in Syntax.lambda binding (Syntax.reference binding)

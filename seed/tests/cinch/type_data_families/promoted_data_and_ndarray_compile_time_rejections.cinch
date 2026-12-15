@@ -1,0 +1,9 @@
+import data/array/nd
+need21: NDArray [(10, Int32), (21, Int32)] -> Nat
+need21 a = ndarray-size a
+main: Int
+main =
+  let w = DWAxis 10 (DWAxis 20 DWEmpty)
+      a = (ndarray-tabulate-i32 w (\_ -> 0): NDArray [(10, Int32), (20, Int32)])
+      _ = need21 a
+  in 0

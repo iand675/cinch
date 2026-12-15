@@ -1,0 +1,11 @@
+-- expect: refuse "NonEmpty"
+import data/non-empty
+
+f: List Int -> Int
+f xs = 0
+
+g: NonEmpty Int -> Int
+g ne = f ne
+
+main: Int
+main = 0

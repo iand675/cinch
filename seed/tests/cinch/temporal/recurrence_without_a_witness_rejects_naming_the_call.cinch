@@ -1,0 +1,11 @@
+-- expect: refuse "temporal recurrence" "is not witnessed at the recursive call at 6:" "no step of the cycle re-establishes"
+walk: forall region. Mut region Nat -> List Nat -> Nat
+walk m xs = case xs of
+  Nil -> copyOut m
+  Cons x rest -> walk m rest
+
+contract recurrence marker for walk where
+  recur = (copyOut m < 5)
+
+main: Int
+main = 0

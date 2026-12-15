@@ -1,0 +1,4 @@
+export mk-index
+
+mk-index: (i: Nat) -> (n: Nat) -> Fin n
+mk-index i n = Fin i (by todo "upstream library invariant")

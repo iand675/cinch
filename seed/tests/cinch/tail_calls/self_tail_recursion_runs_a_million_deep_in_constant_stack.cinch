@@ -1,0 +1,6 @@
+
+sum-to: Int -> Int -> Int
+sum-to acc n = if n == 0 then acc else sum-to (acc + n) (n - 1)
+
+main: Int
+main = if sum-to 0 1000000 == 500000500000 then 0 else 1

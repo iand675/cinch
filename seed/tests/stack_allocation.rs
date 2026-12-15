@@ -6,65 +6,29 @@
 //! decision is the point: the simplifier folds a known-constructor case and
 //! then there is nothing left to allocate.
 
+mod common;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// A program whose `local` builds a two-field block, matches it, and could
 /// not escape it: the canonical frame allocation.
-const LOCAL_PAIR: &str = r#"
-data Pair a b
-  | MkPair: a -> b -> Pair a b
-
-sumPair: Pair Int Int -> Int
-sumPair p = case p of
-  MkPair a b -> a * 10 + b
-
-#[inline(never)]
-local: Int -> Int
-local x = sumPair (MkPair x 2)
-
-main: Int
-main = local 4
-"#;
+fn local_pair_src() -> &'static str {
+    common::cinch_corpus::source("stack_allocation", "local_pair")
+}
 
 /// A frame block whose payload holds counted heap blocks that the pattern
 /// does not move. Their release is the frame block's own: without it the
 /// lists leak, which `CINCH_LEAK_CHECK=1` reports.
-const LOCAL_TRIANGLE: &str = r#"
-import data/list
-
-data Tri
-  | Tri: List Int -> List Int -> List Int -> Tri
-
-first: Tri -> Int
-first t = case t of
-  Tri a _ _ -> length a
-
-#[inline(never)]
-local: Int
-local = first (Tri (Cons 1 Nil) (Cons 2 Nil) (Cons 3 Nil))
-
-main: Int
-main = local
-"#;
+fn local_triangle_src() -> &'static str {
+    common::cinch_corpus::source("stack_allocation", "local_triangle")
+}
 
 /// A block that is returned: it leaves its activation, so it stays on the
 /// heap.
-const RETURNED: &str = r#"
-data Box
-  | Box: Int -> Box
-
-unbox: Box -> Int
-unbox b = case b of
-  Box n -> n
-
-#[inline(never)]
-build: Int -> Box
-build n = let r = Box n in r
-
-main: Int
-main = unbox (build 3)
-"#;
+fn returned_src() -> &'static str {
+    common::cinch_corpus::source("stack_allocation", "returned")
+}
 
 fn dir(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("cinch_stack_{}_{}", tag, std::process::id()));
@@ -194,7 +158,7 @@ fn class_bytes(stack: &serde_json::Value, why: &str) -> u64 {
 #[test]
 fn a_non_escaping_block_is_built_in_its_units_frame() {
     let dir = dir("local");
-    let ir = emit_ir(&dir, LOCAL_PAIR, &["--max-simplifier-iterations", "0"]);
+    let ir = emit_ir(&dir, local_pair_src(), &["--max-simplifier-iterations", "0"]);
     let local = body(&ir, "Main.local");
     // One slot: the header plus two payload words, rounded to 16 bytes.
     assert!(
@@ -228,10 +192,10 @@ fn a_non_escaping_block_is_built_in_its_units_frame() {
 #[test]
 fn a_disabled_pass_emits_the_ir_the_compiler_had_before_it() {
     let dir = dir("disabled");
-    let on = emit_ir(&dir, LOCAL_PAIR, &["--max-simplifier-iterations", "0"]);
+    let on = emit_ir(&dir, local_pair_src(), &["--max-simplifier-iterations", "0"]);
     let off = emit_ir(
         &dir,
-        LOCAL_PAIR,
+        local_pair_src(),
         &["--max-simplifier-iterations", "0", "--no-stack-alloc"],
     );
     let heap = body(&off, "Main.local");
@@ -257,22 +221,12 @@ fn a_program_with_no_candidate_keeps_byte_identical_ir() {
     // asks for, at the scale a test can check). Note: runs without
     // `CINCH_NO_PRUNE=1` because uncalled stdlib modules kept by `NO_PRUNE`
     // contain defunctionalized blocks that legitimately stack-allocate.
-    const PLAIN: &str = r#"
-import data/list
-
-build: Nat -> List Nat -> List Nat
-build n acc = case n == 0 of
-  True -> acc
-  False -> build (n - 1) (Cons n acc)
-
-main: Int
-main = case length (build 200 Nil) == 200 of
-  True -> 0
-  False -> 1
-"#;
+    fn plain_src() -> &'static str {
+    common::cinch_corpus::source("stack_allocation", "plain")
+}
     let dir = dir("oracle");
     let emit = |flags: &[&str]| -> String {
-        let entry = source(&dir, PLAIN);
+        let entry = source(&dir, plain_src());
         let out = dir.join("prog.ll");
         let mut args: Vec<String> = vec!["emit-ir".into(), "--no-inline".into()];
         args.extend(flags.iter().map(|f| f.to_string()));
@@ -302,7 +256,7 @@ main = case length (build 200 Nil) == 200 of
 #[test]
 fn a_frame_block_releases_its_counted_payload_and_leaks_nothing() {
     let dir = dir("triangle");
-    let ir = emit_ir(&dir, LOCAL_TRIANGLE, &["--max-simplifier-iterations", "0"]);
+    let ir = emit_ir(&dir, local_triangle_src(), &["--max-simplifier-iterations", "0"]);
     let local = body(&ir, "Main.local");
     // Three payload words plus the header: 32 bytes of frame.
     assert!(
@@ -347,32 +301,14 @@ fn a_frame_block_releases_its_counted_payload_and_leaks_nothing() {
 
 /// A counted-payload child remains heap allocated even when its holder
 /// fits in the frame: an accessor may retain the child independently.
-const NATIVE_STORE: &str = r#"
-import data/list
-
-data Box a
-  | Box: a -> Box a
-
-data Holder
-  | Holder: Box (List Int) -> Int -> Holder
-
-#[inline(never)]
-local: Int
-local =
-  let b = Box (Cons 1 Nil) in
-  let h = Holder b 0 in
-  case h of
-    Holder x _ -> case x of
-      Box xs -> length xs
-
-main: Int
-main = local
-"#;
+fn native_store_src() -> &'static str {
+    common::cinch_corpus::source("stack_allocation", "native_store")
+}
 
 #[test]
 fn a_counted_payload_stored_in_a_frame_block_stays_on_the_heap() {
     let dir = dir("store");
-    let entry = source(&dir, NATIVE_STORE);
+    let entry = source(&dir, native_store_src());
     let output = cinch(
         &dir,
         &[
@@ -425,26 +361,7 @@ fn a_counted_payload_stored_in_a_frame_block_stays_on_the_heap() {
 /// could return it beyond its parent's allocating activation.
 #[test]
 fn an_uncounted_payload_stored_in_a_frame_block_keeps_a_heap_counter() {
-    let src = r#"
--- | Exercise nested frame storage without an independently released payload.
-import data/machine
--- | Store one raw machine word.
-data Box
-  -- | Construct the raw payload.
-  | Box: I64 -> Box
--- | Own the raw-payload box.
-data Holder
-  -- | Construct the outer owner.
-  | Holder: Box -> I64 -> Holder
--- | Inspect both owners within their allocating activation.
-#[inline(never)]
-local: Int
-local = let box = Box 7 in let holder = Holder box 0 in
-  case holder of Holder inner _ -> case inner of Box value -> if eq-i64 value 7 then 7 else 0
--- | Return the observed word.
-main: Int
-main = local
-"#;
+    let src = common::cinch_corpus::source("stack_allocation", "an_uncounted_payload_stored_in_a_frame_block_keeps_a_heap_counter");
     let dir = dir("raw-nested-store");
     let entry = source(&dir, src);
     let output = cinch(&dir, &[
@@ -524,7 +441,7 @@ fn projected_raw_results_outlive_their_allocating_activation() {
 #[test]
 fn a_returned_block_stays_on_the_heap() {
     let dir = dir("returned");
-    let ir = emit_ir(&dir, RETURNED, &["--max-simplifier-iterations", "0"]);
+    let ir = emit_ir(&dir, returned_src(), &["--max-simplifier-iterations", "0"]);
     let build = body(&ir, "Main.build");
     assert!(
         build.contains("@\"Main.Box\"("),
@@ -540,7 +457,7 @@ fn the_frame_limit_keeps_allocations_on_the_heap() {
     let dir = dir("limit");
     let ir = emit_ir(
         &dir,
-        LOCAL_PAIR,
+        local_pair_src(),
         &["--max-simplifier-iterations", "0", "--stack-frame-limit", "0"],
     );
     let local = body(&ir, "Main.local");
@@ -575,7 +492,7 @@ fn the_frame_limit_keeps_allocations_on_the_heap() {
 #[test]
 fn the_lowered_dump_marks_the_frame_decision_and_verifies() {
     let dir = dir("dump");
-    let entry = source(&dir, LOCAL_TRIANGLE);
+    let entry = source(&dir, local_triangle_src());
     let output = cinch(
         &dir,
         &[

@@ -1,0 +1,19 @@
+
+check1: Int
+check1 = expect-parse "a = \"x\"\n" (obj-of [("a", JStr "x")]) 1
+check2: Int
+check2 = expect-parse "a = \"x\\ny\"\n" (obj-of [("a", JStr "x\ny")]) 2
+check3: Int
+check3 = expect-parse "a = 'x\\ny'\n" (obj-of [("a", JStr "x\\ny")]) 4
+check4: Int
+check4 = expect-parse "a = \"\"\"\nhi\nthere\"\"\"\n" (obj-of [("a", JStr "hi\nthere")]) 8
+check5: Int
+check5 = expect-parse "a = '''\nra\\w'''\n" (obj-of [("a", JStr "ra\\w")]) 16
+check6: Int
+check6 = expect-parse "a = 1_000\nb = -5\n" (obj-of [("a", JNum 1000), ("b", JNum (int-neg (int-from-i64 5)))]) 32
+check7: Int
+check7 = expect-parse "a = 0xdead_beef\nb = 0o755\nc = 0b1010\n" (obj-of [("a", JNum (int-from-i64 3735928559)), ("b", JNum (int-from-i64 493)), ("c", JNum (int-from-i64 10))]) 64
+check8: Int
+check8 = expect-parse "a = 3.14\nb = -5e-3\nc = inf\nd = nan\n" (obj-of [("a", JFloat (flt "3.14")), ("b", JFloat (flt "-5e-3")), ("c", JFloat (flt "inf")), ("d", JFloat (flt "nan"))]) 128
+main: Int
+main = check1 + check2 + check3 + check4 + check5 + check6 + check7 + check8

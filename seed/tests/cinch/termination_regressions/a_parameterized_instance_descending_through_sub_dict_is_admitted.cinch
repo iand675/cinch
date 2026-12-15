@@ -1,0 +1,17 @@
+
+data Peano | Pz | Ps Peano
+data List a | Nil | Cons a (List a)
+signature Run a
+  run: a -> Peano -> Int
+poly: Run a => a -> Peano -> Int
+poly x p = run (Cons x Nil) p
+instance Run_Peano: Run Peano
+  run t p = case p of
+    Pz -> 0
+    Ps q -> poly t q
+instance Run_List: Run a => Run (List a)
+  run xs n = case xs of
+    Nil -> 0
+    Cons y rest -> case run y n of _ -> run rest n
+main: Int
+main = run Pz (Ps Pz)

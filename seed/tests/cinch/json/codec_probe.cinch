@@ -1,0 +1,102 @@
+import text/json (json-eq)
+import text/codec (JsonCodec, encode-json, decode-json, JsonDecodeError, json-error-message)
+import data/bytes
+import data/json
+import data/int
+import data/machine
+import data/nat
+import data/option
+import data/result
+import data/string
+
+first-bad: List Nat -> Nat
+first-bad xs = case xs of
+  Nil -> 0
+  Cons x rest -> if x == 0 then first-bad rest else x
+
+int-of: Nat -> Int
+int-of n = nat-to-int n
+
+decode-i64: Json -> Result JsonDecodeError I64
+decode-i64 j = decode-json j
+
+decode-bool: Json -> Result JsonDecodeError Bool
+decode-bool j = decode-json j
+
+decode-json-json: Json -> Result JsonDecodeError Json
+decode-json-json j = decode-json j
+
+ok-i64: Result JsonDecodeError I64 -> I64 -> Bool
+ok-i64 r x = case r of
+  Err e -> False
+  Ok y -> eq-i64 y x
+
+ok-bool: Result JsonDecodeError Bool -> Bool -> Bool
+ok-bool r x = case r of
+  Err e -> False
+  Ok y -> y == x
+
+is-err: forall a. Result JsonDecodeError a -> Bool
+is-err r = case r of
+  Err e -> True
+  Ok y -> False
+
+-- The law over the covered set: `decode-json (encode-json x)` is
+-- `Ok x`. A failure is `n`.
+law-i64: Nat -> I64 -> Nat
+law-i64 n x = if ok-i64 (decode-i64 (encode-json x)) x then 0 else n
+
+law-bool: Nat -> Bool -> Nat
+law-bool n x = if ok-bool (decode-bool (encode-json x)) x then 0 else n
+
+law-bool-true: Nat
+law-bool-true = law-bool 1 True
+
+law-bool-false: Nat
+law-bool-false = law-bool 2 False
+
+law-zero: Nat
+law-zero = law-i64 3 0
+
+law-one: Nat
+law-one = law-i64 4 1
+
+law-neg: Nat
+law-neg = law-i64 5 (wrapping-neg-i64 1)
+
+law-min: Nat
+law-min = law-i64 6 min-bound-i64
+
+law-max: Nat
+law-max = law-i64 7 max-bound-i64
+
+law-shift: Nat
+law-shift = law-i64 8 (wrapping-shl-i64 1 56)
+
+identity-column: Nat
+identity-column = case decode-json-json JNull of
+  Err e -> 9
+  Ok j -> if json-eq j JNull then 0 else 9
+
+err-shape: Nat
+err-shape = if is-err (decode-i64 (JStr "x")) then 0 else 10
+
+err-bool: Nat
+err-bool = if is-err (decode-bool (JNum 1)) then 0 else 11
+
+err-float: Nat
+err-float = if is-err (decode-i64 (JFloat (f64-from-decimal (string-to-bytes "2.5")))) then 0 else 12
+
+err-big: Nat
+err-big = if is-err (decode-i64 (JNum (int-mul (int-from-i64 max-bound-i64) (int-from-i64 2)))) then 0 else 13
+
+err-small: Nat
+err-small = if is-err (decode-i64 (JNum (int-mul (int-from-i64 min-bound-i64) (int-from-i64 2)))) then 0 else 14
+
+err-message: Nat
+err-message = case decode-i64 (JStr "x") of
+  Err e -> if string-compare (json-error-message e) "expected integer" == 0 then 0 else 15
+  Ok y -> 15
+
+main: Int
+main = int-of (law-bool-true + law-bool-false + law-zero + law-one + law-neg + law-min + law-max + law-shift + identity-column + err-shape + err-bool + err-float + err-big + err-small + err-message)

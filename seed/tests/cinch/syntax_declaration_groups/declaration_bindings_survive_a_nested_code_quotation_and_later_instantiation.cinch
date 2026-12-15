@@ -1,0 +1,15 @@
+answer: Bool
+answer = False
+macro family: Name -> Name -> Declarations
+macro family function quotation =
+  let group = quoteDecls where {
+    answer: Int;
+    answer = 42;
+    quoted: Code Int;
+    quoted = [| answer |] }
+  in Syntax.renameDeclarations (sym-to-name 'quoted) quotation
+    (Syntax.renameDeclarations (sym-to-name 'answer) function group)
+generate do
+  emit (family!(result, generated-code))
+main: Int
+main = eval generated-code

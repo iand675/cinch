@@ -1,0 +1,5 @@
+-- expect: refuse "POD" "non-refcounted" "FixedArray"
+bad: Unit -> FixedArray 4 String
+bad _ = fixedArrayRepeat 4 "hi"
+main: Unit -> Int
+main _ = 0

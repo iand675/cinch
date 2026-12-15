@@ -1,0 +1,45 @@
+
+import engine/ring/spsc
+import net/tls/ktls
+import net/tls/fast
+import net/aeron/protocol
+import net/quic/varint
+import net/http/v2/frame
+import net/http/web-socket/frame
+
+#[repr(C)]
+data LocalWireHeader = {
+  magic: U16,
+  flags: U8,
+  len: U32,
+  seq: U64,
+
+}
+proof real-abi-layouts:
+  SizeOf U8 == 1
+  && SizeOf U32 == 4
+  && SizeOf U64 == 8
+  && SizeOf (FixedArray 16 U8) == 16
+  && SizeOf LocalWireHeader == 16
+  && AlignOf LocalWireHeader == 8
+  && OffsetOf LocalWireHeader magic == 0
+  && OffsetOf LocalWireHeader flags == 2
+  && OffsetOf LocalWireHeader len == 4
+  && OffsetOf LocalWireHeader seq == 8
+  && SizeOf Tls12CryptoInfoAesGcm128 == 40
+  && AlignOf Tls12CryptoInfoAesGcm128 == 4
+  && OffsetOf Tls12CryptoInfoAesGcm128 tls128-iv-w0 == 4
+  && OffsetOf Tls12CryptoInfoAesGcm128 tls128-key-w0 == 12
+  && SizeOf SpscRingHeader == 384
+  && AlignOf SpscRingHeader == 128
+  && OffsetOf SpscRingHeader head + 128 <= OffsetOf SpscRingHeader tail
+  && OffsetOf SpscRingHeader tail + 128 <= OffsetOf SpscRingHeader ring-mask
+  && SizeOf AeronDataHeader == 32
+  && OffsetOf AeronDataHeader data-stream-id == 16
+  && SizeOf VarintDecoded == 16
+  && SizeOf H2FrameHeader == 12
+  && SizeOf TlsFastRecord == 16
+real-abi-layouts = by decide
+
+main: Int
+main = 0

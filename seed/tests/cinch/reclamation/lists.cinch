@@ -1,0 +1,26 @@
+
+import data/list
+
+build: Int -> List Int -> List Int
+build n acc = if n == 0 then acc else build (n - 1) (Cons n acc)
+
+sumL: List Int -> Int -> Int
+sumL xs acc = case xs of
+  Nil -> acc
+  Cons h t -> sumL t (acc + h)
+
+mapL: (Int -> Int) -> List Int -> List Int
+mapL f xs = case xs of
+  Nil -> Nil
+  Cons h t -> Cons (f h) (mapL f t)
+
+filterL: (Int -> Bool) -> List Int -> List Int
+filterL p xs = case xs of
+  Nil -> Nil
+  Cons h t -> if p h then Cons h (filterL p t) else filterL p t
+
+main: Int
+main =
+  let xs = build 1000 Nil in
+  let ys = mapL (\x -> x * 2) (filterL (\x -> x > 500) xs) in
+  if sumL xs 0 == 500500 then (if sumL ys 0 == 750500 then 0 else 2) else 1

@@ -167,19 +167,7 @@ fn instance_coherence_keeps_generic_heads_in_nominal_buckets() {
 
 #[test]
 fn instance_coherence_checks_flexible_peers_in_later_argument_positions() {
-    let header = r#"data Alpha a
-  | MkAlpha: a -> Alpha a
-data Beta a
-  | MkBeta: a -> Beta a
-signature Fit a b
-  fits: a -> b -> Bool
-instance FitAlpha a: Fit (List a) (Alpha a)
-  fits x y = True
-instance FitBeta a: Fit (List a) (Beta a)
-  fits x y = True
-main: Int
-main = 0
-"#;
+    let header = common::cinch_corpus::source("modules", "instance_coherence_checks_flexible_peers_in_later_argument_positions");
     let dir = write_project(&[("Main.cinch", header)]);
     check_entry(&dir, "Main.cinch").expect("the later nominal argument distinguishes the instances");
 

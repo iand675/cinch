@@ -1,0 +1,5 @@
+
+work: forall r. Runtime r => Nat -> Nat -> [Async r, IO r, Cancel r] Nat
+work other count = race (count + 1) (other + 2)
+main: Int
+main = 0

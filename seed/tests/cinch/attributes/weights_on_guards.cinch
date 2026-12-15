@@ -1,0 +1,9 @@
+
+guardW: Bool -> Nat -> Nat
+guardW b n = case b of
+  #[weight(2000)] True | #[weight(2000)] n == 0 -> 0
+  #[weight(2000)] True -> 2
+  #[weight(1)] False -> 1
+
+main: Int
+main = if guardW True 0 == 0 then 0 else 1

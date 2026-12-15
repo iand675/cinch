@@ -1,0 +1,8 @@
+-- expect: check
+import data/wide
+
+probe: U64 -> U128 -> U128
+probe denom num = let d128 = u64-to-u128 denom in if d128 == 0 then 0 else div-u128 num d128
+
+main: Int
+main = 0

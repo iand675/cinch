@@ -1,0 +1,10 @@
+macro hide: forall a. Syntax -> Name -> Code a
+macro hide source name = let binding = Syntax.newBinding name in Syntax.letIn binding [| False |] (Syntax.capture source)
+data Certified
+  | Certified: (index: Nat) -> Eq index 0 -> Certified
+measure: Certified -> Nat
+measure (Certified index witness) = index
+isZero: (value: Certified) -> Eq (measure value) 0
+isZero value = case value of Certified index witness -> hide!((witness), index)
+main: Int
+main = 42

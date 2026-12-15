@@ -1,0 +1,14 @@
+import cinch/package (read-package-source)
+import data/bytes (bytes-len)
+
+#[diverges]
+main: [IO r] Int
+main = case read-package-source "missing.cpk" of
+    Ok bytes -> 1
+    Err message -> if string-compare message "cannot open interface package missing.cpk: SysNotFound" /= 0 then 2
+      else case read-package-source "empty.cpk" of
+        Ok bytes -> 3
+        Err message -> if string-compare message "interface package empty.cpk: invalid interface package length: 0" /= 0 then 4
+          else case read-package-source "payload.cpk" of
+            Err message -> 5
+            Ok bytes -> if bytes-len bytes == 3 then 0 else 6

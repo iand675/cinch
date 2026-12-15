@@ -1,0 +1,12 @@
+
+prim word: U32 -> U32
+  unsafe asm {
+    narrowmarker
+  } when word-size 32
+  unsafe asm {
+    widemarker
+  } when word-size 64
+
+main: Int
+main =
+  if word 3 == 0 then 0 else 0

@@ -1,0 +1,12 @@
+-- expect: run 0
+length: List Char -> Nat
+length xs = 200
+type Two = { xs: List Char | length xs == 2 }
+two: Two
+two = Two (Cons 'a' (Cons 'b' Nil)) (decide (length (Cons 'a' (Cons 'b' Nil)) == 2))
+main: Int
+main = if length (unrefine two) == 200 then
+  case decide (length (unrefine two) == 2) of
+    Yes _ -> 0
+    No _ -> 1
+  else 2

@@ -1,0 +1,5 @@
+
+import net/tls/fast/spec
+
+main: Int
+main = if tls-safety-ok tls-init then 0 else 1

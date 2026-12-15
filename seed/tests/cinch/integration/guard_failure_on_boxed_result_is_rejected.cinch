@@ -1,0 +1,9 @@
+
+h: Int -> Option Int
+h n = case n of
+  n | n > 0 -> Some n
+
+main: Int
+main = case h 0 of
+  Some x -> x
+  None -> 7

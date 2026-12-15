@@ -1,0 +1,24 @@
+{{BITLIST_DEFS}}
+  instance Bits: Represent (List Bool) BitList
+    Nil = bit-list-empty
+    Cons b bs = bit-list-cons b bs
+    view xs = case bit-list-uncons xs of
+      StepEmpty -> Nil
+      StepCons b bs -> Cons b bs
+    justify Nil = BitListLaws.empty-uncons
+    justify Cons b bs = BitListLaws.cons-uncons b bs
+    justify view xs = BitListLaws.uncons-reconstruct xs
+    specialize length = bit-list-length justify BitListLaws.length-hom
+
+  apply-poly-head: (forall a. List a -> Option a) -> List Bool -> Int
+  apply-poly-head f xs = case f xs of
+    None -> 0
+    Some b -> if b then 1 else 2
+
+  poly-head: forall a. List a -> Option a
+  poly-head xs = case xs of
+    Nil -> None
+    Cons x _ -> Some x
+
+  main: Int
+  main = apply-poly-head poly-head (Cons True Nil)

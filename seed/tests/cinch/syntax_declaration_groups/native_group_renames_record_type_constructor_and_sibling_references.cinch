@@ -1,0 +1,14 @@
+macro family: Name -> Name -> Declarations
+macro family tag function =
+  let group = quoteDecls where
+        data Packet = {
+          payload: Int,
+        }
+        inspect: Packet -> Int
+        inspect packet = let inspect = ((\value -> value + value): Int -> Int) in inspect packet.payload
+  in Syntax.renameDeclarations (sym-to-name 'inspect) function
+    (Syntax.renameDeclarations (sym-to-name 'Packet) tag group)
+generate do
+  emit (family!(Envelope, read))
+main: Int
+main = read (Envelope {payload = 21})

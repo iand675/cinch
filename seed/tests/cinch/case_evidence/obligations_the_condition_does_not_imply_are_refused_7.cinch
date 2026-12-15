@@ -1,0 +1,6 @@
+
+  is-zero: Int -> Bool
+  is-zero d = d == 0
+
+  by: Int -> Int -> Int
+  by n d = if is-zero d then 0 else scaled n d

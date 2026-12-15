@@ -1,0 +1,20 @@
+
+prim bump: U32 -> U32
+  llvm {
+    %s = add i32 %0, 1
+    ret i32 %s
+  }
+
+caller: U32 -> U32
+caller x = bump x
+
+prog: forall region. Mut region Nat -> Option (Fin 5)
+prog m =
+  case decide (copyOut m < 5) of
+    Yes bound ->
+      let u = caller 7 in
+      Some (Fin (copyOut m) bound)
+    No _ -> None
+
+main: Int
+main = 0

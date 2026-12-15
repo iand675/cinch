@@ -1,0 +1,5 @@
+
+struct CP { unsigned char a; unsigned int b; };
+long long fix_read_cp(const struct CP* p) {
+  return (long long)p->a * 1000 + (long long)p->b;
+}

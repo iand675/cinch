@@ -1,0 +1,5 @@
+
+  unsafe-direct: forall region. Mut region Nat -> Option (Fin 5)
+  unsafe-direct m = case decide (copyOut m < 5) of
+    Yes bound -> let u = refSet m 9 in Some (Fin (copyOut m) (by grind))
+    No _ -> None

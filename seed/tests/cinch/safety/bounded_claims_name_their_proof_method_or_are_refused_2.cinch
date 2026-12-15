@@ -1,0 +1,10 @@
+
+#[recursion("bounded(3)")]
+down: Int -> Int
+down 3 = down 2
+down 2 = down 1
+down 1 = 0
+down _ = 0
+
+main: Int
+main = down 3

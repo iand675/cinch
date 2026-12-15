@@ -1,0 +1,3 @@
+
+  pick: Nat -> Nat -> Nat
+  pick i n = if i < n then 0 else below i n

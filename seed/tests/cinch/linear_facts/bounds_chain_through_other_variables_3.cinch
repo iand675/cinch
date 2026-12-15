@@ -1,0 +1,3 @@
+
+  step: Nat -> Nat -> Nat
+  step i n = if i <= n then (if i == n then 0 else below i n) else 1

@@ -1,0 +1,6 @@
+
+f: F32 -> F32 -> Bool
+f x y = x < y
+
+main: Int
+main = 0

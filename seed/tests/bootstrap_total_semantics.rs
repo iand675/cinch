@@ -23,27 +23,7 @@ fn compiled_cinch_reflects_only_actual_numeric_equations() {
         ("Main.cinch", include_str!("../../compiler/programs/Run.TotalSemantics.cinch")),
     ]);
     let exe = common::build(&dir, "Main.cinch", "numeric-body-semantics").expect("compile body semantic recognizer");
-    let source = r#"add: Nat -> Nat -> Nat
-add a b = a + b
-multiply: Nat -> Nat -> Nat
-multiply a b = a * b
-subtract: Int -> Int -> Int
-subtract a b = a - b
-less: Nat -> Nat -> Bool
-less a b = a < b
-swapped: Nat -> Nat -> Bool
-swapped a b = b < a
-constant: Nat -> Nat -> Bool
-constant a b = False
-altered: Nat -> Nat -> Nat
-altered a b = a + 2 * b
-alias: Nat -> Nat -> Nat
-alias a b = let same = a in same + b
-forward: Nat -> Nat -> Nat
-forward a b = add a b
-main: Int
-main = 0
-"#;
+    let source = common::cinch_corpus::source("bootstrap_total_semantics", "compiled_cinch_reflects_only_actual_numeric_equations");
     let roots = ["Main.add", "Main.multiply", "Main.subtract", "Main.less", "Main.swapped", "Main.constant", "Main.altered", "Main.alias", "Main.forward"];
     for (label, method, comparison) in [
         ("actual ordinary Nat order", "(<) x y = lt-i64 (nat-cmp x y) 0", "<"),

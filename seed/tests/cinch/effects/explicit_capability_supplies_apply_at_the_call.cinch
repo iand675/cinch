@@ -1,0 +1,9 @@
+
+act: (io: Runtime r) => Unit -> Int
+act u = 7
+
+caller: (io: Runtime r) => Unit -> Int
+caller u = act @{io = io} u
+
+main: [IO r] Int
+main = caller ()

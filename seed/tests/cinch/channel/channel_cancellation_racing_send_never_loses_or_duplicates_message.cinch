@@ -1,0 +1,65 @@
+
+import effect/channel
+import data/list
+import data/machine
+
+-- Every iteration races a sender (`channel-send-or-cancel`), a receiver
+-- (`channel-recv-or-cancel`), and an immediate sibling failure (`Err`).
+-- Accounting invariant: the message `[10, 20, 12]` (sum 42) must appear
+-- in EXACTLY ONE place:
+--   * received by the receiver, OR
+--   * returned to the sender in `Err (SendCancelled returned)`, OR
+--   * still buffered inside the channel (never lost, never duplicated!).
+round-work: forall r. Channel (List Nat) -> Channel Nat -> Channel Nat
+              -> [Async r, Cancel r, Channel, Diverge] Result LoadError (Nat, Nat, Nat)
+round-work ch sent-report recv-report = withScope $ \s -> do
+  a <- spawn s (\() ->
+    let tag = case channel-send-or-cancel ch [10, 20, 12] of
+                Ok () -> 1
+                Err (SendCancelled back) -> sum-list 0 back
+                Err (SendClosed back) -> sum-list 0 back
+                Err (SendFull back) -> sum-list 0 back in
+    case channel-send sent-report tag of
+      _ -> Ok 0)
+  b <- spawn s (\() ->
+    let tag = case channel-recv-or-cancel ch of
+                Ok xs -> sum-list 0 xs
+                Err _ -> 0 in
+    case channel-send recv-report tag of
+      _ -> Ok 0)
+  c <- spawn s (\() -> Err (LoadError 1))
+  joinAllOrCancel s a b c
+
+#[diverges]
+check-round: forall r. U64 -> [Async r, Cancel r, Channel] Bool
+check-round cap = do
+  ch <- channel-new cap
+  sent-report <- channel-new 1
+  recv-report <- channel-new 1
+  outcome <- round-work ch sent-report recv-report
+  s-res <- channel-recv sent-report
+  r-res <- channel-recv recv-report
+  left <- channel-try-recv ch
+  let left-sum = case left of
+                   Ok xs -> sum-list 0 xs
+                   Err _ -> 0
+  pure (case (outcome, s-res, r-res) of
+    (Err _, Ok s-val, Ok r-val) ->
+      -- Case 1: send committed (s-val == 1): either receiver got 42 (and buffer empty) OR buffer has 42 (and receiver got 0).
+      if s-val == 1 then (r-val == 42 && left-sum == 0) || (r-val == 0 && left-sum == 42)
+      -- Case 2: send returned cancelled (s-val == 42): neither receiver nor buffer may have it.
+      else s-val == 42 && r-val == 0 && left-sum == 0
+    _ -> False)
+
+#[diverges]
+repeat-rounds: forall r. U64 -> I64 -> [Async r, Cancel r, Channel] Bool
+repeat-rounds cap n = if n == 0 then True else do
+  ok <- check-round cap
+  if ok then repeat-rounds cap (wrapping-sub-i64 n 1) else pure False
+
+#[diverges]
+main: [Async r, Cancel r, Channel] Int
+main = do
+  ok0 <- repeat-rounds 0 150
+  ok1 <- repeat-rounds 1 150
+  pure (if ok0 && ok1 then 0 else 1)

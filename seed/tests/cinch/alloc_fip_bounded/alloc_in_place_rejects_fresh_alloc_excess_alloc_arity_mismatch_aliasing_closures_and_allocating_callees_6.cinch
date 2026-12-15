@@ -1,0 +1,11 @@
+-- expect: refuse "in-place" "wrap"
+#[alloc("once")]
+wrap: Int -> List Int -> List Int
+wrap x xs = Cons x xs
+
+#[alloc("in-place")]
+badCall: Int -> List Int
+badCall x = wrap x Nil
+
+main: Int
+main = 0

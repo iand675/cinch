@@ -1,0 +1,6 @@
+use-local: I64 -> I64 -> I64 -> I64
+use-local flag a b =
+  let f = if flag == 0 then (\x -> wrapping-add-i64 x a) else (\x -> wrapping-mul-i64 x b) in
+  wrapping-add-i64 (f 10) (f 11)
+main: Int
+main = int-from-i64 (wrapping-add-i64 (use-local 0 10 3) 1)

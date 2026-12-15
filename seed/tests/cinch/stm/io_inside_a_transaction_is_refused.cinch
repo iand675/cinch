@@ -1,0 +1,9 @@
+
+import effect/stm
+
+loud: forall r. TVar Nat -> STM Nat
+loud t = stm-bind (tvar-read t) (\n -> case ioWrite (bytes-new 1) of
+  _ -> stm-pure n)
+
+main: Int
+main = 0

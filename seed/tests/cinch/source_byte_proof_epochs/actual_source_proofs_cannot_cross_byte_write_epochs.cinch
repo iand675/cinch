@@ -1,0 +1,5 @@
+
+  staleUnknown: (unknown: Bytes -> Unit) -> (left: Bytes) -> (right: Bytes) -> Eq (bytes-compare left right) 0 -> ByteClaim
+  staleUnknown unknown left right h =
+    let called = unknown left in
+    ByteClaim left right (by simp [h])

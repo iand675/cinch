@@ -1,0 +1,3 @@
+
+  proof bad-mono-signed: (a: Int) -> (b: Int) -> (c: Int) -> (h: a <= b) -> a * c <= b * c
+  bad-mono-signed a b c h = by grind

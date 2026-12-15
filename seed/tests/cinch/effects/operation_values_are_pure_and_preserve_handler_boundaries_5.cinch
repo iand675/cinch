@@ -1,0 +1,8 @@
+effect Poke
+  poke: [Poke] Int
+apply: forall e. ( [..e] Int) -> [..e] Int
+apply f = f
+main: Int
+main = handle apply poke with Poke
+  return x -> x
+  poke resume k -> k 43 + 1

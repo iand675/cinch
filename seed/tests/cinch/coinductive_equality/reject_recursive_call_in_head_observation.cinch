@@ -1,0 +1,11 @@
+
+{{STREAM_PRELUDE}}
+
+  corec proof bogus: (xs: Stream Nat) -> (ys: Stream Nat) -> Bisim xs ys
+  corec proof bogus xs ys = Bisim {
+    head = (bogus xs ys).head,
+    tail = delay (\() -> bogus (force xs.tail) (force ys.tail))
+  }
+
+  main: Int
+  main = 0

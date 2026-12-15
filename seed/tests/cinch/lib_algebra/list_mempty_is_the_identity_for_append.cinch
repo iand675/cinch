@@ -1,0 +1,23 @@
+
+  mtList: List Nat
+  mtList = mempty
+
+  leftUnit: Nat -> Bool
+  leftUnit n =
+    if n == 0 then True
+    else
+      let x = listByTag (n - 1) in
+      if eqListNat (mtList <> x) x then leftUnit (n - 1) else False
+
+  rightUnit: Nat -> Bool
+  rightUnit n =
+    if n == 0 then True
+    else
+      let x = listByTag (n - 1) in
+      if eqListNat (x <> mtList) x then rightUnit (n - 1) else False
+
+  main: Int
+  main =
+    let c1 = leftUnit 3 in
+    let c2 = rightUnit 3 in
+    if c1 then (if c2 then (if eqListNat mtList Nil then 0 else 3) else 2) else 1

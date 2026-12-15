@@ -7,133 +7,34 @@
 mod common;
 use std::process::Command;
 
-const PRIMS: &str = r#"  prim equal: I128 -> I128 -> Bool
-    llvm {
-      %c = icmp eq i128 %0, %1
-      %r = zext i1 %c to i8
-      ret i8 %r
-    }
-  prim differ: I128 -> I128 -> Bool
-    llvm {
-      %c = icmp ne i128 %0, %1
-      %r = zext i1 %c to i8
-      ret i8 %r
-    }
-  prim plus: I128 -> I128 -> I128
-    llvm {
-      %r = add i128 %0, %1
-      ret i128 %r
-    }
-  prim minus: I128 -> I128 -> I128
-    llvm {
-      %r = sub i128 %0, %1
-      ret i128 %r
-    }
-  prim equal-u: U128 -> U128 -> Bool
-    llvm {
-      %c = icmp eq i128 %0, %1
-      %r = zext i1 %c to i8
-      ret i8 %r
-    }
-  prim plus-u: U128 -> U128 -> U128
-    llvm {
-      %r = add i128 %0, %1
-      ret i128 %r
-    }
-  prim minus-u: U128 -> U128 -> U128
-    llvm {
-      %r = sub i128 %0, %1
-      ret i128 %r
-    }
-"#;
+fn prims_src() -> &'static str {
+    common::cinch_corpus::source("bootstrap_wide", "prims")
+}
 
 /// (name, body after the intrinsics, expected exit code)
-const RUNS: &[(&str, &str, i32)] = &[
-    ("signed-wrapping", r#"  main: Int
-  main = let top = (170141183460469231731687303715884105727: I128) in
-    let bottom = plus top 1 in
-    if equal bottom (-170141183460469231731687303715884105728) && equal (minus bottom 1) top && equal (plus (-1) 1) 0 && differ top bottom then 201 else 1
-"#, 201),
+fn wide_runs() -> [(&'static str, &'static str, i32); 5] {
+    [
+    ("signed-wrapping", common::cinch_corpus::source("bootstrap_wide", "case"), 201),
     // Above 2^127 a U128 literal is written in two's complement.
-    ("unsigned-wrapping", r#"  main: Int
-  main = let top = (340282366920938463463374607431768211455: U128) in
-    let half = (170141183460469231731687303715884105728: U128) in
-    if equal-u (plus-u top 1) 0 && equal-u (minus-u 0 1) top && equal-u (plus-u half half) 0 && equal-u (minus-u half 1) 170141183460469231731687303715884105727 then 202 else 1
-"#, 202),
-    ("workers-joins-literal-patterns", r#"  double: I128 -> I128
-  double x = plus x x
-  pick: Bool -> I128 -> I128 -> I128
-  pick flag a b = if flag then a else b
-  constant: Bool -> I128
-  constant flag = if flag then 36893488147419103232 else -1
-  classify: I128 -> Int
-  classify x = case x of
-    0 -> 0
-    18446744073709551616 -> 1
-    _ -> 2
-  rank: Int -> I128
-  rank n = case n of
-    0 -> 18446744073709551616
-    1 -> -18446744073709551616
-    _ -> 0
-  main: Int
-  main = if equal (double 9223372036854775808) 18446744073709551616 && classify (double 9223372036854775808) == 1
-    && classify 0 == 0 && classify 5 == 2 && equal (pick False 1 (pick True 2 3)) 2
-    && equal (constant True) 36893488147419103232 && equal (constant False) (-1)
-    && equal (plus (rank 0) (rank 1)) 0 && equal (rank 7) 0 && double 2 == 4 && double 2 /= 5 then 203 else 1
-"#, 203),
+    ("unsigned-wrapping", common::cinch_corpus::source("bootstrap_wide", "case_2"), 202),
+    ("workers-joins-literal-patterns", common::cinch_corpus::source("bootstrap_wide", "case_3"), 203),
     // A wide field sits before a counted field, so the pointer map must
     // name the Nat at payload word 2, or the leak check fails.
-    ("fields-maps-and-tuples", r#"  data Pair
-    | Pair: I128 -> Nat -> Pair
-  data Box a
-    | Box: a -> Box a
-  first: Pair -> I128
-  first p = case p of Pair w n -> w
-  second: Pair -> Nat
-  second p = case p of Pair w n -> n
-  unbox: forall a. Box a -> a
-  unbox b = case b of Box v -> v
-  swap: (I128, Nat) -> (Nat, I128)
-  swap t = case t of (w, n) -> (n, w)
-  main: Int
-  main = let p = Pair 18446744073709551617 100000000000000000000 in
-    let boxed = Box (minus 0 1) in
-    if equal (first p) 18446744073709551617 && second p == 100000000000000000000
-      && equal (unbox boxed) (-1) && unbox (Box 7) == 7
-      && (case swap (36893488147419103233, 200000000000000000000) of (n, w) -> n == 200000000000000000000 && equal w 36893488147419103233) then 204 else 1
-"#, 204),
+    ("fields-maps-and-tuples", common::cinch_corpus::source("bootstrap_wide", "case_4"), 204),
     // A wide specialization of a tail-group member is an ordinary worker;
     // a monomorphic wide loop never joins a group.
-    ("generic-and-recursive", r#"  identity: forall a. a -> a
-  identity x = x
-  repeat-keep: forall a. a -> Int -> a
-  repeat-keep acc n = if n == 0 then acc else repeat-keep acc (n - 1)
-  sum-twos: I128 -> Int -> I128
-  sum-twos acc n = if n == 0 then acc else sum-twos (plus acc 2) (n - 1)
-  main: Int
-  main = if equal (identity 85070591730234615865843651857942052864) 85070591730234615865843651857942052864 && identity 3 == 3
-    && equal (repeat-keep (-7) 40) (-7) && repeat-keep 9 3 == 9
-    && equal (sum-twos 170141183460469231731687303715884105700 20) (-170141183460469231731687303715884105716) then 205 else 1
-"#, 205),
-];
+    ("generic-and-recursive", common::cinch_corpus::source("bootstrap_wide", "case_5"), 205),
+    ]
+}
 
 /// Programs the stage must refuse by name rather than emit.
-const REFUSALS: &[(&str, &str)] = &[
-    ("closure-argument", r#"  apply: (I128 -> I128) -> I128 -> I128
-  apply f x = f x
-  main: Int
-  main = if equal (apply (plus 1) 1) 2 then 0 else 1
-"#),
-    ("lambda-result", r#"  later: Unit -> I128
-  later = \u -> plus 1 1
-  main: Int
-  main = if equal (later ()) 2 then 0 else 1
-"#),
-    ("partial-wide-builtin", r#"  main: Int
-  main = let inc = plus 1 in if equal (inc 1) 2 then 0 else 1
-"#),
-];
+fn wide_refusals() -> [(&'static str, &'static str); 3] {
+    [
+    ("closure-argument", common::cinch_corpus::source("bootstrap_wide", "case_6")),
+    ("lambda-result", common::cinch_corpus::source("bootstrap_wide", "case_7")),
+    ("partial-wide-builtin", common::cinch_corpus::source("bootstrap_wide", "case_8")),
+    ]
+}
 
 #[test]
 fn stage_lowers_wide_scalars_at_i128_and_refuses_word_positions() {
@@ -154,18 +55,15 @@ fn stage_lowers_wide_scalars_at_i128_and_refuses_word_positions() {
     let clang = std::env::var("CINCH_CLANG").unwrap_or_else(|_| "clang".into());
 
     // The C boundary passes the wide scalars as `__int128`.
-    let foreign = ("foreign-int128", r#"  foreign import ccall "cinch_test_wide_mix" mix: I128 -> U128 -> [Foreign Wide] I128
-  main: [Foreign Wide] Int
-  main = if equal (mix 18446744073709551616 129127208515966861312) 55340232221128654855 && equal (mix (-5) 0) (-15) then 206 else 1
-"#, 206);
-    let runs: Vec<(&str, &str, i32)> = RUNS.iter().copied().chain([foreign]).collect();
+    let foreign = ("foreign-int128", common::cinch_corpus::source("bootstrap_wide", "stage_lowers_wide_scalars_at_i128_and_refuses_word_positions"), 206);
+    let runs: Vec<(&str, &str, i32)> = wide_runs().into_iter().chain([foreign]).collect();
     let mut index = 0;
     for (_, body, _) in &runs {
-        std::fs::write(dir.join(format!("input-{index}.source")), format!("{PRIMS}{body}")).unwrap();
+        std::fs::write(dir.join(format!("input-{index}.source")), format!("{PRIMS}{body}", PRIMS = prims_src())).unwrap();
         index += 1;
     }
-    for (_, body) in REFUSALS {
-        std::fs::write(dir.join(format!("input-{index}.source")), format!("{PRIMS}{body}")).unwrap();
+    for (_, body) in wide_refusals() {
+        std::fs::write(dir.join(format!("input-{index}.source")), format!("{PRIMS}{body}", PRIMS = prims_src())).unwrap();
         index += 1;
     }
     std::fs::write(dir.join("batch.count"), vec![b'x'; index]).unwrap();
@@ -219,7 +117,7 @@ fn stage_lowers_wide_scalars_at_i128_and_refuses_word_positions() {
         assert!(leak.split_whitespace().any(|word| word == "leaked=0"), "{name}: {stderr}");
         println!("{name}: exit {expected}; {leak}");
     }
-    for (offset, (name, _)) in REFUSALS.iter().enumerate() {
+    for (offset, (name, _)) in wide_refusals().iter().enumerate() {
         let index = runs.len() + offset;
         assert_eq!(common::read_output(&dir, &format!("output-{index}.status")), "5", "{name} must be refused");
         assert!(common::read_output(&dir, &format!("output-{index}.ll")).is_empty(), "{name}: a refusal emits nothing");

@@ -1,0 +1,12 @@
+
+import data/array
+import data/bytes
+
+keep: Bytes -> Bytes
+keep b = b
+
+bad: List Bytes -> List Bytes
+bad xs = parMap (\b -> keep b) xs
+
+main: Int
+main = 0

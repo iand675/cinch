@@ -1,0 +1,13 @@
+
+import net/http/types
+
+bad-branch: Bool -> ResponseHeadPending %1 -> [MVar] Unit
+bad-branch ok w =
+  if ok then
+    let b = response-finish-head w in
+    case response-end b of
+      (c, _) -> response-finish-closed c
+  else ()
+
+main: Int
+main = 0

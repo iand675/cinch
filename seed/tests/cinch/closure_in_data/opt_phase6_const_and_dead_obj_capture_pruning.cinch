@@ -1,0 +1,17 @@
+import data/string (string-compare, string-byte-length, pack)
+build: I64 -> String -> String -> List (I64 -> I64)
+build n live-s dead-s =
+  if n <= 0 then Nil
+  else if n == 2 then
+    Cons (\x -> wrapping-add-i64 (wrapping-mul-i64 0 (if string-compare dead-s "x" == 0 then 1 else 2)) (wrapping-add-i64 x (wrapping-add-i64 n (if string-byte-length live-s == 5 then 5 else 0)))) (build (wrapping-sub-i64 n 1) live-s dead-s)
+  else
+    Cons (\x -> wrapping-sub-i64 x n) (build (wrapping-sub-i64 n 1) live-s dead-s)
+eval: List (I64 -> I64) -> I64 -> I64
+eval fs acc = case fs of
+  Nil -> acc
+  Cons f rest -> eval rest (wrapping-add-i64 acc (f 10))
+main: Int
+main =
+  let live-s = "hello" in
+  let dead-s = pack ['a', 'b', 'c'] in
+  int-from-i64 (wrapping-add-i64 (eval (build 2 live-s dead-s) 0) 16)

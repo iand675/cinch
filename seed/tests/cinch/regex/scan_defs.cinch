@@ -1,0 +1,199 @@
+  scan-join: String -> String -> String -> String
+  scan-join p t sep = case parse-regex p of
+    Err _ -> "!"
+    Ok re -> string-join sep (regex-scan-texts re t)
+
+  split-join: String -> String -> String -> String
+  split-join p t sep = case parse-regex p of
+    Err _ -> "!"
+    Ok re -> string-join sep (regex-split re t)
+
+  repl-all: String -> String -> String
+  repl-all p t = case parse-regex p of
+    Err _ -> "!"
+    Ok re -> regex-replace-all re bracket t
+
+  repl-first: String -> String -> String
+  repl-first p t = case parse-regex p of
+    Err _ -> "!"
+    Ok re -> regex-replace-first re bracket t
+
+  bracket: Match -> String
+  bracket m = string-concat "<" (string-concat (match-text m) ">")
+
+  repl-tpl: String -> String -> String -> String
+  repl-tpl p tpl t = case parse-regex p of
+    Err _ -> "!"
+    Ok re -> regex-replace-all-template re tpl t
+
+  count-of: String -> String -> Nat
+  count-of p t = case parse-regex p of
+    Err _ -> 0
+    Ok re -> regex-count re t
+
+  idx-is: String -> String -> U64 -> Bool
+  idx-is needle t n = case string-index-of needle t of
+    None -> False
+    Some i -> i == n
+
+  idx-none: String -> String -> Bool
+  idx-none needle t = case string-index-of needle t of
+    None -> True
+    Some _ -> False
+
+  fmt-ok: String -> List String -> String -> Bool
+  fmt-ok tmpl args w = case format tmpl args of
+    Err _ -> False
+    Ok s -> s == w
+
+  fmt-missing: String -> List String -> Bool
+  fmt-missing tmpl args = case format tmpl args of
+    Err e -> case e of
+      MissingFormatArgument _ -> True
+      _ -> False
+    Ok _ -> False
+
+  fmt-unused: String -> List String -> Bool
+  fmt-unused tmpl args = case format tmpl args of
+    Err e -> case e of
+      UnusedFormatArgument _ -> True
+      _ -> False
+    Ok _ -> False
+
+  fmt-brace: String -> List String -> Bool
+  fmt-brace tmpl args = case format tmpl args of
+    Err e -> case e of
+      UnmatchedFormatBrace _ -> True
+      _ -> False
+    Ok _ -> False
+
+  two-a: List String
+  two-a = Cons "B" (Cons "D" Nil)
+
+  three-a: List String
+  three-a = Cons "a" (Cons "b" (Cons "c" Nil))
+
+  s01: Bool
+  s01 = scan-join "\\w+" "hi there 42" "/" == "hi/there/42"
+
+  s02: Bool
+  s02 = split-join "[,;]+" "a,,b;c" "/" == "a/b/c"
+
+  s03: Bool
+  s03 = split-join "[,;]+" "a,b," "/" == "a/b"
+
+  s04: Bool
+  s04 = split-join "\\s+" " x y " "/" == "/x/y"
+
+  s05: Bool
+  s05 = repl-all "(\\d+)" "a1b22c" == "a<1>b<22>c"
+
+  s06: Bool
+  s06 = repl-first "(\\d+)" "a1b22c" == "a<1>b22c"
+
+  s07: Bool
+  s07 = repl-tpl "(\\w+)=(\\w+)" "$2=$1" "a=1 b=2" == "1=a 2=b"
+
+  s08: Bool
+  s08 = repl-tpl "a\\+b" "$$" "a+b" == "$"
+
+  s09: Bool
+  s09 = repl-tpl "(\\d)" "[$1]" "a1b" == "a[1]b"
+
+  s10: Bool
+  s10 = count-of "\\d" "a1b22" == 3
+
+  s11: Bool
+  s11 = regex-escape "a.b*c" == "a\\.b\\*c"
+
+  s12: Bool
+  s12 = idx-is "42" "call 42 now" 5
+
+  s13: Bool
+  s13 = idx-none "zz" "call"
+
+  s14: Bool
+  s14 = string-join "/" (string-split-on "," "a,b") == "a/b"
+
+  s15: Bool
+  s15 = string-join "/" (string-split-on "" "ab") == "a/b"
+
+  s16: Bool
+  s16 = string-join "," three-a == "a,b,c"
+
+  s17: Bool
+  s17 = string-strip "  hi \n" == "hi"
+
+  s18: Bool
+  s18 = string-chomp "hi\n\n" == "hi\n"
+
+  s19: Bool
+  s19 = string-chomp "hi\r\n" == "hi"
+
+  s20: Bool
+  s20 = string-chop "hi" == "h"
+
+  s21: Bool
+  s21 = string-upcase-ascii "mIx3d" == "MIX3D"
+
+  s22: Bool
+  s22 = string-downcase-ascii "mIx3d" == "mix3d"
+
+  s23: Bool
+  s23 = string-capitalize-ascii "hELLO" == "Hello"
+
+  s24: Bool
+  s24 = string-pad-left 5 "ab" == "   ab"
+
+  s25: Bool
+  s25 = string-pad-right 5 "ab" == "ab   "
+
+  s26: Bool
+  s26 = string-center 7 "ab" == "  ab   "
+
+  s27: Bool
+  s27 = string-normalize-newlines "a\r\nb\rc" == "a\nb\nc"
+
+  s28: Bool
+  s28 = fmt-ok "a{}c{}" two-a "aBcD"
+
+  s29: Bool
+  s29 = fmt-ok "x{{y" Nil "x{y"
+
+  s30: Bool
+  s30 = fmt-missing "{}{}" (Cons "A" Nil)
+
+  s31: Bool
+  s31 = fmt-unused "{}" two-a
+
+  s32: Bool
+  s32 = fmt-brace "{x" Nil
+
+  s33: Bool
+  s33 = fmt-brace "a}" Nil
+
+  s34: Bool
+  s34 = string-join "/" (string-words "  a  b\tc ") == "a/b/c"
+
+  s35: Bool
+  s35 = string-join "/" (string-lines "a\nb\n") == "a/b"
+
+  s36: Bool
+  s36 = string-join "/" (string-lines "a\n\nb") == "a//b"
+
+  g37a: Bool
+  g37a = if string-starts-with "ab" "abc" then string-ends-with "bc" "abc" else False
+
+  s37: Bool
+  s37 = if g37a then string-contains "b" "abc" else False
+
+  s38: Bool
+  s38 = idx-is "" "abc" 0
+
+  s39: Bool
+  s39 = string-chop "" == ""
+
+  s40: Bool
+  s40 = case string-lines "" of
+    Nil -> True
+    Cons _ _ -> False

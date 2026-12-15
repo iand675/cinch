@@ -1,0 +1,13 @@
+import data/bytes
+import data/machine
+
+put-u8-raw: Bytes -> I64 -> U8 -> Bytes
+put-u8-raw b pos v = if 0 <= pos && pos < bytes-len-i64 b then let w = bytes-set-u8-at b pos v in b else b
+
+bad-dup: Bytes %1 -> Bytes
+bad-dup b =
+  let b1 = put-u8-raw b 0 1 in
+  put-u8-raw b 1 2
+
+main: Int
+main = 0

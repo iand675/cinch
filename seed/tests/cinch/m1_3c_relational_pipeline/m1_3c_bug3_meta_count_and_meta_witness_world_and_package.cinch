@@ -1,0 +1,12 @@
+schema = 2
+name = "acme/pkg-mid"
+version = "0.1.0"
+prelude = "none"
+
+[targets]
+library = true
+
+[[modules]]
+path = "PkgMid.cinch"
+name = "PkgMid"
+exposed = true

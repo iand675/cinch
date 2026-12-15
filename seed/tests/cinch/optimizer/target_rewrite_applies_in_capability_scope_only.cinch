@@ -1,0 +1,7 @@
+
+{{TARGET_RULE}}
+  fast: forall t w n region. (vectors: VecU32Target t w) => Ref region (Vec n U32) -> U32
+  fast xs = Scalar.sum-wrap32 xs
+
+  slow: forall n region. Ref region (Vec n U32) -> U32
+  slow xs = Scalar.sum-wrap32 xs

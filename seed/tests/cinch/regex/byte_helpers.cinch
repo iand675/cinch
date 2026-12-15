@@ -1,0 +1,11 @@
+  cat-bytes: Bytes -> Bytes -> Bytes
+  cat-bytes a b =
+    let out = bytes-new (bytes-len a + bytes-len b) in
+    let u = copy-bytes-into out a 0 0 (bytes-len a) in
+    let v = copy-bytes-into out b (bytes-len a) 0 (bytes-len b) in
+    out
+
+  chunk-bytes: List Bytes -> Bytes
+  chunk-bytes cs = case cs of
+    Nil -> bytes-new 0
+    Cons c rest -> cat-bytes c (chunk-bytes rest)

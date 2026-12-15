@@ -1,0 +1,10 @@
+module Steps
+  data Step
+    | Done: Step
+    | More: Int -> Step
+module main
+  import Steps as S
+  wrong: S/Step -> Step Nat Nat
+  wrong s = s
+  main: Int
+  main = 0

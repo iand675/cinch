@@ -1,0 +1,10 @@
+stage family: Declarations
+stage family = quoteDecls where {
+  type Small = { value: Nat | value < 5; }
+  three: Small;
+  three = Small 3 (decide (3 < 5)) }
+generate do
+  emit (Syntax.renameDeclarations (sym-to-name 'three) (sym-to-name 'first)
+    (Syntax.renameDeclarations (sym-to-name 'Small) (sym-to-name 'Bounded) family))
+main: Int
+main = if unrefine first == 3 then 42 else 0

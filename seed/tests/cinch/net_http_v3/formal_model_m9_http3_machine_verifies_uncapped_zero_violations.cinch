@@ -1,0 +1,5 @@
+
+import net/http/v3/spec
+
+main: Int
+main = if h3-safety-ok h3-model-init then 0 else 1

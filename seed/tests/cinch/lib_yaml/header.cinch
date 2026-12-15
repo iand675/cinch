@@ -1,0 +1,110 @@
+import text/yaml
+import data/int
+import data/json
+import data/list
+import data/machine
+import data/option
+import data/result
+import data/string
+
+-- The structural oracle. Local on purpose: `Text.Json` (and its
+-- `json-eq`) is an ordinary module beside the entry, not part of the
+-- embedded family (D309), so importing it would drag the whole P30
+-- toolkit into every project here. The comparison is the same
+-- constructor-by-constructor shape `Text.Json.json-eq` uses.
+same-json: Json -> Json -> Bool
+same-json a b = case a of
+  JNull -> case b of
+    JNull -> True
+    _ -> False
+  JBool x -> case b of
+    JBool y -> x == y
+    _ -> False
+  JNum x -> case b of
+    JNum y -> eq-i64 (int-cmp x y) 0
+    _ -> False
+  JFloat x -> case b of
+    JFloat y -> feq-f64 x y
+    _ -> False
+  JStr x -> case b of
+    JStr y -> eq-i64 (string-compare x y) 0
+    _ -> False
+  JArr x xs -> case b of
+    JArr y ys -> if same-json x y then same-json xs ys else False
+    _ -> False
+  JObj k x xs -> case b of
+    JObj l y ys -> if eq-i64 (string-compare k l) 0 then (if same-json x y then same-json xs ys else False) else False
+    _ -> False
+  JArrEnd -> case b of
+    JArrEnd -> True
+    _ -> False
+  JObjEnd -> case b of
+    JObjEnd -> True
+    _ -> False
+
+field: String -> Json -> Option Json
+field k v = case v of
+  JObj k2 x rest -> if eq-i64 (string-compare k k2) 0 then Some x else field k rest
+  _ -> None
+
+arr: List Json -> Json
+arr xs = case xs of
+  Nil -> JArrEnd
+  Cons y ys -> JArr y (arr ys)
+
+has-field: String -> Json -> Json -> Bool
+has-field k expected v = case field k v of
+  Some got -> same-json got expected
+  None -> False
+
+field-is: String -> Json -> Result YamlError Json -> Bool
+field-is k expected r = case r of
+  Err e -> False
+  Ok v -> has-field k expected v
+
+-- A float field, checked through the runtime's shortest round-trip
+-- decimal rendering (the bootstrap has no float literal in the surface
+-- grammar, and the rendering pins both the type and the value).
+field-float: String -> String -> Result YamlError Json -> Bool
+field-float k expected r = case r of
+  Err e -> False
+  Ok v -> case field k v of
+    Some got -> case got of
+      JFloat f -> case string-from-bytes (f64-to-decimal f) of
+        Some text -> eq-i64 (string-compare text expected) 0
+        None -> False
+      _ -> False
+    None -> False
+
+fields-equal: String -> String -> Result YamlError Json -> Bool
+fields-equal k1 k2 r = case r of
+  Err e -> False
+  Ok v -> case field k1 v of
+    Some a -> case field k2 v of
+      Some b -> same-json a b
+      None -> False
+    None -> False
+
+round-trips: Result YamlError Json -> Bool
+round-trips r = case r of
+  Err e -> False
+  Ok v -> case yaml-parse (yaml-print v) of
+    Err e -> False
+    Ok v2 -> same-json v v2
+
+print-stable: Result YamlError Json -> Bool
+print-stable r = case r of
+  Err e -> False
+  Ok v -> case yaml-parse (yaml-print v) of
+    Err e -> False
+    Ok v2 -> eq-i64 (string-compare (yaml-print v2) (yaml-print v)) 0
+
+refused: YamlErrorKind -> Result YamlError Json -> Bool
+refused k r = case r of
+  Ok v -> False
+  Err e -> yaml-error-kind e == k
+
+refused-as: YamlErrorKind -> String -> Result YamlError Json -> Bool
+refused-as k m r = case r of
+  Ok v -> False
+  Err e -> if yaml-error-kind e == k then eq-i64 (string-compare (yaml-error-message e) m) 0 else False

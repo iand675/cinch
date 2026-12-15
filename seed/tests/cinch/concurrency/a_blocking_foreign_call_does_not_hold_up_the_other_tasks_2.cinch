@@ -1,0 +1,18 @@
+
+foreign import ccall "fix_wait_at_gate" waitAtGate: I64 -> [IO, Blocking] I64
+foreign import ccall "fix_open_gate" openGate: I64 -> [IO, Blocking] I64
+
+#[diverges]
+work: forall r. [Async r, IO, Blocking, Cancel r] Result LoadError (I64, I64, I64)
+work = withScope $ \s -> do
+  a <- spawn s (\() -> Ok (waitAtGate 10))
+  b <- spawn s (\() -> Ok (waitAtGate 20))
+  c <- spawn s (\() -> Ok (openGate 30))
+  joinAllOrCancel s a b c
+
+#[diverges]
+main: [Async r, IO, Blocking, Cancel r] Int
+main = case work () of
+  Ok r -> case r of
+    (x, y, z) -> if x == 11 then (if y == 21 then (if z == 30 then 0 else 1) else 1) else 1
+  Err e -> 2

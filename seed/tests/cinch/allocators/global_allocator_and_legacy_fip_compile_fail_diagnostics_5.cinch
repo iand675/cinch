@@ -1,0 +1,6 @@
+#[fip]
+id-list: List Int -> List Int
+id-list xs = xs
+
+main: Int
+main = 0

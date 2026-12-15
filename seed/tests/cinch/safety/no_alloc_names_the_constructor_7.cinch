@@ -1,0 +1,15 @@
+
+#[repr(C)]
+data R = {
+  a: U8,
+  b: U32,
+
+}
+foreign import ccall "fix_take" take: R -> [Foreign Fix, IO] Unit
+
+#[no-alloc]
+consume: R -> [Foreign Fix, IO] Unit
+consume r = take r
+
+main: Int
+main = 0

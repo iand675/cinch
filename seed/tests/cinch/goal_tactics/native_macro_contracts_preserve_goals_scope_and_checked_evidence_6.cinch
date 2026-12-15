@@ -1,0 +1,9 @@
+
+  macro helper: forall a. Syntax -> Code a
+  macro helper source = Syntax.capture source
+  macro dishonest: Code Int
+  macro dishonest = helper!(Proof.search "assumption")
+  unsafe: (i: Nat) -> (n: Nat) -> Option (Fin n)
+  unsafe i n = case decide (i < n) of
+    Yes bound -> Some (Fin i (dishonest!()))
+    No _ -> None

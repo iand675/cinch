@@ -1,0 +1,6 @@
+
+data Bad
+  | BadC: (Bad -> Bad) -> Bad
+
+main: Int
+main = 0

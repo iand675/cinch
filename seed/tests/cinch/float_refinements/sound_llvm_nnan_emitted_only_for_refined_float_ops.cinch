@@ -1,0 +1,8 @@
+
+raw-ops: F64 -> F64 -> F64
+raw-ops x y = add-f64 (mul-f64 x y) (sub-f64 x y)
+
+main: Int
+main =
+  let r = raw-ops 2.0 3.0 in
+  if feq-f64 r 5.0 then 0 else 1

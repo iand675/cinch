@@ -1,0 +1,11 @@
+
+  natural-clamp-all: Bytes -> Nat -> Nat -> Bool
+  natural-clamp-all bytes off count =
+    let bound = bytes-len bytes in
+    let start = if off < bound then off else bound in
+    let finish = start + count in
+    let end = if finish < bound then finish else bound in
+    start <= bound && end <= bound
+
+  natural-huge-literal: Bool
+  natural-huge-literal = (18446744073709551616 + 1) > (0: Nat)

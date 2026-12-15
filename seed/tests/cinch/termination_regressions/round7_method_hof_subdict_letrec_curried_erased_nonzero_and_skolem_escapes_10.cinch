@@ -1,0 +1,15 @@
+
+type family Rank (a: Type): Nat {
+  Rank Int = 0;
+}
+
+data V (n: Nat) | V: V n
+
+run-idx: (forall a. V (Rank a) -> Unit) -> Unit
+run-idx _ = ()
+
+badIdxSkolem: Unit -> Unit
+badIdxSkolem _ = (\f -> run-idx (\g -> let _ = f g in ())) (\_ -> ())
+
+main: Int
+main = 0

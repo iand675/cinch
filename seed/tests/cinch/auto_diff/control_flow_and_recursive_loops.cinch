@@ -1,0 +1,57 @@
+import data/core
+import data/int
+import data/machine
+import data/nat
+import data/bool
+import relation/ord
+import algebra/arithmetic
+import data/ad
+
+approx: F64 -> F64 -> F64 -> Bool
+approx a b tol = flt-f64 (abs-f64 (sub-f64 a b)) tol
+
+leaky-relu: F64 -> F64
+leaky-relu x =
+  if fge-f64 x 0.0
+    then mul-f64 x x
+    else mul-f64 0.1 x
+
+-- Recursive power: pow x n = x^n
+pow-f64: F64 -> Nat -> F64
+pow-f64 x n =
+  if n == 0
+    then 1.0
+    else mul-f64 x (pow-f64 x (n - 1))
+
+-- Tail-recursive Horner loop: 1 + 2x + 3x^2 + 4x^3 (acc starts at 4.0)
+horner-loop: F64 -> Nat -> F64 -> F64
+horner-loop x i acc =
+  if i == 0
+    then acc
+    else
+      let k = i - 1
+          coeff = if k == 0 then 1.0 else if k == 1 then 2.0 else if k == 2 then 3.0 else 4.0
+      in horner-loop x k (add-f64 coeff (mul-f64 x acc))
+
+poly: F64 -> F64
+poly x = horner-loop x 3 4.0
+
+main: Int
+main =
+  let d-pos-j = deriv-f64 leaky-relu 3.0
+      d-pos-v = grad-f64 leaky-relu 3.0
+      d-neg-j = deriv-f64 leaky-relu (neg-f64 2.0)
+      d-neg-v = grad-f64 leaky-relu (neg-f64 2.0)
+      ok-if = approx d-pos-j 6.0 0.000000001
+           && approx d-pos-v 6.0 0.000000001
+           && approx d-neg-j 0.1 0.000000001
+           && approx d-neg-v 0.1 0.000000001
+      dp-j = deriv-f64 (\x -> pow-f64 x 5) 2.0
+      dp-v = grad-f64 (\x -> pow-f64 x 5) 2.0
+      ok-pow-j = approx dp-j 80.0 0.000000001
+      ok-pow-v = approx dp-v 80.0 0.000000001
+      dh-j = deriv-f64 poly 2.0
+      dh-v = grad-f64 poly 2.0
+      ok-horner-j = approx dh-j 62.0 0.000000001
+      ok-horner-v = approx dh-v 62.0 0.000000001
+  in if ok-if then (if ok-pow-j then (if ok-pow-v then (if ok-horner-j then (if ok-horner-v then 0 else 32) else 31) else 22) else 21) else 10

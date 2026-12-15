@@ -1,0 +1,5 @@
+{{macros}}
+  unsafe: forall region. Mut region Nat -> Option (Fin 5)
+  unsafe m = case decide (copyOut m < 5) of
+    Yes bound -> let unit = refSet m 9 in Some (Fin (copyOut m) (relay!(attempt!())))
+    No _ -> None

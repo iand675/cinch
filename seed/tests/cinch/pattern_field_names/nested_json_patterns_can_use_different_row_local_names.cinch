@@ -1,0 +1,10 @@
+import data/json
+decode: Json -> Int
+decode doc = case doc of
+  JArr (JStr tag) (JArr single JArrEnd) -> 11
+  JArr (JStr tag) (JArr first (JArr second JArrEnd)) -> 22
+  other -> 0
+main: Int
+main = if decode (JArr (JStr "one") (JArr (JNum 7) JArrEnd)) == 11
+  && decode (JArr (JStr "two") (JArr (JNum 8) (JArr (JNum 9) JArrEnd))) == 22
+  then 0 else 1

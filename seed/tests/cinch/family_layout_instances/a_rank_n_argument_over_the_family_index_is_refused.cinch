@@ -1,0 +1,11 @@
+import data/list
+import data/option
+import data/string
+import relation/eq ((==), (/=))
+import Row
+
+apply: (forall ctx. Account ctx -> Int) -> Int
+apply f = f (Account 900 "ada" None 7: Account ResultCtx)
+
+main: Int
+main = if apply (\a -> length [a.id, a.id, a.id]) == 3 then 0 else 1

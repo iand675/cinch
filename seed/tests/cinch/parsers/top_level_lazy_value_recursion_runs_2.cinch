@@ -1,0 +1,7 @@
+
+a: Int
+a = b + 1
+b: Int
+b = 5
+main: Int
+main = if a == 6 then 0 else 1

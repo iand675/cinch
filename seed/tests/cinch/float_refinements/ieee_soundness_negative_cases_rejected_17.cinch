@@ -1,0 +1,6 @@
+
+bad: Finite F64 -> I64
+bad x = f64-to-i64 x
+
+main: Int
+main = 0

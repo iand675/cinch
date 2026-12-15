@@ -1,0 +1,12 @@
+
+#[diverges]
+work: forall r. [Async r, Cancel r] Result LoadError Nat
+work = let t = delay (\() -> 21) in withScope $ \s -> do
+  h <- spawn s (\() -> Ok (force t))
+  joinAllOrCancel s h
+
+#[diverges]
+main: [Async r, Cancel r] Int
+main = case work () of
+  Ok n -> if n == 21 then 0 else 1
+  Err e -> 2

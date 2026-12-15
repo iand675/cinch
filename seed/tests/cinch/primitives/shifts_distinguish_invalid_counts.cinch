@@ -1,0 +1,25 @@
+
+main: Int
+main =
+  case checked-shl-u8 1 8 of
+    None ->
+      case checked-shl-i64 1 64 of
+        None ->
+          if wrapping-shl-u8 1 9 == 2 then
+            if wrapping-shl-u8 1 8 == 1 then
+              if wrapping-shr-u8 128 9 == 64 then
+                if wrapping-shr-u8 255 4 == 15 then
+                  case checked-shr-i8 (-4) 1 of
+                    Some s ->
+                      if s == -2 then
+                        case checked-shl-u8 1 7 of
+                          Some t -> if t == 128 then 0 else 10
+                          None -> 9
+                      else 8
+                    None -> 7
+                else 6
+              else 5
+            else 4
+          else 3
+        Some _ -> 2
+    Some _ -> 1

@@ -1,0 +1,4 @@
+
+main: Int
+main = let ident = \x -> x in
+         if ident True then (if ident 3 == 3 then 0 else 1) else 1

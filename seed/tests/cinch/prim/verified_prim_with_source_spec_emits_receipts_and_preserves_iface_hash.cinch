@@ -1,0 +1,13 @@
+
+spec twice-spec: U32 -> U32
+twice-spec x = wrapping-add-u32 x x
+
+prim twice: U32 -> U32 spec twice-spec
+  llvm {
+    %s = add i32 %0, %0
+    ret i32 %s
+  } justify verify
+
+main: Int
+main =
+  if twice 21 == 42 then 0 else 1

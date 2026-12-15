@@ -1,0 +1,5 @@
+
+  codata PStream (a: Type) = {
+    head: a,
+    tail: Thunk {Diverge} (PStream a),
+  }

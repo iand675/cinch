@@ -1,0 +1,5 @@
+
+inspect: forall g. Mut g Nat -> Nat
+inspect m = letrec write = refSet m later; later = copyOut m in later
+main: Int
+main = 0

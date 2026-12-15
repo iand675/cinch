@@ -3,28 +3,9 @@
 mod common;
 
 /// Public arithmetic produces fresh boxed operands from a runtime byte count.
-const SOURCE: &str = r#"-- | Compare independently allocated mathematical naturals.
-import data/bytes
-import data/nat
-import effect/process
--- | Observe equality and both orderings around immediate and multi-limb boundaries.
-ordered: Nat -> Nat -> Bool
-ordered base size =
-  let value = nat-add base size in
-  let next = nat-add value 1 in
-  nat-cmp (nat-add base size) value == 0
-    && nat-cmp (nat-add base size) next < 0
-    && nat-cmp (nat-add next 1) value > 0
--- | Runtime inputs prevent constant folding from replacing the comparisons.
-main: [IO r] Int
-main = case process-args () of
-  Ok (Cons input Nil) ->
-    let size = bytes-len (string-to-bytes input) in
-    if ordered 9223372036854775807 size
-      && ordered 18446744073709551616000000000000000000000000000000000000000000000000000000000000 size
-    then 0 else 1
-  other -> 2
-"#;
+fn source_src() -> &'static str {
+    common::cinch_corpus::source("boxed_nat_comparisons", "source")
+}
 
 /// Both generated counting paths preserve boxed reads under native optimization and poisoning.
 #[test]
@@ -34,7 +15,7 @@ fn boxed_comparisons_precede_owned_operand_release() {
             let project = tempfile::tempdir().unwrap();
             let entry = project.path().join("Main.cinch");
             let executable = project.path().join("consumer");
-            std::fs::write(&entry, SOURCE).unwrap();
+            std::fs::write(&entry, source_src()).unwrap();
             let profile = cinch::core::TargetProfile {
                 reclaim: true,
                 rc_debug: checked_counts,

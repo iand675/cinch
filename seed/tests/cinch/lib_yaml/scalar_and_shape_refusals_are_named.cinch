@@ -1,0 +1,12 @@
+
+  main: Int
+  main =
+    let c1 = if refused-as YamlUnsupportedScalar "scalar .inf" (yaml-parse "a: .inf\n") then 0 else 1 in
+    let c2 = if refused YamlSyntaxError (yaml-parse "a: [1, 2\n") then 0 else 2 in
+    let c3 = if refused YamlIndentationError (yaml-parse "a: 1\n  b: 2\n") then 0 else 4 in
+    let c4 = if refused-as YamlIndentationError "tab in indentation" (yaml-parse "a:\n\t- 1\n") then 0 else 8 in
+    -- The two block-placement boundaries: a collection cannot begin on the
+    -- document marker's line, nor on its mapping key's line.
+    let c5 = if refused YamlSyntaxError (yaml-parse "--- a: 1\n") then 0 else 16 in
+    let c6 = if refused YamlSyntaxError (yaml-parse "a: - 1\n") then 0 else 32 in
+    c1 + c2 + c3 + c4 + c5 + c6

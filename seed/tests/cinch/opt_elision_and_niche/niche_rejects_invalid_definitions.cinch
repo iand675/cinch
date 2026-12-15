@@ -1,0 +1,9 @@
+type NonNeg = { x: I64 | x >= 0 }
+type AtMostTen = { y: I64 | y <= 10 }
+
+#[repr(niche)]
+data BadOverlap
+  | A: NonNeg -> BadOverlap
+  | B: AtMostTen -> BadOverlap
+main: Int
+main = 0

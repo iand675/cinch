@@ -1,0 +1,22 @@
+foreign import ccall "cinch.runtime.arrayReplicate"
+  arr-fill: forall a. Nat -> a -> Array a
+foreign import ccall "cinch.runtime.arrayGet"
+  arr-get: forall a. Array a -> Nat -> Option a
+cps-sum: I64 -> I64 -> (I64 -> I64) -> I64
+cps-sum n acc k =
+  if n <= 0 then k acc
+  else cps-sum (wrapping-sub-i64 n 1) (wrapping-add-i64 acc n) k
+#[inline(never)]
+pick-k: I64 -> I64 -> (I64 -> I64)
+pick-k mode offset =
+  if mode == 0 then (\res -> wrapping-add-i64 res offset)
+  else if mode == 1 then (\res -> wrapping-mul-i64 res 2)
+  else (\res -> wrapping-add-i64 res 1)
+run-both: I64 -> I64 -> I64 -> I64
+run-both mode n offset = cps-sum n 0 (pick-k mode offset)
+main: Int
+main =
+  let dyn = case arr-get (arr-fill 1 (4: I64)) 0 of Some v -> v; None -> 0 in
+  let m0 = wrapping-sub-i64 dyn 4 in
+  let m1 = wrapping-sub-i64 dyn 3 in
+  int-from-i64 (wrapping-add-i64 (run-both m0 dyn 12) (run-both m1 dyn 12))

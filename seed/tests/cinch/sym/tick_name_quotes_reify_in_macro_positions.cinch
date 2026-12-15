@@ -1,0 +1,11 @@
+
+macro bindSym: Syntax -> Declarations
+macro bindSym arg = quoteDecls where
+  result: Symbol
+  result = $(arg)
+
+generate do
+  emit (bindSym!('foo))
+
+main: Int
+main = if result == 'foo then 0 else 1

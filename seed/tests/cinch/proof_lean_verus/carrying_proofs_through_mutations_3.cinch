@@ -1,0 +1,8 @@
+
+  data Fin (n: Nat)
+    | Fin: (i: Nat) -> (i < n) -> Fin n
+
+  no-self-contradiction: forall r. (m: Mut r Nat) -> Fin 0
+  no-self-contradiction m =
+    let u = refSet m (copyOut m + 1)
+    in Fin 0 (by omega)

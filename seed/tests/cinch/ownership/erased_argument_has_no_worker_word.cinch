@@ -1,0 +1,6 @@
+
+discard-word: I64 %0 -> Int
+discard-word _ = 7
+
+main: Int
+main = discard-word 928374615

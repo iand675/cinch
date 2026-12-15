@@ -1,0 +1,9 @@
+{{HELPERS}}
+  proof bad-wide-slack: (u0: Nat) -> (u1: Nat) -> (u2: Nat) -> (u3: Nat)
+    -> (a: Nat) -> (b: Nat) -> (c: Nat)
+    -> (hu: f u0 <= u0 + 10 && f u1 <= u1 + 11 && f u2 <= u2 + 12 && f u3 <= u3 + 13)
+    -> (hsum: a + b <= 2 * c + 1)
+    -> (ha: c <= a)
+    -> (hb: c <= b)
+    -> f a == f b
+  bad-wide-slack u0 u1 u2 u3 a b c hu hsum ha hb = by grind

@@ -1,0 +1,12 @@
+
+  opaque-inc: Int -> Int
+  opaque-inc x = if x > 0 then x + 1 else 0
+
+  axiom ax-opaque-inc: (x: Int) -> (x > 0) -> opaque-inc x == x + 1
+
+  #[simplify]
+  proof opaque-inc-pos: (x: Int) -> (x > 0) -> opaque-inc x == x + 1
+  opaque-inc-pos x h = by simplify [ax-opaque-inc]
+
+  proof bad-only-empty: (x: Int) -> (x > 0) -> opaque-inc x == x + 1
+  bad-only-empty x h = by simplify only []

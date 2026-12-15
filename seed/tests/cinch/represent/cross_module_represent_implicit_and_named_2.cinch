@@ -1,0 +1,32 @@
+import Bits
+
+apply-poly-head: (forall a. List a -> Option a) -> List Bool -> Int
+apply-poly-head f xs = case f xs of
+  None -> 0
+  Some b -> if b then 10 else 20
+
+poly-head: forall a. List a -> Option a
+poly-head xs = case xs of
+  Nil -> None
+  Cons x _ -> Some x
+
+poly-take: forall a. Int -> List a -> List a
+poly-take n xs =
+  if n <= 0 then Nil
+  else case xs of
+    Nil -> Nil
+    Cons x rest -> Cons x (poly-take (n - 1) rest)
+
+build-n: Int -> List Bool
+build-n n =
+  if n <= 0 then Nil
+  else Cons (if n == 100 then True else False) (build-n (n - 1))
+
+main: Int
+main =
+  let xs = build-n 100 in
+  let n = length xs in
+  let h = apply-poly-head poly-head xs in
+  let t = length (poly-take 7 xs) in
+  -- 100 + 10 + 7 = 117
+  n + h + t

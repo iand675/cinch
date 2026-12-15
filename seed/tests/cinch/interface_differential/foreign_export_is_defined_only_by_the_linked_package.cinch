@@ -1,0 +1,6 @@
+module main
+import text/util
+
+foreign import ccall "cinch_package_identity" from-package: forall r. I64 -> [IO r] I64
+main: [IO r] Int
+main = if from-package (identity64 42) == 42 then 42 else 1

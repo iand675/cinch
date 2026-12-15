@@ -1,0 +1,2 @@
+  main: Int
+  main = let inc = plus 1 in if equal (inc 1) 2 then 0 else 1

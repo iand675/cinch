@@ -1,0 +1,13 @@
+main: Int
+main =
+  let v = (Identity 7: Identity Int) in
+  let w = Identity True in
+  let c = (Const 11: Const Int Bool) in
+  let s = (Const 'q': Const Char Int) in
+  if run-identity v == 7 then
+    if run-identity w == True then
+      if get-const c == 11 then
+        if get-const s == 'q' then 0 else 4
+      else 3
+    else 2
+  else 1

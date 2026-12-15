@@ -1,0 +1,6 @@
+
+#[json(omit_nothing)]
+f: Int -> Int
+f x = x
+main: Int
+main = f 0

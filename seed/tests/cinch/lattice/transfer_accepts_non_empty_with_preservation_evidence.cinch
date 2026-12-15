@@ -1,0 +1,10 @@
+
+import algebra/semigroup
+import data/non-empty
+
+
+combine: NonEmpty Char -> NonEmpty Char -> NonEmpty Char
+combine a b = a <> b
+
+main: Int
+main = 0

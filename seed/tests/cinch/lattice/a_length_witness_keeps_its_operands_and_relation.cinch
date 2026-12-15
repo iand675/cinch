@@ -1,0 +1,8 @@
+
+type Two = { xs: List Char | length xs == 2 }
+wrap: List Char -> Option Two
+wrap xs = case decide ({{predicate}}) of
+  Yes witness -> Some (Two xs witness)
+  No _ -> None
+main: Int
+main = 0

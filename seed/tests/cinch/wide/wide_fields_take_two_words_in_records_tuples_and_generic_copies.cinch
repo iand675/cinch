@@ -1,0 +1,53 @@
+
+import data/wide
+
+data Mixed = {
+  tag: I64,
+  big: U128,
+  after: I64,
+  small: I128,
+
+}
+data Box a
+  | MkBox: a -> Box a
+
+#[inline(never)]
+unbox: forall a. Box a -> a
+unbox b = case b of
+  MkBox x -> x
+
+#[inline(never)]
+mk: U128 -> Mixed
+mk v = Mixed { tag = 7, big = v, after = 9, small = -3 }
+
+#[inline(never)]
+pair: I128 -> (I64, I128)
+pair x = (5, x)
+
+main: Int
+main =
+  let m = mk 340282366920938463463374607431768211455 in
+  if m.tag == 7 then
+    (if eq-u128 m.big max-bound-u128 then
+      (if m.after == 9 then
+        (if eq-i128 m.small (-3) then
+          (case checked-add-u128 max-bound-u128 1 of
+            Some _ -> 5
+            None -> case checked-mul-i128 3 (-170141183460469231731687303715884105) of
+              None -> 6
+              Some p -> if eq-i128 p (-510423550381407695195061911147652315) then
+                  (case checked-div-i128 min-bound-i128 (-1) of
+                    Some _ -> 8
+                    None -> case checked-rem-u128 17 5 of
+                      None -> 9
+                      Some r -> if eq-u128 r 2 then
+                          (case pair 12 of
+                            (a, b) -> if a == 5 then
+                                (if eq-i128 (unbox (MkBox b)) 12 then 0 else 12)
+                              else 11)
+                        else 10)
+                else 7)
+        else 4)
+      else 3)
+    else 2)
+  else 1

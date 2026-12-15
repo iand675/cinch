@@ -1,0 +1,16 @@
+stage family: Declarations
+stage family = quoteDecls where
+  prim step: U32 -> U32
+    llvm {
+      %next = add i32 %0, 1
+      ret i32 %next
+    }
+  answer: U32
+  answer = step 41
+generate do
+  emit (Syntax.renameDeclarations (sym-to-name 'answer) (sym-to-name 'first)
+    (Syntax.renameDeclarations (sym-to-name 'step) (sym-to-name 'increment-first) family))
+  emit (Syntax.renameDeclarations (sym-to-name 'answer) (sym-to-name 'second)
+    (Syntax.renameDeclarations (sym-to-name 'step) (sym-to-name 'increment-second) family))
+main: Int
+main = if first == 42 && second == 42 then 42 else 0

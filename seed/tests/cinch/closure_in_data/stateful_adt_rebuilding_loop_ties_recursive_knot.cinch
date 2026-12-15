@@ -1,0 +1,10 @@
+data Stepper
+  | Stepper: I64 -> (I64 -> I64) -> Stepper
+go: Stepper -> I64 -> I64
+go st n = case st of
+  Stepper cur f ->
+    if n == 0 then cur else go (Stepper (f cur) f) (wrapping-sub-i64 n 1)
+start: I64 -> I64
+start d = go (Stepper 2 (\x -> wrapping-add-i64 x d)) 10
+main: Int
+main = int-from-i64 (start 4)

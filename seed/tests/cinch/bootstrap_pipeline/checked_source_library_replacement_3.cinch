@@ -1,0 +1,14 @@
+data Comparison
+  | Less: Comparison
+  | Same: Comparison
+  | Greater: Comparison
+signature Combine a
+  combine: a -> a -> a
+  law associate: (x: a) -> (y: a) -> (z: a) -> Eq (combine (combine x y) z) (combine x (combine y z))
+signature UnitOf a
+  unit-of: a
+  law left-unit: (x: a) -> Eq (combine unit-of x) x
+instance CombineComparison: Combine Comparison
+  combine x y = case x of Less -> Less; Same -> y; Greater -> Greater
+instance UnitComparison: UnitOf Comparison
+  unit-of = Same

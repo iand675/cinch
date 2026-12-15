@@ -1,0 +1,14 @@
+
+import data/machine
+import data/option
+import net/http/qpack/static-table
+import net/http/qpack/codec
+
+main: [IO, MVar] Int
+main =
+  case qpack-table-new 0 of
+    None -> 1
+    Some tbl ->
+      let bs = qpack-table-blocked-streams tbl in
+      let _ = qpack-table-destroy tbl in
+      if eq-u8 qpack-static-count 99 && eq-u32 bs 0 then 0 else 2

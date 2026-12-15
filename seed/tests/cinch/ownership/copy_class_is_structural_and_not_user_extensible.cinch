@@ -1,0 +1,6 @@
+-- expect: refuse "no Copy evidence"
+cacheId: forall a. a -> a
+cacheId x = let ~y = x in y
+
+main: Int
+main = 0

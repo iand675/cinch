@@ -1,0 +1,18 @@
+
+  hdr: Result CsvError (List String, List (List (String, String)))
+  hdr = csv-parse-with-headers "name,qty\nwidget,3\n"
+
+  ragged: Result CsvError (List String, List (List (String, String)))
+  ragged = csv-parse-with-headers "name,qty\nwidget\n"
+
+  keyed-pairs: Bool
+  keyed-pairs = length (headers-of hdr) == 2 && length (keyed-of hdr) == 1
+
+  refusals: Bool
+  refusals = row-refusal (csv-parse "a\"b") == 2 && row-refusal (csv-parse "\"a\"b") == 3 && row-refusal (csv-parse "a\rb") == 4 && arity-expected ragged == 2
+
+  check1: Int
+  check1 = if refusals && keyed-pairs then 0 else 1
+
+  main: Int
+  main = check1

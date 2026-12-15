@@ -1,0 +1,12 @@
+
+import data/array
+import Lib (Node)
+
+width: Node -> Nat
+width n = 1
+
+table: Node -> Nat
+table n = array-length (parTabulate 1 (\i -> width n))
+
+main: Int
+main = 0

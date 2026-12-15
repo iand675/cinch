@@ -1,0 +1,12 @@
+data Tagged (n: Nat)
+  | Tag: Int -> Tagged n
+measure: Int -> Nat
+measure ignored = 40
+read: (payload: Int) -> Tagged (measure payload) -> Int
+read payload tag = case tag of { Tag value -> value }
+macro wrap: Syntax -> Code Int
+macro wrap arg = [| $(arg) |]
+use: Int -> Int
+use payload = wrap!(read payload (Tag 42: Tagged (measure payload)))
+main: Int
+main = use 7

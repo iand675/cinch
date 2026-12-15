@@ -1,0 +1,6 @@
+data Bits
+  | BitState: Int -> Bits
+unwrap: Bits -> Int
+unwrap state = case state of BitState value -> value
+main: Int
+main = unwrap (BitState 37)

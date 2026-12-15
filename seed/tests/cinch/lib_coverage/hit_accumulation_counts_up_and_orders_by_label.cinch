@@ -1,0 +1,15 @@
+
+  main: Int
+  main =
+    let c0 = coverage-new in
+    let c1 = coverage-hit "b" c0 in
+    let c2 = coverage-hit "a" c1 in
+    let c3 = coverage-hit "a" c2 in
+    let c4 = coverage-hit "a" c3 in
+    let c5 = coverage-hit "solo" c0 in
+    let k1 = if same (coverage-counts c4) (Cons ("a", 3) (Cons ("b", 1) Nil)) then 0 else 1 in
+    let k2 = if coverage-report c4 == "a\t3\nb\t1\ntotal\t4\n" then 0 else 2 in
+    let k3 = if coverage-total c4 == 4 then 0 else 4 in
+    let k4 = if same (coverage-counts c5) (Cons ("solo", 1) Nil) then 0 else 8 in
+    let k5 = if same (coverage-counts c0) Nil then 0 else 16 in
+    k1 + k2 + k3 + k4 + k5

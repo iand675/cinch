@@ -1,0 +1,9 @@
+-- | An ordinary effect cannot replace the kernel operation's actual checked row.
+effect MVar
+  -- | This signal has a declaration-owned identity.
+  signal: [MVar] Unit
+-- | The runtime intrinsic requires its own kernel effect identity.
+foreign import ccall "cinch.runtime.mvarNew" false-new: forall a. a -> [MVar] MVarCell a
+-- | No runtime call is executed by the refusal control.
+main: Int
+main = 0

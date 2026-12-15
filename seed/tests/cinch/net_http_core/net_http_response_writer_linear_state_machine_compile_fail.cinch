@@ -1,0 +1,8 @@
+
+import net/http/types
+
+bad-drop-head: ResponseHeadPending %1 -> [MVar] Unit
+bad-drop-head w = ()
+
+main: Int
+main = 0

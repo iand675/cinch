@@ -1,0 +1,10 @@
+import data/core
+data Layout
+  | RowMajor: Layout
+  | ColMajor: Layout
+data Tagged (l: Layout)
+  | MkTagged: Tagged l
+bad: Tagged (Some 1) -> Int
+bad _ = 0
+main: Int
+main = 0

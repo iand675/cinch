@@ -1,0 +1,28 @@
+
+  -- `bit` when Adler-32 of the file in `p` is not `want`, 0 when it is.
+  check-adler-file: forall r. Int -> String -> U32 -> [IO r] Int
+  check-adler-file bit p want = case read-bytes p of
+    None -> bit
+    Some b -> case adler32 b == want of
+      True -> 0
+      False -> bit
+
+  -- `bit` when CRC-32 of the file in `p` is not `want`, 0 when it is.
+  check-crc-file: forall r. Int -> String -> U32 -> [IO r] Int
+  check-crc-file bit p want = case read-bytes p of
+    None -> bit
+    Some b -> case crc32 b == want of
+      True -> 0
+      False -> bit
+
+  -- `bit` when Adler-32 of the literal text is not `want`, 0 when it is.
+  check-adler-text: Int -> String -> U32 -> Int
+  check-adler-text bit s want = case adler32 (string-to-bytes s) == want of
+    True -> 0
+    False -> bit
+
+  -- `bit` when CRC-32 of the literal text is not `want`, 0 when it is.
+  check-crc-text: Int -> String -> U32 -> Int
+  check-crc-text bit s want = case crc32 (string-to-bytes s) == want of
+    True -> 0
+    False -> bit

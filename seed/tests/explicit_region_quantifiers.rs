@@ -2,47 +2,15 @@
 mod common;
 
 /// A pure constructor factory still stores callbacks tied to the captured cell owner.
-const ACTIONS: &str = r#"-- | Store a mixed-effect action without performing it during construction.
-import data/mutable/var
-export Work, prepare, prepare-eta, run, identity, apply-maker, prepare-extra, apply-maker-flat, prepare-with-io
--- | An action belongs to exactly one runtime identity.
-data Work r
-  -- | A private callback preserves both I/O and mutation identity.
-  | Stored: ( [IO r, Mut r] Int) -> Work r
--- | Reading captures the cell's actual owner.
-action: forall r. Var r Int -> [IO r, Mut r] Int
-action cell = var-read cell
--- | State the identity kind even though construction performs no effect.
-prepare: forall (r: Region). Var r Int -> Work r
-prepare cell = Stored (action cell)
--- | A runtime capability constraint preserves the same explicitly quantified identity.
-prepare-with-io: forall (r: Region). Var r Int -> Work r
-prepare-with-io cell = prepare cell
--- | An ordinary eta closure preserves the same pure construction contract.
-prepare-eta: forall (r: Region). Var r Int -> Work r
-prepare-eta cell = Stored (\unit -> action cell unit)
--- | A pure identity need not manufacture a type-level region substitute.
-identity: forall (r: Region). Work r -> Work r
-identity work = work
--- | A nested universal factory can select the caller's identity.
-apply-maker: forall (s: Region). (forall (r: Region). Var r Int -> Work r) -> Var s Int -> Work s
-apply-maker maker cell = maker cell
--- | A factory may also quantify an ordinary ignored value type.
-prepare-extra: forall (r: Region) a. Var r Int -> a -> Work r
-prepare-extra cell ignored = prepare cell
--- | Consecutive nested quantifiers preserve both type and identity namespaces.
-apply-maker-flat: forall (s: Region). (forall a. forall (r: Region). Var r Int -> a -> Work r) -> Var s Int -> Work s
-apply-maker-flat maker cell = maker cell ()
--- | Execute under the identity stored in the action's type.
-run: forall r. Work r -> [IO r, Mut r] Int
-run work = case work of Stored action -> action
-"#;
+fn actions_src() -> &'static str {
+    common::cinch_corpus::source("explicit_region_quantifiers", "actions")
+}
 
 /// Copy actual source dependencies without replacing the embedded base family.
 fn project(main: &str) -> std::path::PathBuf {
     common::project("explicit_region_quantifiers", &[
         ("data/mutable/var.cinch", include_str!("../prelude/data/mutable/var.cinch")),
-        ("Actions.cinch", ACTIONS),
+        ("Actions.cinch", actions_src()),
         ("Main.cinch", main),
     ])
 }
@@ -50,19 +18,7 @@ fn project(main: &str) -> std::path::PathBuf {
 /// Pure and nested factories preserve real mutable-cell observations at runtime.
 #[test]
 fn pure_factories_and_nested_region_quantifiers_execute() {
-    let dir = project(r#"-- | Observe source-owned action factories.
-import Actions
-import data/mutable/var
--- | Every factory returns the original cell's value.
-main: [IO r, Mut r] Int
-main = let cell = var-new (41: Int) in
-  if run (identity (prepare cell)) () == 41
-    && run (prepare-eta cell) () == 41
-    && run (prepare-with-io cell) () == 41
-    && run (apply-maker prepare cell) () == 41
-    && run (apply-maker-flat prepare-extra cell) () == 41
-  then 0 else 1
-"#);
+    let dir = project(common::cinch_corpus::source("explicit_region_quantifiers", "pure_factories_and_nested_region_quantifiers_execute"));
     assert_eq!(common::run(&dir, "Main.cinch"), 0);
     common::cleanup(&dir);
 }

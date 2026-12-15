@@ -1,0 +1,21 @@
+
+#[repr(C)]
+data Bp = {
+  p: Borrowed (RawPtr U32),
+
+}
+#[repr(C)]
+data Rp = {
+  p: RawPtr U8,
+
+}
+getBp: Bp -> Unit
+getBp r = case r.p of
+  _ -> ()
+
+getRp: Rp -> Unit
+getRp r = case r.p of
+  _ -> ()
+
+main: Int
+main = 0

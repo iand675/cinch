@@ -1,0 +1,7 @@
+stage family: Declarations
+stage family = quoteDecls where {
+  helper: I64 -> I64 -> I64;
+  helper left right = wrapping-mul-i64 left right;
+  foreign export ccall "cinch_syntax_export" helper: I64 -> I64 -> I64 }
+generate do
+  emit (Syntax.renameDeclarations (sym-to-name 'helper) (sym-to-name 'native-export) family)

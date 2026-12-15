@@ -24,21 +24,7 @@ fn plain_primitive_values_survive_without_an_ordinary_caller() {
 }
 #[test]
 fn primitive_identity_and_actual_scheme_survive_aliases_without_name_axioms() {
-    let source = r#"module Owner
-  foreign import ccall "cinch.runtime.natAdd" actual: Nat -> Nat -> Nat
-  foreign import ccall "cinch.prim.wrappingAddI64" wrapping: I64 -> I64 -> I64
-  #[diverges]
-  foreign import ccall "custom.opaque_add" foreign-fn: I64 -> I64 -> I64
-  nat-add: Nat -> Nat -> Nat
-  nat-add x y = y
-module Facade
-  import Owner (actual as renamed)
-  export renamed
-module main
-  import Facade
-  main: Int
-  main = 0
-"#;
+    let source = common::cinch_corpus::source("interface_primitive_bodies", "primitive_identity_and_actual_scheme_survive_aliases_without_name_axioms");
     let interfaces = check_source_interfaces(source, "primitive-aliases.cinch").unwrap();
     let owner = interfaces.iter().find(|interface| interface.module == "Owner").unwrap();
     let actual = owner.exports.values.iter().find(|value| value.name == "actual").unwrap();

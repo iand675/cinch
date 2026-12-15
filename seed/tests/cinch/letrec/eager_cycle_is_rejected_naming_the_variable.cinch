@@ -1,0 +1,5 @@
+
+main: Int
+main =
+  letrec x = x + 1
+  in x

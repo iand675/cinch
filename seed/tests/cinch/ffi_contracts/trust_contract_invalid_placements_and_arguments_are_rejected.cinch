@@ -1,0 +1,4 @@
+
+#[trust-contract]
+f: I64 -> I64
+f x = x

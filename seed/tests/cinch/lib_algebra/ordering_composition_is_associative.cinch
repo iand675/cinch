@@ -1,0 +1,19 @@
+
+  assoc: Nat -> Bool
+  assoc n =
+    if n == 0 then True
+    else
+      let m = n - 1 in
+      let x = ordByTag (m / 9) in
+      let y = ordByTag ((m / 3) % 3) in
+      let z = ordByTag (m % 3) in
+      if eqOrd ((x <> y) <> z) (x <> (y <> z)) then assoc m else False
+
+  main: Int
+  main =
+    let c1 = assoc 27 in
+    let c2 = eqOrd (LT <> GT) LT in
+    let c3 = eqOrd (EQ <> GT) GT in
+    let c4 = eqOrd (GT <> EQ) GT in
+    let c5 = eqOrd (GT <> LT) GT in
+    if c1 then (if c2 then (if c3 then (if c4 then (if c5 then 0 else 5) else 4) else 3) else 2) else 1

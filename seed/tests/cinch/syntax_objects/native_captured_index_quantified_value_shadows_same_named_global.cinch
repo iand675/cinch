@@ -1,0 +1,12 @@
+limit: Nat
+limit = 1
+data Tagged (n: Nat)
+  | Tag: Int -> Tagged n
+read: forall (n: Nat). Tagged n -> Int
+read tag = case tag of { Tag value -> value }
+macro wrap: Syntax -> Code Int
+macro wrap arg = [| let limit = 2 in $(arg) |]
+use: forall (limit: Nat). Tagged limit -> Int
+use tag = wrap!(read (tag: Tagged limit))
+main: Int
+main = use (Tag 42: Tagged 40)

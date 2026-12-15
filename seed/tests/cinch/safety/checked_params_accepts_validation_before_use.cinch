@@ -1,0 +1,15 @@
+
+#[checked-params]
+validated: Int -> Int
+validated x = case x of
+  0 -> 1
+  _ -> x
+
+#[checked-params]
+decider: Nat -> Nat
+decider x = case decide (x < 5) of
+  Yes _ -> x
+  No _ -> 0
+
+main: Int
+main = if validated 0 == 1 then 0 else 1

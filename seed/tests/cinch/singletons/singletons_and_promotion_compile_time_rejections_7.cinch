@@ -1,0 +1,8 @@
+import data/array/nd
+import data/sing
+
+bad: NDView (dims-append [2, 3] [4]) F32 -> NDView [2, 3, 5] F32
+bad v = v
+
+main: Int
+main = 0

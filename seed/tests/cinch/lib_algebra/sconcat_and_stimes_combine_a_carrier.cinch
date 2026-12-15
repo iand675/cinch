@@ -1,0 +1,26 @@
+
+  optSumIs: Nat -> Option Sum -> Bool
+  optSumIs n o = case o of
+    None -> False
+    Some s -> nat-cmp (fromSum s) n == 0
+
+  isNone: forall a. Option a -> Bool
+  isNone o = case o of
+    None -> True
+    Some _ -> False
+
+  optListIs: Option (List Nat) -> List Nat -> Bool
+  optListIs o xs = case o of
+    None -> False
+    Some ys -> eqListNat ys xs
+
+  main: Int
+  main =
+    let c1 = isNone (sconcat (Nil: List Sum)) in
+    let c2 = optSumIs 6 (sconcat (Cons (Sum 1) (Cons (Sum 2) (Cons (Sum 3) Nil)))) in
+    let c3 = optListIs (sconcat (Cons (listByTag 0) (Cons (listByTag 1) (Cons (listByTag 2) Nil)))) (listByTag 0 <> (listByTag 1 <> listByTag 2)) in
+    let c4 = nat-cmp (fromSum (stimes 0 (Sum 5))) 5 == 0 in
+    let c5 = nat-cmp (fromSum (stimes 1 (Sum 5))) 5 == 0 in
+    let c6 = nat-cmp (fromSum (stimes 3 (Sum 2))) 6 == 0 in
+    let c7 = eqListNat (stimes 3 (Cons 1 Nil)) (Cons 1 (Cons 1 (Cons 1 Nil))) in
+    if c1 then (if c2 then (if c3 then (if c4 then (if c5 then (if c6 then (if c7 then 0 else 7) else 6) else 5) else 4) else 3) else 2) else 1

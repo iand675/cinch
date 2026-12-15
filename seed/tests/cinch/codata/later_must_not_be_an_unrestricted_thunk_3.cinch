@@ -1,0 +1,10 @@
+
+#[diverges]
+loop: forall a b. a -> b
+loop x = loop x
+
+f: Int -> Later Int
+f n = delay (\() -> loop n)
+
+main: Int
+main = 0

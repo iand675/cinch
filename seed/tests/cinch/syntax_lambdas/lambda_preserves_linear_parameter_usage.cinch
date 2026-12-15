@@ -1,0 +1,8 @@
+data Resource
+  | Resource: Int -> Resource
+consume: Resource %1 -> Int
+consume resource = case resource of Resource value -> value
+macro function: Name -> Syntax -> Code (Resource %1 -> Int)
+macro function name body = let binding = Syntax.newBinding name in Syntax.lambda binding (Syntax.captureUnder binding body)
+main: Int
+main = function!(resource, consume resource) (Resource 42)

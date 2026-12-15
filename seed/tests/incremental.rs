@@ -14,6 +14,8 @@
 //!   measured on a named project and printed (honesty discipline:
 //!   report the numbers, do not assume them).
 
+mod common;
+
 use cinch::driver::incremental::{
     item_id, read_cache_index, ChangeKind, EdgeKind, ItemKind, Session,
 };
@@ -25,116 +27,58 @@ use std::path::{Path, PathBuf};
 /// The probe project: `Base` holds a type and two functions, `Lib` calls
 /// into `Base` (and keeps one independent declaration), `Main` calls
 /// into `Lib`. Every entry source is `module Main where` (house rule).
-const BASE: &str = r#"data Count
-  | Mk-Count: Int -> Count
-bump-count: Count -> Count
-bump-count c = case c of
-  Mk-Count n -> Mk-Count (n + 1)
-count-value: Count -> Int
-count-value c = case c of
-  Mk-Count n -> n
-"#;
+fn base_src() -> &'static str {
+    common::cinch_corpus::source("incremental", "base")
+}
 
 /// A body-only change: `bump-count`'s equation body only (its
 /// declaration signature and contract facts hold).
-const BASE_BODY_EDIT: &str = r#"data Count
-  | Mk-Count: Int -> Count
-bump-count: Count -> Count
-bump-count c = case c of
-  Mk-Count n -> Mk-Count (n + 2)
-count-value: Count -> Int
-count-value c = case c of
-  Mk-Count n -> n
-"#;
+fn base_body_edit_src() -> &'static str {
+    common::cinch_corpus::source("incremental", "base_body_edit")
+}
 
 /// A contract change: `count-value` gains a verified `#[no-alloc]`
 /// fact, which lands in the interface's contract projection.
-const BASE_CONTRACT_EDIT: &str = r#"data Count
-  | Mk-Count: Int -> Count
-bump-count: Count -> Count
-bump-count c = case c of
-  Mk-Count n -> Mk-Count (n + 1)
-#[no-alloc]
-count-value: Count -> Int
-count-value c = case c of
-  Mk-Count n -> n
-"#;
+fn base_contract_edit_src() -> &'static str {
+    common::cinch_corpus::source("incremental", "base_contract_edit")
+}
 
 /// A source-position-only edit: comment and blank lines inserted above and
 /// between declarations, so every following position moves while nothing
 /// semantic does. Used to pin the rule that a position is not identity.
-const BASE_POSITION_ONLY_EDIT: &str = r#"-- a comment
---
-data Count
-  | Mk-Count: Int -> Count
+fn base_position_only_edit_src() -> &'static str {
+    common::cinch_corpus::source("incremental", "base_position_only_edit")
+}
 
-bump-count: Count -> Count
-bump-count c = case c of
-  Mk-Count n -> Mk-Count (n + 1)
-count-value: Count -> Int
-count-value c = case c of
-  Mk-Count n -> n
-"#;
-
-const LIB: &str = r#"import Base
-total-count: Count -> Int
-total-count c = count-value (bump-count c)
-standalone: Int -> Int
-standalone x = x + 1
-"#;
+fn lib_src() -> &'static str {
+    common::cinch_corpus::source("incremental", "lib")
+}
 
 /// A signature change at the one declaration nothing calls.
-const LIB_SIG_EDIT: &str = r#"import Base
-total-count: Count -> Int
-total-count c = count-value (bump-count c)
-standalone: Nat -> Nat
-standalone x = x
-"#;
+fn lib_sig_edit_src() -> &'static str {
+    common::cinch_corpus::source("incremental", "lib_sig_edit")
+}
 
-const MAIN: &str = r#"import Base
-import Lib
-show-count: Count -> Int
-show-count c = total-count c
-main: Int
-main = if show-count (Mk-Count 41) == 42 then 0 else 1
-"#;
+fn main_src() -> &'static str {
+    common::cinch_corpus::source("incremental", "main")
+}
 
 /// The advisory project: a type, an instance with methods, and a main.
-const CLASSY: &str = r#"data Ticket
-  | Ticket: Int -> Ticket
-ticket-value: Ticket -> Int
-ticket-value t = case t of
-  Ticket n -> n
-bump-ticket: Ticket -> Ticket
-bump-ticket t = case t of
-  Ticket n -> Ticket (n + 1)
-"#;
+fn classy_src() -> &'static str {
+    common::cinch_corpus::source("incremental", "classy")
+}
 
-const CLASSY_BODY_EDIT: &str = r#"data Ticket
-  | Ticket: Int -> Ticket
-ticket-value: Ticket -> Int
-ticket-value t = case t of
-  Ticket n -> n
-bump-ticket: Ticket -> Ticket
-bump-ticket t = case t of
-  Ticket n -> Ticket (n + 2)
-"#;
+fn classy_body_edit_src() -> &'static str {
+    common::cinch_corpus::source("incremental", "classy_body_edit")
+}
 
-const USE: &str = r#"import Classy
-instance Eq-Ticket: Eq Ticket
-  (==) x y = case x of
-    Ticket a -> case y of
-      Ticket b -> a == b
-  (/=) x y = case x of
-    Ticket a -> case y of
-      Ticket b -> a /= b
-"#;
+fn use_src() -> &'static str {
+    common::cinch_corpus::source("incremental", "use")
+}
 
-const MAIN2: &str = r#"import Classy
-import Use
-main: Int
-main = if ticket-value (bump-ticket (Ticket 41)) == 42 then 0 else 1
-"#;
+fn main2_src() -> &'static str {
+    common::cinch_corpus::source("incremental", "main2")
+}
 
 fn write_project(files: &[(&str, &str)]) -> PathBuf {
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -150,7 +94,7 @@ fn write_project(files: &[(&str, &str)]) -> PathBuf {
 }
 
 fn probe_project() -> PathBuf {
-    write_project(&[("Base.cinch", BASE), ("Lib.cinch", LIB), ("Main.cinch", MAIN)])
+    write_project(&[("Base.cinch", base_src()), ("Lib.cinch", lib_src()), ("Main.cinch", main_src())])
 }
 
 fn entry(dir: &Path) -> PathBuf {
@@ -167,13 +111,7 @@ fn open(dir: &Path) -> (Session, cinch::driver::incremental::SessionReport) {
 
 #[test]
 fn effectful_entry_can_open_and_rebuild() {
-    let source = r#"import data/path (path-from-string)
-import effect/fs (fs-write)
-main: [IO r] Int
-main = case fs-write (path-from-string "/dev/stdout") (string-to-bytes "Hello, world!\n") of
-    Ok _ -> 0
-    Err error -> 1
-"#;
+    let source = common::cinch_corpus::source("incremental", "effectful_entry_can_open_and_rebuild");
     let dir = write_project(&[("Main.cinch", source)]);
     let (mut session, cold) = open(&dir);
     assert!(cold.chain_ok && cold.link.verified, "{cold:?}");
@@ -354,19 +292,7 @@ fn adding_and_removing_an_import_refreshes_the_session_graph() {
 #[test]
 fn staging_rechecks_a_body_it_executed_in_another_module() {
     let base = "pick: Int -> Bool\npick n = n == 1\n";
-    let main = r#"import Base
-import meta/compiler (decl)
-
-meta answer-decl: ValueDeclAst
-meta answer-decl = if pick 1 then quote-value { answer: Int; answer = 42 } else quote-value { answer: Int; answer = 17 }
-
-meta rule emit = do
-  m <- meta/modules { path = module-path "Main" }
-  insert compiler/ValueDecl (decl/here answer-decl)
-
-main: Int
-main = answer
-"#;
+    let main = common::cinch_corpus::source("incremental", "staging_rechecks_a_body_it_executed_in_another_module");
     let dir = write_project(&[("Base.cinch", base), ("Main.cinch", main)]);
     let (mut session, _) = open(&dir);
     let before = session.ir_artifact().unwrap().to_owned();
@@ -382,14 +308,7 @@ main = answer
 
 #[test]
 fn a_family_projection_copy_is_rebuilt_with_its_template() {
-    let base = r#"type family Field a: Type {
-  Field Int = Int;
-  Field a = Bool
-}
-data Row a = { lhs: Field a, rhs: Field a }
-project: forall a. Row a -> Field a
-project row = row.lhs
-"#;
+    let base = common::cinch_corpus::source("incremental", "a_family_projection_copy_is_rebuilt_with_its_template");
     let main = "import Base\nrow: Row Int\nrow = Row 42 17\nmain: Int\nmain = project row\n";
     let dir = write_project(&[("Base.cinch", base), ("Main.cinch", main)]);
     let (mut session, _) = open(&dir);
@@ -409,7 +328,7 @@ fn body_change_rechecks_only_its_declaration() {
     let dir = probe_project();
     let (mut session, _cold) = open(&dir);
     let before = read_cache_index(session.cache_dir());
-    session.set_source(&key(&dir, "Base.cinch"), BASE_BODY_EDIT);
+    session.set_source(&key(&dir, "Base.cinch"), base_body_edit_src());
     let report = session.rebuild_edits().expect("body rebuild");
     assert_eq!(
         set(&report.rechecked),
@@ -485,7 +404,7 @@ fn body_change_rechecks_only_its_declaration() {
 fn contract_change_rechecks_the_dependents_closure() {
     let dir = probe_project();
     let (mut session, _cold) = open(&dir);
-    session.set_source(&key(&dir, "Base.cinch"), BASE_CONTRACT_EDIT);
+    session.set_source(&key(&dir, "Base.cinch"), base_contract_edit_src());
     let report = session.rebuild_edits().expect("contract rebuild");
     // The reach is the signatures that read the changed fact, which is
     // narrower than the reference-edge closure: `Main.main` and
@@ -520,7 +439,7 @@ fn contract_change_rechecks_the_dependents_closure() {
 fn signature_change_rechecks_the_dependents_closure() {
     let dir = probe_project();
     let (mut session, _cold) = open(&dir);
-    session.set_source(&key(&dir, "Lib.cinch"), LIB_SIG_EDIT);
+    session.set_source(&key(&dir, "Lib.cinch"), lib_sig_edit_src());
     let report = session.rebuild_edits().expect("signature rebuild");
     let expected = set(&[
         "v:Lib.standalone".to_string(),
@@ -574,15 +493,15 @@ fn artifact_bytes(dir: &Path) -> BTreeMap<String, Vec<u8>> {
 #[test]
 fn deleting_the_cache_reproduces_byte_identical_artifacts() {
     let dir = write_project(&[
-        ("Classy.cinch", CLASSY),
-        ("Use.cinch", USE),
-        ("Main.cinch", MAIN2),
+        ("Classy.cinch", classy_src()),
+        ("Use.cinch", use_src()),
+        ("Main.cinch", main2_src()),
     ]);
     // 1. Cold build.
     let (mut session, _cold) = open(&dir);
     // 2. One body change, rebuilt through the warm session (the cache
     //    re-places only the changed units).
-    session.set_source(&key(&dir, "Classy.cinch"), CLASSY_BODY_EDIT);
+    session.set_source(&key(&dir, "Classy.cinch"), classy_body_edit_src());
     let report = session.rebuild_edits().expect("incremental rebuild");
     // The optimizer inlines the changed body into its caller, so the
     // re-placed unit is whichever unit carries the new body. The invariant
@@ -597,7 +516,7 @@ fn deleting_the_cache_reproduces_byte_identical_artifacts() {
     let incremental = artifact_bytes(&dir);
     drop(session);
     // The edited source reaches disk (the cold path reads from disk).
-    std::fs::write(dir.join("Classy.cinch"), CLASSY_BODY_EDIT).expect("write edit");
+    std::fs::write(dir.join("Classy.cinch"), classy_body_edit_src()).expect("write edit");
     // 3. Delete the cache: it must cost time, never correctness.
     std::fs::remove_dir_all(dir.join("build").join("incr")).expect("delete cache");
     let (_session2, cold2) = open(&dir);
@@ -702,7 +621,7 @@ fn latency_cold_warm_one_change_unchanged() {
     // The probe project (its cold build is the prelude build too: every
     // check compiles the embedded family) ...
     let dir = probe_project();
-    measure("the three-module probe", &dir, "Base.cinch", BASE_BODY_EDIT);
+    measure("the three-module probe", &dir, "Base.cinch", base_body_edit_src());
 
     // ... and a named project from the repository: the bootstrap
     // example `examples/compiler/fib.cinch` (read-only, copied out).
@@ -737,7 +656,7 @@ fn a_position_only_edit_changes_no_declaration_identity() {
     let (mut session, _cold) = open(&dir);
     let before = identities(&session.graph().expect("graph"));
     assert!(before.len() >= 8, "the probe declares: {before:?}");
-    session.set_source(&key(&dir, "Base.cinch"), BASE_POSITION_ONLY_EDIT);
+    session.set_source(&key(&dir, "Base.cinch"), base_position_only_edit_src());
     session.rebuild_edits().expect("position-only rebuild");
     let after = identities(&session.graph().expect("graph"));
     for (id, hash) in &before {
@@ -757,7 +676,7 @@ fn a_position_only_edit_changes_no_declaration_identity() {
 /// instance, and an instance whose contract moves re-runs the search.
 #[test]
 fn an_instance_search_is_a_recorded_dependency() {
-    let dir = write_project(&[("Needs.cinch", NEEDS_EQ), ("Main.cinch", NEEDS_MAIN)]);
+    let dir = write_project(&[("Needs.cinch", needs_eq_src()), ("Main.cinch", needs_main_src())]);
     let (mut session, cold) = open(&dir);
     // The declaration that wanted `Eq Ticket` searched the bucket for head
     // `Ticket`.
@@ -783,7 +702,7 @@ fn an_instance_search_is_a_recorded_dependency() {
     // fingerprint held. That is the cutoff doing its job one level in, and
     // the negative case is what makes it matter (a miss that turns into a
     // hit moves the answer, which the unit tests in `driver::query` pin).
-    session.set_source(&key(&dir, "Needs.cinch"), NEEDS_EQ_EDITED);
+    session.set_source(&key(&dir, "Needs.cinch"), needs_eq_edited_src());
     let report = session.rebuild_edits().expect("instance rebuild");
     assert!(
         !report.queries.researched.iter().any(|id| id.starts_with("v:Needs.same")),
@@ -826,7 +745,7 @@ fn the_query_memo_is_reused_across_an_unchanged_rebuild() {
 fn a_body_change_does_not_move_a_dependent_contract() {
     let dir = probe_project();
     let (mut session, _cold) = open(&dir);
-    session.set_source(&key(&dir, "Base.cinch"), BASE_BODY_EDIT);
+    session.set_source(&key(&dir, "Base.cinch"), base_body_edit_src());
     let report = session.rebuild_edits().expect("body rebuild");
     assert_eq!(
         report.queries.changed,
@@ -858,36 +777,17 @@ fn a_single_query_is_answered_on_demand() {
     assert!(!body.is_empty(), "the body is answered");
 }
 
-const NEEDS_EQ: &str = r#"data Ticket
-  | Ticket: Int -> Ticket
-instance Eq-Ticket: Eq Ticket
-  (==) x y = case x of
-    Ticket a -> case y of
-      Ticket b -> a == b
-  (/=) x y = case x of
-    Ticket a -> case y of
-      Ticket b -> a /= b
-same: Ticket -> Ticket -> Bool
-same x y = x == y
-"#;
+fn needs_eq_src() -> &'static str {
+    common::cinch_corpus::source("incremental", "needs_eq")
+}
 
 /// The same module with the instance's method bodies changed: the bucket
 /// answer holds (the same instance serves head `Ticket`) but the
 /// instance's contract moves, so the searcher re-runs its search.
-const NEEDS_EQ_EDITED: &str = r#"data Ticket
-  | Ticket: Int -> Ticket
-instance Eq-Ticket: Eq Ticket
-  (==) x y = case x of
-    Ticket a -> case y of
-      Ticket b -> a == b
-  (/=) x y = case x of
-    Ticket a -> case y of
-      Ticket b -> a /= b
-same: Ticket -> Ticket -> Bool
-same x y = y == x
-"#;
+fn needs_eq_edited_src() -> &'static str {
+    common::cinch_corpus::source("incremental", "needs_eq_edited")
+}
 
-const NEEDS_MAIN: &str = r#"import Needs
-main: Int
-main = if same (Ticket 1) (Ticket 1) then 0 else 1
-"#;
+fn needs_main_src() -> &'static str {
+    common::cinch_corpus::source("incremental", "needs_main")
+}

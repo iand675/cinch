@@ -1,0 +1,31 @@
+import data/bytes
+import data/machine
+import data/nat
+import data/string (string-concat, string-to-bytes)
+import engine/types (engine-dma-alloc, engine-dma-free)
+import prim/atomic
+import text/hex (hex-encode)
+import text/sha512 (sha512-sum, sha384-sum, sha512t256-sum)
+import text/show (nat-to-string)
+
+run-test: forall r. [IO r, IO, MVar] Int
+run-test =
+  let msg = string-to-bytes "The quick brown fox jumps over the lazy dog. 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" in
+  let d512 = hex-encode (sha512-sum msg) in
+  let d384 = hex-encode (sha384-sum msg) in
+  let d256 = hex-encode (sha512t256-sum msg) in
+  let dma = engine-dma-alloc 4096 4096 in
+  let addr = wrapping-u64-to-i64 dma in
+  let _ = atomic-store-release-i64 addr 10 in
+  let prev1 = atomic-fetch-add-acqrel-i64 addr 5 in
+  let ok1 = atomic-cas-acqrel-i64 addr 15 42 in
+  let prev2 = atomic-swap-acqrel-i64 addr 99 in
+  let final-v = atomic-load-acquire-i64 addr in
+  let _ = engine-dma-free dma 4096 in
+  let a-ok = if prev1 == 10 && ok1 && prev2 == 42 && final-v == 99 then 1 else 0 in
+  let line = string-concat d512 (string-concat ":" (string-concat d384 (string-concat ":" (string-concat d256 (string-concat ":" (string-concat (nat-to-string a-ok) "\n")))))) in
+  let _ = ioWrite (string-to-bytes line) in
+  if a-ok == 1 then 0 else 1
+
+main: [IO r, IO, MVar] Int
+main = run-test

@@ -28,17 +28,7 @@ fn c_object(name: &str, source: &str) -> std::path::PathBuf {
 
 #[test]
 fn owned_refinement_rename_keeps_its_constructor_and_sibling_contracts() {
-    let source = r#"stage family: Declarations
-stage family = quoteDecls where {
-  type Small = { value: Nat | value < 5; }
-  three: Small;
-  three = Small 3 (decide (3 < 5)) }
-generate do
-  emit (Syntax.renameDeclarations (sym-to-name 'three) (sym-to-name 'first)
-    (Syntax.renameDeclarations (sym-to-name 'Small) (sym-to-name 'Bounded) family))
-main: Int
-main = if unrefine first == 3 then 42 else 0
-"#;
+    let source = common::cinch_corpus::source("syntax_declaration_namespaces", "owned_refinement_rename_keeps_its_constructor_and_sibling_contracts");
     run(source);
     refuses(&source.replace("Small 3 (decide (3 < 5))", "Small 9 (decide (9 < 5))"), "disproved");
     let wrong_witness = source.replace("three: Small;", "three: Nat -> Small;")
@@ -54,58 +44,17 @@ main = if unrefine first == 3 then 42 else 0
 
 #[test]
 fn owned_refinement_instantiations_keep_their_independent_type_and_value_members() {
-    run(r#"stage family: Declarations
-stage family = quoteDecls where {
-  type Small = { value: Nat | value < 5; }
-  three: Small;
-  three = Small 3 (decide (3 < 5)) }
-generate do
-  emit (Syntax.renameDeclarations (sym-to-name 'three) (sym-to-name 'first)
-    (Syntax.renameDeclarations (sym-to-name 'Small) (sym-to-name 'First) family))
-  emit (Syntax.renameDeclarations (sym-to-name 'three) (sym-to-name 'second)
-    (Syntax.renameDeclarations (sym-to-name 'Small) (sym-to-name 'Second) family))
-main: Int
-main = if unrefine first == 3 && unrefine second == 3 then 42 else 0
-"#);
+    run(common::cinch_corpus::source("syntax_declaration_namespaces", "owned_refinement_instantiations_keep_their_independent_type_and_value_members"));
 }
 
 #[test]
 fn owned_refinement_link_replaces_the_placeholder_type_and_constructor_together() {
-    run(r#"generate do
-  let context = quoteDecls where { type Actual = { value: Nat | value < 5 } }
-  let template = quoteDecls where {
-    type Placeholder = { value: Nat | value < 5; }
-    three: Placeholder;
-    three = Placeholder 3 (decide (3 < 5)) }
-  emit (Syntax.appendDeclarations context
-    (Syntax.linkDeclarations (sym-to-name 'Placeholder) (sym-to-name 'Actual) context template))
-main: Int
-main = if unrefine three == 3 then 42 else 0
-"#);
+    run(common::cinch_corpus::source("syntax_declaration_namespaces", "owned_refinement_link_replaces_the_placeholder_type_and_constructor_together"));
 }
 
 #[test]
 fn refinement_group_keeps_private_definition_types_separate_from_owned_members() {
-    let source = r#"module Builders
-  export family
-  type Small = { value: Nat | value < 5 }
-  stage family: Declarations
-  stage family = quoteDecls where {
-    type Local = { value: Nat | value < 7; }
-    captured: Small;
-    captured = Small 3 (decide (3 < 5));
-    owned: Local;
-    owned = Local 6 (decide (6 < 7)) }
-module main
-  import stage Builders
-  type Small = { value: Nat | value < 2 }
-  decide: Bool
-  decide = False
-  generate do
-    emit (Syntax.renameDeclarations (sym-to-name 'Local) (sym-to-name 'Bounded) family)
-  main: Int
-  main = if unrefine captured == 3 && unrefine owned == 6 then 42 else 0
-"#;
+    let source = common::cinch_corpus::source("syntax_declaration_namespaces", "refinement_group_keeps_private_definition_types_separate_from_owned_members");
     run(source);
     refuses(&source.replace("(sym-to-name 'Local) (sym-to-name 'Bounded)", "(sym-to-name 'Small) (sym-to-name 'Stolen)"), "not an owned member");
     refuses(&source.replace("  export family\n", "  export family\n  decide: Bool\n  decide = False\n"), "Bool");
@@ -113,38 +62,14 @@ module main
 
 #[test]
 fn quoted_builtin_forms_keep_definition_site_selection_under_caller_decoys() {
-    let source = r#"module Makers
-  export protect
-  macro protect: Syntax -> Code Int
-  macro protect syntax = let body = Syntax.capture syntax in [| force (delay (\unit -> $(body))) |]
-module main
-  import stage Makers
-  force: Bool
-  force = False
-  delay: Bool
-  delay = False
-  main: Int
-  main = protect!((42))
-"#;
+    let source = common::cinch_corpus::source("syntax_declaration_namespaces", "quoted_builtin_forms_keep_definition_site_selection_under_caller_decoys");
     run(source);
     refuses(&source.replace("  export protect\n", "  export protect\n  force: Bool\n  force = False\n"), "Bool");
 }
 
 #[test]
 fn foreign_group_instances_rename_cinch_bindings_and_keep_the_external_contract() {
-    let source = r#"stage family: Declarations
-stage family = quoteDecls where {
-  foreign import ccall "cinch_syntax_scale" helper: I64 -> [Foreign Syntax] I64;
-  apply: I64 -> [Foreign Syntax] I64;
-  apply value = helper value }
-generate do
-  emit (Syntax.renameDeclarations (sym-to-name 'apply) (sym-to-name 'first)
-    (Syntax.renameDeclarations (sym-to-name 'helper) (sym-to-name 'native-first) family))
-  emit (Syntax.renameDeclarations (sym-to-name 'apply) (sym-to-name 'second)
-    (Syntax.renameDeclarations (sym-to-name 'helper) (sym-to-name 'native-second) family))
-main: [Foreign Syntax] Int
-main = if first 21 == 42 && second 21 == 42 then 42 else 0
-"#;
+    let source = common::cinch_corpus::source("syntax_declaration_namespaces", "foreign_group_instances_rename_cinch_bindings_and_keep_the_external_contract");
     let program = cinch::driver::check_sources(source, "owned-foreign.cinch").unwrap();
     for name in ["Main.native-first", "Main.native-second"] {
         let plan = program.foreigns.get(name).expect("renamed foreign contract");
@@ -160,14 +85,7 @@ main = if first 21 == 42 && second 21 == 42 then 42 else 0
 
 #[test]
 fn foreign_export_renames_its_cinch_definition_without_changing_the_c_entry() {
-    let source = r#"stage family: Declarations
-stage family = quoteDecls where {
-  helper: I64 -> I64 -> I64;
-  helper left right = wrapping-mul-i64 left right;
-  foreign export ccall "cinch_syntax_export" helper: I64 -> I64 -> I64 }
-generate do
-  emit (Syntax.renameDeclarations (sym-to-name 'helper) (sym-to-name 'native-export) family)
-"#;
+    let source = common::cinch_corpus::source("syntax_declaration_namespaces", "foreign_export_renames_its_cinch_definition_without_changing_the_c_entry");
     let program = cinch::driver::check_sources(source, "owned-export.cinch").unwrap();
     let plan = program.foreigns.get("Main.native-export").expect("renamed export contract");
     assert!(plan.export);
@@ -183,23 +101,7 @@ generate do
 
 #[test]
 fn primitive_group_instances_keep_sibling_bindings_and_ir_containment() {
-    let source = r#"stage family: Declarations
-stage family = quoteDecls where
-  prim step: U32 -> U32
-    llvm {
-      %next = add i32 %0, 1
-      ret i32 %next
-    }
-  answer: U32
-  answer = step 41
-generate do
-  emit (Syntax.renameDeclarations (sym-to-name 'answer) (sym-to-name 'first)
-    (Syntax.renameDeclarations (sym-to-name 'step) (sym-to-name 'increment-first) family))
-  emit (Syntax.renameDeclarations (sym-to-name 'answer) (sym-to-name 'second)
-    (Syntax.renameDeclarations (sym-to-name 'step) (sym-to-name 'increment-second) family))
-main: Int
-main = if first == 42 && second == 42 then 42 else 0
-"#;
+    let source = common::cinch_corpus::source("syntax_declaration_namespaces", "primitive_group_instances_keep_sibling_bindings_and_ir_containment");
     run(source);
     refuses(&source.replace("%next = add i32 %0, 1", "%next = call i32 @sneaky(i32 %0)"), "no-escape");
 }

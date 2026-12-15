@@ -1,0 +1,33 @@
+
+import data/float
+
+is-some: forall a. Option a -> Bool
+is-some opt = case opt of
+  Some _ -> True
+  None -> False
+
+need-not-nan: (NotNaN x) => (x: F64) -> F64
+need-not-nan x = x
+
+branch-is-nan: F64 -> F64
+branch-is-nan x = if not (is-nan-f64 x) then need-not-nan x else 0.0
+
+pos-to-nonneg: Positive F64 -> NonNegative F64
+pos-to-nonneg x = x
+
+main: Int
+main =
+  let qnan = nan-f64 in
+  let pinf = inf-f64 1 in
+  let nzero = f64-from-bits 9223372036854775808 in
+  let ok1 = is-some (not-nan-f64 1.5) && not (is-some (not-nan-f64 qnan)) in
+  let ok2 = is-some (finite-f64 1.5) && not (is-some (finite-f64 pinf)) in
+  let ok3 = is-some (non-zero-f64 (-1.0)) && not (is-some (non-zero-f64 nzero)) in
+  let ok4 = is-some (positive-f64 0.5) && not (is-some (positive-f64 0.0)) && is-some (positive-f64 pinf) in
+  let ok5 = is-some (non-negative-f64 nzero) && not (is-some (non-negative-f64 (-0.5))) && not (is-some (non-negative-f64 qnan)) in
+  let ok6 = is-some (positive-f32 (1.0: F32)) && is-some (non-negative-f32 (0.0: F32)) && is-some (finite-f32 (2.0: F32)) && is-some (non-zero-f32 (-1.0: F32)) && is-some (not-nan-f32 (0.0: F32)) in
+  let ok7 = (case positive-f64 2.5 of
+    Some p -> feq-f64 (unrefine (pos-to-nonneg p)) 2.5
+    None -> False) in
+  let ok8 = feq-f64 (branch-is-nan 4.0) 4.0 && feq-f64 (branch-is-nan qnan) 0.0 in
+  if ok1 && ok2 && ok3 && ok4 && ok5 && ok6 && ok7 && ok8 then 0 else 1

@@ -1,0 +1,7 @@
+
+x: Int
+x = f 1
+f: Int -> Int
+f n = x
+main: Int
+main = x

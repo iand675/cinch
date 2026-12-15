@@ -1,0 +1,111 @@
+
+import data/bool
+import data/bytes
+import data/machine
+import data/nat
+import data/result
+import engine/types
+import net/tls/quic-bridge
+import text/hex
+
+hex-must: String -> Bytes
+hex-must s = case hex-decode s of
+  Ok b -> b
+  Err _ -> bytes-new 0
+
+bytes-eq: Bytes -> Bytes -> Bool
+bytes-eq a b = eq-i64 (bytes-compare a b) 0
+
+check-anti-replay-hot: AntiReplayFilter -> U64 -> U64 -> U64 -> [MVar] Bool
+check-anti-replay-hot f i n now-ns =
+  if ge-u64 i n then True
+  else
+    let nonce = wrapping-add-u64 1000000 i in
+    if not (anti-replay-check-and-insert f nonce now-ns) then False
+    else if anti-replay-check-and-insert f nonce now-ns then False
+    else check-anti-replay-hot f (wrapping-add-u64 i 1) n now-ns
+
+main: [IO, MVar] Int
+main =
+  -- 1. RFC 9001 Appendix A.1 official QUIC v1 Initial Secret test vector
+  let dcid = hex-must "8394c8f03e515708" in
+  case quic-derive-initial-secrets dcid of
+    (client-in, server-in) ->
+      let exp-client-in = hex-must "c00cf151ca5be075ed0ebfb5c80323c42d6b7db67881289af4008f1f6c357aea" in
+      let exp-server-in = hex-must "3c199828fd139efd216c155ad844cc81fb82fa8d7446fa7d78be803acdda951b" in
+      if not (bytes-eq client-in exp-client-in) then 1
+      else if not (bytes-eq server-in exp-server-in) then 2
+      else
+        let ck = quic-derive-packet-keys client-in in
+        let sk = quic-derive-packet-keys server-in in
+        let exp-ck = hex-must "1f369613dd76d5467730efcbe3b1a22d" in
+        let exp-civ = hex-must "fa044b2f42a3fd3b46fb255c" in
+        let exp-chp = hex-must "9f50449e04a0e810283a1e9933adedd2" in
+        let exp-sk = hex-must "cf3a5331653c364c88f0f379b6067e37" in
+        let exp-siv = hex-must "0ac1493ca1905853b0bba03e" in
+        let exp-shp = hex-must "c206b8d9b9f0f37644430b490eeaa314" in
+        if not (bytes-eq ck.qpk-key exp-ck) then 3
+        else if not (bytes-eq ck.qpk-iv exp-civ) then 4
+        else if not (bytes-eq ck.qpk-hp exp-chp) then 5
+        else if not (bytes-eq sk.qpk-key exp-sk) then 6
+        else if not (bytes-eq sk.qpk-iv exp-siv) then 7
+        else if not (bytes-eq sk.qpk-hp exp-shp) then 8
+        else
+          -- 2. RFC 9001 Appendix A.2 AES-128-ECB Header Protection mask vector
+          let sample = hex-must "d1b1c98dd7689fb8ec11d242b123dc9b" in
+          let hp-mask = quic-header-protect-mask-aes128 ck.qpk-hp sample in
+          let exp-mask = hex-must "437b9aec36" in
+          if not (bytes-eq hp-mask exp-mask) then 9
+          else
+            -- 3. Transport parameters encode / decode round-trip (incl. RFC 9221 datagram)
+            let tp = QuicTransportParams {
+              tp-max-idle-timeout = 60000,
+              tp-max-udp-payload-size = 1472,
+              tp-initial-max-data = 4194304,
+              tp-initial-max-stream-data-bidi-local = 524288,
+              tp-initial-max-stream-data-bidi-remote = 524288,
+              tp-initial-max-stream-data-uni = 262144,
+              tp-initial-max-streams-bidi = 256,
+              tp-initial-max-streams-uni = 64,
+              tp-ack-delay-exponent = 4,
+              tp-max-ack-delay = 50,
+              tp-active-connection-id-limit = 8,
+              tp-max-datagram-frame-size = 1200
+            } in
+            let wire-tp = quic-transport-params-encode tp in
+            case quic-transport-params-decode wire-tp of
+              Err _ -> 10
+              Ok dec ->
+                if ne-u64 dec.tp-max-idle-timeout 60000
+                  | ne-u64 dec.tp-max-udp-payload-size 1472
+                  | ne-u64 dec.tp-initial-max-data 4194304
+                  | ne-u64 dec.tp-initial-max-stream-data-bidi-local 524288
+                  | ne-u64 dec.tp-initial-max-stream-data-bidi-remote 524288
+                  | ne-u64 dec.tp-initial-max-stream-data-uni 262144
+                  | ne-u64 dec.tp-initial-max-streams-bidi 256
+                  | ne-u64 dec.tp-initial-max-streams-uni 64
+                  | ne-u64 dec.tp-ack-delay-exponent 4
+                  | ne-u64 dec.tp-max-ack-delay 50
+                  | ne-u64 dec.tp-active-connection-id-limit 8
+                  | ne-u64 dec.tp-max-datagram-frame-size 1200
+                then 11
+                else
+                  -- 4. 0-RTT AntiReplayFilter: reject duplicates, survive 1 rotation, expire after 2, 0 allocs
+                  let ar = anti-replay-new 1024 1000000000 in
+                  if not (anti-replay-is-valid ar) then 12
+                  else
+                    let _ = engine-thread-counters-reset () in
+                    let hot-ok = check-anti-replay-hot ar 0 500 1000 in
+                    let allocs = engine-thread-alloc-count () in
+                    let rcs = engine-thread-atomic-rc-count () in
+                    -- After 1 window rotation: nonce 1000000 is in prev-gen -> STILL rejected!
+                    let still-rej = not (anti-replay-check-and-insert ar 1000000 1000001500) in
+                    -- After 2 full window rotations: both gens expired -> accepted fresh!
+                    let fresh-after2 = anti-replay-check-and-insert ar 1000000 4000001500 in
+                    let _ = anti-replay-destroy ar in
+                    if not hot-ok then 13
+                    else if ne-u64 allocs 0 then 14
+                    else if ne-u64 rcs 0 then 15
+                    else if not still-rej then 16
+                    else if not fresh-after2 then 17
+                    else 0

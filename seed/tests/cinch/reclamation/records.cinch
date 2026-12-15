@@ -1,0 +1,49 @@
+
+data Account = {
+  owner: String,
+  history: List Int,
+  balance: Int,
+
+}
+data Pair a = {
+  left: a,
+  right: a,
+
+}
+same: String -> String -> Bool
+same a b = string-compare a b == 0
+
+-- No record update syntax: an update rebuilds from a record pattern.
+deposit: Int -> Account -> Account
+deposit amt a = case a of
+  Account { owner = o, history = h, balance = b } -> Account { owner = o, history = Cons amt h, balance = b + amt }
+
+rename: String -> Account -> Account
+rename name a = case a of
+  Account { history = h, balance = b, owner = o } -> Account { owner = string-concat name o, history = h, balance = b }
+
+open: Nat -> Account
+open n = Account { owner = nat-to-string n, history = Nil, balance = 0 }
+
+check-fields: Nat -> Int
+check-fields n =
+  let a = deposit 100000000000000000000 (deposit 5 (open n)) in
+  if a.balance == 100000000000000000005 && length a.history == 2 && same a.owner "7" then 0 else 1
+
+check-rename: Nat -> Int
+check-rename n =
+  let a = rename "acct-" (deposit 3 (open n)) in
+  if same (rename "x" a).owner "xacct-7" && a.balance == 3 then 0 else 2
+
+swap: forall a. Pair a -> Pair a
+swap p = case p of
+  Pair { left = l, right = r } -> Pair { left = r, right = l }
+
+check-pair: Nat -> Int
+check-pair n =
+  let p = swap (Pair { left = Cons (1: Int) Nil, right = Cons 2 (Cons 3 Nil) }) in
+  let q = swap (Pair { left = nat-to-string n, right = "r" }) in
+  if length p.left == 2 && length p.right == 1 && same q.left "r" then 0 else 4
+
+main: Int
+main = check-fields 7 + check-rename 7 + check-pair 7

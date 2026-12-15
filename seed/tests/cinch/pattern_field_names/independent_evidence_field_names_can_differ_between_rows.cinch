@@ -1,0 +1,7 @@
+readFin: Fin 10 -> Bool -> Nat
+readFin (Fin x bound) True = x
+readFin (Fin x witness) False = x
+main: Int
+main = case decide (3 < 10) of
+  Yes bound -> if readFin (Fin 3 bound) True == 3 && readFin (Fin 3 bound) False == 3 then 0 else 1
+  No _ -> 2

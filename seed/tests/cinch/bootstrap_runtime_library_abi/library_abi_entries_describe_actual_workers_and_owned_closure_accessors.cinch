@@ -1,0 +1,14 @@
+data Parcel a
+  | Parcel: a -> Parcel a
+identity: forall a. a -> a
+identity x = x
+wrap: Int -> Parcel Int
+wrap n = Parcel n
+unwrap: Parcel Int -> Int
+unwrap p = case p of Parcel n -> n
+partial: Int -> Int -> Int
+partial n = \x -> n + x
+deferred: (h: True) -> Int
+deferred h = 42
+indexed: forall (n: Nat). Nat -> Nat
+indexed x = x

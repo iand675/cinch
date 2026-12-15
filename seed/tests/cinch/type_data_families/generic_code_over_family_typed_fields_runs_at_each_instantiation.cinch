@@ -1,0 +1,54 @@
+import data/list
+import data/option
+import data/string
+import relation/eq ((==), (/=))
+import Row
+
+-- Generic over the context: read at ResultCtx (a raw I32) and at
+-- ExprCtx (a counted column reference).
+account-id: forall ctx. Account ctx -> Col ctx Required I32
+account-id a = a.id
+
+account-login: forall ctx. Account ctx -> Col ctx Required String
+account-login a = a.login
+
+-- Generic construction.
+account: forall ctx. Col ctx Required I32 -> Col ctx Required String -> Col ctx Optional String -> Col ctx Required Int -> Account ctx
+account i l n b = Account i l n b
+
+-- Generic over the context through another generic function.
+ids: forall ctx. List (Account ctx) -> List (Col ctx Required I32)
+ids rows = map account-id rows
+
+-- Generic construction used at each context.
+result-account: I32 -> String -> Option String -> Int -> Account ResultCtx
+result-account i l n b = account i l n b
+
+expr-account: forall s. String -> Account (ExprCtx s)
+expr-account t = account (ColRef { column = "id" }) (ColRef { column = "login" }) (ColRef { column = t }) (ColRef { column = "balance" })
+
+-- A generic function held in a record at one instantiation.
+data Reader = { read: Account ResultCtx -> I32 }
+
+reader: Reader
+reader = Reader { read = account-id }
+
+main: Int
+main =
+  let
+    row = result-account 900 "ada" (Some "note") 123456789012345678901234567890
+    e = (expr-account "note": Account (ExprCtx Unit))
+    rows = [row, result-account 902 "grace" None 4]
+  in if account-id row /= 900 || account-login row /= "ada" then 1
+  else if (account-id e).column /= "id" || (account-login e).column /= "login" then 2
+  else if ids rows /= [900, 902] then 3
+  else if reader.read row /= 900 then 4
+  else late-id row
+    
+-- Defined after its use.
+late-id: forall ctx. Account ctx -> Int
+late-id a = case later-read a of
+  _ -> 0
+
+later-read: forall ctx. Account ctx -> Col ctx Optional String
+later-read a = a.note

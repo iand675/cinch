@@ -1,0 +1,26 @@
+
+  bytes-equal-from: Bytes -> Bytes -> Nat -> Bool
+  bytes-equal-from a b i =
+    if i >= bytes-len a then i >= bytes-len b
+    else if i >= bytes-len b then False
+    else if bytes-get a i == bytes-get b i then bytes-equal-from a b (i + 1)
+    else False
+
+  bytes-equal: Bytes -> Bytes -> Bool
+  bytes-equal a b = bytes-equal-from a b 0
+
+  char-nat: Char -> Nat
+  char-nat c = nat-from-i64 (u32-to-i64 (char-to-u32 c))
+
+  hex-digit: Char -> Bool
+  hex-digit c =
+    let n = char-nat c in
+    (n >= 48 && n <= 57) || (n >= 97 && n <= 102)
+
+  all-hex: List Char -> Bool
+  all-hex cs = case cs of
+    Nil -> True
+    Cons c rest -> if hex-digit c then all-hex rest else False
+
+  hex-ok: String -> Bool
+  hex-ok s = all-hex (unpack s)

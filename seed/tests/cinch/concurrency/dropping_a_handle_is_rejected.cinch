@@ -1,0 +1,7 @@
+
+ignore: forall a. a -> Unit
+ignore x = ()
+
+#[diverges]
+bad: forall r. [Async r] Unit
+bad = withScope $ \s -> ignore (spawn s (\() -> Ok 1))

@@ -1,0 +1,9 @@
+{{common}}
+main: [IO r] Int
+main =
+  let _ = with-background (let _ = handle (rec-get 1) with (handler GetFn
+    return x -> x
+    get-fn _ resume k -> k (\() -> spin ())) in ()) 0 in
+  with-background (let _ = handle (rec-get 1) with (handler GetFn
+    return x -> x
+    get-fn _ resume k -> k ok) in ()) 0

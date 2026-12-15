@@ -1,0 +1,4 @@
+macro escape: Syntax -> Code (List Syntax)
+macro escape input = [| $(Syntax.items input) |]
+main: Int
+main = let leaked = escape!(([a, b])) in 42

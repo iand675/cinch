@@ -1,0 +1,6 @@
+
+  by: Int -> Int -> Int
+  by n d = if d == 0 then 0 else scaled n d
+
+  by2: Int -> Int -> Int
+  by2 n d = if d == 0 then 0 else quotient n d

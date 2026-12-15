@@ -1,0 +1,5 @@
+-- expect: refuse "the intrinsic promises"
+foreign import ccall "cinch.prim.i32ToI64" w: I32 -> InRange 0 5 I64
+
+main: Int
+main = 0

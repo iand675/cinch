@@ -1,0 +1,413 @@
+
+import data/bool
+import data/bytes
+import data/machine
+import data/nat
+import data/string
+import engine/types
+import prim/atomic
+import store/kv/resp
+
+copy-str-to-dma: String -> I64 -> [MVar] U32
+copy-str-to-dma s dst =
+  let b = string-to-bytes s in
+  let n = bytes-len b in
+  let _ = copy-bytes-to-dma b 0 dst n in
+  wrapping-i64-to-u32 (nat-to-i64 n)
+
+copy-bytes-to-dma: Bytes -> Nat -> I64 -> Nat -> [MVar] Unit
+copy-bytes-to-dma b i dst n =
+  if i >= n then ()
+  else if i < bytes-len b then
+    let _ = raw-store-u8 (wrapping-add-i64 dst (nat-to-i64 i)) (bytes-get-u8 b i) in
+    copy-bytes-to-dma b (i + 1) dst n
+  else ()
+
+dma-eq-str: I64 -> U32 -> U32 -> String -> [MVar] Bool
+dma-eq-str base off len expected =
+  let b = string-to-bytes expected in
+  if u32-to-nat len /= bytes-len b then False
+  else dma-eq-bytes base off b 0 (bytes-len b)
+
+dma-eq-bytes: I64 -> U32 -> Bytes -> Nat -> Nat -> [MVar] Bool
+dma-eq-bytes base off b i n =
+  if i >= n then True
+  else if i < bytes-len b then
+    let got = raw-load-u8 (wrapping-add-i64 base (wrapping-add-i64 (u32-to-i64 off) (nat-to-i64 i))) in
+    let exp = bytes-get-u8 b i in
+    if eq-u8 got exp then dma-eq-bytes base off b (i + 1) n
+    else False
+  else False
+
+check-cmd-match: I64 -> String -> U8 -> [MVar] Bool
+check-cmd-match buf s want =
+  let n = copy-str-to-dma s buf in
+  eq-u8 (resp-match-cmd-dma buf 0 n) want
+
+check-val-need-more-prefixes: I64 -> U32 -> U32 -> [MVar] Bool
+check-val-need-more-prefixes buf prefix full-len =
+  if ge-u32 prefix full-len then
+    let rv = resp-parse-value buf 0 full-len 3 in
+    eq-u8 rv.rv-status resp-ok && eq-u32 rv.rv-consumed full-len
+  else
+    let rv = resp-parse-value buf 0 prefix 3 in
+    if ne-u8 rv.rv-status resp-need-more then False
+    else check-val-need-more-prefixes buf (wrapping-add-u32 prefix 1) full-len
+
+check-cmd-need-more-prefixes: I64 -> I64 -> U32 -> U32 -> [MVar] Bool
+check-cmd-need-more-prefixes buf args prefix full-len =
+  if ge-u32 prefix full-len then
+    let cv = resp-parse-command buf 0 full-len 5 args 0 16 in
+    eq-u8 cv.rc-status resp-ok && eq-u32 cv.rc-consumed full-len
+  else
+    let cv = resp-parse-command buf 0 prefix 5 args 0 16 in
+    if ne-u8 cv.rc-status resp-need-more then False
+    else check-cmd-need-more-prefixes buf args (wrapping-add-u32 prefix 1) full-len
+
+expect-val-err: I64 -> String -> U8 -> [MVar] Bool
+expect-val-err buf wire want =
+  let n = copy-str-to-dma wire buf in
+  eq-u8 (resp-parse-value buf 0 n 0).rv-status want
+
+expect-cmd-err: I64 -> I64 -> String -> U32 -> U8 -> [MVar] Bool
+expect-cmd-err buf args wire max-a want =
+  let n = copy-str-to-dma wire buf in
+  eq-u8 (resp-parse-command buf 0 n 0 args 0 max-a).rc-status want
+
+write-deep-arrays: I64 -> U32 -> U32 -> U32 -> [MVar] U32
+write-deep-arrays buf pos i depth =
+  if ge-u32 i depth then
+    resp-write-ok buf pos 4096
+  else
+    let p1 = resp-write-array-header buf pos 4096 1 in
+    write-deep-arrays buf p1 (wrapping-add-u32 i 1) depth
+
+-- Build a 16-command redis-benchmark -P 16 pipeline batch in DMA
+build-pipe16: I64 -> U32 -> U32 -> U32 -> [MVar] U32
+build-pipe16 buf pos i total =
+  if ge-u32 i total then pos
+  else
+    let wire = (if eq-u32 (rem-u32 i 2) 0 then
+        "*3\r\n$3\r\nSET\r\n$4\r\nkey0\r\n$5\r\nval00\r\n"
+      else
+        "*2\r\n$3\r\nGET\r\n$4\r\nkey0\r\n") in
+    let n = copy-str-to-dma wire (wrapping-add-i64 buf (u32-to-i64 pos)) in
+    build-pipe16 buf (wrapping-add-u32 pos n) (wrapping-add-u32 i 1) total
+
+verify-pipe16: I64 -> I64 -> I64 -> U32 -> U32 -> [MVar] Bool
+verify-pipe16 buf cmds args i total =
+  if ge-u32 i total then True
+  else
+    let cv = resp-load-cmd cmds i in
+    let a0 = resp-load-arg args cv.rc-arg-offset in
+    let a1 = resp-load-arg args (wrapping-add-u32 cv.rc-arg-offset 1) in
+    let ok-one = (
+      if eq-u32 (rem-u32 i 2) 0 then
+        let a2 = resp-load-arg args (wrapping-add-u32 cv.rc-arg-offset 2) in
+        eq-u8 cv.rc-cmd cmd-set && eq-u32 cv.rc-argc 3
+          && dma-eq-str buf a0.span-off a0.span-len "SET"
+          && dma-eq-str buf a1.span-off a1.span-len "key0"
+          && dma-eq-str buf a2.span-off a2.span-len "val00"
+      else
+        eq-u8 cv.rc-cmd cmd-get && eq-u32 cv.rc-argc 2
+          && dma-eq-str buf a0.span-off a0.span-len "GET"
+          && dma-eq-str buf a1.span-off a1.span-len "key0") in
+    if ok-one then verify-pipe16 buf cmds args (wrapping-add-u32 i 1) total
+    else False
+
+run-part-a1: I64 -> I64 -> [MVar] Bool
+run-part-a1 buf scratch =
+  -- 1. Simple String
+  let n1 = copy-str-to-dma "+OK\r\n" buf in
+  let v1 = resp-parse-value buf 0 n1 1 in
+  let ok-v1 = eq-u8 v1.rv-status resp-ok && eq-u8 v1.rv-kind resp-kind-simple-string && eq-u32 v1.rv-consumed n1 && dma-eq-str buf v1.rv-data-off v1.rv-data-len "OK" in
+  -- 2. Simple Error
+  let n2 = copy-str-to-dma "-ERR syntax error\r\n" buf in
+  let v2 = resp-parse-value buf 0 n2 1 in
+  let ok-v2 = eq-u8 v2.rv-status resp-ok && eq-u8 v2.rv-kind resp-kind-simple-error && eq-u32 v2.rv-consumed n2 && dma-eq-str buf v2.rv-data-off v2.rv-data-len "ERR syntax error" in
+  -- 3. Integer (0, +42, -42, I64::MAX, I64::MIN)
+  let n3a = copy-str-to-dma ":0\r\n" buf in
+  let v3a = resp-parse-value buf 0 n3a 1 in
+  let n3b = copy-str-to-dma ":+9223372036854775807\r\n" buf in
+  let v3b = resp-parse-value buf 0 n3b 1 in
+  let n3c = copy-str-to-dma ":-9223372036854775808\r\n" buf in
+  let v3c = resp-parse-value buf 0 n3c 1 in
+  let ok-v3 = (
+    eq-u8 v3a.rv-status resp-ok && eq-u8 v3a.rv-kind resp-kind-integer && eq-i64 v3a.rv-int 0
+      && eq-u8 v3b.rv-status resp-ok && eq-u8 v3b.rv-kind resp-kind-integer && eq-i64 v3b.rv-int 9223372036854775807
+      && eq-u8 v3c.rv-status resp-ok && eq-u8 v3c.rv-kind resp-kind-integer && eq-i64 v3c.rv-int (-9223372036854775808)) in
+  -- 4. Bulk String (regular, empty, binary-safe with \r\n + \0 + 0xFF, and null $-1)
+  let n4a = copy-str-to-dma "$0\r\n\r\n" buf in
+  let v4a = resp-parse-value buf 0 n4a 1 in
+  let n4b = copy-str-to-dma "$-1\r\n" buf in
+  let v4b = resp-parse-value buf 0 n4b 1 in
+  let _p40 = raw-store-u8 scratch 97 in
+  let _p41 = raw-store-u8 (wrapping-add-i64 scratch 1) 13 in
+  let _p42 = raw-store-u8 (wrapping-add-i64 scratch 2) 10 in
+  let _p43 = raw-store-u8 (wrapping-add-i64 scratch 3) 0 in
+  let _p44 = raw-store-u8 (wrapping-add-i64 scratch 4) 255 in
+  let _p45 = raw-store-u8 (wrapping-add-i64 scratch 5) 98 in
+  let n4c = resp-write-bulk-raw buf 0 4096 scratch 6 in
+  let v4c = resp-parse-value buf 0 n4c 1 in
+  let ok-v4 = (
+    eq-u8 v4a.rv-status resp-ok && eq-u8 v4a.rv-kind resp-kind-bulk-string && eq-u32 v4a.rv-data-len 0
+      && eq-u8 v4b.rv-status resp-ok && eq-u8 v4b.rv-kind resp-kind-null-bulk && eq-i64 v4b.rv-int (-1)
+      && eq-u8 v4c.rv-status resp-ok && eq-u8 v4c.rv-kind resp-kind-bulk-string && eq-u32 v4c.rv-data-len 6
+      && eq-u32 v4c.rv-consumed n4c
+      && eq-u8 (raw-load-u8 (wrapping-add-i64 buf (u32-to-i64 v4c.rv-data-off))) 97
+      && eq-u8 (raw-load-u8 (wrapping-add-i64 buf (u32-to-i64 (wrapping-add-u32 v4c.rv-data-off 1)))) 13
+      && eq-u8 (raw-load-u8 (wrapping-add-i64 buf (u32-to-i64 (wrapping-add-u32 v4c.rv-data-off 2)))) 10
+      && eq-u8 (raw-load-u8 (wrapping-add-i64 buf (u32-to-i64 (wrapping-add-u32 v4c.rv-data-off 3)))) 0
+      && eq-u8 (raw-load-u8 (wrapping-add-i64 buf (u32-to-i64 (wrapping-add-u32 v4c.rv-data-off 4)))) 255
+      && eq-u8 (raw-load-u8 (wrapping-add-i64 buf (u32-to-i64 (wrapping-add-u32 v4c.rv-data-off 5)))) 98) in
+  -- 5. Array (nested + empty + null *-1)
+  let n5a = copy-str-to-dma "*0\r\n" buf in
+  let v5a = resp-parse-value buf 0 n5a 1 in
+  let n5b = copy-str-to-dma "*-1\r\n" buf in
+  let v5b = resp-parse-value buf 0 n5b 1 in
+  let n5c = copy-str-to-dma "*2\r\n*1\r\n+nested\r\n:77\r\n" buf in
+  let v5c = resp-parse-value buf 0 n5c 1 in
+  let ok-v5 = (
+    eq-u8 v5a.rv-status resp-ok && eq-u8 v5a.rv-kind resp-kind-array && eq-i64 v5a.rv-int 0
+      && eq-u8 v5b.rv-status resp-ok && eq-u8 v5b.rv-kind resp-kind-null-array && eq-i64 v5b.rv-int (-1)
+      && eq-u8 v5c.rv-status resp-ok && eq-u8 v5c.rv-kind resp-kind-array && eq-i64 v5c.rv-int 2 && eq-u32 v5c.rv-consumed n5c) in
+  -- 6. RESP3 Null & 7. RESP3 Boolean
+  let n6 = copy-str-to-dma "_\r\n" buf in
+  let v6 = resp-parse-value buf 0 n6 1 in
+  let ok-v6 = eq-u8 v6.rv-status resp-ok && eq-u8 v6.rv-kind resp-kind-null && eq-u32 v6.rv-consumed 3 in
+  let n7a = copy-str-to-dma "#t\r\n" buf in
+  let v7a = resp-parse-value buf 0 n7a 1 in
+  let n7b = copy-str-to-dma "#f\r\n" buf in
+  let v7b = resp-parse-value buf 0 n7b 1 in
+  let ok-v7 = (
+    eq-u8 v7a.rv-status resp-ok && eq-u8 v7a.rv-kind resp-kind-bool && eq-u8 v7a.rv-bool 1
+      && eq-u8 v7b.rv-status resp-ok && eq-u8 v7b.rv-kind resp-kind-bool && eq-u8 v7b.rv-bool 0) in
+  ok-v1 && ok-v2 && ok-v3 && ok-v4 && ok-v5 && ok-v6 && ok-v7
+
+run-part-a2: I64 -> [MVar] Bool
+run-part-a2 buf =
+  -- 8. RESP3 Double (finite, scientific, inf, -inf, nan)
+  let n8a = copy-str-to-dma ",3.14159\r\n" buf in
+  let v8a = resp-parse-value buf 0 n8a 1 in
+  let n8b = copy-str-to-dma ",-1.25e-10\r\n" buf in
+  let v8b = resp-parse-value buf 0 n8b 1 in
+  let n8c = copy-str-to-dma ",inf\r\n" buf in
+  let v8c = resp-parse-value buf 0 n8c 1 in
+  let n8d = copy-str-to-dma ",-inf\r\n" buf in
+  let v8d = resp-parse-value buf 0 n8d 1 in
+  let n8e = copy-str-to-dma ",nan\r\n" buf in
+  let v8e = resp-parse-value buf 0 n8e 1 in
+  let ok-v8 = (
+    eq-u8 v8a.rv-status resp-ok && eq-u8 v8a.rv-kind resp-kind-double
+      && eq-u8 v8b.rv-status resp-ok && eq-u8 v8b.rv-kind resp-kind-double
+      && eq-u8 v8c.rv-status resp-ok && eq-u8 v8c.rv-kind resp-kind-double
+      && eq-u8 v8d.rv-status resp-ok && eq-u8 v8d.rv-kind resp-kind-double
+      && eq-u8 v8e.rv-status resp-ok && eq-u8 v8e.rv-kind resp-kind-double) in
+  -- 9. RESP3 Big Number
+  let n9 = copy-str-to-dma "(3492890328409238509324850943850943825024385\r\n" buf in
+  let v9 = resp-parse-value buf 0 n9 1 in
+  let ok-v9 = eq-u8 v9.rv-status resp-ok && eq-u8 v9.rv-kind resp-kind-bignum && dma-eq-str buf v9.rv-data-off v9.rv-data-len "3492890328409238509324850943850943825024385" in
+  -- 10. RESP3 Bulk Error
+  let n10 = copy-str-to-dma "!21\r\nSYNTAX invalid syntax\r\n" buf in
+  let v10 = resp-parse-value buf 0 n10 1 in
+  let ok-v10 = eq-u8 v10.rv-status resp-ok && eq-u8 v10.rv-kind resp-kind-bulk-error && dma-eq-str buf v10.rv-data-off v10.rv-data-len "SYNTAX invalid syntax" in
+  -- 11. RESP3 Verbatim String
+  let n11 = copy-str-to-dma "=15\r\ntxt:Some string\r\n" buf in
+  let v11 = resp-parse-value buf 0 n11 1 in
+  let enc11 = resp-value-verbatim-enc-span v11 in
+  let pay11 = resp-value-span v11 in
+  let ok-v11 = (
+    eq-u8 v11.rv-status resp-ok && eq-u8 v11.rv-kind resp-kind-verbatim && eq-u32 v11.rv-consumed n11
+      && dma-eq-str buf enc11.span-off enc11.span-len "txt"
+      && dma-eq-str buf pay11.span-off pay11.span-len "Some string") in
+  -- 12. RESP3 Map (walk all 4 children zero-copy) + byte-by-byte partial reassembly
+  let n12 = copy-str-to-dma "%2\r\n+first\r\n:1\r\n+second\r\n#t\r\n" buf in
+  let ok-v12-inc = check-val-need-more-prefixes buf 0 n12 in
+  let v12 = resp-parse-value buf 0 n12 1 in
+  let c0 = resp-parse-value buf v12.rv-data-off n12 1 in
+  let off1 = wrapping-add-u32 v12.rv-data-off c0.rv-consumed in
+  let c1 = resp-parse-value buf off1 n12 1 in
+  let off2 = wrapping-add-u32 off1 c1.rv-consumed in
+  let c2 = resp-parse-value buf off2 n12 1 in
+  let off3 = wrapping-add-u32 off2 c2.rv-consumed in
+  let c3 = resp-parse-value buf off3 n12 1 in
+  let ok-v12 = (
+    ok-v12-inc && eq-u8 v12.rv-status resp-ok && eq-u8 v12.rv-kind resp-kind-map
+      && eq-i64 v12.rv-int 2 && eq-u32 v12.rv-aux-off 4 && eq-u32 v12.rv-consumed n12
+      && dma-eq-str buf c0.rv-data-off c0.rv-data-len "first"
+      && eq-i64 c1.rv-int 1
+      && dma-eq-str buf c2.rv-data-off c2.rv-data-len "second"
+      && eq-u8 c3.rv-kind resp-kind-bool && eq-u8 c3.rv-bool 1) in
+  -- 13. RESP3 Set & 14. RESP3 Push
+  let n13 = copy-str-to-dma "~3\r\n+orange\r\n+apple\r\n#f\r\n" buf in
+  let v13 = resp-parse-value buf 0 n13 1 in
+  let ok-v13 = eq-u8 v13.rv-status resp-ok && eq-u8 v13.rv-kind resp-kind-set && eq-i64 v13.rv-int 3 && eq-u32 v13.rv-consumed n13 in
+  let n14 = copy-str-to-dma ">3\r\n+pubsub\r\n+message\r\n$5\r\nhello\r\n" buf in
+  let v14 = resp-parse-value buf 0 n14 1 in
+  let ok-v14 = eq-u8 v14.rv-status resp-ok && eq-u8 v14.rv-kind resp-kind-push && eq-i64 v14.rv-int 3 && eq-u32 v14.rv-consumed n14 in
+  ok-v8 && ok-v9 && ok-v10 && ok-v11 && ok-v12 && ok-v13 && ok-v14
+
+run-part-b: I64 -> [MVar] Bool
+run-part-b buf =
+  let ok-swar1 = (
+    check-cmd-match buf "GET" cmd-get && check-cmd-match buf "gEt" cmd-get
+      && check-cmd-match buf "SET" cmd-set && check-cmd-match buf "set" cmd-set
+      && check-cmd-match buf "DEL" cmd-del && check-cmd-match buf "DeL" cmd-del
+      && check-cmd-match buf "TTL" cmd-ttl && check-cmd-match buf "ttl" cmd-ttl
+      && check-cmd-match buf "MGET" cmd-mget && check-cmd-match buf "mGeT" cmd-mget
+      && check-cmd-match buf "MSET" cmd-mset && check-cmd-match buf "mset" cmd-mset
+      && check-cmd-match buf "INCR" cmd-incr && check-cmd-match buf "InCr" cmd-incr
+      && check-cmd-match buf "DECR" cmd-decr && check-cmd-match buf "decr" cmd-decr) in
+  let ok-swar2 = (
+    check-cmd-match buf "EXPIRE" cmd-expire && check-cmd-match buf "ExPiRe" cmd-expire
+      && check-cmd-match buf "EXISTS" cmd-exists && check-cmd-match buf "exists" cmd-exists
+      && check-cmd-match buf "PING" cmd-ping && check-cmd-match buf "PiNg" cmd-ping
+      && check-cmd-match buf "HELLO" cmd-hello && check-cmd-match buf "hElLo" cmd-hello
+      && check-cmd-match buf "QUIT" cmd-quit && check-cmd-match buf "quit" cmd-quit
+      && check-cmd-match buf "COMMAND" cmd-command && check-cmd-match buf "CoMmAnD" cmd-command
+      && check-cmd-match buf "INFO" cmd-info && check-cmd-match buf "iNfO" cmd-info
+      && check-cmd-match buf "G@T" cmd-unknown && check-cmd-match buf "GETX" cmd-unknown
+      && check-cmd-match buf "SET1" cmd-unknown && check-cmd-match buf "PING!" cmd-unknown
+      && check-cmd-match buf "CUSTOMCMD" cmd-unknown && check-cmd-match buf "" cmd-unknown) in
+  ok-swar1 && ok-swar2
+
+run-part-cd: I64 -> I64 -> I64 -> I64 -> [MVar] Bool
+run-part-cd buf cmds args scratch =
+  let ni1 = copy-str-to-dma "PING\r\n" buf in
+  let ok-inl1 = check-cmd-need-more-prefixes buf args 0 ni1 in
+  let ci1 = resp-parse-command buf 0 ni1 2 args 0 16 in
+  let ni2 = copy-str-to-dma "  get   mykey  \r\n" buf in
+  let ci2 = resp-parse-command buf 0 ni2 2 args 0 16 in
+  let a20 = resp-load-arg args 0 in
+  let a21 = resp-load-arg args 1 in
+  let ok-inl2 = (
+    eq-u8 ci2.rc-status resp-ok && eq-u8 ci2.rc-cmd cmd-get && eq-u32 ci2.rc-argc 2
+      && dma-eq-str buf a20.span-off a20.span-len "get"
+      && dma-eq-str buf a21.span-off a21.span-len "mykey") in
+  let ni3 = copy-str-to-dma "SET k1 \"hello world\"\r\n" buf in
+  let ci3 = resp-parse-command buf 0 ni3 2 args 0 16 in
+  let a32 = resp-load-arg args 2 in
+  let ok-inl = (
+    ok-inl1 && eq-u8 ci1.rc-status resp-ok && eq-u8 ci1.rc-cmd cmd-ping && eq-u8 ci1.rc-is-inline 1 && eq-u32 ci1.rc-argc 1
+      && ok-inl2
+      && eq-u8 ci3.rc-status resp-ok && eq-u8 ci3.rc-cmd cmd-set && eq-u32 ci3.rc-argc 3
+      && dma-eq-str buf a32.span-off a32.span-len "hello world") in
+  let p-mb0 = resp-write-array-header buf 0 4096 3 in
+  let l-set = copy-str-to-dma "SET" scratch in
+  let p-mb1 = resp-write-bulk-raw buf p-mb0 4096 scratch l-set in
+  let l-key = copy-str-to-dma "bin:key" scratch in
+  let p-mb2 = resp-write-bulk-raw buf p-mb1 4096 scratch l-key in
+  let _bv0 = raw-store-u8 scratch 0 in
+  let _bv1 = raw-store-u8 (wrapping-add-i64 scratch 1) 13 in
+  let _bv2 = raw-store-u8 (wrapping-add-i64 scratch 2) 10 in
+  let _bv3 = raw-store-u8 (wrapping-add-i64 scratch 3) 42 in
+  let p-mb3 = resp-write-bulk-raw buf p-mb2 4096 scratch 4 in
+  let ok-mb-inc = check-cmd-need-more-prefixes buf args 0 p-mb3 in
+  let p16-len = build-pipe16 buf 0 0 16 in
+  let br16 = resp-extract-pipeline-batch buf 0 p16-len 9 cmds 32 args 128 16 in
+  let ok-p16 = (
+    eq-u8 br16.rb-status resp-ok
+      && eq-u32 br16.rb-parsed-count 16
+      && eq-u32 br16.rb-bytes-consumed p16-len
+      && eq-u32 br16.rb-total-args 40
+      && verify-pipe16 buf cmds args 0 16) in
+  let part-n = copy-str-to-dma "*2\r\n$3\r\nGE" (wrapping-add-i64 buf (u32-to-i64 p16-len)) in
+  let br16p = resp-extract-pipeline-batch buf 0 (wrapping-add-u32 p16-len part-n) 9 cmds 32 args 128 16 in
+  let ok-p16-partial = (
+    eq-u8 br16p.rb-status resp-need-more
+      && eq-u32 br16p.rb-parsed-count 16
+      && eq-u32 br16p.rb-bytes-consumed p16-len) in
+  ok-inl && ok-mb-inc && ok-p16 && ok-p16-partial
+
+run-part-e: I64 -> I64 -> [MVar] Bool
+run-part-e tx scratch =
+  let w0 = resp-write-ok tx 0 512 in
+  let w1 = resp-write-pong tx w0 512 in
+  let w2 = resp-write-null-v2 tx w1 512 in
+  let w3 = resp-write-null-v3 tx w2 512 in
+  let w4 = resp-write-int tx w3 512 0 in
+  let w5 = resp-write-int tx w4 512 1 in
+  let w6 = resp-write-int tx w5 512 (-9223372036854775808) in
+  let w7 = resp-write-int tx w6 512 9223372036854775807 in
+  let w8 = resp-write-bool tx w7 512 True in
+  let w9 = resp-write-bool tx w8 512 False in
+  let s-hi = copy-str-to-dma "hi" scratch in
+  let w10 = resp-write-simple-str tx w9 512 scratch s-hi in
+  let s-err = copy-str-to-dma "ERR bad" scratch in
+  let w11 = resp-write-error tx w10 512 scratch s-err in
+  let s-bulk = copy-str-to-dma "world" scratch in
+  let w12 = resp-write-bulk-raw tx w11 512 scratch s-bulk in
+  let w13 = resp-write-array-header tx w12 512 2 in
+  let w14 = resp-write-map-header tx w13 512 1 in
+  dma-eq-str tx 0 w14 "+OK\r\n+PONG\r\n$-1\r\n_\r\n:0\r\n:1\r\n:-9223372036854775808\r\n:9223372036854775807\r\n#t\r\n#f\r\n+hi\r\n-ERR bad\r\n$5\r\nworld\r\n*2\r\n%1\r\n"
+    && gt-u32 (resp-write-ok tx 0 4) 4
+    && gt-u32 (resp-write-pong tx 0 6) 6
+    && gt-u32 (resp-write-int tx 0 3 0) 3
+
+run-part-f: I64 -> I64 -> [MVar] Bool
+run-part-f buf args =
+  let d01 = expect-val-err buf "$-2\r\n" resp-err-bad-bulk-len in
+  let d02 = expect-val-err buf "$-999\r\n" resp-err-bad-bulk-len in
+  let d03 = expect-val-err buf "*-2\r\n" resp-err-bad-bulk-len in
+  let d04 = expect-val-err buf "!-1\r\n" resp-err-bad-bulk-len in
+  let d05 = expect-val-err buf "=-1\r\n" resp-err-bad-bulk-len in
+  let d06 = expect-val-err buf "%-1\r\n" resp-err-bad-bulk-len in
+  let d07 = expect-val-err buf "~-1\r\n" resp-err-bad-bulk-len in
+  let d08 = expect-val-err buf ">-1\r\n" resp-err-bad-bulk-len in
+  let d09 = expect-val-err buf ":9223372036854775808\r\n" resp-err-int-overflow in
+  let d10 = expect-val-err buf ":-9223372036854775809\r\n" resp-err-int-overflow in
+  let d11 = expect-val-err buf "$99999999999999999999\r\n" resp-err-int-overflow in
+  let d12 = expect-val-err buf "$536870913\r\n" resp-err-bad-bulk-len in
+  let d13 = expect-val-err buf "$3\r\nfooXX" resp-err-missing-crlf in
+  let d14 = expect-val-err buf "$3\r\nfoo\rX" resp-err-missing-crlf in
+  let d15 = expect-val-err buf "$3\r\nfoo\n" resp-err-bare-lf in
+  let d16 = expect-val-err buf "+OK\n" resp-err-bare-lf in
+  let d17 = expect-val-err buf "+OK\rX" resp-err-missing-crlf in
+  let d18 = expect-val-err buf "$abc\r\n" resp-err-bad-int in
+  let d19 = expect-val-err buf "$+3\r\nabc\r\n" resp-err-bad-int in
+  let d20 = expect-val-err buf ":\r\n" resp-err-bad-int in
+  let d21 = expect-val-err buf "_extra\r\n" resp-err-bad-null in
+  let d22 = expect-val-err buf "#true\r\n" resp-err-bad-bool in
+  let d23 = expect-val-err buf "#x\r\n" resp-err-bad-bool in
+  let d24 = expect-val-err buf ",1.2.3\r\n" resp-err-bad-double in
+  let d25 = expect-val-err buf "(123abc\r\n" resp-err-bad-bignum in
+  let d26 = expect-val-err buf "=3\r\ntxt\r\n" resp-err-bad-verbatim in
+  let d27 = expect-val-err buf "=5\r\ntxt-a\r\n" resp-err-bad-verbatim in
+  let d28 = expect-val-err buf "?invalid\r\n" resp-err-invalid-prefix in
+  let d29 = expect-cmd-err buf args "*9\r\n$1\r\na\r\n" 8 resp-err-too-many-args in
+  let d30 = expect-cmd-err buf args "*1\r\n$-1\r\n" 8 resp-err-bad-bulk-len in
+  let d31 = expect-cmd-err buf args "*1\r\n+PING\r\n" 8 resp-err-bad-cmd-arg in
+  let d32 = expect-cmd-err buf args "PING\n" 8 resp-err-bare-lf in
+  let d33 = expect-cmd-err buf args "SET k \"unterminated\r\n" 8 resp-err-bad-inline in
+  let d34 = expect-cmd-err buf args "*-1\r\n" 8 resp-err-bad-bulk-len in
+  let d35 = expect-cmd-err buf args "*0\r\n" 8 resp-err-bad-cmd-arg in
+  let deep-len = write-deep-arrays buf 0 0 66 in
+  let d36 = eq-u8 (resp-parse-value buf 0 deep-len 0).rv-status resp-err-depth-limit in
+  d01 && d02 && d03 && d04 && d05 && d06 && d07 && d08 && d09 && d10 && d11 && d12
+    && d13 && d14 && d15 && d16 && d17 && d18 && d19 && d20 && d21 && d22 && d23 && d24
+    && d25 && d26 && d27 && d28 && d29 && d30 && d31 && d32 && d33 && d34 && d35 && d36
+
+main: [IO, MVar] Int
+main =
+  let dma = engine-dma-alloc 32768 4096 in
+  if eq-u64 dma 0 then 99
+  else
+    let buf = wrapping-u64-to-i64 dma in
+    let cmds = wrapping-add-i64 buf 8192 in
+    let args = wrapping-add-i64 buf 12288 in
+    let tx = wrapping-add-i64 buf 16384 in
+    let scratch = wrapping-add-i64 buf 24576 in
+    let ok-a1 = run-part-a1 buf scratch in
+    let ok-a2 = run-part-a2 buf in
+    let ok-b = run-part-b buf in
+    let ok-cd = run-part-cd buf cmds args scratch in
+    let ok-e = run-part-e tx scratch in
+    let ok-f = run-part-f buf args in
+    let _ = engine-dma-free dma 32768 in
+    if not ok-a1 then 10
+    else if not ok-a2 then 11
+    else if not ok-b then 12
+    else if not ok-cd then 13
+    else if not ok-e then 15
+    else if not ok-f then 16
+    else 0

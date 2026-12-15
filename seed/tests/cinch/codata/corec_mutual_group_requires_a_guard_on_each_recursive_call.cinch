@@ -1,0 +1,11 @@
+
+{{STREAM}}
+  corec first: Nat -> Stream Nat
+  corec first n = Stream { head = n, tail = delay (\() -> second (n + 1)) }
+  corec second: Nat -> Stream Nat
+  corec second n = Stream { head = n, tail = delay (\() -> third (n + 1)) }
+  corec third: Nat -> Stream Nat
+  corec third n = Stream { head = n, tail = delay (\() -> first (n + 1)) }
+
+  main: Int
+  main = 0

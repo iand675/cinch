@@ -1,0 +1,10 @@
+
+{{STREAM}}
+  mk: Int -> Stream Int
+  mk n = Stream { head = n, tail = delay (\() -> mk n) }
+
+  corec build: Int -> Stream Int
+  corec build n = mk n
+
+  main: Int
+  main = 0

@@ -1,0 +1,5 @@
+
+bad: NotNaN Int
+bad = 1
+main: Int
+main = 0

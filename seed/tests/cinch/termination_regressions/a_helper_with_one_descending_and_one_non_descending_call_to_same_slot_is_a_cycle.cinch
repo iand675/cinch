@@ -1,0 +1,13 @@
+
+data Peano | Pz | Ps Peano
+signature Run a
+  run: a -> Peano -> Nat
+both-calls: Run a => a -> Peano -> Nat
+both-calls x p = run x p + run x (Ps p)
+data T | T0: T
+instance Run_T: Run T
+  run t p = case p of
+    Pz -> 0
+    Ps q -> both-calls t q
+main: Nat
+main = run T0 (Ps Pz)

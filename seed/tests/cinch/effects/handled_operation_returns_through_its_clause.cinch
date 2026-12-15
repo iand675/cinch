@@ -1,0 +1,8 @@
+
+effect Poke
+  poke: [Poke] Int
+
+main: Int
+main = handle poke + 10 with Poke
+  return x -> x * 2
+  poke resume k -> k 5

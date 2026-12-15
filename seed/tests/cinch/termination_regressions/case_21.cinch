@@ -1,0 +1,31 @@
+{{rep_preamble}}
+make-safe-wrapped: FnWrap via FnRep
+make-safe-wrapped = with (FnWrap via FnRep) in FW ok
+
+mut-ok: forall (r: Region). [Mut r] (Unit -> Unit)
+mut-ok = ok
+
+run-safe-via: Unit -> Unit
+run-safe-via _ = with (FnWrap via FnRep) in case make-safe-wrapped of
+  FW f -> f ()
+
+run-safe-ask: Unit -> Int
+run-safe-ask _ = handle (ask-poly (\f -> let _ = f () in 0)) with (handler Ask (Unit -> Unit)
+  return x -> x
+  ask _ resume k -> k ok)
+
+main: [IO r] Int
+main = with-background (
+  let f1 = run-mut mut-ok in
+  let f2 = with-bump-allocator (\_ -> ok) in
+  let f3 = eval [| ok |] in
+  let _ = f1 () in
+  let _ = f2 () in
+  let _ = f3 () in
+  withScope (\s ->
+    let _ = run-safe-via () in
+    let _ = run-safe-ask () in
+    let h = spawn s (\() -> Ok ok) in
+    case joinAllOrCancel s h of
+      Ok g -> g ()
+      Err _ -> ())) 0

@@ -1,0 +1,13 @@
+
+import data/bool
+import data/machine
+
+proof contradictory-hyps:
+  (x: U8) ->
+  (h1: Eq x 1) ->
+  (h2: Eq x 2) ->
+  Eq x 99
+contradictory-hyps x h1 h2 = by bv_decide
+
+main: Unit -> Int
+main _ = 0

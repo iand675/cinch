@@ -1,0 +1,215 @@
+  import crypto/tls
+  import crypto/tls/kernel
+  import crypto/x509
+  import data/bool
+  import data/bytes
+  import data/bytes/build
+  import data/int
+  import data/list
+  import data/machine
+  import data/nat
+  import data/option
+  import data/result
+  import data/string
+  import text/sha256
+
+{{preamble}}
+
+  empty-bytes: Bytes
+  empty-bytes = bytes-new 0
+
+  u8-mod: Nat -> U8
+  u8-mod n = wrapping-i64-to-u8 (nat-to-i64 (nat-rem n 256))
+
+  -- Build a synthetic TLS 1.2 ServerHello wire record with explicit 8-byte random tail and optional EMS/reneg_info extensions.
+  make-synth-tls12-sh: Bytes -> Bool -> Bool -> Bytes
+  make-synth-tls12-sh tail8 with-ems with-reneg =
+    let rand = bytes-concat [bytes-repeat 24 (bytes-from-u8s [0x42]), tail8] in
+    let ext-ems = if with-ems then bytes-from-u8s [0x00, 0x17, 0x00, 0x00] else empty-bytes in
+    let ext-reneg = if with-reneg then bytes-from-u8s [0xff, 0x01, 0x00, 0x01, 0x00] else empty-bytes in
+    let exts = bytes-concat [ext-ems, ext-reneg] in
+    let elen = bytes-len exts in
+    let ext-block = if elen == 0 then empty-bytes else bytes-concat [bytes-from-u8s [u8-mod (nat-div elen 256), u8-mod elen], exts] in
+    let body = bytes-concat [
+      bytes-from-u8s [3, 3],
+      rand,
+      bytes-from-u8s [0],
+      bytes-from-u8s [0xc0, 0x2b],
+      bytes-from-u8s [0],
+      ext-block
+    ] in
+    let blen = bytes-len body in
+    let hs = bytes-concat [bytes-from-u8s [2, 0, u8-mod (nat-div blen 256), u8-mod blen], body] in
+    let rlen = bytes-len hs in
+    bytes-concat [bytes-from-u8s [22, 3, 3, u8-mod (nat-div rlen 256), u8-mod rlen], hs]
+
+  check-kernel-canary: Bool
+  check-kernel-canary =
+    tls-check-downgrade-canary tls-downgrade-canary-tls12
+      && tls-check-downgrade-canary tls-downgrade-canary-tls11
+      && not (tls-check-downgrade-canary 0x444F574E47524402)
+      && not (tls-check-downgrade-canary 0)
+
+  -- MITM intercepts ClientHello, strips TLS 1.3 so dual-version server sends TLS 1.2 SH with DOWNGRD\x01 -> client MUST abort with TlsDowngradeDetected (AlertIllegalParameter)!
+  check-mitm-downgrade-tls12-canary: Bool
+  check-mitm-downgrade-tls12-canary =
+    let cli-cfg = tls-config-with-now valid-now (tls-config-with-roots (pool-from-pem ec-root) (tls-config-with-server-name "ecdsa.test" tls-config-client-default)) in
+    case tls-client-start cli-cfg (sha256-sum (string-to-bytes "mitm-c1")) of
+      Err _ -> False
+      Ok (cli0, _) ->
+        let sh-downgrd1 = make-synth-tls12-sh (bytes-from-u8s [0x44, 0x4f, 0x57, 0x4e, 0x47, 0x52, 0x44, 0x01]) True True in
+        case tls-client-feed cli0 sh-downgrd1 of
+          Err TlsDowngradeDetected -> tls-alert-code (tls-error-alert TlsDowngradeDetected) == 47
+          _ -> False
+
+  -- MITM injects DOWNGRD\x00 canary -> client MUST abort with TlsDowngradeDetected (AlertIllegalParameter)!
+  check-mitm-downgrade-tls11-canary: Bool
+  check-mitm-downgrade-tls11-canary =
+    let cli-cfg = tls-config-with-now valid-now (tls-config-with-roots (pool-from-pem ec-root) (tls-config-with-server-name "ecdsa.test" tls-config-client-default)) in
+    case tls-client-start cli-cfg (sha256-sum (string-to-bytes "mitm-c0")) of
+      Err _ -> False
+      Ok (cli0, _) ->
+        let sh-downgrd0 = make-synth-tls12-sh (bytes-from-u8s [0x44, 0x4f, 0x57, 0x4e, 0x47, 0x52, 0x44, 0x00]) True True in
+        case tls-client-feed cli0 sh-downgrd0 of
+          Err TlsDowngradeDetected -> tls-alert-code (tls-error-alert TlsDowngradeDetected) == 47
+          _ -> False
+
+  -- Missing extended_master_secret in TLS 1.2 ServerHello MUST be rejected!
+  check-missing-ems-rejected: Bool
+  check-missing-ems-rejected =
+    let cli-cfg = tls-config-with-now valid-now (tls-config-with-roots (pool-from-pem ec-root) (tls-config-with-server-name "ecdsa.test" tls-config-client-default)) in
+    case tls-client-start cli-cfg (sha256-sum (string-to-bytes "no-ems")) of
+      Err _ -> False
+      Ok (cli0, _) ->
+        let sh = make-synth-tls12-sh (bytes-from-u8s [1, 2, 3, 4, 5, 6, 7, 8]) False True in
+        case tls-client-feed cli0 sh of
+          Err (TlsProtocolError AlertHandshakeFailure _) -> True
+          _ -> False
+
+  -- Missing renegotiation_info in TLS 1.2 ServerHello MUST be rejected!
+  check-missing-reneg-info-rejected: Bool
+  check-missing-reneg-info-rejected =
+    let cli-cfg = tls-config-with-now valid-now (tls-config-with-roots (pool-from-pem ec-root) (tls-config-with-server-name "ecdsa.test" tls-config-client-default)) in
+    case tls-client-start cli-cfg (sha256-sum (string-to-bytes "no-reneg")) of
+      Err _ -> False
+      Ok (cli0, _) ->
+        let sh = make-synth-tls12-sh (bytes-from-u8s [1, 2, 3, 4, 5, 6, 7, 8]) True False in
+        case tls-client-feed cli0 sh of
+          Err (TlsProtocolError AlertHandshakeFailure _) -> True
+          _ -> False
+
+  -- Mid-session TLS 1.2 HelloRequest (encrypted handshake msg type 0) MUST be rejected with AlertNoRenegotiation!
+  check-tls12-renegotiation-rejected: Bool
+  check-tls12-renegotiation-rejected =
+    case tls-load-x509-key-pair ec-chain ec-key of
+      Err _ -> False
+      Ok cert ->
+        let cli-cfg = tls-config-with-now valid-now (tls-config-with-roots (pool-from-pem ec-root) (tls-config-with-server-name "ecdsa.test" tls-config-client-default)) in
+        let srv-cfg = tls-config-with-versions [Tls12] (tls-config-with-certificate cert tls-config-server-default) in
+        case (tls-client-start cli-cfg (sha256-sum (string-to-bytes "c-reneg")), tls-server-new srv-cfg (sha256-sum (string-to-bytes "s-reneg"))) of
+          (Ok (cli0, ch), Ok srv0) ->
+            case drive-hs cli0 srv0 ch 12 of
+              Err _ -> False
+              Ok (cli1, srv1) ->
+                case tls-server-traffic-keys srv1 of
+                  Err _ -> False
+                  Ok tkm ->
+                    let hello-req = bytes-from-u8s [0, 0, 0, 0] in
+                    case tls12-record-seal (tls-tkm-suite tkm) (tls-tkm-tx-key tkm) (tls-tkm-tx-iv tkm) (tls-tkm-tx-seq tkm) 22 hello-req of
+                      Err _ -> False
+                      Ok bad-wire -> case tls-client-feed cli1 bad-wire of
+                        Err (TlsProtocolError AlertNoRenegotiation _) -> True
+                        _ -> False
+          _ -> False
+
+  -- Fail-closed startup validation tests
+  check-fail-closed-validation: Bool
+  check-fail-closed-validation =
+    let empty-vers = case tls-config-validate (tls-config-with-versions Nil tls-config-default) of Err (TlsInvalidConfig _) -> True; _ -> False in
+    let no-matching-suites = case tls-config-validate (tls-config-with-versions [Tls12] (tls-config-with-cipher-suites [TlsAes128GcmSha256] tls-config-default)) of Err (TlsInvalidConfig _) -> True; _ -> False in
+    let empty-curves = case tls-config-validate (tls-config-with-curves Nil tls-config-default) of Err (TlsInvalidConfig _) -> True; _ -> False in
+    let empty-sigs = case tls-config-validate (tls-config-with-signature-schemes Nil tls-config-default) of Err (TlsInvalidConfig _) -> True; _ -> False in
+    let start-empty-vers = case tls-client-start (tls-config-with-versions Nil tls-config-client-default) (sha256-sum (string-to-bytes "bad")) of Err (TlsInvalidConfig _) -> True; _ -> False in
+    empty-vers && no-matching-suites && empty-curves && empty-sigs && start-empty-vers
+
+  -- Subtractive kill-switches: disable-version, disable-rsa, disable-aes128, disable-chacha20, disable-curve, disable-signature-scheme, disable-feature, strict RSA 3072
+  check-kill-switches: Bool
+  check-kill-switches =
+    case (tls-load-x509-key-pair ec-chain ec-key, tls-load-x509-key-pair rsa-chain rsa-key) of
+      (Ok ec-cert, Ok rsa-cert) ->
+        let cli-ec-base = tls-config-with-now valid-now (tls-config-with-roots (pool-from-pem ec-root) (tls-config-with-server-name "ecdsa.test" tls-config-client-default)) in
+        let cli-rsa-base = tls-config-with-now valid-now (tls-config-with-roots (pool-from-pem rsa-root) (tls-config-with-server-name "rsa.test" tls-config-client-default)) in
+        -- 1. disable-version Tls12 rejects TLS 1.2-only server
+        let ks-v12 = (
+          let c = tls-config-disable-version Tls12 cli-ec-base in
+          let s = tls-config-with-versions [Tls12] (tls-config-with-certificate ec-cert tls-config-server-default) in
+          case (tls-client-start c (sha256-sum (string-to-bytes "ks1")), tls-server-new s (sha256-sum (string-to-bytes "ks1s"))) of
+            (Ok (_, ch), Ok srv0) -> (case tls-server-feed srv0 ch of Err TlsUnsupportedVersion -> True; _ -> False)
+            _ -> False) in
+        -- 2. disable-rsa rejects RSA server in TLS 1.2
+        let ks-rsa = (
+          let c = tls-config-disable-rsa cli-rsa-base in
+          let s = tls-config-with-versions [Tls12] (tls-config-with-certificate rsa-cert tls-config-server-default) in
+          case (tls-client-start c (sha256-sum (string-to-bytes "ks2")), tls-server-new s (sha256-sum (string-to-bytes "ks2s"))) of
+            (Ok (_, ch), Ok srv0) -> (case tls-server-feed srv0 ch of Err TlsNoCommonCipherSuite -> True; _ -> False)
+            _ -> False) in
+        -- 3. disable-aes128 rejects AES-128-GCM-only TLS 1.2 server
+        let ks-aes128 = (
+          let c = tls-config-disable-aes128 cli-ec-base in
+          let s = tls-config-with-cipher-suites [TlsEcdheEcdsaWithAes128GcmSha256] (tls-config-with-versions [Tls12] (tls-config-with-certificate ec-cert tls-config-server-default)) in
+          case (tls-client-start c (sha256-sum (string-to-bytes "ks3")), tls-server-new s (sha256-sum (string-to-bytes "ks3s"))) of
+            (Ok (_, ch), Ok srv0) -> (case tls-server-feed srv0 ch of Err TlsNoCommonCipherSuite -> True; _ -> False)
+            _ -> False) in
+        -- 4. disable-chacha20 rejects ChaCha20-only TLS 1.2 server
+        let ks-chacha = (
+          let c = tls-config-disable-chacha20 cli-ec-base in
+          let s = tls-config-with-cipher-suites [TlsEcdheEcdsaWithChacha20Poly1305Sha256] (tls-config-with-versions [Tls12] (tls-config-with-certificate ec-cert tls-config-server-default)) in
+          case (tls-client-start c (sha256-sum (string-to-bytes "ks4")), tls-server-new s (sha256-sum (string-to-bytes "ks4s"))) of
+            (Ok (_, ch), Ok srv0) -> (case tls-server-feed srv0 ch of Err TlsNoCommonCipherSuite -> True; _ -> False)
+            _ -> False) in
+        -- 5. disable-curve CurveP256 rejects P-256-only TLS 1.2 server
+        let ks-curve = (
+          let c = tls-config-disable-curve CurveP256 cli-ec-base in
+          let s = tls-config-with-curves [CurveP256] (tls-config-with-versions [Tls12] (tls-config-with-certificate ec-cert tls-config-server-default)) in
+          case (tls-client-start c (sha256-sum (string-to-bytes "ks5")), tls-server-new s (sha256-sum (string-to-bytes "ks5s"))) of
+            (Ok (_, ch), Ok srv0) -> (case tls-server-feed srv0 ch of Err TlsNoCommonCurve -> True; _ -> False)
+            _ -> False) in
+        -- 6. disable-signature-scheme SigEcdsaSecp256r1Sha256 rejects ECDSA-P256 TLS 1.2 server
+        let ks-sig = (
+          let c = tls-config-disable-signature-scheme SigEcdsaSecp256r1Sha256 cli-ec-base in
+          let s = tls-config-with-versions [Tls12] (tls-config-with-certificate ec-cert tls-config-server-default) in
+          case (tls-client-start c (sha256-sum (string-to-bytes "ks6")), tls-server-new s (sha256-sum (string-to-bytes "ks6s"))) of
+            (Ok (_, ch), Ok srv0) -> (case tls-server-feed srv0 ch of Err TlsNoCommonSignatureScheme -> True; _ -> False)
+            _ -> False) in
+        -- 7. disable-feature FeatureKeyUpdate blocks TLS 1.3 KeyUpdate
+        let ks-feat-ku = (
+          let c = tls-config-disable-feature FeatureKeyUpdate (tls-config-with-now valid-now (tls-config-with-roots (pool-from-pem ec-root) (tls-config-with-server-name "ecdsa.test" tls-config-default))) in
+          let s = tls-config-with-certificate ec-cert tls-config-server-default in
+          case (tls-client-start c (sha256-sum (string-to-bytes "ks7")), tls-server-new s (sha256-sum (string-to-bytes "ks7s"))) of
+            (Ok (cli0, ch), Ok srv0) -> (case drive-hs cli0 srv0 ch 12 of
+              Ok (cli1, _) -> (case tls-client-key-update cli1 True of Err (TlsProtocolError AlertUnexpectedMessage _) -> True; _ -> False)
+              Err _ -> False)
+            _ -> False) in
+        -- 8. tls-config-strict rejects 2048-bit RSA certificate (min-rsa-bits = 3072)
+        let ks-strict-rsa = (
+          let c = tls-config-with-now valid-now (tls-config-with-roots (pool-from-pem rsa-root) (tls-config-with-server-name "rsa.test" tls-config-strict)) in
+          let s = tls-config-with-certificate rsa-cert tls-config-server-default in
+          case (tls-client-start c (sha256-sum (string-to-bytes "ks8")), tls-server-new s (sha256-sum (string-to-bytes "ks8s"))) of
+            (Ok (cli0, ch), Ok srv0) -> (case drive-hs cli0 srv0 ch 12 of
+              Err (TlsProtocolError AlertInsufficientSecurity _) -> True
+              _ -> False)
+            _ -> False) in
+        ks-v12 && ks-rsa && ks-aes128 && ks-chacha && ks-curve && ks-sig && ks-feat-ku && ks-strict-rsa
+      _ -> False
+
+  main: Int
+  main = first-fail [
+    check-kernel-canary,
+    check-mitm-downgrade-tls12-canary,
+    check-mitm-downgrade-tls11-canary,
+    check-missing-ems-rejected,
+    check-missing-reneg-info-rejected,
+    check-tls12-renegotiation-rejected,
+    check-fail-closed-validation,
+    check-kill-switches
+  ] 0

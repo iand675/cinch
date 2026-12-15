@@ -1,0 +1,26 @@
+
+#[diverges]
+fan: forall r s. Scope r s -> Int -> [Async r, Cancel r] Result LoadError Int
+fan s n = if n == 0 then Ok 0 else more s n
+
+#[diverges]
+more: forall r s. Scope r s -> Int -> [Async r, Cancel r] Result LoadError Int
+more s n = do
+  h <- spawn s (\() -> Ok n)
+  case fan s (n - 1) of
+    Ok sum -> case joinAllOrCancel s h of
+      Ok mine -> Ok (sum + mine)
+      Err e -> Err e
+    Err e -> case joinAllOrCancel s h of
+      Ok mine -> Err e
+      Err late -> Err e
+
+#[diverges]
+work: forall r. [Async r, Cancel r] Result LoadError Int
+work = withScope (\s -> fan s 10000)
+
+#[diverges]
+main: [Async r, Cancel r] Int
+main = case work () of
+  Ok total -> if total == 50005000 then 0 else 1
+  Err e -> 2

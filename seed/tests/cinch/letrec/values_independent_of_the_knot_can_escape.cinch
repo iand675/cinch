@@ -1,0 +1,13 @@
+
+keep: Unit -> Unit -> Int
+keep u =
+  letrec r: (Nat, Unit -> Nat); base: Int; independent: Unit -> Int; r = (41, \w -> case r of (n, f) -> n + 1); base = 42; independent = \w -> base
+  in independent
+
+project: Unit -> Nat
+project u =
+  letrec r: (Nat, Unit -> Nat); r = (41, \w -> case r of (n, f) -> n + 1)
+  in case r of (n, f) -> n
+
+main: Int
+main = if project () == 41 then keep () () else 1

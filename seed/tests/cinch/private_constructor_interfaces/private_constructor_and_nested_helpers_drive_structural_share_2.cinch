@@ -1,0 +1,12 @@
+import data/array
+import data/list
+import OpaqueMod
+
+touch: NonShare -> Int
+touch _ = 1
+
+main: Unit -> Int
+main _ =
+  let xs = [make-non-share ()] in
+  let _ = parMap touch xs in
+  0

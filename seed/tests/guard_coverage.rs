@@ -27,14 +27,12 @@ fn expect_err(name: &str, src: &str, needle: &str) {
     }
 }
 
-const SHAPE: &str = r#"
-  data Shape
-    | Circle: Int -> Shape
-    | Square: Int -> Shape
-"#;
+fn shape_src() -> &'static str {
+    common::cinch_corpus::source("guard_coverage", "shape")
+}
 
 fn program(defs: &str, main: &str) -> String {
-    format!("\n{SHAPE}\n{defs}\n  main: Int\n  main = {main}\n")
+    format!("\n{SHAPE}\n{defs}\n  main: Int\n  main = {main}\n", SHAPE = shape_src())
 }
 
 #[test]
@@ -42,12 +40,7 @@ fn all_guarded_match_is_rejected() {
     expect_err(
         "all-guarded-data",
         &program(
-            r#"
-  f: Shape -> Int
-  f s = case s of
-    Circle r | r > 0 -> 1
-    Square w | w > 0 -> 2
-"#,
+            common::cinch_corpus::source("guard_coverage", "all_guarded_match_is_rejected"),
             "f (Circle 1)",
         ),
         "constructor Circle is not covered by an unguarded row",
@@ -55,12 +48,7 @@ fn all_guarded_match_is_rejected() {
     expect_err(
         "all-guarded-int",
         &program(
-            r#"
-  sign: Int -> Int
-  sign n = case n of
-    x | x < 0 -> 1
-    x | x >= 0 -> 2
-"#,
+            common::cinch_corpus::source("guard_coverage", "all_guarded_match_is_rejected_2"),
             "sign 3",
         ),
         "a scrutinee value is not covered by an unguarded row",
@@ -68,12 +56,7 @@ fn all_guarded_match_is_rejected() {
     expect_err(
         "all-guarded-literal",
         &program(
-            r#"
-  g: Int -> Int
-  g n = case n of
-    0 | n == 0 -> 1
-    _ | n > 5 -> 2
-"#,
+            common::cinch_corpus::source("guard_coverage", "all_guarded_match_is_rejected_3"),
             "g 0",
         ),
         "a value other than 0 is not covered by an unguarded row",
@@ -81,12 +64,7 @@ fn all_guarded_match_is_rejected() {
     expect_err(
         "all-guarded-bool",
         &program(
-            r#"
-  b: Bool -> Int -> Int
-  b p n = case p of
-    True -> 1
-    False | n > 0 -> 2
-"#,
+            common::cinch_corpus::source("guard_coverage", "all_guarded_match_is_rejected_4"),
             "b True 0",
         ),
         "False is not covered by an unguarded row",
@@ -95,18 +73,7 @@ fn all_guarded_match_is_rejected() {
 
 #[test]
 fn unguarded_final_row_compiles_and_runs_every_row() {
-    let defs = r#"
-  f: Shape -> Int
-  f s = case s of
-    Circle r | r > 0 -> 1
-    Square w | w > 0 -> 2
-    _ -> 3
-
-  sign: Int -> Int
-  sign n = case n of
-    x | x < 0 -> 1
-    _ -> 2
-"#;
+    let defs = common::cinch_corpus::source("guard_coverage", "unguarded_final_row_compiles_and_runs_every_row");
     let main = "if f (Circle 1) == 1 && f (Square 2) == 2 && f (Circle 0) == 3 && f (Square (-1)) == 3 && sign (-4) == 1 && sign 0 == 2 && sign 9 == 2 then 0 else 1";
     expect_ok("unguarded-final", &program(defs, main), 0);
     // Each row is reached: the exit code reports which one ran.
@@ -117,19 +84,7 @@ fn unguarded_final_row_compiles_and_runs_every_row() {
 
 #[test]
 fn guarded_equations_use_the_same_fallthrough_and_coverage_as_case() {
-    let defs = r#"
-  score: Shape -> Int
-  score (Circle n) | positive = points
-    where
-      points = n + 10
-      positive = n > 0
-  score (Circle _) = 3
-  score (Square n) | True = n
-
-  bonus: Int
-  bonus | False = 99
-  bonus = 4
-"#;
+    let defs = common::cinch_corpus::source("guard_coverage", "guarded_equations_use_the_same_fallthrough_and_coverage_as_case");
     expect_ok(
         "guarded-equations",
         &program(defs, "if score (Circle 2) == 12 && score (Circle 0) == 3 && score (Square 5) == 5 && bonus == 4 then 0 else 1"),
@@ -147,16 +102,7 @@ fn guarded_equations_use_the_same_fallthrough_and_coverage_as_case() {
 
 #[test]
 fn variable_prefix_preserves_aliases_and_guard_fallthrough() {
-    let defs = r#"
-  radius: Shape -> Int
-  radius (Circle n) = n
-  radius (Square n) = n
-
-  score: Int -> Int -> Shape -> Int -> Int
-  score bias _ whole@(Circle n) suffix | n > 0 && suffix > 0 = bias + radius whole + suffix
-  score _ fallback (Circle _) _ = fallback
-  score _ _ (Square n) suffix = n + suffix
-"#;
+    let defs = common::cinch_corpus::source("guard_coverage", "variable_prefix_preserves_aliases_and_guard_fallthrough");
     expect_ok(
         "variable-prefix",
         &program(defs, "if score 10 20 (Circle 3) 2 == 15 && score 10 20 (Circle 3) 0 == 20 && score 10 20 (Square 3) 2 == 5 then 0 else 1"),
@@ -170,13 +116,7 @@ fn mixed_rows_are_rejected_exactly_when_unguarded_rows_miss_a_constructor() {
     expect_err(
         "mixed-missing-square",
         &program(
-            r#"
-  f: Shape -> Int
-  f s = case s of
-    Circle r | r > 0 -> 1
-    Circle r -> 2
-    Square w | w > 9 -> 3
-"#,
+            common::cinch_corpus::source("guard_coverage", "mixed_rows_are_rejected_exactly_when_unguarded_rows_miss_a_constructor"),
             "f (Circle 1)",
         ),
         "constructor Square is not covered by an unguarded row",
@@ -184,31 +124,11 @@ fn mixed_rows_are_rejected_exactly_when_unguarded_rows_miss_a_constructor() {
     // Nested: the unguarded `Some` row misses `None` under `Square`.
     expect_err(
         "mixed-nested",
-        r#"
-data Shape
-  | Circle: Int -> Shape
-  | Square: Int -> Shape
-
-f: Option Shape -> Int
-f o = case o of
-  Some (Circle r) -> 1
-  Some (Square w) -> 2
-  None | True && False -> 3
-
-main: Int
-main = f None
-"#,
+        common::cinch_corpus::source("guard_coverage", "mixed_rows_are_rejected_exactly_when_unguarded_rows_miss_a_constructor_2"),
         "constructor None is not covered by an unguarded row",
     );
     // The same guarded rows with every constructor covered unguarded.
-    let defs = r#"
-  f: Shape -> Int
-  f s = case s of
-    Circle r | r > 0 -> 1
-    Circle r -> 2
-    Square w | w > 9 -> 3
-    Square w -> 4
-"#;
+    let defs = common::cinch_corpus::source("guard_coverage", "mixed_rows_are_rejected_exactly_when_unguarded_rows_miss_a_constructor_3");
     expect_ok("mixed-covered-1", &program(defs, "f (Circle 1)"), 1);
     expect_ok("mixed-covered-2", &program(defs, "f (Circle 0)"), 2);
     expect_ok("mixed-covered-3", &program(defs, "f (Square 10)"), 3);
@@ -217,18 +137,7 @@ main = f None
 
 #[test]
 fn true_guard_counts_as_unguarded() {
-    let defs = r#"
-  f: Shape -> Int
-  f s = case s of
-    Circle r | r > 0 -> 1
-    Circle r | True -> 2
-    Square w | True -> 3
-
-  sign: Int -> Int
-  sign n = case n of
-    x | x < 0 -> 4
-    x | True -> 5
-"#;
+    let defs = common::cinch_corpus::source("guard_coverage", "true_guard_counts_as_unguarded");
     expect_ok("true-1", &program(defs, "f (Circle 1)"), 1);
     expect_ok("true-2", &program(defs, "f (Circle 0)"), 2);
     expect_ok("true-3", &program(defs, "f (Square 0)"), 3);
@@ -239,12 +148,7 @@ fn true_guard_counts_as_unguarded() {
     expect_err(
         "true-expression",
         &program(
-            r#"
-  sign: Int -> Int
-  sign n = case n of
-    x | x < 0 -> 4
-    x | True || False -> 5
-"#,
+            common::cinch_corpus::source("guard_coverage", "true_guard_counts_as_unguarded_2"),
             "sign 1",
         ),
         "a scrutinee value is not covered by an unguarded row",

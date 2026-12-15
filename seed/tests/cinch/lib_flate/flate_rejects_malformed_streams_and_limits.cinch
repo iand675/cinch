@@ -1,0 +1,69 @@
+-- | Verify error paths, bad levels, output limits, and error diagnostics.
+import data/bytes
+import data/int
+import data/list
+import data/machine
+import data/nat
+import data/result
+import data/string
+import text/flate
+import text/hex
+
+-- | Decode a hex string into Bytes.
+unhex: String -> Bytes
+unhex s = case hex-decode s of
+  Ok b -> b
+  Err _ -> bytes-new 0
+
+-- | Verify that malformed input yields its expected FlateError variant.
+check-malformed: String -> String -> Bool
+check-malformed packed-hex expected = case flate-decompress (unhex packed-hex) of
+  Ok _ -> False
+  Err e -> case e of
+    FlateUnexpectedEof -> expected == "eof"
+    FlateUnsupportedBlock -> expected == "unsupported"
+    FlateCorruptInput _ -> expected == "corrupt"
+    _ -> False
+
+-- | Verify invalid compression levels are rejected with FlateBadLevel.
+check-bad-levels: Unit -> Bool
+check-bad-levels u =
+  let payload = string-to-bytes "abc" in
+  let r0 = (case flate-compress (FlateLevel 0) payload of Err FlateBadLevel -> True; _ -> False) in
+  let r10 = (case flate-compress (FlateLevel 10) payload of Err FlateBadLevel -> True; _ -> False) in
+  let rm3 = (case flate-level-from-int (-3) of Err FlateBadLevel -> True; _ -> False) in
+  let rp10 = (case flate-level-from-int 10 of Err FlateBadLevel -> True; _ -> False) in
+  let rm2 = (case flate-level-from-int (-2) of Ok FlateHuffmanOnly -> True; _ -> False) in
+  let rm1 = (case flate-level-from-int (-1) of Ok FlateDefaultCompression -> True; _ -> False) in
+  let rz = (case flate-level-from-int 0 of Ok FlateNoCompression -> True; _ -> False) in
+  r0 && r10 && rm3 && rp10 && rm2 && rm1 && rz
+
+-- | Verify flate-decompress-limit rejects over-limit output and accepts exact-limit output.
+check-output-limit: Unit -> Bool
+check-output-limit u =
+  let raw = string-to-bytes "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" in
+  case flate-compress FlateDefaultCompression raw of
+    Err _ -> False
+    Ok packed ->
+      let over = (case flate-decompress-limit 49 packed of Err FlateOutputLimitExceeded -> True; _ -> False) in
+      let exact = (case flate-decompress-limit 50 packed of Ok (out, _) -> out == raw; _ -> False) in
+      over && exact
+
+-- | Verify every FlateError constructor renders a descriptive message.
+check-messages: Unit -> Bool
+check-messages u =
+  flate-error-message (FlateCorruptInput 42) == "flate: corrupt input before offset 42"
+    && flate-error-message FlateUnexpectedEof == "flate: unexpected end of input"
+    && flate-error-message FlateBadLevel == "flate: invalid compression level"
+    && flate-error-message FlateOutputLimitExceeded == "flate: decompressed output exceeds limit"
+    && flate-error-message FlateUnsupportedBlock == "flate: unsupported reserved block type"
+
+-- | Index of first failure, or 200 when every check passes.
+first: List Bool -> Int -> Int
+first xs i = case xs of
+  Nil -> 200
+  Cons x rest -> if x then first rest (i + 1) else i
+
+-- | Run all error-handling checks.
+main: Int
+main = first [{{_p0}}] 0

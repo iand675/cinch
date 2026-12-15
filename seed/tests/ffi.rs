@@ -59,18 +59,7 @@ int fix_neg(int x) { return x * 2; }
     );
     expect_ok(
         "import-call",
-        r#"
-#[diverges]
-foreign import ccall "fix_add3" add3: I64 -> I64 -> I64 -> [Foreign Fix, IO] I64
-foreign import ccall "fix_neg" neg: CInt -> [Foreign Fix, Fail] CInt
-
-#[diverges]
-main: [Foreign Fix, IO, Fail] Int
-main =
-  let s = add3 1000000000 2000000000 3000000000 in
-  let n = neg 7 in
-  if s == 6000000000 then if n == 14 then 0 else 1 else 2
-"#,
+        common::cinch_corpus::source("ffi", "foreign_import_calls_a_real_c_symbol"),
         &[&o],
         0,
     );
@@ -101,28 +90,7 @@ int main(void) {
     );
     expect_ok(
         "export-round-trip",
-        r#"
-fixMul: I64 -> I64 -> I64
-fixMul x y = wrapping-mul-i64 x y
-
-foreign export ccall "fix_mul" fixMul: I64 -> I64 -> I64
-
-signed: I8 -> I8
-signed x = x
-foreign export ccall "fix_signed" signed: I8 -> I8
-
-unsigned: U16 -> U16
-unsigned x = x
-foreign export ccall "fix_unsigned" unsigned: U16 -> U16
-
-curried: I64 -> I64 -> I64
-curried x = \y -> wrapping-mul-i64 x y
-foreign export ccall "fix_curried" curried: I64 -> I64 -> I64
-
-unitResult: Unit -> I64
-unitResult () = 42
-foreign export ccall "fix_unit" unitResult: Unit -> I64
-"#,
+        common::cinch_corpus::source("ffi", "foreign_export_round_trips_through_c"),
         &[&o],
         0,
     );
@@ -132,11 +100,7 @@ foreign export ccall "fix_unit" unitResult: Unit -> I64
 fn foreign_export_requires_the_defined_functions_type() {
     expect_err(
         "export-type",
-        r#"
-identity: I32 -> I32
-identity x = x
-foreign export ccall "fix_identity" identity: I64 -> I64
-"#,
+        common::cinch_corpus::source("ffi", "foreign_export_requires_the_defined_functions_type"),
         "a foreign export's type",
     );
 }
@@ -176,24 +140,7 @@ uint16_t n_make_u16(void) { return 60000; }
         .status()
         .expect("run clang");
     assert!(status.success(), "clang failed to compile the narrow fixture");
-    let src = r#"
-foreign import ccall "n_i8" pi8: I8 -> [Foreign Fix] I64
-foreign import ccall "n_u8" pu8: U8 -> [Foreign Fix] I64
-foreign import ccall "n_i16" pi16: I16 -> [Foreign Fix] I64
-foreign import ccall "n_u16" pu16: U16 -> [Foreign Fix] I64
-foreign import ccall "n_make_i16" mi16: [Foreign Fix] I16
-foreign import ccall "n_make_u16" mu16: [Foreign Fix] U16
-
-main: [Foreign Fix] Int
-main =
-  if pi8 (-7) /= 42 then 1
-  else if pu8 249 /= 42 then 2
-  else if pi16 (-1234) /= 42 then 3
-  else if pu16 60000 /= 42 then 4
-  else if pi16 (mi16 ()) /= 42 then 5
-  else if pu16 (mu16 ()) /= 42 then 6
-  else 0
-"#;
+    let src = common::cinch_corpus::source("ffi", "narrow_integers_cross_the_c_boundary_extended");
     let ir = emit_ir(src).expect("IR emission");
     for needed in ["i16 signext", "i16 zeroext", "i8 signext", "i8 zeroext", "call signext i16", "call zeroext i16"] {
         assert!(ir.contains(needed), "the boundary carries `{needed}`:\n{ir}");
@@ -208,14 +155,7 @@ main =
 /// `nocapture` to `captures(none)` as it parses.
 #[test]
 fn a_borrowed_pointer_is_spelled_for_every_supported_llvm() {
-    let src = r#"
-opaque type Handle: Type
-foreign import ccall "h_open" open: [Foreign Fix] Borrowed Handle
-foreign import ccall "h_read" read-handle: Borrowed Handle -> [Foreign Fix] I64
-
-main: [Foreign Fix] Int
-main = if read-handle (open ()) == 42 then 0 else 1
-"#;
+    let src = common::cinch_corpus::source("ffi", "a_borrowed_pointer_is_spelled_for_every_supported_llvm");
     let ir = emit_ir(src).expect("IR emission");
     assert!(ir.contains("ptr nocapture"), "a borrowed pointer is `nocapture`:\n{ir}");
     assert!(!ir.contains("captures("), "no LLVM-20-only spelling:\n{ir}");
@@ -257,39 +197,21 @@ fn foreign_signature_contradicting_repr_facts_is_rejected() {
     // A boxed (uniform-word) aggregate has no C representation.
     expect_err(
         "uniform-word-aggregate",
-        r#"
-data R = {
-  x: I32,
-}
-foreign import ccall "fix_take" take: R -> [Foreign Fix, IO] Unit
-"#,
+        common::cinch_corpus::source("ffi", "foreign_signature_contradicting_repr_facts_is_rejected"),
         "uniform-word",
     );
     // A fixed-discriminant representation crosses as a tag only through a
     // generated shim: rejected instead of guessed (section 2).
     expect_err(
         "discriminant-data",
-        r#"
-#[repr(u8)]
-data Color
-  | Red: Color
-  | Blue: Color
-foreign import ccall "fix_color" color: Color -> [Foreign Fix, IO] Unit
-"#,
+        common::cinch_corpus::source("ffi", "foreign_signature_contradicting_repr_facts_is_rejected_2"),
         "no C representation at the boundary",
     );
     // A bare aggregate result follows the platform's by-value struct ABI,
     // which this slice does not guess.
     expect_err(
         "aggregate-result",
-        r#"
-#[repr(C)]
-data P = {
-  a: I32,
-}
-#[diverges]
-foreign import ccall "fix_make" make: () -> [Foreign Fix] P
-"#,
+        common::cinch_corpus::source("ffi", "foreign_signature_contradicting_repr_facts_is_rejected_3"),
         "a foreign result cannot be an aggregate",
     );
 }
@@ -299,49 +221,18 @@ fn packed_boundary_fields_marshal_without_padding_reads() {
     // The C fixture reads a packed struct at C offsets (a @0, b @2, c @6).
     let o = c_fixture(
         "packp",
-        r#"
-#pragma pack(push, 2)
-struct P { unsigned char a; unsigned int b; unsigned short c; };
-#pragma pack(pop)
-long long fix_take_p(const struct P* p) {
-  return (long long)p->a * 1000000 + (long long)p->b * 100 + (long long)p->c;
-}
-"#,
+        common::cinch_corpus::source("ffi", "packed_boundary_fields_marshal_without_padding_reads"),
     );
     expect_ok(
         "packed-marshal",
-        r#"
-#[repr(C, packed(2))]
-data P = {
-  a: U8,
-  b: U32,
-  c: U16,
-
-}
-foreign import ccall "fix_take_p" takeP: P -> [Foreign Fix, IO] I64
-
-main: [Foreign Fix, IO] Int
-main = let p = P { a = 1, b = 300, c = 7 } in if takeP p == 1030007 then 0 else 1
-"#,
+        common::cinch_corpus::source("ffi", "packed_boundary_fields_marshal_without_padding_reads_2"),
         &[&o],
         0,
     );
     // The marshalling wrapper reads each field at its recorded offset with
     // its recorded size: no word-width load crosses the padding bytes.
     let program = cinch::driver::check_sources(
-        r#"
-#[repr(C, packed(2))]
-data P = {
-  a: U8,
-  b: U32,
-  c: U16,
-
-}
-foreign import ccall "fix_take_p" takeP: P -> [Foreign Fix, IO] I64
-
-main: [Foreign Fix, IO] Int
-main = let p = P { a = 1, b = 300, c = 7 } in if takeP p == 1030007 then 0 else 1
-"#,
+        common::cinch_corpus::source("ffi", "packed_boundary_fields_marshal_without_padding_reads_3"),
         "<test>",
     )
     .expect("check");
@@ -379,31 +270,11 @@ fn repr_c_field_access_uses_the_recorded_offsets() {
     // reads `a` at offsetof 0 and `b` at offsetof 4 of a repr(C) struct.
     let o = c_fixture(
         "cp",
-        r#"
-struct CP { unsigned char a; unsigned int b; };
-long long fix_read_cp(const struct CP* p) {
-  return (long long)p->a * 1000 + (long long)p->b;
-}
-"#,
+        common::cinch_corpus::source("ffi", "repr_c_field_access_uses_the_recorded_offsets"),
     );
     expect_ok(
         "repr-c-offsets",
-        r#"
-#[repr(C)]
-data CP = {
-  a: U8,
-  b: U32,
-
-}
-foreign import ccall "fix_read_cp" readCp: CP -> [Foreign Fix, IO] I64
-
-main: [Foreign Fix, IO] Int
-main =
-  let p = CP { a = 5, b = 600 } in
-  let x = readCp p in
-  let y = p.b in
-  if x == 5600 then if y == 600 then 0 else 1 else 2
-"#,
+        common::cinch_corpus::source("ffi", "repr_c_field_access_uses_the_recorded_offsets_2"),
         &[&o],
         0,
     );
@@ -415,52 +286,24 @@ main =
 fn opaque_values_are_unprojectable_and_foreign_only() {
     let o = c_fixture(
         "handle",
-        r#"
-static int cell = 7;
-void* h_open(void) { return &cell; }
-void h_close(void* p) { (void)p; }
-long long h_read(void* p) { return *(int*)p; }
-"#,
+        common::cinch_corpus::source("ffi", "opaque_values_are_unprojectable_and_foreign_only"),
     );
     expect_ok(
         "opaque-round-trip",
-        r#"
-opaque type H: Type
-#[diverges]
-foreign import ccall "h_open" hOpen: () -> [Foreign Fix] Owned FixHeap H
-foreign import ccall "h_read" hRead: Borrowed H -> [Foreign Fix, IO] I64
-#[diverges]
-foreign import ccall "h_close" hClose: Owned FixHeap H -> [Foreign Fix] Unit
-
-#[diverges]
-main: [Foreign Fix, IO] Int
-main =
-  let h = hOpen () in
-  let n = hRead h in
-  let u = hClose h in
-  if n == 7 then 0 else 1
-"#,
+        common::cinch_corpus::source("ffi", "opaque_values_are_unprojectable_and_foreign_only_2"),
         &[&o],
         0,
     );
     // No layout projection: an opaque type is not a record.
     expect_err(
         "opaque-unprojectable",
-        r#"
-opaque type H: Type
-f: H -> I32
-f x = x.field
-"#,
+        common::cinch_corpus::source("ffi", "opaque_values_are_unprojectable_and_foreign_only_3"),
         "is not a record",
     );
     // No construction outside a foreign result.
     expect_err(
         "opaque-unconstructible",
-        r#"
-opaque type H: Type
-f: Unit -> H
-f _ = H
-"#,
+        common::cinch_corpus::source("ffi", "opaque_values_are_unprojectable_and_foreign_only_4"),
         "unknown name",
     );
 }
@@ -471,11 +314,7 @@ f _ = H
 fn integer_to_pointer_cast_is_rejected() {
     expect_err(
         "int-to-ptr",
-        r#"
-foreign import ccall "fix_take" take: RawPtr U8 -> [Foreign Fix, IO] Unit
-f: U64 -> Unit
-f n = take n
-"#,
+        common::cinch_corpus::source("ffi", "integer_to_pointer_cast_is_rejected"),
         "never constructed from an integer",
     );
 }
@@ -496,61 +335,27 @@ void* fix_borrow(void) { return &held; }
     // The matching deallocator releases the allocation.
     expect_ok(
         "owned-deallocator",
-        r#"
-#[diverges]
-foreign import ccall "fix_alloc" alloc: Usize -> [Foreign Fix] Owned FixHeap (RawPtr U8)
-#[diverges]
-foreign import ccall "fix_free" free: Owned FixHeap (RawPtr U8) -> [Foreign Fix] Unit
-
-#[diverges]
-main: [Foreign Fix] Int
-main = let p = alloc 16 in let u = free p in 0
-"#,
+        common::cinch_corpus::source("ffi", "owned_borrowed_roles_and_the_deallocator_rule"),
         &[&o],
         0,
     );
     // Wrong deallocation: the allocator identities never convert.
     expect_err(
         "wrong-deallocation",
-        r#"
-#[diverges]
-foreign import ccall "fix_alloc" alloc: Usize -> [Foreign Fix] Owned FixHeap (RawPtr U8)
-#[diverges]
-foreign import ccall "fix_free2" free2: Owned OtherHeap (RawPtr U8) -> [Foreign Fix] Unit
-
-#[diverges]
-main: [Foreign Fix] Int
-main = let p = alloc 16 in let u = free2 p in 0
-"#,
+        common::cinch_corpus::source("ffi", "owned_borrowed_roles_and_the_deallocator_rule_2"),
         "pointer role mismatch",
     );
     // A borrowed return cannot be freed: no ownership to release.
     expect_err(
         "freeing-a-borrow",
-        r#"
-#[diverges]
-foreign import ccall "fix_borrow" borrow: () -> [Foreign Fix] Borrowed (RawPtr U8)
-#[diverges]
-foreign import ccall "fix_free" free: Owned FixHeap (RawPtr U8) -> [Foreign Fix] Unit
-
-#[diverges]
-main: [Foreign Fix] Int
-main = let p = borrow () in let u = free p in 0
-"#,
+        common::cinch_corpus::source("ffi", "owned_borrowed_roles_and_the_deallocator_rule_3"),
         "pointer role mismatch",
     );
     // An owned result needs its matching deallocator somewhere in the
     // program (section 4's allocator-identity rule).
     expect_err(
         "missing-deallocator",
-        r#"
-#[diverges]
-foreign import ccall "fix_alloc" alloc: Usize -> [Foreign Fix] Owned Orphan (RawPtr U8)
-
-#[diverges]
-main: [Foreign Fix] Int
-main = let p = alloc 16 in 0
-"#,
+        common::cinch_corpus::source("ffi", "owned_borrowed_roles_and_the_deallocator_rule_4"),
         "needs its matching deallocator",
     );
 }
@@ -559,13 +364,7 @@ main = let p = alloc 16 in 0
 fn out_cells_are_one_word() {
     expect_err(
         "out-over-aggregate",
-        r#"
-#[repr(C)]
-data P = {
-  a: I32,
-}
-foreign import ccall "fix_fill" fill: Out P -> [Foreign Fix, IO] Unit
-"#,
+        common::cinch_corpus::source("ffi", "out_cells_are_one_word"),
         "an `Out` cell is one word",
     );
 }
@@ -582,12 +381,7 @@ fn faulting_foreign_path_exits_without_unwinding() {
     // the C caller) stays covered by the non-null contract test below.
     expect_err(
         "export-fault",
-        r#"
-boom: Unit -> I64
-boom _ = nat-to-i64 (bytes-get (bytes-new 1) 5)
-
-foreign export ccall "fix_boom" boom: Unit -> I64
-"#,
+        common::cinch_corpus::source("ffi", "faulting_foreign_path_exits_without_unwinding"),
         "the obligation `5 < (Data.Bytes.bytes-len (Data.Bytes.bytes-new 1))`",
     );
 }
@@ -603,14 +397,7 @@ void* fix_null(void) { return 0; }
 "#,
     );
     expect_source_object_fault(
-        r#"
-#[diverges]
-foreign import ccall "fix_null" nullPtr: () -> [Foreign Fix] RawPtr U8
-
-#[diverges]
-main: [Foreign Fix] Int
-main = let p = nullPtr () in 0
-"#,
+        common::cinch_corpus::source("ffi", "non_null_contract_violation_faults_without_unwinding"),
         &[&o],
         "cinchruntime: a foreign boundary contract was violated: null pointer where the binding requires non-null",
     ).expect("null-result-fault");

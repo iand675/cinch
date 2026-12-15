@@ -1,0 +1,10 @@
+signature Down
+  down: Nat -> Nat
+instance RecursiveDown: Down
+  down n = if n == 0 then 0 else down (n - 1)
+stage done: Bool
+stage done = down 3 == 0
+generate do
+  if done then emit (quoteDecls where { answer: Int; answer = 42 }) else emit (quoteDecls where { answer: Int; answer = 1 })
+main: Int
+main = answer

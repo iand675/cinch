@@ -1,0 +1,11 @@
+
+  f: Shape -> Int
+  f s = case s of
+    Circle r | r > 0 -> 1
+    Circle r | True -> 2
+    Square w | True -> 3
+
+  sign: Int -> Int
+  sign n = case n of
+    x | x < 0 -> 4
+    x | True -> 5

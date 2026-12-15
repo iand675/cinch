@@ -1,0 +1,76 @@
+import data/bool
+import data/core
+import data/machine
+import data/vector/kernel
+
+proof vec-dense-slot-in-bounds:
+  (shift: U64) -> (idx: U64) ->
+  Eq (lt-u64 (vec-dense-slot shift idx) 32) True
+vec-dense-slot-in-bounds shift idx = by bv_decide
+
+proof vec-dense-depth2-roundtrip:
+  (idx: U64) -> (h: Eq (lt-u64 idx 1024) True) ->
+  Eq (wrapping-add-u64 (wrapping-shl-u64 (vec-dense-slot 5 idx) 5) (vec-dense-sub-index 5 idx)) idx
+  && Eq (lt-u64 (vec-dense-sub-index 5 idx) 32) True
+vec-dense-depth2-roundtrip idx h = by bv_decide
+
+proof vec-dense-depth3-roundtrip:
+  (idx: U64) -> (h: Eq (lt-u64 idx 32768) True) ->
+  Eq (wrapping-add-u64 (wrapping-shl-u64 (vec-dense-slot 10 idx) 10) (vec-dense-sub-index 10 idx)) idx
+  && Eq (lt-u64 (vec-dense-sub-index 10 idx) 1024) True
+vec-dense-depth3-roundtrip idx h = by bv_decide
+
+proof vec-grown-leaf-cap-safe:
+  (cap: U64) -> (need: U64) -> (h: Eq (le-u64 need 32) True) ->
+  Eq (le-u64 need (vec-grown-leaf-cap cap need)) True
+  && Eq (le-u64 (vec-grown-leaf-cap cap need) 32) True
+  && Eq (ge-u64 (vec-grown-leaf-cap cap need) 4) True
+vec-grown-leaf-cap-safe cap need h = by bv_decide
+
+proof vec-split-midpoint-balanced:
+  (total: U64) ->
+  (hlo: Eq (le-u64 33 total) True) ->
+  (hhi: Eq (le-u64 total 64) True) ->
+  Eq (le-u64 16 (vec-split-midpoint total)) True
+  && Eq (le-u64 (vec-split-midpoint total) 32) True
+  && Eq (le-u64 16 (wrapping-sub-u64 total (vec-split-midpoint total))) True
+  && Eq (le-u64 (wrapping-sub-u64 total (vec-split-midpoint total)) 32) True
+vec-split-midpoint-balanced total hlo hhi = by bv_decide
+
+proof vec-head-slot-in-bounds:
+  (hlen: U64) -> (i: U64) ->
+  (h1: Eq (le-u64 1 hlen) True) ->
+  (h2: Eq (le-u64 hlen 32) True) ->
+  (hi: Eq (lt-u64 i hlen) True) ->
+  Eq (lt-u64 (vec-head-slot hlen i) 32) True
+  && Eq (vec-head-slot hlen 0) (vec-head-first-slot hlen)
+  && Eq (vec-head-slot hlen (wrapping-sub-u64 hlen 1)) 31
+vec-head-slot-in-bounds hlen i h1 h2 hi = by bv_decide
+
+proof vec-head-prepend-slot-valid:
+  (hlen: U64) -> (h: Eq (lt-u64 hlen 32) True) ->
+  Eq (lt-u64 (vec-head-prepend-slot hlen) 32) True
+  && Eq (vec-head-prepend-slot hlen) (vec-head-first-slot (wrapping-add-u64 hlen 1))
+vec-head-prepend-slot-valid hlen h = by bv_decide
+
+proof vec-tree-partition-sum:
+  (len: U64) -> (hlen: U64) -> (tlen: U64) ->
+  (h1: Eq (le-u64 hlen 32) True) ->
+  (h2: Eq (le-u64 tlen 32) True) ->
+  Eq (wrapping-add-u64 (vec-tree-end len tlen) tlen) len
+  && Eq (vec-tree-mid-len len hlen tlen) (wrapping-sub-u64 (vec-tree-end len tlen) hlen)
+  && Eq (wrapping-add-u64 (wrapping-add-u64 hlen (vec-tree-mid-len len hlen tlen)) tlen) len
+vec-tree-partition-sum len hlen tlen h1 h2 = by bv_decide
+
+proof vec-tree-index-roundtrip:
+  (hlen: U64) -> (i: U64) ->
+  (h1: Eq (le-u64 hlen 32) True) ->
+  (hi1: Eq (le-u64 hlen i) True) ->
+  (hi2: Eq (lt-u64 i (wrapping-add-u64 hlen 1024)) True) ->
+  Eq (wrapping-add-u64 hlen (vec-tree-index hlen i)) i
+  && Eq (vec-tree-index hlen hlen) 0
+  && Eq (lt-u64 (vec-tree-index hlen i) 1024) True
+vec-tree-index-roundtrip hlen i h1 hi1 hi2 = by bv_decide
+
+main: Int
+main = 0

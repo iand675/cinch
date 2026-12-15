@@ -1,0 +1,6 @@
+
+recur: forall r. (Nat -> [IO r] Int) -> Nat -> [IO r] Int
+recur g n = letrec f = \k -> if k == 0 then g k else case decide (1 <= k) of Yes _ -> f (k - 1); No _ -> g k
+  in f n
+main: Int
+main = 0

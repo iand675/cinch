@@ -1,0 +1,8 @@
+export Action, pack, apply
+data Action r
+  | Wrapped: ( [IO r] Nat) -> Action r
+pack: forall r. ( [IO r] Nat) -> Action r
+pack work = Wrapped work
+apply: forall r. Action r -> [IO r] Nat
+apply action = case action of
+  Wrapped work -> work

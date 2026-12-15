@@ -1,0 +1,7 @@
+
+  induction-control: I64 -> U32 -> U32 -> [MVar] Unit
+  induction-control pointer left secret =
+    if eq-u32 left 0 then () else
+      let old = raw-load-u8 pointer in
+      let _ = raw-store-u8 pointer (bit-xor-u8 old (wrapping-u32-to-u8 secret)) in
+      induction-control (wrapping-add-i64 pointer 1) (wrapping-sub-u32 left 1) (rotate-right-u32 secret 8)

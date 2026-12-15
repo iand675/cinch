@@ -1,0 +1,7 @@
+
+main: Int
+main =
+  letrec
+    th: [] Int
+    th = delay (\() -> force th)
+  in force th

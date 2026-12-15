@@ -1,0 +1,29 @@
+
+import data/array
+import data/nat
+import data/machine
+import data/option
+
+-- A pure, allocation-free unit of work: U64 arithmetic so the loop
+-- measures the arithmetic and not the allocator.
+burn: U64 -> U64 -> U64 -> U64
+burn i acc n =
+  if lt-u64 i n
+  then burn (wrapping-add-u64 i 1) (bit-xor-u64 (wrapping-add-u64 acc i) i) n
+  else acc
+
+-- One unit of work per index: the loop is the measurement, and every
+-- index does the same amount of it.
+item: Nat -> U64
+item i = burn (0: U64) (1: U64) 2000000
+
+total: Array U64 -> Nat -> Nat -> U64
+total a i n = if i < n then case array-get a i of
+    Some x -> wrapping-add-u64 x (total a (i + 1) n)
+    None -> (0: U64)
+  else (0: U64)
+
+main: Int
+main =
+  let a = parTabulate 64 item
+  in if lt-u64 (0: U64) (total a 0 (array-length a)) then 0 else 1

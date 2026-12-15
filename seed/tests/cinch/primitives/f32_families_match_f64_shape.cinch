@@ -1,0 +1,13 @@
+
+main: Int
+main =
+  let nan = div-f32 0 0 in
+  if feq-f32 (add-f32 1 2) 3 then
+    if is-na-nf32 nan then
+      if sign-bit-f32 (neg-f32 0) then
+        case total-order-f32 (neg-f32 0) 0 of
+          LT -> 0
+          _ -> 4
+      else 3
+    else 2
+  else 1

@@ -1,0 +1,9 @@
+-- expect: run 0
+five-less-three: Nat
+five-less-three = 5 - 3
+
+same: Nat
+same = nat-sub 4 4
+
+main: Int
+main = if five-less-three == 2 && same == 0 then 0 else 1

@@ -1,0 +1,17 @@
+
+data Box a | MkBox a
+data T | T0: T
+signature Step a
+  step: a -> Nat -> Int
+named instance Step_Box: Step a => Step (Box a)
+  step (MkBox y) n = step y n
+named instance Step_Box2: Step a => Step (Box a)
+  step (MkBox y) n = step y n
+instance Step_T: Step T
+  step t n = outer True (MkBox t) n
+outer: Bool -> Box T -> Nat -> Int
+outer flag b n =
+  let d = if flag then Step_Box else Step_Box2
+  in with (dict = d) in step b n
+main: Int
+main = outer True (MkBox T0) 0

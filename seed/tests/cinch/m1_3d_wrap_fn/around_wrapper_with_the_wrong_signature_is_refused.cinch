@@ -1,0 +1,23 @@
+
+wrong: Symbol -> Int -> Int
+wrong m x = x
+
+compute: Int -> Int
+compute x = x
+
+meta rule wrap-compute = do
+  f <- package/meta/functions
+  guard (f.symbol == 'Main/compute)
+  insert (compiler/WrapFn {
+    target = 'Main/compute,
+    wrapper = 'Main/wrong,
+    mode = 'Around,
+    priority = 0,
+    exclusive = False,
+    scope = 'Package,
+    static_meta = DynSymbol 'Main/span,
+    span = f.span
+  })
+
+main: Int
+main = compute 1

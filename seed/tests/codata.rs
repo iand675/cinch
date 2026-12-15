@@ -33,36 +33,15 @@ fn expect_err(name: &str, src: &str, needle: &str) {
     }
 }
 
-const STREAM: &str = r#"
-  codata Stream (a: Type) = {
-    head: a,
-    tail: Later (Stream a),
-  }
-"#;
+fn stream_src() -> &'static str {
+    common::cinch_corpus::source("codata", "stream")
+}
 
 #[test]
 fn corec_stream_observes_head_and_tail() {
     expect_ok(
         "stream-observe",
-        &format!(
-            r#"
-{STREAM}
-  corec from: Nat -> Stream Nat
-  corec from n = Stream {{ head = n, tail = delay (\() -> from (n + 1)) }}
-
-  corec map: forall a b. (a -> b) -> Stream a -> Stream b
-  corec map f xs = Stream {{ head = f xs.head, tail = delay (\() -> map f (force xs.tail)) }}
-
-  main: Int
-  main =
-    let s = map (\x -> x * 10) (from 1) in
-    if s.head == 10 then
-      (if (force s.tail).head == 20 then
-        (if (force (force s.tail).tail).head == 30 then 0 else 3)
-       else 2)
-    else 1
-"#
-        ),
+        &common::cinch_corpus::fill(&common::cinch_corpus::source("codata", "corec_stream_observes_head_and_tail"), &[("STREAM", &(stream_src()).to_string())]),
         0,
     );
 }
@@ -71,16 +50,7 @@ fn corec_stream_observes_head_and_tail() {
 fn guarded_delay_and_force_accepted() {
     expect_ok(
         "guarded-later",
-        r#"
-later: Int -> Later Int
-later n = delay (\() -> n)
-
-run: Later Int -> Int
-run t = force t
-
-main: Int
-main = if run (later 5) == 5 then 0 else 1
-"#,
+        common::cinch_corpus::source("codata", "guarded_delay_and_force_accepted"),
         0,
     );
 }
@@ -91,66 +61,26 @@ fn unproductive_corec_is_rejected_naming_the_call() {
     // rejects it and names the unguarded call.
     expect_err(
         "corec-loop",
-        &format!(
-            r#"
-{STREAM}
-  corec loop: Stream Int
-  corec loop = loop
-
-  main: Int
-  main = 0
-"#
-        ),
+        &common::cinch_corpus::fill(&common::cinch_corpus::source("codata", "unproductive_corec_is_rejected_naming_the_call"), &[("STREAM", &(stream_src()).to_string())]),
         "unguarded recursive call to `loop`",
     );
     // A recursive call outside a `delay` in a `Later` observation is
     // unguarded wherever it sits.
     expect_err(
         "corec-unguarded-head",
-        &format!(
-            r#"
-{STREAM}
-  corec bad: Int -> Stream Int
-  corec bad n = Stream {{ head = bad n, tail = delay (\() -> bad (n + 1)) }}
-
-  main: Int
-  main = 0
-"#
-        ),
+        &common::cinch_corpus::fill(&common::cinch_corpus::source("codata", "unproductive_corec_is_rejected_naming_the_call_2"), &[("STREAM", &(stream_src()).to_string())]),
         "unguarded recursive call to `bad`",
     );
     expect_err(
         "corec-unguarded-body",
-        &format!(
-            r#"
-{STREAM}
-  corec worse: Int -> Stream Int
-  corec worse n = worse (n + 1)
-
-  main: Int
-  main = 0
-"#
-        ),
+        &common::cinch_corpus::fill(&common::cinch_corpus::source("codata", "unproductive_corec_is_rejected_naming_the_call_3"), &[("STREAM", &(stream_src()).to_string())]),
         "unguarded recursive call to `worse`",
     );
 }
 
 #[test]
 fn corec_mutual_group_requires_a_guard_on_each_recursive_call() {
-    let source = format!(
-        r#"
-{STREAM}
-  corec first: Nat -> Stream Nat
-  corec first n = Stream {{ head = n, tail = delay (\() -> second (n + 1)) }}
-  corec second: Nat -> Stream Nat
-  corec second n = Stream {{ head = n, tail = delay (\() -> third (n + 1)) }}
-  corec third: Nat -> Stream Nat
-  corec third n = Stream {{ head = n, tail = delay (\() -> first (n + 1)) }}
-
-  main: Int
-  main = 0
-"#
-    );
+    let source = common::cinch_corpus::fill(&common::cinch_corpus::source("codata", "corec_mutual_group_requires_a_guard_on_each_recursive_call"), &[("STREAM", &(stream_src()).to_string())]);
     expect_check_ok("guarded-cycle", &source);
     expect_err(
         "unguarded-cycle",
@@ -166,19 +96,7 @@ fn corec_mutual_group_requires_a_guard_on_each_recursive_call() {
 fn corec_needs_an_observation_layer_per_step() {
     expect_err(
         "corec-no-construction",
-        &format!(
-            r#"
-{STREAM}
-  mk: Int -> Stream Int
-  mk n = Stream {{ head = n, tail = delay (\() -> mk n) }}
-
-  corec build: Int -> Stream Int
-  corec build n = mk n
-
-  main: Int
-  main = 0
-"#
-        ),
+        &common::cinch_corpus::fill(&common::cinch_corpus::source("codata", "corec_needs_an_observation_layer_per_step"), &[("STREAM", &(stream_src()).to_string())]),
         "must build its codata type at every step",
     );
 }
@@ -188,44 +106,20 @@ fn later_is_not_interchangeable_with_thunk() {
     // A `Thunk` where a `Later` is expected: rejected, never converted.
     expect_err(
         "thunk-where-later",
-        r#"
-run: Later Int -> Int
-run t = force t
-
-leak: forall e. Thunk {e} Int -> Int
-leak t = run t
-
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("codata", "later_is_not_interchangeable_with_thunk"),
         "Later and Thunk are distinct",
     );
     // And the other direction.
     expect_err(
         "later-where-thunk",
-        r#"
-run: forall e. Thunk {e} Int -> [..e] Int
-run t = force t
-
-leak: Later Int -> Int
-leak t = run t
-
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("codata", "later_is_not_interchangeable_with_thunk_2"),
         "Later and Thunk are distinct",
     );
     // `Later` is a modality with no effect row; `Thunk {e} a` is where
     // effectful deferral lives.
     expect_err(
         "later-with-effect-row",
-        r#"
-f: Later {IO} Int -> Int
-f t = force t
-
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("codata", "later_is_not_interchangeable_with_thunk_3"),
         "Later must be applied to exactly one type",
     );
 }
@@ -236,51 +130,26 @@ fn later_must_not_be_an_unrestricted_thunk() {
     // `%many` Later (an unrestricted thunk in disguise) is rejected.
     expect_err(
         "later-many",
-        r#"
-f: Later Int %many -> Int
-f t = force t
-
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("codata", "later_must_not_be_an_unrestricted_thunk"),
         "unrestricted-thunk",
     );
     // Forcing a bound `Later` twice violates its `%aff` default.
     expect_err(
         "later-force-twice",
-        r#"
-dup: Later Int -> Int
-dup t = force t + force t
-
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("codata", "later_must_not_be_an_unrestricted_thunk_2"),
         "at most once",
     );
     // `force` of a Later performs nothing; a Later body must be pure.
     expect_err(
         "later-delay-not-pure",
-        r#"
-#[diverges]
-loop: forall a b. a -> b
-loop x = loop x
-
-f: Int -> Later Int
-f n = delay (\() -> loop n)
-
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("codata", "later_must_not_be_an_unrestricted_thunk_3"),
         "a `delay` building a `Later` must be pure",
     );
 }
 
-const PSTREAM: &str = r#"
-  codata PStream (a: Type) = {
-    head: a,
-    tail: Thunk {Diverge} (PStream a),
-  }
-"#;
+fn pstream_src() -> &'static str {
+    common::cinch_corpus::source("codata", "pstream")
+}
 
 #[test]
 fn unrestricted_filter_loses_productivity() {
@@ -288,78 +157,28 @@ fn unrestricted_filter_loses_productivity() {
     // recurses unguarded.
     expect_err(
         "filter-corec",
-        &format!(
-            r#"
-{STREAM}
-  corec filter: (Int -> Bool) -> Stream Int -> Stream Int
-  corec filter p xs = if p xs.head
-    then Stream {{ head = xs.head, tail = delay (\() -> filter p (force xs.tail)) }}
-    else filter p (force xs.tail)
-
-  main: Int
-  main = 0
-"#
-        ),
+        &common::cinch_corpus::fill(&common::cinch_corpus::source("codata", "unrestricted_filter_loses_productivity"), &[("STREAM", &(stream_src()).to_string())]),
         "unguarded recursive call to `filter`",
     );
     // Written as an ordinary definition it may not promise productivity:
     // the unguarded search must be reflected in its type as `Diverge`.
     expect_err(
         "filter-pure-type",
-        &format!(
-            r#"
-{STREAM}
-  filter: (Int -> Bool) -> Stream Int -> Stream Int
-  filter p xs = if p xs.head
-    then Stream {{ head = xs.head, tail = delay (\() -> filter p (force xs.tail)) }}
-    else filter p (force xs.tail)
-
-  main: Int
-  main = 0
-"#
-        ),
+        &common::cinch_corpus::fill(&common::cinch_corpus::source("codata", "unrestricted_filter_loses_productivity_2"), &[("STREAM", &(stream_src()).to_string())]),
         "reflect the loss of productivity",
     );
     // With `Diverge` declared it still cannot return a productive
     // `Stream`: the next-match search would hide in a `Later` guard.
     expect_err(
         "filter-into-later",
-        &format!(
-            r#"
-{STREAM}
-  #[diverges]
-  filter: (Int -> Bool) -> Stream Int -> Stream Int
-  filter p xs = if p xs.head
-    then Stream {{ head = xs.head, tail = delay (\() -> filter p (force xs.tail)) }}
-    else filter p (force xs.tail)
-
-  main: Int
-  main = 0
-"#
-        ),
+        &common::cinch_corpus::fill(&common::cinch_corpus::source("codata", "unrestricted_filter_loses_productivity_3"), &[("STREAM", &(stream_src()).to_string())]),
         "a `delay` building a `Later` must be pure",
     );
     // The honest form: the loss of productivity lives in the observation
     // types (`Thunk {Diverge}` instead of `Later`), and the search runs at
     // call time under a declared `Diverge`. The definition checks.
     let filter_src = |main: &str| {
-        format!(
-            r#"
-{STREAM}
-{PSTREAM}
-  corec from: Int -> Stream Int
-  corec from n = Stream {{ head = n, tail = delay (\() -> from (n + 1)) }}
-
-  #[diverges]
-  filter: (Int -> Bool) -> Stream Int -> PStream Int
-  filter p xs = if p xs.head
-    then PStream {{ head = xs.head, tail = delay (\() -> filter p (force xs.tail)) }}
-    else filter p (force xs.tail)
-
-  main: Int
-  main = {main}
-"#
-        )
+        common::cinch_corpus::fill(&common::cinch_corpus::source("codata", "unrestricted_filter_loses_productivity_4"), &[("STREAM", &(stream_src()).to_string()), ("PSTREAM", &(pstream_src()).to_string()), ("main", &(main).to_string())])
     };
     expect_check_ok("filter-pstream", &filter_src("0"));
     // And its `Diverge` does not leak into total code: consuming the
@@ -379,17 +198,7 @@ fn codata_keeps_thunk_and_memo_discipline() {
     // cannot be forced from one (ownership and usage design, section 2).
     expect_err(
         "one-shot-thunk-in-observation",
-        r#"
-codata Box = {
-  unbox: Int,
-
-}
-leak: Thunk {} Int %1 -> Box
-leak t = Box { unbox = force t }
-
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("codata", "codata_keeps_thunk_and_memo_discipline"),
         "unboundedly",
     );
     // A memo cell caches `Share` values; an infinite stream is not one, so
@@ -397,20 +206,7 @@ main = 0
     // specification, section 5).
     expect_err(
         "memo-of-stream",
-        &format!(
-            r#"
-{STREAM}
-  corec from: Int -> Stream Int
-  corec from n = Stream {{ head = n, tail = delay (\() -> from (n + 1)) }}
-
-  memoHead: Int -> Int
-  memoHead n = s.head
-    where ~s = from n
-
-  main: Int
-  main = 0
-"#
-        ),
+        &common::cinch_corpus::fill(&common::cinch_corpus::source("codata", "codata_keeps_thunk_and_memo_discipline_2"), &[("STREAM", &(stream_src()).to_string())]),
         "Copy",
     );
 }
@@ -419,31 +215,12 @@ main = 0
 fn codata_is_observed_not_destructured() {
     expect_err(
         "codata-pattern",
-        &format!(
-            r#"
-{STREAM}
-  peek: Stream Int -> Int
-  peek s = case s of
-    Stream {{ head = h }} -> h
-
-  main: Int
-  main = 0
-"#
-        ),
+        &common::cinch_corpus::fill(&common::cinch_corpus::source("codata", "codata_is_observed_not_destructured"), &[("STREAM", &(stream_src()).to_string())]),
         "observed, not destructured",
     );
     expect_err(
         "codata-constructor-value",
-        &format!(
-            r#"
-{STREAM}
-  bad: Int -> Stream Int
-  bad n = Stream n (delay (\() -> bad n))
-
-  main: Int
-  main = 0
-"#
-        ),
+        &common::cinch_corpus::fill(&common::cinch_corpus::source("codata", "codata_is_observed_not_destructured_2"), &[("STREAM", &(stream_src()).to_string())]),
         "observed construction form",
     );
 }

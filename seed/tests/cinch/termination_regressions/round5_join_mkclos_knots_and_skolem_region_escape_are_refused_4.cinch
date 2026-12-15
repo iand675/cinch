@@ -1,0 +1,12 @@
+
+data Wrap | Wrap (Unit -> Int)
+
+badLaterFixKnot: Int
+badLaterFixKnot =
+  letrec
+    t = Wrap (\() -> laterFix (\_ -> go ()))
+    go u = case t of Wrap h -> h ()
+  in go ()
+
+main: Int
+main = badLaterFixKnot

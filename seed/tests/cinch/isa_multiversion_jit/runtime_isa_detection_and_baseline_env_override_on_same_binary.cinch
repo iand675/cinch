@@ -1,0 +1,8 @@
+import prim/wide (cpu-has-aes, cpu-has-clmul)
+import prim/machine (ne-u32)
+
+main: Int
+main =
+  let has-aes = if ne-u32 (cpu-has-aes 0) 0 then 1 else 0 in
+  let has-clmul = if ne-u32 (cpu-has-clmul 0) 0 then 2 else 0 in
+  has-aes + has-clmul

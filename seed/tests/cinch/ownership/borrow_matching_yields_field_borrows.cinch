@@ -1,0 +1,12 @@
+
+data List2 a
+  | Nil2: List2 a
+  | Cons2: a -> List2 a -> List2 a
+
+firstOr: forall a region. Ref region a -> Ref region (List2 a) -> Ref region a
+firstOr d xs = case xs of
+  Nil2 -> d
+  Cons2 x rest -> x
+
+main: Int
+main = if copyOut (firstOr (borrow 0) (borrow (Cons2 5 Nil2))) == 5 then 0 else 1

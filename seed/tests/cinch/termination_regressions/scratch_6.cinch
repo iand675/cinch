@@ -1,0 +1,13 @@
+
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+apply-hof: forall a b (e: Row). (a -> [..e] b) -> a -> [..e] b
+apply-hof k x = k x
+
+wrap-partial: (Int -> (Unit -> Unit) -> Int) -> Int
+wrap-partial h = apply-hof (h 0) (\() -> spin ())
+
+main: [IO r] Int
+main = with-background (let _ = wrap-partial (\_ g -> let _ = g () in 0) in ()) 0

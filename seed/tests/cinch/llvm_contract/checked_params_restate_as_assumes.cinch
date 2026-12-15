@@ -1,0 +1,14 @@
+
+#[checked-params]
+validated: U8 -> U8
+validated x = case x of
+  0 -> 1
+  _ -> x
+
+unchecked: U8 -> U8
+unchecked x = case x of
+  0 -> 1
+  _ -> x
+
+main: Int
+main = if validated 3 == 3 then 0 else 1

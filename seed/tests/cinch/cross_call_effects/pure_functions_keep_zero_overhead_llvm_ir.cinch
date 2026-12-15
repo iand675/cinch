@@ -1,0 +1,14 @@
+import data/result
+import effect/throw
+
+#[inline(never)]
+pure-add: Int -> Int -> Int
+pure-add a b = a * 2 + b
+
+eff-step: Int -> [Throw Int] Int
+eff-step n = if n == 0 then throw 7 else pure-add n 1
+
+main: Int
+main = case catch (\() -> eff-step 20) of
+  Ok v -> v + 1
+  Err e -> e

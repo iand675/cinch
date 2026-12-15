@@ -1,0 +1,3 @@
+
+  proof bad-frob8: (x: Nat) -> (y: Nat) -> 3 * x + 5 * y /= 8
+  bad-frob8 x y = by omega

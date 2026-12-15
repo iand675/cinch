@@ -1,0 +1,3 @@
+
+  proof fuzz-bad: (a: Int) -> (b: Int) -> (a + b) * (a + b) == a * a + b * b
+  fuzz-bad a b = by fuzz

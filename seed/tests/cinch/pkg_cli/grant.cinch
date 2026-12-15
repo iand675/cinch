@@ -1,0 +1,4 @@
+
+[[meta_plugins]]
+module = "cli/meta"
+allow = ["decls", "diagnostics"]

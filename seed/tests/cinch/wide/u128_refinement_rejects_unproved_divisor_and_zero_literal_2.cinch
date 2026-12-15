@@ -1,0 +1,8 @@
+
+import data/wide
+
+bad: U128 -> U128 -> U128
+bad a b = div-u128 a b
+
+main: Int
+main = if eq-u128 (bad 10 2) 5 then 0 else 1

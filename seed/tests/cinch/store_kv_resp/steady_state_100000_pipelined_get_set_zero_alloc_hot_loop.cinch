@@ -1,0 +1,94 @@
+
+import data/bool
+import data/bytes
+import data/machine
+import data/nat
+import data/string
+import engine/types
+import prim/atomic
+import store/kv/resp
+
+copy-str-to-dma: String -> I64 -> [MVar] U32
+copy-str-to-dma s dst =
+  let b = string-to-bytes s in
+  let n = bytes-len b in
+  let _ = copy-bytes-to-dma b 0 dst n in
+  wrapping-i64-to-u32 (nat-to-i64 n)
+
+copy-bytes-to-dma: Bytes -> Nat -> I64 -> Nat -> [MVar] Unit
+copy-bytes-to-dma b i dst n =
+  if i >= n then ()
+  else if i < bytes-len b then
+    let _ = raw-store-u8 (wrapping-add-i64 dst (nat-to-i64 i)) (bytes-get-u8 b i) in
+    copy-bytes-to-dma b (i + 1) dst n
+  else ()
+
+build-pipe16: I64 -> U32 -> U32 -> U32 -> [MVar] U32
+build-pipe16 buf pos i total =
+  if ge-u32 i total then pos
+  else
+    let wire = (if eq-u32 (rem-u32 i 2) 0 then
+        "*3\r\n$3\r\nSET\r\n$8\r\nkey:0001\r\n$8\r\nval:0001\r\n"
+      else
+        "*2\r\n$3\r\nGET\r\n$8\r\nkey:0001\r\n") in
+    let n = copy-str-to-dma wire (wrapping-add-i64 buf (u32-to-i64 pos)) in
+    build-pipe16 buf (wrapping-add-u32 pos n) (wrapping-add-u32 i 1) total
+
+-- Coalesce responses for all `n` parsed commands in the batch directly into `tx`.
+#[no-alloc]
+encode-batch-responses: I64 -> U32 -> U32 -> I64 -> U32 -> U32 -> I64 -> U32 -> [MVar] U32
+encode-batch-responses cmds i n tx tx-pos tx-cap val-addr val-len =
+  if ge-u32 i n then tx-pos
+  else
+    let cv = resp-load-cmd cmds i in
+    let next-pos = (
+      if eq-u8 cv.rc-cmd cmd-set then
+        resp-write-ok tx tx-pos tx-cap
+      else if eq-u8 cv.rc-cmd cmd-get then
+        resp-write-bulk-raw tx tx-pos tx-cap val-addr val-len
+      else
+        resp-write-null-v2 tx tx-pos tx-cap) in
+    encode-batch-responses cmds (wrapping-add-u32 i 1) n tx next-pos tx-cap val-addr val-len
+
+-- 6,250 batches x 16 pipelined GET/SET commands = 100,000 parsed & encoded ops.
+-- 100% #[no-alloc]: MUST execute with 0 heap allocations and 0 atomic RC ops!
+#[no-alloc]
+hot-loop100000: I64 -> U32 -> I64 -> I64 -> I64 -> I64 -> U32 -> U32 -> U32 -> U32 -> [MVar] U32
+hot-loop100000 rx rx-len cmds args tx val-addr val-len batch limit acc-cmds =
+  if ge-u32 batch limit then acc-cmds
+  else
+    let br = resp-extract-pipeline-batch rx 0 rx-len 0 cmds 16 args 64 16 in
+    if ne-u8 br.rb-status resp-ok then 0
+    else if ne-u32 br.rb-parsed-count 16 then 0
+    else if ne-u32 br.rb-bytes-consumed rx-len then 0
+    else
+      let tx-len = encode-batch-responses cmds 0 16 tx 0 4096 val-addr val-len in
+      if gt-u32 tx-len 4096 then 0
+      else if eq-u32 tx-len 0 then 0
+      else hot-loop100000 rx rx-len cmds args tx val-addr val-len (wrapping-add-u32 batch 1) limit (wrapping-add-u32 acc-cmds br.rb-parsed-count)
+
+main: [IO, MVar] Int
+main =
+  let dma = engine-dma-alloc 16384 4096 in
+  if eq-u64 dma 0 then 99
+  else
+    let rx = wrapping-u64-to-i64 dma in
+    let cmds = wrapping-add-i64 rx 4096 in
+    let args = wrapping-add-i64 rx 6144 in
+    let tx = wrapping-add-i64 rx 8192 in
+    let val-addr = wrapping-add-i64 rx 12288 in
+    let val-len = copy-str-to-dma "val:0001" val-addr in
+    let rx-len = build-pipe16 rx 0 0 16 in
+
+    -- Warmup 1 batch before resetting counters
+    let _warm = hot-loop100000 rx rx-len cmds args tx val-addr val-len 0 1 0 in
+
+    let _rst = engine-thread-counters-reset () in
+    let total-cmds = hot-loop100000 rx rx-len cmds args tx val-addr val-len 0 6250 0 in
+    let allocs = engine-thread-alloc-count () in
+    let atomic-rcs = engine-thread-atomic-rc-count () in
+    let _f = engine-dma-free dma 16384 in
+    if ne-u32 total-cmds 100000 then 10
+    else if ne-u64 allocs 0 then 11
+    else if ne-u64 atomic-rcs 0 then 12
+    else 0

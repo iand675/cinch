@@ -1,0 +1,27 @@
+
+import data/wide
+
+#[diverges]
+foreign import ccall "dbl" dbl: I128 -> [Foreign Fix] I128
+#[diverges]
+foreign import ccall "top" top: () -> [Foreign Fix] U128
+#[diverges]
+foreign import ccall "back" back: () -> [Foreign Fix] I64
+
+cinchNeg: I128 -> I128
+cinchNeg x = wrapping-neg-i128 x
+
+cinchHi: U128 -> I64 -> U128
+cinchHi x s = case checked-i64-to-u32 s of
+  Some n -> wrapping-shr-u128 x n
+  None -> 0
+
+foreign export ccall "cinch_neg" cinchNeg: I128 -> I128
+foreign export ccall "cinch_hi" cinchHi: U128 -> I64 -> U128
+
+#[diverges]
+main: [Foreign Fix] Int
+main =
+  if eq-i128 (dbl (-85070591730234615865843651857942052864)) min-bound-i128 then
+    (if eq-u128 (top ()) max-bound-u128 then (if back () == 0 then 0 else 3) else 2)
+  else 1

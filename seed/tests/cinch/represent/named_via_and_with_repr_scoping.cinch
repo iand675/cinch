@@ -1,0 +1,20 @@
+{{BITLIST_DEFS}}
+  named instance Dense: Represent (List Bool) BitList
+    Nil = bit-list-empty
+    Cons b bs = bit-list-cons b bs
+    view xs = case bit-list-uncons xs of
+      StepEmpty -> Nil
+      StepCons b bs -> Cons b bs
+    justify Nil = BitListLaws.empty-uncons
+    justify Cons b bs = BitListLaws.cons-uncons b bs
+    justify view xs = BitListLaws.uncons-reconstruct xs
+    specialize length = bit-list-length justify BitListLaws.length-hom
+
+  make-dense: List Bool via Dense
+  make-dense = with (List Bool via Dense) in Cons True (Cons False (Cons True Nil))
+
+  dense-len: List Bool via Dense -> Int
+  dense-len xs = with (List Bool via Dense) in length xs
+
+  main: Int
+  main = dense-len make-dense

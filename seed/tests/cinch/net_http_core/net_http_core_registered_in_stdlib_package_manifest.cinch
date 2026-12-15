@@ -1,0 +1,15 @@
+
+import data/machine
+import data/option
+import net/http/types
+import net/http/priority
+
+main: [IO, MVar] Int
+main =
+  let st = status-ok () in
+  let p = stream-priority-default () in
+  case prio-sched-new 8 of
+    None -> 1
+    Some sc ->
+      let _ = prio-sched-destroy sc in
+      if eq-u16 st.status-code 200 && eq-u8 p.prio-urgency 3 then 0 else 2

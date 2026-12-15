@@ -1,0 +1,5 @@
+
+  probe: (ordering: Ord Nat) => Nat -> Nat
+  probe d = case comparing (\x -> x) d 0 of
+    GT -> nat-div 10 d
+    _ -> 0

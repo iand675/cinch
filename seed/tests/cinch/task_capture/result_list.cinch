@@ -1,0 +1,8 @@
+
+import effect/concurrent (par-map-scope)
+work: Nat -> [Async r, IO r, Cancel r] Result LoadError (List Nat)
+work count = par-map-scope (tasks count)
+tasks: forall e. Concurrent e => Nat -> List ( [..e] Result LoadError Nat)
+tasks n = if n == 0 then Nil else Cons (Ok n) (tasks (n - 1))
+main: Int
+main = 0

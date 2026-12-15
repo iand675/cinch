@@ -1,0 +1,9 @@
+-- expect: check
+v: refined (0 <= z) Nat
+v = 3
+
+f: (n: Nat) -> refined (out == n) Nat
+f n = n
+
+main: Int
+main = 0

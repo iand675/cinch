@@ -1,0 +1,8 @@
+
+import engine/ring/disruptor
+
+bad-forget-publish: Disruptor -> ClaimToken %1 -> [MVar] Unit
+bad-forget-publish d tok = ()
+
+main: Int
+main = 0

@@ -1,0 +1,7 @@
+
+choose: Bool -> Bool -> Bool -> Bool -> Nat %1 -> Nat
+choose gate a b c value = case (a, b, c) of
+  (True, _, _) | gate -> value
+  (_, True, _) | gate -> value
+  (_, _, True) -> value
+  _ -> value

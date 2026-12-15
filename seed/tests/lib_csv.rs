@@ -56,80 +56,9 @@ const LEX: &str = include_str!("../prelude/text/lex.cinch");
 /// that some error occurred), the header-table observers, and
 /// `parse-or-empty`, which turns the refusal path into the empty
 /// document so a check's failure mode stays a bit rather than a crash.
-const HELPERS: &str = r#"
-  eq-str: String -> String -> Bool
-  eq-str a b = if string-compare a b == 0 then True else False
-
-  eq-fields: List String -> List String -> Bool
-  eq-fields xs ys = case xs of
-    Nil -> case ys of
-      Nil -> True
-      Cons y yr -> False
-    Cons x xr -> case ys of
-      Nil -> False
-      Cons y yr -> if eq-str x y then eq-fields xr yr else False
-
-  eq-rows: List (List String) -> List (List String) -> Bool
-  eq-rows xs ys = case xs of
-    Nil -> case ys of
-      Nil -> True
-      Cons y yr -> False
-    Cons x xr -> case ys of
-      Nil -> False
-      Cons y yr -> if eq-fields x y then eq-rows xr yr else False
-
-  first-row: List (List String) -> List String
-  first-row rows = case rows of
-    Nil -> Nil
-    Cons r rs -> r
-
-  second-row: List (List String) -> List (List String)
-  second-row rows = case rows of
-    Nil -> Nil
-    Cons r rs -> case rs of
-      Nil -> Nil
-      Cons r2 rs2 -> Cons r2 Nil
-
-  row-refusal: Result CsvError (List (List String)) -> Nat
-  row-refusal r = case r of
-    Ok rows -> 0
-    Err e -> case e of
-      CsvUnterminatedQuote s -> 1
-      CsvStrayQuote s -> 2
-      CsvTextAfterQuote s -> 3
-      CsvBareCarriageReturn s -> 4
-      CsvRowArity s expected actual -> 5
-
-  arity-expected: Result CsvError (List String, List (List (String, String))) -> Int
-  arity-expected r = case r of
-    Ok table -> -1
-    Err e -> case e of
-      CsvRowArity s expected actual -> expected
-      CsvUnterminatedQuote s -> -2
-      CsvStrayQuote s -> -2
-      CsvTextAfterQuote s -> -2
-      CsvBareCarriageReturn s -> -2
-
-  headers-of: Result CsvError (List String, List (List (String, String))) -> List String
-  headers-of r = case r of
-    Err e -> Nil
-    Ok pair -> case pair of
-      (hs, rows) -> hs
-
-  keyed-of: Result CsvError (List String, List (List (String, String))) -> List (List (String, String))
-  keyed-of r = case r of
-    Err e -> Nil
-    Ok pair -> case pair of
-      (hs, rows) -> rows
-
-  parse-or-empty: String -> List (List String)
-  parse-or-empty src = case csv-parse src of
-    Ok rows -> rows
-    Err e -> Nil
-
-  no-rows: List (List String)
-  no-rows = Nil
-"#;
+fn helpers_src() -> &'static str {
+    common::cinch_corpus::source("lib_csv", "helpers")
+}
 
 /// Compile and run one project on a thread with a large stack: the
 /// checker recurses over a program's elaborated code, and a program
@@ -172,7 +101,7 @@ fn run_main(name: &str, main_src: &str) -> i32 {
 fn main_module(extra_imports: &str, body: &str) -> String {
     let mut src = String::from("\nimport text/csv\n");
     src.push_str(extra_imports);
-    src.push_str(HELPERS);
+    src.push_str(helpers_src());
     src.push('\n');
     src.push_str(body);
     src.push('\n');
@@ -199,28 +128,7 @@ fn csv_round_trip_and_canonical_form() {
     // document.
     expect_ok(
         "csv-round-trip",
-        r#"
-  doc: List (List String)
-  doc = Cons (Cons "a,b" (Cons "" (Cons "plain" Nil))) (Cons (Cons "quote\"inside" (Cons "line1\nline2" (Cons "cr\rhere" Nil))) Nil)
-
-  reprinted: String
-  reprinted = csv-print doc
-
-  round: List (List String)
-  round = parse-or-empty reprinted
-
-  simple: List (List String)
-  simple = Cons (Cons "a,b" (Cons "plain" (Cons "" Nil))) Nil
-
-  check1: Int
-  check1 = if eq-rows round doc && eq-str (csv-print round) reprinted then 0 else 1
-
-  check2: Int
-  check2 = if eq-str (csv-print simple) "\"a,b\",plain,\n" then 0 else 2
-
-  main: Int
-  main = check1 + check2
-"#,
+        common::cinch_corpus::source("lib_csv", "csv_round_trip_and_canonical_form"),
     );
 }
 
@@ -233,28 +141,7 @@ fn csv_rfc4180_fixture_field_by_field() {
     // of the field.
     expect_ok(
         "csv-fixture",
-        r#"
-  fixture: String
-  fixture = "aaa,bbb,ccc\r\nzzz,yyy,xxx\r\n"
-
-  fixture-doc: List (List String)
-  fixture-doc = Cons (Cons "aaa" (Cons "bbb" (Cons "ccc" Nil))) (Cons (Cons "zzz" (Cons "yyy" (Cons "xxx" Nil))) Nil)
-
-  quoted-fixture: String
-  quoted-fixture = "\"aaa\",\"b\"\"bb\",\"ccc\"\r\n"
-
-  quoted-doc: List (List String)
-  quoted-doc = Cons (Cons "aaa" (Cons "b\"bb" (Cons "ccc" Nil))) Nil
-
-  check1: Int
-  check1 = if eq-rows (parse-or-empty fixture) fixture-doc then 0 else 1
-
-  check2: Int
-  check2 = if eq-rows (parse-or-empty quoted-fixture) quoted-doc then 0 else 2
-
-  main: Int
-  main = check1 + check2
-"#,
+        common::cinch_corpus::source("lib_csv", "csv_rfc4180_fixture_field_by_field"),
     );
 }
 
@@ -271,30 +158,7 @@ fn csv_unterminated_quote_is_the_named_error() {
     expect_ok_with(
         "csv-unterminated",
         "  import text/lex (span-start, span-line, span-col)\n",
-        r#"
-  unterminated-span: String -> (U64, U64, U64)
-  unterminated-span src = case csv-parse src of
-    Ok rows -> (0, 0, 0)
-    Err e -> case e of
-      CsvUnterminatedQuote s -> (span-start s, span-line s, span-col s)
-      CsvStrayQuote s -> (0, 0, 0)
-      CsvTextAfterQuote s -> (0, 0, 0)
-      CsvBareCarriageReturn s -> (0, 0, 0)
-      CsvRowArity s expected actual -> (0, 0, 0)
-
-  span-is: String -> U64 -> U64 -> U64 -> Bool
-  span-is src off line col = case unterminated-span src of
-    (o, l, c) -> o == off && l == line && c == col
-
-  check1: Int
-  check1 = if row-refusal (csv-parse "\"abc") == 1 && row-refusal (csv-parse "\"a,b") == 1 then 0 else 1
-
-  check2: Int
-  check2 = if span-is "\"abc" 0 1 1 && span-is "a,b\n\"abc" 4 2 1 && span-is "\u{e9},\"abc" 3 1 3 then 0 else 2
-
-  main: Int
-  main = check1 + check2
-"#,
+        common::cinch_corpus::source("lib_csv", "csv_unterminated_quote_is_the_named_error"),
     );
 }
 
@@ -308,31 +172,7 @@ fn csv_terminators_and_empty_document() {
     // parses.
     expect_ok(
         "csv-terminators",
-        r#"
-  trailing: List (List String)
-  trailing = parse-or-empty "a,b,c\n"
-
-  blank-rows: List (List String)
-  blank-rows = parse-or-empty "a\n\n"
-
-  bare-row: List (List String)
-  bare-row = parse-or-empty "a"
-
-  empty-doc: List (List String)
-  empty-doc = parse-or-empty ""
-
-  check1: Int
-  check1 = if length trailing == 1 && eq-fields (first-row trailing) (Cons "a" (Cons "b" (Cons "c" Nil))) then 0 else 1
-
-  check2: Int
-  check2 = if length empty-doc == 0 && eq-str (csv-print no-rows) "" then 0 else 2
-
-  check3: Int
-  check3 = if length blank-rows == 2 && eq-rows (second-row blank-rows) (Cons (Cons "" Nil) Nil) && length bare-row == 1 then 0 else 4
-
-  main: Int
-  main = check1 + check2 + check3
-"#,
+        common::cinch_corpus::source("lib_csv", "csv_terminators_and_empty_document"),
     );
 }
 
@@ -345,24 +185,6 @@ fn csv_refusals_and_header_keying() {
     // positive side of keying, where the pairs come out in header order.
     expect_ok(
         "csv-refusals",
-        r#"
-  hdr: Result CsvError (List String, List (List (String, String)))
-  hdr = csv-parse-with-headers "name,qty\nwidget,3\n"
-
-  ragged: Result CsvError (List String, List (List (String, String)))
-  ragged = csv-parse-with-headers "name,qty\nwidget\n"
-
-  keyed-pairs: Bool
-  keyed-pairs = length (headers-of hdr) == 2 && length (keyed-of hdr) == 1
-
-  refusals: Bool
-  refusals = row-refusal (csv-parse "a\"b") == 2 && row-refusal (csv-parse "\"a\"b") == 3 && row-refusal (csv-parse "a\rb") == 4 && arity-expected ragged == 2
-
-  check1: Int
-  check1 = if refusals && keyed-pairs then 0 else 1
-
-  main: Int
-  main = check1
-"#,
+        common::cinch_corpus::source("lib_csv", "csv_refusals_and_header_keying"),
     );
 }

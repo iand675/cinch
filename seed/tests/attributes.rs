@@ -83,42 +83,14 @@ fn iface_of(name: &str, src: &str) -> Iface {
 // ------------------------------------------- the worked example (section 7)
 
 /// The chapter's section 7 worked example, verbatim.
-const WORKED_EXAMPLE: &str = r#"
-
--- Layout: this type is the C ABI of a foreign record.
-#[repr(C)]
-data Header = {
-  #[repr(align(8))] magic: U64,
-  len: U32,
-
+fn worked_example_src() -> &'static str {
+    common::cinch_corpus::source("attributes", "worked_example")
 }
--- Branch weights: hot parse loop, cold error arm.
-classify: U8 -> Nat
-classify b =
-  case b of
-    #[weight(2000)] 0 -> 0
-    #[weight(1)]    _ -> 1
-
--- The wrappers, mixed with a manual weight (complete annotation).
-fastPath: Bool -> Bool -> Nat
-fastPath a b =
-  if #[likely] a
-  then if #[weight(100)] b then 1 else 2
-  else 0
-
--- Inline hint with weights preserved through inlining.
-#[inline]
-saturating: Nat -> Nat
-saturating n =
-  case n of
-    #[cold] 0 -> 0
-    #[weight(2000)] _ -> n
-"#;
 
 #[test]
 fn worked_example_checks_cleanly() {
     let (_program, ifaces, diags) =
-        check_with_diags(WORKED_EXAMPLE).expect("the worked example must check");
+        check_with_diags(worked_example_src()).expect("the worked example must check");
     // The example's `if` annotations are complete: the condition
     // position carries the true branch's weight and completes the pair
     // with the reference base 1 (attribute annotations specification
@@ -146,7 +118,7 @@ fn worked_example_checks_cleanly() {
 #[test]
 fn worked_example_compiles_and_runs() {
     // The same program with an entry point exercising every definition.
-    let src = WORKED_EXAMPLE.replace(
+    let src = worked_example_src().replace(
         "",
         "\nmain: Int\nmain =\n  if classify 0 == 0 then\n    if fastPath True True == 1 then\n      if fastPath True False == 2 then\n        if fastPath False True == 0 then\n          if saturating 0 == 0 then\n            if saturating 5 == 5 then 0 else 6\n          else 5\n        else 4\n      else 3\n    else 2\n  else 1",
     );
@@ -165,21 +137,7 @@ fn worked_example_compiles_and_runs() {
 fn weights_on_case_alternatives() {
     let ir = ir_of(
         "case-weights",
-        r#"
-data T
-  | A: T
-  | B: T
-  | C: T
-
-pick: T -> Nat
-pick t = case t of
-  #[weight(2000)] A -> 0
-  #[weight(100)] B -> 1
-  #[weight(1)] C -> 2
-
-main: Int
-main = if pick A == 0 then 0 else 1
-"#,
+        common::cinch_corpus::source("attributes", "weights_on_case_alternatives"),
     );
     // One weight per successor; the LLVM switch default (case #0) is the
     // covered match's run-out path at weight 0.
@@ -193,20 +151,7 @@ main = if pick A == 0 then 0 else 1
 fn weights_on_function_clauses() {
     let ir = ir_of(
         "clause-weights",
-        r#"
-data T
-  | A: T
-  | B: T
-  | C: T
-
-pick: T -> Nat
-pick #[weight(2000)] A = 0
-pick #[weight(100)] B = 1
-pick #[weight(1)] C = 2
-
-main: Int
-main = if pick A == 0 then 0 else 1
-"#,
+        common::cinch_corpus::source("attributes", "weights_on_function_clauses"),
     );
     assert!(
         ir.contains("!{!\"branch_weights\", i32 0, i32 2000, i32 100, i32 1}"),
@@ -218,16 +163,7 @@ main = if pick A == 0 then 0 else 1
 fn weights_on_guards() {
     let ir = ir_of(
         "guard-weights",
-        r#"
-guardW: Bool -> Nat -> Nat
-guardW b n = case b of
-  #[weight(2000)] True | #[weight(2000)] n == 0 -> 0
-  #[weight(2000)] True -> 2
-  #[weight(1)] False -> 1
-
-main: Int
-main = if guardW True 0 == 0 then 0 else 1
-"#,
+        common::cinch_corpus::source("attributes", "weights_on_guards"),
     );
     // The guard's own decision point: its pass outcome at 2000, the
     // fallthrough completed with the reference base 1 (section 2.1).
@@ -248,24 +184,12 @@ fn weights_on_if_branches_both_spellings() {
     // pair; the branch positions annotate their branch directly.
     let pair = ir_of(
         "if-pair",
-        r#"
-f: Bool -> Nat
-f a = if #[weight(2000)] a then 1 else 2
-
-main: Int
-main = if f True == 1 then 0 else 1
-"#,
+        common::cinch_corpus::source("attributes", "weights_on_if_branches_both_spellings"),
     );
     assert!(pair.contains("!{!\"branch_weights\", i32 2000, i32 1}"));
     let explicit = ir_of(
         "if-explicit",
-        r#"
-f: Bool -> Nat
-f a = if a then #[weight(2000)] 1 else #[weight(1)] 2
-
-main: Int
-main = if f True == 1 then 0 else 1
-"#,
+        common::cinch_corpus::source("attributes", "weights_on_if_branches_both_spellings_2"),
     );
     assert!(explicit.contains("!{!\"branch_weights\", i32 2000, i32 1}"));
 }
@@ -275,42 +199,8 @@ fn wrapper_expansions_match_manual_weights() {
     // `#[likely]`, `#[unlikely]` and `#[cold]` are exactly the manual
     // weights 2000, 1 and 0 (attribute annotations specification
     // section 3): the observable weight behavior is identical.
-    let wrappers = r#"
-data T
-  | A: T
-  | B: T
-  | C: T
-
-f: Bool -> Nat
-f a = if #[likely] a then 1 else 0
-
-g: T -> Nat
-g t = case t of
-  #[cold] A -> 0
-  #[weight(2000)] B -> 1
-  #[unlikely] C -> 2
-
-main: Int
-main = if g A == 0 then 0 else 1
-"#;
-    let manual = r#"
-data T
-  | A: T
-  | B: T
-  | C: T
-
-f: Bool -> Nat
-f a = if #[weight(2000)] a then 1 else 0
-
-g: T -> Nat
-g t = case t of
-  #[weight(0)] A -> 0
-  #[weight(2000)] B -> 1
-  #[weight(1)] C -> 2
-
-main: Int
-main = if g A == 0 then 0 else 1
-"#;
+    let wrappers = common::cinch_corpus::source("attributes", "wrapper_expansions_match_manual_weights");
+    let manual = common::cinch_corpus::source("attributes", "wrapper_expansions_match_manual_weights_2");
     let w = ir_of("wrappers", wrappers);
     let m = ir_of("manual", manual);
     let first_diff = w
@@ -338,20 +228,7 @@ fn marginalization_sums_clause_weights() {
     // clause weights.
     let ir = ir_of(
         "marginal",
-        r#"
-data M
-  | N: M
-  | J: M
-
-f: M -> Bool -> Nat
-f #[weight(100)] N True = 1
-f #[weight(2000)] N False = 2
-f #[weight(50)] J True = 3
-f #[weight(50)] J False = 4
-
-main: Int
-main = if f N True == 1 then 0 else 1
-"#,
+        common::cinch_corpus::source("attributes", "marginalization_sums_clause_weights"),
     );
     assert!(ir.contains("!{!\"branch_weights\", i32 0, i32 2100, i32 100}"), "{ir}");
     assert!(ir.contains("!{!\"branch_weights\", i32 100, i32 2000}"), "{ir}");
@@ -361,19 +238,7 @@ main = if f N True == 1 then 0 else 1
 #[test]
 fn partial_annotation_drops_all_weights_and_reports() {
     let (program, _ifaces, diags) = check_with_diags(
-        r#"
-data T
-  | A: T
-  | B: T
-
-partial: T -> Nat
-partial t = case t of
-  #[weight(5)] A -> 0
-  B -> 1
-
-main: Int
-main = if partial A == 0 then 0 else 1
-"#,
+        common::cinch_corpus::source("attributes", "partial_annotation_drops_all_weights_and_reports"),
     )
     .expect("partial annotation is not an error");
     let reported: Vec<&Diagnostic> = diags
@@ -396,13 +261,7 @@ main = if partial A == 0 then 0 else 1
 #[test]
 fn partial_if_annotation_drops_and_reports() {
     let (_program, _ifaces, diags) = check_with_diags(
-        r#"
-f: Bool -> Nat
-f a = if a then #[weight(5)] 1 else 2
-
-main: Int
-main = if f True == 1 then 0 else 1
-"#,
+        common::cinch_corpus::source("attributes", "partial_if_annotation_drops_and_reports"),
     )
     .expect("partial annotation is not an error");
     assert!(
@@ -416,19 +275,7 @@ fn incoherent_weights_fire_informationally_on_wildcard_inflation() {
     // The wildcard clause is reachable through both constructors, so its
     // weight is counted at more than one path (section 2.3).
     let (program, _ifaces, diags) = check_with_diags(
-        r#"
-data T
-  | A: T
-  | B: T
-
-f: T -> Bool -> Nat
-f #[weight(10)] _ True = 1
-f #[weight(5)] A False = 2
-f #[weight(5)] B False = 3
-
-main: Int
-main = if f A True == 1 then 0 else 1
-"#,
+        common::cinch_corpus::source("attributes", "incoherent_weights_fire_informationally_on_wildcard_inflation"),
     )
     .expect("inflation is not an error");
     let reported: Vec<&Diagnostic> = diags
@@ -446,36 +293,17 @@ main = if f A True == 1 then 0 else 1
 fn two_same_name_attributes_are_rejected() {
     expect_err(
         "dup-inline",
-        r#"
-#[inline]
-#[inline]
-f: Nat -> Nat
-f x = x
-"#,
+        common::cinch_corpus::source("attributes", "two_same_name_attributes_are_rejected"),
         "two `inline` attributes",
     );
     expect_err(
         "dup-weight",
-        r#"
-data T
-  | A: T
-  | B: T
-
-f: T -> Nat
-f t = case t of
-  #[weight(1)] #[weight(2)] A -> 0
-  #[weight(1)] B -> 1
-"#,
+        common::cinch_corpus::source("attributes", "two_same_name_attributes_are_rejected_2"),
         "two `weight` attributes",
     );
     expect_err(
         "dup-meta",
-        r#"
-#[meta(a = 1)]
-#[meta(b = 2)]
-f: Nat -> Nat
-f x = x
-"#,
+        common::cinch_corpus::source("attributes", "two_same_name_attributes_are_rejected_3"),
         "two `meta` attributes",
     );
 }
@@ -484,39 +312,17 @@ f x = x
 fn weight_argument_grammar() {
     expect_err(
         "weight-range",
-        r#"
-data T
-  | A: T
-  | B: T
-
-f: T -> Nat
-f t = case t of
-  #[weight(4294967296)] A -> 0
-  #[weight(1)] B -> 1
-"#,
+        common::cinch_corpus::source("attributes", "weight_argument_grammar"),
         "32 bits",
     );
     expect_err(
         "weight-not-a-literal",
-        r#"
-data T
-  | A: T
-  | B: T
-
-f: T -> Nat
-f t = case t of
-  #[weight(x)] A -> 0
-  #[weight(1)] B -> 1
-"#,
+        common::cinch_corpus::source("attributes", "weight_argument_grammar_2"),
         "non-negative integer literal",
     );
     expect_err(
         "weight-placement",
-        r#"
-#[weight(1)]
-f: Nat -> Nat
-f x = x
-"#,
+        common::cinch_corpus::source("attributes", "weight_argument_grammar_3"),
         "between the name and its patterns",
     );
 }
@@ -556,18 +362,7 @@ fn escaped_llvm_symbol(name: &str) -> String {
 /// An opaque foreign implementation may call back through the current unit.
 #[test]
 fn opaque_callbacks_prevent_norecurse_on_direct_and_transitive_callers() {
-    let ir = ir_of("opaque-reentry", r#"-- | Keep reentry possible across an opaque foreign boundary.
-import data/machine
--- | The foreign implementation may call an exported entry before returning.
-foreign import ccall "opaque_reentry" callback: forall r. I64 -> [IO r] I64
--- | Preserve a direct caller independently of source inlining heuristics.
-#[noinline]
-forward: forall r. I64 -> [IO r] I64
-forward value = callback value
--- | An ordinary caller inherits the same possible callback path.
-main: [IO r] Int
-main = let observed = forward 0 in 0
-"#);
+    let ir = ir_of("opaque-reentry", common::cinch_corpus::source("attributes", "opaque_callbacks_prevent_norecurse_on_direct_and_transitive_callers"));
     // The bootstrap frontend calls the foreign declaration directly. In that
     // form the reentry contract belongs to the external symbol itself.
     if ir.contains("@\"Main.callback\"(") {
@@ -590,30 +385,7 @@ main = let observed = forward 0 in 0
 fn inline_hints_reach_llvm() {
     let ir = ir_of(
         "inline-hints",
-        r#"
-#[inline]
-a: Nat -> Nat
-a x = x
-
-#[inline(always)]
-b: Nat -> Nat
-b x = x
-
-#[noinline]
-c: Nat -> Nat
-c x = x
-
-#[inline(never)]
-d: Nat -> Nat
-d x = x
-
-#[cold]
-e: Nat -> Nat
-e x = x
-
-main: Int
-main = if a (b (c (d (e 1)))) == 1 then 0 else 1
-"#,
+        common::cinch_corpus::source("attributes", "inline_hints_reach_llvm"),
     );
     assert!(definition_attributes(&ir, "Main.a").contains("inlinehint"), "{ir}");
     assert!(definition_attributes(&ir, "Main.b").contains("alwaysinline"), "{ir}");
@@ -627,10 +399,7 @@ main = if a (b (c (d (e 1)))) == 1 then 0 else 1
 /// unrelated allocating operations retain the ordinary inlining policy.
 #[test]
 fn tagged_primitive_wrappers_expose_their_fast_paths() {
-    let ir = ir_of("tagged-primitive-inline", r#"
-main: Int
-main = if nat-from-i64 0 + 1 == 1 then 0 else 1
-"#);
+    let ir = ir_of("tagged-primitive-inline", common::cinch_corpus::source("attributes", "tagged_primitive_wrappers_expose_their_fast_paths"));
     // Under separate compilation the client calls the object's exported
     // addition method, which in turn calls the tagged primitive wrapper.
     let ir = if common::external_frontend::configured().unwrap().is_some() {
@@ -677,17 +446,7 @@ fn inline_never_keeps_the_call_through_the_optimizer() {
     // neither driving's unfold nor the simplifier's inliner may copy the
     // body, so the call survives the full default pipeline. A small, pure,
     // single-site callee is exactly what both would otherwise inline.
-    let src = r#"
-#[inline(never)]
-kept: Nat -> Nat
-kept x = x + 1
-
-copied: Nat -> Nat
-copied x = x + 1
-
-main: Int
-main = if kept 1 == 2 && copied 1 == 2 then 0 else 1
-"#;
+    let src = common::cinch_corpus::source("attributes", "inline_never_keeps_the_call_through_the_optimizer");
     let program = cinch::driver::check_sources(src, "<test>").expect("check");
     let (optimized, _) = cinch::specialize::optimize(&program, &cinch::core::TargetProfile::native()).expect("optimize");
     let ir = cinch::codegen::emit(&optimized).expect("emit");
@@ -704,21 +463,12 @@ main = if kept 1 == 2 && copied 1 == 2 then 0 else 1
 fn noinline_and_inline_never_together_are_a_duplicate() {
     expect_err(
         "noinline-plus-never",
-        r#"
-#[noinline]
-#[inline(never)]
-f: Nat -> Nat
-f x = x
-"#,
+        common::cinch_corpus::source("attributes", "noinline_and_inline_never_together_are_a_duplicate"),
         "one inline hint",
     );
     expect_err(
         "noinline-args",
-        r#"
-#[noinline(always)]
-f: Nat -> Nat
-f x = x
-"#,
+        common::cinch_corpus::source("attributes", "noinline_and_inline_never_together_are_a_duplicate_2"),
         "takes no arguments",
     );
 }
@@ -727,16 +477,7 @@ f x = x
 fn inline_hint_placement_is_checked() {
     expect_err(
         "inline-on-alt",
-        r#"
-data T
-  | A: T
-  | B: T
-
-f: T -> Nat
-f t = case t of
-  #[inline] A -> 0
-  B -> 1
-"#,
+        common::cinch_corpus::source("attributes", "inline_hint_placement_is_checked"),
         "function declaration",
     );
 }
@@ -747,22 +488,12 @@ f t = case t of
 fn repr_align_only_raises() {
     expect_err(
         "align-below-natural-field",
-        r#"
-#[repr(C)]
-data R = {
-  #[repr(align(4))] x: U64,
-}
-"#,
+        common::cinch_corpus::source("attributes", "repr_align_only_raises"),
         "only raises",
     );
     expect_err(
         "align-below-natural-type",
-        r#"
-#[repr(C, align(4))]
-data R = {
-  x: U64,
-}
-"#,
+        common::cinch_corpus::source("attributes", "repr_align_only_raises_2"),
         "only raises",
     );
 }
@@ -773,64 +504,18 @@ data R = {
 fn packed_field_borrow_is_rejected_and_copy_works() {
     expect_err(
         "packed-borrow",
-        r#"
-#[repr(packed)]
-data R = {
-  a: U8,
-  b: U32,
-
-}
--- | Consume a scalar reference within the caller's scope.
-useRef: forall region. Ref region U32 -> U32
-useRef value = copyOut value
-
--- | Attempt a locally scoped borrow of the packed field.
-borrowB: R -> U32
-borrowB r = useRef (borrow r.b)
-
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("attributes", "packed_field_borrow_is_rejected_and_copy_works"),
         "cannot be borrowed",
     );
     expect_err(
         "packed-mut-borrow",
-        r#"
-#[repr(packed)]
-data R = {
-  a: U8,
-  b: U32,
-
-}
--- | Consume a scalar mutable reference within the caller's scope.
-useMut: forall region. Mut region U32 -> U32
-useMut value = copyOut value
-
--- | Attempt a locally scoped mutable borrow of the packed field.
-mutBorrowB: R -> U32
-mutBorrowB r = useMut (mutBorrow r.b)
-
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("attributes", "packed_field_borrow_is_rejected_and_copy_works_2"),
         "cannot be borrowed",
     );
     // A plain copy of the same misaligned field works and runs.
     expect_ok(
         "packed-copy",
-        r#"
-#[repr(packed)]
-data R = {
-  a: U8,
-  b: U32,
-
-}
-copyB: R -> U32
-copyB r = r.b
-
-main: Int
-main = if copyB (R { a = 1, b = 7 }) == 7 then 0 else 1
-"#,
+        common::cinch_corpus::source("attributes", "packed_field_borrow_is_rejected_and_copy_works_3"),
         0,
     );
 }
@@ -839,18 +524,7 @@ main = if copyB (R { a = 1, b = 7 }) == 7 then 0 else 1
 fn repr_transparent_round_trips_layout() {
     let iface = iface_of(
         "transparent",
-        r#"
-#[repr(transparent)]
-data W = {
-  x: U32,
-
-}
-wrap: U32 -> W
-wrap n = W { x = n }
-
-unwrap: W -> U32
-unwrap w = w.x
-"#,
+        common::cinch_corpus::source("attributes", "repr_transparent_round_trips_layout"),
     );
     let w = iface
         .layouts
@@ -867,36 +541,7 @@ unwrap w = w.x
     // Taking the wrapper apart is layout-preserving at run time.
     expect_ok(
         "transparent-round-trip",
-        r#"
-#[repr(transparent)]
-data W = {
-  x: U32,
-
-}
-#[repr(transparent)]
-data Signed
-  | Signed: I16 -> Signed
-
-#[repr(transparent)]
-data Empty
-  | Empty: Unit -> Empty
-
-signed-value: Signed -> I16
-signed-value (Signed n) = n
-
-empty-value: Empty -> Bool
-empty-value (Empty ()) = True
-
-wrap: U32 -> W
-wrap n = W { x = n }
-
-unwrap: W -> U32
-unwrap w = w.x
-
-main: Int
-main = if unwrap (wrap 4294967295) == 4294967295
-  && signed-value (Signed (-317)) == -317 && empty-value (Empty ()) then 0 else 1
-"#,
+        common::cinch_corpus::source("attributes", "repr_transparent_round_trips_layout_2"),
         0,
     );
 }
@@ -905,14 +550,7 @@ main = if unwrap (wrap 4294967295) == 4294967295
 fn repr_layout_facts_recorded_in_the_abi_table() {
     let iface = iface_of(
         "abi-table",
-        r#"
-#[repr(C, packed(2))]
-data P = {
-  a: U8,
-  b: U32,
-  c: U16,
-}
-"#,
+        common::cinch_corpus::source("attributes", "repr_layout_facts_recorded_in_the_abi_table"),
     );
     let p = iface
         .layouts
@@ -940,61 +578,32 @@ data P = {
 fn repr_combination_rules() {
     expect_err(
         "transparent-exclusive",
-        r#"
-#[repr(transparent, C)]
-data W = {
-  x: U32,
-}
-"#,
+        common::cinch_corpus::source("attributes", "repr_combination_rules"),
         "combines with no other representation",
     );
     expect_err(
         "packed-align-conflict",
-        r#"
-#[repr(C, packed, align(8))]
-data R = {
-  x: U32,
-}
-"#,
+        common::cinch_corpus::source("attributes", "repr_combination_rules_2"),
         "conflict",
     );
     expect_err(
         "align-not-power-of-two",
-        r#"
-#[repr(C, align(3))]
-data R = {
-  x: U32,
-}
-"#,
+        common::cinch_corpus::source("attributes", "repr_combination_rules_3"),
         "power of two",
     );
     expect_err(
         "repr-on-multi-constructor-data",
-        r#"
-#[repr(C)]
-data T
-  | A: T
-  | B: T
-"#,
+        common::cinch_corpus::source("attributes", "repr_combination_rules_4"),
         "multi-constructor",
     );
     expect_err(
         "field-repr-needs-repr-c",
-        r#"
-data R = {
-  #[repr(align(8))] x: U32,
-}
-"#,
+        common::cinch_corpus::source("attributes", "repr_combination_rules_5"),
         "`repr(C)` record",
     );
     expect_err(
         "repr-unknown-item",
-        r#"
-#[repr(sizzle)]
-data R = {
-  x: U32,
-}
-"#,
+        common::cinch_corpus::source("attributes", "repr_combination_rules_6"),
         "not a representation",
     );
 }
@@ -1005,38 +614,19 @@ data R = {
 fn repr_change_changes_the_interface_hash() {
     let c = iface_of(
         "repr-c",
-        r#"
-#[repr(C)]
-data R = {
-  x: U32,
-}
-"#,
+        common::cinch_corpus::source("attributes", "repr_change_changes_the_interface_hash"),
     );
     let transparent = iface_of(
         "repr-transparent",
-        r#"
-#[repr(transparent)]
-data R = {
-  x: U32,
-}
-"#,
+        common::cinch_corpus::source("attributes", "repr_change_changes_the_interface_hash_2"),
     );
     let plain = iface_of(
         "repr-none",
-        r#"
-data R = {
-  x: U32,
-}
-"#,
+        common::cinch_corpus::source("attributes", "repr_change_changes_the_interface_hash_3"),
     );
     let aligned = iface_of(
         "repr-aligned",
-        r#"
-#[repr(C, align(16))]
-data R = {
-  x: U32,
-}
-"#,
+        common::cinch_corpus::source("attributes", "repr_change_changes_the_interface_hash_4"),
     );
     // A representation attribute is semantic: it is in the contract
     // projection, so every change rechecks dependents.
@@ -1052,45 +642,23 @@ data R = {
 fn hints_never_change_the_interface_hash() {
     let plain = iface_of(
         "hints-plain",
-        r#"
-f: Bool -> Nat
-f True = 1
-f False = 0
-"#,
+        common::cinch_corpus::source("attributes", "hints_never_change_the_interface_hash"),
     );
     let weighted = iface_of(
         "hints-weighted",
-        r#"
-f: Bool -> Nat
-f #[weight(2000)] True = 1
-f #[weight(1)] False = 0
-"#,
+        common::cinch_corpus::source("attributes", "hints_never_change_the_interface_hash_2"),
     );
     let reweighted = iface_of(
         "hints-reweighted",
-        r#"
-f: Bool -> Nat
-f #[cold] True = 1
-f #[likely] False = 0
-"#,
+        common::cinch_corpus::source("attributes", "hints_never_change_the_interface_hash_3"),
     );
     let inlined = iface_of(
         "hints-inlined",
-        r#"
-#[inline(always)]
-f: Bool -> Nat
-f True = 1
-f False = 0
-"#,
+        common::cinch_corpus::source("attributes", "hints_never_change_the_interface_hash_4"),
     );
     let noinlined = iface_of(
         "hints-noinlined",
-        r#"
-#[noinline]
-f: Bool -> Nat
-f True = 1
-f False = 0
-"#,
+        common::cinch_corpus::source("attributes", "hints_never_change_the_interface_hash_5"),
     );
     // Hint attributes are erasable: they never enter the contract
     // projection (attribute annotations specification section 1.3).
@@ -1106,66 +674,19 @@ fn hints_do_not_change_type_checking_outcomes() {
     // The same program with and without hints produces the same values.
     expect_ok(
         "hints-semantics-plain",
-        r#"
-f: Bool -> Nat
-f True = 1
-f False = 0
-
-main: Int
-main = if f True == 1 then 0 else 1
-"#,
+        common::cinch_corpus::source("attributes", "hints_do_not_change_type_checking_outcomes"),
         0,
     );
     expect_ok(
         "hints-semantics-hinted",
-        r#"
-#[inline(always)]
-f: Bool -> Nat
-f #[likely] True = 1
-f #[unlikely] False = 0
-
-main: Int
-main = if f True == 1 then 0 else 1
-"#,
+        common::cinch_corpus::source("attributes", "hints_do_not_change_type_checking_outcomes_2"),
         0,
     );
 }
 
 #[test]
 fn repr_unboxed_round_trip() {
-    let source = r#"
-#[repr(unboxed)]
-data Number
-  | Wrap: Int -> Number
-
-#[repr(unboxed)]
-data Flag = {
-  value: Bool,
-
-}
-#[repr(unboxed)]
-data Label
-  | Named: Number -> Label
-
-data Entry = {
-  number: Label,
-  flag: Flag,
-
-}
-unwrap: Number -> Int
-unwrap (Wrap x) = x
-
-apply: (Int -> Number) -> Int -> Number
-apply f x = f x
-
-#[noinline]
-inspect: Entry -> Int
-inspect e = case e.number of
-  Named n -> if e.flag.value then unwrap n else 0
-
-main: Int
-main = inspect (Entry { number = Named (apply Wrap 37), flag = Flag { value = True } })
-"#;
+    let source = common::cinch_corpus::source("attributes", "repr_unboxed_round_trip");
     let (program, _, _) = check_with_diags(source).unwrap();
     for name in ["Main.Wrap", "Main.Flag"] {
         let unit = program.fns.iter().find(|unit| unit.id.0 == name).unwrap();
@@ -1188,31 +709,7 @@ fn repr_unboxed_requires_one_runtime_field() {
 
 #[test]
 fn unpack_record_fields_preserve_construction_projection_and_patterns() {
-    let src = r#"
-data Pair a
-  | MkPair: a -> a -> Pair a
-
-data Entry = {
-  key: Int,
-  #[unpack] pair: Pair Int,
-  #[nounpack] other: Pair Int,
-
-}
-#[noinline]
-project: Entry -> Pair Int
-project e = e.pair
-
-#[noinline]
-sumEntry: Entry -> Int
-sumEntry (Entry k (MkPair a b) (MkPair c d)) = k + a + b + c + d
-
-sumPair: Pair Int -> Int
-sumPair (MkPair a b) = a + b
-
-main: Int
-main = let e = Entry { key = 1, pair = MkPair 2 4, other = MkPair 8 16 }
-       in sumEntry e + sumPair (project e)
-"#;
+    let src = common::cinch_corpus::source("attributes", "unpack_record_fields_preserve_construction_projection_and_patterns");
     let layout = iface_of("unpack", src).layouts.into_iter().find(|l| l.name == "Entry").unwrap();
     assert_eq!(layout.repr, "unpack(pair)");
     assert_eq!(layout.size, 32);
@@ -1222,23 +719,7 @@ main = let e = Entry { key = 1, pair = MkPair 2 4, other = MkPair 8 16 }
 
 #[test]
 fn unpack_rejects_sum_and_recursive_layouts() {
-    expect_err("open product", r#"
-open data Box (scope = world) | MkBox Int Bool
-data Row = {
-  #[unpack] payload: Box,
-}
-"#, "cannot unpack open type");
-    expect_err("sum field", r#"
-data Choice
-  | One: Int -> Choice
-  | Two: Bool -> Choice
-data Row = {
-  #[unpack] choice: Choice,
-}
-"#, "single-constructor native product");
-    expect_err("recursive field", r#"
-data Row = {
-  #[unpack] next: Row,
-}
-"#, "single-constructor native product");
+    expect_err("open product", common::cinch_corpus::source("attributes", "unpack_rejects_sum_and_recursive_layouts"), "cannot unpack open type");
+    expect_err("sum field", common::cinch_corpus::source("attributes", "unpack_rejects_sum_and_recursive_layouts_2"), "single-constructor native product");
+    expect_err("recursive field", common::cinch_corpus::source("attributes", "unpack_rejects_sum_and_recursive_layouts_3"), "single-constructor native product");
 }

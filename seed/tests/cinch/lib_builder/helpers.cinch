@@ -1,0 +1,125 @@
+  u64-of-nat: Nat -> U64
+  u64-of-nat n = case checked-nat-to-i64 n of
+    Some i -> if 0 <= i then wrapping-i64-to-u64 i else 0
+    None -> 18446744073709551615
+
+  same-str: String -> String -> Bool
+  same-str a b = string-compare a b == 0
+
+  -- One non-ASCII scalar (U+4E2D) through Data.Char, never a literal, so the
+  -- non-ASCII coverage rides on the tested conversion the spec names.
+  non-ascii-char: String
+  non-ascii-char = case char-from-code 20013 of
+    Some c -> char-string c
+    None -> ""
+
+  -- The pieces of the large document, one per index 1..k, cycling a shape per
+  -- index modulo 7: an EMPTY piece, an embedded newline, a large Nat, a
+  -- negative large Int, a non-ASCII scalar, a tab-and-number line, and a short
+  -- non-ASCII run. Every piece is a `String`; the cycle is deterministic.
+  piece-at: Nat -> String
+  piece-at k =
+    let m = nat-rem k 7 in
+    if m == 0 then ""
+    else if m == 1 then "alpha\n"
+    else if m == 2 then string-concat "n=" (nat-to-string (k * 1000000000000))
+    else if m == 3 then string-concat "i=" (int-to-string (int-neg (nat-to-int (k * 9000000000))))
+    else if m == 4 then non-ascii-char
+    else if m == 5 then string-concat "\t" (string-concat (nat-to-string k) "\n")
+    else string-repeat 3 "\u{e9}"
+
+  pieces-from: Nat -> List String -> List String
+  pieces-from k acc = case k == 0 of
+    True -> acc
+    False -> pieces-from (k - 1) (Cons (piece-at k) acc)
+
+  count-empty: List String -> Nat
+  count-empty xs = case xs of
+    Nil -> 0
+    Cons s rest -> if same-str s "" then 1 + count-empty rest else count-empty rest
+
+  -- Fold a piece list into the builder, one append per piece (append order is
+  -- document order: the flatten lays the spine out in append order).
+  build-all: List String -> Builder -> Builder
+  build-all xs b = case xs of
+    Nil -> b
+    Cons s rest -> build-all rest (builder-add-string s b)
+
+  pieces-big: List String
+  pieces-big = pieces-from 400 Nil
+
+  big-builder: Builder
+  big-builder = build-all pieces-big builder-new
+
+  -- How many times byte `v` occurs in a string, by a TAIL scan over the bytes
+  -- (never a materialized `List Char` or a per-index scalar scan: both would
+  -- recurse or rescan on the scale document). O(n).
+  count-byte-from: Nat -> Bytes -> Nat -> Nat -> Nat
+  count-byte-from v b i n =
+    if i < bytes-len b then
+      (if bytes-get b i == v then count-byte-from v b (i + 1) (n + 1) else count-byte-from v b (i + 1) n)
+    else n
+
+  count-byte: Nat -> Bytes -> Nat
+  count-byte v b = count-byte-from v b 0 0
+
+  -- The LF count of a string (byte 10 never occurs inside a multi-byte scalar).
+  newline-count: String -> Nat
+  newline-count s = count-byte 10 (string-to-bytes s)
+
+  -- The first `n` scalars of `a` and `b` agree.
+  char-eq-at: String -> String -> Nat -> Bool
+  char-eq-at a b i = case string-char-at a i of
+    None -> False
+    Some c -> case string-char-at b i of
+      None -> False
+      Some d -> eq-char c d
+
+  prefix-eq-from: String -> String -> Nat -> Nat -> Bool
+  prefix-eq-from a b i n = case i == n of
+    True -> True
+    False -> if char-eq-at a b i then prefix-eq-from a b (i + 1) n else False
+
+  prefix-eq: String -> String -> Nat -> Bool
+  prefix-eq a b n = prefix-eq-from a b 0 n
+
+  -- The scale document: 3000 lines `line-<k>\n` appended in ascending order
+  -- (line 1 first), one append per line.
+  line-text: Nat -> String
+  line-text k = string-concat "line-" (nat-to-string k)
+
+  line-size: Nat -> Nat
+  line-size k = 5 + nat-digit-count k + 1
+
+  scale-into: Nat -> Nat -> Builder -> Builder
+  scale-into k n b = case k > n of
+    True -> b
+    False -> scale-into (k + 1) n (builder-add-line (line-text k) b)
+
+  scale-total: Nat -> Nat
+  scale-total k = case k == 0 of
+    True -> 0
+    False -> line-size k + scale-total (k - 1)
+
+  scale-builder: Builder
+  scale-builder = scale-into 1 3000 builder-new
+
+  -- The LLVM-shaped emission: a header line, N define-ish functions each built
+  -- from several pieces with `builder-add-line` for the newlines, a trailing
+  -- newline from the last line.
+  add-define: Nat -> Builder -> Builder
+  add-define k b =
+    let b1 = builder-add-line (string-concat "define i32 @f" (string-concat (nat-to-string k) "() {")) b in
+    let b2 = builder-add-line (string-concat "  ret i32 " (nat-to-string k)) b1 in
+    builder-add-line "}" b2
+
+  add-defines: Nat -> Nat -> Builder -> Builder
+  add-defines k n b = case k > n of
+    True -> b
+    False -> add-defines (k + 1) n (add-define k b)
+
+  llvm-module: Nat -> Builder -> Builder
+  llvm-module n b = add-defines 1 n (builder-add-line "; ModuleID = 'm'" b)
+
+  llvm-expected: String
+  llvm-expected = "; ModuleID = 'm'\ndefine i32 @f1() {\n  ret i32 1\n}\ndefine i32 @f2() {\n  ret i32 2\n}\n"

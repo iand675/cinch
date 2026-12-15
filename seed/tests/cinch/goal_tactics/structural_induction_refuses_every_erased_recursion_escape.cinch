@@ -1,0 +1,5 @@
+
+  proof first: (xs: List Bytes) -> Eq xs xs
+  first xs = by simp [second xs]
+  proof second: (xs: List Bytes) -> Eq xs xs
+  second xs = by simp [first xs]

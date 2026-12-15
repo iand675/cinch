@@ -1,0 +1,29 @@
+
+step3: Nat -> Step Nat Nat
+step3 k = case k of
+  0 -> Yield 3 1
+  1 -> Yield 5 2
+  _ -> Done
+
+srcP: Producer Nat Nat
+srcP = Producer step3 0
+
+addOne: Nat -> Nat
+addOne x = nat-add x 1
+
+timesTen: Nat -> Nat
+timesTen x = nat-mul x 10
+
+addHundred: Nat -> Nat
+addHundred x = nat-add x 100
+
+#[inline(never)]
+pipe: Producer Nat Nat
+pipe = prod-map addHundred (prod-map timesTen (prod-map addOne srcP))
+
+main: Int
+-- (3+1)*10+100 + (5+1)*10+100 = 300; addOne alone gives 10, without
+-- the head 100, without addOne 280
+main =
+  let t = prod-fold 0 nat-add pipe in
+  if t == 300 then 0 else if t == 10 then 3 else if t == 100 then 4 else if t == 280 then 5 else 1

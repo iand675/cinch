@@ -1,0 +1,4 @@
+cycle: (value: Nat) -> Eq value 0
+cycle value = let same = value in cycle same
+main: Int
+main = 42

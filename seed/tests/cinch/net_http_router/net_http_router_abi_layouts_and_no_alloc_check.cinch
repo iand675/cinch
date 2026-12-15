@@ -1,0 +1,20 @@
+
+import data/machine
+import engine/types
+import net/http/router
+
+#[no-alloc]
+#[inline(never)]
+id-param: ParamSpan -> ParamSpan
+id-param p = p
+
+#[no-alloc]
+#[inline(never)]
+id-match: RouteMatch -> RouteMatch
+id-match m = m
+
+main: Int
+main =
+  let p = id-param (param-span-make 4 12) in
+  let m = id-match (route-match-none ()) in
+  if eq-u32 p.param-len 12 && eq-u8 m.match-kind route-not-found then 0 else 1

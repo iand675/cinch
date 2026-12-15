@@ -1,0 +1,9 @@
+import data/core (Result, Err, Ok)
+#[diverges]
+bad: forall r. [Async r, Cancel r] Result Int Bytes
+foreign import ccall "cinch.runtime.bytesNew" allocate: Nat -> Bytes
+bad = let buffer = allocate 1 in withScope $ \s -> do
+  h <- spawn s (\() -> Ok buffer)
+  joinAllOrCancel s h
+main: Int
+main = 0

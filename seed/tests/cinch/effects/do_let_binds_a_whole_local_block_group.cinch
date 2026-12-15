@@ -1,0 +1,7 @@
+
+main: Int
+main = do
+  let x = 3
+      y = x + 4
+  z <- pure y
+  pure z

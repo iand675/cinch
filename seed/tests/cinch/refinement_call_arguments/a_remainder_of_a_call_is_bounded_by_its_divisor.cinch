@@ -1,0 +1,23 @@
+import data/bytes
+import data/nat
+import data/core
+
+data Instr
+  | IChar: Nat -> Instr
+  | IAny: Instr
+
+encode-from: (pc: Nat) -> List Instr -> { out: Bytes | 16 * pc <= bytes-len out }
+encode-from pc instrs = case instrs of
+  Nil -> bytes-new (16 * pc)
+  Cons i rest ->
+    let out = encode-from (pc + 1) rest in
+    let u = bytes-set out (16 * pc) (nat-rem (instr-op i) 256) in
+    out
+
+instr-op: Instr -> Nat
+instr-op i = case i of
+  IChar _ -> 3
+  IAny -> 5
+
+main: Int
+main = 0

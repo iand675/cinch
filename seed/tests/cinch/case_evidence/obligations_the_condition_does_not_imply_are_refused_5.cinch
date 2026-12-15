@@ -1,0 +1,5 @@
+
+  pick: Nat -> Nat -> Nat
+  pick a b = case decide (a < b) of
+    Yes h -> below b a
+    No _ -> 0

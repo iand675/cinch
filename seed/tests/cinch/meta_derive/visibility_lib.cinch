@@ -1,0 +1,45 @@
+import meta/compiler (local, package, world)
+
+export Describe, describe, Pub, Abs, Rec, lib-pub
+
+signature Describe a
+  describe: a -> Int
+
+data Pub
+  | Pub
+
+data Abs
+  | MkAbs Int
+
+data Rec = { ra: Int, rb: Int }
+
+data Hidden = { sa: Int }
+
+lib-pub: Int
+lib-pub = 1
+
+lib-priv: Int
+lib-priv = 2
+
+instance Describe Hidden
+  describe _ = 3
+
+named instance Twin: Describe Pub
+  describe _ = 1
+
+meta table LibSees = { what: String, sym: Symbol, exported: Bool }
+
+meta rule lib-types = do
+  t <- package/meta/types
+  guard (t.name == "Hidden" || t.name == "Pub")
+  insert LibSees { what = "type", sym = t.symbol, exported = t.is_exported }
+
+meta rule lib-fields = do
+  f <- package/meta/fields
+  guard (f.owner == 'Lib/Hidden)
+  insert LibSees { what = f.name, sym = f.owner, exported = False }
+
+meta rule lib-fns = do
+  f <- package/meta/functions
+  guard (f.name == "lib-priv")
+  insert LibSees { what = "fn", sym = f.symbol, exported = f.is_exported }

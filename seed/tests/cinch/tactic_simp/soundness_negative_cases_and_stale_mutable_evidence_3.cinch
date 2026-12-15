@@ -1,0 +1,3 @@
+
+  proof bad: (a: Nat) -> (b: Nat) -> (h: a <= b) -> a < b
+  bad a b h = by simp

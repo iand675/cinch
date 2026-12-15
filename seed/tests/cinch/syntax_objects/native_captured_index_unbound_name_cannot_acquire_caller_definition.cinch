@@ -1,0 +1,14 @@
+module Library
+  export outer
+  data Tagged (n: Nat)
+    | Tag: Int -> Tagged n
+  macro inner: Syntax -> Code Int
+  macro inner arg = [| $(arg) |]
+  macro outer: Syntax -> Code Int
+  macro outer ignored = inner!((case (Tag 42: Tagged missing) of { Tag value -> value }))
+module main
+  import Library (outer)
+  missing: Nat
+  missing = 40
+  main: Int
+  main = outer!(0)

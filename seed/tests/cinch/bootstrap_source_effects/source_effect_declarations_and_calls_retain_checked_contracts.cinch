@@ -1,0 +1,5 @@
+effect Marker
+    marker: [Marker] Unit
+  foreign import ccall "fix_block_inc" blockingInc: I64 -> [IO, Blocking] I64
+  work: I64 -> [IO] I64
+  work value = blockingInc value

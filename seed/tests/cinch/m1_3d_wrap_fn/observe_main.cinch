@@ -1,0 +1,29 @@
+
+foreign import ccall "wrap_probe_enter" probe-enter: Unit -> [IO r] I64
+
+-- The observer takes the `Symbol` static meta first (the `on-enter` hook
+-- shape) and its own declared row, which the target also carries.
+observe-span: Symbol -> [IO r] Unit
+observe-span m = case probe-enter () of
+  0 -> ()
+  _ -> ()
+
+compute: Int -> [IO r] Int
+compute x = x
+
+meta rule instrument-compute = do
+  f <- package/meta/functions
+  guard (f.symbol == 'Main/compute)
+  insert (compiler/WrapFn {
+    target = 'Main/compute,
+    wrapper = 'Main/observe-span,
+    mode = 'Observe,
+    priority = 10,
+    exclusive = False,
+    scope = 'Package,
+    static_meta = DynSymbol f.symbol,
+    span = f.span
+  })
+
+main: Unit -> [IO r] Int
+main u = compute 41

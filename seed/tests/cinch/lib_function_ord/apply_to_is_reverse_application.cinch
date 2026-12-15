@@ -1,0 +1,10 @@
+double: Int -> Int
+double x = x * 2
+
+main: Int
+main =
+  let c1 = if apply-to (5: Int) (\x -> x + 1) == 6 then 0 else 1 in
+  let c2 = if apply-to (3: Int) double == 6 then 0 else 2 in
+  let c3 = if apply-to (3: Int) double == double 3 then 0 else 4 in
+  let c4 = if apply-to True not == False then 0 else 8 in
+  c1 + c2 + c3 + c4

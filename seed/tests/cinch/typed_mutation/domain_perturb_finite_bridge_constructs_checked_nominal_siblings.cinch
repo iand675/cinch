@@ -1,0 +1,38 @@
+
+module ColourDomain
+  import data/bool
+  import data/finite
+  import data/list
+  import data/option
+  import effect/test/property
+  import effect/test/mutate
+  import relation/eq
+  export Colour, Red, Blue, flip-colour
+  data Colour
+    | Red: Colour
+    | Blue: Colour
+  instance Eq_Colour: Eq Colour
+    (==) a b = case (a, b) of (Red, Red) -> True; (Blue, Blue) -> True; _ -> False
+    (/=) a b = not (a == b)
+  instance Finite_Colour: Finite Colour
+    enumerate _ = [Red, Blue]
+  instance MutateValue_Colour: MutateValue Colour
+    perturb = perturb-finite
+  decode: CoreExpr -> Option Colour
+  decode expression = case (expression, core-value Red, core-value Blue) of
+    (CGlobal _ actual, CGlobal _ red, CGlobal _ blue) ->
+      if symbol-equal actual red then Some Red else if symbol-equal actual blue then Some Blue else None
+    _ -> None
+  encode: Colour -> CoreExpr
+  encode colour = case colour of Red -> core-value Red; Blue -> core-value Blue
+  #[mutator]
+  flip-colour: MutateCtx -> CoreExpr -> List Mutant
+  flip-colour = mutate-values decode encode
+module ColourTarget
+  import ColourDomain (Colour, Red)
+  import ColourDomain as Domain
+  #[check_mutations(mutators = [Domain/flip-colour])]
+  initial: Unit -> Colour
+  initial _ = Red
+  main: Unit -> Int
+  main _ = 0

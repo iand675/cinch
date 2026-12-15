@@ -1,0 +1,324 @@
+
+import data/bool
+import data/bytes
+import data/machine
+import data/nat
+import data/string
+import engine/types
+import net/http/v2/frame
+import net/http/v2/stream
+import net/http/v2/conn
+import net/http/grpc
+import prim/atomic
+
+copy-str: String -> I64 -> [MVar] U32
+copy-str s dst =
+  let b = string-to-bytes s in
+  let n = bytes-len b in
+  let _ = copy-bytes b 0 dst n in
+  wrapping-i64-to-u32 (nat-to-i64 n)
+
+copy-bytes: Bytes -> Nat -> I64 -> Nat -> [MVar] Unit
+copy-bytes b i dst n =
+  if i >= n then ()
+  else if i < bytes-len b then
+    let _ = raw-store-u8 (wrapping-add-i64 dst (nat-to-i64 i)) (bytes-get-u8 b i) in
+    copy-bytes b (i + 1) dst n
+  else ()
+
+dma-eq-str: I64 -> U32 -> String -> [MVar] Bool
+dma-eq-str addr len expected =
+  let b = string-to-bytes expected in
+  let n = wrapping-i64-to-u32 (nat-to-i64 (bytes-len b)) in
+  if ne-u32 len n then False
+  else dma-eq-bytes-loop addr b 0 (bytes-len b)
+
+dma-eq-bytes-loop: I64 -> Bytes -> Nat -> Nat -> [MVar] Bool
+dma-eq-bytes-loop addr b i n =
+  if i >= n then True
+  else if i < bytes-len b then
+    if ne-u8 (raw-load-u8 (wrapping-add-i64 addr (nat-to-i64 i))) (bytes-get-u8 b i) then False
+    else dma-eq-bytes-loop addr b (i + 1) n
+  else False
+
+-- Drain all gRPC frames inside a DATA slice `[src + off, src + end)` and count + sum first byte!
+drain-client-msgs: GrpcFrameAssembler -> GrpcCallState -> I64 -> U32 -> U32 -> U32 -> [MVar] (GrpcCallState, U32)
+drain-client-msgs asm st src off end acc =
+  if ge-u32 off end then (st, acc)
+  else
+    let dr = grpc-frame-decode-incremental asm src off end in
+    if eq-u8 dr.gfd-state grpc-decode-ok then
+      let st1 = grpc-client-on-resp-message st in
+      let b0 = if gt-u32 dr.gfd-msg-len 0 then u8-to-u32 (raw-load-u8 dr.gfd-msg-addr) else 0 in
+      drain-client-msgs asm st1 src (wrapping-add-u32 off dr.gfd-consumed) end (wrapping-add-u32 acc b0)
+    else (st, acc)
+
+drain-server-msgs: GrpcFrameAssembler -> GrpcCallState -> I64 -> U32 -> U32 -> U32 -> [MVar] (GrpcCallState, U32)
+drain-server-msgs asm st src off end acc =
+  if ge-u32 off end then (st, acc)
+  else
+    let dr = grpc-frame-decode-incremental asm src off end in
+    if eq-u8 dr.gfd-state grpc-decode-ok then
+      let st1 = grpc-server-on-req-message st in
+      let b0 = if gt-u32 dr.gfd-msg-len 0 then u8-to-u32 (raw-load-u8 dr.gfd-msg-addr) else 0 in
+      drain-server-msgs asm st1 src (wrapping-add-u32 off dr.gfd-consumed) end (wrapping-add-u32 acc b0)
+    else (st, acc)
+
+-- Feed all HTTP/2 wire frames from server TX buffer `[wire, wire + wire-len)` into client `H2Conn`
+feed-client-all: H2Conn -> GrpcFrameAssembler -> GrpcCallState -> I64 -> U32 -> U32 -> I64 -> U32 -> [MVar] (GrpcCallState, U32)
+feed-client-all cli asm st wire off wire-len ack-tx acc =
+  if ge-u32 off wire-len then (st, acc)
+  else
+    let cf = grpc-client-feed cli wire off wire-len ack-tx 0 512 in
+    if eq-u32 cf.gcfr-consumed 0 then (st, acc)
+    else
+      let next-off = wrapping-add-u32 off cf.gcfr-consumed in
+      if eq-u32 cf.gcfr-kind grpc-cf-data then
+        let (st1, acc1) = drain-client-msgs asm st wire cf.gcfr-data-off (wrapping-add-u32 cf.gcfr-data-off cf.gcfr-data-len) acc in
+        feed-client-all cli asm st1 wire next-off wire-len ack-tx acc1
+      else
+        let st1 = grpc-client-apply-feed cli st cf in
+        feed-client-all cli asm st1 wire next-off wire-len ack-tx acc
+
+-- Feed all HTTP/2 wire frames from client TX buffer `[wire, wire + wire-len)` into server `H2Conn`
+feed-server-data-all: H2Conn -> GrpcFrameAssembler -> GrpcCallState -> I64 -> U32 -> U32 -> I64 -> U32 -> [MVar] (GrpcCallState, U32)
+feed-server-data-all srv asm st wire off wire-len ack-tx acc =
+  if ge-u32 off wire-len then (st, acc)
+  else
+    let fr = h2-conn-feed srv wire off wire-len ack-tx 0 512 in
+    if eq-u32 fr.fr-consumed 0 then (st, acc)
+    else
+      let next-off = wrapping-add-u32 off fr.fr-consumed in
+      if eq-u32 fr.fr-status h2-feed-data-ready then
+        let doff = h2-conn-last-data-off srv in
+        let dlen = h2-conn-last-data-len srv in
+        let (st1, acc1) = drain-server-msgs asm st wire doff (wrapping-add-u32 doff dlen) acc in
+        let slot = h2-stream-lookup (h2-conn-streams srv) st1.gcs-stream-id in
+        let st2 = (
+          if eq-u32 slot h2-slot-none then grpc-server-on-req-end st1
+          else if eq-u8 (h2-stream-slot-state (h2-conn-streams srv) slot) h2-st-half-closed-remote then
+            grpc-server-on-req-end st1
+          else st1) in
+        feed-server-data-all srv asm st2 wire next-off wire-len ack-tx acc1
+      else
+        feed-server-data-all srv asm st wire next-off wire-len ack-tx acc
+
+test-unary: H2Conn -> H2Conn -> GrpcFrameAssembler -> GrpcFrameAssembler
+  -> I64 -> I64 -> I64 -> I64 -> U32 -> I64 -> I64
+  -> [MVar] Bool
+test-unary cli srv asm-c asm-s c2s s2c path-buf auth-buf auth-len msg-buf ack-buf =
+  let u-path-len = copy-str "/demo.Greeter/SayHello" path-buf in
+  let u-req-len = copy-str "hello-unary" msg-buf in
+  let uc0 = grpc-client-start-call cli 1 grpc-mode-unary 65536 path-buf u-path-len auth-buf auth-len 5000000000 c2s 0 16384 in
+  let uc1 = grpc-client-send-message cli uc0 0 msg-buf u-req-len 1 c2s uc0.gcs-last-tx-pos 16384 in
+  let uf0 = h2-conn-feed srv c2s 0 uc1.gcs-last-tx-pos ack-buf 0 512 in
+  let us0 = grpc-server-accept-call srv 1 grpc-mode-unary 65536 in
+  let (us1, u-req-sum) = feed-server-data-all srv asm-s us0 c2s uf0.fr-consumed uc1.gcs-last-tx-pos ack-buf 0 in
+  let u-res-len = copy-str "world-unary" msg-buf in
+  let us2 = grpc-server-send-headers srv us1 s2c 0 16384 in
+  let us3 = grpc-server-send-message srv us2 0 msg-buf u-res-len s2c us2.gcs-last-tx-pos 16384 in
+  let us4 = grpc-server-finish srv us3 grpc-code-ok 0 0 s2c us3.gcs-last-tx-pos 16384 in
+  let (uc2, u-res-sum) = feed-client-all cli asm-c uc1 s2c 0 us4.gcs-last-tx-pos ack-buf 0 in
+  let uc-dup = grpc-server-on-req-message (grpc-call-new-server 99 grpc-mode-unary 65536 0) in
+  let uc-dup2 = grpc-server-on-req-message uc-dup in
+  eq-u32 uf0.fr-status h2-feed-headers-ready
+    && eq-u8 us0.gcs-phase grpc-phase-active && eq-u64 us0.gcs-deadline-ns 5000000000
+    && eq-u8 us1.gcs-phase grpc-phase-half-closed-req && eq-u32 us1.gcs-req-count 1 && eq-u32 u-req-sum 104
+    && eq-u8 us4.gcs-phase grpc-phase-closed && eq-u32 us4.gcs-resp-count 1 && eq-u8 us4.gcs-trailers-only 0
+    && eq-u8 uc2.gcs-phase grpc-phase-closed && eq-u8 uc2.gcs-status grpc-code-ok
+    && eq-u32 uc2.gcs-resp-count 1 && eq-u32 u-res-sum 119
+    && eq-u8 uc-dup2.gcs-phase grpc-phase-failed && eq-u8 uc-dup2.gcs-status grpc-code-internal
+
+test-server-stream: H2Conn -> H2Conn -> GrpcFrameAssembler -> GrpcFrameAssembler
+  -> I64 -> I64 -> I64 -> I64 -> U32 -> I64 -> I64
+  -> [MVar] Bool
+test-server-stream cli srv asm-c asm-s c2s s2c path-buf auth-buf auth-len msg-buf ack-buf =
+  let ss-path-len = copy-str "/demo.Feed/Subscribe" path-buf in
+  let ss-req-len = copy-str "topic=prices" msg-buf in
+  let sc0 = grpc-client-start-call cli 3 grpc-mode-server-streaming 65536 path-buf ss-path-len auth-buf auth-len 0 c2s 0 16384 in
+  let sc1 = grpc-client-send-message cli sc0 0 msg-buf ss-req-len 1 c2s sc0.gcs-last-tx-pos 16384 in
+  let sf0 = h2-conn-feed srv c2s 0 sc1.gcs-last-tx-pos ack-buf 0 512 in
+  let ss0 = grpc-server-accept-call srv 3 grpc-mode-server-streaming 65536 in
+  let (ss1, _) = feed-server-data-all srv asm-s ss0 c2s sf0.fr-consumed sc1.gcs-last-tx-pos ack-buf 0 in
+  let _ = raw-store-u8 msg-buf 65 in
+  let ss2 = grpc-server-send-message srv ss1 0 msg-buf 4 s2c 0 16384 in
+  let _ = raw-store-u8 msg-buf 66 in
+  let ss3 = grpc-server-send-message srv ss2 0 msg-buf 4 s2c ss2.gcs-last-tx-pos 16384 in
+  let _ = raw-store-u8 msg-buf 67 in
+  let ss4 = grpc-server-send-message srv ss3 0 msg-buf 4 s2c ss3.gcs-last-tx-pos 16384 in
+  let _ = raw-store-u8 msg-buf 68 in
+  let ss5 = grpc-server-send-message srv ss4 0 msg-buf 4 s2c ss4.gcs-last-tx-pos 16384 in
+  let ss6 = grpc-server-finish srv ss5 grpc-code-ok 0 0 s2c ss5.gcs-last-tx-pos 16384 in
+  let (sc2, ss-sum) = feed-client-all cli asm-c sc1 s2c 0 ss6.gcs-last-tx-pos ack-buf 0 in
+  eq-u32 ss1.gcs-req-count 1 && eq-u32 ss6.gcs-resp-count 4 && eq-u8 ss6.gcs-phase grpc-phase-closed
+    && eq-u8 sc2.gcs-phase grpc-phase-closed && eq-u8 sc2.gcs-status grpc-code-ok
+    && eq-u32 sc2.gcs-resp-count 4 && eq-u32 ss-sum 266
+
+test-client-stream: H2Conn -> H2Conn -> GrpcFrameAssembler -> GrpcFrameAssembler
+  -> I64 -> I64 -> I64 -> I64 -> U32 -> I64 -> I64
+  -> [MVar] Bool
+test-client-stream cli srv asm-c asm-s c2s s2c path-buf auth-buf auth-len msg-buf ack-buf =
+  let cs-path-len = copy-str "/demo.Upload/PushBatch" path-buf in
+  let cc0 = grpc-client-start-call cli 5 grpc-mode-client-streaming 65536 path-buf cs-path-len auth-buf auth-len 0 c2s 0 16384 in
+  let _ = raw-store-u8 msg-buf 10 in
+  let cc1 = grpc-client-send-message cli cc0 0 msg-buf 3 0 c2s cc0.gcs-last-tx-pos 16384 in
+  let _ = raw-store-u8 msg-buf 20 in
+  let cc2 = grpc-client-send-message cli cc1 0 msg-buf 3 0 c2s cc1.gcs-last-tx-pos 16384 in
+  let _ = raw-store-u8 msg-buf 30 in
+  let cc3 = grpc-client-send-message cli cc2 0 msg-buf 3 0 c2s cc2.gcs-last-tx-pos 16384 in
+  let _ = raw-store-u8 msg-buf 40 in
+  let cc4 = grpc-client-send-message cli cc3 0 msg-buf 3 0 c2s cc3.gcs-last-tx-pos 16384 in
+  let cc5 = grpc-client-half-close cli cc4 c2s cc4.gcs-last-tx-pos 16384 in
+  let cf0 = h2-conn-feed srv c2s 0 cc5.gcs-last-tx-pos ack-buf 0 512 in
+  let cs0 = grpc-server-accept-call srv 5 grpc-mode-client-streaming 65536 in
+  let (cs1, cs-sum) = feed-server-data-all srv asm-s cs0 c2s cf0.fr-consumed cc5.gcs-last-tx-pos ack-buf 0 in
+  let _ = raw-store-u8 msg-buf 100 in
+  let cs2 = grpc-server-send-message srv cs1 0 msg-buf 4 s2c 0 16384 in
+  let cs3 = grpc-server-finish srv cs2 grpc-code-ok 0 0 s2c cs2.gcs-last-tx-pos 16384 in
+  let (cc6, cc-res-sum) = feed-client-all cli asm-c cc5 s2c 0 cs3.gcs-last-tx-pos ack-buf 0 in
+  eq-u32 cc5.gcs-req-count 4 && eq-u8 cc5.gcs-phase grpc-phase-half-closed-req
+    && eq-u32 cs1.gcs-req-count 4 && eq-u32 cs-sum 100 && eq-u8 cs1.gcs-phase grpc-phase-half-closed-req
+    && eq-u8 cs3.gcs-phase grpc-phase-closed && eq-u32 cs3.gcs-resp-count 1
+    && eq-u8 cc6.gcs-phase grpc-phase-closed && eq-u8 cc6.gcs-status grpc-code-ok
+    && eq-u32 cc6.gcs-resp-count 1 && eq-u32 cc-res-sum 100
+
+test-bidi-stream: H2Conn -> H2Conn -> GrpcFrameAssembler -> GrpcFrameAssembler
+  -> I64 -> I64 -> I64 -> I64 -> U32 -> I64 -> I64
+  -> [MVar] Bool
+test-bidi-stream cli srv asm-c asm-s c2s s2c path-buf auth-buf auth-len msg-buf ack-buf =
+  let bd-path-len = copy-str "/demo.Chat/Converse" path-buf in
+  let bc0 = grpc-client-start-call cli 7 grpc-mode-bidi-streaming 65536 path-buf bd-path-len auth-buf auth-len 0 c2s 0 16384 in
+  let _ = raw-store-u8 msg-buf 49 in
+  let bc1 = grpc-client-send-message cli bc0 0 msg-buf 4 0 c2s bc0.gcs-last-tx-pos 16384 in
+  let bf0 = h2-conn-feed srv c2s 0 bc1.gcs-last-tx-pos ack-buf 0 512 in
+  let bs0 = grpc-server-accept-call srv 7 grpc-mode-bidi-streaming 65536 in
+  let (bs1, bd-r1) = feed-server-data-all srv asm-s bs0 c2s bf0.fr-consumed bc1.gcs-last-tx-pos ack-buf 0 in
+  let _ = raw-store-u8 msg-buf 97 in
+  let bs2 = grpc-server-send-message srv bs1 0 msg-buf 4 s2c 0 16384 in
+  let (bc2, bd-c1) = feed-client-all cli asm-c bc1 s2c 0 bs2.gcs-last-tx-pos ack-buf 0 in
+  let _ = raw-store-u8 msg-buf 50 in
+  let bc3 = grpc-client-send-message cli bc2 0 msg-buf 4 0 c2s 0 16384 in
+  let _ = raw-store-u8 msg-buf 51 in
+  let bc4 = grpc-client-send-message cli bc3 0 msg-buf 4 1 c2s bc3.gcs-last-tx-pos 16384 in
+  let (bs3, bd-r2) = feed-server-data-all srv asm-s bs2 c2s 0 bc4.gcs-last-tx-pos ack-buf bd-r1 in
+  let _ = raw-store-u8 msg-buf 98 in
+  let bs4 = grpc-server-send-message srv bs3 0 msg-buf 4 s2c 0 16384 in
+  let _ = raw-store-u8 msg-buf 99 in
+  let bs5 = grpc-server-send-message srv bs4 0 msg-buf 4 s2c bs4.gcs-last-tx-pos 16384 in
+  let bs6 = grpc-server-finish srv bs5 grpc-code-ok 0 0 s2c bs5.gcs-last-tx-pos 16384 in
+  let (bc5, bd-c2) = feed-client-all cli asm-c bc4 s2c 0 bs6.gcs-last-tx-pos ack-buf bd-c1 in
+  eq-u8 bc2.gcs-phase grpc-phase-active && eq-u32 bc2.gcs-resp-count 1 && eq-u32 bd-c1 97
+    && eq-u32 bs3.gcs-req-count 3 && eq-u32 bd-r2 150
+    && eq-u8 bs6.gcs-phase grpc-phase-closed && eq-u32 bs6.gcs-resp-count 3
+    && eq-u8 bc5.gcs-phase grpc-phase-closed && eq-u8 bc5.gcs-status grpc-code-ok
+    && eq-u32 bc5.gcs-resp-count 3 && eq-u32 bd-c2 294
+
+test-trailers-only-unimpl: H2Conn -> H2Conn -> GrpcFrameAssembler
+  -> I64 -> I64 -> I64 -> I64 -> U32 -> I64 -> I64 -> I64
+  -> [MVar] Bool
+test-trailers-only-unimpl cli srv asm-s c2s s2c path-buf auth-buf auth-len err-buf dec-buf ack-buf =
+  let un-path-len = copy-str "/unknown.Svc/Missing" path-buf in
+  let tc0 = grpc-client-start-call cli 9 grpc-mode-unary 65536 path-buf un-path-len auth-buf auth-len 0 c2s 0 16384 in
+  let tc1 = grpc-client-half-close cli tc0 c2s tc0.gcs-last-tx-pos 16384 in
+  let tf0 = h2-conn-feed srv c2s 0 tc1.gcs-last-tx-pos ack-buf 0 512 in
+  let ts0 = grpc-server-accept-call srv 9 grpc-mode-unary 65536 in
+  let (ts1, _) = feed-server-data-all srv asm-s ts0 c2s tf0.fr-consumed tc1.gcs-last-tx-pos ack-buf 0 in
+  let em1-len = copy-str "method /unknown.Svc/Missing not found" err-buf in
+  let ts2 = grpc-server-finish srv ts1 grpc-code-unimplemented err-buf em1-len s2c 0 16384 in
+  let cf-un = grpc-client-feed cli s2c 0 ts2.gcs-last-tx-pos ack-buf 0 512 in
+  let tc2 = grpc-client-apply-feed cli tc1 cf-un in
+  let meta-un = grpc-parse-response-headers (h2-conn-decoded-hdrs-addr cli) (h2-conn-decoded-text-addr cli) (u16-to-u32 cf-un.gcfr-hdr-count) in
+  let dec-un = grpc-message-decode-dma (wrapping-add-i64 (h2-conn-decoded-text-addr cli) (u32-to-i64 meta-un.gres-msg-off)) meta-un.gres-msg-len dec-buf 0 256 in
+  eq-u8 ts2.gcs-trailers-only 1 && eq-u8 ts2.gcs-phase grpc-phase-closed
+    && eq-u32 cf-un.gcfr-kind grpc-cf-trailers-only && eq-u8 cf-un.gcfr-end-stream 1
+    && eq-u8 tc2.gcs-phase grpc-phase-closed && eq-u8 tc2.gcs-trailers-only 1
+    && eq-u8 tc2.gcs-status grpc-code-unimplemented
+    && eq-u16 meta-un.gres-http-status 200
+    && eq-u8 dec-un.gc-ok 1
+    && dma-eq-str dec-buf dec-un.gc-written "method /unknown.Svc/Missing not found"
+
+test-trailers-only-deadline: H2Conn -> H2Conn -> GrpcFrameAssembler
+  -> I64 -> I64 -> I64 -> I64 -> U32 -> I64 -> I64 -> I64
+  -> [MVar] Bool
+test-trailers-only-deadline cli srv asm-s c2s s2c path-buf auth-buf auth-len err-buf dec-buf ack-buf =
+  let dl-path-len = copy-str "/demo.Slow/Wait" path-buf in
+  let dc0 = grpc-client-start-call cli 11 grpc-mode-unary 65536 path-buf dl-path-len auth-buf auth-len 1000000 c2s 0 16384 in
+  let dc1 = grpc-client-half-close cli dc0 c2s dc0.gcs-last-tx-pos 16384 in
+  let df0 = h2-conn-feed srv c2s 0 dc1.gcs-last-tx-pos ack-buf 0 512 in
+  let ds0 = grpc-server-accept-call srv 11 grpc-mode-unary 65536 in
+  let (ds1, _) = feed-server-data-all srv asm-s ds0 c2s df0.fr-consumed dc1.gcs-last-tx-pos ack-buf 0 in
+  let em2-len = copy-str "100% deadline exceeded\n" err-buf in
+  let ds2 = grpc-server-finish srv ds1 grpc-code-deadline-exceeded err-buf em2-len s2c 0 16384 in
+  let cf-dl = grpc-client-feed cli s2c 0 ds2.gcs-last-tx-pos ack-buf 0 512 in
+  let dc2 = grpc-client-apply-feed cli dc1 cf-dl in
+  let meta-dl = grpc-parse-response-headers (h2-conn-decoded-hdrs-addr cli) (h2-conn-decoded-text-addr cli) (u16-to-u32 cf-dl.gcfr-hdr-count) in
+  let dec-dl = grpc-message-decode-dma (wrapping-add-i64 (h2-conn-decoded-text-addr cli) (u32-to-i64 meta-dl.gres-msg-off)) meta-dl.gres-msg-len dec-buf 0 256 in
+  eq-u64 ds0.gcs-deadline-ns 1000000
+    && eq-u8 ds2.gcs-trailers-only 1
+    && eq-u32 cf-dl.gcfr-kind grpc-cf-trailers-only
+    && eq-u8 dc2.gcs-phase grpc-phase-closed && eq-u8 dc2.gcs-status grpc-code-deadline-exceeded
+    && eq-u8 dec-dl.gc-ok 1
+    && dma-eq-str dec-buf dec-dl.gc-written "100% deadline exceeded\n"
+
+main: [IO, MVar] Int
+main =
+  let cli = h2-conn-new h2-role-client 32 in
+  let srv = h2-conn-new h2-role-server 32 in
+  let dma = engine-dma-alloc 65536 4096 in
+  if not (h2-conn-valid cli) || not (h2-conn-valid srv) || eq-u64 dma 0 then 99
+  else
+    let c2s = wrapping-u64-to-i64 dma in
+    let s2c = wrapping-add-i64 c2s 16384 in
+    let scratch-c = wrapping-add-i64 s2c 16384 in
+    let scratch-s = wrapping-add-i64 scratch-c 8192 in
+    let tmp = wrapping-add-i64 scratch-s 8192 in
+    let path-buf = tmp in
+    let auth-buf = wrapping-add-i64 tmp 256 in
+    let msg-buf = wrapping-add-i64 tmp 512 in
+    let err-buf = wrapping-add-i64 tmp 1024 in
+    let dec-buf = wrapping-add-i64 tmp 1536 in
+    let ack-buf = wrapping-add-i64 tmp 2048 in
+
+    let asm-c = grpc-assembler-init scratch-c 8192 grpc-default-max-message-size in
+    let asm-s = grpc-assembler-init scratch-s 8192 grpc-default-max-message-size in
+    let auth-len = copy-str "localhost:50051" auth-buf in
+
+    -- === 0. Real HTTP/2 Client-Server Handshake (Preface + SETTINGS + ACKs) ===
+    let p0 = h2-preface-write-dma c2s 0 16384 in
+    let p1 = h2-conn-write-initial-settings cli c2s p0 16384 in
+    let hs0 = h2-conn-feed srv c2s 0 p1 s2c 0 16384 in
+    let hs1 = h2-conn-feed srv c2s hs0.fr-consumed p1 s2c 0 16384 in
+    let sp1 = h2-conn-write-initial-settings srv s2c hs1.fr-tx-pos 16384 in
+    let ch0 = grpc-client-feed cli s2c 0 sp1 ack-buf 0 512 in
+    let ch1 = grpc-client-feed cli s2c ch0.gcfr-consumed sp1 ack-buf 0 512 in
+    let ok-handshake = (
+      eq-u32 hs0.fr-status h2-feed-ok && eq-u8 (h2-conn-state srv) h2-conn-open
+        && eq-u32 hs1.fr-status h2-feed-ok
+        && eq-u32 ch0.gcfr-kind grpc-cf-ok
+        && eq-u32 ch1.gcfr-kind grpc-cf-ok) in
+
+    let ok-unary = test-unary cli srv asm-c asm-s c2s s2c path-buf auth-buf auth-len msg-buf ack-buf in
+    let ok-server-stream = test-server-stream cli srv asm-c asm-s c2s s2c path-buf auth-buf auth-len msg-buf ack-buf in
+    let ok-client-stream = test-client-stream cli srv asm-c asm-s c2s s2c path-buf auth-buf auth-len msg-buf ack-buf in
+    let ok-bidi = test-bidi-stream cli srv asm-c asm-s c2s s2c path-buf auth-buf auth-len msg-buf ack-buf in
+    let ok-unimpl = test-trailers-only-unimpl cli srv asm-s c2s s2c path-buf auth-buf auth-len err-buf dec-buf ack-buf in
+    let ok-deadline = test-trailers-only-deadline cli srv asm-s c2s s2c path-buf auth-buf auth-len err-buf dec-buf ack-buf in
+
+    -- Both client and server H2StreamTables must have 0 leaked active streams!
+    let cli-active = h2-stream-table-active-count (h2-conn-streams cli) in
+    let srv-active = h2-stream-table-active-count (h2-conn-streams srv) in
+
+    let _ = engine-dma-free dma 65536 in
+    let _ = h2-conn-destroy cli in
+    let _ = h2-conn-destroy srv in
+
+    if not ok-handshake then 10
+    else if not ok-unary then 11
+    else if not ok-server-stream then 12
+    else if not ok-client-stream then 13
+    else if not ok-bidi then 14
+    else if not ok-unimpl then 15
+    else if not ok-deadline then 16
+    else if ne-u32 cli-active 0 then 17
+    else if ne-u32 srv-active 0 then 18
+    else 0

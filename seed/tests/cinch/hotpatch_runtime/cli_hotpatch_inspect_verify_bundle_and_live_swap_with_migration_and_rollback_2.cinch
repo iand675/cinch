@@ -1,0 +1,40 @@
+
+#![hotpatch(strategy = "drain", version = 2)]
+import prim/machine
+import data/upgrade
+
+#[hotpatch(state = 1)]
+data StateV1 = {
+  value: I64,
+}
+#[hotpatch(state = 2)]
+data StateV2 = {
+  base: I64,
+  bonus: I64,
+}
+migrate-state: StateV1 %1 -> StateV2
+migrate-state s = StateV2 { base = s.value, bonus = 5 }
+
+rollback-state: StateV2 %1 -> StateV1
+rollback-state s = StateV1 { value = wrapping-add-i64 s.base s.bonus }
+
+instance Upgrade StateV1 StateV2
+  migrate = migrate-state
+  rollback = Some rollback-state
+  strategy = Drain
+
+#[hotpatch(slot = "counter_step")]
+step: I64 -> I64 -> I64
+step packed delta = wrapping-add-i64 packed (wrapping-mul-i64 delta 10)
+
+#[hotpatch(slot = "counter_migrate")]
+migrate-raw: I64 -> I64
+migrate-raw v = wrapping-add-i64 (wrapping-mul-i64 v 1000) 5
+
+#[hotpatch(slot = "counter_rollback")]
+rollback-raw: I64 -> I64
+rollback-raw packed = wrapping-add-i64 (raw-sdiv-i64 packed 1000) (raw-srem-i64 packed 1000)
+
+foreign export ccall "counter_step" step: I64 -> I64 -> I64
+foreign export ccall "counter_migrate" migrate-raw: I64 -> I64
+foreign export ccall "counter_rollback" rollback-raw: I64 -> I64

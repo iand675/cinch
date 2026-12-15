@@ -1,0 +1,63 @@
+
+#[diverges]
+work: forall r. [Async r, Cancel r] Result LoadError U32
+work = withScope $ \scope -> do
+  task <- spawn scope (\() -> Ok 7)
+  joinAllOrCancel scope task
+#[diverges]
+concurrent: [Async r, Cancel r] U32
+concurrent = case work () of
+  Err _ -> 0
+  Ok value -> case value of
+    7 -> 1
+    _ -> 0
+#[diverges]
+workChoice: forall r. Bool -> [Async r, Cancel r] Result LoadError U32
+workChoice first = withScope $ \scope -> do
+  task <- spawn scope (if first then (\() -> Ok 7) else (\() -> Ok 9))
+  joinAllOrCancel scope task
+#[diverges]
+conditionalCallback: Bool -> [Async r, Cancel r] U32
+conditionalCallback first = case workChoice first of
+  Err _ -> 0
+  Ok value -> if first then (case value of
+    7 -> 1
+    _ -> 0) else (case value of
+    9 -> 1
+    _ -> 0)
+data Envelope
+  | EmptyEnvelope: Envelope
+  | Envelope: U32 -> Envelope -> Envelope
+#[diverges]
+workPair: forall r. [Async r, Cancel r] Result LoadError (Envelope, U32)
+workPair = withScope $ \scope -> do
+  first <- spawn scope (\() -> Ok (Envelope 7 EmptyEnvelope))
+  second <- spawn scope (\() -> Ok (11: U32))
+  joinAllOrCancel scope first second
+#[diverges]
+pairConsumer: [Async r, Cancel r] U32
+pairConsumer = case workPair () of
+  Err _ -> 0
+  Ok pair -> case pair of
+    (envelope, number) -> case envelope of
+      EmptyEnvelope -> 0
+      Envelope value rest -> case rest of
+        Envelope _ _ -> 0
+        EmptyEnvelope -> case value of
+          7 -> case number of
+            11 -> 1
+            _ -> 0
+          _ -> 0
+#[diverges]
+cancelWork: forall r. [Async r, Cancel r, IO r] Result LoadError (U32, U32)
+cancelWork = withScope $ \scope -> do
+  first <- spawn scope (\() -> Err (LoadError 2))
+  task <- spawn scope (\() -> case ioSleep 0 of
+    _ -> if pollCancel () then Ok (0: U32) else Ok (1: U32))
+  joinAllOrCancel scope first task
+#[diverges]
+cancellation: [Async r, Cancel r, IO r] U32
+cancellation = case cancelWork () of
+  Err error -> case error of
+    LoadError code -> if code == 2 then 1 else 0
+  Ok _ -> 0

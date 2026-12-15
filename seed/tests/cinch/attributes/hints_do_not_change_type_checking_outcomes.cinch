@@ -1,0 +1,7 @@
+
+f: Bool -> Nat
+f True = 1
+f False = 0
+
+main: Int
+main = if f True == 1 then 0 else 1

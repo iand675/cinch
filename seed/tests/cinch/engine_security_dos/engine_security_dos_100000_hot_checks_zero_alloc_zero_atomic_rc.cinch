@@ -1,0 +1,55 @@
+
+import data/bool
+import data/machine
+import data/option
+import engine/security/dos
+import engine/types
+
+#[no-alloc]
+hot-loop: DosGuard -> DosPolicy -> I64 -> U32 -> U32 -> U64 -> U32 -> [MVar] U32
+hot-loop g pol cds i n now-ns acc =
+  if ge-u32 i n then acc
+  else
+    let ip = dos-ip-v4 (wrapping-add-u32 0x0A000001 (bit-and-u32 i 511)) in
+    let t = wrapping-add-u64 now-ns (wrapping-mul-u64 (u32-to-u64 i) 100000) in
+    let v0 = dos-on-accept g ip t in
+    let _ci = conn-dos-init-dma cds pol ip t in
+    let v1 = dos-on-header-bytes g cds 128 6 28 t in
+    let v2 = dos-on-request-start g cds t in
+    let v3 = dos-on-body-bytes g cds 512 t in
+    let v4 = dos-on-write-progress g cds 1024 t in
+    let _cl = dos-on-close g ip in
+    let ok = (if dos-verdict-is-allow v0 then
+      if dos-verdict-is-allow v1 then
+        if dos-verdict-is-allow v2 then
+          if dos-verdict-is-allow v3 then
+            if dos-verdict-is-allow v4 then (1: U32) else 0
+          else 0
+        else 0
+      else 0
+    else 0) in
+    hot-loop g pol cds (wrapping-add-u32 i 1) n now-ns (wrapping-add-u32 acc ok)
+
+main: [IO, MVar] Int
+main =
+  let pol = dos-with-per-ip-limits 64 1000000 1000000 1000000 1000000 (dos-policy-default ()) in
+  case dos-guard-new pol 2048 of
+    None -> 10
+    Some g ->
+      let slab = engine-dma-alloc 4096 4096 in
+      let cds = wrapping-u64-to-i64 slab in
+      -- Warm up 64 iterations
+      let _w = hot-loop g pol cds 0 64 1000000000 0 in
+      -- Reset thread allocation & atomic RC counters, run 100,000 full cycles!
+      let _rst = engine-thread-counters-reset () in
+      let ok-count = hot-loop g pol cds 0 100000 20000000000 0 in
+      let allocs = engine-thread-alloc-count () in
+      let atomic-rc = engine-thread-atomic-rc-count () in
+      let active-end = dos-guard-active-conns g in
+      let _f = engine-dma-free slab 4096 in
+      let _dg = dos-guard-destroy g in
+      if ne-u32 ok-count 100000 then 21
+      else if ne-u64 allocs 0 then 22
+      else if ne-u64 atomic-rc 0 then 23
+      else if ne-u32 active-end 0 then 24
+      else 0

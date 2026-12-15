@@ -1,0 +1,4 @@
+
+foreign import ccall "fix_take" take: RawPtr U8 -> [Foreign Fix, IO] Unit
+f: U64 -> Unit
+f n = take n

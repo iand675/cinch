@@ -1,0 +1,3 @@
+
+  proof bad: (x: Int) -> (y: Int) -> {{goal}}
+  bad x y = by simp

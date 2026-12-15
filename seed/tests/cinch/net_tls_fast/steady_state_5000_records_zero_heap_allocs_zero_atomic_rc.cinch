@@ -1,0 +1,78 @@
+
+import crypto/tls
+import data/bool
+import data/bytes
+import data/machine
+import data/nat
+import data/result
+import engine/types
+import net/tls/fast
+import prim/atomic
+
+#[no-alloc]
+write-payload: I64 -> U32 -> U32 -> U8 -> [MVar] Unit
+write-payload addr i len seed =
+  if ge-u32 i len then ()
+  else
+    let _ = raw-store-u8 (wrapping-add-i64 addr (u32-to-i64 i)) (wrapping-add-u8 (wrapping-u32-to-u8 i) seed) in
+    write-payload addr (wrapping-add-u32 i 1) len seed
+
+#[no-alloc]
+verify-payload: I64 -> U32 -> U32 -> U8 -> [MVar] Bool
+verify-payload addr i len seed =
+  if ge-u32 i len then eq-u32 0 0
+  else
+    let got = raw-load-u8 (wrapping-add-i64 addr (u32-to-i64 i)) in
+    let exp = wrapping-add-u8 (wrapping-u32-to-u8 i) seed in
+    if eq-u8 got exp then verify-payload addr (wrapping-add-u32 i 1) len seed
+    else eq-u32 0 1
+
+#[no-alloc]
+hot-loop: TlsFastConn -> I64 -> U32 -> U32 -> [MVar] U32
+hot-loop conn rec-addr i total =
+  if ge-u32 i total then total
+  else
+    let plen = (256: U32) in
+    let seed = wrapping-u32-to-u8 i in
+    let body-addr = wrapping-add-i64 rec-addr 5 in
+    let _ = write-payload body-addr 0 plen seed in
+    let wire-len = tls-fast-conn-seal-in-place conn rec-addr plen 23 in
+    if ne-u32 wire-len 278 then 0
+    else
+      let opened = tls-fast-conn-open-in-place conn rec-addr wire-len in
+      if not (tls-fast-record-ok opened) then 0
+      else if ne-u32 (tls-fast-record-len opened) plen then 0
+      else if ne-u8 (tls-fast-record-type opened) 23 then 0
+      else if not (verify-payload (tls-fast-record-addr opened) 0 plen seed) then 0
+      else hot-loop conn rec-addr (wrapping-add-u32 i 1) total
+
+run-suite5000: TlsCipherSuite -> Bytes -> Bytes -> I64 -> [IO, MVar] Int
+run-suite5000 suite key iv rec-addr =
+  let conn = tls-fast-conn-from-keys suite key iv key iv in
+  if not (tls-fast-conn-is-valid conn) then 10
+  else
+    let _ = engine-thread-counters-reset () in
+    let done = hot-loop conn rec-addr 0 5000 in
+    let allocs = engine-thread-alloc-count () in
+    let rcs = engine-thread-atomic-rc-count () in
+    let _ = tls-fast-conn-destroy conn in
+    if ne-u32 done 5000 then 11
+    else if ne-u64 allocs 0 then 12
+    else if ne-u64 rcs 0 then 13
+    else 0
+
+main: [IO, MVar] Int
+main =
+  let dma = engine-dma-alloc 4096 4096 in
+  if eq-u64 dma 0 then 99
+  else
+    let rec-addr = wrapping-u64-to-i64 dma in
+    let key16 = bytes-from-u8s [1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16] in
+    let key32 = bytes-from-u8s [1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32] in
+    let iv12 = bytes-from-u8s [0x10,0x20,0x30,0x40,0x50,0x60,0x70,0x80,0x90,0xa0,0xb0,0xc0] in
+    let r1 = run-suite5000 TlsAes128GcmSha256 key16 iv12 rec-addr in
+    let r2 = run-suite5000 TlsChacha20Poly1305Sha256 key32 iv12 rec-addr in
+    let _ = engine-dma-free dma 4096 in
+    if r1 /= 0 then r1
+    else if r2 /= 0 then r2 + 20
+    else 0

@@ -1,0 +1,3 @@
+  apply: (Bool -> Bool) -> Bool -> Bool
+  apply function flag = function flag
+  main: Int

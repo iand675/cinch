@@ -1,0 +1,6 @@
+import effect/log (log, info, no-fields)
+import data/json
+
+main: Int
+main = case log info "x" no-fields of
+  u -> 0

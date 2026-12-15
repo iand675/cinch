@@ -1,0 +1,4 @@
+
+  #[simp]
+  ordinary: Nat -> Nat
+  ordinary x = x + 1

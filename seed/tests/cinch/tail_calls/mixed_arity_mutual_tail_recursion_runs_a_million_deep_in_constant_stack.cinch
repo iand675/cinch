@@ -1,0 +1,9 @@
+
+walk: Int -> Int -> Int
+walk n acc = if n == 0 then acc else step (n - 1)
+
+step: Int -> Int
+step n = if n == 0 then 7 else walk n 0
+
+main: Int
+main = if walk 1000001 5 == 7 then 0 else 1

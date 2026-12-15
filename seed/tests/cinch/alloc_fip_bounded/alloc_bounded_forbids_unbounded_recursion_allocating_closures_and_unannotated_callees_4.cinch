@@ -1,0 +1,7 @@
+-- expect: refuse "not an allocation bound"
+#[alloc("bounded(-1)")]
+bad: Int -> Int
+bad x = x
+
+main: Int
+main = 0

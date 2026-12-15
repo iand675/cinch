@@ -1,0 +1,8 @@
+
+#[repr(packed)]
+data R = {
+  a: U8,
+  b: U32,
+}
+main: Int
+main = 0

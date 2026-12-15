@@ -1,0 +1,10 @@
+
+import net/tls/fast
+
+bad: TlsTypedChannel 2 -> Int
+bad ch =
+  let _ = tls-typed-seal-in-place ch 0 0 0 0 23 in
+  0
+
+main: Int
+main = 0

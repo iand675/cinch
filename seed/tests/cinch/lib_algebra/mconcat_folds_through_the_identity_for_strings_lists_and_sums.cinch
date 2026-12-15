@@ -1,0 +1,16 @@
+
+  main: Int
+  main =
+    let emptyStr = mconcat (Nil: List String) in
+    let str = mconcat (Cons (nat-to-string 1) (Cons (nat-to-string 2) Nil)) in
+    let emptyList = mconcat (Nil: List (List Nat)) in
+    let appended = mconcat (Cons (listByTag 1) (Cons (listByTag 2) Nil)) in
+    let emptySum = mconcat (Nil: List Sum) in
+    let summed = mconcat (Cons (Sum 2) (Cons (Sum 3) Nil)) in
+    let c1 = emptyStr == empty-string in
+    let c2 = str == nat-to-string 12 in
+    let c3 = eqListNat emptyList Nil in
+    let c4 = eqListNat appended (listByTag 1 <> listByTag 2) in
+    let c5 = nat-cmp (fromSum emptySum) 0 == 0 in
+    let c6 = nat-cmp (fromSum summed) 5 == 0 in
+    if c1 then (if c2 then (if c3 then (if c4 then (if c5 then (if c6 then 0 else 6) else 5) else 4) else 3) else 2) else 1

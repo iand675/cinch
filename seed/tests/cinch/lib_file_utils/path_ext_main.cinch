@@ -1,0 +1,24 @@
+
+
+import data/path
+
+e: String -> String
+e s = path-extname (path-from-string s)
+
+st: String -> String
+st s = path-stem (path-from-string s)
+
+abs: String -> Bool
+abs s = path-is-absolute (path-from-string s)
+
+main: Int
+main =
+  let c1 = if e "a/b.txt" == ".txt" then 0 else 1 in
+  let c2 = if e "a/.bashrc" == "" then 0 else 2 in
+  let c3 = if e "a/b.tar.gz" == ".gz" then 0 else 4 in
+  let c4 = if e "a/b" == "" then 0 else 8 in
+  let c5 = if st "a/b.tar.gz" == "b.tar" then 0 else 16 in
+  let c6 = if abs "/a" == True then 0 else 32 in
+  let c7 = if abs "a" == False then 0 else 64 in
+  let c8 = if abs "/" == True then 0 else 128 in
+  c1 + c2 + c3 + c4 + c5 + c6 + c7 + c8

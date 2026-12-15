@@ -1,0 +1,24 @@
+data List a
+  | Nil: List a
+  | Cons: a -> List a -> List a
+build1: I64 -> I64 -> List (I64 -> I64)
+build1 n k =
+  if n == 0 then Nil
+  else if n == 1 then Cons (\x -> wrapping-add-i64 x k) (build1 0 k)
+  else if n == 2 then Cons (\x -> wrapping-add-i64 x (wrapping-add-i64 k 1)) (build1 1 k)
+  else Cons (\x -> wrapping-add-i64 x (wrapping-add-i64 k 2)) (build1 2 k)
+build2: I64 -> I64 -> List (I64 -> I64)
+build2 n k =
+  if n == 0 then Nil
+  else if n == 1 then Cons (\x -> wrapping-add-i64 x (wrapping-add-i64 k 10)) (build2 0 k)
+  else if n == 2 then Cons (\x -> wrapping-add-i64 x (wrapping-add-i64 k 11)) (build2 1 k)
+  else Cons (\x -> wrapping-add-i64 x (wrapping-add-i64 k 15)) (build2 2 k)
+apply-all: List (I64 -> I64) -> I64 -> I64
+apply-all fs acc = case fs of
+  Nil -> acc
+  Cons f rest -> apply-all rest (f acc)
+main: Int
+main =
+  let r1 = apply-all (build1 3 1) 0 in
+  let r2 = apply-all (build2 3 0) 0 in
+  int-from-i64 (wrapping-add-i64 r1 r2)

@@ -1,0 +1,11 @@
+
+{{STREAM_PRELUDE}}
+
+  corec proof bogus: Bisim (from 0) (from 1)
+  corec proof bogus = Bisim {
+    head = refl,
+    tail = delay (\() -> bogus)
+  }
+
+  main: Int
+  main = 0

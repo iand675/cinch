@@ -1,0 +1,23 @@
+
+import data/wide
+
+#[inline(never)]
+biggest: forall a. (ord: Ord a) => a -> a -> a
+biggest x y = if x < y then y else x
+
+#[inline(never)]
+same: forall a. (eq: Eq a) => a -> a -> Bool
+same x y = x == y
+
+main: Int
+main =
+  let big = (340282366920938463463374607431768211455: U128) in
+  if big == max-bound-u128 then
+    (if (-1: I128) < 0 then
+      (if eq-u128 (biggest big 1) big then
+        (if eq-i128 (biggest (-5) (-170141183460469231731687303715884105728)) (-5) then
+          (if same (7: I128) 7 then (if same big 0 then 6 else 0) else 5)
+        else 4)
+      else 3)
+    else 2)
+  else 1

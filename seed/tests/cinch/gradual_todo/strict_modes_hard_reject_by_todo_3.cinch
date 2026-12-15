@@ -1,0 +1,6 @@
+#[deny-warnings]
+checked-fin: (i: Nat) -> (n: Nat) -> Fin n
+checked-fin i n = Fin i (by todo)
+
+main: Int
+main = 0

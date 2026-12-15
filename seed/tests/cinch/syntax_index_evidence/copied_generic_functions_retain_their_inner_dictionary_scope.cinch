@@ -1,0 +1,4 @@
+  probe: (measureDict: IndexedMeasure Int) => Int
+  probe = if readMeasure 7 == (40: Nat) then 42 else 0
+  main: Int
+  main = let generic item = with (measureDict = Forty) in (item, use 7 (Tag probe)) in case generic True of { (_, left) -> case generic (0: U32) of { (_, right) -> left + right } }

@@ -1,0 +1,5 @@
+
+  bad-assert: Nat -> Nat
+  bad-assert n =
+    assert n > 10 by omega;
+    n

@@ -1,0 +1,6 @@
+
+bad: InRange 0 1 F64
+bad = 1.5
+
+main: Int
+main = 0

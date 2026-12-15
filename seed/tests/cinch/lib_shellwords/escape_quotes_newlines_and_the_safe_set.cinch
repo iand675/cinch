@@ -1,0 +1,17 @@
+  c1: Int
+  c1 = if same-str (shellwords-escape "a\nb") "'a\nb'" then 0 else 1
+
+  c2: Int
+  c2 = if same-str (shellwords-escape "-_.:,+/@") "-_.:,+/@" then 0 else 2
+
+  c3: Int
+  c3 = if same-str (shellwords-escape "a\\b") "'a\\b'" then 0 else 4
+
+  c4: Int
+  c4 = if same-str (shellwords-escape "a`b") "'a`b'" then 0 else 8
+
+  c5: Int
+  c5 = if same-str (shellwords-escape "a\"b") "'a\"b'" then 0 else 16
+
+  main: Int
+  main = c1 + c2 + c3 + c4 + c5

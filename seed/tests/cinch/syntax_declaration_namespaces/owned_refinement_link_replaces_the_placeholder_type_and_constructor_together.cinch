@@ -1,0 +1,10 @@
+generate do
+  let context = quoteDecls where { type Actual = { value: Nat | value < 5 } }
+  let template = quoteDecls where {
+    type Placeholder = { value: Nat | value < 5; }
+    three: Placeholder;
+    three = Placeholder 3 (decide (3 < 5)) }
+  emit (Syntax.appendDeclarations context
+    (Syntax.linkDeclarations (sym-to-name 'Placeholder) (sym-to-name 'Actual) context template))
+main: Int
+main = if unrefine three == 3 then 42 else 0

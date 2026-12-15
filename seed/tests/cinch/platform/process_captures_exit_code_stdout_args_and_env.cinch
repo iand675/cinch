@@ -1,0 +1,44 @@
+
+
+import data/list
+import data/path
+import effect/process
+
+#[diverges]
+probe-args-env: forall r. Path -> [IO r] Bool
+probe-args-env sh =
+  let probe = command-with-env sh (Cons "-c" (Cons "echo \"arg:$1 env:$PROBE\"" (Cons "sh" (Cons "A" Nil)))) (Cons ("PROBE", "visible") Nil) in
+  case process-run probe "" of
+    Err e -> False
+    Ok p -> case p of
+      (code, o) -> case string-from-bytes o of
+        None -> False
+        Some s -> code == 0 && s == "arg:A env:visible\n"
+
+#[diverges]
+probe-exit: forall r. Path -> [IO r] Bool
+probe-exit sh = case process-run (command sh (Cons "-c" (Cons "exit 7" Nil))) "" of
+  Err e -> False
+  Ok p -> case p of
+    (code, _) -> code == 7
+
+#[diverges]
+probe-stdin: forall r. Path -> [IO r] Bool
+probe-stdin cat = case process-run (command cat Nil) "payload" of
+  Err e -> False
+  Ok p -> case p of
+    (code, o) -> case string-from-bytes o of
+      None -> False
+      Some s -> code == 0 && s == "payload"
+
+#[diverges]
+main: [IO r] Int
+main = let sh = path-from-string "/bin/sh" in
+  let cat = path-from-string "/bin/cat" in
+  case probe-args-env sh of
+    False -> 10
+    True -> case probe-exit sh of
+      False -> 11
+      True -> case probe-stdin cat of
+        False -> 12
+        True -> 0

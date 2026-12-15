@@ -1,0 +1,7 @@
+import data/result
+import effect/arena
+
+bad = with-arena (\tok -> tok)
+
+main: Int
+main = 0

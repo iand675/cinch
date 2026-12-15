@@ -1,0 +1,6 @@
+
+proof lie: 3 < 2
+lie = refl
+
+main: Int
+main = 0

@@ -1,0 +1,14 @@
+-- expect: refuse "escape" "withLocal" "region"
+#[repr(value)]
+data Inner = {
+  a: U64,
+}
+#[repr(value)]
+data Outer = {
+  inner: Inner,
+
+}
+bad: forall r. Unit -> Ref r Inner
+bad _ = withLocal (Outer (Inner 1)) (\m -> borrow m.inner)
+main: Unit -> Int
+main _ = 0

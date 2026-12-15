@@ -1,0 +1,26 @@
+  c1: Int
+  c1 = if round-trip-ok "a b" then 0 else 1
+
+  c2: Int
+  c2 = if round-trip-ok "'" then 0 else 2
+
+  c3: Int
+  c3 = if round-trip-ok "\"" then 0 else 4
+
+  c4: Int
+  c4 = if round-trip-ok "\\" then 0 else 8
+
+  c5: Int
+  c5 = if round-trip-ok "\n" then 0 else 16
+
+  c6: Int
+  c6 = if round-trip-ok "$*" then 0 else 32
+
+  c7: Int
+  c7 = if round-trip-ok "`x`" then 0 else 64
+
+  c8: Int
+  c8 = if round-trip-ok "It's a \"test\"\n$HOME/*" then 0 else 128
+
+  main: Int
+  main = c1 + c2 + c3 + c4 + c5 + c6 + c7 + c8

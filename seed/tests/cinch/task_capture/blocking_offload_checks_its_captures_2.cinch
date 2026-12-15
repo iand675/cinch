@@ -1,0 +1,6 @@
+
+#[diverges]
+work: forall r. Runtime r => Bytes %1 -> [Async r, IO r, Cancel r] Nat
+work bytes = run-blocking (bytes-len bytes)
+main: Int
+main = 0

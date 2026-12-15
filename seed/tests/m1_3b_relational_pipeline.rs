@@ -4,6 +4,8 @@
 //! 3. `incremental::Session` with `CINCHPK1` `.cpk`, zero `.cinchif`, and Salsa `query::Engine` memory/demand checks.
 //! 4. SARIF 2.1.0 `--format sarif` (`codeFlows`, `fixes`) + `cinch meta graph` / `cinch meta diff` CLI subcommands.
 
+mod common;
+
 use cinch::driver::incremental::Session;
 use cinch::driver::query::{Durability, Engine, Query, Value};
 use cinch::driver::{driver_opts, DriverOptions, Mode};
@@ -236,16 +238,7 @@ fn m1_3b_cinchpk1_v11_no_cinchif_and_cross_package_world_union_artifacts_cli() {
     // Compile `dep_pkg` (`plugin`) to a closed `.o` + `CINCHPK1` `.cpk` publishing `Step4World` Artifact rule!
     std::fs::write(
         dir.join("dep_pkg/package.toml"),
-        r#"schema = 2
-name = "acme/dep-world"
-version = "0.1.0"
-meta_plugins = []
-
-[[modules]]
-path = "plugin.cinch"
-name = "plugin"
-exposed = true
-"#,
+        common::cinch_corpus::source("m1_3b_relational_pipeline", "m1_3b_cinchpk1_v11_no_cinchif_and_cross_package_world_union_artifacts_cli"),
     )
     .unwrap();
     std::fs::write(
@@ -298,17 +291,7 @@ main = 0
     // 1. Without `"meta_plugins"` grant, must fail with `E-META-CAPABILITY` naming real table (`compiler/Artifact`, not `""`).
     std::fs::write(
         dir.join("app_pkg/package.toml"),
-        r#"schema = 2
-name = "acme/app-world"
-version = "0.1.0"
-prelude = "none"
-meta_plugins = []
-
-[[modules]]
-path = "app.cinch"
-name = "app"
-exposed = true
-"#,
+        common::cinch_corpus::source("m1_3b_relational_pipeline", "m1_3b_cinchpk1_v11_no_cinchif_and_cross_package_world_union_artifacts_cli_2"),
     )
     .unwrap();
     let denied_app = cinch_cmd(&dir.join("app_pkg"))
@@ -331,20 +314,7 @@ exposed = true
     //    and writes strictly to `app_pkg/build/artifacts/manifests/world.txt` (NO double prefix).
     std::fs::write(
         dir.join("app_pkg/package.toml"),
-        r#"schema = 2
-name = "acme/app-world"
-version = "0.1.0"
-prelude = "none"
-
-[[modules]]
-path = "app.cinch"
-name = "app"
-exposed = true
-
-[[meta_plugins]]
-module = "plugin"
-allow = ["artifacts", "world"]
-"#,
+        common::cinch_corpus::source("m1_3b_relational_pipeline", "m1_3b_cinchpk1_v11_no_cinchif_and_cross_package_world_union_artifacts_cli_3"),
     )
     .unwrap();
     let out_app = cinch_cmd(&dir.join("app_pkg"))

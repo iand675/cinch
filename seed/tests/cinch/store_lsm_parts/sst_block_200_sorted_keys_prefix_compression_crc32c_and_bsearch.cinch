@@ -1,0 +1,158 @@
+
+import data/bool
+import data/bytes
+import data/machine
+import data/nat
+import data/string
+import engine/types
+import prim/atomic
+import store/lsm/buffer-pool
+import text/show
+
+foreign import ccall "write" c-write: I32 -> I64 -> I64 -> [IO] I64
+
+write-str: String -> [IO] Unit
+write-str s =
+  let b = string-to-bytes s in
+  let _ = c-write 1 (bytes-data b) (nat-to-i64 (bytes-len b)) in
+  let _ = bytes-len b in
+  ()
+
+write-kv: String -> U32 -> [IO] Unit
+write-kv k v =
+  let _0 = write-str k in
+  let _1 = write-str (int-to-string (int-from-i64 (u32-to-i64 v))) in
+  write-str "\n"
+
+-- Write a 24-byte sorted key `"tenant/alpha/record/NNNN"` (20B shared prefix!).
+#[no-alloc]
+write-sst-key: I64 -> U32 -> [MVar] Unit
+write-sst-key buf idx =
+  -- "tenant/alpha/record/" = 20 bytes
+  let _0 = raw-store-u64 buf 0x612F746E616E6574 in                  -- "tenant/a"
+  let _1 = raw-store-u64 (wrapping-add-i64 buf 8) 0x6365722F6168706C in -- "lpha/rec"
+  let _2 = raw-store-u32 (wrapping-add-i64 buf 16) 0x2F64726F in    -- "ord/"
+  let d3 = div-u32 idx 1000 in
+  let r3 = rem-u32 idx 1000 in
+  let d2 = div-u32 r3 100 in
+  let r2 = rem-u32 r3 100 in
+  let d1 = div-u32 r2 10 in
+  let d0 = rem-u32 r2 10 in
+  let _3 = raw-store-u8 (wrapping-add-i64 buf 20) (wrapping-add-u8 48 (wrapping-u32-to-u8 d3)) in
+  let _4 = raw-store-u8 (wrapping-add-i64 buf 21) (wrapping-add-u8 48 (wrapping-u32-to-u8 d2)) in
+  let _5 = raw-store-u8 (wrapping-add-i64 buf 22) (wrapping-add-u8 48 (wrapping-u32-to-u8 d1)) in
+  raw-store-u8 (wrapping-add-i64 buf 23) (wrapping-add-u8 48 (wrapping-u32-to-u8 d0))
+
+-- Pack 200 sorted keys (keys 0000..0199) into one 4 KiB DMA block.
+-- Every 10th key (`idx % 10 == 0`) is a tombstone (`val-len = 0`);
+-- live keys carry an 8-byte little-endian value `0x56414C0000000000 | idx` and `seq-no = 1000 + idx * 7`.
+#[no-alloc]
+pack200: SstBlockBuilder -> I64 -> I64 -> U32 -> U32 -> [MVar] Bool
+pack200 bld key-buf val-buf i n =
+  if ge-u32 i n then eq-u32 0 0
+  else
+    let _wk = write-sst-key key-buf i in
+    let is-tomb = eq-u32 (rem-u32 i 10) 0 in
+    let seq = wrapping-add-u64 1000 (wrapping-mul-u64 (u32-to-u64 i) 7) in
+    let vlen = if is-tomb then 0 else 8 in
+    let _wv = raw-store-u64 val-buf (bit-or-u64 0x56414C0000000000 (u32-to-u64 i)) in
+    let ok = sst-block-builder-add-raw bld key-buf 24 val-buf vlen seq is-tomb in
+    if not ok then eq-u32 0 1
+    else pack200 bld key-buf val-buf (wrapping-add-u32 i 1) n
+
+-- Verify all 200 keys via `sst-block-get-raw` (CRC32C + binary search + <= 16 scan).
+#[no-alloc]
+verify-all200: I64 -> I64 -> U32 -> U32 -> [MVar] U32
+verify-all200 blk key-buf i n =
+  if ge-u32 i n then 0
+  else
+    let _wk = write-sst-key key-buf i in
+    let res = sst-block-get-raw blk key-buf 24 in
+    let is-tomb = eq-u32 (rem-u32 i 10) 0 in
+    let exp-seq = wrapping-add-u64 1000 (wrapping-mul-u64 (u32-to-u64 i) 7) in
+    if is-tomb then
+      if ne-u32 res.sst-status sst-status-tombstone then 10
+      else if ne-u32 res.sst-is-tombstone 1 then 11
+      else if ne-u32 res.sst-val-len 0 then 12
+      else if ne-u64 res.sst-seq-no exp-seq then 13
+      else verify-all200 blk key-buf (wrapping-add-u32 i 1) n
+    else
+      let exp-val = bit-or-u64 0x56414C0000000000 (u32-to-u64 i) in
+      if ne-u32 res.sst-status sst-status-found then 14
+      else if ne-u32 res.sst-is-tombstone 0 then 15
+      else if ne-u32 res.sst-val-len 8 then 16
+      else if ne-u64 res.sst-seq-no exp-seq then 17
+      else if ne-u64 (raw-load-u64 res.sst-val-addr) exp-val then 18
+      else verify-all200 blk key-buf (wrapping-add-u32 i 1) n
+
+-- Flip 1 bit at `off`, assert `sst-block-get-raw` returns `sst-status-bad-crc`, then restore byte.
+#[no-alloc]
+check-tamper1: I64 -> I64 -> U32 -> [MVar] Bool
+check-tamper1 blk key-buf off =
+  let p = wrapping-add-i64 blk (u32-to-i64 off) in
+  let orig = raw-load-u8 p in
+  let _f = raw-store-u8 p (bit-xor-u8 orig 0x08) in
+  let res = sst-block-get-raw blk key-buf 24 in
+  let _r = raw-store-u8 p orig in
+  eq-u32 res.sst-status sst-status-bad-crc
+
+main: [IO, MVar] Int
+main =
+  let dma = engine-dma-alloc 8192 4096 in
+  if eq-u64 dma 0 then 99
+  else
+    let blk = wrapping-u64-to-i64 dma in
+    let key-buf = wrapping-add-i64 blk 4096 in
+    let val-buf = wrapping-add-i64 blk 4200 in
+    let bld = sst-block-builder-new blk in
+    if not (sst-block-builder-is-valid bld) then
+      let _ = engine-dma-free dma 8192 in 98
+    else
+      let ok-pack = pack200 bld key-buf val-buf 0 200 in
+      let cnt = sst-block-builder-count bld in
+      let used = sst-block-builder-used-bytes bld in
+      let nrest = sst-block-builder-restart-count bld in
+      let fin = sst-block-builder-finish bld in
+      let _db = sst-block-builder-destroy bld in
+
+      let crc-ok = sst-block-verify-crc blk in
+      let rc200 = verify-all200 blk key-buf 0 200 in
+
+      -- Absent boundary keys:
+      -- (a) Strictly before key 0000: "aaaa"
+      let _a0 = raw-store-u32 key-buf 0x61616161 in
+      let abs-before = eq-u32 (sst-block-get-raw blk key-buf 4).sst-status sst-status-not-found in
+      -- (b) Prefix of key 0000: "tenant/alpha/record/000" (23 bytes)
+      let _a1 = write-sst-key key-buf 0 in
+      let abs-prefix = eq-u32 (sst-block-get-raw blk key-buf 23).sst-status sst-status-not-found in
+      -- (c) Between key 0015 and restart boundary key 0016: "tenant/alpha/record/0015x" (25 bytes)
+      let _a2 = write-sst-key key-buf 15 in
+      let _a2b = raw-store-u8 (wrapping-add-i64 key-buf 24) 120 in
+      let abs-mid1 = eq-u32 (sst-block-get-raw blk key-buf 25).sst-status sst-status-not-found in
+      -- (d) Right after restart boundary key 0032: "tenant/alpha/record/0032a" (25 bytes)
+      let _a3 = write-sst-key key-buf 32 in
+      let _a3b = raw-store-u8 (wrapping-add-i64 key-buf 24) 97 in
+      let abs-mid2 = eq-u32 (sst-block-get-raw blk key-buf 25).sst-status sst-status-not-found in
+      -- (e) Strictly after last key 0199: "tenant/alpha/record/0200"
+      let _a4 = write-sst-key key-buf 200 in
+      let abs-after = eq-u32 (sst-block-get-raw blk key-buf 24).sst-status sst-status-not-found in
+
+      -- 1-bit tamper rejection across data, middle, restart table, footer, and CRC trailer
+      let _wk0 = write-sst-key key-buf 42 in
+      let t0 = check-tamper1 blk key-buf 0 in
+      let t1 = check-tamper1 blk key-buf 1500 in
+      let t2 = check-tamper1 blk key-buf 4060 in
+      let t3 = check-tamper1 blk key-buf 4088 in
+      let t4 = check-tamper1 blk key-buf 4094 in
+
+      let _p = write-kv "SST_USED=" used in
+      let _f = engine-dma-free dma 8192 in
+      if not ok-pack then 1
+      else if ne-u32 cnt 200 then 2
+      else if ne-u32 nrest 13 then 3
+      else if ne-u32 fin 4096 then 4
+      else if not crc-ok then 5
+      else if ne-u32 rc200 0 then int-from-i64 (u32-to-i64 rc200)
+      else if not abs-before || not abs-prefix || not abs-mid1 || not abs-mid2 || not abs-after then 20
+      else if not t0 || not t1 || not t2 || not t3 || not t4 then 21
+      else 0

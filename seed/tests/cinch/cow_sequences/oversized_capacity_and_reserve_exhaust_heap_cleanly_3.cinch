@@ -1,0 +1,6 @@
+import data/array-list
+
+main: Int
+main =
+  let xs = arraylist-reserve (arraylist-replicate 5 0) 18446744073709551613 in
+  if arraylist-length xs == 5 then 1 else 2

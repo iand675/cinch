@@ -1,0 +1,32 @@
+
+import effect/stm
+import effect/stm/tmvar
+import data/machine
+
+#[decreases(n)]
+produce: forall r. TMVar Nat -> I64 -> Nat -> [STM, Cancel r] Result LoadError Nat
+produce slot n x = if n < 1 then Ok 0 else case atomically-or-cancel (tmvar-put slot x) of
+  Some _ -> produce slot (wrapping-sub-i64 n 1) (x + 1)
+  None -> Ok 0
+
+#[decreases(n)]
+consume: forall r. TMVar Nat -> I64 -> Nat -> [STM, Cancel r] Result LoadError Nat
+consume slot n acc = if n < 1 then Ok acc else
+  case atomically-or-cancel (tmvar-take slot) of
+    Some x -> consume slot (wrapping-sub-i64 n 1) (acc + x)
+    None -> Ok acc
+
+#[diverges]
+work: forall r. TMVar Nat -> [Async r, IO r, Cancel r, STM] Result LoadError (Nat, Nat)
+work slot = withScope $ \s -> do
+  a <- spawn s (\() -> consume slot 5000 0)
+  b <- spawn s (\() -> produce slot 5000 1)
+  joinAllOrCancel s a b
+
+#[diverges]
+main: [Async r, IO r, Cancel r, STM] Int
+main = let slot = tmvar-new-empty-io in
+  case work slot of
+    Ok p -> (case p of
+      (total, _) -> if total == 12502500 then 0 else 1)
+    Err _ -> 2

@@ -1,0 +1,32 @@
+
+#[repr(unboxed)]
+data Number
+  | Wrap: Int -> Number
+
+#[repr(unboxed)]
+data Flag = {
+  value: Bool,
+
+}
+#[repr(unboxed)]
+data Label
+  | Named: Number -> Label
+
+data Entry = {
+  number: Label,
+  flag: Flag,
+
+}
+unwrap: Number -> Int
+unwrap (Wrap x) = x
+
+apply: (Int -> Number) -> Int -> Number
+apply f x = f x
+
+#[noinline]
+inspect: Entry -> Int
+inspect e = case e.number of
+  Named n -> if e.flag.value then unwrap n else 0
+
+main: Int
+main = inspect (Entry { number = Named (apply Wrap 37), flag = Flag { value = True } })

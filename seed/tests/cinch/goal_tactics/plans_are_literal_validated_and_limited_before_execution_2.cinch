@@ -1,0 +1,3 @@
+
+  unsafe: String -> Fin 5
+  unsafe plan = Fin 2 (Proof.search plan)

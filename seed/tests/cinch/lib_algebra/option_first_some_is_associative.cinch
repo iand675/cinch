@@ -1,0 +1,18 @@
+
+  assoc: Nat -> Bool
+  assoc n =
+    if n == 0 then True
+    else
+      let m = n - 1 in
+      let x = optByTag (m / 9) in
+      let y = optByTag ((m / 3) % 3) in
+      let z = optByTag (m % 3) in
+      if eqOptNat ((x <> y) <> z) (x <> (y <> z)) then assoc m else False
+
+  main: Int
+  main =
+    let c1 = assoc 27 in
+    let c2 = eqOptNat (Some 1 <> None) (Some 1) in
+    let c3 = eqOptNat (None <> Some 2) (Some 2) in
+    let c4 = eqOptNat (Some 1 <> Some 2) (Some 1) in
+    if c1 then (if c2 then (if c3 then (if c4 then 0 else 4) else 3) else 2) else 1

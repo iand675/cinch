@@ -1,0 +1,237 @@
+
+import data/bool
+import data/machine
+import data/option
+import data/string
+import engine/types
+import engine/timer
+import prim/atomic
+
+-- Scratch layout (in 4096B DMA page):
+--   +0  count :: U64
+--   +8  last-tok :: U64
+--   +16 sum-tok :: U64
+--   +24 seq-ok :: U64 (1 = tokens arrived in strictly ascending slot order)
+--   +32 reentrant-handle :: U64 (handle to cancel from inside callback)
+--   +40 reentrant-cancelled :: U64
+
+on-fire-record: U64 -> IoToken -> [MVar] Unit
+on-fire-record scratch tok =
+  let slot = u32-to-u64 (io-token-slot tok) in
+  let c = raw-load-u64 (wrapping-u64-to-i64 scratch) in
+  let s = raw-load-u64 (wrapping-u64-to-i64 (wrapping-add-u64 scratch 16)) in
+  let _ = raw-store-u64 (wrapping-u64-to-i64 scratch) (wrapping-add-u64 c 1) in
+  let _ = raw-store-u64 (wrapping-u64-to-i64 (wrapping-add-u64 scratch 8)) slot in
+  let _ = raw-store-u64 (wrapping-u64-to-i64 (wrapping-add-u64 scratch 16)) (wrapping-add-u64 s slot) in
+  -- Expected firing order of slots: 1 (42), 2 (1000), 6 (1500), 3 (200000), 4 (50M), 5 (5G)
+  let ok = (if eq-u64 c 0 then eq-u64 slot 1 else if eq-u64 c 1 then eq-u64 slot 2 else if eq-u64 c 2 then eq-u64 slot 6 else if eq-u64 c 3 then eq-u64 slot 3 else if eq-u64 c 4 then eq-u64 slot 4 else if eq-u64 c 5 then eq-u64 slot 5 else False) in
+  if not ok then raw-store-u64 (wrapping-u64-to-i64 (wrapping-add-u64 scratch 24)) 0 else ()
+
+on-fire-reentrant: TimerWheel -> U64 -> IoToken -> [MVar] Unit
+on-fire-reentrant tw scratch tok =
+  if eq-u32 (io-token-slot tok) 10 then
+    let bh = GenHandle (raw-load-u64 (wrapping-u64-to-i64 (wrapping-add-u64 scratch 32))) in
+    if timer-wheel-cancel tw bh then
+      raw-store-u64 (wrapping-u64-to-i64 (wrapping-add-u64 scratch 40)) 1
+    else ()
+  else ()
+
+-- 1. Multi-level cascades (L0 -> L1 -> L2 -> L3 -> Overflow) + next-deadline-ms
+--    + reschedule + stale handle rejection + backward advance + re-entrant cancel.
+test-wheel-levels: U64 -> [IO, MVar] Int
+test-wheel-levels scratch =
+  case timer-wheel-new 64 0 of
+    None -> 10
+    Some tw ->
+      -- Empty wheel checks
+      let empty-ok = (case timer-wheel-next-deadline-ms tw of
+        None -> eq-u32 (timer-wheel-active-count tw) 0
+        Some _ -> False) in
+      if not empty-ok then
+        let _ = timer-wheel-destroy tw in
+        11
+      else
+        -- Schedule timers across L0, L1, L2, L3, and Overflow (> 2^32 ms = 49.7 days!)
+        let h-l0 = timer-wheel-schedule tw 42 (io-token-pack 1 1 1) in
+        let h-l1 = timer-wheel-schedule tw 1000 (io-token-pack 1 1 2) in
+        let h-l2 = timer-wheel-schedule tw 200000 (io-token-pack 1 1 3) in
+        let h-l3 = timer-wheel-schedule tw 50000000 (io-token-pack 1 1 4) in
+        let h-ovf = timer-wheel-schedule tw 5000000000 (io-token-pack 1 1 5) in
+        let h-can = timer-wheel-schedule tw 500 (io-token-pack 1 1 99) in
+        let h-res = timer-wheel-schedule tw 30000000 (io-token-pack 1 1 6) in
+        -- Cancel h-can twice: first True, second False
+        let c1 = timer-wheel-cancel tw h-can in
+        let c2 = timer-wheel-cancel tw h-can in
+        -- Reschedule h-res from L3 down into L1 at 1500 ms (slot 6)
+        let h-res2 = timer-wheel-reschedule tw h-res 1500 in
+        -- Old h-res must be stale now
+        let stale-res = timer-wheel-cancel tw h-res in
+        if not c1 || c2 || gen-handle-is-null h-res2 || stale-res then
+          let _ = timer-wheel-destroy tw in
+          12
+        else if ne-u32 (timer-wheel-active-count tw) 6 then
+          let _ = timer-wheel-destroy tw in
+          13
+        else
+          -- L0 earliest deadline must be exact: Some 42
+          let nd0-ok = (case timer-wheel-next-deadline-ms tw of
+            Some d -> eq-u64 d 42
+            None -> False) in
+          if not nd0-ok then
+            let _ = timer-wheel-destroy tw in
+            14
+          else
+            -- Advance to 41: nothing fires
+            let f0 = timer-wheel-advance tw 41 (\_ -> ()) in
+            if ne-u32 f0 0 then
+              let _ = timer-wheel-destroy tw in
+              15
+            else
+              -- Backward advance to 10: returns 0, now stays 41
+              let fb = timer-wheel-advance tw 10 (\_ -> ()) in
+              if ne-u32 fb 0 || ne-u64 (timer-wheel-now-ms tw) 41 then
+                let _ = timer-wheel-destroy tw in
+                16
+              else
+                -- Reset scratch and fire L0 (42), L1 (1000, 1500), L2 (200000),
+                -- L3 (50000000), Overflow (5000000000) across incremental advances!
+                let _ = raw-store-u64 (wrapping-u64-to-i64 scratch) 0 in
+                let _ = raw-store-u64 (wrapping-u64-to-i64 (wrapping-add-u64 scratch 8)) 0 in
+                let _ = raw-store-u64 (wrapping-u64-to-i64 (wrapping-add-u64 scratch 16)) 0 in
+                let _ = raw-store-u64 (wrapping-u64-to-i64 (wrapping-add-u64 scratch 24)) 1 in
+                let on-fire = on-fire-record scratch in
+                -- Advance to 42 -> fires L0 (slot 1)
+                let f1 = timer-wheel-advance tw 42 on-fire in
+                -- Now earliest timer is 1000 (L1 bucket 3 = 768)
+                let nd1-ok = (case timer-wheel-next-deadline-ms tw of
+                  Some d -> ge-u64 d 42 && le-u64 d 1000
+                  None -> False) in
+                -- Advance to 1500 -> cascades L1, fires 1000 (slot 2) and 1500 (slot 6)
+                let f2 = timer-wheel-advance tw 1500 on-fire in
+                -- Advance to 250000 -> cascades L2 -> L1 -> L0, fires 200000 (slot 3)
+                let f3 = timer-wheel-advance tw 250000 on-fire in
+                -- Advance to 60000000 -> cascades L3 -> L2 -> L1 -> L0, fires 50000000 (slot 4)
+                let f4 = timer-wheel-advance tw 60000000 on-fire in
+                -- Next deadline for overflow timer at 5000000000 is 2^32 = 4294967296
+                let nd-ovf-ok = (case timer-wheel-next-deadline-ms tw of
+                  Some d -> eq-u64 d 4294967296
+                  None -> False) in
+                -- Advance to 5000000000 -> cascades Overflow -> L3 -> L2 -> L1 -> L0, fires slot 5
+                let f5 = timer-wheel-advance tw 5000000000 on-fire in
+                let total-c = raw-load-u64 (wrapping-u64-to-i64 scratch) in
+                let total-s = raw-load-u64 (wrapping-u64-to-i64 (wrapping-add-u64 scratch 16)) in
+                let seq-ok = raw-load-u64 (wrapping-u64-to-i64 (wrapping-add-u64 scratch 24)) in
+                -- Cancelled-after-fire handles must be rejected
+                let stale-fired = timer-wheel-cancel tw h-l0 || timer-wheel-cancel tw h-l1 || timer-wheel-cancel tw h-l2 || timer-wheel-cancel tw h-l3 || timer-wheel-cancel tw h-ovf || timer-wheel-cancel tw h-res2 in
+                -- Re-entrant cancel inside callback: schedule A and B at same ms, A cancels B!
+                let now2 = timer-wheel-now-ms tw in
+                let ha = timer-wheel-schedule tw (wrapping-add-u64 now2 5) (io-token-pack 2 1 10) in
+                let hb = timer-wheel-schedule tw (wrapping-add-u64 now2 5) (io-token-pack 2 1 20) in
+                let _ = raw-store-u64 (wrapping-u64-to-i64 (wrapping-add-u64 scratch 32)) hb.gen-handle-raw in
+                let _ = raw-store-u64 (wrapping-u64-to-i64 (wrapping-add-u64 scratch 40)) 0 in
+                let fr = timer-wheel-advance tw (wrapping-add-u64 now2 5) (on-fire-reentrant tw scratch) in
+                let reent-ok = eq-u32 fr 1 && eq-u64 (raw-load-u64 (wrapping-u64-to-i64 (wrapping-add-u64 scratch 40))) 1 && eq-u32 (timer-wheel-active-count tw) 0 && not (gen-handle-is-null ha) in
+                let _ = timer-wheel-destroy tw in
+                if not nd1-ok || not nd-ovf-ok then 17
+                else if ne-u32 f1 1 || ne-u32 f2 2 || ne-u32 f3 1 || ne-u32 f4 1 || ne-u32 f5 1 then 18
+                else if ne-u64 total-c 6 || ne-u64 total-s 21 || ne-u64 seq-ok 1 || stale-fired then 19
+                else if not reent-ok then 20
+                else 0
+
+-- 2. CoarseClockCache RFC 9110 IMF-fixdate across epoch, leap years, century, Y2K, & cache hits.
+check-date: CoarseClockCache -> U64 -> String -> Bool -> [MVar] Bool
+check-date cache sec expected expect-reformat =
+  let changed = coarse-date-refresh cache sec in
+  let got = coarse-date-to-string cache in
+  (changed == expect-reformat)
+    && (string-compare got expected == 0)
+    && eq-u64 (coarse-date-last-sec cache) sec
+    && eq-u32 (coarse-date-len ()) 29
+
+test-coarse-clock: [IO, MVar] Int
+test-coarse-clock =
+  case coarse-clock-new () of
+    None -> 30
+    Some cache ->
+      let ok = (
+        -- Unix epoch: 1970-01-01 00:00:00
+        check-date cache 0 "Thu, 01 Jan 1970 00:00:00 GMT" True
+          -- Same second cache hit -> returns False in 1 compare
+          && check-date cache 0 "Thu, 01 Jan 1970 00:00:00 GMT" False
+          -- Y2K eve & rollover
+          && check-date cache 946684799 "Fri, 31 Dec 1999 23:59:59 GMT" True
+          && check-date cache 946684800 "Sat, 01 Jan 2000 00:00:00 GMT" True
+          -- Leap century 2000-02-29 & 2000-03-01
+          && check-date cache 951868799 "Tue, 29 Feb 2000 23:59:59 GMT" True
+          && check-date cache 951868800 "Wed, 01 Mar 2000 00:00:00 GMT" True
+          -- Standard leap year 2024-02-29 12:34:56
+          && check-date cache 1709210096 "Thu, 29 Feb 2024 12:34:56 GMT" True
+          && check-date cache 1709210096 "Thu, 29 Feb 2024 12:34:56 GMT" False
+          -- Prompt vector: 2026-11-28 14:00:00
+          && check-date cache 1795874400 "Sat, 28 Nov 2026 14:00:00 GMT" True
+          -- Non-leap century boundary: 2100-02-28 23:59:59 -> 2100-03-01 00:00:00
+          && check-date cache 4107542399 "Sun, 28 Feb 2100 23:59:59 GMT" True
+          && check-date cache 4107542400 "Mon, 01 Mar 2100 00:00:00 GMT" True) in
+      let _ = coarse-clock-destroy cache in
+      if ok then 0 else 31
+
+-- Top-level zero-alloc callback for the 50,000-op steady-state hot loop.
+hot-noop-cb: IoToken -> [MVar] Unit
+hot-noop-cb _ = ()
+
+-- 3. 50,000 steady-state schedule + reschedule + cancel + advance +
+--    next-deadline-raw + coarse-date-refresh ops with 0 heap allocs & 0 atomic RCs!
+hot-loop: TimerWheel -> CoarseClockCache -> U32 -> U64 -> U64 -> [MVar] U64
+hot-loop tw cache rem t fired-acc =
+  if eq-u32 rem 0 then fired-acc
+  else
+    let tok1 = io-token-pack 1 1 rem in
+    let tok2 = io-token-pack 2 1 rem in
+    let h1 = timer-wheel-schedule tw (wrapping-add-u64 t 10) tok1 in
+    let h2 = timer-wheel-schedule tw (wrapping-add-u64 t 500) tok2 in
+    let h2b = timer-wheel-reschedule tw h2 (wrapping-add-u64 t 4) in
+    let _ = timer-wheel-cancel tw h1 in
+    let _ = timer-wheel-next-deadline-raw tw in
+    let _ = coarse-date-refresh cache (wrapping-add-u64 1795874400 (wrapping-shr-u64 t 10)) in
+    let f = timer-wheel-advance tw (wrapping-add-u64 t 10) hot-noop-cb in
+    let _ = h2b in
+    hot-loop tw cache (wrapping-sub-u32 rem 1) (wrapping-add-u64 t 10) (wrapping-add-u64 fired-acc (u32-to-u64 f))
+
+test-zero-alloc-fiftyk: [IO, MVar] Int
+test-zero-alloc-fiftyk =
+  case (timer-wheel-new 1024 0, coarse-clock-new ()) of
+    (Some tw, Some cache) ->
+      -- Warm up cache once before resetting counters (or test miss + hit inside loop;
+      -- both miss and hit in coarse-date-refresh are 0-alloc!).
+      let _ = engine-thread-counters-reset () in
+      let fired = hot-loop tw cache 50000 0 0 in
+      let allocs = engine-thread-alloc-count () in
+      let atomic-rcs = engine-thread-atomic-rc-count () in
+      let active = timer-wheel-active-count tw in
+      let _ = timer-wheel-destroy tw in
+      let _ = coarse-clock-destroy cache in
+      if ne-u64 fired 50000 then 41
+      else if ne-u32 active 0 then 42
+      else if ne-u64 allocs 0 then 43
+      else if ne-u64 atomic-rcs 0 then 44
+      else 0
+    (Some tw, None) ->
+      let _ = timer-wheel-destroy tw in
+      40
+    (None, Some cache) ->
+      let _ = coarse-clock-destroy cache in
+      40
+    (None, None) -> 40
+
+main: [IO, MVar] Int
+main =
+  let scratch = engine-dma-alloc 4096 4096 in
+  if eq-u64 scratch 0 then 1
+  else
+    let r1 = test-wheel-levels scratch in
+    let _ = engine-dma-free scratch 4096 in
+    if r1 /= 0 then r1
+    else
+      let r2 = test-coarse-clock in
+      if r2 /= 0 then r2
+      else test-zero-alloc-fiftyk

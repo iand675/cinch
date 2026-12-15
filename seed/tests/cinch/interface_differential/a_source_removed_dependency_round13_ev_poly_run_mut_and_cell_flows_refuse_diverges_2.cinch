@@ -1,0 +1,6 @@
+
+import text/util (ok-cb, run-eff-ty-arg, run-eff-ty-arg-ok, run-mut-cb, run-mut-cb-ok, join-cb, join-cb-ok, make-cell-pair, make-cell-pair-ok, blocking-helper-util, CellBox, CellBoxOf)
+
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u

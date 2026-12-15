@@ -1,0 +1,161 @@
+
+import data/bytes
+import data/hash
+import data/machine
+import data/nat
+import data/option
+import data/result
+import engine/types
+import engine/sim/faults
+import engine/sim
+
+nat-to-u64-safe: Nat -> U64
+nat-to-u64-safe n =
+  if n < 9223372036854775807 then wrapping-i64-to-u64 (nat-to-i64 n)
+  else 9223372036854775807
+
+-- | Fill a Bytes buffer with deterministic seed-dependent pattern bytes.
+fill-pattern: Bytes -> U64 -> Nat -> Nat -> Unit
+fill-pattern buf seed i n =
+  if i < n && i < bytes-len buf then
+    let b = wrapping-u64-to-u8 (sim-mix-u64 (wrapping-add-u64 seed (nat-to-u64-safe i))) in
+    let _ = bytes-set-u8 buf i b in
+    fill-pattern buf seed (i + 1) n
+  else ()
+
+make-pattern: U64 -> Nat -> Bytes
+make-pattern seed n =
+  let b = bytes-new n in
+  let _ = fill-pattern b seed 0 n in
+  b
+
+-- | Select a fault profile for scenario `idx`.
+scenario-faults: U64 -> SimFaultConfig
+scenario-faults idx =
+  let k = rem-u64 idx 4 in
+  if eq-u64 k 0 then faults-lossy-wan
+  else if eq-u64 k 1 then faults-chaos-disk
+  else if eq-u64 k 2 then faults-split-brain
+  else SimFaultConfig {
+    udp-drop-ppm = 150000,
+    udp-dup-ppm = 100000,
+    udp-reorder-ppm = 300000,
+    udp-corrupt-ppm = 50000,
+    udp-min-delay-ns = 1000000,
+    udp-max-delay-ns = 40000000,
+    tcp-partial-io-ppm = 400000,
+    tcp-rst-ppm = 20000,
+    disk-write-delay-ns = 250000,
+    disk-torn-sector-ppm = 400000,
+    disk-bitflip-ppm = 25000,
+    partition-mask = 0
+  }
+
+-- | Drain all buffered TCP bytes from `fd`, folding them into an accumulator.
+drain-tcp-hash: forall r. SimWorld r -> Fd -> U64 -> U32 -> [Mut r] U64
+drain-tcp-hash w fd acc budget =
+  if eq-u32 budget 0 then acc
+  else
+    case sim-tcp-recv w fd 32 of
+      Ok chunk ->
+        let h = sim-mix-u64 (bit-xor-u64 acc (nat-to-u64-safe (hash chunk))) in
+        let h2 = sim-mix-u64 (bit-xor-u64 h (nat-to-u64-safe (bytes-len chunk))) in
+        drain-tcp-hash w fd h2 (wrapping-sub-u32 budget 1)
+      Err err ->
+        sim-mix-u64 (bit-xor-u64 acc (u8-to-u64 (io-error-to-u8 err)))
+
+-- | Drain all buffered UDP datagrams from `fd`, folding src addr + payload.
+drain-udp-hash: forall r. SimWorld r -> Fd -> U64 -> U32 -> [Mut r] U64
+drain-udp-hash w fd acc budget =
+  if eq-u32 budget 0 then acc
+  else
+    case sim-udp-recv w fd of
+      Ok dgram ->
+        let h1 = sim-mix-u64 (bit-xor-u64 acc (u32-to-u64 (sim-udp-addr-pack dgram.dgram-src))) in
+        let h2 = sim-mix-u64 (bit-xor-u64 h1 (nat-to-u64-safe (hash dgram.dgram-payload))) in
+        drain-udp-hash w fd h2 (wrapping-sub-u32 budget 1)
+      Err _ -> acc
+
+-- | Result digest for one complex scenario run.
+data RunSummary = {
+  sum-now: U64,
+  sum-events: U64,
+  sum-trace: U64,
+  sum-tcp: U64,
+  sum-udp: U64,
+  sum-disk-sec0: Bytes,
+  sum-disk-sec1: Bytes,
+
+}
+summary-eq: RunSummary -> RunSummary -> Bool
+summary-eq a b =
+  eq-u64 a.sum-now b.sum-now
+    && eq-u64 a.sum-events b.sum-events
+    && eq-u64 a.sum-trace b.sum-trace
+    && eq-u64 a.sum-tcp b.sum-tcp
+    && eq-u64 a.sum-udp b.sum-udp
+    && (a.sum-disk-sec0 == b.sum-disk-sec0)
+    && (a.sum-disk-sec1 == b.sum-disk-sec1)
+
+-- | Run one complex TCP + UDP + Disk + Partition + Crash scenario for `seed`.
+run-scenario: forall (r: Region). U64 -> [IO r, Mut r] RunSummary
+run-scenario seed =
+  let cfg = scenario-faults seed in
+  let w = sim-world-new seed cfg in
+  let pair = sim-tcp-pair w 0 1 in
+  case pair of
+    (tcp-a, tcp-b) ->
+      let udp-a = case sim-udp-bind w 0 4000 of Ok f -> f; Err _ -> fd-invalid () in
+      let udp-b = case sim-udp-bind w 1 5000 of Ok f -> f; Err _ -> fd-invalid () in
+      let disk = sim-disk-open w 512 8 in
+      -- Round 1: TCP bursts, UDP bursts, durable + volatile disk writes
+      let _ = ignore (sim-tcp-send w tcp-a (make-pattern (wrapping-add-u64 seed 11) 64)) in
+      let _ = ignore (sim-tcp-send w tcp-a (make-pattern (wrapping-add-u64 seed 12) 48)) in
+      let _ = ignore (sim-tcp-send w tcp-b (make-pattern (wrapping-add-u64 seed 13) 32)) in
+      let _ = sim-udp-send w udp-a (sim-udp-addr-make 1 5000) (make-pattern (wrapping-add-u64 seed 21) 40) in
+      let _ = sim-udp-send w udp-a (sim-udp-addr-make 1 5000) (make-pattern (wrapping-add-u64 seed 22) 40) in
+      let _ = sim-udp-send w udp-a (sim-udp-addr-make 1 5000) (make-pattern (wrapping-add-u64 seed 23) 40) in
+      let _ = sim-udp-send w udp-b (sim-udp-addr-make 0 4000) (make-pattern (wrapping-add-u64 seed 24) 24) in
+      let _ = sim-disk-write-sector w disk 0 (make-pattern (wrapping-add-u64 seed 31) 512) in
+      let _ = sim-disk-fsync w disk in
+      let _ = sim-disk-write-sector w disk 1 (make-pattern (wrapping-add-u64 seed 32) 512) in
+      -- Step part way, apply asymmetric partition + NAT rebind + power-loss crash
+      let _ = sim-world-run-for w 25000000 in
+      let _ = sim-world-block-link w 0 1 in
+      let _ = ignore (sim-udp-nat-rebind w udp-a 4099) in
+      let _ = sim-udp-send w udp-a (sim-udp-addr-make 1 5000) (make-pattern (wrapping-add-u64 seed 25) 36) in
+      let _ = sim-udp-send w udp-b (sim-udp-addr-make 0 4099) (make-pattern (wrapping-add-u64 seed 26) 36) in
+      let _ = sim-disk-crash-power-loss! w disk in
+      -- Heal partition, send final burst + half-close, drain until idle
+      let _ = sim-world-heal-all w in
+      let _ = sim-udp-send w udp-a (sim-udp-addr-make 1 5000) (make-pattern (wrapping-add-u64 seed 27) 28) in
+      let _ = ignore (sim-tcp-send w tcp-a (make-pattern (wrapping-add-u64 seed 14) 20)) in
+      let _ = sim-tcp-shutdown-write w tcp-a in
+      let _ = sim-world-run-until-idle w in
+      let tcp-h = drain-tcp-hash w tcp-b (drain-tcp-hash w tcp-a 1 64) 64 in
+      let udp-h = drain-udp-hash w udp-b (drain-udp-hash w udp-a 2 64) 64 in
+      let s0 = case sim-disk-read-sector w disk 0 of Ok b -> b; Err _ -> bytes-new 0 in
+      let s1 = case sim-disk-read-sector w disk 1 of Ok b -> b; Err _ -> bytes-new 0 in
+      RunSummary (sim-world-now-ns w) (sim-world-events-processed w) (sim-world-trace-hash w) tcp-h udp-h s0 s1
+
+-- | Verify scenarios `i..limit` replay bit-for-bit identically twice.
+verify-scenarios: forall (r: Region). U64 -> U64 -> [IO r, Mut r] Int
+verify-scenarios i limit =
+  if ge-u64 i limit then 0
+  else
+    let seed = wrapping-add-u64 (wrapping-mul-u64 i 0x9E3779B97F4A7C15) 1 in
+    let r1 = run-scenario seed in
+    let r2 = run-scenario seed in
+    if not (summary-eq r1 r2) then 10
+    else verify-scenarios (wrapping-add-u64 i 1) limit
+
+main: forall (r: Region). [IO r, Mut r] Int
+main =
+  let code = verify-scenarios 0 220 in
+  if code /= 0 then code
+  else
+    -- Distinct seeds must diverge in trace hash
+    let a = run-scenario 1001 in
+    let b = run-scenario 1002 in
+    if eq-u64 a.sum-trace b.sum-trace then 20
+    else 0

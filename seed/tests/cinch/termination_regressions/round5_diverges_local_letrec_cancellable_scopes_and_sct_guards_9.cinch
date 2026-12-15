@@ -1,0 +1,9 @@
+
+#[diverges]
+spin-local-ok: Runtime r => Nat -> [Cancel r] Int
+spin-local-ok n =
+  letrec go u = if poll-cancel () then 0 else go u
+  in go ()
+
+main: [IO r] Int
+main = with-background (let _ = spin-local-ok 0 in ()) 0

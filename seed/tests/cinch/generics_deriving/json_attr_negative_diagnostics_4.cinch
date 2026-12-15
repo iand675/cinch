@@ -1,0 +1,7 @@
+
+data Renamed = {
+  #[json(rename = "x")]
+  a: Int,
+}
+main: Int
+main = 0

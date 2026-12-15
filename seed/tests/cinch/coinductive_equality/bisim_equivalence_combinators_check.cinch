@@ -1,0 +1,17 @@
+
+{{STREAM_PRELUDE}}
+
+  proof self-bisim: forall a. (xs: Stream a) -> Bisim xs xs
+  self-bisim xs = bisim-refl
+
+  proof flip-bisim: forall a. (xs: Stream a) -> (ys: Stream a) -> Bisim xs ys -> Bisim ys xs
+  flip-bisim xs ys h = bisim-sym h
+
+  proof chain-bisim: forall a. (xs: Stream a) -> (ys: Stream a) -> (zs: Stream a) -> Bisim xs ys -> Bisim ys zs -> Bisim xs zs
+  chain-bisim xs ys zs h1 h2 = bisim-trans h1 h2
+
+  proof lift-eq: forall a. (xs: Stream a) -> (ys: Stream a) -> Eq xs ys -> Bisim xs ys
+  lift-eq xs ys h = eq-to-bisim h
+
+  main: Int
+  main = 0

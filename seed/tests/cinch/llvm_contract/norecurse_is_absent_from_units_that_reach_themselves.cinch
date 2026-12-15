@@ -1,0 +1,22 @@
+
+data List3 a
+  | Nil3: List3 a
+  | Cons3: a -> List3 a -> List3 a
+
+len3: forall a. List3 a -> Nat
+len3 xs = case xs of
+  Nil3 -> 0
+  Cons3 _ rest -> 1 + len3 rest
+
+ping: List3 Nat -> Nat
+ping xs = case xs of
+  Nil3 -> 0
+  Cons3 _ rest -> pong rest
+
+pong: List3 Nat -> Nat
+pong xs = case xs of
+  Nil3 -> 1
+  Cons3 _ rest -> ping rest
+
+main: Int
+main = if len3 (Cons3 (1: Nat) Nil3) == 1 then 0 else 1

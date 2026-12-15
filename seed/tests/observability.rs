@@ -157,14 +157,9 @@ fn expect_err(name: &str, main: &str, needle: &str) {
 /// The two collecting handlers over the record builders: log and
 /// metric records consed in order, span scopes wrapped by
 /// `span-scope`, scope closes consing their marker.
-const COLLECTORS: &str = r#"        let collect-logs = handler Log r where
-                return x -> Nil
-                log lvl msg fs resume k -> Cons (log-record lvl msg fs) (k ())
-                metric kind name value fs resume k -> Cons (metric-record kind name value fs) (k ()) in
-        let collect-spans = handler Trace r where
-                return x -> x
-                span name fs resume k -> span-scope name fs (k ())
-                end-span name resume k -> Cons (end-marker name) (k ()) in"#;
+fn collectors_src() -> &'static str {
+    common::cinch_corpus::source("observability", "collectors")
+}
 
 // ----------------------------------------------------------------
 // 1. Structured records: span scopes, logs and metrics under a
@@ -178,32 +173,7 @@ fn collecting_handler_nests_span_scopes_by_lexical_scope() {
     // `db.query` scope holds the metric, `response.2xx` lands in
     // `http.request` but outside `db.query`, and the pre-span log
     // stays at the top level. Fields ride every record.
-    let main = format!(
-        r#"  import effect/log (log, metric, info, counter, no-fields, fields, num, str, arr, log-record, metric-record)
-  import effect/trace (span, end-span, end-marker, span-scope)
-  import text/json (canonical-json)
-  import data/json
-  import data/string
-
-  main: [IO r] Int
-  main = {COLLECTORS}
-    case handle
-        (handle
-          (do
-            log info "server.started" (fields [("port", num 8080)])
-            span "http.request" (fields [("method", str "GET")])
-            log info "auth.ok" no-fields
-            span "db.query" (fields [("table", str "users")])
-            metric counter "db.rows" 42 no-fields
-            end-span "db.query"
-            log info "response.2xx" no-fields
-            end-span "http.request")
-          with collect-logs)
-        with collect-spans of
-      records -> case ioWrite (string-to-bytes (string-concat (canonical-json (arr records)) "\n")) of
-        w -> 0
-"#
-    );
+    let main = common::cinch_corpus::fill(&common::cinch_corpus::source("observability", "collecting_handler_nests_span_scopes_by_lexical_scope"), &[("COLLECTORS", &(collectors_src()).to_string())]);
     let (dir, exe) = build_exe("records", &main);
     let (code, out) = run_exe(&exe, b"");
     let _ = std::fs::remove_dir_all(&dir);
@@ -228,33 +198,7 @@ fn scope_brackets_close_sibling_scopes() {
     // Sibling scopes at one level: `request.a` brackets its body and
     // `request.b` runs to the tail (no close needed). `db` nests in
     // `request.b` and closes before `b.end`.
-    let main = format!(
-        r#"  import effect/log (log, metric, info, counter, no-fields, fields, num, str, arr, log-record, metric-record)
-  import effect/trace (span, end-span, end-marker, span-scope)
-  import text/json (canonical-json)
-  import data/json
-  import data/string
-
-  main: [IO r] Int
-  main = {COLLECTORS}
-    case handle
-        (handle
-          (do
-            span "request.a" (fields [("id", num 1)])
-            log info "a.start" no-fields
-            end-span "request.a"
-            span "request.b" (fields [("id", num 2)])
-            log info "b.start" no-fields
-            span "db" no-fields
-            log info "b.query" no-fields
-            end-span "db"
-            log info "b.end" no-fields)
-          with collect-logs)
-        with collect-spans of
-      records -> case ioWrite (string-to-bytes (string-concat (canonical-json (arr records)) "\n")) of
-        w -> 0
-"#
-    );
+    let main = common::cinch_corpus::fill(&common::cinch_corpus::source("observability", "scope_brackets_close_sibling_scopes"), &[("COLLECTORS", &(collectors_src()).to_string())]);
     let (dir, exe) = build_exe("siblings", &main);
     let (code, out) = run_exe(&exe, b"");
     let _ = std::fs::remove_dir_all(&dir);
@@ -288,41 +232,7 @@ fn otlp_json_envelope_exports_logs_metrics_and_spans() {
     // carries the span with its assigned id and parent link. The
     // envelope is canonical-printable and round trips through the
     // `Text.Json` parser (the in-program check, exit 5 on drift).
-    let main = format!(
-        r#"  import effect/log (log, metric, info, counter, gauge, histogram, no-fields, fields, num, str, arr, log-record, metric-record)
-  import effect/trace (span, end-span, end-marker, span-scope, TraceContext)
-  import text/json (canonical-json, parse-json)
-  import text/parse (ParseOutcome, Parsed, Failed)
-  import text/otlp (parse-traceparent, otlp-export)
-  import data/json
-  import data/option
-  import data/string
-
-  main: [IO r] Int
-  main = case parse-traceparent "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01" of
-      None -> 1
-      Some ctx ->
-{COLLECTORS}
-        case handle
-            (handle
-              (do
-                log info "boot" no-fields
-                span "work" (fields [("unit", str "x")])
-                metric counter "jobs" 3 no-fields
-                metric gauge "queue" 7 no-fields
-                metric histogram "job-ms" 12 no-fields
-                end-span "work")
-              with collect-logs)
-            with collect-spans of
-          records ->
-            let env = otlp-export ctx (fields [("service.name", str "checkout")]) records in
-            let text = canonical-json env in
-            case parse-json "<otlp>" (string-to-bytes text) of
-              Failed b -> 4
-              Parsed v soft -> case ioWrite (string-to-bytes (string-concat text "\n")) of
-                w -> if string-compare (canonical-json v) text == 0 then 0 else 5
-"#
-    );
+    let main = common::cinch_corpus::fill(&common::cinch_corpus::source("observability", "otlp_json_envelope_exports_logs_metrics_and_spans"), &[("COLLECTORS", &(collectors_src()).to_string())]);
     let (dir, exe) = build_exe("otlp", &main);
     let (code, out) = run_exe(&exe, b"");
     let _ = std::fs::remove_dir_all(&dir);
@@ -362,50 +272,9 @@ fn otlp_json_envelope_exports_logs_metrics_and_spans() {
 // 3. W3C traceparent: parse/format round trip and the header grammar
 // ----------------------------------------------------------------
 
-const W3C_MAIN: &str = r#"import effect/trace (TraceContext)
-import text/otlp (parse-traceparent, format-traceparent)
-import data/option
-import data/string
-
--- Parse and format round trip exactly: the header is canonical
--- lowercase, so `format-traceparent (parse-traceparent h)` is `h`.
-round-trips: String -> Bool
-round-trips h = case parse-traceparent h of
-  None -> False
-  Some c -> string-compare (format-traceparent c) h == 0
-
-refuses: String -> Bool
-refuses h = case parse-traceparent h of
-  None -> True
-  Some _ -> False
-
--- A later version is parsed through its first 55 characters and
--- normalized; parsing the formatted header is stable.
-future-stable: String -> String -> Bool
-future-stable h norm = case parse-traceparent h of
-  None -> False
-  Some c -> case parse-traceparent (format-traceparent c) of
-    None -> False
-    Some c2 -> string-compare (format-traceparent c2) norm == 0
-
-main: Int
-main =
-  if not (round-trips "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01") then 1
-  else if not (round-trips "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-00") then 2
-  else if not (round-trips "00-11111111111111111111111111111111-2222222222222222-ff") then 3
-  else if not (refuses "00-4BF92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01") then 4
-  else if not (refuses "ff-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01") then 5
-  else if not (refuses "00-00000000000000000000000000000000-00f067aa0ba902b7-01") then 6
-  else if not (refuses "00-4bf92f3577b34da6a3ce929d0e0e4736-0000000000000000-01") then 7
-  else if not (refuses "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7") then 8
-  else if not (refuses "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01-00") then 9
-  else if not (refuses "00+4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01") then 10
-  else if not (refuses "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-0g") then 11
-  else if not (refuses "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b701") then 12
-  else if future-stable "01-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01-ignored"
-    "01-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01" then 0
-  else 13
-"#;
+fn w3c_main_src() -> &'static str {
+    common::cinch_corpus::source("observability", "w3c_main")
+}
 
 #[test]
 fn w3c_traceparent_round_trips_and_refuses_ill_formed_headers() {
@@ -413,7 +282,7 @@ fn w3c_traceparent_round_trips_and_refuses_ill_formed_headers() {
     // hexadecimal, `ff` version forbidden, zero ids forbidden, version
     // `00` exactly four fields, later versions parsed through 55
     // characters and normalized. Parse and format round trip.
-    expect_exit("w3c", W3C_MAIN, 0);
+    expect_exit("w3c", w3c_main_src(), 0);
 }
 
 // ----------------------------------------------------------------
@@ -429,51 +298,7 @@ fn trace_context_propagates_across_run_boundaries_in_one_trace() {
     // between ingress and commit) export into ONE trace. The pinned
     // envelope shows the parsed trace id on every signal and both root
     // spans parented at the parsed span id.
-    let main = format!(
-        r#"  import effect/log (log, info, no-fields, fields, num, str, arr, log-record, metric-record)
-  import effect/trace (span, end-span, end-marker, span-scope, TraceContext)
-  import text/json (canonical-json)
-  import text/otlp (parse-traceparent, otlp-export)
-  import algebra/semigroup
-  import data/json
-  import data/option
-  import data/string
-
-
-  main: [IO r] Int
-  main = case parse-traceparent "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01" of
-      None -> 1
-      Some ctx ->
-{COLLECTORS}
-        case handle
-            (handle
-              (do
-                log info "ingress.received" no-fields
-                span "upstream" no-fields
-                log info "validated" no-fields
-                end-span "upstream")
-              with collect-logs)
-            with collect-spans of
-          up ->
-            case handle
-                (handle
-                  (do
-                    span "downstream" no-fields
-                    log info "committed" no-fields
-                    end-span "downstream")
-                  with collect-logs)
-                with collect-spans of
-              down -> emit ctx up down
-
-  -- The trace context travels with the runtime identity: `ctx` is
-  -- indexed by the same `r` as the emitting `Io r` capability.
-  emit: forall r. TraceContext r -> List Json -> List Json -> [IO r] Int
-  emit ctx up down =
-    let env = otlp-export ctx (fields [("service.name", str "checkout")]) (up <> down) in
-    case ioWrite (string-to-bytes (string-concat (canonical-json env) "\n")) of
-      w -> 0
-"#
-    );
+    let main = common::cinch_corpus::fill(&common::cinch_corpus::source("observability", "trace_context_propagates_across_run_boundaries_in_one_trace"), &[("COLLECTORS", &(collectors_src()).to_string())]);
     let (dir, exe) = build_exe("propagated", &main);
     let (code, out) = run_exe(&exe, b"");
     let _ = std::fs::remove_dir_all(&dir);
@@ -507,33 +332,7 @@ fn dx_program_reads_naturally_with_levels_and_fields() {
     // lexical scopes (and may run to the tail with no close). This is
     // the whole program; the collecting handlers above it are one-line
     // clauses over the record builders.
-    let main = format!(
-        r#"  import effect/log (log, metric, info, debug, warn, counter, gauge, histogram, no-fields, fields, num, str, arr, log-record, metric-record)
-  import effect/trace (span, end-span, end-marker, span-scope)
-  import text/json (canonical-json)
-  import data/json
-  import data/string
-
-  main: [IO r] Int
-  main = {COLLECTORS}
-    case handle
-        (handle
-          (do
-            log info "server.started" (fields [("port", num 8080)])
-            span "http.request" (fields [("method", str "GET")])
-            log debug "auth.cache-hit" (fields [("user", str "u-42")])
-            span "db.query" (fields [("table", str "users")])
-            metric counter "db.rows" 42 no-fields
-            metric gauge "db.pool" 7 no-fields
-            metric histogram "db.latency-ms" 12 no-fields
-            end-span "db.query"
-            log warn "slow.client" (fields [("wait-ms", num 240)]))
-          with collect-logs)
-        with collect-spans of
-      records -> case ioWrite (string-to-bytes (string-concat (canonical-json (arr records)) "\n")) of
-        w -> 0
-"#
-    );
+    let main = common::cinch_corpus::fill(&common::cinch_corpus::source("observability", "dx_program_reads_naturally_with_levels_and_fields"), &[("COLLECTORS", &(collectors_src()).to_string())]);
     let (dir, exe) = build_exe("dx", &main);
     let (code, out) = run_exe(&exe, b"");
     let _ = std::fs::remove_dir_all(&dir);
@@ -567,38 +366,17 @@ fn unhandled_operations_are_refused_at_the_boundary() {
     // does not match.
     expect_err(
         "unhandled-main",
-        r#"import effect/log (log, info, no-fields)
-import data/json
-
-main: Int
-main = case log info "x" no-fields of
-  u -> 0
-"#,
+        common::cinch_corpus::source("observability", "unhandled_operations_are_refused_at_the_boundary"),
         "must be pure",
     );
     expect_err(
         "unhidden-effect",
-        r#"import effect/trace (span)
-import data/json (Json, JObjEnd)
-
-poke: Unit -> Unit
-poke u = case span "x" JObjEnd of
-  w -> ()
-
-main: Int
-main = 0
-"#,
+        common::cinch_corpus::source("observability", "unhandled_operations_are_refused_at_the_boundary_2"),
         "effect rows do not match",
     );
     expect_err(
         "unhandled-at-entry",
-        r#"import effect/log (metric, counter, no-fields)
-import data/json
-
-main: [IO r] Int
-main = case metric counter "x" 1 no-fields of
-  w -> 0
-"#,
+        common::cinch_corpus::source("observability", "unhandled_operations_are_refused_at_the_boundary_3"),
         "effect rows do not match",
     );
     // With the handlers the very same operations run: the collecting

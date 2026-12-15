@@ -1,0 +1,5 @@
+-- expect: refuse "`NonZero` decides numeric values" "List Nat"
+type Bad = { xs: List Nat | NonZero xs }
+
+main: Int
+main = 0

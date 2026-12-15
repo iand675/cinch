@@ -1,0 +1,6 @@
+  stage declarations: Declarations
+  stage declarations = let one = identity in quoteDecls where
+    main: Int
+    main = if $(one) True then $(one) (42: Int) else 0
+  generate do
+    emit declarations

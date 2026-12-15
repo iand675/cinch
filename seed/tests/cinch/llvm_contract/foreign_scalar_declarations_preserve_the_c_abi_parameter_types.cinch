@@ -1,0 +1,4 @@
+
+foreign import ccall "native_mix" mix: I64 -> F64 -> [Foreign Native, IO] I64
+main: [Foreign Native, IO] Int
+main = 0

@@ -1,0 +1,51 @@
+
+import data/bool
+import data/bytes
+import data/list
+import data/nat
+import data/option
+import data/result
+import data/string
+import effect/http
+
+expect-invalid: forall r. HttpRequest -> [IO r] Int
+expect-invalid q = case http-request q of
+  Err HttpInvalidRequest -> 0
+  _ -> 1
+
+expect-bad-hdr: forall r. Nat -> [IO r] Int
+expect-bad-hdr port = case http-request (MkHttpRequest "GET" "127.0.0.1" port "/" Nil None) of
+  Err HttpBadHeaderLine -> 0
+  _ -> 1
+
+expect-bad-status: forall r. Nat -> [IO r] Int
+expect-bad-status port = case http-request (MkHttpRequest "GET" "127.0.0.1" port "/" Nil None) of
+  Err HttpBadStatusLine -> 0
+  _ -> 1
+
+expect-trunc: forall r. Nat -> [IO r] Int
+expect-trunc port = case http-request (MkHttpRequest "GET" "127.0.0.1" port "/" Nil None) of
+  Err HttpTruncatedBody -> 0
+  _ -> 1
+
+main: [IO r] Int
+main = -- 1. Injection defenses (method, target, host, header name, header value)
+  let i1 = expect-invalid (MkHttpRequest "GET\r\nX: 1" "127.0.0.1" __PINJ__ "/" Nil None) in
+  let i2 = expect-invalid (MkHttpRequest "GET" "127.0.0.1" __PINJ__ "/a HTTP/1.1\r\nEvil: 1" Nil None) in
+  let i3 = expect-invalid (MkHttpRequest "GET" "127.0.0.1\r\nX: 1" __PINJ__ "/" Nil None) in
+  let i4 = expect-invalid (MkHttpRequest "GET" "127.0.0.1" __PINJ__ "/" [("Bad Name", "v")] None) in
+  let i5 = expect-invalid (MkHttpRequest "GET" "127.0.0.1" __PINJ__ "/" [("X-Test", "ok\r\nInjected: yes")] None) in
+  let nul-val = case string-from-bytes (bytes-from-u8s [97, 0, 98]) of Some s -> s; None -> "" in
+  let i6 = expect-invalid (MkHttpRequest "GET" "127.0.0.1" __PINJ__ "/" [("X-Nul", nul-val)] None) in
+  let i7 = expect-invalid (MkHttpRequest "GET" "127.0.0.1" __PINJ__ "/has space" Nil None) in
+  -- 2. Anti-smuggling response rejections
+  let s1 = expect-bad-hdr __PTECL__ in
+  let s2 = expect-bad-hdr __PDUPCL__ in
+  let s3 = expect-bad-hdr __PDUPCL2__ in
+  let s4 = expect-bad-hdr __POBS__ in
+  let s5 = expect-bad-hdr __PSPC__ in
+  let s6 = expect-bad-status __PBLF__ in
+  let s7 = expect-bad-status __PBADCODE__ in
+  let s8 = expect-bad-hdr __PCHUNKCRLF__ in
+  let s9 = expect-trunc __PTRUNC__ in
+  i1 + i2 + i3 + i4 + i5 + i6 + i7 + s1 + s2 + s3 + s4 + s5 + s6 + s7 + s8 + s9

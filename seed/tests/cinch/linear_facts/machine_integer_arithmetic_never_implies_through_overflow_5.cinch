@@ -1,0 +1,6 @@
+
+  chained: I64 -> I64 -> I64 -> I64
+  chained i j n = if i < j then (if j < n then lt64 i n else 0) else 0
+
+  not-max: I64 -> I64 -> I64
+  not-max i n = if i < n then under-max i else 0

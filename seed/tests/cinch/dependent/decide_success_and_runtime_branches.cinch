@@ -1,0 +1,19 @@
+
+runtime: Nat -> Nat
+runtime x = case decide (x < 5) of
+  Yes _ -> 1
+  No _ -> 0
+
+staticYes: Nat
+staticYes = case decide (2 < 3) of
+  Yes _ -> 1
+  No _ -> 0
+
+staticNo: Nat
+staticNo = case decide (3 < 2) of
+  Yes _ -> 1
+  No _ -> 0
+
+main: Int
+main = if runtime 3 == 1 && runtime 9 == 0 && staticYes == 1 && staticNo == 0
+       then 0 else 1

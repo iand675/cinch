@@ -1,0 +1,12 @@
+data Tagged (n: Nat)
+  | Tag: Int -> Tagged n
+measure: forall a. (eq: Eq a) => a -> Nat
+measure value = let unit = ignore value in 40
+makeTag: (payload: Int) -> Tagged (measure payload)
+makeTag payload = Tag 42
+readTag: (payload: Int) -> Tagged (measure payload) -> Nat
+readTag payload tag = let unit = ignore tag in 0
+use: (payload: Int) -> Tagged (readTag payload (makeTag payload)) -> Int
+use payload tag = case (tag: Tagged (readTag payload (makeTag payload))) of { Tag value -> value }
+main: Int
+main = use 7 (Tag 42)

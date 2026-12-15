@@ -1,0 +1,10 @@
+{{common}}
+bypass-to: forall r e. (Runtime r, Concurrent e) => (Unit -> [..e] Int) -> [Async r, Cancel r, ..e] Option Int
+bypass-to work =
+  let to = timeout in
+  to 10 (work ())
+
+main: [IO r] Int
+main = case bypass-to (\() -> let _ = spin () in 1) of
+  None -> 0
+  Some x -> x

@@ -1,0 +1,5 @@
+
+  codata Stream (a: Type) = {
+    head: a,
+    tail: Later (Stream a),
+  }

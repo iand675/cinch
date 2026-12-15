@@ -1,0 +1,32 @@
+
+import effect/concurrent/mvar
+import data/wide
+import data/list
+
+#[diverges]
+main: [MVar] Int
+main = do
+  zero <- mvar-new (0: I64)
+  z <- mvar-try-take zero
+  wide <- mvar-new (18446744073709551617: U128)
+  a <- mvar-read wide
+  b <- mvar-swap wide max-bound-u128
+  c <- mvar-try-take wide
+  no-wide <- mvar-try-read wide
+  _ <- mvar-try-put wide 0
+  wide-zero <- mvar-take wide
+  big <- mvar-new (18446744073709551617: Nat)
+  big-read <- mvar-read big
+  _ <- mvar-try-put big 18446744073709551618
+  big-take <- mvar-take big
+  xs <- mvar-new [1, 2, 3]
+  rejected <- mvar-try-put xs [99, 100]
+  inner <- mvar-new [4, 5, 6]
+  nested <- mvar-new inner
+  shared-inner <- mvar-take nested
+  first <- mvar-read xs
+  second <- mvar-read shared-inner
+  pure (case (z, c, no-wide) of
+    (Some 0, Some max, None) ->
+      if eq-u128 a 18446744073709551617 && eq-u128 b a && eq-u128 max max-bound-u128 && eq-u128 wide-zero 0 && big-read == big-take && big-take == 18446744073709551617 && not rejected && sum-list 0 first == 6 && sum-list 0 second == 15 then 0 else 1
+    _ -> 2)

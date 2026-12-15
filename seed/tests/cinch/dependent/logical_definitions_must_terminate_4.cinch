@@ -1,0 +1,8 @@
+
+proof a: Eq 3 3
+a = b
+proof b: Eq 3 3
+b = a
+
+main: Int
+main = 0

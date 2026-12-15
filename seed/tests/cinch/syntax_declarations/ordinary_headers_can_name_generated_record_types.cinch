@@ -1,0 +1,10 @@
+macro declare: Name -> Syntax -> Declarations
+macro declare name fields = Syntax.recordDeclaration name fields
+generate do
+  emit (declare!(Envelope, {payload: Int}))
+make: Int -> Envelope
+make value = Envelope {payload = value}
+inspect: Envelope -> Int
+inspect row = row.payload
+main: Int
+main = inspect (make 42)

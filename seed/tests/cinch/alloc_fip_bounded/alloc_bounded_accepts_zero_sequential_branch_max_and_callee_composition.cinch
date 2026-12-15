@@ -1,0 +1,56 @@
+
+#[repr(value)]
+data Vec2 = {
+  x: I64,
+  y: I64,
+
+}
+#[no-alloc]
+bump: Int -> Int
+bump x = x + 1
+
+#[alloc("bounded(0)")]
+zeroAlloc: Int -> Int
+zeroAlloc x = bump x + x
+
+#[alloc("bounded(0)")]
+makeVec: I64 -> I64 -> Vec2
+makeVec a b = Vec2 { x = a, y = b }
+
+#[alloc("once")]
+wrapOne: Int -> List Int -> List Int
+wrapOne x xs = Cons x xs
+
+#[alloc("bounded(1)")]
+singleton: Int -> List Int
+singleton x = Cons x Nil
+
+-- Branching takes worst-case `max(2, 1) = 2`.
+#[alloc("bounded(2)")]
+branchMax: Bool -> Int -> List Int
+branchMax flag x =
+  if flag then Cons x (Cons (bump x) Nil)
+  else Cons x Nil
+
+-- `case` branching takes `max(0, 2) = 2`.
+#[alloc("bounded(2)")]
+caseMax: List Int -> List Int
+caseMax xs = case xs of
+  Nil -> Nil
+  Cons x _ -> Cons x (Cons (x + 1) Nil)
+
+-- Sequential composition + callee bounds: `wrapOne` (1) + `singleton` (1) + tuple (1) = 3.
+#[alloc("bounded(3)")]
+composeBounds: Bool -> Int -> (List Int, List Int)
+composeBounds flag x =
+  let a = wrapOne x Nil in
+  let b = singleton x in
+  (a, b)
+
+main: Int
+main =
+  let v = makeVec 3 4 in
+  let _ = branchMax True (zeroAlloc 1) in
+  let _ = caseMax (singleton 5) in
+  let _ = composeBounds False 7 in
+  if v.x == 3 && v.y == 4 then 0 else 1

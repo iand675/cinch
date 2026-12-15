@@ -1,0 +1,4 @@
+invoke: forall r. ( [Observe r, Audit] Int) -> [Observe r, Audit] Int
+invoke action = action
+main: Int
+main = 0

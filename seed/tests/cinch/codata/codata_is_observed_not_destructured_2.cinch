@@ -1,0 +1,7 @@
+
+{{STREAM}}
+  bad: Int -> Stream Int
+  bad n = Stream n (delay (\() -> bad n))
+
+  main: Int
+  main = 0

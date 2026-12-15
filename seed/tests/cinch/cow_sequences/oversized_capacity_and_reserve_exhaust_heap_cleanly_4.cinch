@@ -1,0 +1,6 @@
+import data/array-list
+
+main: Int
+main =
+  let xs = (arraylist-with-capacity 9223372036854775808: ArrayList Int) in
+  if arraylist-length xs == 0 then 1 else 2

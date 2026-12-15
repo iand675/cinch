@@ -1,0 +1,10 @@
+-- expect: run 0
+type SizedAscii = { xs: List Char | length xs > 1 && length xs <= 200 && Ascii xs }
+
+small: SizedAscii
+small = SizedAscii (Cons 'a' (Cons 'b' Nil)) (decide (length (Cons 'a' (Cons 'b' Nil)) > 1 && length (Cons 'a' (Cons 'b' Nil)) <= 200 && Ascii (Cons 'a' (Cons 'b' Nil))))
+
+main: Int
+main = case decide (length (unrefine small) == 2) of
+  Yes _ -> 0
+  No _ -> 1

@@ -1,0 +1,8 @@
+data Mark (n: Nat)
+  | Mark: Mark n
+observe: forall (n: Nat). Mark n -> Int
+observe tag = if n == 2 then 42 else 1
+measure: String -> Int
+measure value = observe (Mark: Mark (string-length value))
+main: Int
+main = measure "éa"

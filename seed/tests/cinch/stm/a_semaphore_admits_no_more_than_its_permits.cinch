@@ -1,0 +1,50 @@
+
+import effect/stm
+import effect/stm/tsem
+import data/machine
+
+enter: (seq: StmSequencing) => TSem -> TVar Nat -> TVar Nat -> STM Unit
+enter sem inside peak = do
+  _ <- tsem-wait sem
+  n <- tvar-read inside
+  _ <- tvar-write inside (n + 1)
+  m <- tvar-read peak
+  if m < n + 1 then tvar-write peak (n + 1) else pure ()
+
+leave: (seq: StmSequencing) => TSem -> TVar Nat -> STM Unit
+leave sem inside = do
+  n <- tvar-read inside
+  _ <- (if 0 < n then tvar-write inside (n - 1) else pure ())
+  tsem-signal sem
+
+#[decreases(n)]
+visit: forall r. TSem -> TVar Nat -> TVar Nat -> I64 -> [STM, Cancel r] Result LoadError Nat
+visit sem inside peak n = if n < 1 then Ok 0 else
+  case atomically-or-cancel (enter sem inside peak) of
+    Some _ -> case atomically-or-cancel (leave sem inside) of
+      Some _ -> visit sem inside peak (wrapping-sub-i64 n 1)
+      None -> Ok 0
+    None -> Ok 0
+
+#[diverges]
+work: forall r. TSem -> TVar Nat -> TVar Nat -> [Async r, IO r, Cancel r, STM] Result LoadError (Nat, Nat, Nat, Nat)
+work sem inside peak = withScope $ \s -> do
+  a <- spawn s (\() -> visit sem inside peak 2000)
+  b <- spawn s (\() -> visit sem inside peak 2000)
+  c <- spawn s (\() -> visit sem inside peak 2000)
+  d <- spawn s (\() -> visit sem inside peak 2000)
+  joinAllOrCancel s a b c d
+
+#[diverges]
+main: [Async r, IO r, Cancel r, STM] Int
+main = let sem = tsem-new-io 2 in
+  let inside = tvar-new-io (0: Nat) in
+  let peak = tvar-new-io (0: Nat) in
+  case work sem inside peak of
+    Ok _ ->
+      if tvar-read-io peak <= 2 then
+        (case atomically-or-cancel (tsem-available sem) of
+          Some a -> if a == 2 then (if tvar-read-io inside == 0 then 0 else 4) else 3
+          None -> 5)
+      else 1
+    Err _ -> 2

@@ -1,0 +1,22 @@
+module scoped
+  inspect: forall r s. Scope r s -> Int
+  inspect token = 7
+  pending: forall s e a. Unit -> Task s e a
+  pending unit = pending unit
+module Shadow
+  data Scope
+    | ScopeValue: Scope
+  identity: shadow/Scope -> shadow/Scope
+  identity value = value
+  -- | A source-owned task is distinct from the kernel task carrier.
+  data Task
+    -- | A normal source constructor cannot mint a kernel task.
+    | TaskValue: Task
+  -- | Preserve the qualified source task identity.
+  task-identity: shadow/Task -> shadow/Task
+  task-identity value = value
+module main
+  import scoped as Scopes
+  import Shadow as Local
+  main: Int
+  main = 0

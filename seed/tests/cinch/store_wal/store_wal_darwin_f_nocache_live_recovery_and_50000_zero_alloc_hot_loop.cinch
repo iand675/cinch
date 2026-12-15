@@ -1,0 +1,205 @@
+
+import data/bool
+import data/bytes
+import data/machine
+import data/option
+import data/result
+import data/string
+import data/mutable/var
+import engine/types
+import engine/reactor/darwin
+import prim/atomic
+import prim/sys/io/darwin
+import store/wal/format
+import store/wal/engine
+
+-- | Fill DMA buffer with deterministic LSN-keyed pattern (`#[no-alloc]`).
+#[no-alloc]
+fill-live-payload: I64 -> U64 -> U32 -> U32 -> [MVar] Unit
+fill-live-payload buf lsn i len =
+  if ge-u32 i len then ()
+  else
+    let v = wrapping-u64-to-u8 (bit-xor-u64 (wrapping-mul-u64 (wrapping-add-u64 lsn (u32-to-u64 i)) 0x9E3779B97F4A7C15) 0xA5A55A5A) in
+    let _ = raw-store-u8 (wrapping-add-i64 buf (u32-to-i64 i)) v in
+    fill-live-payload buf lsn (wrapping-add-u32 i 1) len
+
+-- | Verify DMA payload bytes match deterministic LSN-keyed pattern (`#[no-alloc]`).
+#[no-alloc]
+verify-live-payload: I64 -> U64 -> U32 -> U32 -> [MVar] Bool
+verify-live-payload buf lsn i len =
+  if ge-u32 i len then eq-u32 0 0
+  else
+    let expect = wrapping-u64-to-u8 (bit-xor-u64 (wrapping-mul-u64 (wrapping-add-u64 lsn (u32-to-u64 i)) 0x9E3779B97F4A7C15) 0xA5A55A5A) in
+    let got = raw-load-u8 (wrapping-add-i64 buf (u32-to-i64 i)) in
+    if ne-u8 got expect then eq-u32 0 1
+    else verify-live-payload buf lsn (wrapping-add-u32 i 1) len
+
+-- | Steady-state 50,000-record `#[no-alloc]` hot loop:
+-- exercises `wal-append-dma` (`wal-write-record-raw` + LRAT-verified hardware
+-- `crc32c` hash chaining) + `wal-format-block-raw` + `wal-stage-reset`
+-- with ZERO heap allocations and ZERO atomic RC traffic!
+#[no-alloc]
+hot-stage-loop: WalEngine -> I64 -> U32 -> U64 -> [MVar] U64
+hot-stage-loop eng payload-buf rem acc =
+  if eq-u32 rem 0 then acc
+  else
+    let _w = raw-store-u64 payload-buf (u32-to-u64 rem) in
+    let lsn = wal-append-dma eng wal-flag-data payload-buf 64 in
+    if eq-u64 lsn 0 then
+      -- Batch buffer full: format to 4 KiB boundary, reset stage, retry
+      let aligned = wal-format-block-raw (wal-batch-addr eng) (wal-batch-used eng) (wal-batch-cap eng) in
+      let _r = wal-stage-reset eng in
+      let lsn2 = wal-append-dma eng wal-flag-data payload-buf 64 in
+      let ok = if gt-u32 aligned 0 then gt-u64 lsn2 0 else eq-u32 0 1 in
+      let next-acc = if ok then wrapping-add-u64 acc 1 else acc in
+      hot-stage-loop eng payload-buf (wrapping-sub-u32 rem 1) next-acc
+    else
+      hot-stage-loop eng payload-buf (wrapping-sub-u32 rem 1) (wrapping-add-u64 acc 1)
+
+-- | Live macOS `F_NOCACHE` 4 KiB-aligned direct-disk WAL write + torn-tail
+-- injection + reopen + `wal-recover-with` + resumed write + re-verify.
+test-live-darwin-wal: forall (r: Region). I64 -> [IO, IO r, MVar, Mut r] U32
+test-live-darwin-wal scratch =
+  let path = string-to-bytes "__WAL_FILE_PATH__" in
+  let create-flags = wrapping-i64-to-i32 (bit-or-i64 (bit-or-i64 o-rdwr o-creat) o-trunc) in
+  let reopen-flags = wrapping-i64-to-i32 o-rdwr in
+  let ops = wal-darwin-disk-ops (\_seg-id -> -1) in
+  case darwin-open-direct path create-flags of
+    Err _ -> 1
+    Ok fd1 ->
+      case wal-engine-new fd1 131072 16384 9 of
+        None ->
+          let _ = darwin-close-fd fd1 in 2
+        Some eng ->
+          let e-init = wal-init-segment ops eng in
+          if not (io-error-is-ok e-init) then
+            let _ = wal-engine-destroy eng in
+            let _ = darwin-close-fd fd1 in 3
+          else
+            -- Batch 1: 3 records (120B, 250B, 1500B -> LSNs 1..3)
+            let _f1 = fill-live-payload scratch 1 0 120 in
+            let l1 = wal-append-dma eng wal-flag-data scratch 120 in
+            let _f2 = fill-live-payload scratch 2 0 250 in
+            let l2 = wal-append-dma eng wal-flag-data scratch 250 in
+            let _f3 = fill-live-payload scratch 3 0 1500 in
+            let l3 = wal-append-dma eng wal-flag-data scratch 1500 in
+            let c1 = wal-group-commit ops eng in
+            -- Batch 2: 2 records (80B, 300B -> LSNs 4..5)
+            let _f4 = fill-live-payload scratch 4 0 80 in
+            let l4 = wal-append-dma eng wal-flag-data scratch 80 in
+            let _f5 = fill-live-payload scratch 5 0 300 in
+            let l5 = wal-append-dma eng wal-flag-data scratch 300 in
+            let c2 = wal-group-commit ops eng in
+            let committed-off = wal-write-offset eng in
+            -- Simulate torn tail write directly on disk at `committed-off`:
+            -- write a valid-looking header for LSN 6, then corrupt its payload!
+            let _f6 = fill-live-payload scratch 6 0 200 in
+            let _crc6 = wal-write-record-raw (wal-batch-addr eng) wal-flag-data 6 (wal-durable-chain-crc eng) 9 scratch 200 in
+            let _pad = wal-format-block-raw (wal-batch-addr eng) (wal-record-total-len 200) 4096 in
+            -- Corrupt byte +100 of the tail block (torn write mid-record!)
+            let corrupt-ptr = wrapping-add-i64 (wal-batch-addr eng) 100 in
+            let _tear = raw-store-u8 corrupt-ptr (bit-xor-u8 (raw-load-u8 corrupt-ptr) 0xFF) in
+            let nw-torn = darwin-pwrite-dma fd1 (wal-batch-addr eng) 4096 committed-off in
+            let _fs-torn = darwin-fsync-fd fd1 in
+            let _cl1 = darwin-close-fd fd1 in
+            let _d1 = wal-engine-destroy eng in
+            if ne-u64 l1 1 || ne-u64 l2 2 || ne-u64 l3 3 || ne-u64 l4 4 || ne-u64 l5 5 || ne-i32 nw-torn 4096 then 4
+            else case (c1, c2) of
+              (Ok cl1, Ok cl2) ->
+                if ne-u64 cl1 3 || ne-u64 cl2 5 then 5
+                else
+                  -- Reopen with F_NOCACHE and recover exact durable prefix (LSNs 1..5)!
+                  case darwin-open-direct path reopen-flags of
+                    Err _ -> 6
+                    Ok fd2 ->
+                      case wal-engine-new fd2 131072 16384 9 of
+                        None ->
+                          let _ = darwin-close-fd fd2 in 7
+                        Some eng2 ->
+                          let seen = var-new (0: U64) in
+                          let bad = var-new False in
+                          case wal-recover-with ops eng2 fd2 (\hdr paddr ->
+                            let next = wrapping-add-u64 (var-read seen) 1 in
+                            if ne-u64 hdr.wal-lsn next then var-write bad True
+                            else if not (verify-live-payload paddr next 0 hdr.wal-payload-len) then var-write bad True
+                            else var-write seen next) of
+                            Err _ ->
+                              let _ = wal-engine-destroy eng2 in
+                              let _ = darwin-close-fd fd2 in 8
+                            Ok rep1 ->
+                              if var-read bad || ne-u64 (var-read seen) 5 || ne-u64 rep1.rec-durable-lsn 5
+                                | ne-u64 rep1.rec-next-write-offset committed-off
+                                | ne-u32 rep1.rec-stop-status wal-status-bad-crc then
+                                let _ = wal-engine-destroy eng2 in
+                                let _ = darwin-close-fd fd2 in 9
+                              else
+                                -- Resume appending LSN 6 & 7 right over the torn tail block and commit!
+                                let _f6b = fill-live-payload scratch 6 0 200 in
+                                let l6 = wal-append-dma eng2 wal-flag-data scratch 200 in
+                                let _f7b = fill-live-payload scratch 7 0 96 in
+                                let l7 = wal-append-dma eng2 wal-flag-data scratch 96 in
+                                case wal-group-commit ops eng2 of
+                                  Err _ ->
+                                    let _ = wal-engine-destroy eng2 in
+                                    let _ = darwin-close-fd fd2 in 10
+                                  Ok cl3 ->
+                                    let _cl2 = darwin-close-fd fd2 in
+                                    let _d2 = wal-engine-destroy eng2 in
+                                    if ne-u64 l6 6 || ne-u64 l7 7 || ne-u64 cl3 7 then 11
+                                    else
+                                      -- Reopen a third time and verify ALL 7 records recover cleanly with clean EOF!
+                                      case darwin-open-direct path reopen-flags of
+                                        Err _ -> 12
+                                        Ok fd3 ->
+                                          case wal-engine-new fd3 131072 16384 9 of
+                                            None ->
+                                              let _ = darwin-close-fd fd3 in 13
+                                            Some eng3 ->
+                                              let seen3 = var-new (0: U64) in
+                                              let bad3 = var-new False in
+                                              let r3 = wal-recover-with ops eng3 fd3 (\hdr paddr ->
+                                                let next = wrapping-add-u64 (var-read seen3) 1 in
+                                                if ne-u64 hdr.wal-lsn next then var-write bad3 True
+                                                else if not (verify-live-payload paddr next 0 hdr.wal-payload-len) then var-write bad3 True
+                                                else var-write seen3 next) in
+                                              let _d3 = wal-engine-destroy eng3 in
+                                              let _cl3 = darwin-close-fd fd3 in
+                                              case r3 of
+                                                Err _ -> 14
+                                                Ok rep3 ->
+                                                  if var-read bad3 || ne-u64 (var-read seen3) 7 || ne-u64 rep3.rec-durable-lsn 7
+                                                    | ne-u32 rep3.rec-stop-status wal-status-eof then 15
+                                                  else 0
+              _ -> 16
+
+-- | 50,000-record zero-allocation steady-state hot loop verification.
+test-zero-alloc50k: I64 -> [IO, MVar] U32
+test-zero-alloc50k scratch =
+  case wal-engine-new (fd-of 0) 65536 16384 1 of
+    None -> 20
+    Some eng ->
+      let _f = fill-live-payload scratch 42 0 64 in
+      let _rst = engine-thread-counters-reset () in
+      let done = hot-stage-loop eng scratch 50000 0 in
+      let allocs = engine-thread-alloc-count () in
+      let atomic-rcs = engine-thread-atomic-rc-count () in
+      let _d = wal-engine-destroy eng in
+      if ne-u64 done 50000 then 21
+      else if ne-u64 allocs 0 then 22
+      else if ne-u64 atomic-rcs 0 then 23
+      else 0
+
+main: forall (r: Region). [IO, IO r, MVar, Mut r] Int
+main =
+  let scratch-u64 = engine-dma-alloc 4096 4096 in
+  if eq-u64 scratch-u64 0 then 90
+  else
+    let scratch = wrapping-u64-to-i64 scratch-u64 in
+    let rc1 = test-live-darwin-wal scratch in
+    if ne-u32 rc1 0 then
+      let _ = engine-dma-free scratch-u64 4096 in
+      int-from-i64 (u32-to-i64 rc1)
+    else
+      let rc2 = test-zero-alloc50k scratch in
+      let _ = engine-dma-free scratch-u64 4096 in
+      int-from-i64 (u32-to-i64 rc2)

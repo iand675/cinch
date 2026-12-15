@@ -1,0 +1,10 @@
+
+import effect/stm
+
+bad: (seq: StmSequencing) => TVar Nat -> Bytes %1 -> STM Nat
+bad t b = do
+  a <- tvar-read t
+  pure (a + bytes-len b)
+
+main: Int
+main = 0

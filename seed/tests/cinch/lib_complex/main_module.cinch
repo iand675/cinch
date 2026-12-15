@@ -1,0 +1,21 @@
+
+import data/complex
+
+tol: F64
+tol = f64-from-decimal (string-to-bytes "1e-9")
+
+quarter-pi: F64
+quarter-pi = f64-from-decimal (string-to-bytes "0.7853981633974483")
+
+half-pi: F64
+half-pi = f64-from-decimal (string-to-bytes "1.5707963267948966")
+
+pi-const: F64
+pi-const = f64-from-decimal (string-to-bytes "3.141592653589793")
+
+close: F64 -> F64 -> Bool
+close a b = flt-f64 (abs-f64 (sub-f64 a b)) tol
+
+close-c: Complex -> Complex -> Bool
+close-c x y = close (real-part x) (real-part y) && close (imag-part x) (imag-part y)
+

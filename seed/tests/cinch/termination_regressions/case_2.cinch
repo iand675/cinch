@@ -1,0 +1,19 @@
+
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+effect Ping
+  #[multishot]
+  ping: Unit -> [Ping] Unit
+
+run-body: [Ping] Int
+run-body =
+  let _ = ping () in
+  let _ = spin () in
+  0
+
+main: [IO r] Int
+main = with-background (handle (let _ = run-body in ()) with (handler Ping
+  return x -> x
+  ping _ resume k -> k ())) 0

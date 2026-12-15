@@ -1,0 +1,28 @@
+
+main: Int
+main =
+  if bit-and-u8 240 60 == 48 then
+    if bit-or-u8 240 15 == 255 then
+      if bit-xor-u8 255 15 == 240 then
+        if bit-not-u8 0 == 255 then
+          if bit-not-i8 0 == -1 then
+            if count-ones-u8 255 == 8 then
+              if count-ones-u32 255 == 8 then
+                if leading-zeros-u8 1 == 7 then
+                  if leading-zeros-u8 0 == 8 then
+                    if trailing-zeros-u8 8 == 3 then
+                      if reverse-bits-u8 1 == 128 then
+                        if swap-bytes-u16 4660 == 13330 then
+                          if swap-bytes-u8 7 == 7 then 0 else 14
+                        else 13
+                      else 12
+                    else 11
+                  else 10
+                else 9
+              else 8
+            else 7
+          else 6
+        else 5
+      else 4
+    else 3
+  else 1

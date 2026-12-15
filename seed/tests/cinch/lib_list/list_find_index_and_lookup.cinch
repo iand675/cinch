@@ -1,0 +1,39 @@
+
+  l5: List Nat
+  l5 = Cons 1 (Cons 2 (Cons 3 (Cons 4 (Cons 5 Nil))))
+
+  pairs: List (Nat, Nat)
+  pairs = Cons (1, 10) (Cons (2, 20) Nil)
+
+  repeats: List (Nat, Nat)
+  repeats = Cons (1, 10) (Cons (1, 20) Nil)
+
+  check1: Int
+  check1 = if eq-opt-nat (find (\x -> x > 3) l5) (Some 4) then 0 else 1
+
+  check2: Int
+  check2 = if eq-opt-nat (find (\x -> x > 9) l5) None then 0 else 2
+
+  check3: Int
+  check3 = if eq-opt-nat (find-index (\x -> x == 3) l5) (Some 2) then 0 else 4
+
+  check4: Int
+  check4 = if eq-opt-nat (find-index (\x -> x == 9) l5) None then 0 else 8
+
+  check5: Int
+  check5 = if eq-opt-nat (elem-index 4 l5) (Some 3) then 0 else 16
+
+  check6: Int
+  check6 = if eq-opt-nat (elem-index 9 l5) None then 0 else 32
+
+  check7: Int
+  check7 = if eq-opt-nat (lookup 2 pairs) (Some 20) then 0 else 64
+
+  check8: Int
+  check8 =
+    if eq-opt-nat (lookup 3 pairs) None then
+      if eq-opt-nat (lookup 1 repeats) (Some 10) then 0 else 128
+    else 128
+
+  main: Int
+  main = check1 + check2 + check3 + check4 + check5 + check6 + check7 + check8

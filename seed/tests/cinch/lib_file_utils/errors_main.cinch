@@ -1,0 +1,72 @@
+
+
+import data/path
+import data/result
+import data/string
+import effect/fs
+import effect/file-utils
+
+root: Path
+root = path-from-string __DIR__
+
+under: Path -> String -> Path
+under p n = path-join p (path-from-string n)
+
+check-not-found: forall r. [IO r] Bool
+check-not-found = case rm (under root "no-such") of
+  Ok _ -> False
+  Err e -> case e of
+    FileUtilsNotFound -> True
+    _ -> False
+
+check-already-exists: forall r. [IO r] Bool
+check-already-exists = case fs-write (under root "blocked") (string-to-bytes "x") of
+  Err e -> False
+  Ok _ -> case mkdir-p (under root "blocked") of
+    Ok _ -> False
+    Err e2 -> case e2 of
+      FileUtilsAlreadyExists -> True
+      _ -> False
+
+check-is-a-directory: forall r. [IO r] Bool
+check-is-a-directory = case mkdir-p (under root "adir") of
+  Err e -> False
+  Ok _ -> case cp (under root "adir") (under root "out.txt") of
+    Ok _ -> False
+    Err e2 -> case e2 of
+      FileUtilsIsADirectory -> True
+      _ -> False
+
+check-not-a-directory: forall r. [IO r] Bool
+check-not-a-directory = case fs-write (under root "afile") (string-to-bytes "x") of
+  Err e -> False
+  Ok _ -> case fs-write (under root "srcerr.txt") (string-to-bytes "y") of
+    Err e2 -> False
+    Ok _ -> case cp (under root "srcerr.txt") (under root "afile/child") of
+      Ok _ -> False
+      Err e3 -> case e3 of
+        FileUtilsNotADirectory -> True
+        _ -> False
+
+check-io-error: forall r. [IO r] Bool
+check-io-error = case mkdir-p (under root "nonempty") of
+  Err e -> False
+  Ok _ -> case fs-write (under root "nonempty/inner.txt") (string-to-bytes "z") of
+    Err e2 -> False
+    Ok _ -> case rm (under root "nonempty") of
+      Ok _ -> False
+      Err e3 -> case e3 of
+        FileUtilsIoError -> True
+        _ -> False
+
+checks: forall r. [IO r] Int
+checks =
+  let c1 = if check-not-found () then 0 else 1 in
+  let c2 = if check-already-exists () then 0 else 2 in
+  let c3 = if check-is-a-directory () then 0 else 4 in
+  let c4 = if check-not-a-directory () then 0 else 8 in
+  let c5 = if check-io-error () then 0 else 16 in
+  c1 + c2 + c3 + c4 + c5
+
+main: [IO r] Int
+main = checks

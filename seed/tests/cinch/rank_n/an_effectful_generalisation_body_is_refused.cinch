@@ -1,0 +1,8 @@
+run: (forall a. a -> a) -> I64
+run f = f 1
+loud: forall r. [IO r] (I64 -> I64)
+loud = do
+  written <- ioWrite (string-to-bytes "built")
+  pure (\x -> x)
+main: [IO r] Int
+main = int-from-i64 (run (let g = loud in \x -> x))

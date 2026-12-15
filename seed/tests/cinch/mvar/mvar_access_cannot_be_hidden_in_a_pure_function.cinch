@@ -1,0 +1,6 @@
+
+import effect/concurrent/mvar
+bad: MVar Nat -> Option Nat
+bad m = mvar-try-read m
+main: Int
+main = 0

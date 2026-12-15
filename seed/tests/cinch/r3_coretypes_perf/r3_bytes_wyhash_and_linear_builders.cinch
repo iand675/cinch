@@ -1,0 +1,120 @@
+import data/bool
+import data/bytes
+import data/hash
+import data/list
+import data/machine
+import data/nat
+import data/option
+import data/string
+
+fill: Bytes -> I64 -> I64 -> Unit
+fill b i n =
+  if lt-i64 i n then
+    let v = wrapping-i64-to-u8 (wrapping-add-i64 37 (wrapping-mul-i64 i 131)) in
+    let w = if 0 <= i && i < bytes-len-i64 b then bytes-set-u8-at b i v else () in
+    fill b (wrapping-add-i64 i 1) n
+  else ()
+
+make-buf: Nat -> Bytes
+make-buf n =
+  let b = bytes-new n in
+  let u = fill b 0 (bytes-len-i64 b) in
+  b
+
+-- Determinism and Eq => Hash agreement across lengths 0..129
+check-lengths: Nat -> Nat -> Bool
+check-lengths i hi =
+  if hi < i then True
+  else
+    let a = make-buf i in
+    let b = make-buf i in
+    if a == b && hash a == hash b then check-lengths (i + 1) hi
+    else False
+
+-- Flipping byte at offset `pos` in a buffer of length `len` must change the hash
+flip-differs: Nat -> Nat -> Bool
+flip-differs len pos =
+  let a = make-buf len in
+  let b = make-buf len in
+  let u = if pos < bytes-len b then
+            let orig = bytes-get b pos in
+            let next = nat-rem (orig + 1) 256 in
+            bytes-set b pos next
+          else () in
+  a /= b && hash a /= hash b
+
+check-avalanche: Bool
+check-avalanche =
+  flip-differs 1 0
+  && flip-differs 2 0 && flip-differs 2 1
+  && flip-differs 3 0 && flip-differs 3 1 && flip-differs 3 2
+  && flip-differs 4 0 && flip-differs 4 3
+  && flip-differs 7 0 && flip-differs 7 3 && flip-differs 7 6
+  && flip-differs 8 0 && flip-differs 8 7
+  && flip-differs 15 0 && flip-differs 15 7 && flip-differs 15 14
+  && flip-differs 16 0 && flip-differs 16 8 && flip-differs 16 15
+  && flip-differs 17 0 && flip-differs 17 16
+  && flip-differs 32 0 && flip-differs 32 16 && flip-differs 32 31
+  && flip-differs 48 0 && flip-differs 48 24 && flip-differs 48 47
+  && flip-differs 49 0 && flip-differs 49 48
+  && flip-differs 128 0 && flip-differs 128 48 && flip-differs 128 96 && flip-differs 128 127
+  && flip-differs 65536 0 && flip-differs 65536 32768 && flip-differs 65536 65535
+
+-- String and Bytes hashes must agree across every length class + UTF-8
+str-agrees: String -> Bool
+str-agrees s = hash s == hash (string-to-bytes s)
+
+check-string-agreement: Bool
+check-string-agreement =
+  str-agrees ""
+  && str-agrees "a"
+  && str-agrees "ab"
+  && str-agrees "abc"
+  && str-agrees "abcd"
+  && str-agrees "abcdefg"
+  && str-agrees "abcdefgh"
+  && str-agrees "compiler_symbol!"
+  && str-agrees "caf\u{e9} na\u{ef}ve \u{03b1}\u{03b2}\u{03b3} \u{1f600}"
+  && str-agrees (string-repeat 60 "abcdefghij")
+
+-- O(1)-stack linear bytes-from-list and bytes-from-u8s on 10,000 elements
+make-nat-list: Nat -> List (InRange 0 255 Nat) -> List (InRange 0 255 Nat)
+make-nat-list n acc =
+  if n == 0 then acc
+  else make-nat-list (n - 1) (Cons (nat-rem n 256) acc)
+
+make-u8-list: Nat -> List U8 -> List U8
+make-u8-list n acc =
+  if n == 0 then acc
+  else
+    let v = wrapping-i64-to-u8 (nat-to-i64 (nat-rem n 256)) in
+    make-u8-list (n - 1) (Cons v acc)
+
+verify-seq: Bytes -> Nat -> Nat -> Bool
+verify-seq b i n =
+  if i >= n then True
+  else if i < bytes-len b && bytes-get b i == nat-rem (i + 1) 256 then
+    verify-seq b (i + 1) n
+  else False
+
+check-linear-builders: Bool
+check-linear-builders =
+  let nl = make-nat-list 10000 Nil in
+  let ul = make-u8-list 10000 Nil in
+  let b1 = bytes-from-list nl in
+  let b2 = bytes-from-u8s ul in
+  bytes-len b1 == 10000
+  && bytes-len b2 == 10000
+  && b1 == b2
+  && hash b1 == hash b2
+  && verify-seq b1 0 10000
+  && bytes-len (bytes-from-list Nil) == 0
+  && bytes-len (bytes-from-u8s Nil) == 0
+
+main: Int
+main =
+  let c1 = if check-lengths 0 129 then 0 else 1 in
+  let c2 = if check-avalanche then 0 else 2 in
+  let c3 = if check-string-agreement then 0 else 4 in
+  let c4 = if check-linear-builders then 0 else 8 in
+  c1 + c2 + c3 + c4

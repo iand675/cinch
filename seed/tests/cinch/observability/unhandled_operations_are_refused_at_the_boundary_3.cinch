@@ -1,0 +1,6 @@
+import effect/log (metric, counter, no-fields)
+import data/json
+
+main: [IO r] Int
+main = case metric counter "x" 1 no-fields of
+  w -> 0

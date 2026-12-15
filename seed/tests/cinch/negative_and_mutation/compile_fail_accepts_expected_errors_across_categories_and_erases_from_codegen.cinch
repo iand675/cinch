@@ -1,0 +1,55 @@
+
+
+import data/bool
+import data/machine
+import data/nat
+import data/option
+
+export good-add, main
+
+good-add: U8 -> U8 -> U8
+good-add a b = wrapping-add-u8 a b
+
+-- 1. Type error category
+#[compile_fail(type)]
+bad-type: Int -> Bool
+bad-type x = x
+
+-- 2. Refinement obligation category
+#[compile_fail(refinement)]
+bad-ref: Nat -> { r: Nat | r > 0 }
+bad-ref _ = 0
+
+-- 3. Proof category with message substring
+#[compile_fail(proof, "disproved")]
+proof bad-bv-proof: (x: U8) -> Eq (wrapping-add-u8 x 1) x
+bad-bv-proof x = by bv_decide
+
+-- 4. Bare message shorthand
+#[compile_fail("disproved")]
+proof bad-bv-short: (x: U8) -> Eq (eq-u8 x 0) True
+bad-bv-short x = by bv_decide
+
+-- 5. Bare compile_fail
+#[compile_fail]
+bad-bare: U8 -> U8
+bad-bare x = True
+
+-- 6. Model checking category (violated machine contract)
+step-inc: Nat -> Option Nat
+step-inc n = if n < 3 then Some (n + 1) else None
+
+machine TinyCounter where {
+  state = Nat;
+  init = 0;
+  actions = [step-inc];
+  max_states = 16;
+}
+
+#[compile_fail(model)]
+contract safety broken-bound for TinyCounter where {
+  always = (\s -> s < 2);
+}
+
+main: Unit -> Int
+main _ = if eq-u8 (good-add 20 22) 42 then 0 else 1

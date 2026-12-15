@@ -1,0 +1,14 @@
+
+import meta/compiler (wrap)
+
+with-bump: Symbol -> (Int -> Int) -> Int -> Int
+with-bump m proceed x = proceed x + 1
+
+compute: Int -> Int
+compute x = x
+
+meta rule wrap-compute = do
+  insert compiler/WrapFn (wrap/around 'Main/compute 'Main/with-bump |> wrap/meta (DynInt 3))
+
+main: Int
+main = compute 41

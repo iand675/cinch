@@ -2,19 +2,9 @@ mod common;
 
 use common::source_frontend::{check_sources, run_source};
 
-const NESTED: &str = r#"
-data Inner
-  | Leaf: Inner
-  | Fork: Inner
-data Outer
-  | Wrap: Inner -> Outer
-  | Stop: Outer
-
-classify: Outer -> Int
-classify value = case value of
-  Wrap Leaf -> 1
-  Stop -> 3
-"#;
+fn nested_src() -> &'static str {
+    common::cinch_corpus::source("pattern_coverage_diagnostics", "nested")
+}
 
 fn refusal(source: &str) -> String {
     let report = check_sources(source, "<coverage-path>").expect_err("missing pattern");
@@ -24,7 +14,7 @@ fn refusal(source: &str) -> String {
 
 #[test]
 fn nested_constructor_refusal_names_the_outer_and_inner_decisions() {
-    let report = refusal(NESTED);
+    let report = refusal(nested_src());
     assert!(report.contains("constructor Wrap -> constructor Fork"), "{report}");
 }
 
@@ -36,7 +26,7 @@ fn equation_refusal_keeps_both_boolean_decisions() {
 
 #[test]
 fn a_guarded_constructor_row_still_leaves_the_nested_path_open() {
-    let source = format!("{NESTED}    Wrap Fork | probe value -> 2\n  probe: Outer -> Bool\n  probe value = False\n");
+    let source = format!("{NESTED}    Wrap Fork | probe value -> 2\n  probe: Outer -> Bool\n  probe value = False\n", NESTED = nested_src());
     let report = refusal(&source);
     assert!(report.contains("constructor Wrap -> constructor Fork"), "{report}");
     assert!(report.contains("unguarded row"), "{report}");
@@ -52,6 +42,6 @@ fn a_single_missing_boolean_names_the_side_to_add() {
 fn adding_the_missing_constructor_makes_every_arm_runnable() {
     let source = format!(
         "{NESTED}    Wrap Fork -> 2\n  main: Int\n  main = classify (Wrap Leaf) + classify (Wrap Fork) * 2 + classify Stop * 4\n"
-    );
+    , NESTED = nested_src());
     assert_eq!(run_source(&source).expect("patched match must compile and run"), 17);
 }

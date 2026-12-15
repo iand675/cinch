@@ -1,0 +1,7 @@
+#[no-alloc]
+#[global-allocator("alloc")]
+my-alloc: U64 -> U64 -> U64
+my-alloc _ _ = 0
+
+main: Int
+main = 0

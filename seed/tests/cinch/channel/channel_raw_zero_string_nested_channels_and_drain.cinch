@@ -1,0 +1,30 @@
+
+import effect/channel
+import data/list
+import data/string
+
+#[diverges]
+main: [Channel] Int
+main = do
+  -- Raw scalar zero must never be mistaken for empty/closed.
+  zch <- channel-new 2
+  zs <- channel-send zch (0: I64)
+  zgot <- channel-try-recv zch
+  -- Counted strings and drain.
+  sch <- channel-new 4
+  ss1 <- channel-send sch "alpha"
+  ss2 <- channel-send sch "beta"
+  drained <- channel-drain sch
+  -- Nested channel carrying another channel handle.
+  inner <- channel-new 1
+  is1 <- channel-send inner (99: Nat)
+  outer <- channel-new 1
+  os1 <- channel-send outer inner
+  got-inner <- channel-recv outer
+  inner-val <- case got-inner of
+    Ok ic -> channel-recv ic
+    Err _ -> pure (Err RecvClosed)
+  pure (case (zs, ss1, ss2, is1, os1, zgot, drained, inner-val) of
+    (Ok (), Ok (), Ok (), Ok (), Ok (), Ok 0, Cons s1 (Cons s2 Nil), Ok 99) ->
+      if s1 == "alpha" && s2 == "beta" then 0 else 2
+    _ -> 1)

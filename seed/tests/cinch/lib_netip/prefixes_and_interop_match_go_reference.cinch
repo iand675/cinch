@@ -1,0 +1,153 @@
+{{COMMON_HELPERS}}
+  -- | Verify an invalid CIDR prefix string is rejected.
+  check-bad-prefix: String -> Bool
+  check-bad-prefix input = case parse-prefix input of
+    Ok _ -> False
+    Err e -> not (netip-error-message e == "")
+
+  -- | Verify a valid CIDR prefix against Go reference values.
+  check-prefix: String -> String -> String -> U64 -> Bool -> String -> String -> Bool
+  check-prefix input want-str want-addr want-bits want-single want-masked want-bin =
+    case parse-prefix input of
+      Err _ -> False
+      Ok p ->
+        let ok-str = prefix-to-string p == want-str && show p == want-str in
+        let ok-fields = addr-to-string (prefix-addr p) == want-addr && prefix-bits p == want-bits && prefix-is-single-ip p == want-single in
+        let ok-masked = prefix-to-string (prefix-masked p) == want-masked in
+        let ok-from = (case prefix-from (prefix-addr p) (wrapping-u64-to-i64 (prefix-bits p)) of Ok p2 -> p2 == p && hash p2 == hash p; Err _ -> False) in
+        let bin = prefix-marshal-binary p in
+        let ok-bin = bytes-to-hex bin == want-bin && (case prefix-unmarshal-binary bin of Ok p2 -> p2 == p; Err _ -> False) in
+        let ok-reparse = (case parse-prefix (prefix-to-string p) of Ok p2 -> p2 == p; Err _ -> False) in
+        ok-str && ok-fields && ok-masked && ok-from && ok-bin && ok-reparse
+
+  -- | Verify `addr-prefix` succeeds with the expected canonical prefix string.
+  check-addr-prefix: String -> I64 -> String -> Bool
+  check-addr-prefix addr-str bits want =
+    case parse-addr addr-str of
+      Err _ -> False
+      Ok ip -> case addr-prefix ip bits of
+        Err _ -> False
+        Ok p -> prefix-to-string p == want
+
+  -- | Verify `addr-prefix` and `prefix-from` reject out-of-range prefix lengths.
+  check-bad-addr-prefix: String -> I64 -> Bool
+  check-bad-addr-prefix addr-str bits =
+    case parse-addr addr-str of
+      Err _ -> False
+      Ok ip ->
+        let bad1 = (case addr-prefix ip bits of Ok _ -> False; Err e -> not (netip-error-message e == "")) in
+        let bad2 = (case prefix-from ip bits of Ok _ -> False; Err e -> not (netip-error-message e == "")) in
+        bad1 && bad2
+
+  -- | Verify `prefix-contains`.
+  check-contains: String -> String -> Bool -> Bool
+  check-contains p-str a-str want =
+    case parse-prefix p-str of
+      Err _ -> False
+      Ok p -> case parse-addr a-str of
+        Err _ -> False
+        Ok a -> prefix-contains p a == want
+
+  -- | Verify `prefix-overlaps` (and symmetry).
+  check-overlaps: String -> String -> Bool -> Bool
+  check-overlaps a-str b-str want =
+    case parse-prefix a-str of
+      Err _ -> False
+      Ok a -> case parse-prefix b-str of
+        Err _ -> False
+        Ok b -> prefix-overlaps a b == want && prefix-overlaps b a == want
+
+  -- | Verify well-known address constants.
+  check-constants: Bool
+  check-constants =
+    addr-to-string ipv4-unspecified == "0.0.0.0" &&
+    addr-to-string ipv6-unspecified == "::" &&
+    addr-to-string ipv6-loopback == "::1" &&
+    addr-to-string ipv6-link-local-all-nodes == "ff02::1" &&
+    addr-to-string ipv6-link-local-all-routers == "ff02::2" &&
+    addr-is-unspecified ipv4-unspecified &&
+    addr-is-unspecified ipv6-unspecified &&
+    addr-is-loopback ipv6-loopback &&
+    addr-is-link-local-multicast ipv6-link-local-all-nodes &&
+    addr-is-link-local-multicast ipv6-link-local-all-routers
+
+  -- | Verify direct constructors (`addr-from4`, `addr-from16`, `addr-from-slice`, `addr-from-u32`, `addr-from-u128`).
+  check-constructors: Bool
+  check-constructors =
+    let a4 = addr-from4 192 168 1 42 in
+    let ok4 = addr-to-string a4 == "192.168.1.42" && a4 == addr-from-u32 3232235818 in
+    let ok16-mapped = (case addr-from16 (addr-as16 a4) of
+      Some a6 -> addr-is4-in6 a6 && addr-to-string a6 == "::ffff:192.168.1.42" && addr-unmap a6 == a4
+      None -> False) in
+    let ok16-bad = (case addr-from16 (bytes-new 4) of None -> True; Some _ -> False) in
+    let ok-slice-bad = (case addr-from-slice (bytes-new 5) of None -> True; Some _ -> False) in
+    let ok-u128 = addr-from-u128 1 == ipv6-loopback in
+    let ok-zone-strip = (case parse-addr "fe80::1%eth0" of
+      Err _ -> False
+      Ok z -> (case prefix-from z 64 of
+        Err _ -> False
+        Ok p -> addr-zone (prefix-addr p) == "" && prefix-to-string p == "fe80::1/64")) in
+    ok4 && ok16-mapped && ok16-bad && ok-slice-bad && ok-u128 && ok-zone-strip
+
+  -- | Verify `prefix-compare`, `Eq`, `Ord`, and `Hash` laws on `Prefix`.
+  check-prefix-order: Bool
+  check-prefix-order =
+    case parse-prefix "10.0.0.0/8" of
+      Err _ -> False
+      Ok p1 -> case parse-prefix "10.0.0.0/24" of
+        Err _ -> False
+        Ok p2 -> case parse-prefix "10.1.0.0/16" of
+          Err _ -> False
+          Ok p3 -> case parse-prefix "::/0" of
+            Err _ -> False
+            Ok p4 ->
+              p1 < p2 && p2 < p3 && p3 < p4 &&
+              p1 <= p1 && p2 >= p1 && p4 > p3 &&
+              p1 /= p2 && p1 == p1 && hash p1 == hash p1 &&
+              (case prefix-compare p1 p2 of LT -> True; _ -> False) &&
+              (case prefix-compare p2 p1 of GT -> True; _ -> False) &&
+              (case prefix-compare p2 p2 of EQ -> True; _ -> False)
+
+  -- | Verify `addr-to-ip-addr` and `addr-from-ip-addr` round-trips and zone refusal.
+  check-ipaddr-interop: Bool
+  check-ipaddr-interop =
+    let a4 = addr-from4 198 51 100 7 in
+    let ok-v4 = (case addr-to-ip-addr a4 of
+      Some ip -> ip-to-string ip == "198.51.100.7" && addr-from-ip-addr ip == a4
+      None -> False) in
+    let ok-v6 = (case parse-addr "2001:db8::42" of
+      Err _ -> False
+      Ok a6 -> (case addr-to-ip-addr a6 of
+        Some ip -> ip-to-string ip == "2001:db8::42" && addr-from-ip-addr ip == a6
+        None -> False)) in
+    let ok-mapped = (case parse-addr "::ffff:192.0.2.1" of
+      Err _ -> False
+      Ok m -> (case addr-to-ip-addr m of
+        Some ip -> addr-from-ip-addr ip == m
+        None -> False)) in
+    let ok-zoned = (case parse-addr "fe80::1%eth0" of
+      Err _ -> False
+      Ok z -> (case addr-to-ip-addr z of
+        None -> True
+        Some _ -> False)) in
+    ok-v4 && ok-v6 && ok-mapped && ok-zoned
+
+  -- | Verify binary decoding errors and `NetIpError` Eq/Show instances.
+  check-binary-errors: Bool
+  check-binary-errors =
+    let bad-addr-len = (case addr-unmarshal-binary (bytes-new 3) of Err e -> e == e && show e == netip-error-message e; Ok _ -> False) in
+    let bad-ap-len = (case addr-port-unmarshal-binary (bytes-new 1) of Err e -> not (show e == ""); Ok _ -> False) in
+    let bad-pfx-len = (case prefix-unmarshal-binary (bytes-new 0) of Err e -> not (show e == ""); Ok _ -> False) in
+    let bad-pfx-bits = (
+      let b = bytes-new 5 in
+      let u = bytes-set b 4 33 in
+      case prefix-unmarshal-binary b of Err (NetIpInvalidPrefixBits 33 32) -> True; _ -> False) in
+    let bad-utf8-zone = (
+      let b = bytes-new 17 in
+      let u = bytes-set b 16 255 in
+      case addr-unmarshal-binary b of Err (NetIpInvalidBinary _) -> True; _ -> False) in
+    bad-addr-len && bad-ap-len && bad-pfx-len && bad-pfx-bits && bad-utf8-zone
+
+  -- | Entry point: 200 if all rows pass, else the 0-based index of the first failing row.
+  main: Int
+  main = first [{{_p0}}] 0

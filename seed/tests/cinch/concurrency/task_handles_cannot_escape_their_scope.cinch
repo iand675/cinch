@@ -1,0 +1,4 @@
+
+#[diverges]
+bad: forall r. [Async r] Nat
+bad = withScope $ \s -> spawn s (\() -> Ok 1)

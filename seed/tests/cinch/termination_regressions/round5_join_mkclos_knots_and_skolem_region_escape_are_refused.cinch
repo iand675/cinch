@@ -1,0 +1,15 @@
+
+data Wrap | Wrap (Unit -> Int)
+data Tag | A | B
+
+badJoin: Tag -> Int
+badJoin tag =
+  letrec
+    x: Wrap
+    x = case tag of
+      A -> Wrap (\() -> 0)
+      _ -> Wrap (\() -> case x of Wrap g -> g ())
+  in case x of Wrap g -> g ()
+
+main: Int
+main = 0

@@ -1,0 +1,6 @@
+-- expect: run 0
+headroom: Char -> Nat
+headroom c = 1114111 - char-code c
+
+main: Int
+main = if char-code 'A' == 65 && headroom 'A' == 1114046 then 0 else 1

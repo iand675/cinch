@@ -1,0 +1,3 @@
+import OpaqueMod (Vault, MkVault)
+main: Int
+main = 0

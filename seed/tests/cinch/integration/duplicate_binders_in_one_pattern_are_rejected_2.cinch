@@ -1,0 +1,5 @@
+
+main: Int
+main = case Some 1 of
+  x@(Some x) -> x
+  None -> 0

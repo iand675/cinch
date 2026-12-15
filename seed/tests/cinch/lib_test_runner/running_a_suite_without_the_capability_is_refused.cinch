@@ -1,0 +1,6 @@
+import effect/test
+import data/list
+
+main: [IO r] Int
+main = case run-suite Nil of
+  report -> 0

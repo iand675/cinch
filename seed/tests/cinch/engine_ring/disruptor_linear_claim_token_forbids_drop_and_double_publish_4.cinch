@@ -1,0 +1,11 @@
+
+import engine/types
+import engine/ring/disruptor
+
+good-publish: Disruptor -> MsgEnvelope -> ClaimToken %1 -> [MVar] Unit
+good-publish d msg tok =
+  let tok1 = claim-write-msg msg tok in
+  disruptor-publish d tok1
+
+main: Int
+main = 0

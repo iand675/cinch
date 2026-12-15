@@ -1,0 +1,3 @@
+  macro hide: forall a. Syntax -> Name -> Code a
+  macro hide syntax name = let binding = Syntax.newBinding name in Syntax.letIn binding [| False |] (Syntax.capture syntax)
+  stage family: Declarations

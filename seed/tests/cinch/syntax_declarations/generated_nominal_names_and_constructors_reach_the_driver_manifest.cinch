@@ -1,0 +1,12 @@
+data Handwritten
+  | Ordinary: Handwritten
+generate do
+  emit (quoteDecls where
+    data Envelope = {
+      payload: Int,
+    }
+    data Choice
+      | Off: Choice
+      | On: Int -> Choice)
+main: Int
+main = 42

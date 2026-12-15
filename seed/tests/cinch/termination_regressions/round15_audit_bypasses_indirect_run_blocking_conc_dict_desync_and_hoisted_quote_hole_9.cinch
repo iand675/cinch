@@ -1,0 +1,5 @@
+{{common}}
+main: [IO r] Int
+main =
+  let wb = if True then with-background else with-background in
+  wb (spin ()) 0

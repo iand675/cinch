@@ -1,0 +1,31 @@
+type NonNegI64 = { x: I64 | x >= 0 }
+
+#[repr(niche)]
+data Lookup
+  | Found: NonNegI64 -> Lookup
+  | NotFound: Lookup
+  | Timeout: Lookup
+
+make: I64 -> Lookup
+make n =
+  if n < 0 then NotFound
+  else if n == 999 then Timeout
+  else Found n
+
+score: Lookup -> I64
+score r = case r of
+  NotFound -> 1
+  Timeout -> 2
+  Found v -> v
+
+loop: I64 -> I64 -> I64
+loop i acc =
+  if i == 0 then acc
+  else
+    let v = if i == 500 then score (make 999) else if i == 250 then score (make (wrapping-sub-i64 0 5)) else score (make 1) in
+    loop (wrapping-sub-i64 i 1) (wrapping-add-i64 acc v)
+
+main: Int
+main =
+  let total = loop 1000 0 in
+  if total == 1001 then 42 else 1

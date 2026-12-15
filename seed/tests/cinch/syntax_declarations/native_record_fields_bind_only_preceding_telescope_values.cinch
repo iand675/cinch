@@ -1,0 +1,11 @@
+import data/bytes
+macro declare: Name -> Syntax -> Declarations
+macro declare name fields = Syntax.recordDeclaration name fields
+generate do
+  emit (declare!(Packet, {bytes: Bytes; erased bound: bytes-len bytes == 3}))
+main: Int
+main = let buffer = bytes-new 3 in
+  case decide (bytes-len buffer == 3) of
+    Yes evidence -> let row = Packet {bytes = buffer, bound = evidence} in
+      if bytes-len row.bytes == 3 then 42 else 0
+    No _ -> 0

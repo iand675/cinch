@@ -1,0 +1,9 @@
+  data Mark (n: Nat) a
+    | Mark: a -> Mark 1 a
+  data Box
+    | Box: Int -> Box
+  payload: forall a. Mark 1 a -> a
+  payload value = case value of Mark item -> item
+  main: Int
+  main = case payload (Mark (Box 18446744073709551616)) of
+    Box number -> if payload (Mark True) && payload (Mark 18446744073709551616) == 18446744073709551616 && number == 18446744073709551616 then 0 else 1

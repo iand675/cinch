@@ -1,0 +1,12 @@
+schema = 2
+name = "acme/app"
+version = "0.1.0"
+prelude = "Acme.Prelude"
+
+[[modules]]
+name = "Acme.Prelude"
+path = "Acme.Prelude.cinch"
+
+[[modules]]
+name = "Main"
+path = "Main.cinch"

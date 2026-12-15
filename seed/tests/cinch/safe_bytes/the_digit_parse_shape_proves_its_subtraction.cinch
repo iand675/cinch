@@ -1,0 +1,12 @@
+-- expect: run 0
+digits: Bytes -> Nat -> Nat -> Nat
+digits b i acc =
+  if i < bytes-len b then
+    let c = bytes-get b i in
+    if c >= 48 && c <= 57 then digits b (i + 1) (acc * 10 + (c - 48)) else acc
+  else acc
+
+main: Int
+main =
+  let s = string-to-bytes "4096x7" in
+  if digits s 0 0 == 4096 then 0 else 1

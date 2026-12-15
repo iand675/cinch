@@ -1,0 +1,11 @@
+
+  import data/machine
+  import data/wide (bit-xor-u128)
+  copy-row: (limit + 16 <= bytes-len input, limit + 16 <= bytes-len out,
+    0 <= a, a <= machine-limit, 0 <= b, b <= machine-limit) =>
+    (input: Bytes) -> (out: Bytes) -> (limit: Nat) ->
+    (machine-limit: { r: I64 | r == limit }) -> (a: I64) -> (b: I64) -> U128 -> Unit
+  copy-row input out limit machine-limit a b mask =
+    let scratch = bit-xor-u128 mask mask in
+    let first = bytes-store-u128-at out a (bit-xor-u128 (bytes-load-u128-at input a) scratch) in
+    bytes-store-u128-at out b (bit-xor-u128 (bytes-load-u128-at input b) mask)

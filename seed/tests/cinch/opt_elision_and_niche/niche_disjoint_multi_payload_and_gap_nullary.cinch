@@ -1,0 +1,27 @@
+type PosI64 = { x: I64 | x > 0 }
+type NegI64 = { e: I64 | e < 0 }
+
+#[repr(niche)]
+data TriSign
+  | Pos: PosI64 -> TriSign
+  | Zero: TriSign
+  | Neg: NegI64 -> TriSign
+
+classify: I64 -> TriSign
+classify n =
+  if n > 0 then Pos n
+  else if n < 0 then Neg n
+  else Zero
+
+eval: TriSign -> I64
+eval t = case t of
+  Pos x -> wrapping-mul-i64 x 2
+  Zero -> 10
+  Neg e -> wrapping-sub-i64 0 e
+
+main: Int
+main =
+  let a = eval (classify 11) in
+  let b = eval (classify 0) in
+  let c = eval (classify (wrapping-sub-i64 0 10)) in
+  if wrapping-add-i64 (wrapping-add-i64 a b) c == 42 then 42 else 1

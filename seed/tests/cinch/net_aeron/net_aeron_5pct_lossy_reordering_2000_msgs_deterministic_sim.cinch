@@ -1,0 +1,234 @@
+
+import data/bool
+import data/bytes
+import data/machine
+import data/nat
+import data/result
+import data/string
+import effect/io
+import text/show
+import engine/sim
+import engine/sim/faults
+import engine/types
+import net/aeron/protocol
+import net/aeron/transport
+import prim/atomic
+
+-- Deterministic variable message length in [24 .. 840] bytes (mixing
+-- unfragmented single frames and 2-fragment BEGIN/END messages across mtu=512).
+msg-len-for: U32 -> U32
+msg-len-for idx =
+  let h = sim-mix-u64 (wrapping-add-u64 (u32-to-u64 idx) 0x123456789ABCDEF0) in
+  wrapping-add-u32 24 (wrapping-u64-to-u32 (rem-u64 h 817))
+
+msg-byte-for: U32 -> U32 -> U8
+msg-byte-for idx off =
+  let k = bit-xor-u64 (wrapping-mul-u64 (wrapping-add-u64 (u32-to-u64 idx) 1) 0x9E3779B97F4A7C15) (u32-to-u64 off) in
+  wrapping-u64-to-u8 (bit-xor-u64 k (wrapping-shr-u64 k 23))
+
+fill-msg: I64 -> U32 -> U32 -> U32 -> [MVar] Unit
+fill-msg buf idx i n =
+  if ge-u32 i n then ()
+  else
+    let _ = raw-store-u8 (wrapping-add-i64 buf (u32-to-i64 i)) (msg-byte-for idx i) in
+    fill-msg buf idx (wrapping-add-u32 i 1) n
+
+verify-msg: I64 -> U32 -> U32 -> U32 -> [MVar] Bool
+verify-msg buf idx i n =
+  if ge-u32 i n then True
+  else
+    let got = raw-load-u8 (wrapping-add-i64 buf (u32-to-i64 i)) in
+    if eq-u8 got (msg-byte-for idx i) then verify-msg buf idx (wrapping-add-u32 i 1) n
+    else False
+
+copy-dma-to-bytes: I64 -> Bytes -> Nat -> Nat -> [MVar] Unit
+copy-dma-to-bytes src dst i n =
+  if i < n && i < bytes-len dst then
+    let _ = bytes-set-u8 dst i (raw-load-u8 (wrapping-add-i64 src (nat-to-i64 i))) in
+    copy-dma-to-bytes src dst (i + 1) n
+  else ()
+
+copy-bytes-to-dma: Bytes -> I64 -> Nat -> Nat -> [MVar] Unit
+copy-bytes-to-dma src dst i n =
+  if i < n && i < bytes-len src then
+    let _ = raw-store-u8 (wrapping-add-i64 dst (nat-to-i64 i)) (bytes-get-u8 src i) in
+    copy-bytes-to-dma src dst (i + 1) n
+  else ()
+
+-- 5% drop + 10% reorder + 5% duplicate UDP fault profile
+lossy-udp-faults: SimFaultConfig
+lossy-udp-faults = SimFaultConfig {
+  udp-drop-ppm = 50000,
+  udp-dup-ppm = 50000,
+  udp-reorder-ppm = 100000,
+  udp-corrupt-ppm = 0,
+  udp-min-delay-ns = 400000,
+  udp-max-delay-ns = 1800000,
+  tcp-partial-io-ppm = 0,
+  tcp-rst-ppm = 0,
+  disk-write-delay-ns = 0,
+  disk-torn-sector-ppm = 0,
+  disk-bitflip-ppm = 0,
+  partition-mask = 0
+}
+
+-- Drain up to `lim` outbound frames from pub and send over lossy SimWorld UDP.
+pump-pub-tx: forall (r: Region). SimWorld r -> Fd -> SimUdpAddr -> AeronPublication -> I64 -> U64 -> U32 -> [Mut r, MVar] U32
+pump-pub-tx w pfd saddr pub wire now lim =
+  if eq-u32 lim 0 then 0
+  else
+    let r = aeron-pub-poll-tx pub wire 2048 now in
+    if eq-u32 r.tx-len 0 then 0
+    else
+      let n = u32-to-nat r.tx-len in
+      let pkt = bytes-new n in
+      let _c = copy-dma-to-bytes wire pkt 0 n in
+      let _s = sim-udp-send w pfd saddr pkt in
+      wrapping-add-u32 1 (pump-pub-tx w pfd saddr pub wire now (wrapping-sub-u32 lim 1))
+
+-- Drain incoming UDP datagrams at subscriber and ingest into `AeronSubscription`.
+pump-sub-rx: forall (r: Region). SimWorld r -> Fd -> AeronSubscription -> I64 -> U64 -> U32 -> [Mut r, MVar] U32
+pump-sub-rx w sfd sub wire now lim =
+  if eq-u32 lim 0 then 0
+  else case sim-udp-recv w sfd of
+    Err _ -> 0
+    Ok dg ->
+      let n = bytes-len dg.dgram-payload in
+      let n32 = wrapping-i64-to-u32 (nat-to-i64 n) in
+      let _c = copy-bytes-to-dma dg.dgram-payload wire 0 n in
+      let _rx = aeron-sub-on-datagram sub wire n32 now in
+      wrapping-add-u32 1 (pump-sub-rx w sfd sub wire now (wrapping-sub-u32 lim 1))
+
+-- Poll all currently ready ordered messages from `sub` and verify byte-exactness.
+-- Returns updated `delivered` count, or `0xFFFFFFFF` on any ordering/content mismatch!
+drain-and-verify: AeronSubscription -> I64 -> U32 -> U32 -> [MVar] U32
+drain-and-verify sub rx-buf delivered lim =
+  if eq-u32 lim 0 then delivered
+  else
+    let pol = aeron-sub-poll sub rx-buf 2048 in
+    if eq-u8 pol.poll-ok 0 then delivered
+    else
+      let exp-len = msg-len-for delivered in
+      if ne-u32 pol.poll-len exp-len then 0xFFFFFFFF
+      else if not (verify-msg rx-buf delivered 0 exp-len) then 0xFFFFFFFF
+      else drain-and-verify sub rx-buf (wrapping-add-u32 delivered 1) (wrapping-sub-u32 lim 1)
+
+-- Drain outbound control frames (NAK / SM) from sub and send over lossy SimWorld UDP.
+pump-sub-ctrl: forall (r: Region). SimWorld r -> Fd -> SimUdpAddr -> AeronSubscription -> I64 -> U64 -> U32 -> [Mut r, MVar] U32
+pump-sub-ctrl w sfd paddr sub wire now lim =
+  if eq-u32 lim 0 then 0
+  else
+    let c = aeron-sub-poll-control sub wire 256 now in
+    if eq-u32 c.ctrl-len 0 then 0
+    else
+      let n = u32-to-nat c.ctrl-len in
+      let pkt = bytes-new n in
+      let _c = copy-dma-to-bytes wire pkt 0 n in
+      let _s = sim-udp-send w sfd paddr pkt in
+      wrapping-add-u32 1 (pump-sub-ctrl w sfd paddr sub wire now (wrapping-sub-u32 lim 1))
+
+-- Drain incoming control frames (NAK / SM) at publisher.
+pump-pub-ctrl: forall (r: Region). SimWorld r -> Fd -> AeronPublication -> I64 -> U32 -> [Mut r, MVar] U32
+pump-pub-ctrl w pfd pub wire lim =
+  if eq-u32 lim 0 then 0
+  else case sim-udp-recv w pfd of
+    Err _ -> 0
+    Ok dg ->
+      let n = bytes-len dg.dgram-payload in
+      let n32 = wrapping-i64-to-u32 (nat-to-i64 n) in
+      let _c = copy-bytes-to-dma dg.dgram-payload wire 0 n in
+      let _ctrl = aeron-pub-on-control pub wire n32 in
+      wrapping-add-u32 1 (pump-pub-ctrl w pfd pub wire (wrapping-sub-u32 lim 1))
+
+-- Offer up to `burst` messages per tick while not back-pressured.
+offer-batch: AeronPublication -> I64 -> U32 -> U32 -> U32 -> [MVar] U32
+offer-batch pub tx-buf offered total burst =
+  if ge-u32 offered total || eq-u32 burst 0 then offered
+  else
+    let mlen = msg-len-for offered in
+    let _f = fill-msg tx-buf offered 0 mlen in
+    let pos = aeron-pub-offer pub tx-buf mlen in
+    if lt-i64 pos 0 then offered
+    else offer-batch pub tx-buf (wrapping-add-u32 offered 1) total (wrapping-sub-u32 burst 1)
+
+-- Main discrete-event simulation loop driving 2,000 messages to 100% lossless delivery.
+sim-loop: forall (r: Region).
+     SimWorld r -> Fd -> Fd -> SimUdpAddr -> SimUdpAddr
+  -> AeronPublication -> AeronSubscription -> I64
+  -> U32 -> U32 -> U32 -> U32 -> [IO r, Mut r, MVar] Int
+sim-loop w pfd sfd paddr saddr pub sub slab offered delivered total ticks-left =
+  if eq-u32 delivered total then 0
+  else if eq-u32 ticks-left 0 then 50
+  else
+    let wire = slab in
+    let tx-buf = wrapping-add-i64 slab 4096 in
+    let rx-buf = wrapping-add-i64 slab 8192 in
+    let now = sim-world-now-ns w in
+    -- 1. Receive control (SM/NAK) on publisher
+    let _pc = pump-pub-ctrl w pfd pub wire 32 in
+    -- 2. Offer next batch of messages if flow-control window permits
+    let next-off = offer-batch pub tx-buf offered total 8 in
+    -- 3. Emit outbound DATA / PAD / NAK-retransmits / heartbeats
+    let _pt = pump-pub-tx w pfd saddr pub wire now 16 in
+    -- 4. Receive datagrams on subscriber, reassemble, and verify strictly ordered delivery
+    let _sr = pump-sub-rx w sfd sub wire now 32 in
+    let next-del = drain-and-verify sub rx-buf delivered 32 in
+    if eq-u32 next-del 0xFFFFFFFF then 51
+    else
+      -- 5. Emit subscriber NAKs / SMs
+      let _sc = pump-sub-ctrl w sfd paddr sub wire now 8 in
+      -- 6. Advance virtual simulation clock by 1 ms
+      let _adv = sim-world-run-for w 1000000 in
+      sim-loop w pfd sfd paddr saddr pub sub slab next-off next-del total (wrapping-sub-u32 ticks-left 1)
+
+main: forall (r: Region). [IO, IO r, MVar, Mut r] Int
+main =
+  let dma = engine-dma-alloc 16384 4096 in
+  if eq-u64 dma 0 then 99
+  else
+    let slab = wrapping-u64-to-i64 dma in
+    let w = sim-world-new 0xAE50123456789ABC lossy-udp-faults in
+    case sim-udp-bind w 1 40123 of
+      Err _ ->
+        let _f = engine-dma-free dma 16384 in 91
+      Ok pfd -> case sim-udp-bind w 2 40124 of
+        Err _ ->
+          let _c1 = sim-udp-close w pfd in
+          let _f = engine-dma-free dma 16384 in 92
+        Ok sfd ->
+          let paddr = sim-udp-addr-make 1 40123 in
+          let saddr = sim-udp-addr-make 2 40124 in
+          -- 16 KiB term length, 512B MTU, 8 KiB receiver window, CRC32C enabled, 200 MB/s pacing
+          let pub = aeron-pub-new 2026 1 100 16384 512 8192 1 200000000 0 in
+          let sub = aeron-sub-new 2026 1 100 16384 8192 77777 1 0 in
+          let _t1 = aeron-sub-set-nak-timers sub 200000 3000000 in
+          let _t2 = aeron-sub-set-sm-interval sub 4000000 in
+          let _t3 = aeron-pub-set-heartbeat-interval pub 3000000 in
+          let rc = sim-loop w pfd sfd paddr saddr pub sub slab 0 0 2000 20000 in
+          let msgs = aeron-sub-msgs-delivered sub in
+          let bytes = aeron-sub-bytes-delivered sub in
+          let rots = aeron-pub-term-rotations pub in
+          let naks = aeron-sub-naks-sent sub in
+          let retx-real = aeron-pub-retransmits pub in
+          let dups = aeron-sub-dups-dropped sub in
+          let sms = aeron-sub-sms-sent sub in
+          let bad-crc = aeron-sub-bad-crc sub in
+          let line = string-concat "SIM_AERON_5PCT msgs=" (string-concat (show (u32-to-nat (wrapping-u64-to-u32 msgs)))
+            (string-concat " bytes=" (string-concat (show (u32-to-nat (wrapping-u64-to-u32 bytes)))
+            (string-concat " rotations=" (string-concat (show (u32-to-nat rots))
+            (string-concat " naks=" (string-concat (show (u32-to-nat (wrapping-u64-to-u32 naks)))
+            (string-concat " retransmits=" (string-concat (show (u32-to-nat (wrapping-u64-to-u32 retx-real)))
+            (string-concat " dups_dropped=" (string-concat (show (u32-to-nat (wrapping-u64-to-u32 dups)))
+            (string-concat " sms=" (string-concat (show (u32-to-nat (wrapping-u64-to-u32 sms))) "\n"))))))))))))) in
+          let _out = (ioWrite (string-to-bytes line)) in
+          let _dp = aeron-pub-destroy pub in
+          let _ds = aeron-sub-destroy sub in
+          let _c1 = sim-udp-close w pfd in
+          let _c2 = sim-udp-close w sfd in
+          let _fm = engine-dma-free dma 16384 in
+          if rc /= 0 then rc
+          else if ne-u64 msgs 2000 then 60
+          else if lt-u32 rots 30 then 61
+          else if eq-u64 naks 0 || eq-u64 retx-real 0 || eq-u64 dups 0 then 62
+          else if ne-u64 bad-crc 0 then 63
+          else 0

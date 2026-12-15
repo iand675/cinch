@@ -1,0 +1,89 @@
+import data/wide
+import prim/machine
+import data/nat
+import data/string (string-concat, string-to-bytes)
+import text/show (nat-to-string)
+
+signature ArmSme
+  sme-ev: Unit -> Unit
+
+signature ArmSme2
+  sme2-ev: Unit -> Unit
+
+signature ArmSve2
+  sve2-ev: Unit -> Unit
+
+signature ArmSha3
+  sha3-ev: Unit -> Unit
+
+signature ArmSha2
+  sha2-ev: Unit -> Unit
+
+prim local-eor3: U128 -> U128 -> U128 -> U128
+  llvm {
+    %va = bitcast i128 %0 to <16 x i8>
+    %vb = bitcast i128 %1 to <16 x i8>
+    %vc = bitcast i128 %2 to <16 x i8>
+    %t = xor <16 x i8> %va, %vb
+    %vr = xor <16 x i8> %t, %vc
+    %r = bitcast <16 x i8> %vr to i128
+    ret i128 %r
+  } when arch aarch64 when Available ArmSha3 justify verify
+  llvm {
+    %t = xor i128 %0, %1
+    %r = xor i128 %t, %2
+    ret i128 %r
+  } justify verify
+
+prim local-multi-tier: U64 -> U64
+  unsafe llvm {
+    %r = add i64 %0, 1
+    ret i64 %r
+  } when arch aarch64 when Available ArmSve2 when not (Available ArmSme) when not (Available ArmSme2)
+  unsafe llvm {
+    %r = add i64 %0, 1
+    ret i64 %r
+  } when arch aarch64 when Available ArmSme when not (Available ArmSme2)
+  unsafe llvm {
+    %r = add i64 %0, 1
+    ret i64 %r
+  } when arch aarch64 when Available ArmSme2
+  unsafe llvm {
+    %r = add i64 %0, 1
+    ret i64 %r
+  }
+
+prim local-sha2-probe: U64 -> U64
+  llvm {
+    %r = xor i64 %0, 305419896
+    ret i64 %r
+  } when arch aarch64 when Available ArmSha2
+  llvm {
+    %r = xor i64 %0, 305419896
+    ret i64 %r
+  }
+
+u64-to-nat-local: U64 -> Nat
+u64-to-nat-local x =
+  let hi = u32-to-nat (wrapping-u64-to-u32 (wrapping-shr-u64 x 32)) in
+  let lo = u32-to-nat (wrapping-u64-to-u32 x) in
+  hi * 4294967296 + lo
+
+#[multiversion]
+#[no-alloc]
+mix-tiers: U32 -> U128 -> U128 -> U128 -> U64
+mix-tiers n a b c =
+  if eq-u32 n 0 then
+    local-multi-tier (local-sha2-probe (wrapping-u128-to-u64 a))
+  else
+    let e = local-eor3 a b c in
+    mix-tiers (wrapping-sub-u32 n 1) e c a
+
+run-test: forall r. [IO r] Int
+run-test =
+  let v = mix-tiers 32 0x11223344556677889900aabbccddeeff 0x0102030405060708090a0b0c0d0e0f10 0xf0e0d0c0b0a090807060504030201000 in
+  let _ = ioWrite (string-to-bytes (string-concat (nat-to-string (u64-to-nat-local v)) "\n")) in
+  0
+
+main: [IO r] Int
+main = run-test

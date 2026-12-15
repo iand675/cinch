@@ -1,0 +1,80 @@
+
+import data/bool
+import data/machine
+import engine/types
+import net/http/types
+import net/http/qpack/codec
+import net/http/v3/frame
+import net/http/v3/conn
+import prim/atomic
+
+-- 25,000 complete HTTP/3 zero-HOL request/response cycles:
+--   1) Encode HTTP/3 request (QPACK zero-HOL HEADERS + DATA frame)
+--   2) Feed request into H3Conn (decodes QPACK zero-HOL HEADERS + DATA span)
+--   3) Queue response & flush via PriorityScheduler (QPACK zero-HOL HEADERS + DATA)
+-- Every single operation in this loop is `#[no-alloc]`!
+#[no-alloc]
+hot-h3-loop: H3Conn -> I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> U64 -> U32 -> U32 -> [MVar] U32
+hot-h3-loop conn rx tx scratch path-addr auth-addr body-addr sid done limit =
+  if ge-u32 done limit then done
+  else
+    let req-len = h3-encode-request-raw rx 0 512 method-code-post path-addr 1 auth-addr 9 body-addr 8 scratch 256 in
+    if eq-u32 req-len 0 then 0
+    else
+      let fr = h3-conn-feed-request conn sid rx req-len 1 in
+      if ne-u32 fr.h3fr-status h3-feed-headers-ready then 0
+      else if ne-u32 (h3-conn-last-data-len conn) 8 then 0
+      else if not (h3-conn-queue-response conn sid 200 body-addr 8) then 0
+      else
+        let fl = h3-conn-flush-priority-dma conn 64 tx 0 512 in
+        if eq-u8 fl.h3fl-ok 0 then 0
+        else if eq-u8 fl.h3fl-done 0 then 0
+        else hot-h3-loop conn rx tx scratch path-addr auth-addr body-addr (wrapping-add-u64 sid 4) (wrapping-add-u32 done 1) limit
+
+main: [IO, MVar] Int
+main =
+  case h3-conn-new h3-role-server of
+    None -> 1
+    Some conn ->
+      let dma = engine-dma-alloc 8192 4096 in
+      if eq-u64 dma 0 then
+        let _ = h3-conn-destroy conn in 2
+      else
+        let rx = wrapping-u64-to-i64 dma in
+        let tx = wrapping-add-i64 rx 2048 in
+        let scratch = wrapping-add-i64 tx 2048 in
+        let path-addr = wrapping-add-i64 scratch 1024 in
+        let auth-addr = wrapping-add-i64 path-addr 64 in
+        let body-addr = wrapping-add-i64 auth-addr 64 in
+        -- "/" (1B)
+        let _p = raw-store-u8 path-addr 47 in
+        -- "localhost" (9B)
+        let _a0 = raw-store-u64 auth-addr 0x736F686C61636F6C in
+        let _a1 = raw-store-u8 (wrapping-add-i64 auth-addr 8) 116 in
+        -- "pong-h3!" (8B)
+        let _b0 = raw-store-u64 body-addr 0x2133682D676E6F70 in
+        -- Establish peer Control stream + SETTINGS once before entering steady-state measurement
+        let cw = h3-conn-write-initial-control-stream conn rx 0 256 in
+        let fc = h3-conn-feed-uni conn 2 rx cw 0 in
+        if ne-u32 fc.h3fr-status h3-feed-settings-ready then
+          let _0 = engine-dma-free dma 8192 in
+          let _1 = h3-conn-destroy conn in 3
+        else
+          let _ = engine-thread-counters-reset () in
+          let completed = hot-h3-loop conn rx tx scratch path-addr auth-addr body-addr 0 0 25000 in
+          let allocs = engine-thread-alloc-count () in
+          let atomic-rcs = engine-thread-atomic-rc-count () in
+          let active = h3-conn-active-req-count conn in
+          let opened = h3-conn-total-req-opened conn in
+          let closed = h3-conn-total-req-closed conn in
+          let blk = qpack-table-blocked-streams (h3-conn-qpack-table conn) in
+          let _0 = engine-dma-free dma 8192 in
+          let _1 = h3-conn-destroy conn in
+          if ne-u32 completed 25000 then 10
+          else if ne-u64 allocs 0 then 11
+          else if ne-u64 atomic-rcs 0 then 12
+          else if ne-u32 active 0 then 13
+          else if ne-u64 opened 25000 then 14
+          else if ne-u64 closed 25000 then 15
+          else if ne-u32 blk 0 then 16
+          else 0

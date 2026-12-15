@@ -1,0 +1,8 @@
+positive: { n: Nat | NonZero n }
+positive = 7
+parenthesized: { n: Nat | NonZero n }
+parenthesized = 3
+negative: { n: Int | NonZero n }
+negative = -5
+main: Int
+main = 0

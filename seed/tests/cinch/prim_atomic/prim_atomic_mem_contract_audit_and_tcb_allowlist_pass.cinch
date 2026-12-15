@@ -1,0 +1,8 @@
+
+import prim/atomic
+
+main: [MVar] Int
+main =
+  let _ = atomic-fence-seqcst () in
+  let _ = cpu-pause () in
+  0

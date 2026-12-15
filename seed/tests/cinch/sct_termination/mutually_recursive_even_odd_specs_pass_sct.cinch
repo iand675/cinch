@@ -1,0 +1,14 @@
+data Count
+  | Z: Count
+  | S: Count -> Count
+
+spec even-c: Count -> Bool
+even-c Z = True
+even-c (S n) = odd-c n
+
+spec odd-c: Count -> Bool
+odd-c Z = False
+odd-c (S n) = even-c n
+
+main: Int
+main = 42

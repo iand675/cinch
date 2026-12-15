@@ -1,0 +1,8 @@
+
+rewrite bogus-rule forall (x: U32). where
+  match (wrapping-add-u32 x x)
+  replace (wrapping-add-u32 x 1)
+  justify verify
+
+main: Int
+main = 0

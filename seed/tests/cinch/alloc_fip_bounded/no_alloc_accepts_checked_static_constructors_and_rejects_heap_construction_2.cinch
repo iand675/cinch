@@ -1,0 +1,8 @@
+-- expect: refuse "no-allocation" "Payload"
+data Payload
+  | Payload: Int -> Payload
+#[no-alloc]
+make: Int -> Payload
+make value = Payload value
+main: Int
+main = 0

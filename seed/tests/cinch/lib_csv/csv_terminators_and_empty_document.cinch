@@ -1,0 +1,24 @@
+
+  trailing: List (List String)
+  trailing = parse-or-empty "a,b,c\n"
+
+  blank-rows: List (List String)
+  blank-rows = parse-or-empty "a\n\n"
+
+  bare-row: List (List String)
+  bare-row = parse-or-empty "a"
+
+  empty-doc: List (List String)
+  empty-doc = parse-or-empty ""
+
+  check1: Int
+  check1 = if length trailing == 1 && eq-fields (first-row trailing) (Cons "a" (Cons "b" (Cons "c" Nil))) then 0 else 1
+
+  check2: Int
+  check2 = if length empty-doc == 0 && eq-str (csv-print no-rows) "" then 0 else 2
+
+  check3: Int
+  check3 = if length blank-rows == 2 && eq-rows (second-row blank-rows) (Cons (Cons "" Nil) Nil) && length bare-row == 1 then 0 else 4
+
+  main: Int
+  main = check1 + check2 + check3

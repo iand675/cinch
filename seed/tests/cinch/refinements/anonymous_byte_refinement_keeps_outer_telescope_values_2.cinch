@@ -1,0 +1,6 @@
+-- expect: refuse "refinement"
+import data/bytes
+keep: (n: Nat) -> { bytes: Bytes | n <= bytes-len bytes } -> { out: Bytes | n + 1 <= bytes-len out }
+keep n bytes = bytes
+main: Int
+main = 0

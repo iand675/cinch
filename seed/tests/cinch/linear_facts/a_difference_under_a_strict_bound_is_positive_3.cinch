@@ -1,0 +1,3 @@
+
+  any-below: Nat -> Nat -> Nat
+  any-below i n = if i < n then positive n else 0

@@ -1,0 +1,7 @@
+
+#[compile_fail(model)]
+actually-type-error: Int -> Bool
+actually-type-error x = x
+
+main: Unit -> Int
+main _ = 0

@@ -1,0 +1,49 @@
+
+import category/functor
+import category/traversable
+
+same: String -> String -> Bool
+same a b = string-compare a b == 0
+
+words: Nat -> List String
+words n = Cons "a" (Cons (nat-to-string n) (Cons "c" Nil))
+
+nonblank: String -> Option String
+nonblank s = if string-length s > 0 then Some (string-concat s s) else None
+
+check-map-list: Nat -> Int
+check-map-list n = if same (string-concat-all (map (\s -> string-concat s "!") (words n))) "a!7!c!" then 0 else 1
+
+check-map-option: Nat -> Int
+check-map-option n = case map (\xs -> Cons n xs) (Some (Cons 1 (Cons 2 Nil))) of
+  None -> 2
+  Some ys -> if length ys == 3 then 0 else 2
+
+check-traverse-some: Nat -> Int
+check-traverse-some n = case (traverse nonblank (words n): Option (List String)) of
+  None -> 4
+  Some ys -> if same (string-concat-all ys) "aa77cc" then 0 else 4
+
+-- The partial results built before the blank are dropped.
+check-traverse-none: Nat -> Int
+check-traverse-none n = case (traverse nonblank (Cons (nat-to-string n) (Cons "" (Cons "z" Nil))): Option (List String)) of
+  None -> 0
+  Some ys -> 8
+
+grow: List Nat -> Result String (List Nat)
+grow xs = if length xs < 5 then Ok (Cons 9 xs) else Err (string-concat "long " (nat-to-string (list-length xs)))
+
+check-traverse-option: Nat -> Int
+check-traverse-option n = case (traverse grow (Some (Cons n Nil)): Result String (Option (List Nat))) of
+  Err e -> 16
+  Ok o -> case o of
+    None -> 16
+    Some ys -> if length ys == 2 then 0 else 16
+
+check-traverse-err: Nat -> Int
+check-traverse-err n = case (traverse grow (Cons Nil (Cons (replicate n 0) Nil)): Result String (List (List Nat))) of
+  Err e -> if same e "long 6" then 0 else 32
+  Ok yss -> 32
+
+main: Int
+main = check-map-list 7 + check-map-option 7 + check-traverse-some 7 + check-traverse-none 7 + check-traverse-option 7 + check-traverse-err 6

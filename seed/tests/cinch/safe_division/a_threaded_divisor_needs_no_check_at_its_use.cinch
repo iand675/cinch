@@ -1,0 +1,6 @@
+-- expect: run 0
+share: Nat -> NonZero Nat -> Nat
+share total parts = nat-div total parts + nat-rem total parts
+
+main: Int
+main = if share 17 5 == 5 then 0 else 1

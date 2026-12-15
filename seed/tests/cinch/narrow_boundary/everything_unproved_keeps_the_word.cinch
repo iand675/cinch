@@ -1,0 +1,5 @@
+
+use: forall a. (a -> a) -> a -> Nat -> a
+use f x n = if n == 0 then f x else use f x (n - 1)
+main: Int
+main = if use (\x -> x) 5 0 == 5 then 0 else 1

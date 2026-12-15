@@ -1,0 +1,42 @@
+
+  l3: List Nat
+  l3 = Cons 1 (Cons 2 (Cons 3 Nil))
+
+  nil: List Nat
+  nil = Nil
+
+  li3: List Int
+  li3 = Cons 1 (Cons 2 (Cons 3 Nil))
+
+  check1: Int
+  check1 = if eq-list-nat (scanl (\acc x -> acc + x) 0 l3) (Cons 0 (Cons 1 (Cons 3 (Cons 6 Nil)))) then 0 else 1
+
+  check2: Int
+  check2 = if eq-list-nat (scanl (\acc x -> acc + x) 0 nil) (Cons 0 Nil) then 0 else 2
+
+  check3: Int
+  check3 = if eq-list-nat (scanr (\x acc -> x + acc) 0 l3) (Cons 6 (Cons 5 (Cons 3 (Cons 0 Nil)))) then 0 else 4
+
+  check4: Int
+  check4 = if eq-list-nat (scanr (\x acc -> x + acc) 0 nil) (Cons 0 Nil) then 0 else 8
+
+  check5: Int
+  check5 =
+    if eq-opt-nat (fold-left1 (\x y -> x + y) (Cons 5 Nil)) (Some 5) then
+      if eq-opt-nat (fold-right1 (\x y -> x + y) (Cons 5 Nil)) (Some 5) then 0 else 16
+    else 16
+
+  check6: Int
+  check6 =
+    if eq-opt-nat (fold-left1 (\x y -> x + y) nil) None then
+      if eq-opt-nat (fold-right1 (\x y -> x + y) nil) None then 0 else 32
+    else 32
+
+  check7: Int
+  check7 = if eq-opt-int (fold-left1 (\x y -> x - y) li3) (Some (int-neg 4)) then 0 else 64
+
+  check8: Int
+  check8 = if eq-opt-int (fold-right1 (\x y -> x - y) li3) (Some 2) then 0 else 128
+
+  main: Int
+  main = check1 + check2 + check3 + check4 + check5 + check6 + check7 + check8

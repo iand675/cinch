@@ -1,0 +1,124 @@
+
+import data/bool
+import data/bytes
+import data/core
+import data/machine
+import data/result
+import data/string
+import engine/types
+import net/http/router
+import prim/atomic
+
+add-r: Result String RouterBuilder -> U8 -> String -> U32 -> Result String RouterBuilder
+add-r res m pat hid = case res of
+  Err e -> Err e
+  Ok b -> router-add b m pat hid
+
+build-bench-router: Unit -> Result String RouterBuilder
+build-bench-router _ =
+  let r0 = Ok (router-builder-new ()) in
+  let r1 = add-r r0 route-method-get "/" 1 in
+  let r2 = add-r r1 route-method-get "/healthz" 2 in
+  let r3 = add-r r2 route-method-get "/metrics" 3 in
+  let r4 = add-r r3 route-method-get "/api/v1/users" 4 in
+  let r5 = add-r r4 route-method-get "/api/v1/usage" 5 in
+  let r6 = add-r r5 route-method-get "/users/me" 6 in
+  let r7 = add-r r6 route-method-get "/users/:username/repos" 7 in
+  let r8 = add-r r7 route-method-get "/repos/:owner/:repo/issues" 8 in
+  let r9 = add-r r8 route-method-post "/repos/:owner/:repo/issues" 9 in
+  let r10 = add-r r9 route-method-get "/repos/:owner/:repo/issues/:num" 10 in
+  let r11 = add-r r10 route-method-patch "/repos/:owner/:repo/issues/:num" 11 in
+  let r12 = add-r r11 route-method-delete "/repos/:owner/:repo/issues/:num" 12 in
+  let r13 = add-r r12 route-method-get "/apis/apps/v1/namespaces/:ns/deployments/:name/pods/:pod/logs/:container" 13 in
+  let r14 = add-r r13 route-method-get "/static/css/main.css" 14 in
+  let r15 = add-r r14 route-method-get "/static/*filepath" 15 in
+  add-r r15 route-method-get "/raw/:owner/:repo/:ref/*filepath" 16
+
+copy-str-to-dma: U64 -> String -> [MVar] U32
+copy-str-to-dma dst s =
+  let b = string-to-bytes s in
+  let n = bytes-len-i64 b in
+  let _ = copy-loop dst b 0 n in
+  wrapping-i64-to-u32 n
+
+copy-loop: U64 -> Bytes -> I64 -> I64 -> [MVar] Unit
+copy-loop dst b i n =
+  if ge-i64 i n then ()
+  else if 0 <= i && i < bytes-len-i64 b then
+    let _ = raw-store-u8 (wrapping-u64-to-i64 (wrapping-add-u64 dst (wrapping-i64-to-u64 i))) (bytes-get-u8-at b i) in
+    copy-loop dst b (wrapping-add-i64 i 1) n
+  else ()
+
+-- 100% #[no-alloc] hot loop performing 200,000 mixed route lookups (50,000 rounds x 4):
+--   1. Deep nested 3-param GitHub route with query string
+--   2. Deep nested 4-param Kubernetes route
+--   3. Wildcard catch-all route with backtracking past static sibling
+--   4. 405 Method Not Allowed fallback with Allow bitmask check
+#[no-alloc]
+bench-loop: RouterFrozen
+  -> I64
+  -> I64 -> U32
+  -> I64 -> U32
+  -> I64 -> U32
+  -> I64 -> U32
+  -> U32
+  -> U64
+  -> [MVar] U64
+bench-loop router scratch p0 l0 p1 l1 p2 l2 p3 l3 rem acc =
+  if eq-u32 rem 0 then acc
+  else
+    let m0 = router-match-dma router route-method-get p0 l0 scratch in
+    let sp0 = router-param-get scratch 2 in
+    let m1 = router-match-dma router route-method-get p1 l1 scratch in
+    let sp1 = router-param-get scratch 3 in
+    let m2 = router-match-dma router route-method-get p2 l2 scratch in
+    let m3 = router-match-dma router route-method-post p3 l3 scratch in
+    let s0 = wrapping-add-u64 (u32-to-u64 m0.match-handler-id) (u32-to-u64 sp0.param-len) in
+    let s1 = wrapping-add-u64 (u32-to-u64 m1.match-handler-id) (u32-to-u64 sp1.param-len) in
+    let s2 = wrapping-add-u64 (u32-to-u64 m2.match-handler-id) (u16-to-u64 m3.match-allow-mask) in
+    let step = wrapping-add-u64 s0 (wrapping-add-u64 s1 s2) in
+    bench-loop router scratch p0 l0 p1 l1 p2 l2 p3 l3 (wrapping-sub-u32 rem 1) (wrapping-add-u64 acc step)
+
+main: [IO, MVar] Int
+main =
+  case build-bench-router () of
+    Err _ -> 1
+    Ok builder ->
+      case router-freeze builder of
+        Err _ -> 2
+        Ok router ->
+          let dma = engine-dma-alloc 4096 4096 in
+          if eq-u64 dma 0 then
+            let _ = router-destroy router in
+            3
+          else
+            -- Layout in DMA scratch page:
+            --   +0    : 64-byte params-out scratch
+            --   +64   : path 0 (GitHub 3-param + query)
+            --   +256  : path 1 (Kubernetes 4-param)
+            --   +512  : path 2 (Wildcard with static sibling backtrack)
+            --   +768  : path 3 (405 Method Not Allowed on GET+PATCH+DELETE)
+            let scratch = wrapping-u64-to-i64 dma in
+            let p0 = wrapping-u64-to-i64 (wrapping-add-u64 dma 64) in
+            let p1 = wrapping-u64-to-i64 (wrapping-add-u64 dma 256) in
+            let p2 = wrapping-u64-to-i64 (wrapping-add-u64 dma 512) in
+            let p3 = wrapping-u64-to-i64 (wrapping-add-u64 dma 768) in
+            let l0 = copy-str-to-dma (wrapping-add-u64 dma 64) "/repos/octocat/cinch/issues/4201?state=open&page=2" in
+            let l1 = copy-str-to-dma (wrapping-add-u64 dma 256) "/apis/apps/v1/namespaces/prod/deployments/api/pods/p0/logs/app" in
+            let l2 = copy-str-to-dma (wrapping-add-u64 dma 512) "/static/css/theme/dark.css" in
+            let l3 = copy-str-to-dma (wrapping-add-u64 dma 768) "/repos/octocat/cinch/issues/99" in
+            -- Reset per-thread alloc & atomic RC counters immediately before the 200,000-lookup hot loop!
+            let _ = engine-thread-counters-reset () in
+            let acc = bench-loop router scratch p0 l0 p1 l1 p2 l2 p3 l3 50000 0 in
+            let allocs = engine-thread-alloc-count () in
+            let atomic-rcs = engine-thread-atomic-rc-count () in
+            let _ = engine-dma-free dma 4096 in
+            let _ = router-destroy router in
+            -- Expected per-round step:
+            --   m0.hid(10) + sp0.len(4: "4201") + m1.hid(13) + sp1.len(3: "app")
+            --   + m2.hid(15) + m3.allow(GET|DELETE|PATCH = 1|16|32 = 49) = 94
+            --   50000 * 94 = 4,700,000
+            if ne-u64 acc 4700000 then 10
+            else if ne-u64 allocs 0 then 11
+            else if ne-u64 atomic-rcs 0 then 12
+            else 0

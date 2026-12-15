@@ -1,0 +1,6 @@
+
+import effect/concurrent (par-both-scope)
+work: forall r a. a %1 -> [Async r, IO r, Cancel r] Result Int (a, Nat)
+work x = par-both-scope (Ok x) (Ok 1)
+main: Int
+main = 0

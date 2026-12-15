@@ -1,0 +1,3 @@
+
+  unsafe: Unit
+  unsafe = let attempt = Proof.search in ()

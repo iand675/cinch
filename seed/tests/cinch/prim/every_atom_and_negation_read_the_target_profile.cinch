@@ -1,0 +1,12 @@
+
+prim probe: U32 -> U32
+  unsafe asm {
+    gnu
+  } when libc glibc when endian little when target x86_64-unknown-linux-gnu
+  unsafe asm {
+    musl
+  } when libc musl
+
+main: Int
+main =
+  if probe 3 == 0 then 0 else 0

@@ -1,0 +1,11 @@
+
+touch: forall g. Ref g Bytes -> Nat
+touch b = 42
+
+#[diverges]
+bad: forall r g. Ref g Bytes -> [Async r, Cancel r] Result LoadError Nat
+bad b = withScope $ \s -> do
+  h <- spawn s (\() -> Ok (touch b))
+  joinAllOrCancel s h
+main: Int
+main = 0

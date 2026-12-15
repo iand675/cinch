@@ -1,0 +1,10 @@
+
+codata Box = {
+  unbox: Int,
+
+}
+leak: Thunk {} Int %1 -> Box
+leak t = Box { unbox = force t }
+
+main: Int
+main = 0

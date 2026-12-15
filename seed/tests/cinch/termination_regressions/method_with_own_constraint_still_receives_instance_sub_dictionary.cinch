@@ -1,0 +1,15 @@
+
+data Box a | MkBox a
+data T | T0: T
+signature Show b
+  show-b: b -> Int
+instance Show_Int: Show Int
+  show-b x = x
+signature Run a
+  run: Show b => a -> b -> Int
+instance Run_Box: Run a => Run (Box a)
+  run (MkBox y) b = run y b
+instance Run_T: Run T
+  run t b = run (MkBox t) b
+main: Int
+main = run T0 0

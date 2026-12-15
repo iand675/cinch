@@ -1,0 +1,5 @@
+{{common}}
+main: [IO r] Int
+main =
+  let h = choose-hook True spin (\() -> ()) in
+  with-background (let _ = run-blocking-with-cancel (h ()) (raw-block 1) in ()) 0

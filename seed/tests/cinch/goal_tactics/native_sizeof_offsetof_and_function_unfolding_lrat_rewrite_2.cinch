@@ -1,0 +1,9 @@
+
+  #[repr(C)]
+  data WireHdr = {
+    magic: U16,
+    seq: U64,
+
+  }
+  proof bad-size: SizeOf WireHdr == 10
+  bad-size = Proof.search "decide"

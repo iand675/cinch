@@ -1,0 +1,13 @@
+
+  main: Int
+  main =
+    let src = "a: 1\nb:\n  - x\n  - y\nc:\n  d: true\n  e: null\nf: []\ng: {}\nh: 'true'\ni: \"1\"\nj: 'a: b'\nk: ' lead'\nl: \"tab\\there\"\n" in
+    let r = yaml-parse src in
+    let c1 = if round-trips r then 0 else 1 in
+    let c2 = if print-stable r then 0 else 2 in
+    let c3 = if field-is "h" (JStr "true") r then 0 else 4 in
+    let c4 = if field-is "i" (JStr "1") r then 0 else 8 in
+    let c5 = if field-is "j" (JStr "a: b") r then 0 else 16 in
+    let c6 = if field-is "k" (JStr " lead") r then 0 else 32 in
+    let c7 = if field-is "l" (JStr "tab\there") r then 0 else 64 in
+    c1 + c2 + c3 + c4 + c5 + c6 + c7

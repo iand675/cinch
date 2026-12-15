@@ -1,0 +1,11 @@
+
+effect Poke
+  poke: [Poke] Int
+
+run: Int -> [Poke] Int
+run n = do
+  x <- poke
+  pure (x + n)
+
+main: Int
+main = 0

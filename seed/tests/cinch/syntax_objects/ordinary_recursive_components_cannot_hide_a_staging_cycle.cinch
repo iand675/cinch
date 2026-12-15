@@ -1,0 +1,13 @@
+stage staged: Nat
+stage staged = first 0
+first: Nat -> Nat
+first n = if n == 0 then second n else produced
+second: Nat -> Nat
+second n = first n
+generate do
+  let value = staged
+  emit (quoteDecls where
+    produced: Nat
+    produced = 1)
+main: Int
+main = 0

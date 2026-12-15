@@ -1,0 +1,13 @@
+
+data M
+  | N: M
+  | J: M
+
+f: M -> Bool -> Nat
+f #[weight(100)] N True = 1
+f #[weight(2000)] N False = 2
+f #[weight(50)] J True = 3
+f #[weight(50)] J False = 4
+
+main: Int
+main = if f N True == 1 then 0 else 1

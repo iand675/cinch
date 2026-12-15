@@ -1,0 +1,79 @@
+
+import data/machine
+import data/option
+import relation/eq
+import data/time/date
+
+epoch: I64 -> I64 -> I64 -> I64
+epoch y m d = case date y m d of
+  None -> 999999
+  Some x -> to-epoch-days x
+
+same: Option Date -> Option Date -> Bool
+same a b = case a of
+  None -> case b of
+    None -> True
+    Some _ -> False
+  Some x -> case b of
+    None -> False
+    Some y -> x == y
+
+day: I64 -> Date
+day z = case from-epoch-days z of
+  None -> min-date
+  Some d -> d
+
+shifted: I64 -> Date -> Date
+shifted n d = case add-days n d of
+  None -> min-date
+  Some x -> x
+
+check-origin: Int
+check-origin = if epoch 1970 1 1 == 0 then 0 else 1
+
+check-known-days: Int
+check-known-days =
+  if epoch 2024 1 1 == 19723 then
+    if epoch 2026 10 29 == 20755 then
+      if epoch 2000 1 1 == 10957 then 0 else 2
+    else 2
+  else 2
+
+check-pre-epoch-days: Int
+check-pre-epoch-days =
+  if epoch 1969 12 31 == -1 then
+    if epoch 1970 1 2 == 1 then
+      if epoch 1969 1 1 == -365 then 0 else 4
+    else 4
+  else 4
+
+check-from-days: Int
+check-from-days =
+  if same (from-epoch-days 0) (date 1970 1 1) then
+    if same (from-epoch-days (-1)) (date 1969 12 31) then
+      if same (from-epoch-days 19723) (date 2024 1 1) then 0 else 8
+    else 8
+  else 8
+
+check-round-trip: Int
+check-round-trip =
+  if to-epoch-days (day 0) == 0 then
+    if to-epoch-days (day (-1000)) == -1000 then
+      if to-epoch-days (day 20755) == 20755 then 0 else 16
+    else 16
+  else 16
+
+check-diff-signs: Int
+check-diff-signs =
+  if diff-days (day 0) (day 1) == 1 then
+    if diff-days (day 1) (day 0) == -1 then 0 else 32
+  else 32
+
+check-diff-inverts-add-and-sub: Int
+check-diff-inverts-add-and-sub =
+  if diff-days (day 19723) (shifted 5 (day 19723)) == 5 then
+    if diff-days (day 19723) (shifted (-5) (day 19723)) == -5 then 0 else 64
+  else 64
+
+main: Int
+main = check-origin + check-known-days + check-pre-epoch-days + check-from-days + check-round-trip + check-diff-signs + check-diff-inverts-add-and-sub

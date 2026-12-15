@@ -1,0 +1,12 @@
+
+data T
+  | A: T
+  | B: T
+
+partial: T -> Nat
+partial t = case t of
+  #[weight(5)] A -> 0
+  B -> 1
+
+main: Int
+main = if partial A == 0 then 0 else 1

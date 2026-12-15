@@ -1,0 +1,25 @@
+
+import effect/stm
+import data/option hiding (or-else)
+import category/alternative
+
+spoil: (seq: StmSequencing) => TVar Nat -> STM Nat
+spoil t = do
+  _ <- tvar-write t 999
+  retry
+
+#[diverges]
+main: [STM] Int
+main =
+  let t = tvar-new-io (7: Nat) in
+  let a = atomically (or-else (spoil t) (tvar-read t)) in
+  let b = atomically (or-else (tvar-read t) (spoil t)) in
+  let c = atomically (spoil t <|> empty <|> stm-map (\x -> x + 1) (tvar-read t)) in
+  let d = atomically (tvar-state t (\x -> (x * 3, x + 5))) in
+  if a == 7 then
+    (if b == 7 then
+      (if c == 8 then
+        (if d == 21 then (if tvar-read-io t == 12 then 0 else 5) else 4)
+       else 3)
+     else 2)
+  else 1

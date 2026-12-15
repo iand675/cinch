@@ -1,0 +1,7 @@
+
+{{STREAM}}
+  corec loop: Stream Int
+  corec loop = loop
+
+  main: Int
+  main = 0

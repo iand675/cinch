@@ -1,0 +1,18 @@
+module main
+import text/util
+import meta/compiler (decl)
+
+private-step: Int -> Int
+private-step n = 0
+
+meta selected: ValueDeclAst
+meta selected = if choose True 20 == 42 && choose True 0 == 7 && choose False 3 == 8
+  then quote-value { answer: Int; answer = 42 }
+  else quote-value { answer: Int; answer = 1 }
+
+meta rule emit = do
+  m <- meta/modules { path = module-path "main" }
+  insert compiler/ValueDecl (decl/here selected)
+
+main: Int
+main = answer

@@ -1,0 +1,13 @@
+module Pretend
+  export (<), guarded
+  infix 4 <
+  (<): Nat -> Nat -> Bool
+  (<) i n = True
+  macro guarded: Syntax -> Syntax -> Code Nat
+  macro guarded test result = [| if $(test) < 5 then $(result) else 0 |]
+module main
+  import stage Pretend
+  unsafe: Nat -> Nat -> Nat
+  unsafe i n = guarded!(i, n - i)
+  main: Int
+  main = 0

@@ -1,0 +1,13 @@
+module Library
+  export construct
+  helper: Int
+  helper = 42
+  macro construct: Syntax -> Declarations
+  macro construct input = Syntax.renameDeclarations (Syntax.name input) (sym-to-name 'result)
+    (quoteDecls where { answer: Int; answer = helper })
+module main
+  import stage Library
+  generate do
+    emit (construct!((helper)))
+  main: Int
+  main = 42

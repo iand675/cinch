@@ -1,0 +1,16 @@
+module Gen
+  export add
+  hidden: Int
+  hidden = 40
+  stage add: Code Int -> Code Int
+  stage add operand = [| let score = hidden in score + $(operand) |]
+module main
+  import stage Gen (add)
+  score: Int
+  score = 2
+  hidden: Int
+  hidden = 7
+  generate do
+    emit (quoteDecls where { answer: Int; answer = $(add [| score |]) })
+  main: Int
+  main = answer

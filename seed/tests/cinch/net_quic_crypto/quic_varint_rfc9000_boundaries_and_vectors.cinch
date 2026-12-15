@@ -1,0 +1,105 @@
+
+import data/bool
+import data/bytes
+import data/machine
+import data/nat
+import data/result
+import engine/types
+import net/quic/varint
+import prim/atomic
+import text/hex
+
+hex-must: String -> Bytes
+hex-must s = case hex-decode s of
+  Ok b -> b
+  Err _ -> bytes-new 0
+
+copy-to-dma: Bytes -> Nat -> I64 -> Nat -> [MVar] Unit
+copy-to-dma src i dst n =
+  if i >= n then ()
+  else if i < bytes-len src then
+    let _ = raw-store-u8 (wrapping-add-i64 dst (nat-to-i64 i)) (bytes-get-u8 src i) in
+    copy-to-dma src (i + 1) dst n
+  else ()
+
+dma-eq-hex: I64 -> String -> [MVar] Bool
+dma-eq-hex addr hex =
+  let exp = hex-must hex in
+  dma-eq-bytes addr exp 0 (bytes-len exp)
+
+dma-eq-bytes: I64 -> Bytes -> Nat -> Nat -> [MVar] Bool
+dma-eq-bytes addr exp i n =
+  if i >= n then True
+  else if i < bytes-len exp then
+    if eq-u8 (raw-load-u8 (wrapping-add-i64 addr (nat-to-i64 i))) (bytes-get-u8 exp i) then
+      dma-eq-bytes addr exp (i + 1) n
+    else False
+  else False
+
+check-roundtrip: I64 -> U64 -> U32 -> [MVar] Bool
+check-roundtrip buf v exp-len =
+  if ne-u32 (quic-varint-len v) exp-len then False
+  else
+    let w = quic-varint-encode-raw buf 0 16 v in
+    if ne-u32 w exp-len then False
+    else
+      let d = quic-varint-decode-raw buf 0 w in
+      if not (varint-decoded-ok d) then False
+      else if ne-u32 d.consumed exp-len then False
+      else eq-u64 d.val v
+
+check-vector: I64 -> String -> U64 -> U32 -> [MVar] Bool
+check-vector buf hex exp-val exp-len =
+  let b = hex-must hex in
+  let n = bytes-len b in
+  let _ = copy-to-dma b 0 buf n in
+  let d = quic-varint-decode-raw buf 0 (wrapping-i64-to-u32 (nat-to-i64 n)) in
+  if not (varint-decoded-ok d) then False
+  else if ne-u64 d.val exp-val then False
+  else eq-u32 d.consumed exp-len
+
+main: [IO, MVar] Int
+main =
+  let dma = engine-dma-alloc 4096 4096 in
+  if eq-u64 dma 0 then 99
+  else
+    let buf = wrapping-u64-to-i64 dma in
+    let rc = (if not (check-roundtrip buf 0 1) then 1
+      else if not (check-roundtrip buf 63 1) then 2
+      else if not (check-roundtrip buf 64 2) then 3
+      else if not (check-roundtrip buf 16383 2) then 4
+      else if not (check-roundtrip buf 16384 4) then 5
+      else if not (check-roundtrip buf 1073741823 4) then 6
+      else if not (check-roundtrip buf 1073741824 8) then 7
+      else if not (check-roundtrip buf 4611686018427387903 8) then 8
+      -- Overflow rejection: 2^62 = 4611686018427387904
+      else if ne-u32 (quic-varint-len 4611686018427387904) 0 then 9
+      else if ne-u32 (quic-varint-encode-raw buf 0 16 4611686018427387904) 0 then 10
+      -- RFC 9000 Appendix A.1 exact test vectors
+      else if not (check-vector buf "c2197c5eff14e88c" 151288809941952652 8) then 11
+      else if not (check-vector buf "9d7f3e7d" 494878333 4) then 12
+      else if not (check-vector buf "7bbd" 15293 2) then 13
+      else if not (check-vector buf "25" 37 1) then 14
+      -- Non-minimal encoding (RFC 9000 §A.1: 0x4025 -> 37 in 2 bytes)
+      else if not (check-vector buf "4025" 37 2) then 15
+      -- Verify re-encoding exact RFC 9000 A.1 bytes
+      else if ne-u32 (quic-varint-encode-raw buf 0 16 151288809941952652) 8 then 16
+      else if not (dma-eq-hex buf "c2197c5eff14e88c") then 17
+      else if ne-u32 (quic-varint-encode-raw buf 0 16 494878333) 4 then 18
+      else if not (dma-eq-hex buf "9d7f3e7d") then 19
+      else if ne-u32 (quic-varint-encode-raw buf 0 16 15293) 2 then 20
+      else if not (dma-eq-hex buf "7bbd") then 21
+      -- Fixed-width 2-byte and 4-byte encoders
+      else if ne-u32 (quic-varint-encode2b buf 0 16 37) 2 then 22
+      else if not (dma-eq-hex buf "4025") then 23
+      else if ne-u32 (quic-varint-encode2b buf 0 16 16384) 0 then 24
+      else if ne-u32 (quic-varint-encode4b buf 0 16 37) 4 then 25
+      else if not (dma-eq-hex buf "80000025") then 26
+      else if ne-u32 (quic-varint-encode4b buf 0 16 1073741824) 0 then 27
+      -- Truncation & small buffer checks
+      else if ne-u32 (quic-varint-encode-raw buf 0 1 64) 0 then 28
+      else if varint-decoded-ok (quic-varint-decode-raw buf 0 0) then 29
+      else if varint-decoded-ok (quic-varint-decode-raw buf 0 3) then 30
+      else 0) in
+    let _ = engine-dma-free dma 4096 in
+    rc

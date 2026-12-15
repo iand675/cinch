@@ -1,0 +1,41 @@
+
+import engine/types
+import engine/mem/dma-pool
+import prim/atomic
+
+steady-step: DmaPool -> U32 -> DmaSlice -> DmaBufHandle %1 -> [MVar] U64
+steady-step pool n sl h =
+  let val = wrapping-add-u64 (u32-to-u64 n) 1 in
+  let _ = raw-store-u64 sl.slice-addr val in
+  let got = raw-load-u64 sl.slice-addr in
+  let _ = dma-pool-release pool h in
+  got
+
+steady-loop: DmaPool -> U32 -> U64 -> [MVar] U64
+steady-loop pool n acc =
+  if eq-u32 n 0 then acc
+  else
+    let got = dma-pool-with-buf pool n 0 steady-step in
+    steady-loop pool (wrapping-sub-u32 n 1) (wrapping-add-u64 acc got)
+
+main: [IO, MVar] Int
+main =
+  case dma-pool-new 4096 16 of
+    None -> 1
+    Some pool ->
+      -- Warm up one acquire/release cycle before zeroing thread telemetry counters.
+      let _ = (case dma-pool-acquire pool of
+        None -> ()
+        Some h -> dma-pool-release pool h) in
+      let _ = engine-thread-counters-reset () in
+      let sum = steady-loop pool 50000 0 in
+      let allocs = engine-thread-alloc-count () in
+      let atomic-rcs = engine-thread-atomic-rc-count () in
+      let free-after = dma-pool-free-count pool in
+      let _ = dma-pool-destroy pool in
+      -- Sum of (1 + n) for n = 1..50000 is 50000 * 50003 / 2 = 1250075000.
+      if ne-u64 sum 1250075000 then 2
+      else if ne-u32 free-after 16 then 3
+      else if ne-u64 allocs 0 then 4
+      else if ne-u64 atomic-rcs 0 then 5
+      else 0

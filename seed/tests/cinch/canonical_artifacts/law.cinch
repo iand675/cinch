@@ -1,0 +1,27 @@
+import text/json (parse-json, canonical-bytes)
+import text/parse (ParseOutcome, Parsed, Failed)
+import data/bytes
+import data/list
+import data/path
+import data/result
+import effect/fs
+
+artifacts: List String
+artifacts = __ARTIFACTS__
+
+is-canonical: forall r. String -> [IO r] Bool
+is-canonical p = case fs-read (path-from-string p) of
+  Err e -> False
+  Ok b -> case parse-json p b of
+    Failed x -> False
+    Parsed v soft -> canonical-bytes v == b
+
+first-mismatch: forall r. List String -> Int -> [IO r] Int
+first-mismatch ps i = case ps of
+  Nil -> 0
+  Cons p rest -> case is-canonical p of
+    True -> first-mismatch rest (i + 1)
+    False -> i
+
+main: [IO r] Int
+main = first-mismatch artifacts 1

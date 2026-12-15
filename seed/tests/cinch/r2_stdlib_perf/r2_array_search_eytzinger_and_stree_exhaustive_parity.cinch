@@ -1,0 +1,108 @@
+import data/array
+import data/array/search
+import data/bool
+import data/compare
+import data/list
+import data/machine
+import data/nat
+import data/option
+import data/ordering
+
+nat-to-i64-safe: Nat -> I64
+nat-to-i64-safe x = if x <= 9223372036854775807 then nat-to-i64 x else 0
+
+-- Build sorted arrays of various shapes:
+-- mode 0: spaced distinct (i * 3 - 50)
+-- mode 1: all duplicates (42)
+-- mode 2: clustered duplicates (i / 3 * 5 - 20)
+-- mode 3: extremes (min-bound-i64, 0, max-bound-i64)
+elem-for: Nat -> Nat -> Nat -> I64
+elem-for mode n i =
+  let ii = nat-to-i64-safe i in
+  if mode == 0 then wrapping-sub-i64 (wrapping-mul-i64 ii 3) 50
+  else if mode == 1 then 42
+  else if mode == 2 then
+    let qi = nat-to-i64-safe (nat-div i 3) in
+    wrapping-sub-i64 (wrapping-mul-i64 qi 5) 20
+  else
+    let t = nat-div n 3 in
+    if i < t then min-bound-i64
+    else if i < 2 * t then 0
+    else max-bound-i64
+
+build-list: Nat -> Nat -> Nat -> List I64 -> List I64
+build-list mode n i acc =
+  if i == 0 then acc
+  else
+    let idx = i - 1 in
+    build-list mode n idx (Cons (elem-for mode n idx) acc)
+
+make-arr: Nat -> Nat -> Array I64
+make-arr mode n = array-from-list (build-list mode n n Nil)
+
+check-query: Array I64 -> EytzingerIndex I64 -> STreeI64 -> I64 -> Bool
+check-query arr eytz st key =
+  case array-binary-search arr key of
+    (b-idx, b-found) ->
+      let e-lb = array-eytzinger-lower-bound-by compare eytz key in
+      let s-lb = stree-i64-lower-bound st key in
+      let s-has = stree-i64-contains st key in
+      case array-eytzinger-search eytz key of
+        (e-idx, e-found) ->
+          b-idx == e-lb && b-idx == e-idx && b-idx == s-lb
+            && (b-found == e-found) && (b-found == s-has)
+
+check-keys: Array I64 -> EytzingerIndex I64 -> STreeI64 -> List I64 -> Bool
+check-keys arr eytz st ks = case ks of
+  Nil -> True
+  Cons k rest -> if check-query arr eytz st k then check-keys arr eytz st rest else False
+
+check-range-keys: Array I64 -> EytzingerIndex I64 -> STreeI64 -> I64 -> I64 -> Bool
+check-range-keys arr eytz st lo hi =
+  if gt-i64 lo hi then True
+  else if check-query arr eytz st lo then
+    check-range-keys arr eytz st (wrapping-add-i64 lo 1) hi
+  else False
+
+check-array: Nat -> Nat -> Bool
+check-array mode n =
+  let arr = make-arr mode n in
+  let eytz = array-eytzinger-from-sorted arr in
+  let st = stree-i64-from-sorted arr in
+  stree-i64-length st == n
+    && check-keys arr eytz st [min-bound-i64, wrapping-add-i64 min-bound-i64 1, -100, -51, -50, -49, -1, 0, 1, 41, 42, 43, wrapping-sub-i64 max-bound-i64 1, max-bound-i64]
+    && check-range-keys arr eytz st (-60) 120
+
+check-sizes: Nat -> Nat -> Bool
+check-sizes n max-n =
+  if n > max-n then True
+  else if check-array 0 n && check-array 1 n && check-array 2 n && check-array 3 n then
+    check-sizes (n + 1) max-n
+  else False
+
+check-large-random: Array I64 -> EytzingerIndex I64 -> STreeI64 -> Nat -> U64 -> Bool
+check-large-random arr eytz st queries state =
+  if queries == 0 then True
+  else
+    let nxt = wrapping-add-u64 (wrapping-mul-u64 state 6364136223846793005) 1442695040888963407 in
+    let raw = wrapping-u64-to-i64 (bit-and-u64 (wrapping-shr-u64 nxt 33) 16383) in
+    let key = wrapping-sub-i64 raw 100 in
+    if check-query arr eytz st key then
+      check-large-random arr eytz st (queries - 1) nxt
+    else False
+
+check-large: Nat -> Bool
+check-large n =
+  let arr = make-arr 0 n in
+  let eytz = array-eytzinger-from-sorted arr in
+  let st = stree-i64-from-sorted arr in
+  stree-i64-length st == n
+    && check-keys arr eytz st [min-bound-i64, -51, -50, 0, max-bound-i64]
+    && check-large-random arr eytz st 500 42
+
+main: Int
+main =
+  let c1 = if check-sizes 0 35 then 0 else 1 in
+  let c2 = if check-large 255 && check-large 256 && check-large 257 then 0 else 2 in
+  let c3 = if check-large 1000 && check-large 4096 && check-large 4097 then 0 else 4 in
+  c1 + c2 + c3

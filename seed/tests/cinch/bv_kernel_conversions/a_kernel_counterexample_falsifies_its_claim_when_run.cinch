@@ -1,0 +1,8 @@
+
+import data/machine
+{{broken}}
+proof roundtrip: (tid: I32) -> (off: U32) -> (init: I32) -> {{claim}}
+roundtrip tid off init = by bv_decide
+
+main: Int
+main = 0

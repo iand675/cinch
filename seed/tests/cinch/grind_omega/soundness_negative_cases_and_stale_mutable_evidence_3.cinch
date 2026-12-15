@@ -1,0 +1,4 @@
+{{HELPERS}}
+  -- x = y + 1 satisfies 2*x <= 2*y + 2 && 2*y <= 2*x + 2, so f x == f y does NOT hold.
+  proof bad-diff-slack: (x: Nat) -> (y: Nat) -> (h1: 2 * x <= 2 * y + 2) -> (h2: 2 * y <= 2 * x + 2) -> f x == f y
+  bad-diff-slack x y h1 h2 = by grind

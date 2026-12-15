@@ -1,0 +1,5 @@
+
+rounded-zero: F32
+rounded-zero = div-f32 0.0 0.00000000000000000000000000000000000000000000000001
+main: Int
+main = if is-na-nf32 rounded-zero then 0 else 1

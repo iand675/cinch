@@ -1,0 +1,11 @@
+-- expect: check
+prog: forall region. Mut region Nat -> Nat -> Option (Fin 5)
+prog m x =
+  case decide (x < 5) of
+    Yes bound ->
+      let u = refSet m 9 in
+      Some (Fin x bound)
+    No _ -> None
+
+main: Int
+main = 0

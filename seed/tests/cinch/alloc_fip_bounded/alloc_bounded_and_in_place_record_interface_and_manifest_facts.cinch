@@ -1,0 +1,17 @@
+
+export makeTwo, incList
+
+#[alloc("bounded(2)")]
+makeTwo: Bool -> Int -> List Int
+makeTwo flag x =
+  if flag then Cons x (Cons (x + 1) Nil)
+  else Cons x Nil
+
+#[alloc("in-place")]
+incList: List Int -> List Int
+incList xs = case xs of
+  Nil -> Nil
+  Cons x rest -> Cons (x + 1) (incList rest)
+
+main: Int
+main = 0

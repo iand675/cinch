@@ -1,0 +1,9 @@
+
+import data/machine
+
+#[compile_fail(type)]
+actually-valid: U8 -> U8
+actually-valid x = x
+
+main: Unit -> Int
+main _ = 0

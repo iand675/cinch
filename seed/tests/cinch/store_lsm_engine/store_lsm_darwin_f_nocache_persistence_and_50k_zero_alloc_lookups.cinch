@@ -1,0 +1,223 @@
+
+import data/bool
+import data/bytes
+import data/machine
+import data/nat
+import data/option
+import data/result
+import data/string
+import engine/reactor/darwin
+import engine/types
+import prim/atomic
+import prim/sys/io/darwin
+import store/lsm/bloom
+import store/lsm/buffer-pool
+import store/lsm/mem-table
+import store/lsm/compaction
+import store/lsm/engine
+import text/show
+
+foreign import ccall "write" c-write: I32 -> I64 -> I64 -> [IO] I64
+
+write-str: String -> [IO] Unit
+write-str s =
+  let b = string-to-bytes s in
+  let _ = c-write 1 (bytes-data b) (nat-to-i64 (bytes-len b)) in
+  let _ = bytes-len b in
+  ()
+
+write-kv: String -> U64 -> [IO] Unit
+write-kv prefix v =
+  let _0 = write-str prefix in
+  let _1 = write-str (show (nat-from-i64 (mask-i64 (wrapping-u64-to-i64 v) 9223372036854775807))) in
+  write-str "\n"
+
+#[inline(always)]
+#[no-alloc]
+write-live-key: I64 -> U32 -> [MVar] Unit
+write-live-key buf idx =
+  let d3 = div-u32 idx 1000 in
+  let r3 = rem-u32 idx 1000 in
+  let d2 = div-u32 r3 100 in
+  let r2 = rem-u32 r3 100 in
+  let d1 = div-u32 r2 10 in
+  let d0 = rem-u32 r2 10 in
+  let _0 = raw-store-u32 buf 0x6D736C6B in
+  let _1 = raw-store-u8 (wrapping-add-i64 buf 4) (wrapping-add-u8 48 (wrapping-u32-to-u8 d3)) in
+  let _2 = raw-store-u8 (wrapping-add-i64 buf 5) (wrapping-add-u8 48 (wrapping-u32-to-u8 d2)) in
+  let _3 = raw-store-u8 (wrapping-add-i64 buf 6) (wrapping-add-u8 48 (wrapping-u32-to-u8 d1)) in
+  raw-store-u8 (wrapping-add-i64 buf 7) (wrapping-add-u8 48 (wrapping-u32-to-u8 d0))
+
+put-batch: forall (r: Region). LsmStorageOps r -> LsmEngine -> I64 -> I64 -> U32 -> U32 -> U64 -> [IO, IO r, MVar, Mut r] Bool
+put-batch ops eng kbuf vbuf i end base =
+  if ge-u32 i end then True
+  else
+    let _k = write-live-key kbuf i in
+    let _v = raw-store-u64 vbuf (wrapping-add-u64 base (u32-to-u64 i)) in
+    let rc = lsm-put-raw ops eng kbuf 8 vbuf 8 in
+    if ne-u32 rc lsm-ok then False
+    else put-batch ops eng kbuf vbuf (wrapping-add-u32 i 1) end base
+
+del-batch: forall (r: Region). LsmStorageOps r -> LsmEngine -> I64 -> U32 -> U32 -> [IO, IO r, MVar, Mut r] Bool
+del-batch ops eng kbuf i end =
+  if ge-u32 i end then True
+  else
+    let _k = write-live-key kbuf i in
+    let rc = lsm-delete-raw ops eng kbuf 8 in
+    if ne-u32 rc lsm-ok then False
+    else del-batch ops eng kbuf (wrapping-add-u32 i 1) end
+
+verify-live-range: forall (r: Region). LsmStorageOps r -> LsmEngine -> I64 -> I64 -> U32 -> U32 -> U64 -> [IO, IO r, MVar, Mut r] Bool
+verify-live-range ops eng kbuf obuf i end base =
+  if ge-u32 i end then True
+  else
+    let _k = write-live-key kbuf i in
+    let r = lsm-get-raw ops eng kbuf 8 obuf 64 in
+    if ne-u32 r.lg-status lsm-status-found || ne-u32 r.lg-val-len 8 then False
+    else if ne-u64 (raw-load-u64 obuf) (wrapping-add-u64 base (u32-to-u64 i)) then False
+    else verify-live-range ops eng kbuf obuf (wrapping-add-u32 i 1) end base
+
+verify-del-range: forall (r: Region). LsmStorageOps r -> LsmEngine -> I64 -> I64 -> U32 -> U32 -> [IO, IO r, MVar, Mut r] Bool
+verify-del-range ops eng kbuf obuf i end =
+  if ge-u32 i end then True
+  else
+    let _k = write-live-key kbuf i in
+    let r = lsm-get-raw ops eng kbuf 8 obuf 64 in
+    if ne-u32 r.lg-status lsm-status-not-found then False
+    else verify-del-range ops eng kbuf obuf (wrapping-add-u32 i 1) end
+
+-- 50,000 steady-state point lookups mixing:
+--   * Active MemTable hits (keys 150..199)
+--   * S3-FIFO + BlockedBloom + SSTable cache hits (keys 0..99, 120..149)
+--   * Deleted/Bloom-skipped negative lookups (keys 100..119, 500..549)
+-- Records latency in 1-microsecond histogram buckets [0..511] (511 = >= 511 us)
+-- inside DMA `hist` with ZERO heap allocations and ZERO atomic RC ops!
+hot-lookup50k: LsmEngine -> I64 -> I64 -> I64 -> U32 -> U32 -> U32 -> [IO, MVar] U32
+hot-lookup50k eng kbuf obuf hist i limit ok-acc =
+  if ge-u32 i limit then ok-acc
+  else
+    let sel = rem-u32 i 250 in
+    let k = if lt-u32 sel 200 then sel else wrapping-add-u32 sel 300 in
+    let _wk = write-live-key kbuf k in
+    let t0 = darwin-clock-monotonic-ns () in
+    let res = lsm-get-cached-raw eng kbuf 8 obuf 64 in
+    let t1 = darwin-clock-monotonic-ns () in
+    let dt-ns = saturating-sub-u64 t1 t0 in
+    let dt-us = div-u64 dt-ns 1000 in
+    let bkt = if gt-u64 dt-us 511 then (511: U32) else wrapping-u64-to-u32 dt-us in
+    let bp = wrapping-add-i64 hist (wrapping-shl-i64 (u32-to-i64 bkt) 2) in
+    let _hb = raw-store-u32 bp (wrapping-add-u32 (raw-load-u32 bp) 1) in
+    let good = (if lt-u32 k 100 then
+        if eq-u32 res.lg-status lsm-status-found then eq-u64 (raw-load-u64 obuf) (wrapping-add-u64 10000 (u32-to-u64 k)) else eq-u32 0 1
+      else if lt-u32 k 120 then
+        eq-u32 res.lg-status lsm-status-not-found
+      else if lt-u32 k 200 then
+        if eq-u32 res.lg-status lsm-status-found then eq-u64 (raw-load-u64 obuf) (wrapping-add-u64 20000 (u32-to-u64 k)) else eq-u32 0 1
+      else
+        eq-u32 res.lg-status lsm-status-not-found) in
+    let next-ok = if good then wrapping-add-u32 ok-acc 1 else ok-acc in
+    hot-lookup50k eng kbuf obuf hist (wrapping-add-u32 i 1) limit next-ok
+
+-- Compute percentile bucket (in microseconds) from 512-bucket histogram.
+hist-percentile: I64 -> U32 -> U32 -> U32 -> [MVar] U32
+hist-percentile hist i cum goal =
+  if ge-u32 i 512 then 511
+  else
+    let c = raw-load-u32 (wrapping-add-i64 hist (wrapping-shl-i64 (u32-to-i64 i) 2)) in
+    let next = wrapping-add-u32 cum c in
+    if ge-u32 next goal then i
+    else hist-percentile hist (wrapping-add-u32 i 1) next goal
+
+run-live-darwin: forall (r: Region). I64 -> [IO, IO r, MVar, Mut r] U32
+run-live-darwin sc =
+  let kbuf = sc in
+  let vbuf = wrapping-add-i64 sc 64 in
+  let obuf = wrapping-add-i64 sc 128 in
+  let hist = wrapping-add-i64 sc 4096 in
+  let dir-path = string-to-bytes "__LSM_DIR__" in
+  let wal-path = string-to-bytes "__WAL_PATH__" in
+  let man-path = string-to-bytes "__MAN_PATH__" in
+  let create-flags = wrapping-i64-to-i32 (bit-or-i64 (bit-or-i64 o-rdwr o-creat) o-trunc) in
+  let reopen-flags = wrapping-i64-to-i32 o-rdwr in
+  let ops = lsm-darwin-storage-ops dir-path in
+  let cfg = LsmConfig 65536 56000 64 4 4 64 4194304 16384 1 in
+  case (darwin-open-direct wal-path create-flags, darwin-open-direct man-path create-flags) of
+    (Ok wfd1, Ok mfd1) ->
+      case lsm-engine-new wfd1 mfd1 cfg of
+        None ->
+          let _0 = darwin-close-fd wfd1 in
+          let _1 = darwin-close-fd mfd1 in 1
+        Some eng1 ->
+          let e-init = lsm-engine-init ops eng1 in
+          -- Batch 1: keys 0..119 (base 10000) -> flush -> compact L0->L1 -> compact L1->L2
+          let ok1 = put-batch ops eng1 kbuf vbuf 0 120 10000 in
+          let fl1 = lsm-flush ops eng1 in
+          let c1 = lsm-compact ops eng1 in
+          let c2 = lsm-compact ops eng1 in
+          -- Batch 2: delete 100..119, put 120..149 (base 20000) -> flush to L0 -> compact L0->L1
+          let ok2 = del-batch ops eng1 kbuf 100 120 && put-batch ops eng1 kbuf vbuf 120 150 20000 in
+          let fl2 = lsm-flush ops eng1 in
+          let c3 = lsm-compact ops eng1 in
+          -- Batch 3: put 150..199 (base 20000) left in WAL + Active MemTable (unflushed!)
+          let ok3 = put-batch ops eng1 kbuf vbuf 150 200 20000 in
+          let _d1 = lsm-engine-destroy-with ops eng1 in
+          let _cw1 = darwin-close-fd wfd1 in
+          let _cm1 = darwin-close-fd mfd1 in
+          if not (io-error-is-ok e-init) || not ok1 || ne-u32 fl1 lsm-ok || ne-u32 c1.cres-status compact-ok || ne-u32 c2.cres-status compact-ok then 2
+          else if not ok2 || ne-u32 fl2 lsm-ok || ne-u32 c3.cres-status compact-ok || not ok3 then 3
+          else
+            -- Reopen completely fresh F_NOCACHE fds and recover!
+            case (darwin-open-direct wal-path reopen-flags, darwin-open-direct man-path reopen-flags) of
+              (Ok wfd2, Ok mfd2) ->
+                case lsm-engine-new wfd2 mfd2 cfg of
+                  None ->
+                    let _0 = darwin-close-fd wfd2 in
+                    let _1 = darwin-close-fd mfd2 in 4
+                  Some eng2 ->
+                    let rep = lsm-recover ops eng2 in
+                    if ne-u32 rep.lrr-status lsm-ok || ne-u64 rep.lrr-wal-replayed 50 then
+                      let _d2 = lsm-engine-destroy-with ops eng2 in
+                      let _cw2 = darwin-close-fd wfd2 in
+                      let _cm2 = darwin-close-fd mfd2 in 5
+                    else
+                      -- Verify every live and deleted key (also warms S3-FIFO cache for all SSTable pages!)
+                      let v-ok = (verify-live-range ops eng2 kbuf obuf 0 100 10000
+                        && verify-del-range ops eng2 kbuf obuf 100 120
+                        && verify-live-range ops eng2 kbuf obuf 120 200 20000) in
+                      if not v-ok then
+                        let _d2 = lsm-engine-destroy-with ops eng2 in
+                        let _cw2 = darwin-close-fd wfd2 in
+                        let _cm2 = darwin-close-fd mfd2 in 6
+                      else
+                        -- Steady-state 50,000 point-lookup benchmark:
+                        -- assert p99 < 250 us, allocs == 0, atomic_rc == 0!
+                        let _rst = engine-thread-counters-reset () in
+                        let ok-cnt = hot-lookup50k eng2 kbuf obuf hist 0 50000 0 in
+                        let allocs = engine-thread-alloc-count () in
+                        let atomic-rcs = engine-thread-atomic-rc-count () in
+                        let p50-us = hist-percentile hist 0 0 25000 in
+                        let p99-us = hist-percentile hist 0 0 49500 in
+                        let _p0 = write-kv "LOOKUP_OK=" (u32-to-u64 ok-cnt) in
+                        let _p1 = write-kv "P50_US=" (u32-to-u64 p50-us) in
+                        let _p2 = write-kv "P99_US=" (u32-to-u64 p99-us) in
+                        let _p3 = write-kv "ALLOCS=" allocs in
+                        let _p4 = write-kv "ATOMIC_RC=" atomic-rcs in
+                        let _d2 = lsm-engine-destroy-with ops eng2 in
+                        let _cw2 = darwin-close-fd wfd2 in
+                        let _cm2 = darwin-close-fd mfd2 in
+                        if ne-u32 ok-cnt 50000 then 10
+                        else if ne-u64 allocs 0 then 11
+                        else if ne-u64 atomic-rcs 0 then 12
+                        else if ge-u32 p99-us 250 then 13
+                        else 0
+              _ -> 14
+    _ -> 15
+
+main: forall (r: Region). [IO, IO r, MVar, Mut r] Int
+main =
+  let sc-u64 = engine-dma-alloc 8192 4096 in
+  if eq-u64 sc-u64 0 then 99
+  else
+    let rc = run-live-darwin (wrapping-u64-to-i64 sc-u64) in
+    let _f = engine-dma-free sc-u64 8192 in
+    int-from-i64 (u32-to-i64 rc)

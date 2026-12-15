@@ -1,0 +1,7 @@
+
+#[diverges]
+foreign import ccall "fix_null" nullPtr: () -> [Foreign Fix] RawPtr U8
+
+#[diverges]
+main: [Foreign Fix] Int
+main = let p = nullPtr () in 0

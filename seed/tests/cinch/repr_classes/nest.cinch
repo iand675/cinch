@@ -1,0 +1,21 @@
+
+data Pair a
+  | Pair: a -> a -> Pair a
+
+data Nest a
+  | Flat: a -> Nest a
+  | Deep: Nest (Pair a) -> Nest a
+
+depth: forall a. Nest a -> Nat
+depth t = case t of
+  Flat x -> 0
+  Deep inner -> 1 + depth inner
+
+build: forall a. Nat -> a -> Nest a
+build k x = if k == 0 then Flat x else Deep (build (k - 1) (Pair x x))
+
+seed: I64
+seed = 3
+
+main: Int
+main = if depth (build 12 seed) == 12 then 0 else 1

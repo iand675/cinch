@@ -1,0 +1,14 @@
+
+import effect/stm
+
+#[repr(value)]
+data Pair = {
+  a: U64,
+  b: U64,
+
+}
+#[diverges]
+main: [STM] Int
+main =
+  let _ = atomically (tvar-new (Pair 1 2)) in
+  0

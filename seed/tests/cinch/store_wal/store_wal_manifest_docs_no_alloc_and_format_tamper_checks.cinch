@@ -1,0 +1,73 @@
+
+import data/bool
+import data/machine
+import engine/types
+import prim/atomic
+import store/wal/format
+import store/wal/engine
+import store/wal/spec
+
+#[no-alloc]
+check-format-no-alloc: I64 -> I64 -> [MVar] U32
+check-format-no-alloc block-addr payload-addr =
+  let _p0 = raw-store-u64 payload-addr 0x1122334455667788 in
+  let _p1 = raw-store-u64 (wrapping-add-i64 payload-addr 8) 0x99AABBCCDDEEFF00 in
+  let _p2 = raw-store-u64 (wrapping-add-i64 payload-addr 16) 0xCAFEBABE12345678 in
+  -- 1. Segment header encode/validate + single-bit flip rejection
+  let _hcrc = wal-write-segment-header-raw block-addr 7 1 wal-initial-chain-seed 3 in
+  let sh-ok = wal-validate-segment-header-raw block-addr in
+  if ne-u32 sh-ok wal-status-ok then 1
+  else
+    let orig-b = raw-load-u8 (wrapping-add-i64 block-addr 20) in
+    let _flip = raw-store-u8 (wrapping-add-i64 block-addr 20) (bit-xor-u8 orig-b 1) in
+    let sh-bad = wal-validate-segment-header-raw block-addr in
+    if ne-u32 sh-bad wal-status-bad-crc then 2
+    else
+      -- 2. Chained records + 4 KiB block padding + full scan
+      let crc1 = wal-write-record-raw block-addr wal-flag-data 1 wal-initial-chain-seed 3 payload-addr 24 in
+      let off2 = wal-record-total-len 24 in
+      let crc2 = wal-write-record-raw (wrapping-add-i64 block-addr (u32-to-i64 off2)) wal-flag-data 2 crc1 3 payload-addr 19 in
+      let used = wrapping-add-u32 off2 (wal-record-total-len 19) in
+      let aligned = wal-format-block-raw block-addr used 4096 in
+      if ne-u32 aligned 4096 then 3
+      else
+        let sc = wal-scan-block-raw block-addr 4096 1 wal-initial-chain-seed in
+        if ne-u32 sc.scan-status wal-status-ok then 4
+        else if ne-u32 sc.scan-records 2 then 5
+        else if ne-u64 sc.scan-last-lsn 2 then 6
+        else if ne-u32 sc.scan-last-crc crc2 then 7
+        else
+          -- 3. Detect stale recycled-segment chain mismatch (wrong initial chain seed)
+          let sc-chain = wal-scan-block-raw block-addr 4096 1 (bit-xor-u32 wal-initial-chain-seed 1) in
+          if ne-u32 sc-chain.scan-status wal-status-bad-chain then 8
+          else
+            -- 4. Detect reordered LSN gap (expecting LSN 5 instead of 1)
+            let sc-lsn = wal-scan-block-raw block-addr 4096 5 wal-initial-chain-seed in
+            if ne-u32 sc-lsn.scan-status wal-status-bad-lsn then 9
+            else
+              -- 5. Detect single-bit flip in record 2 payload
+              let rec2-payload-byte = wrapping-add-i64 block-addr (u32-to-i64 (wrapping-add-u32 off2 35)) in
+              let b2 = raw-load-u8 rec2-payload-byte in
+              let _f2 = raw-store-u8 rec2-payload-byte (bit-xor-u8 b2 4) in
+              let sc-flip = wal-scan-block-raw block-addr 4096 1 wal-initial-chain-seed in
+              let _r2 = raw-store-u8 rec2-payload-byte b2 in
+              if ne-u32 sc-flip.scan-status wal-status-bad-crc then 10
+              else
+                -- 6. Detect non-zero garbage in 4 KiB block padding tail (torn sector)
+                let _g = raw-store-u8 (wrapping-add-i64 block-addr 3000) 0x5A in
+                let sc-tail = wal-scan-block-raw block-addr 4096 1 wal-initial-chain-seed in
+                if ne-u32 sc-tail.scan-status wal-status-bad-tail then 11
+                else 0
+
+main: [IO, MVar] Int
+main =
+  let slab = engine-dma-alloc 8192 4096 in
+  if eq-u64 slab 0 then 99
+  else
+    let blk = wrapping-u64-to-i64 slab in
+    let pl = wrapping-add-i64 blk 4096 in
+    let rc = check-format-no-alloc blk pl in
+    let _f = engine-dma-free slab 8192 in
+    if ne-u32 rc 0 then int-from-i64 (u32-to-i64 rc)
+    else if wal-model-invariants wal-model-init then 0
+    else 98

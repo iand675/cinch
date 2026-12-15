@@ -1,0 +1,6 @@
+-- expect: refuse "compiler-known class"
+signature Copy a
+  copy: a -> a
+
+main: Int
+main = 0

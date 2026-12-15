@@ -1,0 +1,20 @@
+
+  macro tactic: forall a. Syntax -> Code a
+  macro tactic source = Syntax.capture source
+
+  macro only-refl: forall a. Code a
+  macro only-refl = tactic!(by refl)
+
+  -- Macro closing tactic falling through to `assumption`, then `linear`.
+  safe-block: (i: Nat) -> (j: Nat) -> (n: Nat) -> Option (Fin n)
+  safe-block i j n = if i <= j then
+    if j + 1 <= n then Some (Fin i (by { only-refl; assumption; linear })) else None
+    else None
+
+  -- `<|>` always means fallback: `simp` fails to close `2 * x <= 5 -> x <= 2`,
+  -- so `<|>` restores the original goal and `omega` closes it!
+  proof fallback-alt: (x: Nat) -> (h: 2 * x <= 5) -> x <= 2
+  fallback-alt x h = by simp <|> omega
+
+  proof fallback-macro: (n: Nat) -> (h: n <= 100) -> n + 1 <= 101
+  fallback-macro n h = by only-refl <|> omega

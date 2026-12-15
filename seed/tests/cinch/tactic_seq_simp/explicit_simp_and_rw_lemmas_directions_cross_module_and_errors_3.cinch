@@ -1,0 +1,3 @@
+
+  proof bad: Eq 1 1
+  bad = by simp [does-not-exist]

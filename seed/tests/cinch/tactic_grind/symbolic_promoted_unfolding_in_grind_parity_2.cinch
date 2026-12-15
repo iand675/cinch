@@ -1,0 +1,8 @@
+
+  double: Nat -> Nat
+  double x = x + x
+
+  unsafe-sym-unfold-stale: forall region. Mut region Nat -> Option (Fin 5)
+  unsafe-sym-unfold-stale m = case decide (double (copyOut m) < 10) of
+    Yes h -> let u = refSet m 9 in Some (Fin (copyOut m) (by grind))
+    No _ -> None

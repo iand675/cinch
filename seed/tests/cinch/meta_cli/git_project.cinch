@@ -1,0 +1,4 @@
+schema = 2
+name = "acme/meta-diff-fixture"
+version = "0.1.0"
+modules = [ { path = "routes.cinch", name = "Main", exposed = true } ]

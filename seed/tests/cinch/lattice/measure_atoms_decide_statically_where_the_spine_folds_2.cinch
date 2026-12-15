@@ -1,0 +1,8 @@
+-- expect: refuse "the discharge"
+type SizedAscii = { xs: List Char | length xs > 100 && Ascii xs }
+
+bad: SizedAscii
+bad = SizedAscii (Cons 'a' Nil) (decide (length (Cons 'a' Nil) > 100 && Ascii (Cons 'a' Nil)))
+
+main: Int
+main = 0

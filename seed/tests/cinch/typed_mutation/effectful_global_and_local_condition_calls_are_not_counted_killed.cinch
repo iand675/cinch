@@ -1,0 +1,26 @@
+
+module UnsafeConditionalCall
+  import data/bool
+  import data/list
+  import data/machine
+  import effect/test/mutate
+  export unsafe, probe, keep
+  foreign import ccall "getpid" get-pid: [IO] I32
+  probe: Bool -> [IO] Bool
+  probe flag = let pid = get-pid in flag
+  keep: (Bool -> [IO] Bool) -> Bool
+  keep _ = True
+  #[mutator]
+  unsafe: MutateCtx -> CoreExpr -> List Mutant
+  unsafe _ expression = case expression of
+    CIf ty (CCall _ _ [callback]) yes no ->
+      [mutant "condition must not invoke an effectful function value"
+        (CIf ty (CCall CTBool ({{head}}) [CBool True]) yes no)]
+    _ -> []
+module ConditionalCallTarget
+  import data/bool
+  import UnsafeConditionalCall
+  subject: (Bool -> [IO] Bool) -> [IO] Bool
+  subject callback = if keep callback then probe True else False
+  main: Unit -> Int
+  main _ = 0

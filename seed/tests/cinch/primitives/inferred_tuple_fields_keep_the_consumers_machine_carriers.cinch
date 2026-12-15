@@ -1,0 +1,5 @@
+import data/machine
+take: (U32, U8) -> Int
+take pair = case pair of (number, byte) -> if number == 42 && byte == 255 then 42 else 9
+main: Int
+main = let number = u16-to-u32 42 in let pair = (number, 255) in take pair

@@ -57,21 +57,7 @@ fn expect_err(tag: &str, src: &str, needles: &[&str]) {
 
 #[test]
 fn two_actor_starvation_fails_under_fair_and_passes_under_fair_each() {
-    let base = r#"
-data Actor
-  | A: Actor
-  | B: Actor
-
-data S = {
-  aTick: Bool,
-  bDone: Bool,
-
-}
-step: Actor -> S -> Option S
-step actor s = case actor of
-  A -> Some (S { aTick = not s.aTick, bDone = s.bDone })
-  B -> if not s.bDone then Some (S { aTick = s.aTick, bDone = True }) else None
-"#;
+    let base = common::cinch_corpus::source("model_fair_each", "two_actor_starvation_fails_under_fair_and_passes_under_fair_each");
 
     // 1. Action-level `fair = [step]` FAILS: actor A runs `step(A)` forever,
     // satisfying WF(step) while starving actor B (`step(B)`) forever.
@@ -156,21 +142,7 @@ step actor s = case actor of
 
 #[test]
 fn strong_fair_each_discharges_intermittent_per_actor_liveness_where_fair_each_fails() {
-    let base = r#"
-data Actor
-  | A: Actor
-  | B: Actor
-
-data S = {
-  gate: Bool,
-  bDone: Bool,
-
-}
-step: Actor -> S -> Option S
-step actor s = case actor of
-  A -> Some (S { gate = not s.gate, bDone = s.bDone })
-  B -> if s.gate && not s.bDone then Some (S { gate = False, bDone = True }) else None
-"#;
+    let base = common::cinch_corpus::source("model_fair_each", "strong_fair_each_discharges_intermittent_per_actor_liveness_where_fair_each_fails");
 
     // 1. Weak per-actor fairness (`fair_each = [step]`) FAILS: `step(B)` is disabled
     // whenever `gate == False`, so toggling `gate` via `step(A)` is a WF(step(B))-fair lasso!
@@ -266,26 +238,7 @@ step actor s = case actor of
 
 #[test]
 fn model_fail_on_capped_gate_rejects_capped_and_accepts_uncapped() {
-    let capped_src = r#"
-data Counter = {
-  n: Nat,
-
-}
-inc: Counter -> Option Counter
-inc s = if s.n < 7 then Some (Counter { n = s.n + 1 }) else None
-
-machine SmallCap
-  state = Counter
-  init = Counter { n = 0 }
-  actions = [inc]
-  max_states = 4
-
-contract safety withinBound for SmallCap where
-  always = (\s -> s.n <= 7)
-
-main: Int
-main = 0
-"#;
+    let capped_src = common::cinch_corpus::source("model_fair_each", "model_fail_on_capped_gate_rejects_capped_and_accepts_uncapped");
 
     let uncapped_src = capped_src.replace("max_states = 4", "max_states = 16");
 
@@ -383,33 +336,7 @@ main = 0
 fn large_max_states_budget_and_deep_chain_avoid_stack_overflow() {
     // Deep linear chain of 2000 states with `max_states = 262144`:
     // exercises high `max_states` cap, O(N) diameter calculation, and iterative Tarjan SCC.
-    let src = r#"
-data Step = {
-  k: Nat,
-
-}
-advance: Step -> Option Step
-advance s = if s.k < 2000 then Some (Step { k = s.k + 1 }) else None
-
-stay: Step -> Option Step
-stay s = if s.k == 2000 then Some s else None
-
-machine DeepChain
-  state = Step
-  init = Step { k = 0 }
-  actions = [advance, stay]
-  fair = [advance]
-  max_states = 262144
-
-contract safety inRange for DeepChain where
-  always = (\s -> s.k <= 2000)
-
-contract liveness reachesEnd for DeepChain where
-  eventually = (\s -> s.k == 2000)
-
-main: Int
-main = 0
-"#;
+    let src = common::cinch_corpus::source("model_fair_each", "large_max_states_budget_and_deep_chain_avoid_stack_overflow");
     let dir = write_temp_project("deep-chain-262144", src);
     let entry = dir.join("Main.cinch");
     let mut opts = DriverOptions::default();

@@ -1,0 +1,9 @@
+-- expect: check
+take-index: forall a. (i < list-length xs) => (i: Nat) -> (xs: List a) -> Nat
+take-index i xs = i
+chars: List Char -> Nat
+chars xs = if 0 < list-length xs then take-index 0 xs else 0
+numbers: List Nat -> Nat
+numbers xs = if 0 < list-length xs then take-index 0 xs else 0
+main: Int
+main = 0

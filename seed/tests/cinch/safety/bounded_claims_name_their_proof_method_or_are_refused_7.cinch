@@ -1,0 +1,11 @@
+
+data Wrap (n: Nat)
+  | Mk: Wrap n -> Wrap n
+
+#[recursion("bounded(3)")]
+depth3: Wrap 3 -> Int
+depth3 w = case w of
+  Mk inner -> 1 + depth3 inner
+
+main: Int
+main = 0

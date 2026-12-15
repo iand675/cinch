@@ -1,0 +1,5 @@
+import data/array/nd
+bad: NDArray [10, 20] -> Nat
+bad a = ndarray-size a
+main: Int
+main = 0

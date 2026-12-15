@@ -1,0 +1,6 @@
+-- expect: refuse "<= 255"
+f: U16 -> Nat
+f x = 255 - u16-to-nat x
+
+main: Int
+main = 0

@@ -1,0 +1,3 @@
+  macro surround: forall a. Syntax -> Name -> Syntax -> Code a
+  macro surround evidence name input = let binding = Syntax.newBinding name in Syntax.letIn binding (Syntax.capture input) (Syntax.capture evidence)
+  stage family: Declarations

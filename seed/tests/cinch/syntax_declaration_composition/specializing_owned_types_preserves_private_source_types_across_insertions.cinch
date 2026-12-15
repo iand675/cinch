@@ -1,0 +1,29 @@
+module Library
+  export declare
+  data Payload
+    | Payload: Bool -> Payload
+  macro declare: Syntax -> Declarations
+  macro declare payload = Syntax.specializeDeclarationType (sym-to-name 'Slot) payload
+    (quoteDecls where { opaque type Slot: Type; data Wrapped where { Wrapped: Slot -> Wrapped } })
+module Client
+  export generated, make, read
+  import stage Library
+  data Payload
+    | Payload: Int -> Payload
+  stage generated: Declarations
+  stage generated = Library.declare!((Payload))
+  make: Int -> Payload
+  make value = Payload value
+  read: Payload -> Int
+  read value = case value of
+    Payload amount -> amount
+module main
+  import stage Client
+  import Client
+  data Payload
+    | Payload: Bool -> Payload
+  generate do
+    emit client/generated
+  main: Int
+  main = case Wrapped (make 42) of
+    Wrapped value -> read value

@@ -1,0 +1,14 @@
+
+import data/time/duration
+
+check-a: Int
+check-a = 0
+
+check-b: Int
+check-b = 0
+
+check-c: Int
+check-c = if duration-from-seconds 1 == duration-from-millis 999 then 0 else 4
+
+main: Int
+main = check-a + check-b + check-c

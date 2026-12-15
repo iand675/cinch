@@ -1,0 +1,10 @@
+data Tagged (n: Nat)
+  | Tag: Int -> Tagged n
+measure: forall a. a -> a -> Nat
+measure first second = let unit = ignore first in let unit2 = ignore second in 40
+macro wrap: Syntax -> Code Int
+macro wrap arg = [| $(arg) |]
+use: (payload: Int) -> (other: Bytes) -> Tagged (measure payload payload) -> Int
+use payload other tag = wrap!((case (tag: Tagged (measure payload payload)) of { Tag value -> value }))
+main: Int
+main = let other = bytes-new 3 in use 7 other (Tag 42)

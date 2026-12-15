@@ -1,0 +1,17 @@
+import data/wide
+import prim/wide
+import prim/machine (ne-u32, eq-u32, eq-u64, wrapping-sub-u32)
+
+#[multiversion]
+#[no-alloc]
+aes-mix-loop: U32 -> U128 -> U128 -> U128
+aes-mix-loop n st rk =
+  if eq-u32 n 0 then st
+  else
+    let next = if ne-u32 (cpu-has-aes 0) 0 then aes-enc-round st rk else bit-xor-u128 st rk in
+    aes-mix-loop (wrapping-sub-u32 n 1) next rk
+
+main: Int
+main =
+  let out = aes-mix-loop 8 123456789 987654321 in
+  if eq-u64 (wrapping-u128-to-u64 out) 0 then 0 else 0

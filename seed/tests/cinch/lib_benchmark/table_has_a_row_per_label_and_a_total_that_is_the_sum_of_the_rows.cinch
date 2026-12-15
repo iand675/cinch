@@ -1,0 +1,25 @@
+
+import data/list
+import data/machine
+import data/nat
+import effect/benchmark
+import text/scan
+
+spin: Nat -> Nat -> Nat
+spin n acc = if n == 0 then acc else spin (n - 1) (acc + 1)
+
+measured: forall r a. String -> ( [IO r] a) -> [IO r] BenchmarkReport
+measured l w = case benchmark-measure l w of
+  (r, _) -> r
+
+main: [IO r] Int
+main = let tr = measured "trivial" (\() -> ()) in
+  let br = measured "busy" (\() -> spin 20000 0) in
+  let table = benchmark-table (Cons tr (Cons br Nil)) in
+  let total = wrapping-add-u64 (benchmark-elapsed-ns tr) (benchmark-elapsed-ns br) in
+  let c1 = if string-contains "trivial" table then 0 else 1 in
+  let c2 = if string-contains "busy" table then 0 else 2 in
+  let c3 = if string-contains "total" table then 0 else 4 in
+  let c4 = if length (string-lines table) == 4 then 0 else 8 in
+  let c5 = if string-contains (string-from-u64 total) table then 0 else 16 in
+  c1 + c2 + c3 + c4 + c5

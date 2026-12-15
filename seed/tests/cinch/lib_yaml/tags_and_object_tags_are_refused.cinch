@@ -1,0 +1,9 @@
+
+  main: Int
+  main =
+    let c1 = if refused-as YamlUnsupportedTag "tag !!str" (yaml-parse "a: !!str 1\n") then 0 else 1 in
+    let c2 = if refused-as YamlUnsupportedTag "tag !custom" (yaml-parse "a: !custom x\n") then 0 else 2 in
+    let c3 = if refused-as YamlObjectTag "object-constructing tag !ruby/object" (yaml-parse "!ruby/object {}\n") then 0 else 4 in
+    let c4 = if refused YamlObjectTag (yaml-parse "a: !ruby/object:Thing {}\n") then 0 else 8 in
+    let c5 = if refused YamlObjectTag (yaml-parse "a: !!python/object/apply:x 1\n") then 0 else 16 in
+    c1 + c2 + c3 + c4 + c5

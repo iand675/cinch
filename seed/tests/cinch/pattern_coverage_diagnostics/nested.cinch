@@ -1,0 +1,12 @@
+
+data Inner
+  | Leaf: Inner
+  | Fork: Inner
+data Outer
+  | Wrap: Inner -> Outer
+  | Stop: Outer
+
+classify: Outer -> Int
+classify value = case value of
+  Wrap Leaf -> 1
+  Stop -> 3

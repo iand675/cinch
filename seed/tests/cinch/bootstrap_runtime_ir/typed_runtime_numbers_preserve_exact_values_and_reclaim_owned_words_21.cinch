@@ -1,0 +1,8 @@
+  withScope: Int -> Int
+  withScope n = n + 1
+  spawn: Int -> Int -> Int
+  spawn a b = a + b
+  joinAllOrCancel: Int -> Int -> Int
+  joinAllOrCancel a b = a + b
+  main: Int
+  main = joinAllOrCancel (spawn (withScope 200) 8) 8

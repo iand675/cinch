@@ -1,0 +1,114 @@
+
+import data/bool
+import data/bytes
+import data/machine
+import data/nat
+import data/string
+import engine/types
+import net/http/types
+import net/http/qpack/static-table
+import net/http/qpack/codec
+import prim/atomic
+
+copy-b2d: Bytes -> I64 -> Nat -> Nat -> [MVar] Unit
+copy-b2d b dst i n =
+  if i < n && i < bytes-len b then
+    let _ = raw-store-u8 (wrapping-add-i64 dst (nat-to-i64 i)) (bytes-get-u8 b i) in
+    copy-b2d b dst (i + 1) n
+  else ()
+
+put-str-at: I64 -> U32 -> String -> [MVar] U32
+put-str-at base off s =
+  let b = string-to-bytes s in
+  let n = bytes-len b in
+  let _ = copy-b2d b (wrapping-add-i64 base (u32-to-i64 off)) 0 n in
+  wrapping-i64-to-u32 (nat-to-i64 n)
+
+-- 100% #[no-alloc] hot loop: 50,000 full zero-HOL encode + decode rounds
+-- over an 8-header HTTP/3 request (static exact + static name-ref + N=1 sensitive
+-- + literal Huffman header).
+#[no-alloc]
+bench-loop: I64 -> I64 -> I64 -> I64 -> I64 -> U32 -> U64 -> [MVar] U64
+bench-loop in-pairs src-buf wire-buf dec-txt dec-pairs rem acc =
+  if eq-u32 rem 0 then acc
+  else
+    let er = qpack-encode-section-zero-hol in-pairs 8 src-buf qpack-huff-auto wire-buf 1024 in
+    if ne-u8 er.qe-err qpack-ok then 0
+    else
+      let dr = qpack-decode-section-zero-hol wire-buf er.qe-written dec-txt 1024 dec-pairs 16 in
+      if ne-u8 dr.qd-err qpack-ok then 0
+      else
+        let hp-auth = qpack-pair-load dec-pairs 5 in
+        let hp-cookie = qpack-pair-load dec-pairs 6 in
+        -- Accumulate header count (8) + auth N-bit (1) + cookie N-bit (1) + encoded len
+        let step = wrapping-add-u64 (wrapping-add-u64 (u32-to-u64 dr.qd-header-count) (u8-to-u64 hp-auth.hp-pad0)) (wrapping-add-u64 (u8-to-u64 hp-cookie.hp-pad0) (u32-to-u64 er.qe-written)) in
+        bench-loop in-pairs src-buf wire-buf dec-txt dec-pairs (wrapping-sub-u32 rem 1) (wrapping-add-u64 acc step)
+
+main: [IO, MVar] Int
+main =
+  let dma-u64 = engine-dma-alloc 8192 4096 in
+  if eq-u64 dma-u64 0 then 1
+  else
+    let base = wrapping-u64-to-i64 dma-u64 in
+    -- Layout inside 8 KiB DMA slab:
+    --   +0    : src-buf   (1024B)
+    --   +1024 : in-pairs  (512B)
+    --   +2048 : wire-buf  (1024B)
+    --   +3072 : dec-txt   (1024B)
+    --   +4096 : dec-pairs (512B)
+    let src-buf = base in
+    let in-pairs = wrapping-add-i64 base 1024 in
+    let wire-buf = wrapping-add-i64 base 2048 in
+    let dec-txt = wrapping-add-i64 base 3072 in
+    let dec-pairs = wrapping-add-i64 base 4096 in
+
+    -- Populate 8 realistic HTTP/3 request headers:
+    -- 0: :method = GET (exact static 17)
+    let n0 = put-str-at src-buf 0 ":method" in
+    let v0 = put-str-at src-buf 16 "GET" in
+    let _ = qpack-pair-store in-pairs 0 (header-pair-make hdr-method 0 n0 16 v0) in
+    -- 1: :scheme = https (exact static 23)
+    let n1 = put-str-at src-buf 32 ":scheme" in
+    let v1 = put-str-at src-buf 48 "https" in
+    let _ = qpack-pair-store in-pairs 1 (header-pair-make hdr-scheme 32 n1 48 v1) in
+    -- 2: :path = / (exact static 1)
+    let n2 = put-str-at src-buf 64 ":path" in
+    let v2 = put-str-at src-buf 80 "/" in
+    let _ = qpack-pair-store in-pairs 2 (header-pair-make hdr-path 64 n2 80 v2) in
+    -- 3: :authority = api.cinch.dev (static name ref 0 + Huffman value)
+    let n3 = put-str-at src-buf 96 ":authority" in
+    let v3 = put-str-at src-buf 112 "api.cinch.dev" in
+    let _ = qpack-pair-store in-pairs 3 (header-pair-make hdr-authority 96 n3 112 v3) in
+    -- 4: accept-encoding = gzip, deflate, br (exact static 31)
+    let n4 = put-str-at src-buf 144 "accept-encoding" in
+    let v4 = put-str-at src-buf 168 "gzip, deflate, br" in
+    let _ = qpack-pair-store in-pairs 4 (header-pair-make hdr-accept-encoding 144 n4 168 v4) in
+    -- 5: authorization = Bearer tok-abc123 (static name ref 84, N=1 sensitive!)
+    let n5 = put-str-at src-buf 200 "authorization" in
+    let v5 = put-str-at src-buf 224 "Bearer tok-abc123" in
+    let _ = qpack-pair-store in-pairs 5 (header-pair-make hdr-authorization 200 n5 224 v5) in
+    -- 6: cookie = sid=xyz987654 (static name ref 5, N=1 sensitive!)
+    let n6 = put-str-at src-buf 256 "cookie" in
+    let v6 = put-str-at src-buf 272 "sid=xyz987654" in
+    let _ = qpack-pair-store in-pairs 6 (header-pair-make hdr-cookie 256 n6 272 v6) in
+    -- 7: x-request-id = req-987654321 (literal name + Huffman value)
+    let n7 = put-str-at src-buf 304 "x-request-id" in
+    let v7 = put-str-at src-buf 328 "req-987654321" in
+    let _ = qpack-pair-store in-pairs 7 (header-pair-make hdr-unknown 304 n7 328 v7) in
+
+    -- Warmup 1 iteration to read exact wire size, then reset counters for 50,000 iters!
+    let w = qpack-encode-section-zero-hol in-pairs 8 src-buf qpack-huff-auto wire-buf 1024 in
+    let exp-step = wrapping-add-u64 10 (u32-to-u64 w.qe-written) in
+    let exp-total = wrapping-mul-u64 exp-step 50000 in
+
+    let _ = engine-thread-counters-reset () in
+    let acc = bench-loop in-pairs src-buf wire-buf dec-txt dec-pairs 50000 0 in
+    let allocs = engine-thread-alloc-count () in
+    let atomic-rcs = engine-thread-atomic-rc-count () in
+    let _ = engine-dma-free dma-u64 8192 in
+
+    if ne-u8 w.qe-err qpack-ok then 2
+    else if ne-u64 acc exp-total then 10
+    else if ne-u64 allocs 0 then 11
+    else if ne-u64 atomic-rcs 0 then 12
+    else 0

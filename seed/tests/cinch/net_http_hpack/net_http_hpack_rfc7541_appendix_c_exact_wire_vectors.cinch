@@ -1,0 +1,387 @@
+
+import data/bool
+import data/bytes
+import data/core
+import data/machine
+import data/string
+import engine/types
+import net/http/types
+import net/http/hpack/static-table
+import net/http/hpack/huffman
+import net/http/hpack/codec
+import prim/atomic
+
+-- Parse a hex nibble `'0'..'9'` / `'a'..'f'` / `'A'..'F'`.
+hex-nib: U8 -> U8
+hex-nib c =
+  if ge-u8 c 48 && le-u8 c 57 then wrapping-sub-u8 c 48
+  else if ge-u8 c 97 && le-u8 c 102 then wrapping-add-u8 (wrapping-sub-u8 c 97) 10
+  else wrapping-add-u8 (wrapping-sub-u8 c 65) 10
+
+write-hex-loop: Bytes -> I64 -> I64 -> I64 -> U32 -> [MVar] U32
+write-hex-loop b i n dst out =
+  let i1 = wrapping-add-i64 i 1 in
+  if 0 <= i && i < bytes-len-i64 b && 0 <= i1 && i1 < bytes-len-i64 b && lt-i64 i1 n then
+    let hi = hex-nib (bytes-get-u8-at b i) in
+    let lo = hex-nib (bytes-get-u8-at b i1) in
+    let byte = bit-or-u8 (wrapping-shl-u8 hi 4) lo in
+    let _ = raw-store-u8 (wrapping-add-i64 dst (u32-to-i64 out)) byte in
+    write-hex-loop b (wrapping-add-i64 i 2) n dst (wrapping-add-u32 out 1)
+  else out
+
+write-hex-to-dma: I64 -> String -> [MVar] U32
+write-hex-to-dma dst s =
+  let b = string-to-bytes s in
+  write-hex-loop b 0 (bytes-len-i64 b) dst 0
+
+write-str-loop: Bytes -> I64 -> I64 -> I64 -> [MVar] U32
+write-str-loop b i n dst =
+  if 0 <= i && i < bytes-len-i64 b && lt-i64 i n then
+    let _ = raw-store-u8 (wrapping-add-i64 dst i) (bytes-get-u8-at b i) in
+    write-str-loop b (wrapping-add-i64 i 1) n dst
+  else wrapping-i64-to-u32 n
+
+write-str-to-dma: I64 -> String -> [MVar] U32
+write-str-to-dma dst s =
+  let b = string-to-bytes s in
+  write-str-loop b 0 (bytes-len-i64 b) dst
+
+dma-eq-loop: I64 -> I64 -> U32 -> U32 -> [MVar] Bool
+dma-eq-loop a b i n =
+  if ge-u32 i n then True
+  else if eq-u8 (raw-load-u8 (wrapping-add-i64 a (u32-to-i64 i))) (raw-load-u8 (wrapping-add-i64 b (u32-to-i64 i))) then
+    dma-eq-loop a b (wrapping-add-u32 i 1) n
+  else False
+
+dma-eq-str: I64 -> U32 -> String -> I64 -> [MVar] Bool
+dma-eq-str addr len exp-s tmp =
+  let elen = write-str-to-dma tmp exp-s in
+  if ne-u32 len elen then False
+  else dma-eq-loop addr tmp 0 len
+
+dma-eq-hex: I64 -> U32 -> String -> I64 -> [MVar] Bool
+dma-eq-hex addr len exp-hex tmp =
+  let elen = write-hex-to-dma tmp exp-hex in
+  if ne-u32 len elen then False
+  else dma-eq-loop addr tmp 0 len
+
+hdr-eq: I64 -> I64 -> U32 -> String -> String -> U8 -> I64 -> [MVar] Bool
+hdr-eq hdrs-addr text-addr idx exp-name exp-val exp-flags tmp =
+  let h = hpack-header-read-at hdrs-addr idx in
+  let n-ok = dma-eq-str (wrapping-add-i64 text-addr (u32-to-i64 h.hh-name-off)) h.hh-name-len exp-name tmp in
+  let v-ok = dma-eq-str (wrapping-add-i64 text-addr (u32-to-i64 h.hh-val-off)) h.hh-val-len exp-val tmp in
+  n-ok && v-ok && eq-u8 h.hh-flags exp-flags
+
+dyn-eq: HpackDynamicTable -> U32 -> String -> String -> I64 -> [MVar] Bool
+dyn-eq dyn idx exp-name exp-val tmp =
+  let e = hpack-dyn-get dyn idx in
+  if not (hpack-dyn-entry-valid e) then False
+  else
+    let n-ok = dma-eq-str e.de-name-addr e.de-name-len exp-name tmp in
+    let v-ok = dma-eq-str e.de-val-addr e.de-val-len exp-val tmp in
+    n-ok && v-ok
+
+enc-hdr: HpackEncoder -> U8 -> String -> String -> I64 -> U32 -> U32 -> I64 -> [MVar] HpackWriteResult
+enc-hdr enc mode name val dst pos cap scratch =
+  let n-addr = scratch in
+  let v-addr = wrapping-add-i64 scratch 256 in
+  let n-len = write-str-to-dma n-addr name in
+  let v-len = write-str-to-dma v-addr val in
+  hpack-encode-header-with-mode enc mode n-addr n-len v-addr v-len dst pos cap
+
+-- Verify all 61 static table entries (names, values, DMA writers, KnownHeader mapping)
+verify-static-loop: U32 -> I64 -> I64 -> [MVar] Bool
+verify-static-loop idx buf tmp =
+  if gt-u32 idx 61 then True
+  else
+    let sname = hpack-static-name idx in
+    let sval = hpack-static-value idx in
+    let nlen = hpack-static-write-name-dma idx buf 128 in
+    let vlen = hpack-static-write-value-dma idx (wrapping-add-i64 buf 128) 128 in
+    let k = hpack-static-to-known idx in
+    let back = hpack-static-from-known k in
+    let sm = hpack-static-match-dma buf nlen (wrapping-add-i64 buf 128) vlen in
+    let ok = (
+      eq-u32 nlen (hpack-static-name-len idx)
+      && eq-u32 vlen (hpack-static-value-len idx)
+      && dma-eq-str buf nlen sname tmp
+      && dma-eq-str (wrapping-add-i64 buf 128) vlen sval tmp
+      && ne-u8 k hdr-unknown
+      && ne-u32 back 0
+      && eq-u32 sm.sm-index idx
+      && eq-u8 sm.sm-exact 1) in
+    if ok then verify-static-loop (wrapping-add-u32 idx 1) buf tmp
+    else False
+
+-- RFC 7541 Appendix C.1: Prefix integer examples (C.1.1, C.1.2, C.1.3)
+test-c1: I64 -> I64 -> [MVar] Bool
+test-c1 buf tmp =
+  -- C.1.1: 10 with 5-bit prefix => 0a
+  let w1 = hpack-encode-int-raw buf 0 64 5 0 10 in
+  let d1 = hpack-decode-int-raw buf 0 w1.hw-next-pos 5 in
+  let ok1 = (eq-u32 w1.hw-status hpack-ok && eq-u32 w1.hw-next-pos 1
+    && dma-eq-hex buf 1 "0a" tmp
+    && eq-u32 d1.hi-status hpack-ok && eq-u32 d1.hi-next-pos 1 && eq-u64 d1.hi-value 10) in
+  -- C.1.2: 1337 with 5-bit prefix => 1f 9a 0a
+  let w2 = hpack-encode-int-raw buf 0 64 5 0 1337 in
+  let d2 = hpack-decode-int-raw buf 0 w2.hw-next-pos 5 in
+  let ok2 = (eq-u32 w2.hw-status hpack-ok && eq-u32 w2.hw-next-pos 3
+    && dma-eq-hex buf 3 "1f9a0a" tmp
+    && eq-u32 d2.hi-status hpack-ok && eq-u32 d2.hi-next-pos 3 && eq-u64 d2.hi-value 1337) in
+  -- C.1.3: 42 with 8-bit prefix => 2a
+  let w3 = hpack-encode-int-raw buf 0 64 8 0 42 in
+  let d3 = hpack-decode-int-raw buf 0 w3.hw-next-pos 8 in
+  let ok3 = (eq-u32 w3.hw-status hpack-ok && eq-u32 w3.hw-next-pos 1
+    && dma-eq-hex buf 1 "2a" tmp
+    && eq-u32 d3.hi-status hpack-ok && eq-u32 d3.hi-next-pos 1 && eq-u64 d3.hi-value 42) in
+  ok1 && ok2 && ok3
+
+-- RFC 7541 Appendix C.2: Header field representation examples (C.2.1 .. C.2.4)
+test-c2: HpackHuffmanTable -> I64 -> I64 -> I64 -> I64 -> [IO, MVar] Bool
+test-c2 huff wire hdrs text tmp =
+  let enc = hpack-encoder-new-with-huff 4096 hpack-str-raw huff in
+  if not (hpack-encoder-valid enc) then False
+  else
+    let dec = hpack-decoder-new-with-huff 4096 huff in
+    if not (hpack-decoder-valid dec) then
+      let _ = hpack-encoder-destroy enc in
+      False
+    else
+      -- C.2.1: Literal Header Field with Indexing (`custom-key: custom-header`)
+      let w1 = enc-hdr enc hpack-mode-literal-incremental "custom-key" "custom-header" wire 0 256 tmp in
+      let exp1 = "400a637573746f6d2d6b65790d637573746f6d2d686561646572" in
+      let d1 = hpack-decode-block dec wire w1.hw-next-pos hdrs 16 text 1024 in
+      let dd = hpack-decoder-dyn-table dec in
+      let ok1 = (
+        eq-u32 w1.hw-status hpack-ok
+        && dma-eq-hex wire w1.hw-next-pos exp1 tmp
+        && eq-u32 d1.hd-status hpack-ok && eq-u32 d1.hd-header-count 1
+        && hdr-eq hdrs text 0 "custom-key" "custom-header" 0 tmp
+        && eq-u32 (hpack-dyn-count dd) 1 && eq-u32 (hpack-dyn-size dd) 55
+        && dyn-eq dd 0 "custom-key" "custom-header" tmp) in
+      let _ = hpack-dyn-clear (hpack-encoder-dyn-table enc) in
+      let _ = hpack-dyn-clear dd in
+      -- C.2.2: Literal Header Field without Indexing (`:path: /sample/path`)
+      let w2 = enc-hdr enc hpack-mode-without-indexing ":path" "/sample/path" wire 0 256 tmp in
+      let exp2 = "040c2f73616d706c652f70617468" in
+      let d2 = hpack-decode-block dec wire w2.hw-next-pos hdrs 16 text 1024 in
+      let ok2 = (
+        eq-u32 w2.hw-status hpack-ok
+        && dma-eq-hex wire w2.hw-next-pos exp2 tmp
+        && eq-u32 d2.hd-status hpack-ok && eq-u32 d2.hd-header-count 1
+        && hdr-eq hdrs text 0 ":path" "/sample/path" 0 tmp
+        && eq-u32 (hpack-dyn-count dd) 0 && eq-u32 (hpack-dyn-size dd) 0) in
+      -- C.2.3: Literal Header Field Never Indexed (`password: secret`)
+      let w3 = enc-hdr enc hpack-mode-never-indexed "password" "secret" wire 0 256 tmp in
+      let exp3 = "100870617373776f726406736563726574" in
+      let d3 = hpack-decode-block dec wire w3.hw-next-pos hdrs 16 text 1024 in
+      let ok3 = (
+        eq-u32 w3.hw-status hpack-ok
+        && dma-eq-hex wire w3.hw-next-pos exp3 tmp
+        && eq-u32 d3.hd-status hpack-ok && eq-u32 d3.hd-header-count 1
+        && hdr-eq hdrs text 0 "password" "secret" hpack-flag-never-indexed tmp
+        && eq-u32 (hpack-dyn-count dd) 0 && eq-u32 (hpack-dyn-size dd) 0) in
+      -- C.2.4: Indexed Header Field (`:method: GET`)
+      let w4 = enc-hdr enc hpack-mode-incremental ":method" "GET" wire 0 256 tmp in
+      let d4 = hpack-decode-block dec wire w4.hw-next-pos hdrs 16 text 1024 in
+      let ok4 = (
+        eq-u32 w4.hw-status hpack-ok
+        && dma-eq-hex wire w4.hw-next-pos "82" tmp
+        && eq-u32 d4.hd-status hpack-ok && eq-u32 d4.hd-header-count 1
+        && hdr-eq hdrs text 0 ":method" "GET" 0 tmp
+        && eq-u32 (hpack-dyn-count dd) 0) in
+      let _ = hpack-decoder-destroy dec in
+      let _ = hpack-encoder-destroy enc in
+      ok1 && ok2 && ok3 && ok4
+
+-- RFC 7541 Appendix C.3 (str-mode = raw) & C.4 (str-mode = huffman):
+-- Stateful 3-request sequence verifying exact wire bytes, decoded headers, and dynamic table state!
+test-c3-or-c4: HpackHuffmanTable -> U8 -> String -> String -> String -> I64 -> I64 -> I64 -> I64 -> [IO, MVar] Bool
+test-c3-or-c4 huff str-mode hex1 hex2 hex3 wire hdrs text tmp =
+  let enc = hpack-encoder-new-with-huff 4096 str-mode huff in
+  if not (hpack-encoder-valid enc) then False
+  else
+    let dec = hpack-decoder-new-with-huff 4096 huff in
+    if not (hpack-decoder-valid dec) then
+      let _ = hpack-encoder-destroy enc in
+      False
+    else
+      let dd = hpack-decoder-dyn-table dec in
+      -- Request 1
+      let a0 = enc-hdr enc hpack-mode-incremental ":method" "GET" wire 0 512 tmp in
+      let a1 = enc-hdr enc hpack-mode-incremental ":scheme" "http" wire a0.hw-next-pos 512 tmp in
+      let a2 = enc-hdr enc hpack-mode-incremental ":path" "/" wire a1.hw-next-pos 512 tmp in
+      let a3 = enc-hdr enc hpack-mode-incremental ":authority" "www.example.com" wire a2.hw-next-pos 512 tmp in
+      let d1 = hpack-decode-block dec wire a3.hw-next-pos hdrs 16 text 1024 in
+      let ok1 = (
+        eq-u32 a3.hw-status hpack-ok
+        && dma-eq-hex wire a3.hw-next-pos hex1 tmp
+        && eq-u32 d1.hd-status hpack-ok && eq-u32 d1.hd-header-count 4
+        && hdr-eq hdrs text 0 ":method" "GET" 0 tmp
+        && hdr-eq hdrs text 1 ":scheme" "http" 0 tmp
+        && hdr-eq hdrs text 2 ":path" "/" 0 tmp
+        && hdr-eq hdrs text 3 ":authority" "www.example.com" 0 tmp
+        && eq-u32 (hpack-dyn-count dd) 1 && eq-u32 (hpack-dyn-size dd) 57
+        && dyn-eq dd 0 ":authority" "www.example.com" tmp) in
+      -- Request 2
+      let b0 = enc-hdr enc hpack-mode-incremental ":method" "GET" wire 0 512 tmp in
+      let b1 = enc-hdr enc hpack-mode-incremental ":scheme" "http" wire b0.hw-next-pos 512 tmp in
+      let b2 = enc-hdr enc hpack-mode-incremental ":path" "/" wire b1.hw-next-pos 512 tmp in
+      let b3 = enc-hdr enc hpack-mode-incremental ":authority" "www.example.com" wire b2.hw-next-pos 512 tmp in
+      let b4 = enc-hdr enc hpack-mode-incremental "cache-control" "no-cache" wire b3.hw-next-pos 512 tmp in
+      let d2 = hpack-decode-block dec wire b4.hw-next-pos hdrs 16 text 1024 in
+      let ok2 = (
+        eq-u32 b4.hw-status hpack-ok
+        && dma-eq-hex wire b4.hw-next-pos hex2 tmp
+        && eq-u32 d2.hd-status hpack-ok && eq-u32 d2.hd-header-count 5
+        && hdr-eq hdrs text 3 ":authority" "www.example.com" 0 tmp
+        && hdr-eq hdrs text 4 "cache-control" "no-cache" 0 tmp
+        && eq-u32 (hpack-dyn-count dd) 2 && eq-u32 (hpack-dyn-size dd) 110
+        && dyn-eq dd 0 "cache-control" "no-cache" tmp
+        && dyn-eq dd 1 ":authority" "www.example.com" tmp) in
+      -- Request 3
+      let c0 = enc-hdr enc hpack-mode-incremental ":method" "GET" wire 0 512 tmp in
+      let c1 = enc-hdr enc hpack-mode-incremental ":scheme" "https" wire c0.hw-next-pos 512 tmp in
+      let c2 = enc-hdr enc hpack-mode-incremental ":path" "/index.html" wire c1.hw-next-pos 512 tmp in
+      let c3 = enc-hdr enc hpack-mode-incremental ":authority" "www.example.com" wire c2.hw-next-pos 512 tmp in
+      let c4 = enc-hdr enc hpack-mode-incremental "custom-key" "custom-value" wire c3.hw-next-pos 512 tmp in
+      let d3 = hpack-decode-block dec wire c4.hw-next-pos hdrs 16 text 1024 in
+      let ok3 = (
+        eq-u32 c4.hw-status hpack-ok
+        && dma-eq-hex wire c4.hw-next-pos hex3 tmp
+        && eq-u32 d3.hd-status hpack-ok && eq-u32 d3.hd-header-count 5
+        && hdr-eq hdrs text 0 ":method" "GET" 0 tmp
+        && hdr-eq hdrs text 1 ":scheme" "https" 0 tmp
+        && hdr-eq hdrs text 2 ":path" "/index.html" 0 tmp
+        && hdr-eq hdrs text 3 ":authority" "www.example.com" 0 tmp
+        && hdr-eq hdrs text 4 "custom-key" "custom-value" 0 tmp
+        && eq-u32 (hpack-dyn-count dd) 3 && eq-u32 (hpack-dyn-size dd) 164
+        && dyn-eq dd 0 "custom-key" "custom-value" tmp
+        && dyn-eq dd 1 "cache-control" "no-cache" tmp
+        && dyn-eq dd 2 ":authority" "www.example.com" tmp) in
+      let _ = hpack-decoder-destroy dec in
+      let _ = hpack-encoder-destroy enc in
+      ok1 && ok2 && ok3
+
+-- RFC 7541 Appendix C.5 (raw) & C.6 (huffman):
+-- Stateful 3-response sequence with 256-byte dynamic table & multi-entry eviction!
+test-c5-or-c6: HpackHuffmanTable -> U8 -> String -> String -> String -> I64 -> I64 -> I64 -> I64 -> [IO, MVar] Bool
+test-c5-or-c6 huff str-mode hex1 hex2 hex3 wire hdrs text tmp =
+  let enc = hpack-encoder-new-with-huff 256 str-mode huff in
+  if not (hpack-encoder-valid enc) then False
+  else
+    let dec = hpack-decoder-new-with-huff 256 huff in
+    if not (hpack-decoder-valid dec) then
+      let _ = hpack-encoder-destroy enc in
+      False
+    else
+      let dd = hpack-decoder-dyn-table dec in
+      -- Response 1 (4 headers -> table size 222)
+      let a0 = enc-hdr enc hpack-mode-incremental ":status" "302" wire 0 512 tmp in
+      let a1 = enc-hdr enc hpack-mode-incremental "cache-control" "private" wire a0.hw-next-pos 512 tmp in
+      let a2 = enc-hdr enc hpack-mode-incremental "date" "Mon, 21 Oct 2013 20:13:21 GMT" wire a1.hw-next-pos 512 tmp in
+      let a3 = enc-hdr enc hpack-mode-incremental "location" "https://www.example.com" wire a2.hw-next-pos 512 tmp in
+      let d1 = hpack-decode-block dec wire a3.hw-next-pos hdrs 16 text 1024 in
+      let ok1 = (
+        eq-u32 a3.hw-status hpack-ok
+        && dma-eq-hex wire a3.hw-next-pos hex1 tmp
+        && eq-u32 d1.hd-status hpack-ok && eq-u32 d1.hd-header-count 4
+        && hdr-eq hdrs text 0 ":status" "302" 0 tmp
+        && hdr-eq hdrs text 1 "cache-control" "private" 0 tmp
+        && hdr-eq hdrs text 2 "date" "Mon, 21 Oct 2013 20:13:21 GMT" 0 tmp
+        && hdr-eq hdrs text 3 "location" "https://www.example.com" 0 tmp
+        && eq-u32 (hpack-dyn-count dd) 4 && eq-u32 (hpack-dyn-size dd) 222
+        && dyn-eq dd 0 "location" "https://www.example.com" tmp
+        && dyn-eq dd 3 ":status" "302" tmp) in
+      -- Response 2 (`:status: 307` evicts `:status: 302`; table size stays 222)
+      let b0 = enc-hdr enc hpack-mode-incremental ":status" "307" wire 0 512 tmp in
+      let b1 = enc-hdr enc hpack-mode-incremental "cache-control" "private" wire b0.hw-next-pos 512 tmp in
+      let b2 = enc-hdr enc hpack-mode-incremental "date" "Mon, 21 Oct 2013 20:13:21 GMT" wire b1.hw-next-pos 512 tmp in
+      let b3 = enc-hdr enc hpack-mode-incremental "location" "https://www.example.com" wire b2.hw-next-pos 512 tmp in
+      let d2 = hpack-decode-block dec wire b3.hw-next-pos hdrs 16 text 1024 in
+      let ok2 = (
+        eq-u32 b3.hw-status hpack-ok
+        && dma-eq-hex wire b3.hw-next-pos hex2 tmp
+        && eq-u32 d2.hd-status hpack-ok && eq-u32 d2.hd-header-count 4
+        && hdr-eq hdrs text 0 ":status" "307" 0 tmp
+        && hdr-eq hdrs text 1 "cache-control" "private" 0 tmp
+        && hdr-eq hdrs text 2 "date" "Mon, 21 Oct 2013 20:13:21 GMT" 0 tmp
+        && hdr-eq hdrs text 3 "location" "https://www.example.com" 0 tmp
+        && eq-u32 (hpack-dyn-count dd) 4 && eq-u32 (hpack-dyn-size dd) 222
+        && dyn-eq dd 0 ":status" "307" tmp
+        && dyn-eq dd 3 "cache-control" "private" tmp) in
+      -- Response 3 (multi-entry eviction -> 3 entries, size 215)
+      let c0 = enc-hdr enc hpack-mode-incremental ":status" "200" wire 0 512 tmp in
+      let c1 = enc-hdr enc hpack-mode-incremental "cache-control" "private" wire c0.hw-next-pos 512 tmp in
+      let c2 = enc-hdr enc hpack-mode-incremental "date" "Mon, 21 Oct 2013 20:13:22 GMT" wire c1.hw-next-pos 512 tmp in
+      let c3 = enc-hdr enc hpack-mode-incremental "location" "https://www.example.com" wire c2.hw-next-pos 512 tmp in
+      let c4 = enc-hdr enc hpack-mode-incremental "content-encoding" "gzip" wire c3.hw-next-pos 512 tmp in
+      let cookie-val = "foo=ASDJKHQKBZXOQWEOPIUAXQWEOIU; max-age=3600; version=1" in
+      let c5 = enc-hdr enc hpack-mode-incremental "set-cookie" cookie-val wire c4.hw-next-pos 512 tmp in
+      let d3 = hpack-decode-block dec wire c5.hw-next-pos hdrs 16 text 1024 in
+      let ok3 = (
+        eq-u32 c5.hw-status hpack-ok
+        && dma-eq-hex wire c5.hw-next-pos hex3 tmp
+        && eq-u32 d3.hd-status hpack-ok && eq-u32 d3.hd-header-count 6
+        && hdr-eq hdrs text 0 ":status" "200" 0 tmp
+        && hdr-eq hdrs text 1 "cache-control" "private" 0 tmp
+        && hdr-eq hdrs text 2 "date" "Mon, 21 Oct 2013 20:13:22 GMT" 0 tmp
+        && hdr-eq hdrs text 3 "location" "https://www.example.com" 0 tmp
+        && hdr-eq hdrs text 4 "content-encoding" "gzip" 0 tmp
+        && hdr-eq hdrs text 5 "set-cookie" cookie-val 0 tmp
+        && eq-u32 (hpack-dyn-count dd) 3 && eq-u32 (hpack-dyn-size dd) 215
+        && dyn-eq dd 0 "set-cookie" cookie-val tmp
+        && dyn-eq dd 1 "content-encoding" "gzip" tmp
+        && dyn-eq dd 2 "date" "Mon, 21 Oct 2013 20:13:22 GMT" tmp) in
+      let _ = hpack-decoder-destroy dec in
+      let _ = hpack-encoder-destroy enc in
+      ok1 && ok2 && ok3
+
+main: [IO, MVar] Int
+main =
+  let huff = hpack-huffman-table-new () in
+  if not (hpack-huffman-table-valid huff) then 1
+  else
+    let slab = engine-dma-alloc 8192 4096 in
+    if eq-u64 slab 0 then
+      let _ = hpack-huffman-table-destroy huff in
+      2
+    else
+      let base = wrapping-u64-to-i64 slab in
+      let wire = base in
+      let hdrs = wrapping-add-i64 base 1024 in
+      let text = wrapping-add-i64 base 2048 in
+      let tmp  = wrapping-add-i64 base 4096 in
+      let ok-static = verify-static-loop 1 wire tmp in
+      let ok-c1 = test-c1 wire tmp in
+      let ok-c2 = test-c2 huff wire hdrs text tmp in
+      let ok-c3 = (test-c3-or-c4 huff hpack-str-raw
+        "828684410f7777772e6578616d706c652e636f6d"
+        "828684be58086e6f2d6361636865"
+        "828785bf400a637573746f6d2d6b65790c637573746f6d2d76616c7565"
+        wire hdrs text tmp) in
+      let ok-c4 = (test-c3-or-c4 huff hpack-str-huffman
+        "828684418cf1e3c2e5f23a6ba0ab90f4ff"
+        "828684be5886a8eb10649cbf"
+        "828785bf408825a849e95ba97d7f8925a849e95bb8e8b4bf"
+        wire hdrs text tmp) in
+      let ok-c5 = (test-c5-or-c6 huff hpack-str-raw
+        "4803333032580770726976617465611d4d6f6e2c203231204f637420323031332032303a31333a323120474d546e1768747470733a2f2f7777772e6578616d706c652e636f6d"
+        "4803333037c1c0bf"
+        "88c1611d4d6f6e2c203231204f637420323031332032303a31333a323220474d54c05a04677a69707738666f6f3d4153444a4b48514b425a584f5157454f50495541585157454f49553b206d61782d6167653d333630303b2076657273696f6e3d31"
+        wire hdrs text tmp) in
+      let ok-c6 = (test-c5-or-c6 huff hpack-str-huffman
+        "488264025885aec3771a4b6196d07abe941054d444a8200595040b8166e082a62d1bff6e919d29ad171863c78f0b97c8e9ae82ae43d3"
+        "4883640effc1c0bf"
+        "88c16196d07abe941054d444a8200595040b8166e084a62d1bffc05a839bd9ab77ad94e7821dd7f2e6c7b335dfdfcd5b3960d5af27087f3672c1ab270fb5291f9587316065c003ed4ee5b1063d5007"
+        wire hdrs text tmp) in
+      let _ = engine-dma-free slab 8192 in
+      let _ = hpack-huffman-table-destroy huff in
+      if not ok-static then 10
+      else if not ok-c1 then 11
+      else if not ok-c2 then 12
+      else if not ok-c3 then 13
+      else if not ok-c4 then 14
+      else if not ok-c5 then 15
+      else if not ok-c6 then 16
+      else 0

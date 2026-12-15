@@ -1,0 +1,23 @@
+
+module Lib
+  export rec-g, rec-g-zero
+
+  rec-g: Nat -> Nat
+  rec-g x = case x of
+    0 -> 7
+    n -> rec-g (n - 1) + 1
+
+  proof rec-g-zero: Eq (rec-g 0) 7
+  rec-g-zero = by refl
+
+module main
+  import Lib
+
+  proof use-imported-simp: Eq (rec-g 0 + 3) 10
+  use-imported-simp = by simp [rec-g-zero]
+
+  proof use-imported-rw: Eq (rec-g 0) 7
+  use-imported-rw = by rw [lib/rec-g-zero]
+
+  main: Int
+  main = 0

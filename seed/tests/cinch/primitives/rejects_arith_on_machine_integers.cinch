@@ -1,0 +1,6 @@
+
+f: I32 -> I32 -> I32
+f x y = x + y
+
+main: Int
+main = 0

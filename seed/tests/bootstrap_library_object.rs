@@ -293,15 +293,7 @@ uint32_t make_u32(void) { return UINT32_C(4000000000); }
 fn resolved_application_contracts(compiler: &Path, dir: &Path, manifest: &Path, objects: &Path) {
     let root = dir.join("resolved-application-contracts");
     std::fs::create_dir(&root).unwrap();
-    let source = r#"data Pair a b
-  | Pair: a -> b -> Pair a b
-identity: forall a b. Pair a b -> Pair a b
-identity value = value
-inspect: forall r s. Scope r s -> Int
-inspect token = 7
-pending: forall s e a. Unit -> Task s e a
-pending unit = pending unit
-"#;
+    let source = common::cinch_corpus::source("bootstrap_library_object", "resolved_application_contracts");
     let (_, native) = cinch::driver::check_sources_ifaces(source, "native-application-contracts.cinch").unwrap();
     let expected = native.iter().find(|iface| iface.module == "ContractShapes").unwrap();
     let input = root.join("ContractShapes.cinch");
@@ -376,41 +368,7 @@ fn cinch_cli_emits_a_closed_object_that_another_cinch_invocation_can_consume() {
     common::editable_object_fixture(&object, &provider.join("build"));
     let objects = dir.join("provider.objects.json"); configuration(&objects, &object, &manifest);
     let library = dir.join("library.source");
-    let source = format!("{}\n{}\n{}\n{}", include_str!("../prelude/data/array.cinch"), include_str!("../prelude/data/tensor.cinch"), include_str!("../prelude/data/columnar.cinch"), r#"module Library
-  import data/array
-  import data/tensor
-  import data/columnar
-  export make, peek, column, Box, wrap, unwrap, discard-word, mixed, successor
-  prim successor: U32 -> U32
-    llvm {
-      %next = add i32 %0, 1
-      ret i32 %next
-    }
-  make: Int -> Array Int
-  make x = array-from-list [x]
-  peek: Tensor Int -> Array Nat -> Option Int
-  peek tensor indices = tensor-get tensor indices
-  column: Array Int -> Columnar Int
-  column values = columnar-column values
-  data Box
-    | Box: Int -> Box
-  wrap: Int -> Box
-  wrap n = Box n
-  unwrap: Box -> Int
-  unwrap value = case value of Box n -> n
-  discard-word: I64 %0 -> Int
-  discard-word _ = 7
-  mixed: Int -> I64 %0 -> Int -> Int
-  mixed first _ last = first + last
-  hidden: Int -> Int
-  hidden n = n
-module GuardedNumbers
-  signature Choose a
-    choose: a -> a -> a
-  instance ChooseNat: Choose Nat
-    choose: (y <= x) => (x: Nat) -> (y: Nat) -> Nat
-    choose x y = x
-"#);
+    let source = format!("{}\n{}\n{}\n{}", include_str!("../prelude/data/array.cinch"), include_str!("../prelude/data/tensor.cinch"), include_str!("../prelude/data/columnar.cinch"), common::cinch_corpus::source("bootstrap_library_object", "cinch_cli_emits_a_closed_object_that_another_cinch_invocation_can_consume"));
     std::fs::write(&library, &source).unwrap();
     let ir = dir.join("library.ll"); let out = dir.join("library.o"); let abi = out.with_extension("cpk");
     let build = dir.join("object-interfaces");
@@ -456,14 +414,7 @@ module GuardedNumbers
     let final_manifest = abi.clone();
     let final_objects = dir.join("client.objects.json"); configuration(&final_objects, &out, &abi);
     let client = dir.join("client.source"); let client_ir = dir.join("client.ll");
-    std::fs::write(&client, r#"import Library
-import GuardedNumbers
-import data/array
-main: Int
-main =
-  let erased-ok = discard-word (429865131: I64) == 7 && mixed 20 (829054163: I64) 22 == 42 in
-  if erased-ok && choose (5: Nat) 2 == 5 && array-length (make 42) == 1 && unwrap (wrap 184467440737095516160) == 184467440737095516160 then 0 else 1
-"#).unwrap();
+    std::fs::write(&client, common::cinch_corpus::source("bootstrap_library_object", "cinch_cli_emits_a_closed_object_that_another_cinch_invocation_can_consume_2")).unwrap();
     let result = run(&compiler, &[&client, &client_ir], "--emit-ir", &final_manifest, &final_objects);
     assert!(result.status.success(), "{}", common::read_output(&dir, "client.ll.diagnostics"));
     std::fs::copy(&client, dir.join("successful.client.source")).unwrap();

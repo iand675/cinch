@@ -1,0 +1,8 @@
+        let collect-logs = handler Log r where
+                return x -> Nil
+                log lvl msg fs resume k -> Cons (log-record lvl msg fs) (k ())
+                metric kind name value fs resume k -> Cons (metric-record kind name value fs) (k ()) in
+        let collect-spans = handler Trace r where
+                return x -> x
+                span name fs resume k -> span-scope name fs (k ())
+                end-span name resume k -> Cons (end-marker name) (k ()) in

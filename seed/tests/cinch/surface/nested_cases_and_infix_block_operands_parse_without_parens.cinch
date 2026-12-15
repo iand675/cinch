@@ -1,0 +1,65 @@
+
+import data/option
+import category/monad
+import effect/sequencing
+
+nested-case: Option Int -> Option Int -> Int
+nested-case ox oy = case ox of
+  Some a -> case oy of
+    Some b -> a + b
+    None -> a
+  None -> 0
+
+infix-cases: Option Int -> Option Int -> Bool
+infix-cases ox oy =
+  case ox of
+    Some a -> a == 1
+    None -> False
+  && case oy of
+    Some b -> b == 2
+    None -> False
+
+case-prec: Option Int -> Int
+case-prec ox =
+  2 * case ox of
+    Some n -> n
+    None -> 0
+  + 1
+
+if-and-let-cases: Bool -> Option Int -> Int
+if-and-let-cases flag ox =
+  let
+    v = case ox of
+      Some n -> n
+      None -> 0
+  in if flag then case ox of
+    Some n -> n + v
+    None -> 0
+  else case ox of
+    Some n -> n
+    None -> 1
+
+do-with-case: (seq: OptionSequencing) => Option Int -> Option Int
+do-with-case ox = do
+  a <- case ox of
+    Some n -> Some (n + 1)
+    None -> None
+  pure a
+
+bind-lambda: Option Int -> Option Int
+bind-lambda ox = ox >>= \x -> Some (x + 22)
+
+main: Int
+main =
+  let
+    ok1 = nested-case (Some 20) (Some 22) == 42
+    ok2 = infix-cases (Some 1) (Some 2) && not (infix-cases (Some 1) None)
+    ok3 = case-prec (Some 3) == 7
+    ok4 = if-and-let-cases True (Some 21) == 42 && if-and-let-cases False None == 1
+    ok5 = case do-with-case (Some 41) of
+      Some 42 -> True
+      _ -> False
+    ok6 = case bind-lambda (Some 20) of
+      Some 42 -> True
+      _ -> False
+  in if ok1 && ok2 && ok3 && ok4 && ok5 && ok6 then 0 else 1
