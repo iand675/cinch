@@ -43,6 +43,7 @@ import algebra/monoid
 export String, compare-bytes-from, copy-bytes-into, empty-string, pack, string-byte-index-from, string-byte-length, string-byte-length-i64, string-char-at, string-char-at-from, string-clone, string-compare, string-concat, string-concat-all, string-from-bytes, string-from-i64, string-from-u64, string-from-hex-u64, string-get-u8-at, string-join, string-length, string-length-from, string-load-le64-at, string-repeat, string-slice, string-to-bytes, string-utf8-first, string-utf8-last, unpack, utf8-at, utf8-char, utf8-cont, utf8-encode-into, utf8-encode-width, utf8-lead-payload, utf8-min, utf8-valid-from, utf8-width
 export string-from-nat, string-from-int
 export string-substring-index, string-has-substring, string-scalar-index, string-has-prefix, string-has-suffix
+export string-load-u128-at, string-utf8-at, string-slice-bytes, string-find-byte-from, string-find-substring-from
 export StringBuilder, StringSink
 export sb-new, sb-with-capacity, sb-with-headroom, sb-len, sb-is-empty, sb-reserve, sb-clear
 export sb-push-str, sb-push-line, sb-push-strs, sb-push-line-strs, sb-push-char, sb-push-ascii
@@ -220,6 +221,26 @@ string-load-le64-at s i =
   let raw = string-bytes-raw s in
   let n = bytes-len raw in
   if 8 <= n && 0 <= i && nat-from-i64 i <= n - 8 then bytes-load-le64-at raw i else 0
+
+-- | Read sixteen little-endian UTF-8 bytes at `i` in place without copying or exposing the backing.
+-- Returns `0` if `[i, i + 16)` does not lie within the string.
+string-load-u128-at: String -> I64 -> U128
+string-load-u128-at s i =
+  let raw = string-bytes-raw s in
+  let n = bytes-len raw in
+  if 16 <= n && 0 <= i && nat-from-i64 i <= n - 16 then bytes-load-u128-at raw i else 0
+
+-- | Decode one Unicode scalar and its UTF-8 byte width at byte offset `i` without copying.
+string-utf8-at: String -> Nat -> Option (Char, Nat)
+string-utf8-at s i = utf8-at (string-bytes-raw s) i
+
+-- | Find the first occurrence of byte `needle` in `s[start..end)` without copying; returns `-1` if absent.
+string-find-byte-from: String -> I64 -> I64 -> U8 -> I64
+string-find-byte-from s start end needle = bytes-find-byte-from (string-bytes-raw s) start end needle
+
+-- | Find the first occurrence of `needle` bytes in `s[start..)` without copying; returns `-1` if absent.
+string-find-substring-from: String -> I64 -> Bytes -> I64
+string-find-substring-from s start needle = bytes-find-substring-from (string-bytes-raw s) start needle
 
 -- | Format an unsigned 64-bit integer as decimal ASCII directly into an immutable `String`
 -- with one exact-length allocation, zero extra copy, and zero UTF-8 re-validation.
@@ -525,6 +546,24 @@ string-slice s start end =
   let out = bytes-new (i1 - i0) in
   let u = copy-bytes-into out b 0 i0 (i1 - i0) in
   StrBuf out
+
+-- | Slice byte range `[a, b)` of a valid `String` when both endpoints lie on UTF-8 scalar boundaries.
+-- Returns the empty string for reversed, out-of-range, or non-boundary byte offsets.
+string-slice-bytes: String -> Nat -> Nat -> String
+string-slice-bytes s a b =
+  let raw = string-bytes-raw s in
+  let n = bytes-len raw in
+  let hi = if b <= n then b else n in
+  if a < hi && hi <= n then
+    let b0 = bytes-get raw a in
+    let start-ok = b0 < 128 || b0 >= 192 in
+    let end-ok = if hi < n then (let b1 = bytes-get raw hi in b1 < 128 || b1 >= 192) else True in
+    if start-ok && end-ok then
+      let out = bytes-new (hi - a) in
+      let u = copy-bytes-into out raw 0 a (hi - a) in
+      StrBuf out
+    else empty-string
+  else empty-string
 
 -- | Encode a list of Unicode scalar values into one fresh immutable UTF-8 backing.
 -- A tail size pass and a checked tail encoding pass keep traversal stack bounded.

@@ -76,7 +76,8 @@ import data/result
 import data/char
 import data/bool
 import data/bytes
-import data/string
+import data/bytes/search (bytes-nibble-luts-ascii, string-find-nibble-set-from)
+import data/string (string-byte-length, string-byte-length-i64, string-get-u8-at, string-utf8-at, string-slice-bytes, string-find-byte-from, string-find-substring-from, string-from-bytes, string-to-bytes, empty-string, pack, unpack)
 import data/machine
 import text/show
 
@@ -798,8 +799,22 @@ op-range = 8
 data Prog
   | Prog: Bytes -> Nat -> Prog
 
+-- | Compile-time match-start prefilter extracted from the pattern AST
+-- (BurntSushi regex prefilter funnel; Muła & Langdale `0x80.pl` / `branchfree.org`
+-- SIMD nibble-LUT byte-class scanning).
+data Prefilter
+  | PfNone: Prefilter
+  | PfLit: Bytes -> Prefilter
+  | PfByte: U8 -> Prefilter
+  | PfNibbleSet: U128 -> U128 -> Prefilter
+
+-- | Precomputed engine metadata: prefilter, start-anchor flag, word-boundary flag,
+-- and shared unset capture template.
+data RegexMeta
+  | RegexMeta: Prefilter -> Bool -> Bool -> List Nat -> RegexMeta
+
 data Regex
-  | Regex: Prog -> Nat -> Regex
+  | Regex: Prog -> Nat -> RegexMeta -> Regex
 
 encode-program: List Instr -> Bytes
 encode-program instrs = encode-from 0 instrs
@@ -862,7 +877,7 @@ instr-c i = 0
 
 prog-bytes: Regex -> Bytes
 prog-bytes re = case re of
-  Regex p _ -> case p of
+  Regex p _ _ -> case p of
     Prog buf _ -> buf
 
 -- The fields of instruction `pc`, whose record must lie inside the
@@ -878,7 +893,7 @@ fetch-b re pc = get-u32 (prog-bytes re) (16 * pc + 8)
 
 prog-count: Regex -> Nat
 prog-count re = case re of
-  Regex p _ -> case p of
+  Regex p _ _ -> case p of
     Prog _ n -> n
 
 -- The relative-offset target of a jump or split word.
@@ -943,7 +958,220 @@ parse-regex s = case parse-alt (Cursor (string-codes s) 0) 0 of
         if total >= size-cap then Err (ProgramTooLarge total)
         else
           let instrs = Cons (ISave 0) ((emit node) <> (Cons (ISave 1) (Cons IMatch Nil))) in
-          Ok (Regex (Prog (encode-program instrs) (list-length instrs)) g)
+          let rmeta = analyze-ast node g in
+          Ok (Regex (Prog (encode-program instrs) (list-length instrs)) g rmeta)
+
+-- -----------------------------------------------------------------
+-- Compile-time AST analysis for prefiltering and VM specialization.
+-- -----------------------------------------------------------------
+
+data StartSet
+  | StartNone: StartSet
+  | StartAny: StartSet
+  | StartBytes: List Nat -> StartSet
+
+u8-of-nat: Nat -> U8
+u8-of-nat n =
+  if n <= 255 then wrapping-i64-to-u8 (nat-to-i64 n)
+  else 0
+
+ast-can-match-empty: RegexAst -> Bool
+ast-can-match-empty node = case node of
+  AstEmpty -> True
+  AstLit _ -> False
+  AstAny -> False
+  AstClass _ _ -> False
+  AstCat a b -> ast-can-match-empty a && ast-can-match-empty b
+  AstAlt a b -> ast-can-match-empty a || ast-can-match-empty b
+  AstGroup _ b -> ast-can-match-empty b
+  AstRepeat mn _ _ b -> mn == 0 || ast-can-match-empty b
+  AstStart -> True
+  AstEnd -> True
+  AstWord -> True
+  AstNotWord -> True
+
+ast-anchored-start: RegexAst -> Bool
+ast-anchored-start node = case node of
+  AstStart -> True
+  AstGroup _ b -> ast-anchored-start b
+  AstCat a b -> ast-anchored-start a || (ast-can-match-empty a && ast-anchored-start b)
+  AstAlt a b -> ast-anchored-start a && ast-anchored-start b
+  AstRepeat mn _ _ b -> mn >= 1 && ast-anchored-start b
+  _ -> False
+
+ast-has-wb: RegexAst -> Bool
+ast-has-wb node = case node of
+  AstWord -> True
+  AstNotWord -> True
+  AstGroup _ b -> ast-has-wb b
+  AstCat a b -> ast-has-wb a || ast-has-wb b
+  AstAlt a b -> ast-has-wb a || ast-has-wb b
+  AstRepeat _ _ _ b -> ast-has-wb b
+  _ -> False
+
+common-nat-prefix: List Nat -> List Nat -> List Nat
+common-nat-prefix xs ys = case (xs, ys) of
+  (Cons x xr, Cons y yr) -> if x == y then Cons x (common-nat-prefix xr yr) else Nil
+  _ -> Nil
+
+repeat-codes: List Nat -> Nat -> List Nat
+repeat-codes xs n = if n == 0 then Nil else xs <> repeat-codes xs (n - 1)
+
+ast-prefix-codes: RegexAst -> (List Nat, Bool)
+ast-prefix-codes node = case node of
+  AstEmpty -> (Nil, True)
+  AstStart -> (Nil, True)
+  AstEnd -> (Nil, True)
+  AstWord -> (Nil, True)
+  AstNotWord -> (Nil, True)
+  AstLit cp -> (Cons cp Nil, True)
+  AstGroup _ b -> ast-prefix-codes b
+  AstCat a b -> case ast-prefix-codes a of
+    (pa, exact-a) ->
+      if exact-a then
+        case ast-prefix-codes b of
+          (pb, exact-b) -> (pa <> pb, exact-b)
+      else (pa, False)
+  AstAlt a b -> case (ast-prefix-codes a, ast-prefix-codes b) of
+    ((pa, _), (pb, _)) -> (common-nat-prefix pa pb, False)
+  AstRepeat mn mx _ b ->
+    if mn == 0 then (Nil, False)
+    else case mx of
+      Some m ->
+        if m == mn then
+          case ast-prefix-codes b of
+            (pb, exact-b) ->
+              if list-length pb * mn <= 64 then (repeat-codes pb mn, exact-b)
+              else (pb, False)
+        else case ast-prefix-codes b of (pb, _) -> (pb, False)
+      None -> case ast-prefix-codes b of (pb, _) -> (pb, False)
+  _ -> (Nil, False)
+
+utf8-encode-codes: List Nat -> List U8
+utf8-encode-codes cps = case cps of
+  Nil -> Nil
+  Cons cp rest ->
+    let tail = utf8-encode-codes rest in
+    if cp < 128 then Cons (u8-of-nat cp) tail
+    else if cp <= 2047 then
+      let b0 = u8-of-nat (192 + nat-div cp 64) in
+      let b1 = u8-of-nat (128 + nat-rem cp 64) in
+      Cons b0 (Cons b1 tail)
+    else if cp <= 65535 then
+      let b0 = u8-of-nat (224 + nat-div cp 4096) in
+      let b1 = u8-of-nat (128 + nat-rem (nat-div cp 64) 64) in
+      let b2 = u8-of-nat (128 + nat-rem cp 64) in
+      Cons b0 (Cons b1 (Cons b2 tail))
+    else
+      let b0 = u8-of-nat (240 + nat-div cp 262144) in
+      let b1 = u8-of-nat (128 + nat-rem (nat-div cp 4096) 64) in
+      let b2 = u8-of-nat (128 + nat-rem (nat-div cp 64) 64) in
+      let b3 = u8-of-nat (128 + nat-rem cp 64) in
+      Cons b0 (Cons b1 (Cons b2 (Cons b3 tail)))
+
+utf8-lead-byte: Nat -> Nat
+utf8-lead-byte cp =
+  if cp < 128 then cp
+  else if cp <= 2047 then 192 + nat-div cp 64
+  else if cp <= 65535 then 224 + nat-div cp 4096
+  else 240 + nat-div cp 262144
+
+ranges-all-ascii: List (Nat, Nat) -> Bool
+ranges-all-ascii rs = case rs of
+  Nil -> True
+  Cons r rest -> case r of
+    (lo, hi) -> hi < 128 && lo <= hi && ranges-all-ascii rest
+
+expand-range-bytes: Nat -> Nat -> List Nat -> List Nat
+expand-range-bytes cur hi acc =
+  if cur > hi then acc
+  else Cons cur (expand-range-bytes (cur + 1) hi acc)
+
+expand-ascii-ranges: List (Nat, Nat) -> List Nat
+expand-ascii-ranges rs = case rs of
+  Nil -> Nil
+  Cons r rest -> case r of
+    (lo, hi) -> expand-range-bytes lo hi (expand-ascii-ranges rest)
+
+merge-sorted-bytes: List Nat -> List Nat -> List Nat
+merge-sorted-bytes xs ys = case (xs, ys) of
+  (Nil, _) -> ys
+  (_, Nil) -> xs
+  (Cons x xr, Cons y yr) ->
+    if x < y then Cons x (merge-sorted-bytes xr ys)
+    else if y < x then Cons y (merge-sorted-bytes xs yr)
+    else Cons x (merge-sorted-bytes xr yr)
+
+all-ascii-bytes: List Nat -> Bool
+all-ascii-bytes xs = case xs of
+  Nil -> True
+  Cons x rest -> x < 128 && all-ascii-bytes rest
+
+merge-start-sets: StartSet -> StartSet -> StartSet
+merge-start-sets a b = case (a, b) of
+  (StartAny, _) -> StartAny
+  (_, StartAny) -> StartAny
+  (StartNone, _) -> b
+  (_, StartNone) -> a
+  (StartBytes xs, StartBytes ys) ->
+    case (xs, ys) of
+      (Cons x Nil, Cons y Nil) ->
+        if x == y then StartBytes xs
+        else if x < 128 && y < 128 then StartBytes (merge-sorted-bytes xs ys)
+        else StartAny
+      _ ->
+        if all-ascii-bytes xs && all-ascii-bytes ys then StartBytes (merge-sorted-bytes xs ys)
+        else StartAny
+
+first-consume: RegexAst -> StartSet
+first-consume node = case node of
+  AstEmpty -> StartNone
+  AstStart -> StartNone
+  AstEnd -> StartNone
+  AstWord -> StartNone
+  AstNotWord -> StartNone
+  AstLit cp -> StartBytes (Cons (utf8-lead-byte cp) Nil)
+  AstAny -> StartAny
+  AstClass rs neg ->
+    if neg then StartAny
+    else if ranges-all-ascii rs then
+      let bs = expand-ascii-ranges rs in
+      case bs of
+        Nil -> StartAny
+        _ -> StartBytes (merge-sorted-bytes bs Nil)
+    else StartAny
+  AstGroup _ b -> first-consume b
+  AstRepeat _ _ _ b -> first-consume b
+  AstCat a b ->
+    if ast-can-match-empty a then merge-start-sets (first-consume a) (first-consume b)
+    else first-consume a
+  AstAlt a b -> merge-start-sets (first-consume a) (first-consume b)
+
+to-u8-list: List Nat -> List U8
+to-u8-list xs = case xs of
+  Nil -> Nil
+  Cons x rest -> Cons (u8-of-nat x) (to-u8-list rest)
+
+choose-prefilter: RegexAst -> Prefilter
+choose-prefilter node =
+  if ast-can-match-empty node then PfNone
+  else
+    let (prefix-cps, _) = ast-prefix-codes node in
+    let prefix-bytes = bytes-from-u8s (utf8-encode-codes prefix-cps) in
+    if bytes-len prefix-bytes >= 2 then PfLit prefix-bytes
+    else case first-consume node of
+      StartBytes (Cons b Nil) -> PfByte (u8-of-nat b)
+      StartBytes bs ->
+        let n = list-length bs in
+        if n >= 2 && n <= 96 && all-ascii-bytes bs then
+          case bytes-nibble-luts-ascii (to-u8-list bs) of
+            (lo-lut, hi-lut) -> PfNibbleSet lo-lut hi-lut
+        else PfNone
+      _ -> PfNone
+
+analyze-ast: RegexAst -> Nat -> RegexMeta
+analyze-ast node g =
+  RegexMeta (choose-prefilter node) (ast-anchored-start node) (ast-has-wb node) (replicate (2 * (g + 1)) 4294967295)
 
 -- Escape the regex metacharacters in a literal string, so the
 -- result matches exactly that string (Ruby's Regexp.escape).
@@ -985,104 +1213,180 @@ is-meta-code c =
   else if c == 63 then True
   else c == 45
 
--- The single-threaded search core. State: the subject bytes, the
+meta-of: Regex -> RegexMeta
+meta-of re = case re of
+  Regex _ _ m -> m
+
+meta-prefilter: RegexMeta -> Prefilter
+meta-prefilter m = case m of
+  RegexMeta pf _ _ _ -> pf
+
+meta-start-anchored: RegexMeta -> Bool
+meta-start-anchored m = case m of
+  RegexMeta _ anc _ _ -> anc
+
+meta-has-wb: RegexMeta -> Bool
+meta-has-wb m = case m of
+  RegexMeta _ _ wb _ -> wb
+
+meta-init-caps: RegexMeta -> List Nat
+meta-init-caps m = case m of
+  RegexMeta _ _ _ caps -> caps
+
+-- | Read one UTF-8 byte at `pos` from a `String` without copying.
+#[inline(always)]
+subj-byte-at: String -> Nat -> Nat
+subj-byte-at subj pos =
+  if pos <= 9223372036854775807 then
+    let v = u8-to-i64 (string-get-u8-at subj (nat-to-i64 pos)) in
+    if 0 <= v then nat-from-i64 v else 0
+  else 0
+
+-- | Jump to the next candidate match-start offset using SIMD literal/byte/nibble-set
+-- prefilters when no NFA threads are active.
+prefilter-jump: Prefilter -> String -> Nat -> Nat -> Option Nat
+prefilter-jump pf subj pos slen =
+  let n = string-byte-length subj in
+  if pos >= n then Some pos
+  else if n <= 9223372036854775807 then
+    case pf of
+      PfNone -> Some pos
+      PfLit needle ->
+        let hit = string-find-substring-from subj (nat-to-i64 pos) needle in
+        if 0 <= hit then Some (nat-from-i64 hit) else None
+      PfByte b ->
+        let hit = string-find-byte-from subj (nat-to-i64 pos) (nat-to-i64 n) b in
+        if 0 <= hit then Some (nat-from-i64 hit) else None
+      PfNibbleSet lo-lut hi-lut ->
+        let hit = string-find-nibble-set-from subj (nat-to-i64 pos) (nat-to-i64 n) lo-lut hi-lut in
+        if 0 <= hit then Some (nat-from-i64 hit) else None
+  else Some pos
+
+-- The single-threaded search core. State: the subject string, the
 -- byte position, the scalar before it (for `\b`), the recorded
 -- match so far, the priority-ordered thread list, the visited
--- stamps and the dispatch counter.
+-- stamps, the monotonic stamp base, and the dispatch counter.
 --
 -- The LINEAR TIME argument, in this code: at every position the
 -- closure expansion (`expand`) marks each program counter at most
 -- once (the visited stamps), so the thread list never exceeds the
 -- program length and one input scalar costs at most
 -- O(program) dispatches. Every loop call advances the position by
--- the scalar width, so the run is O(input * program) dispatches
--- whatever the pattern and the input are.
-run-search: Regex -> Bytes -> Nat -> Nat -> Option (List Nat) -> List (Nat, List Nat) -> Bytes -> Nat -> (Option (List Nat), Nat)
-run-search re subj pos prev matched clist visited steps = case utf8-at subj pos of
-  None ->
-    -- The end-of-input position: consuming instructions fail,
-    -- zero-width assertions see the end.
-    run-iter re subj pos prev 1114112 1114112 0 matched clist visited steps
-  Some t -> case t of
-    (ch, w) ->
-      let cur = char-code ch in
-      let next = scalar-at subj (pos + w) in
-      run-iter re subj pos prev cur next w matched clist visited steps
+-- the scalar width (or jumps via a SIMD prefilter when `clist` is
+-- empty), so the run is O(input * program) dispatches in the worst
+-- case and zero-copy memory-bandwidth-bound on prefiltered patterns.
+#[diverges]
+run-search: Regex -> String -> Nat -> Nat -> Option (List Nat) -> List (Nat, List Nat) -> Bytes -> Nat -> Nat -> (Option (List Nat), Nat)
+run-search re subj pos prev matched clist visited stamp-base steps =
+  let rmeta = meta-of re in
+  let slen = string-byte-length subj in
+  case clist of
+    Nil ->
+      if meta-start-anchored rmeta && pos > 0 then (matched, steps)
+      else case matched of
+        Some _ -> (matched, steps)
+        None ->
+          case prefilter-jump (meta-prefilter rmeta) subj pos slen of
+            None -> (None, steps)
+            Some jump-pos ->
+              let actual-pos = if jump-pos > pos && jump-pos <= slen then jump-pos else pos in
+              let actual-prev = if actual-pos > pos && meta-has-wb rmeta then prev-cp-before subj actual-pos else if actual-pos > pos then 1114112 else prev in
+              run-at re rmeta subj slen actual-pos actual-prev matched Nil visited stamp-base steps
+    _ -> run-at re rmeta subj slen pos prev matched clist visited stamp-base steps
+
+#[inline(always)]
+decode-at-fast: String -> Nat -> Nat -> (Nat, Nat)
+decode-at-fast subj slen pos =
+  if pos < slen then
+    let b = subj-byte-at subj pos in
+    if b < 128 then (b, 1)
+    else case string-utf8-at subj pos of
+      None -> (1114112, 0)
+      Some (ch, w) -> (char-code ch, w)
+  else (1114112, 0)
+
+#[inline(always)]
+scalar-at-fast: String -> Nat -> Nat -> Nat
+scalar-at-fast subj slen pos =
+  if pos < slen then
+    let b = subj-byte-at subj pos in
+    if b < 128 then b
+    else scalar-at subj pos
+  else 1114112
+
+#[diverges]
+run-at: Regex -> RegexMeta -> String -> Nat -> Nat -> Nat -> Option (List Nat) -> List (Nat, List Nat) -> Bytes -> Nat -> Nat -> (Option (List Nat), Nat)
+run-at re rmeta subj slen pos prev matched clist visited stamp-base steps =
+  case decode-at-fast subj slen pos of
+    (cur, w) ->
+      let next = if w > 0 && meta-has-wb rmeta then scalar-at-fast subj slen (pos + w) else 1114112 in
+      run-iter re rmeta subj slen pos prev cur next w matched clist visited stamp-base steps
 
 -- The scalar value at a byte offset (the end sentinel past the
 -- subject).
-scalar-at: Bytes -> Nat -> Nat
-scalar-at subj p = case utf8-at subj p of
+scalar-at: String -> Nat -> Nat
+scalar-at subj p = case string-utf8-at subj p of
   None -> 1114112
   Some t -> case t of
     (ch, _) -> char-code ch
 
 #[diverges]
-run-iter: Regex -> Bytes -> Nat -> Nat -> Nat -> Nat -> Nat -> Option (List Nat) -> List (Nat, List Nat) -> Bytes -> Nat -> (Option (List Nat), Nat)
-run-iter re subj pos prev cur next w matched clist visited steps =
+run-iter: Regex -> RegexMeta -> String -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Option (List Nat) -> List (Nat, List Nat) -> Bytes -> Nat -> Nat -> (Option (List Nat), Nat)
+run-iter re rmeta subj slen pos prev cur next w matched clist visited stamp-base steps =
   -- The unanchored start thread (lowest priority) is injected at
-  -- every position until a match is recorded; its closure shares
-  -- this position's visited stamps with the continuations that
-  -- were expanded last iteration, so earlier starts dominate it.
-  case start-outputs re subj pos prev cur visited of
-    (start, steps1) ->
-      let clist2 = if is-none matched then clist <> start else clist in
-      let steps2 = steps + steps1 in
-      case step-loop re subj pos cur next w clist2 Nil matched visited steps2 of
+  -- every position until a match is recorded (skipped past pos 0
+  -- when the pattern is start-anchored).
+  let need-start = is-none matched && not (meta-start-anchored rmeta && pos > 0) in
+  case (if need-start then (case start-outputs re rmeta subj slen pos prev cur visited stamp-base of (start, steps1) -> ((case clist of Nil -> start; _ -> clist <> start), steps + steps1)) else (clist, steps)) of
+    (clist2, steps2) ->
+      case step-loop re subj slen pos cur next w clist2 Nil matched visited stamp-base steps2 of
         (nlist, matched2, steps3) ->
           if w == 0 then (matched2, steps3)
           else case nlist of
             Nil -> case matched2 of
               Some _ -> (matched2, steps3)
-              None -> run-search re subj (pos + w) cur matched2 Nil visited steps3
-            _ -> run-search re subj (pos + w) cur matched2 nlist visited steps3
+              None -> run-search re subj (pos + w) cur matched2 Nil visited stamp-base steps3
+            _ -> run-search re subj (pos + w) cur matched2 nlist visited stamp-base steps3
 
-start-outputs: Regex -> Bytes -> Nat -> Nat -> Nat -> Bytes -> (List (Nat, List Nat), Nat)
-start-outputs re subj pos prev cur visited =
-  let g = group-count-of re in
-  case expand re subj pos prev cur (Cons (0, replicate (2 * (g + 1)) 4294967295) Nil) Nil visited 0 of
+start-outputs: Regex -> RegexMeta -> String -> Nat -> Nat -> Nat -> Nat -> Bytes -> Nat -> (List (Nat, List Nat), Nat)
+start-outputs re rmeta subj slen pos prev cur visited stamp-base =
+  case expand re subj slen pos prev cur (Cons (0, meta-init-caps rmeta) Nil) Nil visited stamp-base 0 of
     (acc, st) -> (reverse acc, st)
-
-
-
-group-count-of: Regex -> Nat
-group-count-of re = case re of
-  Regex _ g -> g
 
 -- One step loop over the thread list in priority order. A `match`
 -- entry records its captures and prunes every lower-priority entry
 -- (they can no longer win); higher-priority entries already
 -- processed keep running and may override the record later.
-step-loop: Regex -> Bytes -> Nat -> Nat -> Nat -> Nat -> List (Nat, List Nat) -> List (Nat, List Nat) -> Option (List Nat) -> Bytes -> Nat -> (List (Nat, List Nat), Option (List Nat), Nat)
-step-loop re subj pos cur next w clist acc matched visited steps = case clist of
+step-loop: Regex -> String -> Nat -> Nat -> Nat -> Nat -> Nat -> List (Nat, List Nat) -> List (Nat, List Nat) -> Option (List Nat) -> Bytes -> Nat -> Nat -> (List (Nat, List Nat), Option (List Nat), Nat)
+step-loop re subj slen pos cur next w clist acc matched visited stamp-base steps = case clist of
   Nil -> (reverse acc, matched, steps)
   Cons th rest -> case th of
     (pc, caps) ->
       -- `expand` queues only instructions inside the program, so this
       -- restates that check where the fetches can read it; a thread
       -- outside the program has no instruction to run and ends.
-      if 16 * pc + 16 > bytes-len (prog-bytes re) then step-loop re subj pos cur next w rest acc matched visited (steps + 1)
+      if 16 * pc + 16 > bytes-len (prog-bytes re) then step-loop re subj slen pos cur next w rest acc matched visited stamp-base (steps + 1)
       else
       let op = fetch-op re pc in
       if op == op-match then (reverse acc, Some caps, steps + 1)
       else if op == op-char then
-        if cur == 1114112 then step-loop re subj pos cur next w rest acc matched visited (steps + 1)
+        if cur == 1114112 then step-loop re subj slen pos cur next w rest acc matched visited stamp-base (steps + 1)
         else if fetch-a re pc == cur then
-          case expand re subj (pos + w) cur next (Cons (pc + 1, caps) Nil) acc visited (steps + 1) of
-            (acc2, steps2) -> step-loop re subj pos cur next w rest acc2 matched visited steps2
-        else step-loop re subj pos cur next w rest acc matched visited (steps + 1)
+          case expand re subj slen (pos + w) cur next (Cons (pc + 1, caps) Nil) acc visited stamp-base (steps + 1) of
+            (acc2, steps2) -> step-loop re subj slen pos cur next w rest acc2 matched visited stamp-base steps2
+        else step-loop re subj slen pos cur next w rest acc matched visited stamp-base (steps + 1)
       else if op == op-any then
-        if cur == 1114112 then step-loop re subj pos cur next w rest acc matched visited (steps + 1)
-        else if cur == 10 then step-loop re subj pos cur next w rest acc matched visited (steps + 1)
-        else case expand re subj (pos + w) cur next (Cons (pc + 1, caps) Nil) acc visited (steps + 1) of
-          (acc2, steps2) -> step-loop re subj pos cur next w rest acc2 matched visited steps2
+        if cur == 1114112 then step-loop re subj slen pos cur next w rest acc matched visited stamp-base (steps + 1)
+        else if cur == 10 then step-loop re subj slen pos cur next w rest acc matched visited stamp-base (steps + 1)
+        else case expand re subj slen (pos + w) cur next (Cons (pc + 1, caps) Nil) acc visited stamp-base (steps + 1) of
+          (acc2, steps2) -> step-loop re subj slen pos cur next w rest acc2 matched visited stamp-base steps2
       else if op == op-class then
-        if cur == 1114112 then step-loop re subj pos cur next w rest acc matched visited (steps + 1)
+        if cur == 1114112 then step-loop re subj slen pos cur next w rest acc matched visited stamp-base (steps + 1)
         else if class-hit re pc cur then
-          case expand re subj (pos + w) cur next (Cons (pc + 1 + fetch-a re pc, caps) Nil) acc visited (steps + 1) of
-            (acc2, steps2) -> step-loop re subj pos cur next w rest acc2 matched visited steps2
-        else step-loop re subj pos cur next w rest acc matched visited (steps + 1)
-      else step-loop re subj pos cur next w rest acc matched visited (steps + 1)
+          case expand re subj slen (pos + w) cur next (Cons (pc + 1 + fetch-a re pc, caps) Nil) acc visited stamp-base (steps + 1) of
+            (acc2, steps2) -> step-loop re subj slen pos cur next w rest acc2 matched visited stamp-base steps2
+        else step-loop re subj slen pos cur next w rest acc matched visited stamp-base (steps + 1)
+      else step-loop re subj slen pos cur next w rest acc matched visited stamp-base (steps + 1)
 
 class-hit: (16 * pc + 16 <= bytes-len (prog-bytes re)) => (re: Regex) -> (pc: Nat) -> Nat -> Bool
 class-hit re pc cp =
@@ -1106,38 +1410,40 @@ range-hit re i n cp =
 -- assertions see (prev, cur), consuming and match instructions
 -- become list entries at their DFS (backtracking) priority.
 #[diverges]
-expand: Regex -> Bytes -> Nat -> Nat -> Nat -> List (Nat, List Nat) -> List (Nat, List Nat) -> Bytes -> Nat -> (List (Nat, List Nat), Nat)
-expand re subj pos prev cur work acc visited steps = case work of
+expand: Regex -> String -> Nat -> Nat -> Nat -> Nat -> List (Nat, List Nat) -> List (Nat, List Nat) -> Bytes -> Nat -> Nat -> (List (Nat, List Nat), Nat)
+expand re subj slen pos prev cur work acc visited stamp-base steps = case work of
   Nil -> (acc, steps)
   Cons th rest -> case th of
     (pc, caps) ->
       -- Every target the compiler emits is an instruction of the
       -- program, which owns one visited stamp per instruction; a
       -- target outside either is no instruction, and its thread ends.
-      if 16 * pc + 16 > bytes-len (prog-bytes re) || 4 * pc + 4 > bytes-len visited then expand re subj pos prev cur rest acc visited (steps + 1)
-      else if seen-visited visited pc (pos + 1) then expand re subj pos prev cur rest acc visited (steps + 1)
+      if 16 * pc + 16 > bytes-len (prog-bytes re) || 4 * pc + 4 > bytes-len visited then expand re subj slen pos prev cur rest acc visited stamp-base (steps + 1)
       else
-        let u = mark-visited visited pc (pos + 1) in
-        let op = fetch-op re pc in
-        if op == op-jump then
-          expand re subj pos prev cur (Cons (target-pc re pc (fetch-a re pc), caps) rest) acc visited (steps + 1)
-        else if op == op-split then
-          let t1 = target-pc re pc (fetch-a re pc) in
-          let t2 = target-pc re pc (fetch-b re pc) in
-          expand re subj pos prev cur (Cons (t1, caps) (Cons (t2, caps) rest)) acc visited (steps + 1)
-        else if op == op-save then
-          let caps2 = caps-set caps (fetch-a re pc) pos in
-          expand re subj pos prev cur (Cons (pc + 1, caps2) rest) acc visited (steps + 1)
-        else if op == op-ass then
-          if ass-holds subj pos prev cur (fetch-a re pc) then
-            expand re subj pos prev cur (Cons (pc + 1, caps) rest) acc visited (steps + 1)
-          else expand re subj pos prev cur rest acc visited (steps + 1)
-        else expand re subj pos prev cur rest (Cons (pc, caps) acc) visited (steps + 1)
+        let stamp = pos + stamp-base in
+        if seen-visited visited pc stamp then expand re subj slen pos prev cur rest acc visited stamp-base (steps + 1)
+        else
+          let u = mark-visited visited pc stamp in
+          let op = fetch-op re pc in
+          if op == op-jump then
+            expand re subj slen pos prev cur (Cons (target-pc re pc (fetch-a re pc), caps) rest) acc visited stamp-base (steps + 1)
+          else if op == op-split then
+            let t1 = target-pc re pc (fetch-a re pc) in
+            let t2 = target-pc re pc (fetch-b re pc) in
+            expand re subj slen pos prev cur (Cons (t1, caps) (Cons (t2, caps) rest)) acc visited stamp-base (steps + 1)
+          else if op == op-save then
+            let caps2 = caps-set caps (fetch-a re pc) pos in
+            expand re subj slen pos prev cur (Cons (pc + 1, caps2) rest) acc visited stamp-base (steps + 1)
+          else if op == op-ass then
+            if ass-holds slen pos prev cur (fetch-a re pc) then
+              expand re subj slen pos prev cur (Cons (pc + 1, caps) rest) acc visited stamp-base (steps + 1)
+            else expand re subj slen pos prev cur rest acc visited stamp-base (steps + 1)
+          else expand re subj slen pos prev cur rest (Cons (pc, caps) acc) visited stamp-base (steps + 1)
 
-ass-holds: Bytes -> Nat -> Nat -> Nat -> Nat -> Bool
-ass-holds subj pos prev cur kind =
+ass-holds: Nat -> Nat -> Nat -> Nat -> Nat -> Bool
+ass-holds slen pos prev cur kind =
   if kind == 0 then pos == 0
-  else if kind == 1 then pos == bytes-len subj
+  else if kind == 1 then pos == slen
   else if kind == 2 then xor (is-word prev) (is-word cur)
   else not (xor (is-word prev) (is-word cur))
 
@@ -1163,22 +1469,29 @@ seen-visited buf pc stamp = get-u32 buf (4 * pc) == stamp
 mark-visited: (4 * pc + 4 <= bytes-len buf) => (buf: Bytes) -> (pc: Nat) -> Nat -> Unit
 mark-visited buf pc stamp = put-u32 buf (4 * pc) stamp
 
--- The scalar before byte offset `p` (a forward scan; word
--- boundaries at a search start need it).
-prev-cp-at: Bytes -> Nat -> Nat
-prev-cp-at subj p = prev-walk subj 0 1114112 p
+-- | The scalar immediately before byte offset `p` in O(1) (at most 4 backward byte reads).
+prev-cp-before: String -> Nat -> Nat
+prev-cp-before subj p =
+  let n = string-byte-length subj in
+  if p == 0 || p > n then 1114112
+  else
+    let b = subj-byte-at subj (p - 1) in
+    if b < 128 then b
+    else
+      let start = find-utf8-lead subj n (p - 1) 4 in
+      scalar-at subj start
 
-#[diverges]
-prev-walk: Bytes -> Nat -> Nat -> Nat -> Nat
-prev-walk subj i prev p =
-  if i >= p then prev
-  else case utf8-at subj i of
-    None -> prev
-    Some t -> case t of
-      (ch, w) -> prev-walk subj (i + w) (char-code ch) p
+find-utf8-lead: String -> Nat -> Nat -> Nat -> Nat
+find-utf8-lead subj n idx rem =
+  if rem == 0 || idx == 0 then idx
+  else if idx < n then
+    let b = subj-byte-at subj idx in
+    if b >= 128 && b < 192 then find-utf8-lead subj n (idx - 1) (rem - 1)
+    else idx
+  else idx
 
-next-scalar: Bytes -> Nat -> Nat
-next-scalar subj p = case utf8-at subj p of
+next-scalar: String -> Nat -> Nat
+next-scalar subj p = case string-utf8-at subj p of
   None -> p
   Some t -> case t of
     (_, w) -> p + w
@@ -1186,7 +1499,7 @@ next-scalar subj p = case utf8-at subj p of
 -- Match construction: extract every participating group's text at
 -- capture time (the spans are scalar boundaries by construction,
 -- so the slice is always valid UTF-8).
-build-match: Bytes -> Nat -> List Nat -> Match
+build-match: String -> Nat -> List Nat -> Match
 build-match subj g caps =
   let s = caps-at caps 0 in
   let e = caps-at caps 1 in
@@ -1199,7 +1512,7 @@ caps-at caps idx = case nth idx caps of
   Some v -> v
 
 #[diverges]
-group-texts: Bytes -> List Nat -> Nat -> Nat -> List (Option String)
+group-texts: String -> List Nat -> Nat -> Nat -> List (Option String)
 group-texts subj caps k g =
   if k > g then Nil
   else
@@ -1208,29 +1521,11 @@ group-texts subj caps k g =
     let item = group-item subj st en in
     Cons item (group-texts subj caps (k + 1) g)
 
-group-item: Bytes -> Nat -> Nat -> Option String
+group-item: String -> Nat -> Nat -> Option String
 group-item subj st en =
   if st == 4294967295 then None
   else if en == 4294967295 then None
-  else Some (bytes-text subj st en)
-
--- The text of `[a, b)`; a reversed range holds no bytes. Every end the
--- matcher records (a capture slot, a match end, the subject's length)
--- is a position inside the subject, so the comparison answers `b`
--- itself; it is the fact the copy's bound reads.
-bytes-text: Bytes -> Nat -> Nat -> String
-bytes-text subj a b =
-  if b <= bytes-len subj then range-text subj a b else range-text subj a (bytes-len subj)
-
-range-text: (b <= bytes-len subj) => (subj: Bytes) -> (a: Nat) -> (b: Nat) -> String
-range-text subj a b =
-  if b <= a then empty-string
-  else
-    let out = bytes-new (b - a) in
-    let u = copy-bytes-into out subj 0 a (b - a) in
-    case string-from-bytes out of
-      None -> empty-string
-      Some t -> t
+  else Some (string-slice-bytes subj st en)
 
 -- -----------------------------------------------------------------
 -- Matching API.
@@ -1244,25 +1539,25 @@ regex-match re s = regex-search-from re s 0
 -- this counter is the wall-clock-independent measure of work).
 regex-match-counted: Regex -> String -> (Option Match, Nat)
 regex-match-counted re s = case re of
-  Regex _ g ->
-    let subj = string-to-bytes s in
-    case run-search re subj 0 1114112 None Nil (visited-buf re) 0 of
+  Regex _ g _ ->
+    case run-search re s 0 1114112 None Nil (visited-buf re) 1 0 of
       (mc, steps) -> case mc of
         None -> (None, steps)
-        Some caps -> (Some (build-match subj g caps), steps)
+        Some caps -> (Some (build-match s g caps), steps)
 
 -- The leftmost-first match starting at or after byte offset
 -- `from` (`^` still means the text start; `from` only bounds
 -- where matches may begin).
 regex-search-from: Regex -> String -> Nat -> Option Match
 regex-search-from re s from = case re of
-  Regex _ g ->
-    let subj = string-to-bytes s in
-    let prev = prev-cp-at subj from in
-    case run-search re subj from prev None Nil (visited-buf re) 0 of
-      (mc, _) -> case mc of
-        None -> None
-        Some caps -> Some (build-match subj g caps)
+  Regex _ g rmeta ->
+    if meta-start-anchored rmeta && from > 0 then None
+    else
+      let prev = if from > 0 && meta-has-wb rmeta then prev-cp-before s from else 1114112 in
+      case run-search re s from prev None Nil (visited-buf re) 1 0 of
+        (mc, _) -> case mc of
+          None -> None
+          Some caps -> Some (build-match s g caps)
 
 visited-buf: Regex -> Bytes
 visited-buf re = bytes-new (prog-count re * 4)
@@ -1277,28 +1572,32 @@ visited-buf re = bytes-new (prog-count re * 4)
 
 regex-scan: Regex -> String -> List Match
 regex-scan re s = case re of
-  Regex _ g ->
-    let subj = string-to-bytes s in
-    scan-from re subj g 0
+  Regex _ g rmeta ->
+    scan-from re s g (meta-has-wb rmeta) 0 1114112 (visited-buf re) 1
 
 #[diverges]
-scan-from: Regex -> Bytes -> Nat -> Nat -> List Match
-scan-from re subj g pos =
-  let prev = prev-cp-at subj pos in
-  -- A fresh visited buffer per search: the stamps are absolute
-  -- positions and are only sound within one search (a later
-  -- search re-expanding the same positions must not see the
-  -- earlier search's marks).
-  case run-search re subj pos prev None Nil (visited-buf re) 0 of
-    (mc, _) -> case mc of
-      None -> Nil
-      Some caps ->
-        let m = build-match subj g caps in
-        let st = match-start m in
-        let en = match-end m in
-        if en > st then Cons m (scan-from re subj g en)
-        else if st >= bytes-len subj then Cons m Nil
-        else Cons m (scan-from re subj g (next-scalar subj st))
+scan-from: Regex -> String -> Nat -> Bool -> Nat -> Nat -> Bytes -> Nat -> List Match
+scan-from re subj g has-wb pos prev visited stamp-base =
+  let slen = string-byte-length subj in
+  case (if stamp-base + slen + 2 >= 4294967295 then (visited-buf re, 1) else (visited, stamp-base)) of
+    (vbuf, base) ->
+      -- Reuse one visited buffer across all matches via monotonic stamp bases.
+      case run-search re subj pos prev None Nil vbuf base 0 of
+        (mc, _) -> case mc of
+          None -> Nil
+          Some caps ->
+            let m = build-match subj g caps in
+            let st = match-start m in
+            let en = match-end m in
+            let next-base = base + slen + 2 in
+            if en > st then
+              let next-prev = if has-wb then prev-cp-before subj en else 1114112 in
+              Cons m (scan-from re subj g has-wb en next-prev vbuf next-base)
+            else if st >= slen then Cons m Nil
+            else
+              let ns = next-scalar subj st in
+              let next-prev = if has-wb then prev-cp-before subj ns else 1114112 in
+              Cons m (scan-from re subj g has-wb ns next-prev vbuf next-base)
 
 regex-scan-texts: Regex -> String -> List String
 regex-scan-texts re s = map-match-texts (regex-scan re s)
@@ -1313,13 +1612,12 @@ map-match-texts ms = case ms of
 -- dropped, Ruby's default.
 regex-split: Regex -> String -> List String
 regex-split re s =
-  let subj = string-to-bytes s in
-  drop-trailing-empty (split-pieces subj (regex-scan re s) 0 Nil)
+  drop-trailing-empty (split-pieces s (regex-scan re s) 0 Nil)
 
-split-pieces: Bytes -> List Match -> Nat -> List String -> List String
+split-pieces: String -> List Match -> Nat -> List String -> List String
 split-pieces subj ms c acc = case ms of
-  Nil -> reverse (Cons (bytes-text subj c (bytes-len subj)) acc)
-  Cons m rest -> split-pieces subj rest (match-end m) (Cons (bytes-text subj c (match-start m)) acc)
+  Nil -> reverse (Cons (string-slice-bytes subj c (string-byte-length subj)) acc)
+  Cons m rest -> split-pieces subj rest (match-end m) (Cons (string-slice-bytes subj c (match-start m)) acc)
 
 drop-trailing-empty: List String -> List String
 drop-trailing-empty xs = reverse (drop-empty-head (reverse xs))
@@ -1337,21 +1635,19 @@ regex-count re s = list-length (regex-scan re s)
 -- matches is copied through unchanged).
 regex-replace-all: Regex -> (Match -> String) -> String -> String
 regex-replace-all re f s =
-  let subj = string-to-bytes s in
-  mconcat (replace-pieces subj (regex-scan re s) f 0 Nil)
+  mconcat (replace-pieces s (regex-scan re s) f 0 Nil)
 
 regex-replace-first: Regex -> (Match -> String) -> String -> String
 regex-replace-first re f s = case regex-search-from re s 0 of
   None -> s
   Some m ->
-    let subj = string-to-bytes s in
-    mconcat (replace-pieces subj (Cons m Nil) f 0 Nil)
+    mconcat (replace-pieces s (Cons m Nil) f 0 Nil)
 
-replace-pieces: Bytes -> List Match -> (Match -> String) -> Nat -> List String -> List String
+replace-pieces: String -> List Match -> (Match -> String) -> Nat -> List String -> List String
 replace-pieces subj ms f c acc = case ms of
-  Nil -> reverse (Cons (bytes-text subj c (bytes-len subj)) acc)
+  Nil -> reverse (Cons (string-slice-bytes subj c (string-byte-length subj)) acc)
   Cons m rest ->
-    replace-pieces subj rest f (match-end m) (Cons (f m) (Cons (bytes-text subj c (match-start m)) acc))
+    replace-pieces subj rest f (match-end m) (Cons (f m) (Cons (string-slice-bytes subj c (match-start m)) acc))
 
 -- The template form: `$0`..`$9` (and longer runs of digits) name
 -- capture groups, `$$` is a literal `$`, and a `$` before anything

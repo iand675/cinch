@@ -39,10 +39,21 @@ fn write_project(name: &str, files: &[(&str, &str)]) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("cinch_regex_{}_{}_{}", name, std::process::id(), n));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp project dir");
-    std::fs::write(dir.join("text/regex.cinch"), REGEX_SRC).expect("write Text.Regex");
-    std::fs::write(dir.join("text/scan.cinch"), SCAN_SRC).expect("write Text.Scan");
-    for (name, src) in files {
-        std::fs::write(dir.join(name), src).unwrap_or_else(|e| panic!("write {name}: {e}"));
+    let prelude_files: &[(&str, &str)] = if std::env::var_os("CINCH_TEST_COMPILER").is_some() {
+        &[]
+    } else {
+        &[("text/regex.cinch", REGEX_SRC), ("text/scan.cinch", SCAN_SRC)]
+    };
+    for (name, src) in prelude_files
+        .iter()
+        .copied()
+        .chain(files.iter().copied())
+    {
+        let dest = dir.join(name);
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent).expect("create parent dir");
+        }
+        std::fs::write(&dest, src).unwrap_or_else(|e| panic!("write {name}: {e}"));
     }
     dir
 }
@@ -873,7 +884,7 @@ group1-len mm = case match-group mm 1 of
 
 #[diverges]
 main: [IO r] Int
-main = case work () of
+main = case work of
   n -> n
 
 #[diverges]
@@ -1119,4 +1130,170 @@ fn unicode_scalars_flow_through_matching() {
         chain(checks)
     );
     expect_exit("unicode-scope", &src, 0);
+}
+
+// ----------------------------------------------------------------
+// 6. SIMD nibble-LUT byte/string search and zero-copy regex
+//    prefilter / anchor / boundary regression checks.
+// ----------------------------------------------------------------
+
+#[test]
+fn simd_nibble_lut_and_regex_prefilter_edge_cases() {
+    let euro_subj = string_lit("abc \u{20ac}\u{20ac} xyz");
+    let cafe_prefix = string_lit(&format!("{}caf\u{e9} 99!", ".".repeat(68)));
+    let cafe_lit = string_lit("caf\u{e9}");
+    let filler_70 = "a".repeat(70);
+    let rep_a1 = string_lit(&"a1,".repeat(500));
+
+    let checks: &[&str] = &[
+        "p01", "p02", "p03", "p04", "p05", "p06", "p07", "p08",
+        "p09", "p10", "p11", "p12", "p13", "p14", "p15", "p16",
+    ];
+    let defs = r#"  s-cafe-prefix: String
+  s-cafe-prefix = @CAFE_PREFIX@
+
+  s-cafe: String
+  s-cafe = @CAFE_LIT@
+
+  s-euro: String
+  s-euro = @EURO_SUBJ@
+
+  s-fill70: String
+  s-fill70 = "@FILLER70@"
+
+  s-rep-a1: String
+  s-rep-a1 = @REP_A1@
+
+  -- Nibble cross-talk regression: {0x12, 0x34} must NOT match 0x14 or 0x32 across 64B + 16B + tail.
+  p01: Bool
+  p01 =
+    let bs = bytes-new 85 in
+    if 85 <= bytes-len-i64 bs then
+      let _1 = bytes-set-u8-at bs 0 0x14 in
+      let _2 = bytes-set-u8-at bs 15 0x32 in
+      let _3 = bytes-set-u8-at bs 33 0x14 in
+      let _4 = bytes-set-u8-at bs 64 0x92 in
+      let _5 = bytes-set-u8-at bs 73 0x34 in
+      case bytes-index-any-byte bs [0x12, 0x34] of
+        Some pos -> eq-u64 pos 73
+        None -> False
+    else False
+
+  -- Non-ASCII (>= 128) bytes in bytes-nibble-luts-ascii are ignored cleanly; high bytes never false-match.
+  p02: Bool
+  p02 =
+    let bs = bytes-new 40 in
+    if 40 <= bytes-len-i64 bs then
+      let _1 = bytes-set-u8-at bs 5 0x80 in
+      let _2 = bytes-set-u8-at bs 16 0xFF in
+      let _3 = bytes-set-u8-at bs 38 0x41 in
+      let (lo-lut, hi-lut) = bytes-nibble-luts-ascii [0x01, 0x80, 0x41] in
+      case bytes-index-byte-set bs lo-lut hi-lut of
+        Some pos -> eq-u64 pos 38
+        None -> False
+    else False
+
+  -- Empty needle set and tiny buffers (< 16 bytes) never read out of bounds or match.
+  p03: Bool
+  p03 =
+    let bs0 = bytes-new 0 in
+    let bs3 = string-to-bytes "ab9" in
+    let empty-ok = (case bytes-index-any-byte bs3 Nil of
+          None -> True
+          Some _ -> False) in
+    let small0-ok = (case bytes-index-any-byte bs0 [0x61] of
+          None -> True
+          Some _ -> False) in
+    let small3-ok = (case bytes-index-any-byte bs3 [0x39] of
+          Some pos -> eq-u64 pos 2
+          None -> False) in
+    if empty-ok && small0-ok then small3-ok else False
+
+  -- Data.String zero-copy helpers: string-slice-bytes boundary checks + string-find-substring-from.
+  p04: Bool
+  p04 =
+    let ok-valid = string-slice-bytes s-cafe 3 5 == "\u{e9}" in
+    let ok-mid = string-slice-bytes s-cafe 3 4 == "" in
+    let ok-sub = string-find-substring-from s-cafe-prefix 0 (string-to-bytes "caf\u{e9}") == 68 in
+    if ok-valid && ok-mid then ok-sub else False
+
+  -- PfLit false prefix followed by real match past 64 bytes.
+  p05: Bool
+  p05 = shows "ERROR \\d+" "@FILLER70@ERROR abc ERROR 42" "ERROR 42"
+
+  -- Multi-byte UTF-8 PfLit literal past 64B SIMD boundary.
+  p06: Bool
+  p06 = shows "caf\\x{e9} \\d+" s-cafe-prefix "caf\u{e9} 99"
+
+  -- PfByte non-ASCII single-byte prefilter.
+  p07: Bool
+  p07 = shows "\\x{20ac}+" s-euro "\u{20ac}\u{20ac}"
+
+  -- PfNibbleSet alternation (GET|POST|PUT|DELETE) across 64B + 16B + tail.
+  p08: Bool
+  p08 = shows "(GET|POST|PUT|DELETE) /\\w+" "@FILLER70@xx DELETE /ok" "DELETE /ok"
+
+  -- PfNibbleSet signed integer class [+-]?[0-9]+.
+  p09: Bool
+  p09 = shows "[+-]?[0-9]+" "@FILLER70@val=-987;" "-987"
+
+  -- Anchored ^foo respects regex-search-from offset > 0 and rejects unanchored match.
+  p10: Bool
+  p10 = case parse-regex "^foo" of
+    Err _ -> False
+    Ok re ->
+      let m0 = (case regex-search-from re "foobarfoo" 0 of
+            Some m -> match-start m == 0 && match-end m == 3
+            None -> False) in
+      let m1 = (case regex-search-from re "foobarfoo" 6 of
+            None -> True
+            Some _ -> False) in
+      m0 && m1
+
+  -- Top-level alternation anchor: ^a|^b is anchored, ^a|b is NOT anchored.
+  p11: Bool
+  p11 = if no-match "^a|^b" "cb" then shows "^a|b" "cb" "b" else False
+
+  -- Word boundary with prefilter jump skips false interior word matches.
+  p12: Bool
+  p12 = shows "\\bfoo\\b" "afoo foobar foo!" "foo"
+
+  -- Word boundary right after non-ASCII scalar.
+  p13: Bool
+  p13 = shows "\\b[0-9]+\\b" s-cafe-prefix "99"
+
+  -- Non-word boundary \\B with literal prefilter.
+  p14: Bool
+  p14 = shows "\\Bcat\\B" "cat scats" "cat"
+
+  -- O(1) prev-cp-before / zero-copy scan correctness over many matches (> 1000 bytes).
+  p15: Bool
+  p15 =
+    let cnt-digits = (case parse-regex "\\d+" of
+          Err _ -> 0
+          Ok re -> regex-count re s-rep-a1) in
+    let cnt-wb = (case parse-regex "\\ba1\\b" of
+          Err _ -> 0
+          Ok re -> regex-count re s-rep-a1) in
+    cnt-digits == 500 && cnt-wb == 500
+
+  -- Anchor edge cases: ^$ and ^a* on empty vs mismatching subject.
+  p16: Bool
+  p16 =
+    let e1 = shows "^$" "" "" in
+    let e2 = no-match "^$" "a" in
+    let e3 = shows "^a*" "bbb" "" in
+    e1 && e2 && e3
+"#
+    .replace("@CAFE_PREFIX@", &cafe_prefix)
+    .replace("@CAFE_LIT@", &cafe_lit)
+    .replace("@EURO_SUBJ@", &euro_subj)
+    .replace("@FILLER70@", &filler_70)
+    .replace("@REP_A1@", &rep_a1);
+
+    let src = format!(
+        "  import text/regex\n  import text/scan\n  import data/string hiding (string-join)\n  import data/bytes/search\n  import data/nat\n  import data/option\n  import data/list\n  import data/bytes\n  import data/machine\n\n{BYTE_HELPERS}\n{LANGUAGE_HELPERS}{defs}\n  main: Int\n  main = {}\n",
+        chain(checks)
+    );
+    expect_exit("simd-nibble-and-regex-prefilter", &src, 0);
 }

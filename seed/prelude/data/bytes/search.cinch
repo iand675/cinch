@@ -6,12 +6,16 @@
 
 import data/bytes
 import data/bool
+import data/list
 import data/machine
 import data/nat
 import data/option
+import data/string (string-byte-length, string-byte-length-i64, string-load-u128-at, string-get-u8-at)
 import data/wide
+import prim/simd-ext (simd-u8x16-shuffle)
 
 export bytes-index-byte, bytes-last-index-byte, bytes-contains-byte, bytes-count-byte
+export bytes-nibble-luts-ascii, bytes-find-nibble-set-from, string-find-nibble-set-from, bytes-index-byte-set, bytes-index-any-byte
 
 -- | Find a matching first byte before entering complete sixteen-byte SIMD scans.
 index-forward: Bytes -> U8 -> I64
@@ -114,3 +118,177 @@ bytes-count-byte: Bytes -> U8 -> U64
 bytes-count-byte input byte =
   let count = count-forward input 0 byte 0 in
   if 0 <= count then wrapping-i64-to-u64 count else 0
+
+-- | High-nibble one-hot selector table covering all 128 ASCII bytes (high nibbles 0..7).
+-- Lanes 8..15 are zero, so any non-ASCII byte (>= 0x80) automatically produces zero.
+nibble-ascii-hi-lut: U128
+nibble-ascii-hi-lut = 0x00000000000000008040201008040201
+
+-- | Accumulate low-nibble bitmasks for every ASCII byte (< 128) in the candidate list.
+build-ascii-lo-lut: List U8 -> U128 -> U128
+build-ascii-lo-lut xs acc = case xs of
+  Nil -> acc
+  Cons b rest ->
+    if lt-u8 b 128 then
+      let lo = u8-to-u32 (bit-and-u8 b 15) in
+      let hi = u8-to-u32 (wrapping-shr-u8 b 4) in
+      let bit = wrapping-add-u32 (wrapping-shl-u32 lo 3) hi in
+      build-ascii-lo-lut rest (bit-or-u128 acc (wrapping-shl-u128 1 bit))
+    else build-ascii-lo-lut rest acc
+
+-- | Build exact two-nibble `simd-u8x16-shuffle` lookup tables `(lo-lut, hi-lut)`
+-- for any list of ASCII bytes (`0..127`), following Muła & Langdale's nibble-LUT
+-- classification (`0x80.pl`, `branchfree.org`). Non-ASCII bytes in the list are ignored.
+bytes-nibble-luts-ascii: List U8 -> (U128, U128)
+bytes-nibble-luts-ascii xs = (build-ascii-lo-lut xs 0, nibble-ascii-hi-lut)
+
+-- | Classify 16 byte lanes in parallel against `(lo-lut, hi-lut)` using two `pshufb`/`tbl` lookups.
+#[inline(always)]
+nibble-match16: U128 -> U128 -> U128 -> U128
+nibble-match16 chunk lo-lut hi-lut =
+  let mask0f = 0x0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F in
+  let lo-nib = bit-and-u128 chunk mask0f in
+  let hi-nib = bit-and-u128 (wrapping-shr-u128 chunk 4) mask0f in
+  let lo-bits = simd-u8x16-shuffle lo-lut lo-nib in
+  let hi-bits = simd-u8x16-shuffle hi-lut hi-nib in
+  bit-and-u128 lo-bits hi-bits
+
+-- | Scalar check matching `(lo_lut[b & 0xF] & hi_lut[b >> 4]) /= 0` for one byte.
+#[inline(always)]
+nibble-byte-in-set: U8 -> U128 -> U128 -> Bool
+nibble-byte-in-set b lo-lut hi-lut =
+  let lo-shift = u8-to-u32 (wrapping-shl-u8 (bit-and-u8 b 15) 3) in
+  let hi-shift = u8-to-u32 (wrapping-shl-u8 (wrapping-shr-u8 b 4) 3) in
+  let lo-byte = wrapping-u128-to-u8 (wrapping-shr-u128 lo-lut lo-shift) in
+  let hi-byte = wrapping-u128-to-u8 (wrapping-shr-u128 hi-lut hi-shift) in
+  ne-u8 (bit-and-u8 lo-byte hi-byte) 0
+
+-- | Extract the first matching byte offset from a non-zero 16-lane nibble classification vector.
+#[inline(never)]
+find-nibble-hit: I64 -> U128 -> I64
+find-nibble-hit i matched =
+  let zero-mask = simd-u8x16-movemask (simd-u8x16-cmpeq matched 0) in
+  let hit-mask = bit-xor-u32 zero-mask 65535 in
+  wrapping-add-i64 i (u32-to-i64 (trailing-zeros-u32 hit-mask))
+
+-- | Scan 64 bytes per step via four parallel 16-byte nibble-LUT lookups before falling back.
+#[diverges]
+find-nibble-loop64: (lim16-n + 16 <= bytes-len buf) => (buf: Bytes) -> (lim16-n: Nat) -> (lim16: { r: I64 | r == lim16-n }) -> I64 -> I64 -> U128 -> U128 -> I64
+find-nibble-loop64 buf lim16-n lim16 i end lo-lut hi-lut =
+  let i1 = wrapping-add-i64 i 16 in
+  let i2 = wrapping-add-i64 i 32 in
+  let i3 = wrapping-add-i64 i 48 in
+  if 0 <= i && i <= lim16 && 0 <= i1 && i1 <= lim16 && 0 <= i2 && i2 <= lim16 && 0 <= i3 && i3 <= lim16 then
+    let m0 = nibble-match16 (bytes-load-u128-at buf i) lo-lut hi-lut in
+    let m1 = nibble-match16 (bytes-load-u128-at buf i1) lo-lut hi-lut in
+    let m2 = nibble-match16 (bytes-load-u128-at buf i2) lo-lut hi-lut in
+    let m3 = nibble-match16 (bytes-load-u128-at buf i3) lo-lut hi-lut in
+    let any = bit-or-u128 (bit-or-u128 m0 m1) (bit-or-u128 m2 m3) in
+    if eq-u128 any 0 then
+      find-nibble-loop64 buf lim16-n lim16 (wrapping-add-i64 i 64) end lo-lut hi-lut
+    else
+      find-nibble-loop16 buf lim16-n lim16 i end lo-lut hi-lut
+  else find-nibble-loop16 buf lim16-n lim16 i end lo-lut hi-lut
+
+-- | Scan 16 bytes per step via nibble-LUT classification until a lane matches or the tail begins.
+#[diverges]
+find-nibble-loop16: (lim16-n + 16 <= bytes-len buf) => (buf: Bytes) -> (lim16-n: Nat) -> (lim16: { r: I64 | r == lim16-n }) -> I64 -> I64 -> U128 -> U128 -> I64
+find-nibble-loop16 buf lim16-n lim16 i end lo-lut hi-lut =
+  if 0 <= i && i <= lim16 then
+    let matched = nibble-match16 (bytes-load-u128-at buf i) lo-lut hi-lut in
+    if eq-u128 matched 0 then
+      find-nibble-loop16 buf lim16-n lim16 (wrapping-add-i64 i 16) end lo-lut hi-lut
+    else
+      find-nibble-hit i matched
+  else find-nibble-tail buf i end lo-lut hi-lut
+
+-- | Scan only the remaining scalar fringe bytes below `end`.
+#[inline(never)]
+#[diverges]
+find-nibble-tail: Bytes -> I64 -> I64 -> U128 -> U128 -> I64
+find-nibble-tail buf i end lo-lut hi-lut =
+  if 0 <= i && i < bytes-len-i64 buf && lt-i64 i end then
+    if nibble-byte-in-set (bytes-get-u8-at buf i) lo-lut hi-lut then i
+    else find-nibble-tail buf (wrapping-add-i64 i 1) end lo-lut hi-lut
+  else -1
+
+-- | Scan `buf[start..end)` using two-nibble SIMD classification `(lo-lut, hi-lut)`; returns byte offset or `-1`.
+bytes-find-nibble-set-from: Bytes -> I64 -> I64 -> U128 -> U128 -> I64
+bytes-find-nibble-set-from buf start end lo-lut hi-lut =
+  let n = bytes-len-i64 buf in
+  let hi = if lt-i64 end n then end else n in
+  if le-i64 hi start || lt-i64 start 0 then -1
+  else if 16 <= hi then
+    let hi-n = nat-from-i64 hi in
+    if 16 <= hi-n && hi-n <= bytes-len buf then
+      let lim16-n = hi-n - 16 in
+      let lim16 = nat-to-i64 lim16-n in
+      find-nibble-loop64 buf lim16-n lim16 start hi lo-lut hi-lut
+    else find-nibble-tail buf start hi lo-lut hi-lut
+  else find-nibble-tail buf start hi lo-lut hi-lut
+
+-- | Scan 64 bytes of a `String` per step via four parallel 16-byte nibble-LUT lookups without copying.
+#[diverges]
+string-nibble-loop64: String -> I64 -> I64 -> I64 -> U128 -> U128 -> I64
+string-nibble-loop64 s lim16 i end lo-lut hi-lut =
+  let i1 = wrapping-add-i64 i 16 in
+  let i2 = wrapping-add-i64 i 32 in
+  let i3 = wrapping-add-i64 i 48 in
+  if 0 <= i && i <= lim16 && 0 <= i1 && i1 <= lim16 && 0 <= i2 && i2 <= lim16 && 0 <= i3 && i3 <= lim16 then
+    let m0 = nibble-match16 (string-load-u128-at s i) lo-lut hi-lut in
+    let m1 = nibble-match16 (string-load-u128-at s i1) lo-lut hi-lut in
+    let m2 = nibble-match16 (string-load-u128-at s i2) lo-lut hi-lut in
+    let m3 = nibble-match16 (string-load-u128-at s i3) lo-lut hi-lut in
+    let any = bit-or-u128 (bit-or-u128 m0 m1) (bit-or-u128 m2 m3) in
+    if eq-u128 any 0 then
+      string-nibble-loop64 s lim16 (wrapping-add-i64 i 64) end lo-lut hi-lut
+    else
+      string-nibble-loop16 s lim16 i end lo-lut hi-lut
+  else string-nibble-loop16 s lim16 i end lo-lut hi-lut
+
+-- | Scan 16 bytes of a `String` per step via nibble-LUT classification without copying.
+#[diverges]
+string-nibble-loop16: String -> I64 -> I64 -> I64 -> U128 -> U128 -> I64
+string-nibble-loop16 s lim16 i end lo-lut hi-lut =
+  if 0 <= i && i <= lim16 then
+    let matched = nibble-match16 (string-load-u128-at s i) lo-lut hi-lut in
+    if eq-u128 matched 0 then
+      string-nibble-loop16 s lim16 (wrapping-add-i64 i 16) end lo-lut hi-lut
+    else
+      find-nibble-hit i matched
+  else string-nibble-tail s i end lo-lut hi-lut
+
+-- | Scan only the remaining scalar fringe bytes of a `String` below `end`.
+#[inline(never)]
+#[diverges]
+string-nibble-tail: String -> I64 -> I64 -> U128 -> U128 -> I64
+string-nibble-tail s i end lo-lut hi-lut =
+  if 0 <= i && lt-i64 i end then
+    if nibble-byte-in-set (string-get-u8-at s i) lo-lut hi-lut then i
+    else string-nibble-tail s (wrapping-add-i64 i 1) end lo-lut hi-lut
+  else -1
+
+-- | Scan `s[start..end)` in place without copying using two-nibble SIMD classification `(lo-lut, hi-lut)`; returns byte offset or `-1`.
+string-find-nibble-set-from: String -> I64 -> I64 -> U128 -> U128 -> I64
+string-find-nibble-set-from s start end lo-lut hi-lut =
+  let n = string-byte-length-i64 s in
+  let hi = if lt-i64 end n then end else n in
+  if le-i64 hi start || lt-i64 start 0 then -1
+  else if 16 <= hi then
+    let lim16 = wrapping-sub-i64 hi 16 in
+    string-nibble-loop64 s lim16 start hi lo-lut hi-lut
+  else string-nibble-tail s start hi lo-lut hi-lut
+
+-- | Find the first byte matching `(lo-lut, hi-lut)`, returning its zero-based byte offset.
+bytes-index-byte-set: Bytes -> U128 -> U128 -> Option U64
+bytes-index-byte-set input lo-lut hi-lut =
+  found-offset (bytes-find-nibble-set-from input 0 (bytes-len-i64 input) lo-lut hi-lut)
+
+-- | Find the first byte belonging to a set of ASCII bytes (`0..127`).
+bytes-index-any-byte: Bytes -> List U8 -> Option U64
+bytes-index-any-byte input needles = case needles of
+  Nil -> None
+  Cons b Nil -> bytes-index-byte input b
+  _ ->
+    let (lo-lut, hi-lut) = bytes-nibble-luts-ascii needles in
+    bytes-index-byte-set input lo-lut hi-lut
