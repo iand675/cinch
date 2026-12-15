@@ -1,0 +1,5 @@
+meta attr route (path: String) on fn
+#[route "/bad"]
+data Bad | MkBad
+main: Int
+main = 0

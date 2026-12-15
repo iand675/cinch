@@ -1,0 +1,20 @@
+export poke, wrapped, vetted, total, singleton, rc-probe
+
+#[unsafe]
+poke: Int -> Int
+poke x = x
+
+wrapped: Int -> Int
+wrapped x = poke x
+
+#[trustworthy]
+vetted: Int -> Int
+vetted x = poke x
+
+total: Int -> Int
+total x = x
+
+singleton: Int -> List Int
+singleton x = [x]
+
+foreign import ccall "rc_probe" rc-probe: I64 -> [IO] I64

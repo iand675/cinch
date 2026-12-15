@@ -1,0 +1,9 @@
+
+isEven: Int -> Bool
+isEven n = if n == 0 then True else isOdd (n - 1)
+
+isOdd: Int -> Bool
+isOdd n = if n == 0 then False else isEven (n - 1)
+
+main: Int
+main = if isEven 3000000 then 0 else 1

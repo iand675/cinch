@@ -1,0 +1,22 @@
+meta lattice Seen (fn: Symbol): BoolOr
+meta lattice Copied (fn: Symbol): BoolOr
+
+meta rule seed-seen = do
+  f <- meta/functions { name = "leaf" }
+  join-cell Seen f.symbol True
+
+meta rule copy = do
+  c <- meta/calls
+  v <- Seen[c.callee]
+  join-cell Copied c.caller v
+
+#[noinline]
+leaf: Int -> Int
+leaf x = x
+
+#[noinline]
+mid: Int -> Int
+mid x = leaf x
+
+main: Int
+main = mid 1

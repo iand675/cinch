@@ -1,0 +1,10 @@
+import Mid
+import meta/compiler (decl)
+
+meta rule emit = do
+  insert compiler/ValueDecl (decl/here (quote-value
+    answer: Int
+    answer = $(quoteRef 'Leaf/seven) * 6))
+
+main: Int
+main = answer

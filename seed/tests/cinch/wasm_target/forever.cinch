@@ -1,0 +1,9 @@
+
+even8: U8 -> Bool
+even8 n = if n == 0 then True else odd8 n
+
+odd8: U8 -> Bool
+odd8 n = if n == 0 then False else even8 n
+
+main: Int
+main = if even8 4 then 0 else 1

@@ -1,0 +1,7 @@
+export Ev, DepNull, DepVal, handle-ev
+open data Ev (scope = world) | DepNull | DepVal Int
+handle-ev: Ev -> Int
+handle-ev e = case e of
+  DepNull -> 1
+  DepVal n -> n
+  _ -> 9

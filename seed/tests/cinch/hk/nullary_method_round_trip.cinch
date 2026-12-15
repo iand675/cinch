@@ -1,0 +1,6 @@
+signature Pick a
+  pick: a
+instance Pick_Int: Pick Int
+  pick = 7
+main: Int
+main = if pick == (7: Int) then 0 else 1

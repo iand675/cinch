@@ -1,0 +1,6 @@
+{{header}}
+main: [IO r] Int
+main = with-background (
+  let _ = wrap-m SelFirst0 run-bg noop (\f -> f (\() -> ())) in
+  let _ = wrap-m SelSecond0 run-bg noop (\f -> f (\() -> spin ())) in
+  ()) 0

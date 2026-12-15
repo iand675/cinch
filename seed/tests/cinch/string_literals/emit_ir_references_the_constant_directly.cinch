@@ -1,0 +1,10 @@
+#[noinline]
+greet: Nat -> String
+greet n = "hello"
+main: Int
+main =
+  let a = string-to-bytes (greet 0) in
+  let b = string-to-bytes (greet 1) in
+  if bytes-len a == 5 && bytes-len b == 5 then
+    if bytes-get b 4 == 111 then 0 else 2
+  else 1

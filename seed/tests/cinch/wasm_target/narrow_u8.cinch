@@ -1,0 +1,11 @@
+
+import data/list
+
+tag: U8 -> U8
+tag x = x
+
+keep: List (U8 -> U8)
+keep = Cons tag Nil
+
+main: Int
+main = length keep - 1

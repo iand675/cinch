@@ -1,0 +1,23 @@
+import meta/compiler (decl)
+
+signature Labeled a
+  to-label: a -> Int
+
+data Color
+  | Red
+  | Green
+
+meta both-alts: Int -> Int -> ExprAst
+meta both-alts r g = quote-value
+  case Red of
+    Red -> $(quoteInt r)
+    Green -> $(quoteInt g)
+
+meta rule direct = do
+  insert compiler/InstanceDecl (decl/here (quote-instance
+    instance Labeled Color
+      to-label v = case v of
+        $(#alts [both-alts 3 4])))
+
+main: Int
+main = to-label Green

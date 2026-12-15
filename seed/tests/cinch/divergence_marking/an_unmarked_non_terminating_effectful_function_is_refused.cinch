@@ -1,0 +1,6 @@
+spin: forall r. Nat -> [IO r] Nat
+spin n = spin n
+
+main: Int
+main = 0
+-- expect: refuse "is not proved terminating"

@@ -1,0 +1,5 @@
+export p
+p = 1
+module child
+  export c
+  c = 2

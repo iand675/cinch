@@ -1,0 +1,3 @@
+import Lib
+main: Int
+main = lib/f 1

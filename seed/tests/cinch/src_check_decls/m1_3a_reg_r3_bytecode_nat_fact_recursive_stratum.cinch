@@ -1,0 +1,13 @@
+meta table R = { n: Nat }
+fact R { n = 42 }
+
+meta rule grow-nat = do
+  r <- R { n = 42 }
+  insert (R { n = 99 })
+
+meta lint check-ninetynine = do
+  guard (none? (R { n = 99 }))
+  error-at (1, 1) "MISSING_NAT_99"
+
+main: Int
+main = 0

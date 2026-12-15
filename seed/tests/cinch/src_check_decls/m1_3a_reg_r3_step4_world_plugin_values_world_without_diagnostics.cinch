@@ -1,0 +1,9 @@
+import meta/compiler (decl)
+meta gen-world: ValueDeclAst
+meta gen-world = quote-value
+  world-generated: Int
+  world-generated = 123
+
+meta rule emit-world-val = do
+  m <- world/meta/modules { path = module-path "app" }
+  insert compiler/ValueDecl (decl/in m.path m.span gen-world)

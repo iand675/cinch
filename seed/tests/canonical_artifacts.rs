@@ -21,18 +21,13 @@ mod common;
 use cinch::interface::Iface;
 use std::path::{Path, PathBuf};
 
-const LIB: &str = "export Token, Tok, describe\n\
-  data Token\n\
-  \x20 | Tok: I64 -> Token\n\
-  describe: Token -> I64\n\
-  describe t = case t of\n\
-  \x20 Tok n -> n\n\
-  ";
+fn lib_src() -> &'static str {
+    common::cinch_corpus::source("canonical_artifacts", "lib")
+}
 
-const MAIN: &str = "import Lib\n\
-  main: Int\n\
-  main = if lib/describe (lib/Tok 7) == 7 then 0 else 1\n\
-  ";
+fn main_src() -> &'static str {
+    common::cinch_corpus::source("canonical_artifacts", "main")
+}
 
 /// Reads each listed artifact and exits 0 when every one is canonical,
 /// else the 1-based index of the first that is not.
@@ -67,7 +62,7 @@ fn files_named(dir: &Path, name: &str, out: &mut Vec<PathBuf>) {
 
 #[test]
 fn written_artifacts_are_canonical_json_for_the_cinch_printer() {
-    let dir = common::project("canonical-src", &[("Lib.cinch", LIB), ("Main.cinch", MAIN)]);
+    let dir = common::project("canonical-src", &[("Lib.cinch", lib_src()), ("Main.cinch", main_src())]);
     // The package store writes beside the build, not into the user's
     // cache. This binary holds one test, so the variable races nothing.
     let store = dir.join("store");

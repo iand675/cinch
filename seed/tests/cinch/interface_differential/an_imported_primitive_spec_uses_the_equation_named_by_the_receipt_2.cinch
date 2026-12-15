@@ -1,0 +1,6 @@
+import prim/machine as machine
+export double-spec
+wrapping-add-u32: U32 -> U32 -> U32
+wrapping-add-u32 x y = x
+spec double-spec: U32 -> U32
+double-spec n = machine/wrapping-add-u32 n n

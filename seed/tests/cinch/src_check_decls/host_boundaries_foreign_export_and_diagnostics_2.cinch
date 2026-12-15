@@ -1,0 +1,5 @@
+helper: Runtime r => Int -> [IO r] Int
+helper n = n + 1
+
+main: [IO r] Int
+main = helper 41

@@ -1,0 +1,6 @@
+module Library
+  export Poly, keep, PolyInt
+  signature Poly a
+    keep: forall b. a -> b -> Unit -> b
+  named instance PolyInt: Poly Int
+    keep anchor value unit = value

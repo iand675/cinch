@@ -1,0 +1,6 @@
+meta lint check-q = do
+  r <- plug/MyTbl { v = "WRONG" }
+  error-at (1, 1) r.v
+
+main: Int
+main = 0

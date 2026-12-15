@@ -1,0 +1,5 @@
+module wrap
+  export meta
+
+main: Int
+main = 0

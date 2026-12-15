@@ -1,0 +1,9 @@
+data Void
+
+need: forall a. (ne: Nonempty a) => a -> a
+bad: Void -> U32
+bad v = need 0
+
+main: Int
+main = 0
+-- expect: refuse "Nonempty"

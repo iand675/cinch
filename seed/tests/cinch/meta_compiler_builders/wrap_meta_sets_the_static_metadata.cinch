@@ -1,0 +1,15 @@
+import meta/compiler (wrap)
+
+observe-call: Symbol -> Unit
+observe-call _ = ()
+
+compute: Int -> Int
+compute x = x
+
+meta rule trace = do
+  f <- package/meta/functions
+  guard (f.symbol == 'Main/compute)
+  insert compiler/WrapFn (wrap/observe f.symbol 'Main/observe-call |> wrap/meta (DynSymbol 'Main/span-name))
+
+main: Int
+main = compute 0

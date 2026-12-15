@@ -1,0 +1,8 @@
+data Shape
+  | Pt { x: Int, y: Int }
+  | NilShape
+bad: Shape -> Int
+bad s = case s of
+  Pt { x, .. } -> x
+main: Int
+main = 0

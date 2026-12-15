@@ -1,0 +1,8 @@
+
+import data/list
+
+total: List Nat -> Nat
+total xs = foldr (\x acc -> x + acc) 0 xs
+
+main: Int
+main = if total (map (\i -> i * 3) (replicate 10 1000000000)) == 30000000000 then 0 else 1

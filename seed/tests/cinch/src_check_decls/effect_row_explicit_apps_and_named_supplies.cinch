@@ -1,0 +1,14 @@
+run-poly: (Unit -> [..e] a) -> [..e] a
+run-poly f = f ()
+
+wrap-pure: (Unit -> Int) -> Int
+wrap-pure f = run-poly @[] f
+
+wrap-open: (Unit -> [IO r, ..e] Int) -> [IO r, ..e] Int
+wrap-open f = run-poly @[IO r, ..e] f
+
+wrap-named: (Unit -> [IO r] Int) -> [IO r] Int
+wrap-named f = run-poly @{ e = [IO r] } f
+
+main: Int
+main = wrap-pure (\_ -> 42)

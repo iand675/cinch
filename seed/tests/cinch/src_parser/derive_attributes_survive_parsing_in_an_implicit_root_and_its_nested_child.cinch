@@ -1,0 +1,8 @@
+#[derive(Generic, Show)]
+data TopModel
+  | MkTop Int
+
+module child
+  #[derive(Generic, Show)]
+  data ChildModel
+    | MkChild Int

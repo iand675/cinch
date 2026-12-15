@@ -1,0 +1,18 @@
+#![profile "jpl"]
+export main
+#[diverges]
+#[recursion "tail"]
+#[stack "constant"]
+tick-loop: Runtime r => Nat -> [Cancel r] Int
+tick-loop n = if poll-cancel () then 0 else tick-loop n
+
+raw-block: Int -> [Blocking] Int
+raw-block x = x
+
+main: [IO r] Int
+main =
+  let a = with-background (let _ = tick-loop 10 in ()) 1
+  in let b = run-blocking-with-cancel () (raw-block 2)
+  in let _ = decide (b > 0)
+  in let _ = decide (b < 100)
+  in a + b

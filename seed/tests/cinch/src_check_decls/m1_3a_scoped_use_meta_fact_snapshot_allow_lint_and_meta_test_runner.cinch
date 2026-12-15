@@ -1,0 +1,36 @@
+export require-tag, snap-routes, Flagged, tag
+
+meta attr tag on fn
+snapshot snap-routes
+meta table Flagged = { fn_sym: Symbol }
+
+fact Flagged { fn_sym = 'seed-fact }
+
+scoped meta lint require-tag = do
+  f <- meta/functions { module = module-path "Snippet" }
+  none? (attr/tag { target = f.symbol })
+  warn-at f.span "missing #[tag]"
+
+meta rule check-snap = do
+  r <- snap-routes { key = "health" }
+  insert (Flagged { fn_sym = 'health-ok })
+
+meta test "catches untagged function in snippet" =
+  check-snippet """
+    untagged: Int
+    untagged = 1
+    main: Int
+    main = untagged
+  """
+  |> expect-diagnostic "require-tag"
+
+meta test "passes when #[tag] is attached" =
+  check-snippet """
+    #[tag]
+    tagged: Int
+    tagged = 1
+    #[tag]
+    main: Int
+    main = tagged
+  """
+  |> expect-no-diagnostics

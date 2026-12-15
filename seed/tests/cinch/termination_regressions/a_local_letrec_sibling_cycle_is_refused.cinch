@@ -1,0 +1,8 @@
+main: Int
+main =
+  letrec
+    ping: Nat -> Int
+    pong: Nat -> Int
+    ping = \k -> pong k
+    pong = \k -> ping k
+  in ping 0

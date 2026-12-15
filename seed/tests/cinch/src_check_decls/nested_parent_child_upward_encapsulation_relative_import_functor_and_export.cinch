@@ -1,0 +1,7 @@
+export bad
+module word
+  export hidden-fn
+  hidden-fn: Int
+  hidden-fn = 9
+bad: Int
+bad = hidden-fn

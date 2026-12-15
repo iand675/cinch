@@ -1,0 +1,9 @@
+module main
+import text/util
+
+proof use-same: (n: Nat) -> n == n
+use-same n = same n
+proof use-flip: (b: Bool) -> not (not b) == b
+use-flip b = flip-twice b
+main: Int
+main = 42

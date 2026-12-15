@@ -1,0 +1,5 @@
+up: U64 -> U64
+up i = if eq-u64 i 0 then 0 else up (wrapping-add-u64 i 1)
+
+main: Int
+main = 0

@@ -1,0 +1,11 @@
+spec spawn: Unit -> ( [IO] Bytes) %1 -> [IO] Unit
+
+#[diverges]
+spin: (ne: Nonempty Nat) => Nat -> [IO] Nat
+spin n = spin n
+
+run: Nat -> [IO] Unit
+run n = spawn () (spin n)
+
+main: Int
+main = 0

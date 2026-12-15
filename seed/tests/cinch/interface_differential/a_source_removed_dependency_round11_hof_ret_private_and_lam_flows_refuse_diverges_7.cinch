@@ -1,0 +1,2 @@
+main: [IO r] Int
+main = with-background (let _ = call-with-spin-hof (\f -> f (\g -> let _ = g () in 0)) in ()) 0

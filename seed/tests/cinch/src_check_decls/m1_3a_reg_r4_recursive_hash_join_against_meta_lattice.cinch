@@ -1,0 +1,23 @@
+meta table Src = { k: String }
+fact Src { k = "a" }
+fact Src { k = "b" }
+meta lattice Depth (k: String): Max Nat
+fact Depth "a" = 42
+fact Depth "b" = 7
+meta table Out = { k: String, v: Nat }
+
+meta rule grow-src = do
+  o <- Out
+  insert (Src { k = o.k })
+
+meta rule rec-join-lat = do
+  s <- Src
+  c <- Depth { k = s.k }
+  insert (Out { k = s.k, v = c.value })
+
+meta lint check-out = do
+  guard (none? (Out { k = "a" }))
+  warn-at (1, 1) "missing-row" "MISSING_LATTICE_JOIN_ROW"
+
+main: Int
+main = 0

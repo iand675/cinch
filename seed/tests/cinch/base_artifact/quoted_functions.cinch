@@ -1,0 +1,4 @@
+import data/list
+
+main: Int
+main = eval [| length (reverse [1, 2, 3]) + 39 |]

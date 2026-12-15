@@ -1,0 +1,18 @@
+export Peano, Pz, Ps, List, Nil, Cons, Run, run, poly
+
+data Peano | Pz | Ps Peano
+
+data List a
+  | Nil
+  | Cons a (List a)
+
+signature Run a
+  run: a -> Peano -> Int
+
+poly: Run a => a -> Peano -> Int
+poly x n = run (Cons x Nil) n
+
+instance Run_List: Run a => Run (List a)
+  run xs n = case xs of
+    Nil -> 0
+    Cons y rest -> run y n + run rest n

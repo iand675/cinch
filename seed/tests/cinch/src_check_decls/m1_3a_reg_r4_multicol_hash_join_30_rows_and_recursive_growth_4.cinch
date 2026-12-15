@@ -1,0 +1,2 @@
+fact L { a = {{i}}, b = {{b1}} }
+fact R { a = {{i}}, b = {{b2}}, tag = {{tag}} }

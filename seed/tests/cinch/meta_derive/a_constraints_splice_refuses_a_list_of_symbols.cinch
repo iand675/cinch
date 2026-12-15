@@ -1,0 +1,8 @@
+import Plug
+use meta Plug
+
+data Box a deriving (Size)
+  | Box a
+
+main: Int
+main = size (Box 3)

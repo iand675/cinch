@@ -1,0 +1,18 @@
+import meta/compiler (kebab-case, pascal-case)
+
+meta table Item = { name: String }
+meta table Out = { kebab: String, pascal: String, joined: String, prefixed: Bool }
+fact Item { name = "HttpServer_v2" }
+fact Item { name = "Ünïcode café" }
+
+meta rule cases = do
+  i <- Item
+  insert Out {
+    kebab = kebab-case i.name,
+    pascal = pascal-case i.name,
+    joined = string-concat i.name "|ß",
+    prefixed = string-has-prefix "Ün" i.name,
+  }
+
+main: Int
+main = 0

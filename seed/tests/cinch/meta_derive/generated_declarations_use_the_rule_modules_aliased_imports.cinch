@@ -1,0 +1,16 @@
+import meta/compiler (decl, package)
+import data/generic as G
+import text/show as S
+export marker
+
+marker: Int
+marker = 0
+
+meta rule emit = do
+  m <- package/meta/modules { path = module-path "Main" }
+  insert compiler/ValueDecl (decl/in m.path m.span (quote-value
+    tagged: G/Proxy Int
+    tagged = G/Proxy))
+  insert compiler/ValueDecl (decl/in m.path m.span (quote-value
+    shown: String
+    shown = S/show 42))

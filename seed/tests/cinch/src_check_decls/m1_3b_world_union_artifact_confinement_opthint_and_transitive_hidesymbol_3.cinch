@@ -1,0 +1,14 @@
+hot-fn: Int -> Int
+hot-fn x = x + 1
+
+cold-fn: Int -> Int
+cold-fn x = x + 2
+
+meta rule emit-hints = do
+  fhot <- meta/functions { name = "hot-fn" }
+  fcold <- meta/functions { name = "cold-fn" }
+  insert (compiler/OptHint { target = fhot.symbol, hint = 'Inline, span = fhot.span })
+  insert (compiler/OptHint { target = fcold.symbol, hint = 'Cold, span = fcold.span })
+
+main: Int
+main = hot-fn 1 + cold-fn 2

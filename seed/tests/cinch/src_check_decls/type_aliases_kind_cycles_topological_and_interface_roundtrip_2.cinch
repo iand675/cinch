@@ -1,0 +1,14 @@
+import Defs (UserId, Pair, MaybeOpt, Wrap, mk-wrap)
+export get-id
+type LocalPair a = Pair UserId a
+
+get-id: LocalPair Bool -> UserId
+get-id (id, _) = id
+
+use-opt: MaybeOpt Int -> Int
+use-opt o = case o of
+  None -> 0
+  Some x -> x
+
+main: Int
+main = get-id (42, True) + use-opt (mk-wrap 1)

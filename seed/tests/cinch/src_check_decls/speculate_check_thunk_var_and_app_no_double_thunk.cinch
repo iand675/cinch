@@ -1,0 +1,7 @@
+take-one: [] Int -> Int
+take-one a = force a
+
+main: Int
+main =
+  let t2 = (42: [] Int)
+  in take-one t2

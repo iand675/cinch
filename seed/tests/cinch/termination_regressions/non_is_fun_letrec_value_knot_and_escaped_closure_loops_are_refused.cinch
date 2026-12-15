@@ -1,0 +1,2 @@
+main: Int
+main = letrec f: Nat -> Int; f = let x = 0 in \n -> f n in f 1

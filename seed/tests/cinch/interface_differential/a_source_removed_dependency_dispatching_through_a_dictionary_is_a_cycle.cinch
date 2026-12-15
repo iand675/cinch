@@ -1,0 +1,6 @@
+import text/util (Run, run, call-through)
+data T | T0: T
+instance Run_T: Run T
+  run t n = call-through t n
+main: Int
+main = 0

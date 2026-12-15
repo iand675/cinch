@@ -1,0 +1,11 @@
+export Row, Field, project
+
+type family Field a: Type {
+  Field Int = Int;
+  Field a = Bool
+}
+
+data Row a = { cell: Field a }
+
+project: forall a. Row a -> Field a
+project row = row.cell

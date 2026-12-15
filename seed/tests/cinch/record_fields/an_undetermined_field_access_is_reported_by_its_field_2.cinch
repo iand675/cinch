@@ -1,0 +1,5 @@
+get: forall r. r -> String
+get x = x.name
+
+main: Int
+main = 0

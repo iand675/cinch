@@ -1,0 +1,4 @@
+bad: TypoPred x => (x: Int) -> Int
+bad x = x
+main: Int
+main = 0

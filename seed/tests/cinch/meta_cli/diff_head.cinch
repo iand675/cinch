@@ -1,0 +1,6 @@
+#[key(name)]
+meta table Route = { name: String, handler: Symbol }
+fact Route { name = "/a", handler = 'alpha }
+fact Route { name = "/b", handler = 'beta }
+main: Int
+main = 0

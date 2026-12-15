@@ -1,0 +1,5 @@
+meta: Int -> Int
+meta x = x
+
+main: Int
+main = 0

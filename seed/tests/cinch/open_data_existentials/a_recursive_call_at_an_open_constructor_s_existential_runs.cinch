@@ -1,0 +1,18 @@
+{{SHAPES}}
+rank: forall sh. W sh -> Int
+rank w = case w of
+  WZ -> 0
+  WDim _ rest -> 1 + rank rest
+  WNil -> 0
+  WCons _ rest -> 1 + rank rest
+
+size: forall sh. W sh -> Nat
+size w = case w of
+  WZ -> 1
+  WDim d rest -> d * size rest
+  WNil -> 1
+  WCons d rest -> d * size rest
+
+main: Int
+main = rank (WDim 2 (WDim 3 (WDim 5 WZ))) + rank (WCons 1 WNil) + (if size (WDim 2 (WDim 3 (WDim 5 WZ))) == 30 then 38 else 0)
+-- expect: run 42

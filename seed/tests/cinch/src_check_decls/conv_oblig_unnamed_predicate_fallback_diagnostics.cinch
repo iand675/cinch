@@ -1,0 +1,7 @@
+prop Pos (n: Int) = n > 0
+use-pos: Pos x => (x: Int) -> Int
+use-pos x = x + 1
+use-ord: NonZero x => (x: Int) -> Int
+use-ord x = x + 1
+main: Int
+main = 0

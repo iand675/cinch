@@ -1,0 +1,8 @@
+module Lib
+  double: Int -> Int
+  double x = x + x
+
+module main
+  import Lib
+  main: Int
+  main = if lib/double 21 == 42 then 0 else 1

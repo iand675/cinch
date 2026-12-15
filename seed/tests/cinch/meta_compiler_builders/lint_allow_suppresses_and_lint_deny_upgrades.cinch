@@ -1,0 +1,19 @@
+import meta/compiler (diag, lint, OnSymbol)
+
+quiet: Int -> Int
+quiet x = x
+
+loud: Int -> Int
+loud x = x
+
+meta rule allow-quiet = do
+  f <- meta/functions { name = "quiet" }
+  insert compiler/AllowLint (lint/allow (OnSymbol f.symbol) "W-NOISE" "known")
+
+meta lint noise = do
+  f <- meta/functions
+  guard (f.name == "quiet" || f.name == "loud")
+  insert compiler/Diagnostic (diag/warning "W-NOISE" f.span f.name |> diag/for-symbol f.symbol)
+
+main: Int
+main = quiet (loud 0)

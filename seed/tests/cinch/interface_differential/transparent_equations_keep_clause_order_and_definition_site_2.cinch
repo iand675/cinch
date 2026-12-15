@@ -1,0 +1,13 @@
+module main
+import text/util as flags
+
+local-flag: Bool
+local-flag = False
+private-flag: Bool -> Bool
+private-flag _ = False
+
+proof chosen: flags/choose True == True
+chosen = by simp
+
+main: Int
+main = 42

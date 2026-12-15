@@ -1,0 +1,8 @@
+minus: U64 -> U64 -> U64
+minus a b = if le-u64 b a then wrapping-sub-u64 a b else 0
+
+down: U64 -> U64
+down n = if gt-u64 n 0 then down (minus n 1) else 0
+
+main: Int
+main = 0

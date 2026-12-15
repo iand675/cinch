@@ -1,0 +1,3 @@
+instance Pretty Point
+  pretty p = case p of
+    Point x y -> x + y

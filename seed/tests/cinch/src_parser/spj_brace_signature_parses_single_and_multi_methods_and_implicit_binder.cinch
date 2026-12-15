@@ -1,0 +1,3 @@
+signature Eq a { eq: a -> a -> Bool }
+signature Ord a { cmp: a -> a -> Int ; lt: a -> a -> Bool }
+signature Scoped {r: Region} a { touch: a -> Int }

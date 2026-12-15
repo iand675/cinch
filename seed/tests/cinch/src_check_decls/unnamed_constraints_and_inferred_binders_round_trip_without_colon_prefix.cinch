@@ -1,0 +1,9 @@
+module Main
+  signature Eq a
+    eq: a -> a -> Bool
+  cmp: Eq a => a -> a -> Bool
+  cmp x y = eq x y
+  pick: forall {a} (b: Type). Eq b => a -> b -> a
+  pick x y = x
+  main: Int
+  main = 0

@@ -1,0 +1,4 @@
+module Pub (S :: Tag) where
+  import Api
+  implicit instance LocalTag :: Tag where
+    tag x = 3

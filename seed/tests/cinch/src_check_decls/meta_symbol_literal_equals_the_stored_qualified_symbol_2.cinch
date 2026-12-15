@@ -1,0 +1,17 @@
+meta table Seen = { symbol: Symbol }
+
+meta rule seen-main = do
+  f <- meta/functions
+  guard (f.symbol == 'Main/compute)
+  insert Seen { symbol = f.symbol }
+
+meta rule seen-nested = do
+  f <- meta/functions
+  guard (f.symbol == 'app/util/compute)
+  insert Seen { symbol = f.symbol }
+
+compute: Int -> Int
+compute x = x
+
+main: Int
+main = compute 0

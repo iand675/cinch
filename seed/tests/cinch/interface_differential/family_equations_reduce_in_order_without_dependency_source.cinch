@@ -1,0 +1,16 @@
+module main
+import text/util
+
+type instance Storage Int = Bool
+
+flag: Storage Int
+flag = True
+
+value: Storage Bool
+value = 41
+
+choose: Pick Bool -> Pick Int
+choose b = if b then bump value else 0
+
+main: Int
+main = choose flag

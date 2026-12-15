@@ -1,0 +1,34 @@
+module (n: Int)
+import data/helper
+export parent-plus, module child
+
+-- Private (unexported) parent binding, visible inside `child` and `leaf`.
+secret: Int
+secret = 3
+
+shadow: Int
+shadow = 10
+
+parent-plus: Int -> Int
+parent-plus x = x + n
+
+module child
+  export child-val, shadow, module leaf
+
+  -- Child inherits parent parameter `n`, private `secret`, parent's import `hval`,
+  -- and calls parameterized parent function `parent-plus`.
+  child-val: Int
+  child-val = parent-plus (secret + hval)
+
+  -- Shadows parent's `shadow` without mutating parent's scope.
+  shadow: Int
+  shadow = 20
+
+  module leaf
+    export leaf-val
+    leaf-val: Int
+    leaf-val = child-val + shadow + secret
+
+-- Parent keeps its own `shadow = 10`.
+parent-shadow: Int
+parent-shadow = shadow

@@ -1,0 +1,5 @@
+prop Pos (n: Int) = n > 0
+bad: (c: Pos x) => (x: Int) -> Int
+bad x = x
+main: Int
+main = 0

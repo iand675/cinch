@@ -1,0 +1,5 @@
+main: Int
+main = let m = {1 => 42} in case map-lookup 1 m of
+  None -> 1
+  Some v -> if v == 42 then 0 else 2
+-- expect: run 0

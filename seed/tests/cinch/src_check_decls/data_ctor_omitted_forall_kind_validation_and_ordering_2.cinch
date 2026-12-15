@@ -1,0 +1,24 @@
+data Dec (p: Prop)
+  | Yes
+  | No
+
+data EvWrap
+  | MkEvWrap: Dec p -> EvWrap
+
+data BVec (b: Bytes)
+  | MkBV
+
+data BWrap
+  | MkBWrap: BVec b -> BWrap
+
+data Cb a
+  | MkCb: (a -> [..e] a) -> Cb a
+
+use-cb: Cb Int -> Int
+use-cb c = case c of
+  MkCb _ -> 1
+
+main: Int
+main =
+  let c = MkCb @Int @[] (\x -> x)
+  in use-cb c

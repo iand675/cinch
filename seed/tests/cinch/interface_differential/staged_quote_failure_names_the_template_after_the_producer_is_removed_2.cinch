@@ -1,0 +1,7 @@
+export bad
+wrong: Bool
+wrong = False
+meta bad: ValueDeclAst
+meta bad = quote-value
+  answer: Int
+  answer = wrong

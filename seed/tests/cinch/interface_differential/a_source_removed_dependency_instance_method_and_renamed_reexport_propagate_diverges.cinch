@@ -1,0 +1,5 @@
+export spin
+
+#[diverges]
+spin: Nat -> Nat
+spin n = spin (n + 1)

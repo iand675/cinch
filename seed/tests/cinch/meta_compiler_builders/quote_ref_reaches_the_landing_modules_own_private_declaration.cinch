@@ -1,0 +1,7 @@
+export seven
+
+secret: Int
+secret = 6
+
+seven: Int
+seven = from-secret

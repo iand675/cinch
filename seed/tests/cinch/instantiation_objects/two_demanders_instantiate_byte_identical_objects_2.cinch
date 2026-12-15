@@ -1,0 +1,9 @@
+module main
+
+import text/util
+
+helper: Int -> Int
+helper n = n * 2
+
+main: Int
+main = helper (total (Circle 1))

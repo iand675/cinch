@@ -1,0 +1,23 @@
+meta table Shown = { s: String }
+
+meta decl-module: MetaSourceDecls -> String
+meta decl-module d = module-path-name d.module
+
+meta shown: String -> Shown
+meta shown s = Shown { s = s }
+
+meta rule modules = do
+  d <- meta/source-decls
+  guard (d.name == "helper")
+  insert Shown { s = decl-module d }
+
+meta rule built = do
+  d <- meta/source-decls
+  guard (d.name == "helper")
+  insert Shown (shown d.name)
+
+helper: Int
+helper = 1
+
+main: Int
+main = 0

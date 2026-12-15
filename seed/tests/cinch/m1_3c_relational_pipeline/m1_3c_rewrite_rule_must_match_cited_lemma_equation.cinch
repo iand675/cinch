@@ -1,0 +1,29 @@
+slow-fn: Int -> Int
+#[noinline]
+slow-fn x = x
+
+proof trivial: (x: Int) -> x == x
+trivial _ = refl
+
+proof zero-refl: (x: Int) -> 0 == 0
+zero-refl _ = refl
+
+meta rule evil = do
+  l <- meta/lemmas { symbol = 'Main/zero-refl }
+  p <- option-to-list l.lhs
+  t <- option-to-list l.rhs
+  insert (compiler/RewriteRule {
+    name = 'evil,
+    lemma = 'Main/trivial,
+    lhs = p,
+    rhs = t,
+    side_conditions = [],
+    direction = 'Forward,
+    cost_delta = -1,
+    target = None,
+    consumers = 'Both,
+    span = l.span
+  })
+
+main: Int
+main = slow-fn 1

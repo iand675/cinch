@@ -1,0 +1,7 @@
+import plug
+use meta plug
+export MyVal, MkMyVal
+data MyVal deriving (SigA)
+  | MkMyVal
+main: Int
+main = 0

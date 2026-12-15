@@ -1,0 +1,5 @@
+codata Stream = { head: Int, tail: Int -> Stream }
+bad: Stream -> Stream
+bad s = set .head 1 s
+main: Int
+main = 0

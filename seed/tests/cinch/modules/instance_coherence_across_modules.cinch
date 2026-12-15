@@ -1,0 +1,5 @@
+data T
+  | T: Int -> T
+instance Eq_T_A: Eq T
+  (==) x y = True
+  (/=) x y = False

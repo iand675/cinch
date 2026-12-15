@@ -1,0 +1,10 @@
+signature Eq a
+  eq: a -> a -> Bool
+data Box a
+  | MkBox a
+instance Eq (Box a)
+  eq _ _ = True
+instance Eq (Box Int)
+  eq _ _ = True
+main: Int
+main = 0

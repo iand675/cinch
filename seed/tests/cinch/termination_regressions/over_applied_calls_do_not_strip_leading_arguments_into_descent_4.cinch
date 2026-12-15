@@ -1,0 +1,6 @@
+import data/list (List, Nil, Cons, map)
+data Tree | Leaf | Node (List Tree)
+bad: Unit -> Tree -> (Tree -> Int)
+bad _ t = \k -> case t of Leaf -> 0; Node ts -> case map (bad () (Node ts)) ts of _ -> 0
+main: Int
+main = 0

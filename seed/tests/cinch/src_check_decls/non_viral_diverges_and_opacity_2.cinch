@@ -1,0 +1,6 @@
+data Empty
+#[diverges]
+spin-empty: Nat -> Empty
+spin-empty n = spin-empty n
+main: Int
+main = 0

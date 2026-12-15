@@ -1,0 +1,6 @@
+{{STATES}}instance Upgrade StateV1 StateV2
+  migrate = migrate-v1
+view-v2: StateV2 -> Nat
+view-v2 s = s.base + s.delta
+main: Int
+main = if view-v2 (migrate (StateV1 { value = 5 })) == 5 then 0 else 1

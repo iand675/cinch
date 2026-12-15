@@ -1,0 +1,4 @@
+import parent
+import parent/child
+import parent/other
+main = c + o

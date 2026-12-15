@@ -1,0 +1,12 @@
+data Peano
+  | Pz
+  | Ps Peano
+
+signature Down a
+  down: a -> Int
+
+instance Down_Peano: Down Peano
+  down p = case p of Pz -> 0; Ps q -> down q
+
+main: Int
+main = 0

@@ -1,0 +1,4 @@
+type A a = B a
+type B a = A a
+main: Int
+main = 0

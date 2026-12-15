@@ -1,0 +1,11 @@
+export Run, run, grow-through
+
+signature Run a
+  run: a -> Peano -> Int
+
+grow-through: Run a => a -> Peano -> Int
+grow-through x p = run x (Ps p)
+
+data Peano
+  | Pz
+  | Ps Peano

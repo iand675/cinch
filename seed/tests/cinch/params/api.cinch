@@ -1,0 +1,6 @@
+signature Stepper
+  step: Int -> Int
+named instance StepUp: Stepper
+  step x = x + 1
+named instance StepDown: Stepper
+  step x = x - 1

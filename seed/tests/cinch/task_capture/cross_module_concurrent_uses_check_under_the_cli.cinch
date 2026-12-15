@@ -1,0 +1,8 @@
+module Lib
+  export make, measure, fork
+  make: forall e. Concurrent e => Nat -> [] ( [..e] Result Int Nat)
+  make n = Ok (n + 1)
+  measure: Nat -> Unit -> Result Int Nat
+  measure n u = Ok n
+  fork: forall r s x a e. Concurrent e => Scope r s -> ( [..e] Result x a) -> [Async r, ..e] Task s x a
+  fork scope body = spawn scope body

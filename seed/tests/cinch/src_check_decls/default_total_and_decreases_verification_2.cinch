@@ -1,0 +1,4 @@
+loop-fn: Int -> Int
+loop-fn x = loop-fn x
+main: Int
+main = 0

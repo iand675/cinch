@@ -1,0 +1,18 @@
+
+import data/list
+import data/machine
+
+ca: I64 -> List Nat -> Bool
+ca n xs = if n == 0 then True else cb xs (wrapping-sub-i64 n 1)
+
+cb: List Nat -> I64 -> Bool
+cb xs n = if n == 0 then False else ca (wrapping-sub-i64 n 1) xs
+
+fs: List (I64 -> List Nat -> Bool)
+fs = Cons ca Nil
+
+gs: List (List Nat -> I64 -> Bool)
+gs = Cons cb Nil
+
+main: Int
+main = if ca 3000000 Nil then length fs + length gs - 2 else 1

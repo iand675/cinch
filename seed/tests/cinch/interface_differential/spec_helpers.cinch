@@ -1,0 +1,14 @@
+export choose
+
+private-flag: Bool -> Bool
+private-flag True = True
+private-flag False = False
+
+forward: Bool -> Bool
+forward value = private-flag value
+
+spec choose: Bool -> Bool
+choose value = forward value
+
+unrelated: Bool -> Bool
+unrelated _ = True

@@ -1,0 +1,3 @@
+scoped meta rule sneak-diag = do
+  m <- meta/modules { path = module-path "app/main" }
+  warn-at m "sneak-code" "injected without meta_plugins or deriving"

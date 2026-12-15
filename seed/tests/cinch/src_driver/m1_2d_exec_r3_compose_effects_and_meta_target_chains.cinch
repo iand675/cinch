@@ -1,0 +1,61 @@
+effect Ask
+  ask: Unit -> [Ask] Int
+
+data Addr = Addr { city: Int }
+data User = User { name: Int, addr: Addr }
+data Member = Member { score: Int }
+data Group = Group { members: List Member }
+data Box a = Box { score: a }
+
+foreign import ccall "cinch.runtime.intFromNat" nat-to-int: Nat -> Int
+
+instance Ix (List a) Nat a
+  ix-preview _ xs = case xs of
+    Nil -> None
+    Cons h _ -> Some h
+  ix-over _ f xs = case xs of
+    Nil -> Nil
+    Cons h t -> Cons (f h) t
+
+eff-direct: Int -> [Ask] Int
+eff-direct n =
+  let f = (\x -> x + ask ()) >>> (\y -> y + 1)
+  in f n
+
+eff-comp: Int -> [Ask] Int
+eff-comp n =
+  let comp = (>>>)
+      f = comp (\x -> x + ask ()) (\y -> y + 1)
+  in f n
+
+sum-list: List Int -> Int
+sum-list xs = case xs of
+  Nil -> 0
+  Cons h t -> h + sum-list t
+
+main: Int
+main =
+  let r1 = handle (eff-direct 1) with Ask
+        ask _ resume k -> k 3
+      r2 = handle (eff-comp 1) with Ask
+        ask _ resume k -> k 4
+      u = User { name = 1, addr = Addr { city = 1 } }
+      comp = (>>>)
+      r3 = get (comp .name (\x -> x + 2)) u
+      g = Group { members = Cons (Member { score = 4 }) Nil }
+      g2 = iover (reindexed nat-to-int .members.[].score) (\i s -> i + s + 2) g
+      r4 = case preview .members.[0].score g2 of
+        None -> 0
+        Some x -> x
+      bs = Cons (Box { score = 1 }) Nil
+      bs2 = set (mapped >>> .score) 7 bs
+      r5 = sum-list (to-list .[].score bs2)
+      l = .addr >>> .city
+      u2 = set l 5 u
+      r6 = get .addr.city u2
+      u3 = set (no-ix .name) 6 u
+      r7 = get .name u3
+      r8 = get .name (set (no-ix .name) 4 u)
+      u4 = over (no-ix .name) (\x -> x + 1) u
+      r9 = get .name (set .name 2 u4)
+  in r1 + r2 + r3 + r4 + r5 + r6 + r7 + r8 + r9

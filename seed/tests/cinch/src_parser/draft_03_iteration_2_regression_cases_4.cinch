@@ -1,0 +1,5 @@
+lit-q = quote-value
+  R { $(#fields fs) }
+upd-q = quote-value
+  R { ..r, $(#fields fs) }
+pat-q = quote-value { case x of { R { x, $(#fields fs), .. } -> 1 } }

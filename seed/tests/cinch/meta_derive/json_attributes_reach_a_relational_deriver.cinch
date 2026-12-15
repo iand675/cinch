@@ -1,0 +1,34 @@
+import meta/compiler (decl, package)
+import meta/derive (fields-of)
+export Flat, flat-code
+
+signature Flat a
+  flat-code: a -> Nat
+
+-- The derived `flat-code` records what the deriver read: one per field
+-- `#[json(flatten)]` marks, plus 100 when the type's `#[json(...)]`
+-- options reached the request, plus 1000 when they are the ones written.
+meta flat-inst: TypeExpr -> Nat -> InstanceDeclAst
+meta flat-inst head n = quote-instance
+  instance Flat $(head)
+    flat-code _ = $(quoteNat n)
+
+options-code: Option MetaDyn -> Nat
+options-code o = case o of
+  Some (DynString s) -> if s == "field_label = \"snake_case\"" then 1100 else 100
+  Some _ -> 100
+  None -> 0
+
+meta flattened-fields: Symbol -> Query MetaFields
+meta flattened-fields owner = do
+  f <- fields-of package owner
+  guard (has-attr-in f.attrs "json-flatten")
+  pure f
+
+scoped meta rule derive-flat = do
+  req <- compiler/DeriveRequest
+  guard (req.signature == 'Plug/Flat)
+  ty <- meta/types { symbol = req.target }
+  let flattened = count (flattened-fields ty.symbol)
+  insert compiler/InstanceDecl (decl/in req.target_module req.span (flat-inst ty.applied_type (flattened + options-code req.options)))
+

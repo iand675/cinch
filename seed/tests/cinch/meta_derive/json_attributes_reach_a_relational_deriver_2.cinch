@@ -1,0 +1,22 @@
+import Plug
+use meta Plug
+
+data Inner = { a: Int }
+
+#[json(field_label = "snake_case")]
+data Outer deriving (Flat) = {
+  #[json(flatten)]
+  inner: Inner,
+  #[json(flatten)]
+  more: Inner,
+  plain: Int,
+}
+
+data Bare deriving (Flat) = { x: Int }
+
+main: Int
+main =
+  let outer = Outer { inner = Inner { a = 1 }, more = Inner { a = 2 }, plain = 3 } in
+  if flat-code outer /= 1102 then 1
+  else if flat-code (Bare { x = 0 }) /= 0 then 2
+  else 0

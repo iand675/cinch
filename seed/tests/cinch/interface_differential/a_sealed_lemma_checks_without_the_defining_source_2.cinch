@@ -1,0 +1,5 @@
+export same, flip-twice
+proof same: (n: Nat) -> n == n
+same n = by simp
+proof flip-twice: (b: Bool) -> not (not b) == b
+flip-twice b = not-not b

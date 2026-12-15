@@ -1,0 +1,7 @@
+exp: (Unit -> [IO r] Int) -> Int
+exp _ = 0
+
+foreign export ccall "bad_exp" exp: (Unit -> [IO r] Int) -> Int
+
+main: Int
+main = 0

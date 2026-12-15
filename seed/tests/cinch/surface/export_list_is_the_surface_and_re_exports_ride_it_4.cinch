@@ -1,0 +1,3 @@
+import Conf (secret)
+main: Int
+main = secret

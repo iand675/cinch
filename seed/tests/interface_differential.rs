@@ -17,65 +17,23 @@ use std::process::{Command, Output};
 
 /// A program with lambdas, a local recursive function, a helper module,
 /// an instance, deriving and a meta rule.
-const PROGRAM: &str = "\
-import helper
-import text/show
+fn program_src() -> &'static str {
+    common::cinch_corpus::source("interface_differential", "program")
+}
 
-meta rule inject-twice = do
-  m <- meta/modules
-  insert (compiler/ValueDecl {
-    module = module-path \"Main\",
-    decl = quote-decls { twice-of: Int -> Int; twice-of n = n + n },
-    origin = m.span
-  })
-
-data Color
-  | Red
-  | Green
-
-instance Show_Color: Show Color
-  show c = case c of
-    Red -> \"red\"
-    Green -> \"green\"
-
-add-all: Int -> List Int -> List Int
-add-all n xs = map (\\x -> x + n) xs
-
-count-down: Nat -> Nat
-count-down n =
-  letrec go: Nat -> Nat -> Nat; go = \\k acc -> if k == 0 then acc else go (k - 1) (acc + k)
-  in go n 0
-
-main: Int
-main = if show Green == \"green\" && count-down 3 == 6
-  then twice (\\x -> x + 1) (length (add-all 2 [1, 2, 3]) + twice-of 0)
-  else 9
-";
-
-const HELPER: &str = "\
-module helper
-
-export twice
-
-twice: (Int -> Int) -> Int -> Int
-twice f x = f (f x)
-";
+fn helper_src() -> &'static str {
+    common::cinch_corpus::source("interface_differential", "helper")
+}
 
 /// The same helper with lambdas of its own, hoisted before the program's.
-const HELPER_WITH_LAMBDAS: &str = "\
-module helper
-
-export twice
-
-twice: (Int -> Int) -> Int -> Int
-twice f x = (\\y -> f y) ((\\z -> f z) x)
-";
+fn helper_with_lambdas_src() -> &'static str {
+    common::cinch_corpus::source("interface_differential", "helper_with_lambdas")
+}
 
 /// A program the checker refuses, for comparing diagnostics.
-const BROKEN: &str = "\
-main: Int
-main = if True then \"text\" else 0
-";
+fn broken_src() -> &'static str {
+    common::cinch_corpus::source("interface_differential", "broken")
+}
 
 /// Each comparison arm owns a fresh cache. Never reuse a consumer build.
 fn isolated_command(dir: &Path, caches: &Path) -> Command {
@@ -154,7 +112,7 @@ fn project(files: &[(&str, &str)]) -> tempfile::TempDir {
 
 #[test]
 fn a_program_with_lambdas_instances_and_meta_rules_rebuilds_identically() {
-    let dir = project(&[("Main.cinch", PROGRAM), ("helper.cinch", HELPER)]);
+    let dir = project(&[("Main.cinch", program_src()), ("helper.cinch", helper_src())]);
     let first = outputs(dir.path(), "Main.cinch");
     let status = &first.iter().find(|(label, _)| label == "build status").unwrap().1;
     assert_eq!(status, b"Some(0)", "the corpus program builds: {first:?}");
@@ -163,7 +121,7 @@ fn a_program_with_lambdas_instances_and_meta_rules_rebuilds_identically() {
 
 #[test]
 fn a_refused_program_reports_identically() {
-    let dir = project(&[("Main.cinch", BROKEN)]);
+    let dir = project(&[("Main.cinch", broken_src())]);
     assert_reproducible(dir.path(), "Main.cinch");
 }
 
@@ -186,8 +144,8 @@ fn program_units(dir: &Path) -> Vec<String> {
 
 #[test]
 fn generated_names_do_not_depend_on_a_dependency_s_body() {
-    let plain = project(&[("Main.cinch", PROGRAM), ("helper.cinch", HELPER)]);
-    let busy = project(&[("Main.cinch", PROGRAM), ("helper.cinch", HELPER_WITH_LAMBDAS)]);
+    let plain = project(&[("Main.cinch", program_src()), ("helper.cinch", helper_src())]);
+    let busy = project(&[("Main.cinch", program_src()), ("helper.cinch", helper_with_lambdas_src())]);
     let units = program_units(plain.path());
     assert!(
         units.iter().any(|unit| unit.contains(".lam")),
@@ -206,12 +164,12 @@ fn vendored(install: &str) -> tempfile::TempDir {
             "package.toml",
             "schema = 2\nname = \"demo/app\"\nversion = \"0.1.0\"\n\nmodules = [\n  { path = \"main.cinch\" },\n]\n",
         ),
-        ("main.cinch", "module main\n\nimport text/util\n\nmain: Int\nmain = bump 1\n"),
+        ("main.cinch", common::cinch_corpus::source("interface_differential", "vendored")),
         (
             &manifest,
             "schema = 2\nname = \"acme/util\"\nversion = \"0.1.0\"\n\nmodules = [\n  { path = \"text/util.cinch\" },\n]\n",
         ),
-        (&module, "module text/util\n\nexport bump\n\nbump: Int -> Int\nbump x = x + True\n"),
+        (&module, common::cinch_corpus::source("interface_differential", "vendored_2")),
     ])
 }
 
@@ -231,21 +189,9 @@ fn a_dependency_diagnostic_names_its_package_not_its_install_directory() {
 
 /// A dependency that uses only what slice 1 imports: signatures, data
 /// types and exports.
-const UTIL: &str = "\
-export bump, Shape, Circle, Square, area
-
-data Shape
-  | Circle Int
-  | Square Int
-
-bump: Int -> Int
-bump x = x + 1
-
-area: Shape -> Int
-area s = case s of
-  Circle r -> r * r * 3
-  Square w -> w * w
-";
+fn util_src() -> &'static str {
+    common::cinch_corpus::source("interface_differential", "util")
+}
 
 const UTIL_MANIFEST: &str =
     "schema = 2\nname = \"acme/util\"\nversion = \"0.1.0\"\n\nmodules = [\n  { path = \"text/util.cinch\" },\n]\n";
@@ -256,7 +202,7 @@ const APP_MANIFEST: &str =
 /// A project whose vendored `acme/util` is built once as a package object
 /// (`util.o` beside `build/package.cpk` in the package directory).
 fn linked(main: &str) -> (tempfile::TempDir, std::path::PathBuf) {
-    linked_with(main, UTIL)
+    linked_with(main, util_src())
 }
 
 /// [`linked`] with the dependency's source given.
@@ -438,7 +384,7 @@ fn assert_same(source: &[(String, Vec<u8>)], interface: &[(String, Vec<u8>)]) {
 
 #[test]
 fn a_vendored_dependency_checks_identically_from_its_interface() {
-    let (dir, object) = linked("module main\n\nimport text/util\n\nmain: Int\nmain = bump (area (Square 2))\n");
+    let (dir, object) = linked(common::cinch_corpus::source("interface_differential", "a_vendored_dependency_checks_identically_from_its_interface"));
     let source = linked_outputs(dir.path(), &object, "source", "whole");
     let status = &source.iter().find(|(label, _)| label == "build status").unwrap().1;
     assert_eq!(status, b"Some(0)", "the program builds against the package: {source:?}");
@@ -448,7 +394,7 @@ fn a_vendored_dependency_checks_identically_from_its_interface() {
 
 #[test]
 fn a_program_error_against_a_vendored_interface_reports_identically() {
-    let (dir, object) = linked("module main\n\nimport text/util\n\nmain: Int\nmain = area (Circle True)\n");
+    let (dir, object) = linked(common::cinch_corpus::source("interface_differential", "a_program_error_against_a_vendored_interface_reports_identically"));
     let source = linked_outputs(dir.path(), &object, "source", "whole");
     let status = &source.iter().find(|(label, _)| label == "check status").unwrap().1;
     assert_ne!(status, b"Some(0)", "the program is refused: {source:?}");
@@ -458,7 +404,7 @@ fn a_program_error_against_a_vendored_interface_reports_identically() {
 
 #[test]
 fn interface_checking_never_reads_the_dependency_s_source() {
-    let (dir, object) = linked("module main\n\nimport text/util\n\nmain: Int\nmain = bump (area (Square 2))\n");
+    let (dir, object) = linked(common::cinch_corpus::source("interface_differential", "interface_checking_never_reads_the_dependency_s_source"));
     // The package's source is gone once its artifact is built: the source
     // path cannot load it, the interface path never opens it.
     std::fs::remove_file(dir.path().join("vendor/acme/util/0.1.0/text/util.cinch")).unwrap();
@@ -495,7 +441,7 @@ fn foreign_export_is_defined_only_by_the_linked_package() {
     assert!(references("declare") && !references("define"), "the C entry must come from the package");
 
     // A dependency's C entry does not make the consumer a C library.
-    std::fs::write(dir.path().join("main.cinch"), "module main\nimport text/util\nanswer: I64\nanswer = identity64 42\n").unwrap();
+    std::fs::write(dir.path().join("main.cinch"), common::cinch_corpus::source("interface_differential", "foreign_export_is_defined_only_by_the_linked_package_3")).unwrap();
     let cache = tempfile::tempdir().unwrap();
     let missing = cinch(dir.path(), cache.path(), &["emit-ir", "main.cinch", "-o", "missing.ll",
         "--package-object", object.to_str().unwrap(), "--dependency-checking", "interface"]);
@@ -515,22 +461,7 @@ fn a_generator_evaluates_the_packages_private_helpers_without_source() {
 
 #[test]
 fn reflection_of_a_source_removed_package_preserves_visibility_and_instance_identity() {
-    let (dir, object) = linked_with(common::cinch_corpus::source("interface_differential", "reflection_of_a_source_removed_package_preserves_visibility_and_instance_identity"), "\
-export Visible, Abstract, Describe, describe, answer
-signature Describe a
-  describe: a -> Int
-data Visible | Visible
-data Hidden | Hidden
-data Abstract | PrivateCtor Int
-named instance Twin: Describe Visible
-  describe _ = 1
-instance Describe Hidden
-  describe _ = 41
-private-helper: Int
-private-helper = describe Hidden
-answer: Int
-answer = private-helper + 1
-");
+    let (dir, object) = linked_with(common::cinch_corpus::source("interface_differential", "reflection_of_a_source_removed_package_preserves_visibility_and_instance_identity"), common::cinch_corpus::source("interface_differential", "reflection_of_a_source_removed_package_preserves_visibility_and_instance_identity_2"));
     let expected = linked_outputs(dir.path(), &object, "source", "module");
     std::fs::remove_file(dir.path().join("vendor/acme/util/0.1.0/text/util.cinch")).unwrap();
     let actual = linked_outputs(dir.path(), &object, "interface", "module");
@@ -544,38 +475,8 @@ answer = private-helper + 1
 
 #[test]
 fn packaged_deriver_splices_the_consumers_type_and_constraints_without_source() {
-    let main = "\
-module main
-import text/util
-
-data Box a deriving (Size)
-  | Box a
-
-main: Int
-main = size (Box (3: Int))
-";
-    let (dir, object) = linked_with(main, "\
-import meta/compiler (decl, package)
-import meta/derive (DerivedConstraint, derived-constraints)
-export Size, size
-
-signature Size a
-  size: a -> Int
-
-instance Size Int
-  size _ = 1
-
-meta size-inst: Symbol -> List DerivedConstraint -> InstanceDeclAst
-meta size-inst t ctx = quote-instance
-  instance $(#constraints ctx) => Size ($(t) a)
-    size _ = 42
-
-scoped meta rule derive-size = do
-  req <- compiler/DeriveRequest
-  guard (req.signature == 'text/util/Size)
-  ctx <- derived-constraints req.signature req.target
-  insert compiler/InstanceDecl (decl/in req.target_module req.span (size-inst req.target ctx))
-");
+    let main = common::cinch_corpus::source("interface_differential", "packaged_deriver_splices_the_consumers_type_and_constraints_without_source");
+    let (dir, object) = linked_with(main, common::cinch_corpus::source("interface_differential", "packaged_deriver_splices_the_consumers_type_and_constraints_without_source_2"));
     let producer = cinch::interface::read_package(&object.parent().unwrap().join("build/package.cpk")).unwrap();
     let input = &producer.iter().find(|(i, _)| i.module == "text/util").unwrap().0;
     let document: serde_json::Value = serde_json::from_str(&input.to_json()).unwrap();
@@ -599,7 +500,7 @@ scoped meta rule derive-size = do
 fn meta_snapshot_replays_the_producers_rows_not_the_consumers_file() {
     let dir = project(&[
         ("package.toml", APP_MANIFEST),
-        ("main.cinch", "module main\nimport text/util\nmain: Int\nmain = bump 41\n"),
+        ("main.cinch", common::cinch_corpus::source("interface_differential", "meta_snapshot_replays_the_producers_rows_not_the_consumers_file_2")),
         ("vendor/acme/util/0.1.0/package.toml", UTIL_MANIFEST),
         ("vendor/acme/util/0.1.0/text/rows.json", r#"[{"label":"frozen","unused":"not-published"}]"#),
         ("vendor/acme/util/0.1.0/text/util.cinch", common::cinch_corpus::source("interface_differential", "meta_snapshot_replays_the_producers_rows_not_the_consumers_file")),
@@ -628,13 +529,7 @@ fn meta_snapshot_replays_the_producers_rows_not_the_consumers_file() {
 
 #[test]
 fn meta_tables_facts_and_rules_survive_removing_the_dependency_source() {
-    let (dir, object) = linked_with("\
-module main
-import text/util
-
-main: Int
-main = bump 41
-", common::cinch_corpus::source("interface_differential", "meta_tables_facts_and_rules_survive_removing_the_dependency_source"));
+    let (dir, object) = linked_with(common::cinch_corpus::source("interface_differential", "meta_tables_facts_and_rules_survive_removing_the_dependency_source_2"), common::cinch_corpus::source("interface_differential", "meta_tables_facts_and_rules_survive_removing_the_dependency_source"));
     let expected = linked_outputs(dir.path(), &object, "source", "module");
     std::fs::remove_file(dir.path().join("vendor/acme/util/0.1.0/text/util.cinch")).unwrap();
     let actual = linked_outputs(dir.path(), &object, "interface", "module");
@@ -649,34 +544,7 @@ main = bump 41
 
 #[test]
 fn verified_primitive_checks_and_links_from_the_package() {
-    let (dir, object) = linked_with("\
-module main
-import text/util
-main: Int
-main = if mask 42 == 42 && twice 21 == 42 && plus 17 25 == 42 then 42 else 1
-", "\
-import prim/machine (wrapping-add-u32)
-export mask, twice, plus
-prim plus: U32 -> U32 -> U32 spec (\\x y -> wrapping-add-u32 x y)
-  llvm {
-    %s = add i32 %0, %1
-    ret i32 %s
-  } justify verify
-
-spec twice-spec: U32 -> U32
-twice-spec x = wrapping-add-u32 x x
-prim twice: U32 -> U32 spec twice-spec
-  llvm {
-    %s = add i32 %0, %0
-    ret i32 %s
-  } justify verify
-
-prim mask: U64 -> U64
-  llvm {
-    %r = and i64 %0, 255
-    ret i64 %r
-  } justify verify
-");
+    let (dir, object) = linked_with(common::cinch_corpus::source("interface_differential", "verified_primitive_checks_and_links_from_the_package"), common::cinch_corpus::source("interface_differential", "verified_primitive_checks_and_links_from_the_package_2"));
     let expected = linked_outputs(dir.path(), &object, "source", "module");
     std::fs::remove_file(dir.path().join("vendor/acme/util/0.1.0/text/util.cinch")).unwrap();
     let actual = linked_outputs(dir.path(), &object, "interface", "module");
@@ -685,31 +553,22 @@ prim mask: U64 -> U64
     assert_eq!(actual.iter().find(|(k, _)| k == "run status").unwrap().1, b"Some(42)", "{}", String::from_utf8_lossy(stderr));
 }
 
-const JUSTIFIED_DOUBLE: &str = "\
-import prim/machine (wrapping-add-u32)
-export twice
-prim twice: U32 -> U32
-  llvm {
-    %s = add i32 %0, %0
-    ret i32 %s
-  } justify double-correct
-
-proof double-correct: (x: U32) -> Eq (twice x) (wrapping-add-u32 x x)
-double-correct x = by bv_decide
-";
+fn justified_double_src() -> &'static str {
+    common::cinch_corpus::source("interface_differential", "justified_double")
+}
 
 #[test]
 fn a_proof_justified_primitive_requires_a_checked_statement() {
-    let unproved = JUSTIFIED_DOUBLE.replace("proof double-correct", "axiom double-correct")
+    let unproved = justified_double_src().replace("proof double-correct", "axiom double-correct")
         .replace("double-correct x = by bv_decide", "");
     let refused = common::source_frontend::check_source_interfaces(&unproved, "counter.cinch")
         .err().expect("an axiom is not a proof of the primitive");
     assert!(refused.contains("requires a checked proof"), "{refused}");
-    let reflexive = JUSTIFIED_DOUBLE.replace("(wrapping-add-u32 x x)", "(twice x)").replace("by bv_decide", "by refl");
+    let reflexive = justified_double_src().replace("(wrapping-add-u32 x x)", "(twice x)").replace("by bv_decide", "by refl");
     let refused = common::source_frontend::check_source_interfaces(&reflexive, "counter.cinch")
         .err().expect("the operation cannot justify itself by reflexivity");
     assert!(refused.contains("reflexive equation"), "{refused}");
-    let variants = JUSTIFIED_DOUBLE.replace("  llvm {",
+    let variants = justified_double_src().replace("  llvm {",
         "  llvm { ret i32 0 } when arch never-selected justify double-correct\n  llvm {");
     let mut target = cinch::core::TargetProfile::native();
     target.runtime_dispatch = true;
@@ -718,7 +577,7 @@ fn a_proof_justified_primitive_requires_a_checked_statement() {
             .err().expect("an unselected implementation cannot reuse the selected body's proof");
         assert!(refused.contains("justifies only the selected primitive body"), "{refused}");
     }
-    let wrong = JUSTIFIED_DOUBLE.replace("add i32", "sub i32");
+    let wrong = justified_double_src().replace("add i32", "sub i32");
     let refused = common::source_frontend::check_source_interfaces(&wrong, "counter.cinch")
         .err().expect("the checked statement does not hold on subtraction");
     assert!(refused.contains("Disproved"), "{refused}");
@@ -726,8 +585,8 @@ fn a_proof_justified_primitive_requires_a_checked_statement() {
 
 #[test]
 fn a_proof_justified_primitive_binds_the_sealed_statement_without_source() {
-    let (dir, object) = linked_with("module main\nimport text/util\nmain: Int\nmain = if twice 21 == 42 then 42 else 0\n",
-        JUSTIFIED_DOUBLE);
+    let (dir, object) = linked_with(common::cinch_corpus::source("interface_differential", "a_proof_justified_primitive_binds_the_sealed_statement_without_source"),
+        justified_double_src());
     let package = object.parent().unwrap().join("build/package.cpk");
     let iface = cinch::interface::read_package(&package).unwrap().into_iter()
         .find(|(i, _)| i.module == "text/util").unwrap().0;
@@ -742,18 +601,7 @@ fn a_proof_justified_primitive_binds_the_sealed_statement_without_source() {
 
 #[test]
 fn a_law_justified_primitive_retains_its_assumption_without_sources() {
-    let (dir, object) = linked_with("module main\nimport text/util\nmain: Int\nmain = if twice 21 == 42 then 42 else 0\n", "\
-import prim/machine (wrapping-add-u32)
-export twice
-prim twice: U32 -> U32
-  llvm {
-    %s = add i32 %0, %0
-    ret i32 %s
-  } justify TwiceLaws/twice-law
-
-signature TwiceLaws
-  law twice-law: (x: U32) -> Eq (text/util/twice x) (wrapping-add-u32 x x)
-");
+    let (dir, object) = linked_with(common::cinch_corpus::source("interface_differential", "a_law_justified_primitive_retains_its_assumption_without_sources"), common::cinch_corpus::source("interface_differential", "a_law_justified_primitive_retains_its_assumption_without_sources_2"));
     let package = object.parent().unwrap().join("build/package.cpk");
     let iface = cinch::interface::read_package(&package).unwrap().into_iter()
         .find(|(i, _)| i.module == "text/util").unwrap().0;
@@ -774,25 +622,10 @@ fn an_imported_primitive_spec_uses_the_equation_named_by_the_receipt() {
     let manifest = UTIL_MANIFEST.replace("modules = [", "modules = [\n  { path = \"text/model.cinch\" },");
     let dir = project(&[
         ("package.toml", APP_MANIFEST),
-        ("main.cinch", "module main\nimport text/util\nmain: Int\nmain = if double 21 == 42 then 42 else 0\n"),
+        ("main.cinch", common::cinch_corpus::source("interface_differential", "an_imported_primitive_spec_uses_the_equation_named_by_the_receipt")),
         ("vendor/acme/util/0.1.0/package.toml", &manifest),
-        ("vendor/acme/util/0.1.0/text/model.cinch", "\
-import prim/machine as machine
-export double-spec
-wrapping-add-u32: U32 -> U32 -> U32
-wrapping-add-u32 x y = x
-spec double-spec: U32 -> U32
-double-spec n = machine/wrapping-add-u32 n n
-"),
-        ("vendor/acme/util/0.1.0/text/util.cinch", "\
-import text/model (double-spec)
-export double
-prim double: U32 -> U32 spec double-spec
-  llvm {
-    %sum = add i32 %0, %0
-    ret i32 %sum
-  } justify verify
-"),
+        ("vendor/acme/util/0.1.0/text/model.cinch", common::cinch_corpus::source("interface_differential", "an_imported_primitive_spec_uses_the_equation_named_by_the_receipt_2")),
+        ("vendor/acme/util/0.1.0/text/util.cinch", common::cinch_corpus::source("interface_differential", "an_imported_primitive_spec_uses_the_equation_named_by_the_receipt_3")),
     ]);
     let package = dir.path().join("vendor/acme/util/0.1.0");
     let object = build_util_modules(&package, &cinch::core::TargetProfile::native(), &["text/model", "text/util"]);
@@ -807,14 +640,7 @@ prim double: U32 -> U32 spec double-spec
 
 #[test]
 fn bounded_scalar_sum_handles_empty_borrows_and_wraparound() {
-    let dir = project(&[("main.cinch", "\
-module main
-main: Int
-main =
-  let empty = scalar-sum-wrap32 (borrow (Nil: Vec 0 U32))
-      total = scalar-sum-wrap32 (borrow (Cons 4294967295 (Cons 41 (Cons 2 Nil))))
-  in if empty == 0 && total == 42 then 42 else 0
-")]);
+    let dir = project(&[("main.cinch", common::cinch_corpus::source("interface_differential", "bounded_scalar_sum_handles_empty_borrows_and_wraparound"))]);
     let exe = common::build_executable(dir.path(), "main.cinch", "app").expect("compile borrowed sums");
     let result = Command::new(exe).env("CINCH_RC_DEBUG", "1").env("CINCH_LEAK_CHECK", "1").output().unwrap();
     assert_eq!(result.status.code(), Some(42), "{}", String::from_utf8_lossy(&result.stderr));
@@ -822,22 +648,8 @@ main =
 
 #[test]
 fn transitive_divergence_is_opaque_in_consumer_headers_without_source() {
-    let main = "\
-module main
-import text/util (wrap as indirect, safe)
-main: Int
-main = safe 42
-";
-    let (dir, object) = linked_with(main, "\
-export wrap, safe
-#[diverges]
-spin: Nat -> Nat
-spin n = spin n
-wrap: Nat -> Nat
-wrap n = spin n
-safe: Int -> Int
-safe n = n
-");
+    let main = common::cinch_corpus::source("interface_differential", "transitive_divergence_is_opaque_in_consumer_headers_without_source");
+    let (dir, object) = linked_with(main, common::cinch_corpus::source("interface_differential", "transitive_divergence_is_opaque_in_consumer_headers_without_source_2"));
     let package = object.parent().unwrap().join("build/package.cpk");
     let iface = cinch::interface::read_package(&package).unwrap().into_iter()
         .find(|(i, _)| i.module == "text/util").unwrap().0;
@@ -853,15 +665,15 @@ safe n = n
     };
     let ok = check(main);
     assert!(ok.status.success(), "{}", String::from_utf8_lossy(&ok.stderr));
-    let bad = check(&format!("{main}\nproof wrong: Eq (indirect 0) (indirect 0)\nwrong = by refl\n"));
+    let bad = check(&common::cinch_corpus::fill(common::cinch_corpus::source("interface_differential", "transitive_divergence_is_opaque_in_consumer_headers_without_source_3"), &[("main", &(main).to_string())]));
     let diagnostic = String::from_utf8_lossy(&bad.stderr);
     assert!(!bad.status.success() && diagnostic.contains("diverges"), "{diagnostic}");
 }
 
 #[test]
 fn an_assumed_proof_does_not_supply_a_seal() {
-    let (dir, object) = linked_with("module main\nimport text/util\nmain: Int\nmain = bump 1\n",
-        &format!("{UTIL}\naxiom not-a-lemma: (x: Nat) -> x == 0\n"));
+    let (dir, object) = linked_with(common::cinch_corpus::source("interface_differential", "an_assumed_proof_does_not_supply_a_seal"),
+        &common::cinch_corpus::fill(common::cinch_corpus::source("interface_differential", "an_assumed_proof_does_not_supply_a_seal_2"), &[("UTIL", &(util_src()).to_string())]));
     let cache = tempfile::tempdir().unwrap();
     let refused = cinch(dir.path(), cache.path(), &["check", "main.cinch", "--package-object",
         object.to_str().unwrap(), "--dependency-checking", "interface"]);
@@ -872,23 +684,7 @@ fn an_assumed_proof_does_not_supply_a_seal() {
 
 #[test]
 fn a_sealed_lemma_checks_without_the_defining_source() {
-    let (dir, object) = linked_with("\
-module main
-import text/util
-
-proof use-same: (n: Nat) -> n == n
-use-same n = same n
-proof use-flip: (b: Bool) -> not (not b) == b
-use-flip b = flip-twice b
-main: Int
-main = 42
-", "\
-export same, flip-twice
-proof same: (n: Nat) -> n == n
-same n = by simp
-proof flip-twice: (b: Bool) -> not (not b) == b
-flip-twice b = not-not b
-");
+    let (dir, object) = linked_with(common::cinch_corpus::source("interface_differential", "a_sealed_lemma_checks_without_the_defining_source"), common::cinch_corpus::source("interface_differential", "a_sealed_lemma_checks_without_the_defining_source_2"));
     let package = object.parent().unwrap().join("build/package.cpk");
     let iface = cinch::interface::read_package(&package).unwrap().into_iter()
         .find(|(i, _)| i.module == "text/util").unwrap().0;
@@ -904,24 +700,9 @@ flip-twice b = not-not b
     assert!(checked.status.success(), "{}", String::from_utf8_lossy(&checked.stderr));
 }
 
-const MACHINE_UTIL: &str = "\
-export advance
-next-state: Bool -> Bool
-next-state _ = True
-
-advance: Bool -> Option Bool
-advance state = if state then None else Some (next-state state)
-
-machine Gate
-  state = Bool
-  init = False
-  actions = [advance]
-  max_states = 4
-
-#[invariant(Gate)]
-valid-state: Bool -> Bool
-valid-state _ = True
-";
+fn machine_util_src() -> &'static str {
+    common::cinch_corpus::source("interface_differential", "machine_util")
+}
 
 #[test]
 fn machine_body_commits_the_transition_kernel_and_not_source_positions() {
@@ -929,43 +710,23 @@ fn machine_body_commits_the_transition_kernel_and_not_source_positions() {
         let ifaces = common::source_frontend::check_source_interfaces(source, "gate.cinch").unwrap();
         ifaces.iter().find(|iface| iface.module == "gate").unwrap().iface_hash()
     };
-    let original = contract(MACHINE_UTIL);
-    assert_ne!(original, contract(&MACHINE_UTIL.replace("max_states = 4", "max_states = 8")));
-    assert_ne!(original, contract(&MACHINE_UTIL.replace("valid-state _ = True", "valid-state b = if b then True else True")));
-    let liveness = format!("{MACHINE_UTIL}\n\
-ready: Bool -> Bool
-ready _ = True
-done: Bool -> Bool
-done _ = True
-#[liveness(Gate, to = done, assume = ready)]
-waiting: Bool -> Bool
-waiting _ = True
-");
+    let original = contract(machine_util_src());
+    assert_ne!(original, contract(&machine_util_src().replace("max_states = 4", "max_states = 8")));
+    assert_ne!(original, contract(&machine_util_src().replace("valid-state _ = True", "valid-state b = if b then True else True")));
+    let liveness = common::cinch_corpus::fill(common::cinch_corpus::source("interface_differential", "machine_body_commits_the_transition_kernel_and_not_source_positions"), &[("MACHINE_UTIL", &(machine_util_src()).to_string())]);
     let live = contract(&liveness);
     for name in ["ready", "done"] {
         let changed = liveness.replace(&format!("{name} _ = True"), &format!("{name} b = if b then True else True"));
         assert_ne!(live, contract(&changed), "the claim depends on {name}");
     }
-    assert_ne!(original, contract(&MACHINE_UTIL.replace("next-state _ = True", "next-state _ = False")));
-    assert_eq!(original, contract(&format!("\n{MACHINE_UTIL}")));
+    assert_ne!(original, contract(&machine_util_src().replace("next-state _ = True", "next-state _ = False")));
+    assert_eq!(original, contract(&common::cinch_corpus::fill(common::cinch_corpus::source("interface_differential", "machine_body_commits_the_transition_kernel_and_not_source_positions_2"), &[("MACHINE_UTIL", &(machine_util_src()).to_string())])));
 }
 
 #[test]
 fn machine_body_explores_the_linked_transition_without_source() {
-    let main = "\
-module main
-import text/util as gate
-advance: Bool -> Option Bool
-advance _ = None
-#[invariant(Gate)]
-safe: Bool -> Bool
-safe _ = True
-main: Int
-main = case gate/advance False of
-  Some True -> 42
-  _ -> 0
-";
-    let (dir, object) = linked_with(main, MACHINE_UTIL);
+    let main = common::cinch_corpus::source("interface_differential", "machine_body_explores_the_linked_transition_without_source");
+    let (dir, object) = linked_with(main, machine_util_src());
     let package = object.parent().unwrap().join("build/package.cpk");
     let iface = cinch::interface::read_package(&package).unwrap().into_iter()
         .find(|(i, _)| i.module == "text/util").unwrap().0;
@@ -991,22 +752,9 @@ main = case gate/advance False of
         && diagnostic.contains("safe"), "{diagnostic}");
 }
 
-const SPEC_HELPERS: &str = "\
-export choose
-
-private-flag: Bool -> Bool
-private-flag True = True
-private-flag False = False
-
-forward: Bool -> Bool
-forward value = private-flag value
-
-spec choose: Bool -> Bool
-choose value = forward value
-
-unrelated: Bool -> Bool
-unrelated _ = True
-";
+fn spec_helpers_src() -> &'static str {
+    common::cinch_corpus::source("interface_differential", "spec_helpers")
+}
 
 #[test]
 fn transparent_dependencies_but_not_unrelated_helpers_change_the_contract() {
@@ -1014,44 +762,22 @@ fn transparent_dependencies_but_not_unrelated_helpers_change_the_contract() {
         let ifaces = common::source_frontend::check_source_interfaces(source, "helper.cinch").unwrap();
         ifaces.iter().find(|iface| iface.module == "helper").unwrap().iface_hash()
     };
-    let original = contract(SPEC_HELPERS);
-    assert_ne!(original, contract(&SPEC_HELPERS.replace("private-flag True = True", "private-flag True = False")));
-    assert_eq!(original, contract(&SPEC_HELPERS.replace("unrelated _ = True", "unrelated _ = False")));
-    assert_eq!(original, contract(&format!("\n\n{SPEC_HELPERS}")));
+    let original = contract(spec_helpers_src());
+    assert_ne!(original, contract(&spec_helpers_src().replace("private-flag True = True", "private-flag True = False")));
+    assert_eq!(original, contract(&spec_helpers_src().replace("unrelated _ = True", "unrelated _ = False")));
+    assert_eq!(original, contract(&common::cinch_corpus::fill(common::cinch_corpus::source("interface_differential", "transparent_dependencies_but_not_unrelated_helpers_change_the_contract"), &[("SPEC_HELPERS", &(spec_helpers_src()).to_string())])));
 }
 
 #[test]
 fn transparent_dependencies_cross_sibling_modules_without_source() {
     let manifest = UTIL_MANIFEST.replace("modules = [", "modules = [\n  { path = \"text/model.cinch\" },");
-    let main = "\
-module main
-import text/util (choose)
-forward: Bool -> Bool
-forward _ = False
-proof chosen: choose True == True
-chosen = by simp
-main: Int
-main = 42
-";
+    let main = common::cinch_corpus::source("interface_differential", "transparent_dependencies_cross_sibling_modules_without_source");
     let dir = project(&[
         ("package.toml", APP_MANIFEST),
         ("main.cinch", main),
         ("vendor/acme/util/0.1.0/package.toml", &manifest),
-        ("vendor/acme/util/0.1.0/text/model.cinch", "\
-export forward
-infixr 6 <+>
-(<+>): Bool -> Bool -> Bool
-(<+>) True _ = True
-(<+>) False other = other
-forward: Bool -> Bool
-forward value = value <+> False
-"),
-        ("vendor/acme/util/0.1.0/text/util.cinch", "\
-import text/model as model
-export choose
-spec choose: Bool -> Bool
-choose value = model/forward value
-"),
+        ("vendor/acme/util/0.1.0/text/model.cinch", common::cinch_corpus::source("interface_differential", "transparent_dependencies_cross_sibling_modules_without_source_2")),
+        ("vendor/acme/util/0.1.0/text/util.cinch", common::cinch_corpus::source("interface_differential", "transparent_dependencies_cross_sibling_modules_without_source_3")),
     ]);
     let package = dir.path().join("vendor/acme/util/0.1.0");
     let object = build_util_modules(&package, &cinch::core::TargetProfile::native(), &["text/model", "text/util"]);
@@ -1066,23 +792,9 @@ choose value = model/forward value
 
 #[test]
 fn transparent_equations_keep_clause_order_and_definition_site() {
-    let util = SPEC_HELPERS.replace("choose value = forward value",
-        "spec local-flag: Bool\nlocal-flag = forward True\nchoose True = local-flag\nchoose _ = False");
-    let main = "\
-module main
-import text/util as flags
-
-local-flag: Bool
-local-flag = False
-private-flag: Bool -> Bool
-private-flag _ = False
-
-proof chosen: flags/choose True == True
-chosen = by simp
-
-main: Int
-main = 42
-";
+    let util = spec_helpers_src().replace("choose value = forward value",
+        common::cinch_corpus::source("interface_differential", "transparent_equations_keep_clause_order_and_definition_site"));
+    let main = common::cinch_corpus::source("interface_differential", "transparent_equations_keep_clause_order_and_definition_site_2");
     let (dir, object) = linked_with(main, &util);
     let expected = linked_outputs(dir.path(), &object, "source", "module");
     std::fs::remove_file(dir.path().join("vendor/acme/util/0.1.0/text/util.cinch")).unwrap();
@@ -1098,32 +810,13 @@ main = 42
     assert!(!refused.status.success(), "changing the claim must fail");
 }
 
-const OPEN_EVENTS: &str = "\
-open data Event (scope = world) | Click Int
-extend Event | Close
-open data Status (scope = package) | Ready
-extend Status | Done
-
-export Event, Click, Close, Status, Ready, Done, observe, make-click
-make-click: Int -> Event
-make-click n = Click n
-observe: Event -> Int
-observe e = case e of
-  Click n -> n
-  Close -> 3
-  _ -> 7
-";
+fn open_events_src() -> &'static str {
+    common::cinch_corpus::source("interface_differential", "open_events")
+}
 
 #[test]
 fn imported_open_variants_are_sealed_with_the_consumers_extensions() {
-    let (dir, object) = linked_with("\
-module main
-import text/util
-extend Event | Another Int
-
-main: Int
-main = observe (make-click 32) + observe Close + observe (Another 0)
-", OPEN_EVENTS);
+    let (dir, object) = linked_with(common::cinch_corpus::source("interface_differential", "imported_open_variants_are_sealed_with_the_consumers_extensions"), open_events_src());
     let package = object.parent().unwrap().join("build/package.cpk");
     let iface = cinch::interface::read_package(&package).unwrap().into_iter()
         .find(|(i, _)| i.module == "text/util").unwrap().0;
@@ -1138,7 +831,7 @@ main = observe (make-click 32) + observe Close + observe (Another 0)
     assert_eq!(actual.iter().find(|(k, _)| k == "run status").unwrap().1, b"Some(42)", "{}", String::from_utf8_lossy(stderr));
 
     std::fs::write(dir.path().join("main.cinch"),
-        "module main\nimport text/util\nextend Status | Invalid\nmain: Int\nmain = 0\n").unwrap();
+        common::cinch_corpus::source("interface_differential", "imported_open_variants_are_sealed_with_the_consumers_extensions_2")).unwrap();
     let cache = tempfile::tempdir().unwrap();
     let refused = cinch(dir.path(), cache.path(), &["check", "main.cinch", "--package-object",
         object.to_str().unwrap(), "--dependency-checking", "interface"]);
@@ -1149,15 +842,7 @@ main = observe (make-click 32) + observe Close + observe (Another 0)
 
 #[test]
 fn staged_quotes_keep_the_producers_private_names_and_the_splices_outer_scope() {
-    let (dir, object) = linked_with(common::cinch_corpus::source("interface_differential", "staged_quotes_keep_the_producers_private_names_and_the_splices_outer_scope"), "\
-export answer-decl
-hidden: Int
-hidden = 40
-meta answer-decl: Code Int -> ValueDeclAst
-meta answer-decl n = quote-value
-  answer: Int -> Int
-  answer n = hidden + $([| $(n) |]) + n
-");
+    let (dir, object) = linked_with(common::cinch_corpus::source("interface_differential", "staged_quotes_keep_the_producers_private_names_and_the_splices_outer_scope"), common::cinch_corpus::source("interface_differential", "staged_quotes_keep_the_producers_private_names_and_the_splices_outer_scope_2"));
     let expected = linked_outputs(dir.path(), &object, "source", "module");
     std::fs::remove_file(dir.path().join("vendor/acme/util/0.1.0/text/util.cinch")).unwrap();
     let actual = linked_outputs(dir.path(), &object, "interface", "module");
@@ -1167,15 +852,7 @@ meta answer-decl n = quote-value
 
 #[test]
 fn staged_quote_failure_names_the_template_after_the_producer_is_removed() {
-    let (dir, object) = linked_with(common::cinch_corpus::source("interface_differential", "staged_quote_failure_names_the_template_after_the_producer_is_removed"), "\
-export bad
-wrong: Bool
-wrong = False
-meta bad: ValueDeclAst
-meta bad = quote-value
-  answer: Int
-  answer = wrong
-");
+    let (dir, object) = linked_with(common::cinch_corpus::source("interface_differential", "staged_quote_failure_names_the_template_after_the_producer_is_removed"), common::cinch_corpus::source("interface_differential", "staged_quote_failure_names_the_template_after_the_producer_is_removed_2"));
     let check = |mode: &str| {
         let cache = tempfile::tempdir().unwrap();
         let result = cinch(dir.path(), cache.path(), &["check", "main.cinch", "--package-object",
@@ -1193,31 +870,7 @@ meta bad = quote-value
 
 #[test]
 fn staged_instance_first_demand_after_header_admission_uses_the_original_dictionary() {
-    let (dir, object) = linked_with("\
-module main
-import text/util
-#[invariant(Gate)]
-closed: Bool -> Bool
-closed bit = if bit then False else True
-main: Int
-main = case advance False of
-  Some True -> 42
-  _ -> 0
-", "\
-export advance
-signature Next a
-  step: a -> Option a
-instance NextBool: Next Bool
-  step False = Some True
-  step True = None
-advance: Bool -> Option Bool
-advance bit = step bit
-machine Gate
-  state = Bool
-  init = False
-  actions = [advance]
-  max_states = 4
-");
+    let (dir, object) = linked_with(common::cinch_corpus::source("interface_differential", "staged_instance_first_demand_after_header_admission_uses_the_original_dictionary"), common::cinch_corpus::source("interface_differential", "staged_instance_first_demand_after_header_admission_uses_the_original_dictionary_2"));
     let check = |mode: &str| {
         let cache = tempfile::tempdir().unwrap();
         let result = cinch(dir.path(), cache.path(), &["check", "main.cinch", "--package-object",
@@ -1235,19 +888,7 @@ machine Gate
 
 #[test]
 fn staged_instance_uses_packaged_clauses_and_inherited_defaults() {
-    let util = "\
-export Shape, Square, Circle, Score, score, bonus
-data Shape | Square Int | Circle Int
-signature Score a
-  score: a -> Int
-  bonus: a -> Int
-  bonus _ = 2
-private-step: Int -> Int
-private-step x = x + 1
-instance ShapeScore: Score Shape
-  score (Square x) = private-step x
-  score (Circle _) = 0
-";
+    let util = common::cinch_corpus::source("interface_differential", "staged_instance_uses_packaged_clauses_and_inherited_defaults_2");
     let (dir, object) = linked_with(common::cinch_corpus::source("interface_differential", "staged_instance_uses_packaged_clauses_and_inherited_defaults"), util);
     let expected = linked_outputs(dir.path(), &object, "source", "module");
     std::fs::remove_file(dir.path().join("vendor/acme/util/0.1.0/text/util.cinch")).unwrap();
@@ -1273,13 +914,8 @@ fn world_methods_finalize_explicit_and_default_slots_without_sources() {
 
 #[test]
 fn an_unsupported_world_template_refuses_import_not_the_source_build() {
-    let util = format!("{OPEN_EVENTS}
-score: Event -> Int
-score e = case e of
-  Click n -> eval [| 2 |]
-  _ -> 0
-");
-    let (dir, object) = linked_with("module main\nimport text/util\nmain: Int\nmain = observe Close\n", &util);
+    let util = common::cinch_corpus::fill(common::cinch_corpus::source("interface_differential", "an_unsupported_world_template_refuses_import_not_the_source_build"), &[("OPEN_EVENTS", &(open_events_src()).to_string())]);
+    let (dir, object) = linked_with(common::cinch_corpus::source("interface_differential", "an_unsupported_world_template_refuses_import_not_the_source_build_2"), &util);
     std::fs::remove_file(dir.path().join("vendor/acme/util/0.1.0/text/util.cinch")).unwrap();
     let cache = tempfile::tempdir().unwrap();
     let refused = cinch(dir.path(), cache.path(), &["check", "main.cinch", "--package-object",
@@ -1289,41 +925,13 @@ score e = case e of
     assert!(stderr.contains("text/util.score: open-type template"), "{stderr}");
 }
 
-const FAMILIES: &str = "\
-export Pick, Storage, bump
-
-type family Pick (a: Type): Type {
-  Pick Int = Int;
-  Pick a = Bool
+fn families_src() -> &'static str {
+    common::cinch_corpus::source("interface_differential", "families")
 }
-
-type family Storage a: Type
-type instance Storage Bool = Int
-
-bump: Int -> Int
-bump x = x + 1
-";
 
 #[test]
 fn family_equations_reduce_in_order_without_dependency_source() {
-    let (dir, object) = linked_with("\
-module main
-import text/util
-
-type instance Storage Int = Bool
-
-flag: Storage Int
-flag = True
-
-value: Storage Bool
-value = 41
-
-choose: Pick Bool -> Pick Int
-choose b = if b then bump value else 0
-
-main: Int
-main = choose flag
-", FAMILIES);
+    let (dir, object) = linked_with(common::cinch_corpus::source("interface_differential", "family_equations_reduce_in_order_without_dependency_source"), families_src());
     let scopes = ["local", "module", "whole"];
     let source = scopes.map(|scope| linked_outputs(dir.path(), &object, "source", scope));
     std::fs::remove_file(dir.path().join("vendor/acme/util/0.1.0/text/util.cinch")).unwrap();
@@ -1339,27 +947,19 @@ main = choose flag
 fn family_equations_but_not_their_positions_change_the_contract() {
     let contract = |source: &str| {
         // No object or linker needed to inspect the contract.
-        let source = format!("module helper\n{source}");
+        let source = common::cinch_corpus::fill(common::cinch_corpus::source("interface_differential", "family_equations_but_not_their_positions_change_the_contract"), &[("source", &(source).to_string())]);
         let ifaces = common::source_frontend::check_source_interfaces(&source, "helper.cinch").unwrap();
         ifaces.iter().find(|iface| iface.module == "helper").unwrap().iface_hash()
     };
-    let original = contract(FAMILIES);
-    assert_eq!(original, contract(&format!("\n\n{FAMILIES}")));
-    assert_ne!(original, contract(&FAMILIES.replace("Pick a = Bool", "Pick a = Int")));
-    assert_ne!(original, contract(&FAMILIES.replace("Storage Bool = Int", "Storage Bool = Bool")));
+    let original = contract(families_src());
+    assert_eq!(original, contract(&common::cinch_corpus::fill(common::cinch_corpus::source("interface_differential", "family_equations_but_not_their_positions_change_the_contract_2"), &[("FAMILIES", &(families_src()).to_string())])));
+    assert_ne!(original, contract(&families_src().replace("Pick a = Bool", "Pick a = Int")));
+    assert_ne!(original, contract(&families_src().replace("Storage Bool = Int", "Storage Bool = Bool")));
 }
 
 #[test]
 fn family_overlap_with_an_imported_equation_is_refused() {
-    let (dir, object) = linked_with("\
-module main
-import text/util
-
-type instance Storage Bool = Bool
-
-main: Int
-main = 0
-", FAMILIES);
+    let (dir, object) = linked_with(common::cinch_corpus::source("interface_differential", "family_overlap_with_an_imported_equation_is_refused"), families_src());
     let caches = tempfile::tempdir().unwrap();
     let check = |mode| cinch(dir.path(), caches.path(), &[
         "check", "main.cinch", "--package-object", object.to_str().unwrap(), "--dependency-checking", mode,
@@ -1375,28 +975,7 @@ main = 0
 
 #[test]
 fn family_layout_projection_specializes_without_source() {
-    let (dir, object) = linked_with("\
-module main
-import text/util
-
-row: Row Int
-row = Row 42
-
-main: Int
-main = project row
-", "\
-export Row, Field, project
-
-type family Field a: Type {
-  Field Int = Int;
-  Field a = Bool
-}
-
-data Row a = { cell: Field a }
-
-project: forall a. Row a -> Field a
-project row = row.cell
-");
+    let (dir, object) = linked_with(common::cinch_corpus::source("interface_differential", "family_layout_projection_specializes_without_source"), common::cinch_corpus::source("interface_differential", "family_layout_projection_specializes_without_source_2"));
     let expected = linked_outputs(dir.path(), &object, "source", "module");
     std::fs::remove_file(dir.path().join("vendor/acme/util/0.1.0/text/util.cinch")).unwrap();
     let actual = linked_outputs(dir.path(), &object, "interface", "module");
@@ -1408,8 +987,8 @@ project row = row.cell
 fn a_contract_the_importer_cannot_validate_is_refused_naming_the_value() {
     // An unmarked proposition has no explicit proof receipt. Supporting
     // sealed equalities must not admit its unsealed counterpart.
-    let util = format!("{UTIL}\nflip-flip: (b: Bool) -> (not (not b)) == b\nflip-flip b = not-not b\n").replace("export bump,", "export flip-flip, bump,");
-    let (dir, object) = linked_with("module main\n\nimport text/util\n\nmain: Int\nmain = bump 1\n", &util);
+    let util = common::cinch_corpus::fill(common::cinch_corpus::source("interface_differential", "a_contract_the_importer_cannot_validate_is_refused_naming_the_value"), &[("UTIL", &(util_src()).to_string())]).replace("export bump,", "export flip-flip, bump,");
+    let (dir, object) = linked_with(common::cinch_corpus::source("interface_differential", "a_contract_the_importer_cannot_validate_is_refused_naming_the_value_2"), &util);
     let caches = tempfile::tempdir().expect("cache dir");
     let result = cinch(dir.path(), caches.path(), &["check", "main.cinch", "--package-object", object.to_str().unwrap(), "--dependency-checking", "interface"]);
     let stderr = String::from_utf8_lossy(&result.stderr);
@@ -1420,7 +999,7 @@ fn a_contract_the_importer_cannot_validate_is_refused_naming_the_value() {
 /// What the build of `Main` in `scope` records that it depends on in
 /// `helper` (its build manifest's row), with the given helper source.
 fn helper_edge(scope: &str, helper: &str) -> String {
-    let dir = project(&[("Main.cinch", "import helper\n\nmain: Int\nmain = twice (\\x -> x + 1) 0\n"), ("helper.cinch", helper)]);
+    let dir = project(&[("Main.cinch", common::cinch_corpus::source("interface_differential", "helper_edge")), ("helper.cinch", helper)]);
     let caches = tempfile::tempdir().expect("cache dir");
     let result = cinch(dir.path(), caches.path(), &["build", "Main.cinch", "-o", "bin", "--lowering-scope", scope]);
     assert_eq!(result.status.code(), Some(0), "{}", String::from_utf8_lossy(&result.stderr));
@@ -1431,19 +1010,14 @@ fn helper_edge(scope: &str, helper: &str) -> String {
     format!("{}+{}", row["iface_hash"], row.get("body_hash").map_or(String::new(), ToString::to_string))
 }
 
-/// The same contract as [`HELPER`] with a different body.
-const HELPER_REWRITTEN: &str = "\
-module helper
-
-export twice
-
-twice: (Int -> Int) -> Int -> Int
-twice f x = let y = f x in f y
-";
+/// The same contract as [`helper_src()`] with a different body.
+fn helper_rewritten_src() -> &'static str {
+    common::cinch_corpus::source("interface_differential", "helper_rewritten")
+}
 
 /// Whether a body-only edit to `helper` changes what the build records.
 fn body_edit_moves_the_edge(scope: &str) -> bool {
-    helper_edge(scope, HELPER) != helper_edge(scope, HELPER_REWRITTEN)
+    helper_edge(scope, helper_src()) != helper_edge(scope, helper_rewritten_src())
 }
 
 #[test]
@@ -1454,8 +1028,8 @@ fn a_local_scope_build_cuts_off_at_a_dependency_s_contract() {
 #[test]
 fn a_module_scope_build_cuts_off_at_a_dependency_s_contract() {
     assert!(!body_edit_moves_the_edge("module"));
-    let extended = format!("{}\nthrice: Int\nthrice = 3\n", HELPER.replace("export twice", "export twice, thrice"));
-    assert_ne!(helper_edge("module", HELPER), helper_edge("module", &extended), "a contract edit still moves the edge");
+    let extended = format!("{}\nthrice: Int\nthrice = 3\n", helper_src().replace("export twice", "export twice, thrice"));
+    assert_ne!(helper_edge("module", helper_src()), helper_edge("module", &extended), "a contract edit still moves the edge");
 }
 
 #[test]
@@ -1485,7 +1059,7 @@ fn interface_build(dir: &Path, caches: &Path, object: &Path, env: &[(&str, &Path
 
 #[test]
 fn a_body_only_dependency_edit_invalidates_a_cached_whole_program_build() {
-    let (dir, object) = linked("module main\n\nimport text/util\n\nmain: Int\nmain = bump (area (Square 2))\n");
+    let (dir, object) = linked(common::cinch_corpus::source("interface_differential", "a_body_only_dependency_edit_invalidates_a_cached_whole_program_build"));
     let caches = tempfile::tempdir().expect("cache dir");
     let first = interface_build(dir.path(), caches.path(), &object, &[]);
     assert_eq!(first.status.code(), Some(0), "{}", String::from_utf8_lossy(&first.stderr));
@@ -1495,7 +1069,7 @@ fn a_body_only_dependency_edit_invalidates_a_cached_whole_program_build() {
         "the first unchanged rebuild should not relink: {note}");
     // Same contract, different body: `bump` adds two.
     let package = dir.path().join("vendor/acme/util/0.1.0");
-    std::fs::write(package.join("text/util.cinch"), UTIL.replace("bump x = x + 1", "bump x = x + 2")).unwrap();
+    std::fs::write(package.join("text/util.cinch"), util_src().replace("bump x = x + 1", "bump x = x + 2")).unwrap();
     build_util(&package, &cinch::core::TargetProfile::native());
     let after = interface_build(dir.path(), caches.path(), &object, &[]);
     let stderr = String::from_utf8_lossy(&after.stderr);
@@ -1509,9 +1083,9 @@ fn a_body_only_dependency_edit_invalidates_a_cached_whole_program_build() {
 fn a_package_built_for_another_profile_is_refused() {
     let dir = project(&[
         ("package.toml", APP_MANIFEST),
-        ("main.cinch", "module main\n\nimport text/util\n\nmain: Int\nmain = bump 1\n"),
+        ("main.cinch", common::cinch_corpus::source("interface_differential", "a_package_built_for_another_profile_is_refused")),
         ("vendor/acme/util/0.1.0/package.toml", UTIL_MANIFEST),
-        ("vendor/acme/util/0.1.0/text/util.cinch", UTIL),
+        ("vendor/acme/util/0.1.0/text/util.cinch", util_src()),
     ]);
     let mut other = cinch::core::TargetProfile::native();
     other.name = format!("{}-other", other.name);
@@ -1525,7 +1099,7 @@ fn a_package_built_for_another_profile_is_refused() {
 
 #[test]
 fn a_package_checked_against_another_base_contract_is_refused() {
-    let (dir, object) = linked("module main\n\nimport text/util\n\nmain: Int\nmain = bump 1\n");
+    let (dir, object) = linked(common::cinch_corpus::source("interface_differential", "a_package_checked_against_another_base_contract_is_refused"));
     // This build's base differs from the one the package was checked
     // against: `data/int` exports one more value.
     let base = tempfile::tempdir().expect("base copy");
@@ -1534,7 +1108,7 @@ fn a_package_checked_against_another_base_contract_is_refused() {
     assert!(copied.success());
     let int = base.path().join("data/int.cinch");
     let source = std::fs::read_to_string(&int).unwrap();
-    std::fs::write(&int, format!("{source}\nexport probe-extra\n\nprobe-extra: Int\nprobe-extra = 0\n")).unwrap();
+    std::fs::write(&int, common::cinch_corpus::fill(common::cinch_corpus::source("interface_differential", "a_package_checked_against_another_base_contract_is_refused_2"), &[("source", &(source).to_string())])).unwrap();
     let caches = tempfile::tempdir().expect("cache dir");
     let result = interface_build(dir.path(), caches.path(), &object, &[("CINCH_BASE", base.path()), ("CINCH_STDLIB", base.path())]);
     let stderr = String::from_utf8_lossy(&result.stderr);
@@ -1544,71 +1118,20 @@ fn a_package_checked_against_another_base_contract_is_refused() {
 
 /// A dependency with a class (a method with a default), an anonymous and a
 /// named instance, a derived instance and a value taking named evidence.
-const UTIL_CLASSES: &str = "\
-export Pretty, pretty, pretty-twice, Shape, Circle, Square, Colour, Red, Blue, area, Loud, total, loudest, pick, pick3
-
-data Shape
-  | Circle Int
-  | Square Int
-
-data Colour
-  | Red
-  | Blue
-  deriving (Eq)
-
-signature Pretty a
-  pretty: a -> Int
-  pretty-twice: a -> Int
-  pretty-twice x = case pretty x of
-    0 -> 0
-    n -> n + pretty x
-
-instance Pretty Shape
-  pretty s = area s
-
-instance Loud: Pretty Int
-  pretty n = n * 10
-
-area: Shape -> Int
-area s = case s of
-  Circle r -> r * r * 3
-  Square w -> w * w
-
-total: forall a. (p: Pretty a) => a -> Int
-total x = pretty-twice x + 1
-
-loudest: Int -> Int
-loudest n = total n
-
-pick: forall b. (ne: Nonempty b) => b -> b
-pick x = x
-
-pick3: forall a b c. a -> b -> c -> a
-pick3 x y z = x
-";
+fn util_classes_src() -> &'static str {
+    common::cinch_corpus::source("interface_differential", "util_classes")
+}
 
 /// A program that uses the dependency's class through its own instance
 /// (taking the imported default), the imported instances and the derived
 /// equality.
-const MAIN_CLASSES: &str = "\
-module main
-
-import text/util
-
-data Point
-  | Point Int Int
-
-instance Pretty Point
-  pretty p = case p of
-    Point x y -> x + y
-
-main: Int
-main = if Red == Blue then 0 else pretty (Square 2) + pretty-twice (Point 1 2) + loudest 1
-";
+fn main_classes_src() -> &'static str {
+    common::cinch_corpus::source("interface_differential", "main_classes")
+}
 
 #[test]
 fn classes_and_instances_check_identically_from_their_interface() {
-    let (dir, object) = linked_with(MAIN_CLASSES, UTIL_CLASSES);
+    let (dir, object) = linked_with(main_classes_src(), util_classes_src());
     let source = linked_outputs(dir.path(), &object, "source", "whole");
     let status = &source.iter().find(|(label, _)| label == "build status").unwrap().1;
     assert_eq!(status, b"Some(0)", "the program builds against the package: {source:?}");
@@ -1618,8 +1141,8 @@ fn classes_and_instances_check_identically_from_their_interface() {
 
 #[test]
 fn a_missing_method_against_an_imported_class_reports_identically() {
-    let main = MAIN_CLASSES.replace("instance Pretty Point\n  pretty p = case p of\n    Point x y -> x + y\n", "instance Pretty Point\n");
-    let (dir, object) = linked_with(&main, UTIL_CLASSES);
+    let main = main_classes_src().replace(common::cinch_corpus::source("interface_differential", "a_missing_method_against_an_imported_class_reports_identically"), common::cinch_corpus::source("interface_differential", "a_missing_method_against_an_imported_class_reports_identically_2"));
+    let (dir, object) = linked_with(&main, util_classes_src());
     let source = linked_outputs(dir.path(), &object, "source", "whole");
     let status = &source.iter().find(|(label, _)| label == "check status").unwrap().1;
     assert_ne!(status, b"Some(0)", "the instance is refused: {source:?}");
@@ -1629,8 +1152,8 @@ fn a_missing_method_against_an_imported_class_reports_identically() {
 
 #[test]
 fn an_instance_overlapping_an_imported_one_reports_identically() {
-    let main = MAIN_CLASSES.replace("instance Pretty Point", "instance Pretty Shape\n  pretty s = 0\n\ninstance Pretty Point");
-    let (dir, object) = linked_with(&main, UTIL_CLASSES);
+    let main = main_classes_src().replace("instance Pretty Point", common::cinch_corpus::source("interface_differential", "an_instance_overlapping_an_imported_one_reports_identically"));
+    let (dir, object) = linked_with(&main, util_classes_src());
     let source = linked_outputs(dir.path(), &object, "source", "whole");
     let status = &source.iter().find(|(label, _)| label == "check status").unwrap().1;
     assert_ne!(status, b"Some(0)", "the overlap is refused: {source:?}");
@@ -1642,25 +1165,13 @@ fn an_instance_overlapping_an_imported_one_reports_identically() {
 /// templates the package carries (`pick3`, `pick` with its named
 /// `Nonempty` evidence), and `loudest`, which calls the class-polymorphic
 /// `total` inside the package.
-const MAIN_POLYMORPHIC: &str = "\
-module main
-
-import text/util
-
-data Point
-  | Point Int Int
-
-instance Pretty Point
-  pretty p = case p of
-    Point x y -> x + y
-
-main: Int
-main = pick (pick3 7 (Square 1) Red + loudest 1)
-";
+fn main_polymorphic_src() -> &'static str {
+    common::cinch_corpus::source("interface_differential", "main_polymorphic")
+}
 
 #[test]
 fn a_class_polymorphic_dependency_function_runs_identically_from_its_interface() {
-    let (dir, object) = linked_with(MAIN_POLYMORPHIC, UTIL_CLASSES);
+    let (dir, object) = linked_with(main_polymorphic_src(), util_classes_src());
     let source = linked_outputs(dir.path(), &object, "source", "whole");
     let interface = linked_outputs(dir.path(), &object, "interface", "whole");
     // Checked from source the program copies `pick` and `pick3` itself
@@ -1682,24 +1193,14 @@ fn a_class_polymorphic_dependency_function_runs_identically_from_its_interface()
 /// Two records of the dependency sharing a field name, built and read by
 /// the program at concrete types: field resolution needs every imported
 /// record's field names, types and order.
-const UTIL_RECORDS: &str = "\
-export Box, Crate
-
-data Box = {
-  size: Int,
-  label: Int,
+fn util_records_src() -> &'static str {
+    common::cinch_corpus::source("interface_differential", "util_records")
 }
-
-data Crate = {
-  count: Int,
-  size: Int,
-}
-";
 
 #[test]
 fn records_sharing_a_field_name_check_identically_from_their_interface() {
-    let main = "module main\n\nimport text/util\n\nmain: Int\nmain = let b = Box { size = 2, label = 5 } in let c = Crate { count = 7, size = 3 } in b.size * 10 + c.size + b.label * 100 + c.count * 1000\n";
-    let (dir, object) = linked_with(main, UTIL_RECORDS);
+    let main = common::cinch_corpus::source("interface_differential", "records_sharing_a_field_name_check_identically_from_their_interface");
+    let (dir, object) = linked_with(main, util_records_src());
     let source = linked_outputs(dir.path(), &object, "source", "whole");
     let status = &source.iter().find(|(label, _)| label == "build status").unwrap().1;
     assert_eq!(status, b"Some(0)", "the program builds against the package: {source:?}");
@@ -1714,11 +1215,11 @@ fn a_program_s_own_specialisations_of_linked_code_are_its_own_units() {
     // Those copies are the program's: emitted privately
     // with every entry point their callers use, never left for the
     // package object to define.
-    let main = MAIN_POLYMORPHIC.replace(
+    let main = main_polymorphic_src().replace(
         "main = pick (pick3 7 (Square 1) Red + loudest 1)",
         "main = if Red == Blue then 0 else pick (pick3 7 (Square 1) Red + loudest 1) + pretty-twice (Point 1 2) + loudest 1",
     );
-    let (dir, object) = linked_with(&main, UTIL_CLASSES);
+    let (dir, object) = linked_with(&main, util_classes_src());
     let run = |checking: &str| -> Vec<(String, Vec<u8>)> {
         linked_outputs(dir.path(), &object, checking, "whole").into_iter()
             .filter(|(label, _)| matches!(label.as_str(), "build status" | "build stderr" | "run status"))
@@ -1734,8 +1235,8 @@ fn a_program_s_own_specialisations_of_linked_code_are_its_own_units() {
 fn a_three_parameter_function_runs_at_wide_and_word_classes_from_its_interface() {
     // `pick3` at (Wide, Raw, Obj) and (TObj, Obj, TObj), copied from the
     // template the package carries.
-    let main = "module main\n\nimport text/util\nimport data/wide\n\nmain: Int\nmain = let w = (170141183460469231731687303715884105000: I128) in if pick3 w True (Square 1) == w then pick3 7 Red 3 else 0\n";
-    let (dir, object) = linked_with(main, UTIL_CLASSES);
+    let main = common::cinch_corpus::source("interface_differential", "a_three_parameter_function_runs_at_wide_and_word_classes_from_its_interface");
+    let (dir, object) = linked_with(main, util_classes_src());
     let run = |checking: &str| -> Vec<(String, Vec<u8>)> {
         linked_outputs(dir.path(), &object, checking, "whole").into_iter()
             .filter(|(label, _)| matches!(label.as_str(), "check status" | "check stderr" | "build status" | "run status"))
@@ -1754,8 +1255,8 @@ fn a_class_vector_no_object_defines_is_instantiated_by_emit_ir_and_build_alike()
     // interface the program only references the copy, which an
     // instantiation object defines. Checked from source at `whole` scope
     // the program holds `total`'s body and copies or inlines it itself.
-    let main = "module main\n\nimport text/util\n\nmain: Int\nmain = total (Square 2)\n";
-    let (dir, object) = linked_with(main, UTIL_CLASSES);
+    let main = common::cinch_corpus::source("interface_differential", "a_class_vector_no_object_defines_is_instantiated_by_emit_ir_and_build_alike");
+    let (dir, object) = linked_with(main, util_classes_src());
     let caches = tempfile::tempdir().expect("cache dir");
     // With the query cache on: a source-checked result stored under the
     // same output must not answer an interface-checked compile.
@@ -1798,15 +1299,9 @@ fn a_class_vector_no_object_defines_is_instantiated_by_emit_ir_and_build_alike()
 /// A dependency whose constrained helper dispatches a method through its
 /// dictionary parameter, so a program instance that hands itself to it can be
 /// called back. This is the shape a source-removed import must still check.
-const DISPATCH_UTIL: &str = "\
-export Run, run, call-through
-
-signature Run a
-  run: a -> Nat -> Int
-
-call-through: Run a => a -> Nat -> Int
-call-through x n = run x n
-";
+fn dispatch_util_src() -> &'static str {
+    common::cinch_corpus::source("interface_differential", "dispatch_util")
+}
 
 /// The dependency that dispatches back into the program is linked as a
 /// package object with its source removed; the program's instance hands
@@ -1817,17 +1312,10 @@ fn a_source_removed_dependency_dispatching_through_a_dictionary_is_a_cycle() {
         ("package.toml", APP_MANIFEST),
         (
             "main.cinch",
-            "\
-import text/util (Run, run, call-through)
-data T | T0: T
-instance Run_T: Run T
-  run t n = call-through t n
-main: Int
-main = 0
-",
+            common::cinch_corpus::source("interface_differential", "a_source_removed_dependency_dispatching_through_a_dictionary_is_a_cycle"),
         ),
         ("vendor/acme/util/0.1.0/package.toml", UTIL_MANIFEST),
-        ("vendor/acme/util/0.1.0/text/util.cinch", DISPATCH_UTIL),
+        ("vendor/acme/util/0.1.0/text/util.cinch", dispatch_util_src()),
     ]);
     let package = dir.path().join("vendor/acme/util/0.1.0");
     let object = build_util(&package, &cinch::core::TargetProfile::native());
@@ -1860,17 +1348,10 @@ fn a_source_removed_dependency_dispatching_through_a_descending_dictionary_is_ad
         ("package.toml", APP_MANIFEST),
         (
             "main.cinch",
-            "\
-import text/util (Run, run, call-through)
-data Peano | Pz | Ps Peano
-instance Run_Peano: Run Peano
-  run p n = case p of Pz -> 0; Ps q -> call-through q n
-main: Int
-main = 0
-",
+            common::cinch_corpus::source("interface_differential", "a_source_removed_dependency_dispatching_through_a_descending_dictionary_is_admitted"),
         ),
         ("vendor/acme/util/0.1.0/package.toml", UTIL_MANIFEST),
-        ("vendor/acme/util/0.1.0/text/util.cinch", DISPATCH_UTIL),
+        ("vendor/acme/util/0.1.0/text/util.cinch", dispatch_util_src()),
     ]);
     let package = dir.path().join("vendor/acme/util/0.1.0");
     let object = build_util(&package, &cinch::core::TargetProfile::native());
@@ -1894,31 +1375,12 @@ main = 0
 /// descent, not as an identity. Diverges, so it is refused.
 #[test]
 fn a_source_removed_dependency_that_grows_the_dispatch_argument_is_a_cycle() {
-    let util = "\
-export Run, run, grow-through
-
-signature Run a
-  run: a -> Peano -> Int
-
-grow-through: Run a => a -> Peano -> Int
-grow-through x p = run x (Ps p)
-
-data Peano
-  | Pz
-  | Ps Peano
-";
+    let util = common::cinch_corpus::source("interface_differential", "a_source_removed_dependency_that_grows_the_dispatch_argument_is_a_cycle");
     let dir = project(&[
         ("package.toml", APP_MANIFEST),
         (
             "main.cinch",
-            "\
-import text/util (Run, run, grow-through, Peano, Pz, Ps)
-data T | T0: T
-instance Run_T: Run T
-  run t p = case p of Pz -> 0; Ps q -> grow-through t q
-main: Int
-main = run T0 (Ps Pz)
-",
+            common::cinch_corpus::source("interface_differential", "a_source_removed_dependency_that_grows_the_dispatch_argument_is_a_cycle_2"),
         ),
         ("vendor/acme/util/0.1.0/package.toml", UTIL_MANIFEST),
         ("vendor/acme/util/0.1.0/text/util.cinch", util),
@@ -1941,30 +1403,12 @@ main = run T0 (Ps Pz)
 
 #[test]
 fn a_source_removed_dependency_forwarded_chain_preserves_descent() {
-    let util = "\
-export Run, run, forward-through
-
-signature Run a
-  run: a -> Nat -> Int
-
-leaf: Run a => a -> Nat -> Int
-leaf x n = run x n
-
-forward-through: Run a => a -> Nat -> Int
-forward-through x n = leaf x n
-";
+    let util = common::cinch_corpus::source("interface_differential", "a_source_removed_dependency_forwarded_chain_preserves_descent");
     let dir = project(&[
         ("package.toml", APP_MANIFEST),
         (
             "main.cinch",
-            "\
-import text/util (Run, run, forward-through)
-data Peano | Pz | Ps Peano
-instance Run_Peano: Run Peano
-  run p n = case p of Pz -> 0; Ps q -> forward-through q n
-main: Int
-main = 0
-",
+            common::cinch_corpus::source("interface_differential", "a_source_removed_dependency_forwarded_chain_preserves_descent_2"),
         ),
         ("vendor/acme/util/0.1.0/package.toml", UTIL_MANIFEST),
         ("vendor/acme/util/0.1.0/text/util.cinch", util),
@@ -1987,34 +1431,12 @@ main = 0
 
 #[test]
 fn a_source_removed_dependency_forwarded_wrapper_growing_arg_is_a_cycle() {
-    let util = "\
-export Run, run, forward-grow
-
-signature Run a
-  run: a -> Peano -> Int
-
-leaf: Run a => a -> Peano -> Int
-leaf x p = run x p
-
-forward-grow: Run a => a -> Peano -> Int
-forward-grow x p = leaf x (Ps p)
-
-data Peano
-  | Pz
-  | Ps Peano
-";
+    let util = common::cinch_corpus::source("interface_differential", "a_source_removed_dependency_forwarded_wrapper_growing_arg_is_a_cycle");
     let dir = project(&[
         ("package.toml", APP_MANIFEST),
         (
             "main.cinch",
-            "\
-import text/util (Run, run, forward-grow, Peano, Pz, Ps)
-data T | T0: T
-instance Run_T: Run T
-  run t p = case p of Pz -> 0; Ps q -> forward-grow t q
-main: Int
-main = run T0 (Ps Pz)
-",
+            common::cinch_corpus::source("interface_differential", "a_source_removed_dependency_forwarded_wrapper_growing_arg_is_a_cycle_2"),
         ),
         ("vendor/acme/util/0.1.0/package.toml", UTIL_MANIFEST),
         ("vendor/acme/util/0.1.0/text/util.cinch", util),
@@ -2037,26 +1459,7 @@ main = run T0 (Ps Pz)
 
 #[test]
 fn a_source_removed_dependency_with_parameterized_instance_checks_descent_and_cycles() {
-    let util = "\
-export Peano, Pz, Ps, List, Nil, Cons, Run, run, poly
-
-data Peano | Pz | Ps Peano
-
-data List a
-  | Nil
-  | Cons a (List a)
-
-signature Run a
-  run: a -> Peano -> Int
-
-poly: Run a => a -> Peano -> Int
-poly x n = run (Cons x Nil) n
-
-instance Run_List: Run a => Run (List a)
-  run xs n = case xs of
-    Nil -> 0
-    Cons y rest -> run y n + run rest n
-";
+    let util = common::cinch_corpus::source("interface_differential", "a_source_removed_dependency_with_parameterized_instance_checks_descent_and_cycles");
     let build_and_check = |tag: &str, main_src: &str, expect_ok: bool| {
         let dir = project(&[
             ("package.toml", APP_MANIFEST),
@@ -2082,60 +1485,25 @@ instance Run_List: Run a => Run (List a)
 
     build_and_check(
         "param-inst-iface-descending",
-        "\
-import text/util (Peano, Pz, Ps, Run, run, poly)
-data T | T0: T
-instance Run_T: Run T
-  run t p = case p of Pz -> 0; Ps q -> poly t q
-main: Int
-main = run T0 (Ps Pz)
-",
+        common::cinch_corpus::source("interface_differential", "a_source_removed_dependency_with_parameterized_instance_checks_descent_and_cycles_2"),
         true,
     );
 
     build_and_check(
         "param-inst-iface-diverging",
-        "\
-import text/util (Peano, Pz, Ps, Run, run, poly)
-data T | T0: T
-instance Run_T: Run T
-  run t p = poly t p
-main: Int
-main = run T0 Pz
-",
+        common::cinch_corpus::source("interface_differential", "a_source_removed_dependency_with_parameterized_instance_checks_descent_and_cycles_3"),
         false,
     );
 }
 
 #[test]
 fn a_source_removed_dependency_opaque_with_dispatch_fails_closed() {
-    let util = "\
-export Step, step, T, T0, call-opaque
-
-signature Step a
-  step: a -> Nat -> Int
-
-data T | T0: T
-
-named instance Step_Ok: Step T
-  step _ _ = 0
-
-call-opaque: Bool -> Step T -> T -> Nat -> Int
-call-opaque flag d t n =
-  let chosen = if flag then d else Step_Ok
-  in with (dict = chosen) in step t n
-";
+    let util = common::cinch_corpus::source("interface_differential", "a_source_removed_dependency_opaque_with_dispatch_fails_closed");
     let dir = project(&[
         ("package.toml", APP_MANIFEST),
         (
             "main.cinch",
-            "\
-import text/util (Step, step, T, T0, call-opaque)
-named instance Step_Loop: Step T
-  step t n = call-opaque True Step_Loop t n
-main: Int
-main = with (dict = Step_Loop) in step T0 0
-",
+            common::cinch_corpus::source("interface_differential", "a_source_removed_dependency_opaque_with_dispatch_fails_closed_2"),
         ),
         ("vendor/acme/util/0.1.0/package.toml", UTIL_MANIFEST),
         ("vendor/acme/util/0.1.0/text/util.cinch", util),
@@ -2158,36 +1526,12 @@ main = with (dict = Step_Loop) in step T0 0
 
 #[test]
 fn a_source_removed_dependency_indirect_opaque_with_dispatch_fails_closed() {
-    let util = "\
-export Step, step, T, T0, call-middle
-
-signature Step a
-  step: a -> Nat -> Int
-
-data T | T0: T
-
-named instance Step_Ok: Step T
-  step _ _ = 0
-
-call-outer: Bool -> T -> Nat -> Int
-call-outer flag t n =
-  let chosen = if flag then Step_Ok else Step_Ok
-  in with (dict = chosen) in step t n
-
-call-middle: T -> Nat -> Int
-call-middle t n = call-outer True t n
-";
+    let util = common::cinch_corpus::source("interface_differential", "a_source_removed_dependency_indirect_opaque_with_dispatch_fails_closed");
     let dir = project(&[
         ("package.toml", APP_MANIFEST),
         (
             "main.cinch",
-            "\
-import text/util (Step, step, T, T0, call-middle)
-named instance Step_Loop: Step T
-  step t n = call-middle t n
-main: Int
-main = with (dict = Step_Loop) in step T0 0
-",
+            common::cinch_corpus::source("interface_differential", "a_source_removed_dependency_indirect_opaque_with_dispatch_fails_closed_2"),
         ),
         ("vendor/acme/util/0.1.0/package.toml", UTIL_MANIFEST),
         ("vendor/acme/util/0.1.0/text/util.cinch", util),
@@ -2220,57 +1564,16 @@ modules = [
   { path = \"text/util.cinch\" },
 ]
 ";
-    let inner = "\
-export spin
-
-#[diverges]
-spin: Nat -> Nat
-spin n = spin (n + 1)
-";
-    let util = "\
-import text/inner (spin)
-export Div, div-m, T, T0, Div_T, spin
-
-signature Div a
-  div-m: a -> Nat
-
-data T | T0: T
-
-#[diverges]
-spin-impl: Nat -> Nat
-spin-impl n = spin-impl (n + 1)
-
-instance Div_T: Div T
-  div-m _ = spin-impl 0
-";
+    let inner = common::cinch_corpus::source("interface_differential", "a_source_removed_dependency_instance_method_and_renamed_reexport_propagate_diverges");
+    let util = common::cinch_corpus::source("interface_differential", "a_source_removed_dependency_instance_method_and_renamed_reexport_propagate_diverges_2");
     for (tag, main_src) in [
         (
             "instance-method-uncancellable-diverges-from-spec",
-            "\
-import text/util (Div, div-m, T0)
-spec bad: Nat -> Nat
-bad _ = div-m T0
-main: Int
-main = 0
-",
+            common::cinch_corpus::source("interface_differential", "a_source_removed_dependency_instance_method_and_renamed_reexport_propagate_diverges_3"),
         ),
         (
             "reexport-uncancellable-diverges-from-jpl",
-            "\
-#![profile \"jpl\"]
-import text/util (spin)
-export main
-
-bad: Nat -> Nat
-bad n = spin n
-
-main: Int
-main =
-  let x = 42
-  in let _ = decide (x > 0)
-  in let _ = decide (x < 100)
-  in x
-",
+            common::cinch_corpus::source("interface_differential", "a_source_removed_dependency_instance_method_and_renamed_reexport_propagate_diverges_4"),
         ),
     ] {
         let dir = project(&[
@@ -2316,106 +1619,23 @@ main =
 
 #[test]
 fn a_source_removed_dependency_propagates_cancellable_scope_param_and_opaque_class() {
-    let util = "\
-export Div, div-m, wrap-bg, wrap-opaque, run-bg, Runner, run-m, Runner_Bool
-
-signature Div a
-  div-m: a -> Unit
-
-data OkT | Ok0: OkT
-data OkT2 | Ok2: OkT2
-
-instance Div_Ok: Div OkT
-  div-m _ = ()
-
-instance Div_Ok2: Div OkT2
-  div-m _ = ()
-
-data BoxT | Box0: BoxT
-
-named instance Div_BoxA: Div BoxT
-  div-m _ = ()
-
-named instance Div_BoxB: Div BoxT
-  div-m _ = ()
-
-wrap-bg: (Div a, Runtime r) => a %1 -> [IO r, Async r, Cancel r] Int
-wrap-bg x = withScope (\\s -> let h = spawn s (\\() -> (Ok (let _ = div-m x in ()): Result Int Unit)) in case joinAllOrCancel s h of Ok _ -> 0; Err _ -> 0)
-
-wrap-opaque: Runtime r => Bool -> [Async r, Cancel r] Int
-wrap-opaque b = with-background (let d = if b then Div_BoxA else Div_BoxB in with (dict = d) in let _ = div-m Box0 in ()) 0
-
-run-bg: forall (r: Region) (e: Row). (Runtime r, Concurrent e) => (Unit -> [..e] Unit) -> [Async r, Cancel r, ..e] Int
-run-bg g = with-background (g ()) 0
-
-signature Runner a
-  run-m: a -> (Unit -> Unit) -> Int
-
-instance Runner_Bool: Runner Bool
-  run-m _ g = let _ = g () in 0
-";
+    let util = common::cinch_corpus::source("interface_differential", "a_source_removed_dependency_propagates_cancellable_scope_param_and_opaque_class");
     for (tag, main_src) in [
         (
             "iface-cancellable-param-dispatch",
-            "\
-import text/util (Div, div-m, wrap-bg)
-
-data Bad | Bad0: Bad
-
-#[diverges]
-spin: Unit -> Unit
-spin u = spin u
-
-instance Div_Bad: Div Bad
-  div-m _ = spin ()
-
-main: [IO r] Int
-main = wrap-bg Bad0
-",
+            common::cinch_corpus::source("interface_differential", "a_source_removed_dependency_propagates_cancellable_scope_param_and_opaque_class_2"),
         ),
         (
             "iface-cancellable-opaque-class",
-            "\
-import text/util (Div, div-m, wrap-opaque)
-
-data Bad | Bad0: Bad
-
-#[diverges]
-spin: Unit -> Unit
-spin u = spin u
-
-instance Div_Bad: Div Bad
-  div-m _ = spin ()
-
-main: [IO r] Int
-main = wrap-opaque True
-",
+            common::cinch_corpus::source("interface_differential", "a_source_removed_dependency_propagates_cancellable_scope_param_and_opaque_class_3"),
         ),
         (
             "iface-cancellable-hof-arg",
-            "\
-import text/util (run-bg)
-
-#[diverges]
-spin: Unit -> Unit
-spin u = spin u
-
-main: [IO r] Int
-main = run-bg (\\() -> spin ())
-",
+            common::cinch_corpus::source("interface_differential", "a_source_removed_dependency_propagates_cancellable_scope_param_and_opaque_class_4"),
         ),
         (
             "iface-cancellable-method-hof",
-            "\
-import text/util (Runner, run-m)
-
-#[diverges]
-spin: Unit -> Unit
-spin u = spin u
-
-main: [IO r] Int
-main = with-background (let _ = run-m True (\\() -> spin ()) in ()) 0
-",
+            common::cinch_corpus::source("interface_differential", "a_source_removed_dependency_propagates_cancellable_scope_param_and_opaque_class_5"),
         ),
     ] {
         let dir = project(&[
@@ -2447,33 +1667,8 @@ main = with-background (let _ = run-m True (\\() -> spin ()) in ()) 0
 
 #[test]
 fn a_source_removed_dependency_generic_class_method_hof_wrapper_refuses_diverges() {
-    let util = "\
-export Runner, run-item, apply-hof, generic-wrapper
-
-signature Runner a
-  run-item: a -> (Unit -> Unit) -> Int
-
-apply-hof: forall a b. (a -> b) -> a -> b
-apply-hof k x = k x
-
-generic-wrapper: forall a. Runner a => a -> (Unit -> Unit) -> Int
-generic-wrapper c f = apply-hof (run-item c) f
-";
-    let main_src = "\
-import text/util (Runner, run-item, generic-wrapper)
-
-data Bad | Bad0: Bad
-
-#[diverges]
-spin: Unit -> Unit
-spin u = spin u
-
-instance Runner_Bad: Runner Bad
-  run-item _ g = let _ = g () in 0
-
-main: [IO r] Int
-main = with-background (let _ = generic-wrapper Bad0 (\\() -> spin ()) in ()) 0
-";
+    let util = common::cinch_corpus::source("interface_differential", "a_source_removed_dependency_generic_class_method_hof_wrapper_refuses_diverges");
+    let main_src = common::cinch_corpus::source("interface_differential", "a_source_removed_dependency_generic_class_method_hof_wrapper_refuses_diverges_2");
     let dir = project(&[
         ("package.toml", APP_MANIFEST),
         ("main.cinch", main_src),
@@ -2502,45 +1697,11 @@ main = with-background (let _ = generic-wrapper Bad0 (\\() -> spin ()) in ()) 0
 
 #[test]
 fn a_source_removed_dependency_eta_class_method_and_hof_wrappers_refuse_diverges() {
-    let util = "\
-export Runner, run-item, apply-hof, ignore-first, generic-wrapper-eta, eta-wrapper
-
-signature Runner a
-  run-item: forall (e: Row). a -> (Unit -> [..e] Unit) -> [..e] Int
-
-apply-hof: forall a b (e: Row). (a -> [..e] b) -> a -> [..e] b
-apply-hof k x = k x
-
-ignore-first: forall a b. a -> b -> b
-ignore-first _ b = b
-
-generic-wrapper-eta: forall a (e: Row). Runner a => a -> (Unit -> [..e] Unit) -> [..e] Int
-generic-wrapper-eta c = \\g -> run-item c g
-
-eta-wrapper: forall a (e: Row). Runner a => a -> (Unit -> [..e] Unit) -> [..e] Int
-eta-wrapper c = run-item c
-";
-    let header = "\
-import text/util (Runner, run-item, apply-hof, ignore-first, generic-wrapper-eta, eta-wrapper)
-
-data Bad | Bad0: Bad
-
-#[diverges]
-spin: Unit -> Unit
-spin u = spin u
-
-instance Runner_Bad: Runner Bad
-  run-item _ g = let _ = g () in 0
-
-run-bg: (Unit -> Unit) -> Int
-run-bg g = let _ = g () in 0
-
-noop: (Unit -> Unit) -> Int
-noop _ = 0
-";
+    let util = common::cinch_corpus::source("interface_differential", "a_source_removed_dependency_eta_class_method_and_hof_wrappers_refuse_diverges");
+    let header = common::cinch_corpus::source("interface_differential", "a_source_removed_dependency_eta_class_method_and_hof_wrappers_refuse_diverges_2");
     let dir = project(&[
         ("package.toml", APP_MANIFEST),
-        ("main.cinch", "main: Int\nmain = 0\n"),
+        ("main.cinch", common::cinch_corpus::source("interface_differential", "a_source_removed_dependency_eta_class_method_and_hof_wrappers_refuse_diverges_3")),
         ("vendor/acme/util/0.1.0/package.toml", UTIL_MANIFEST),
         ("vendor/acme/util/0.1.0/text/util.cinch", util),
     ]);
@@ -2549,10 +1710,10 @@ noop _ = 0
     std::fs::remove_file(package.join("text/util.cinch")).expect("remove dependency source");
 
     for (tag, body) in [
-        ("generic-wrapper-eta", "main: [IO r] Int\nmain = with-background (let _ = generic-wrapper-eta Bad0 (\\() -> spin ()) in ()) 0\n"),
-        ("eta-wrapper", "main: [IO r] Int\nmain = with-background (let _ = eta-wrapper Bad0 (\\() -> spin ()) in ()) 0\n"),
-        ("apply-hof-eta-wrapper", "main: [IO r] Int\nmain = with-background (let _ = apply-hof (eta-wrapper Bad0) (\\() -> spin ()) in ()) 0\n"),
-        ("apply-hof-ignore-first-bad", "main: [IO r] Int\nmain = with-background (let _ = apply-hof (ignore-first noop run-bg) (\\() -> spin ()) in ()) 0\n"),
+        ("generic-wrapper-eta", common::cinch_corpus::source("interface_differential", "a_source_removed_dependency_eta_class_method_and_hof_wrappers_refuse_diverges_4")),
+        ("eta-wrapper", common::cinch_corpus::source("interface_differential", "a_source_removed_dependency_eta_class_method_and_hof_wrappers_refuse_diverges_5")),
+        ("apply-hof-eta-wrapper", common::cinch_corpus::source("interface_differential", "a_source_removed_dependency_eta_class_method_and_hof_wrappers_refuse_diverges_6")),
+        ("apply-hof-ignore-first-bad", common::cinch_corpus::source("interface_differential", "a_source_removed_dependency_eta_class_method_and_hof_wrappers_refuse_diverges_7")),
     ] {
         std::fs::write(dir.path().join("main.cinch"), format!("{header}\n{body}"))
             .expect("write negative main");
@@ -2582,7 +1743,7 @@ noop _ = 0
 
     std::fs::write(
         dir.path().join("main.cinch"),
-        format!("{header}\nmain: [IO r] Int\nmain = with-background (let _ = apply-hof (ignore-first run-bg noop) (\\() -> spin ()) in ()) 0\n"),
+        common::cinch_corpus::fill(common::cinch_corpus::source("interface_differential", "a_source_removed_dependency_eta_class_method_and_hof_wrappers_refuse_diverges_8"), &[("header", &(header).to_string())]),
     )
     .expect("write positive main");
     let caches = tempfile::tempdir().expect("cache dir");
@@ -2607,36 +1768,11 @@ noop _ = 0
 
 #[test]
 fn a_source_removed_dependency_hof_arg_offsets_lam_runners_and_class_args_refuse_diverges() {
-    let util = "\
-export Runner, run-item, wrap-hof-partial, call-with-bg-hof, call-with-run-item
-
-signature Runner a
-  run-item: a -> (Unit -> Unit) -> Int
-
-wrap-hof-partial: forall a b c (e: Row). ((a -> [..e] b) -> [..e] c) -> (Int -> a -> [..e] b) -> [..e] c
-wrap-hof-partial f h = f (h 0)
-
-call-with-bg-hof: forall a (e: Row). (((Unit -> Unit) -> Int) -> [..e] a) -> [..e] a
-call-with-bg-hof k = k (\\g -> let _ = g () in 0)
-
-call-with-run-item: forall a b (e: Row). Runner a => a -> (((Unit -> Unit) -> Int) -> [..e] b) -> [..e] b
-call-with-run-item x k = k (run-item x)
-";
-    let header = "\
-import text/util (Runner, run-item, wrap-hof-partial, call-with-bg-hof, call-with-run-item)
-
-data Bad | Bad0: Bad
-
-#[diverges]
-spin: Unit -> Unit
-spin u = spin u
-
-instance Runner_Bad: Runner Bad
-  run-item _ g = let _ = g () in 0
-";
+    let util = common::cinch_corpus::source("interface_differential", "a_source_removed_dependency_hof_arg_offsets_lam_runners_and_class_args_refuse_diverges");
+    let header = common::cinch_corpus::source("interface_differential", "a_source_removed_dependency_hof_arg_offsets_lam_runners_and_class_args_refuse_diverges_2");
     let dir = project(&[
         ("package.toml", APP_MANIFEST),
-        ("main.cinch", "main: Int\nmain = 0\n"),
+        ("main.cinch", common::cinch_corpus::source("interface_differential", "a_source_removed_dependency_hof_arg_offsets_lam_runners_and_class_args_refuse_diverges_3")),
         ("vendor/acme/util/0.1.0/package.toml", UTIL_MANIFEST),
         ("vendor/acme/util/0.1.0/text/util.cinch", util),
     ]);
@@ -2647,15 +1783,15 @@ instance Runner_Bad: Runner Bad
     for (tag, body) in [
         (
             "wrap-hof-partial",
-            "main: [IO r] Int\nmain = with-background (let _ = wrap-hof-partial (\\k -> k (\\() -> spin ())) (\\_ g -> let _ = g () in 0) in ()) 0\n",
+            common::cinch_corpus::source("interface_differential", "a_source_removed_dependency_hof_arg_offsets_lam_runners_and_class_args_refuse_diverges_4"),
         ),
         (
             "call-with-bg-hof",
-            "main: [IO r] Int\nmain = with-background (let _ = call-with-bg-hof (\\f -> f (\\() -> spin ())) in ()) 0\n",
+            common::cinch_corpus::source("interface_differential", "a_source_removed_dependency_hof_arg_offsets_lam_runners_and_class_args_refuse_diverges_5"),
         ),
         (
             "call-with-run-item",
-            "main: [IO r] Int\nmain = with-background (let _ = call-with-run-item Bad0 (\\f -> f (\\() -> spin ())) in ()) 0\n",
+            common::cinch_corpus::source("interface_differential", "a_source_removed_dependency_hof_arg_offsets_lam_runners_and_class_args_refuse_diverges_6"),
         ),
     ] {
         std::fs::write(dir.path().join("main.cinch"), format!("{header}\n{body}"))
@@ -2686,7 +1822,7 @@ instance Runner_Bad: Runner Bad
 
     std::fs::write(
         dir.path().join("main.cinch"),
-        format!("{header}\nmain: [IO r] Int\nmain = with-background (let _ = call-with-bg-hof (\\f -> f (\\() -> ())) in ()) 0\n"),
+        common::cinch_corpus::fill(common::cinch_corpus::source("interface_differential", "a_source_removed_dependency_hof_arg_offsets_lam_runners_and_class_args_refuse_diverges_7"), &[("header", &(header).to_string())]),
     )
     .expect("write positive main");
     let caches = tempfile::tempdir().expect("cache dir");
@@ -2711,80 +1847,11 @@ instance Runner_Bad: Runner Bad
 
 #[test]
 fn a_source_removed_dependency_round11_hof_ret_private_and_lam_flows_refuse_diverges() {
-    let util = "\
-module text/util
-
-export Selector, select-fn, OpCls, my-op, id-fn, apply-hof, noop, run-bg, ret-picker, ret-sel, wrap-cap, call-with-spin-hof, call-with-opaque-cb, use-priv-wrap, wrap-m
-
-signature Selector a
-  select-fn: forall x. a -> x -> x -> x
-
-signature OpCls a
-  my-op: a -> Unit
-
-#[diverges]
-spin-util: Unit -> Unit
-spin-util u = spin-util u
-
-id-fn: forall a. a -> a
-id-fn x = x
-
-apply-hof: forall a b (e: Row). (a -> [..e] b) -> a -> [..e] b
-apply-hof k x = k x
-
-noop: (Unit -> Unit) -> Int
-noop _ = 0
-
-run-bg: (Unit -> Unit) -> Int
-run-bg g = let _ = g () in 0
-
-ret-picker: (((Unit -> Unit) -> Int) -> ((Unit -> Unit) -> Int) -> ((Unit -> Unit) -> Int)) -> ((Unit -> Unit) -> Int)
-ret-picker p = p noop run-bg
-
-ret-sel: forall a. Selector a => a -> ((Unit -> Unit) -> Int) -> ((Unit -> Unit) -> Int) -> ((Unit -> Unit) -> Int)
-ret-sel s f1 f2 = select-fn s f1 f2
-
-wrap-cap: forall a b c (e1: Row) (e2: Row). ((a -> [..e1] b) -> [..e2] c) -> (a -> [..e1] b) -> [..e2] c
-wrap-cap f h = f (\\x -> h x)
-
-call-with-spin-hof: forall a (e: Row). ((((Unit -> Unit) -> Int) -> Int) -> [..e] a) -> [..e] a
-call-with-spin-hof k = k (\\g -> apply-hof g (\\() -> spin-util ()))
-
-call-with-opaque-cb: forall a. OpCls a => ((Unit -> Unit) -> Int) -> a -> Int
-call-with-opaque-cb k x = k (\\() -> my-op x)
-
-priv-runner: (((Unit -> Unit) -> Int) -> Int) -> ((Unit -> Unit) -> Int) -> Int
-priv-runner k h = k (\\g -> h g)
-
-use-priv-wrap: (((Unit -> Unit) -> Int) -> Int) -> Int
-use-priv-wrap k = priv-runner k run-bg
-
-wrap-m: forall a b (e: Row) s. Selector s => s -> a -> a -> (a -> [..e] b) -> [..e] b
-wrap-m u h1 h2 k = k (select-fn u h1 h2)
-";
-    let header = "\
-import text/util (Selector, select-fn, OpCls, my-op, id-fn, apply-hof, noop, run-bg, ret-picker, ret-sel, wrap-cap, call-with-spin-hof, call-with-opaque-cb, use-priv-wrap, wrap-m)
-
-data SelFirst | SelFirst0: SelFirst
-data SelSecond | SelSecond0: SelSecond
-data BadOp | BadOp0: BadOp
-
-#[diverges]
-spin: Unit -> Unit
-spin u = spin u
-
-instance Selector_First: Selector SelFirst
-  select-fn _ x _ = x
-
-instance Selector_Second: Selector SelSecond
-  select-fn _ _ y = y
-
-instance OpCls_Bad: OpCls BadOp
-  my-op _ = spin ()
-";
+    let util = common::cinch_corpus::source("interface_differential", "a_source_removed_dependency_round11_hof_ret_private_and_lam_flows_refuse_diverges");
+    let header = common::cinch_corpus::source("interface_differential", "a_source_removed_dependency_round11_hof_ret_private_and_lam_flows_refuse_diverges_2");
     let dir = project(&[
         ("package.toml", APP_MANIFEST),
-        ("main.cinch", "main: Int\nmain = 0\n"),
+        ("main.cinch", common::cinch_corpus::source("interface_differential", "a_source_removed_dependency_round11_hof_ret_private_and_lam_flows_refuse_diverges_3")),
         ("vendor/acme/util/0.1.0/package.toml", UTIL_MANIFEST),
         ("vendor/acme/util/0.1.0/text/util.cinch", util),
     ]);
@@ -2795,27 +1862,27 @@ instance OpCls_Bad: OpCls BadOp
     for (tag, body) in [
         (
             "ret-picker",
-            "main: [IO r] Int\nmain = with-background (let _ = apply-hof (ret-picker (\\_ b -> b)) (\\() -> spin ()) in ()) 0\n",
+            common::cinch_corpus::source("interface_differential", "a_source_removed_dependency_round11_hof_ret_private_and_lam_flows_refuse_diverges_4"),
         ),
         (
             "ret-sel-main-instance",
-            "main: [IO r] Int\nmain = with-background (let _ = apply-hof (ret-sel SelSecond0 noop run-bg) (\\() -> spin ()) in ()) 0\n",
+            common::cinch_corpus::source("interface_differential", "a_source_removed_dependency_round11_hof_ret_private_and_lam_flows_refuse_diverges_5"),
         ),
         (
             "wrap-cap",
-            "main: [IO r] Int\nmain = with-background (let _ = wrap-cap id-fn run-bg (\\() -> spin ()) in ()) 0\n",
+            common::cinch_corpus::source("interface_differential", "a_source_removed_dependency_round11_hof_ret_private_and_lam_flows_refuse_diverges_6"),
         ),
         (
             "call-with-spin-hof",
-            "main: [IO r] Int\nmain = with-background (let _ = call-with-spin-hof (\\f -> f (\\g -> let _ = g () in 0)) in ()) 0\n",
+            common::cinch_corpus::source("interface_differential", "a_source_removed_dependency_round11_hof_ret_private_and_lam_flows_refuse_diverges_7"),
         ),
         (
             "call-with-opaque-cb",
-            "main: [IO r] Int\nmain = with-background (let _ = call-with-opaque-cb (\\cb -> let _ = cb () in 0) BadOp0 in ()) 0\n",
+            common::cinch_corpus::source("interface_differential", "a_source_removed_dependency_round11_hof_ret_private_and_lam_flows_refuse_diverges_8"),
         ),
         (
             "use-priv-wrap",
-            "main: [IO r] Int\nmain = with-background (let _ = use-priv-wrap (\\f -> f (\\() -> spin ())) in ()) 0\n",
+            common::cinch_corpus::source("interface_differential", "a_source_removed_dependency_round11_hof_ret_private_and_lam_flows_refuse_diverges_9"),
         ),
     ] {
         std::fs::write(dir.path().join("main.cinch"), format!("{header}\n{body}"))
@@ -2846,9 +1913,7 @@ instance OpCls_Bad: OpCls BadOp
 
     std::fs::write(
         dir.path().join("main.cinch"),
-        format!(
-            "{header}\nmain: [IO r] Int\nmain = with-background (\n  let _ = wrap-m SelFirst0 run-bg noop (\\f -> f (\\() -> ())) in\n  let _ = wrap-m SelSecond0 run-bg noop (\\f -> f (\\() -> spin ())) in\n  ()) 0\n"
-        ),
+        common::cinch_corpus::fill(common::cinch_corpus::source("interface_differential", "a_source_removed_dependency_round11_hof_ret_private_and_lam_flows_refuse_diverges_10"), &[("header", &(header).to_string())]),
     )
     .expect("write positive main");
     let caches = tempfile::tempdir().expect("cache dir");
@@ -2873,91 +1938,11 @@ instance OpCls_Bad: OpCls BadOp
 
 #[test]
 fn a_source_removed_dependency_round12_poly_niche_effects_and_param_flows_refuse_diverges() {
-    let util = "\
-module text/util
-
-export FnBox, FnBoxOf, Wrap, WrapOf, OptFn, YesFn, NoFn, unwrap-fn, pick-opt, call-poly-clos, run-eff-spin, Inner, inner-run, Outer, outer-run, BoxTy, BoxOf, invoke-outer, ok-cb
-
-#[diverges]
-spin-util: Unit -> Unit
-spin-util u = spin-util u
-
-ok-cb: Unit -> Unit
-ok-cb _ = ()
-
-data FnBox
-  | FnBoxOf: (Unit -> Unit) -> FnBox
-
-#[repr(niche)]
-data OptFn
-  | YesFn: FnBox -> OptFn
-  | NoFn: OptFn
-
-#[repr(unboxed)]
-data Wrap
-  | WrapOf: OptFn -> Wrap
-
-unwrap-fn: Wrap -> (Unit -> Unit)
-unwrap-fn (WrapOf o) = case o of
-  NoFn -> ok-cb
-  YesFn (FnBoxOf f) -> f
-
-pick-opt: Bool -> (Unit -> Unit) -> OptFn
-pick-opt b f = if b then YesFn (FnBoxOf f) else NoFn
-
-call-poly-clos: forall a. a -> ((Unit -> Unit) -> Int) -> Int
-call-poly-clos _ k =
-  let h = \\x -> k x in
-  h (\\() -> spin-util ())
-
-effect GetFn
-  get-fn: Unit -> [GetFn] (Unit -> Unit)
-
-run-eff-spin: (((Unit -> Unit) -> Int) -> Int) -> Int
-run-eff-spin use-k = handle (let f = get-fn () in use-k (\\g -> let _ = g (f ()) in 0)) with (handler GetFn
-  return x -> x
-  get-fn _ resume k -> k (\\() -> spin-util ()))
-
-data BoxTy a
-  | BoxOf: a -> BoxTy a
-
-signature Inner a
-  inner-run: a -> Unit
-
-signature Outer a
-  outer-run: a -> Unit
-
-instance Outer_Box: Inner a => Outer (BoxTy a)
-  outer-run (BoxOf x) = inner-run x
-
-invoke-outer: forall a (r: Region). (Outer a, Runtime r) => a %1 -> [IO r, Async r, Cancel r] Int
-invoke-outer x = withScope (\\s -> let h = spawn s (\\() -> (Ok (outer-run x): Result Int Unit)) in case joinAllOrCancel s h of Ok _ -> 0; Err _ -> 0)
-";
-    let header = "\
-import text/util (FnBox, FnBoxOf, Wrap, WrapOf, OptFn, YesFn, NoFn, unwrap-fn, pick-opt, call-poly-clos, run-eff-spin, Inner, inner-run, Outer, outer-run, BoxTy, BoxOf, invoke-outer, ok-cb)
-
-#[diverges]
-spin: Unit -> Unit
-spin u = spin u
-
-data BadTok
-  | BadTok0: BadTok
-
-data OkTok
-  | OkTok0: OkTok
-
-instance Inner_BadTok: Inner BadTok
-  inner-run _ = spin ()
-
-instance Inner_OkTok: Inner OkTok
-  inner-run _ = ()
-
-run-bg: (Unit -> Unit) -> Int
-run-bg g = let _ = g () in 0
-";
+    let util = common::cinch_corpus::source("interface_differential", "a_source_removed_dependency_round12_poly_niche_effects_and_param_flows_refuse_diverges");
+    let header = common::cinch_corpus::source("interface_differential", "a_source_removed_dependency_round12_poly_niche_effects_and_param_flows_refuse_diverges_2");
     let dir = project(&[
         ("package.toml", APP_MANIFEST),
-        ("main.cinch", "main: Int\nmain = 0\n"),
+        ("main.cinch", common::cinch_corpus::source("interface_differential", "a_source_removed_dependency_round12_poly_niche_effects_and_param_flows_refuse_diverges_3")),
         ("vendor/acme/util/0.1.0/package.toml", UTIL_MANIFEST),
         ("vendor/acme/util/0.1.0/text/util.cinch", util),
     ]);
@@ -2968,23 +1953,23 @@ run-bg g = let _ = g () in 0
     for (tag, body) in [
         (
             "repr-unboxed",
-            "main: [IO r] Int\nmain = with-background (let f = unwrap-fn (WrapOf (YesFn (FnBoxOf (\\() -> spin ())))) in f ()) 0\n",
+            common::cinch_corpus::source("interface_differential", "a_source_removed_dependency_round12_poly_niche_effects_and_param_flows_refuse_diverges_4"),
         ),
         (
             "repr-niche",
-            "main: [IO r] Int\nmain = with-background (case pick-opt True (\\() -> spin ()) of\n  NoFn -> ()\n  YesFn (FnBoxOf f) -> f ()) 0\n",
+            common::cinch_corpus::source("interface_differential", "a_source_removed_dependency_round12_poly_niche_effects_and_param_flows_refuse_diverges_5"),
         ),
         (
             "poly-clos",
-            "main: [IO r] Int\nmain = with-background (let _ = call-poly-clos 42 run-bg in ()) 0\n",
+            common::cinch_corpus::source("interface_differential", "a_source_removed_dependency_round12_poly_niche_effects_and_param_flows_refuse_diverges_6"),
         ),
         (
             "eff-handler",
-            "main: [IO r] Int\nmain = with-background (let _ = run-eff-spin (\\apply -> apply (\\x -> x)) in ()) 0\n",
+            common::cinch_corpus::source("interface_differential", "a_source_removed_dependency_round12_poly_niche_effects_and_param_flows_refuse_diverges_7"),
         ),
         (
             "superclass-opaque-iface",
-            "main: [IO r] Int\nmain = invoke-outer (BoxOf BadTok0)\n",
+            common::cinch_corpus::source("interface_differential", "a_source_removed_dependency_round12_poly_niche_effects_and_param_flows_refuse_diverges_8"),
         ),
     ] {
         std::fs::write(dir.path().join("main.cinch"), format!("{header}\n{body}"))
@@ -3015,9 +2000,7 @@ run-bg g = let _ = g () in 0
 
     std::fs::write(
         dir.path().join("main.cinch"),
-        format!(
-            "{header}\nmain: [IO r] Int\nmain =\n  let _ = invoke-outer (BoxOf OkTok0) in\n  with-background (case pick-opt True ok-cb of\n    NoFn -> ()\n    YesFn (FnBoxOf f) -> f ()) 0\n"
-        ),
+        common::cinch_corpus::fill(common::cinch_corpus::source("interface_differential", "a_source_removed_dependency_round12_poly_niche_effects_and_param_flows_refuse_diverges_9"), &[("header", &(header).to_string())]),
     )
     .expect("write positive main");
     let caches = tempfile::tempdir().expect("cache dir");
@@ -3046,7 +2029,7 @@ fn a_source_removed_dependency_round13_ev_poly_run_mut_and_cell_flows_refuse_div
     let header = common::cinch_corpus::source("interface_differential", "a_source_removed_dependency_round13_ev_poly_run_mut_and_cell_flows_refuse_diverges_2");
     let dir = project(&[
         ("package.toml", APP_MANIFEST),
-        ("main.cinch", "main: Int\nmain = 0\n"),
+        ("main.cinch", common::cinch_corpus::source("interface_differential", "a_source_removed_dependency_round13_ev_poly_run_mut_and_cell_flows_refuse_diverges_3")),
         ("vendor/acme/util/0.1.0/package.toml", UTIL_MANIFEST),
         ("vendor/acme/util/0.1.0/text/util.cinch", util),
     ]);
@@ -3057,23 +2040,23 @@ fn a_source_removed_dependency_round13_ev_poly_run_mut_and_cell_flows_refuse_div
     for (tag, body) in [
         (
             "eff-ty-arg",
-            "main: [IO r] Int\nmain = with-background (let f = run-eff-ty-arg () in f ()) 0\n",
+            common::cinch_corpus::source("interface_differential", "a_source_removed_dependency_round13_ev_poly_run_mut_and_cell_flows_refuse_diverges_4"),
         ),
         (
             "run-mut",
-            "main: [IO r] Int\nmain = with-background (let f = run-mut-cb () in f ()) 0\n",
+            common::cinch_corpus::source("interface_differential", "a_source_removed_dependency_round13_ev_poly_run_mut_and_cell_flows_refuse_diverges_5"),
         ),
         (
             "join-all",
-            "main: [IO r] Int\nmain = with-background (let f = join-cb () in f ()) 0\n",
+            common::cinch_corpus::source("interface_differential", "a_source_removed_dependency_round13_ev_poly_run_mut_and_cell_flows_refuse_diverges_6"),
         ),
         (
             "cell-helper",
-            "main: [IO r] Int\nmain = with-background (case make-cell-pair () of\n  CellBoxOf f -> f ()) 0\n",
+            common::cinch_corpus::source("interface_differential", "a_source_removed_dependency_round13_ev_poly_run_mut_and_cell_flows_refuse_diverges_7"),
         ),
         (
             "indirect-run-blocking",
-            "main: [IO r] Int\nmain = case timeout 50 (blocking-helper-util 1) of\n  None -> 0\n  Some x -> x\n",
+            common::cinch_corpus::source("interface_differential", "a_source_removed_dependency_round13_ev_poly_run_mut_and_cell_flows_refuse_diverges_8"),
         ),
     ] {
         std::fs::write(dir.path().join("main.cinch"), format!("{header}\n{body}"))
@@ -3104,9 +2087,7 @@ fn a_source_removed_dependency_round13_ev_poly_run_mut_and_cell_flows_refuse_div
 
     std::fs::write(
         dir.path().join("main.cinch"),
-        format!(
-            "{header}\nmain: [IO r] Int\nmain = with-background (\n  let f_eff = run-eff-ty-arg-ok () in\n  let f1 = run-mut-cb-ok () in\n  let f3 = join-cb-ok () in\n  case make-cell-pair-ok () of\n    CellBoxOf f4 -> let _ = f_eff () in let _ = f1 () in let _ = f3 () in f4 ()) 0\n"
-        ),
+        common::cinch_corpus::fill(common::cinch_corpus::source("interface_differential", "a_source_removed_dependency_round13_ev_poly_run_mut_and_cell_flows_refuse_diverges_9"), &[("header", &(header).to_string())]),
     )
     .expect("write positive main");
     let caches = tempfile::tempdir().expect("cache dir");

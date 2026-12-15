@@ -1,9 +1,11 @@
-schema = 2
-name = "acme/dep-world"
-version = "0.1.0"
-meta_plugins = []
+meta helper-tag: Int
+meta helper-tag = 42
 
-[[modules]]
-path = "plugin.cinch"
-name = "plugin"
-exposed = true
+meta rule emit-world-artifact = do
+  m <- world/meta/modules
+  guard (m.path == module-path "app")
+  insert (compiler/Artifact { rel_path = "manifests/world.txt", content = string-to-bytes "world-ok", format = "text", span = m.span })
+
+export entry-unused
+entry-unused: Int
+entry-unused = 0

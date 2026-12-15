@@ -1,0 +1,3 @@
+{{UTIL}}
+flip-flip: (b: Bool) -> (not (not b)) == b
+flip-flip b = not-not b

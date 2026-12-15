@@ -1,0 +1,9 @@
+
+countA: Int -> Nat -> Nat
+countA n acc = if n == 0 then acc else countB (n - 1) (acc + 1)
+
+countB: Int -> Nat -> Nat
+countB n acc = if n == 0 then acc else countA (n - 1) (acc + 2)
+
+main: Int
+main = if countA 3000000 0 == 4500000 then 0 else 1

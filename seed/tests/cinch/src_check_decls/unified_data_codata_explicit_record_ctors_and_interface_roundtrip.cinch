@@ -1,0 +1,23 @@
+export Span, MkSpan, Marker, Empty, Counter, NonZero, MkNonZero, make-span, span-len, step-counter
+data Span = MkSpan { start: Int, end: Int }
+data Marker = {}
+data Empty
+codata Counter = { count: Int, next: Int -> Counter }
+data NonZero = MkNonZero { val: Int, nz: (val > 0) }
+
+make-span: Int -> Int -> Span
+make-span a b = MkSpan { start = a, end = b }
+
+span-len: Span -> Int
+span-len s =
+  let MkSpan { start, end } = s
+  in end - start + s.start - s.start
+
+mk-marker: Unit -> Marker
+mk-marker _ = Marker {}
+
+step-counter: Counter -> Int -> Int
+step-counter c k = (c.next k).count
+
+main: Int
+main = span-len (MkSpan { start = 2, end = 10 })

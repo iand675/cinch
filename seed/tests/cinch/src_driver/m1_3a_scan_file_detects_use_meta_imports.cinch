@@ -1,0 +1,4 @@
+use meta security/taint as taint
+import data/list
+main: Int
+main = 0

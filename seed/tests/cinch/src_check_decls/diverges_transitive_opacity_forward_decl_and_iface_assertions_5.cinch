@@ -1,0 +1,3 @@
+{{base_defs}}
+main: Int
+main = 0

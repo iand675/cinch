@@ -1,0 +1,38 @@
+import category/foldable
+import category/traversable
+same: List Int -> List Int -> Bool
+same a b = case a of
+  Nil -> case b of
+    Nil -> True
+    Cons y ys -> False
+  Cons x xs -> case b of
+    Nil -> False
+    Cons y ys -> if x == y then same xs ys else False
+not-two: Int -> Option Int
+not-two x = if x == 2 then None else Some x
+bump: Int -> Option Int
+bump x = Some (x + 10)
+check-a: Int
+check-a =
+  let xs = Cons (1: Int) (Cons 2 (Cons 3 Nil)) in
+  case (traverse not-two xs: Option (List Int)) of
+    None -> 0
+    Some vs -> 1
+check-b: Int
+check-b = case (traverse not-two (Cons (1: Int) Nil): Option (List Int)) of
+  None -> 2
+  Some vs -> if same vs (Cons 1 Nil) then 0 else 2
+check-c: Int
+check-c =
+  let xs = Cons (1: Int) (Cons 2 (Cons 3 Nil)) in
+  case (traverse bump xs: Option (List Int)) of
+    None -> 4
+    Some vs -> if same vs (Cons 11 (Cons 12 (Cons 13 Nil))) then 0 else 4
+check-d: Int
+check-d =
+  let xs = Cons (1: Int) (Cons 2 (Cons 3 Nil)) in
+  case (traverse (\v -> Some v) xs: Option (List Int)) of
+    None -> 8
+    Some vs -> if same vs xs then 0 else 8
+main: Int
+main = check-a + check-b + check-c + check-d

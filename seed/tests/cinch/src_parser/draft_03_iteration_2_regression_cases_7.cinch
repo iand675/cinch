@@ -1,0 +1,2 @@
+top = 0
+module m { #![inline]; #![no-alloc]; f = 1 }

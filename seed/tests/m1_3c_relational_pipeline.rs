@@ -112,13 +112,7 @@ fn m1_3c_step3_demand_zero_unread_euler_dom_tree_and_lru_eviction() {
     assert!(!unread.machine_transitions);
 
     // 2. Program with NO Step 3 Core / elab-info consumers must leave `meta/core-exprs` and `meta/elab-info` empty (`0` rows).
-    let plain_src = "\
-module Main
-  addOne: Int -> Int
-  addOne x = x + 1
-  main: Int
-  main = addOne 41
-";
+    let plain_src = common::cinch_corpus::source("m1_3c_relational_pipeline", "m1_3c_step3_demand_zero_unread_euler_dom_tree_and_lru_eviction");
     let (_prog, _ifaces, plain_rep) = check_sources_full_report(plain_src, "Main.cinch")
         .expect("plain program check_sources_full_report");
     assert!(
@@ -149,27 +143,7 @@ module Main
     .unwrap();
     std::fs::write(
         demand_dir.join("Main.cinch"),
-        "\
-#[materialize]
-meta lint touch-elab = do
-  e <- meta/elab-info
-  guard (map-option type-expr-text e.expected_ty == Some \"never\")
-  warn-at (1, 1) \"W-ELAB-NEVER\" \"never\"
-
-check-flag: Int -> Bool
-check-flag _ = True
-
-branchy: Int -> Int
-branchy x = if check-flag x then x else 0
-
-meta lint verify-dom = do
-  d <- meta/core-dominates { fn = 'Main/branchy }
-  guard (d.dom_block == d.block)
-  warn-at (1, 1) \"W-DOM-SEEN\" \"euler dom seen\"
-
-main: Int
-main = branchy 5
-",
+        common::cinch_corpus::source("m1_3c_relational_pipeline", "m1_3c_step3_demand_zero_unread_euler_dom_tree_and_lru_eviction_2"),
     )
     .unwrap();
     let out = cinch_cmd(&demand_dir)
@@ -260,11 +234,7 @@ fn m1_3c_parameterized_meta_ifds_taint_field_sensitive_barrier_and_sarif_code_fl
     .unwrap();
     std::fs::write(
         dir.join("dep_pkg/Relay.cinch"),
-        "\
-export relay
-relay: a -> a
-relay x = x
-",
+        common::cinch_corpus::source("m1_3c_relational_pipeline", "m1_3c_parameterized_meta_ifds_taint_field_sensitive_barrier_and_sarif_code_flows_2"),
     )
     .unwrap();
     let dep_obj = dir.join("dep_pkg/dep.o");
@@ -298,90 +268,7 @@ relay x = x
     .unwrap();
     std::fs::write(
         dir.join("app_pkg/App.cinch"),
-        "\
-import meta/compiler (diag)
-
-data BoxPair a b | BoxPair a b
-
-read-secret: Int -> Int
-read-secret x = x
-
-exec-sql: Int -> Int
-exec-sql x = x
-
-exec-cmd: Int -> Int
-exec-cmd x = x
-
-is-safe: Int -> Bool
-is-safe _ = True
-
-clean-helper: Int -> Int
-clean-helper n = n
-
--- Field-sensitive: tainted secret enters field_0, sibling clean literal enters field_1!
-leak-field0: Int -> Int
-leak-field0 seed =
-  let s = read-secret seed in
-  let p = BoxPair s 99 in
-  case p of
-    BoxPair bad good -> exec-sql bad
-
--- Sibling clean field_1 must NOT trigger false positive!
-safe-field1: Int -> Int
-safe-field1 seed =
-  let s = read-secret seed in
-  let p = BoxPair s 99 in
-  case p of
-    BoxPair bad good -> exec-sql good
-
--- Guarded by BarrierGuard (`is-safe`) dominating the sink call!
-guarded-flow: Int -> Int
-guarded-flow seed =
-  let s = read-secret seed in
-  if is-safe s then exec-sql s else 0
-
--- Parameterized meta/taint instances (isolated by alias!)
-data TaintCfg = TaintCfg { source: String, sink: String, barrier: String }
-
-use meta meta/taint (TaintCfg { source = \"read-secret\", sink = \"exec-sql\", barrier = \"is-safe\" }) as sql_taint
-use meta meta/taint (TaintCfg { source = \"read-secret\", sink = \"exec-cmd\", barrier = \"is-safe\" }) as cmd_taint
-
--- User-defined parameterized `meta` module stamped twice under isolated aliases via `named instance`
-signature TagCfg
-  tag: String
-
-named instance tag_sql: TagCfg
-  tag = \"sql\"
-
-named instance tag_cmd: TagCfg
-  tag = \"cmd\"
-
-module ParamTag (cfg: TagCfg)
-  meta table Tagged = { tag: String }
-  meta rule emit-tag = do
-    m <- meta/modules
-    insert (Tagged { tag = cfg.tag })
-
-use meta ParamTag (tag_sql) as pt_sql
-use meta ParamTag (tag_cmd) as pt_cmd
-
-meta lint check-sql-taint = do
-  hit <- sql_taint/HasFlow
-  wit <- shortest-witness sql_taint/HasFlow hit
-  insert compiler/Diagnostic (
-    diag/path wit (diag/warn \"W-TAINT-SQL\" hit.sink_span (sym-name hit.sink_fn))
-  )
-
-meta lint check-cmd-taint = do
-  hit <- cmd_taint/HasFlow
-  wit <- shortest-witness cmd_taint/HasFlow hit
-  insert compiler/Diagnostic (
-    diag/path wit (diag/warn \"W-TAINT-CMD\" hit.sink_span (sym-name hit.sink_fn))
-  )
-
-main: Int
-main = leak-field0 1 + safe-field1 2 + guarded-flow 3 + clean-helper 4
-",
+        common::cinch_corpus::source("m1_3c_relational_pipeline", "m1_3c_parameterized_meta_ifds_taint_field_sensitive_barrier_and_sarif_code_flows_3"),
     )
     .unwrap();
 
@@ -491,14 +378,7 @@ fn m1_3c_discr_tree_rewrite_rule_proof_obligation_and_signature_laws() {
     );
 
     // 2. Unchecked `#[rewrite]` on non-proof binding fails with `E-REWRITE-UNVERIFIED`.
-    let bad_rw = "\
-module Main
-  addZero: Int -> Int
-  #[rewrite]
-  addZero x = x
-  main: Int
-  main = addZero 1
-";
+    let bad_rw = common::cinch_corpus::source("m1_3c_relational_pipeline", "m1_3c_discr_tree_rewrite_rule_proof_obligation_and_signature_laws");
     let err_rw = check_sources(bad_rw, "Main.cinch").expect_err("unchecked #[rewrite] must fail");
     assert!(
         err_rw.to_string().contains("E-REWRITE-UNVERIFIED"),
@@ -517,20 +397,7 @@ module Main
     .unwrap();
     std::fs::write(
         dir.join("Main.cinch"),
-        "\
-meta rule emit-valid-ob = do
-  m <- meta/modules
-  insert (compiler/ProofObligation {
-    target = 'Main/main,
-    name = \"ob_nat_refl\",
-    prop = quote-type { Eq 1 1 },
-    tactic = \"decide\",
-    span = m.span
-  })
-
-main: Int
-main = 0
-",
+        common::cinch_corpus::source("m1_3c_relational_pipeline", "m1_3c_discr_tree_rewrite_rule_proof_obligation_and_signature_laws_2"),
     )
     .unwrap();
     let ok_ob = cinch_cmd(&dir).args(["check", "Main.cinch"]).output().unwrap();
@@ -542,20 +409,7 @@ main = 0
 
     std::fs::write(
         dir.join("Main.cinch"),
-        "\
-meta rule emit-bad-ob = do
-  m <- meta/modules
-  insert (compiler/ProofObligation {
-    target = 'Main/main,
-    name = \"ob_false\",
-    prop = quote-type { Eq 1 2 },
-    tactic = \"decide\",
-    span = m.span
-  })
-
-main: Int
-main = 0
-",
+        common::cinch_corpus::source("m1_3c_relational_pipeline", "m1_3c_discr_tree_rewrite_rule_proof_obligation_and_signature_laws_3"),
     )
     .unwrap();
     let fail_ob = cinch_cmd(&dir).args(["check", "Main.cinch"]).output().unwrap();
@@ -578,60 +432,7 @@ fn m1_3c_lean_machine_invariant_liveness_refines_critical_and_guard_mutation_tes
     let dir = scratch_dir("lean_machine");
     std::fs::write(
         dir.join("Main.cinch"),
-        "\
-module Main
-  data Option a | None | Some a
-  data Step | S0 | S1 | S2 | S3
-
-  data Counter = { val: Step }
-
-  inc: Counter -> Option Counter
-  inc s = case s.val of
-    S0 -> Some (Counter { val = S1 })
-    S1 -> Some (Counter { val = S2 })
-    S2 -> Some (Counter { val = S3 })
-    S3 -> None
-
-  reset: Counter -> Counter
-  reset _ = Counter { val = S0 }
-
-  machine CounterM
-    state = Counter
-    init = Counter { val = S0 }
-    max_states = 16
-    actions = [inc, reset]
-    fair = [inc]
-
-  #[invariant(CounterM)]
-  valBounded: Counter -> Bool
-  valBounded s = case s.val of
-    S0 -> True
-    S1 -> True
-    S2 -> True
-    S3 -> True
-
-  #[liveness(CounterM)]
-  alwaysResettable: Counter -> Bool
-  alwaysResettable s = case s.val of
-    S0 -> True
-    S1 -> True
-    S2 -> True
-    S3 -> True
-
-  #[refines(CounterM)]
-  viewCounter: Counter -> Counter
-  viewCounter s = s
-
-  #[critical]
-  machine TinyCapped
-    state = Counter
-    init = Counter { val = S0 }
-    max_states = 2
-    actions = [inc]
-
-  main: Int
-  main = 0
-",
+        common::cinch_corpus::source("m1_3c_relational_pipeline", "m1_3c_lean_machine_invariant_liveness_refines_critical_and_guard_mutation_test"),
     )
     .unwrap();
     let err = cinch::driver::run_meta_tests_for_file(&dir.join("Main.cinch"), None)
@@ -684,26 +485,7 @@ fn m1_3c_open_data_package_and_world_cross_package_native_link_and_meta_count_wi
     .unwrap();
     std::fs::write(
         dir.join("app_pkg/vendor/open-dep/Dep.cinch"),
-        "\
-open data Tag (scope = package) | TagA
-extend Tag | TagB
-
-open data Event (scope = world) | DepClick Int
-
-tag-to-int: Tag -> Int
-tag-to-int t = case t of
-  TagA -> 10
-  TagB -> 20
-
-pkg-count: Fin (meta-count Tag) -> Int
-pkg-count _ = 2
-
-export Tag, TagA, TagB, Event, DepClick, handle-event, tag-to-int, pkg-count
-handle-event: Event -> Int
-handle-event ev = case ev of
-  DepClick n -> n
-  _ -> 77
-",
+        common::cinch_corpus::source("m1_3c_relational_pipeline", "m1_3c_open_data_package_and_world_cross_package_native_link_and_meta_count_witness"),
     )
     .unwrap();
 
@@ -750,21 +532,7 @@ handle-event ev = case ev of
     .unwrap();
     std::fs::write(
         dir.join("app_pkg/App.cinch"),
-        "\
-import Dep
-
-extend Event | AppKey Int
-
-main: Int
-main =
-  let a = handle-event (DepClick 10) in
-  let b = handle-event (AppKey 9) in
-  case a of
-    10 -> case b of
-      77 -> 0
-      _ -> 1
-    _ -> 2
-",
+        common::cinch_corpus::source("m1_3c_relational_pipeline", "m1_3c_open_data_package_and_world_cross_package_native_link_and_meta_count_witness_2"),
     )
     .unwrap();
 
@@ -806,13 +574,7 @@ main =
 
     // 3. Negative checks:
     //    (a) `extend` on closed `data` -> `E-OPEN-NOT-OPEN`
-    let closed_ext = "\
-module Main
-  data Closed | C1
-  extend Closed | C2
-  main: Int
-  main = 0
-";
+    let closed_ext = common::cinch_corpus::source("m1_3c_relational_pipeline", "m1_3c_open_data_package_and_world_cross_package_native_link_and_meta_count_witness_3");
     let err_not_open = check_sources(closed_ext, "Main.cinch").unwrap_err().to_string();
     assert!(
         err_not_open.contains("E-OPEN-NOT-OPEN"),
@@ -820,13 +582,7 @@ module Main
     );
 
     //    (b) duplicate constructor across `open data` / `extend` -> `E-META-CONFLICT`
-    let dup_ext = "\
-module Main
-  open data Ext (scope = package) | DupA
-  extend Ext | DupA
-  main: Int
-  main = 0
-";
+    let dup_ext = common::cinch_corpus::source("m1_3c_relational_pipeline", "m1_3c_open_data_package_and_world_cross_package_native_link_and_meta_count_witness_4");
     let err_dup = check_sources(dup_ext, "Main.cinch").unwrap_err().to_string();
     assert!(
         err_dup.contains("E-META-CONFLICT"),
@@ -834,14 +590,7 @@ module Main
     );
 
     //    (c) `meta-count` over `world` open data used in library/package-level signature -> `E-META-WORLD-IN-PACKAGE`
-    let world_in_pkg = "\
-module Main
-  open data Ev (scope = world) | Ping
-  badCount: Fin (meta-count Ev) -> Int
-  badCount _ = 0
-  main: Int
-  main = 0
-";
+    let world_in_pkg = common::cinch_corpus::source("m1_3c_relational_pipeline", "m1_3c_open_data_package_and_world_cross_package_native_link_and_meta_count_witness_5");
     let mut pkg_scx = cinch::driver::StagingCx::default();
     pkg_scx.is_root_target = false;
     let err_world_pkg = cinch::driver::check_sources_with(world_in_pkg, "Main.cinch", &mut pkg_scx)
@@ -861,13 +610,7 @@ fn m1_3c_verified_suggest_edit_lsp_code_action_and_cinch_fix() {
     let _ = draft03_base_dir();
 
     // 1. Direct `verify_suggested_edit` rejects ill-typed / broken edits and accepts valid ones.
-    let valid_src = "\
-module Main
-  helper: Int -> Int
-  helper x = x
-  main: Int
-  main = helper 1
-";
+    let valid_src = common::cinch_corpus::source("m1_3c_relational_pipeline", "m1_3c_verified_suggest_edit_lsp_code_action_and_cinch_fix");
     let ok_edit = SuggestEdit {
         module: Some("Main".into()),
         span: Span::new(5, 17),
@@ -902,34 +645,7 @@ module Main
         ),
     )
     .unwrap();
-    let src_with_valid_fix = "\
-import meta/compiler (diag)
-infixl 1 |>
-(|>): a -> (a -> b) -> b
-(|>) x f = f x
-
-infix 4 ==
-(==): a -> a -> Bool
-(==) _ _ = True
-
-old-fn: Int -> Int
-old-fn x = x
-
-new-fn: Int -> Int
-new-fn x = x
-
-meta lint suggest-new = do
-  f <- meta/functions { name = \"old-fn\" }
-  c <- meta/calls
-  guard (c.callee == f.symbol)
-  insert compiler/Diagnostic (
-    diag/warn \"W-USE-NEW\" c.span \"use new-fn\"
-      |> diag/fix c.span \"new-fn\" \"replace old-fn call\"
-  )
-
-main: Int
-main = old-fn 1
-";
+    let src_with_valid_fix = common::cinch_corpus::source("m1_3c_relational_pipeline", "m1_3c_verified_suggest_edit_lsp_code_action_and_cinch_fix_2");
     std::fs::write(dir.join("Main.cinch"), src_with_valid_fix).unwrap();
 
     // LSP `textDocument/codeAction` must return the verified `quickfix` WorkspaceEdit!
@@ -1032,57 +748,7 @@ fn m1_3c_guard_mutation_auto_finite_payload_and_kernel_wiring() {
     .unwrap();
 
     // 1. Positive GuardMutation + non-empty `auto-Finite` payload ADT + single-source kernel wiring.
-    let valid_src = "\
-module Main
-  data Option a | None | Some a
-  data Role | Admin | Guest
-  data Cmd | Noop | Set Bool Role
-  data State = { guarded: Bool, bad: Bool, cmd: Cmd }
-
-  not-b: Bool -> Bool
-  not-b b = if b then False else True
-
-  apply-kernel: State -> State
-  apply-kernel s =
-    if s.guarded
-    then State { guarded = True, bad = False, cmd = Set True Admin }
-    else State { guarded = True, bad = True, cmd = Noop }
-
-  step: State -> Option State
-  step s = Some (apply-kernel s)
-
-  machine SafeM
-    state = State
-    init = State { guarded = True, bad = False, cmd = Noop }
-    max_states = 32
-    actions = [step]
-
-  #[invariant(SafeM)]
-  notBad: State -> Bool
-  notBad s = not-b s.bad
-
-  meta rule emit-guard-test = do
-    f <- meta/functions { name = \"apply-kernel\" }
-    insert (compiler/Test {
-      name = \"guard_check\",
-      fn_symbol = f.symbol,
-      kind = 'GuardMutation,
-      tags = [],
-      timeout_ms = None,
-      span = f.span
-    })
-
-  meta lint check-kernel-wiring = do
-    act <- meta/machine-actions { machine = 'Main/SafeM }
-    let fn_sym = act.kernel_fn
-    c <- meta/calls { caller = fn_sym }
-    guard (c.callee == 'Main/apply-kernel)
-    st <- meta/core-stores { fn = 'Main/apply-kernel }
-    pure ()
-
-  main: Int
-  main = 0
-";
+    let valid_src = common::cinch_corpus::source("m1_3c_relational_pipeline", "m1_3c_guard_mutation_auto_finite_payload_and_kernel_wiring");
     std::fs::write(dir.join("Main.cinch"), valid_src).unwrap();
     cinch::driver::run_meta_tests_for_file(&dir.join("Main.cinch"), None)
         .expect("real GuardMutation + finite payload ADT + kernel wiring must PASS");
@@ -1100,36 +766,7 @@ module Main
     // 3. Single-source kernel wiring lint catches an unwired action (an action
     //    that bypasses the kernel): it emits a diagnostic when `step` has no
     //    call to `apply-kernel` in `meta/calls`, and passes when wired.
-    let wiring_check_src = "\
-module Main
-  data Option a | None | Some a
-  data State = { ok: Bool }
-  apply-kernel: State -> State
-  apply-kernel s = State { ok = s.ok }
-  step: State -> Option State
-  step s = Some s
-  machine SafeM
-    state = State
-    init = State { ok = True }
-    max_states = 8
-    actions = [step]
-  meta lint enforce-kernel = do
-    m <- meta/machines { symbol = 'Main/SafeM }
-    act <- meta/machine-actions { machine = m.symbol }
-    guard (none? (meta/calls { caller = act.kernel_fn, callee = 'Main/apply-kernel }))
-    insert (compiler/Diagnostic {
-      severity = 'Error,
-      code = \"E-KERNEL-BYPASS\",
-      span = m.span,
-      message = \"machine action bypasses kernel\",
-      notes = [],
-      code_flow = [],
-      suggest_edit = None,
-      target = None
-    })
-  main: Int
-  main = 0
-";
+    let wiring_check_src = common::cinch_corpus::source("m1_3c_relational_pipeline", "m1_3c_guard_mutation_auto_finite_payload_and_kernel_wiring_2");
     let unwired_err = check_sources(wiring_check_src, "Main.cinch")
         .expect_err("machine action bypassing kernel must fail E-KERNEL-BYPASS");
     assert!(
@@ -1148,74 +785,7 @@ fn m1_3c_rewrite_scheme_lowering_effects_and_cross_module_simp() {
 
     // 1. Direct Scheme -> Core lowering: unconditional `#[rewrite]`, conditional `%0` guard with exact arg match (`x` vs `y`),
     //    `signature` law harvesting via Step-2 `compiler/RewriteRule`, and cross-module polymorphic `by simp`.
-    let opt_src = "\
-module Lib
-  export slow-u, fast-u, slow-g, fast-g, is-ok, poly-id, poly-id-simp, FastSig
-  data Switch | On | Off
-  fast-u: Int -> Int
-  #[noinline]
-  fast-u x = if x == 0 then 1 else x
-  is-ok: Int -> Bool
-  #[noinline]
-  is-ok x = if x == 0 then False else True
-  switch-of: Int -> Switch
-  #[noinline]
-  switch-of x = if x == 0 then On else Off
-  pick-same: Switch -> Int -> Int
-  pick-same _ y = y
-  proof pick-same-id: (s: Switch) -> (y: Int) -> pick-same s y == y
-  pick-same-id _ _ = by simp
-  slow-u: Int -> Int
-  #[noinline]
-  slow-u x = pick-same (switch-of x) (fast-u x)
-  pick-ok: Bool -> Int -> Int
-  pick-ok True y = y
-  pick-ok False _ = 0
-  fast-g: Int -> Int
-  #[noinline]
-  fast-g x = if x == 0 then 1 else x
-  slow-g: Int -> Int
-  #[noinline]
-  slow-g x = pick-ok (is-ok x) (fast-g x)
-  #[rewrite]
-  proof rw-u: (x: Int) -> slow-u x == fast-u x
-  rw-u _ = by simp
-  #[rewrite]
-  proof rw-g: (x: Int) -> (h: is-ok x == True) %0 -> slow-g x == fast-g x
-  rw-g _ h = by simp [h]
-
-  signature FastSig a
-    slow-sig: a -> a
-    fast-sig: a -> a
-    law sig-opt: forall (x: a). slow-sig x == fast-sig x
-
-  poly-id: forall a. a -> a
-  poly-id x = x
-
-  #[simplify]
-  proof poly-id-simp: forall a. (x: a) -> poly-id x == x
-  poly-id-simp _ = refl
-
-module Main
-  import Lib
-  use-uncond: Int -> Int
-  use-uncond x = slow-u x
-
-  use-guard-match: Int -> Int
-  use-guard-match x = if is-ok x then slow-g x else 0
-
-  use-guard-mismatch: Int -> Int -> Int
-  use-guard-mismatch x y = if is-ok y then slow-g x else 0
-
-  use-guard-else: Int -> Int
-  use-guard-else x = if is-ok x then 0 else slow-g x
-
-  proof cross-simp-ok: forall a. (x: a) -> poly-id x == x
-  cross-simp-ok x = by simp
-
-  main: Int
-  main = use-uncond 1 + use-guard-match 2 + use-guard-mismatch 3 4 + use-guard-else 5
-";
+    let opt_src = common::cinch_corpus::source("m1_3c_relational_pipeline", "m1_3c_rewrite_scheme_lowering_effects_and_cross_module_simp");
     let (prog, _ifaces, _rep) = check_sources_full_report(opt_src, "Main.cinch")
         .expect("direct Scheme -> Core rewrite + cross-module polymorphic by simp must succeed");
     // A `signature` law is an axiom of the signature, not a kernel-checked per-instance
@@ -1272,32 +842,7 @@ module Main
     .unwrap();
     std::fs::write(
         dir.join("Main.cinch"),
-        "\
-slow-fn: Int -> Int
-slow-fn x = fast-fn x
-fast-fn: Int -> Int
-fast-fn x = x
-proof fast-refl: (x: Int) -> fast-fn x == fast-fn x
-fast-refl _ = refl
-meta rule bad-rw = do
-  l <- meta/lemmas { symbol = 'Main/fast-refl }
-  p <- option-to-list l.lhs
-  t <- option-to-list l.rhs
-  insert (compiler/RewriteRule {
-    name = 'unproved,
-    lemma = 'Main/no-such-lemma,
-    lhs = p,
-    rhs = t,
-    side_conditions = [],
-    direction = 'Forward,
-    cost_delta = -1,
-    target = None,
-    consumers = 'OptimizerOnly,
-    span = l.span
-  })
-main: Int
-main = slow-fn 1
-",
+        common::cinch_corpus::source("m1_3c_relational_pipeline", "m1_3c_rewrite_scheme_lowering_effects_and_cross_module_simp_2"),
     )
     .unwrap();
     let unv_out = cinch_cmd(&dir).args(["check", "Main.cinch"]).output().unwrap();
@@ -1313,26 +858,7 @@ main = slow-fn 1
 #[test]
 fn m1_3c_per_core_expr_id_spans() {
     let _ = draft03_base_dir();
-    let src = "\
-module Main
-  helper: Int -> Int
-  helper x = x
-
-  compute: Int -> Int
-  compute a =
-    let u = helper a in
-    let v = helper u in
-    v
-
-  meta lint check-spans = do
-    e0 <- meta/core-call-args { fn = 'Main/compute }
-    e1 <- meta/core-exprs { fn = 'Main/compute }
-    warn-at e0.span \"W-SPAN-CALL\" \"call\"
-    warn-at e1.span \"W-SPAN-EXPR\" \"expr\"
-
-  main: Int
-  main = compute 1
-";
+    let src = common::cinch_corpus::source("m1_3c_relational_pipeline", "m1_3c_per_core_expr_id_spans");
     let (_prog, _ifaces, rep) = check_sources_full_report(src, "Main.cinch")
         .expect("check multi-line compute with meta/core-call-args");
     let exprs = rep
@@ -1376,15 +902,7 @@ fn m1_3c_bug1_world_open_data_heap_stack_static_trmc() {
     .unwrap();
     std::fs::write(
         dir.join("app_pkg/vendor/w-dep/WDep.cinch"),
-        "\
-export Ev, DepNull, DepVal, handle-ev
-open data Ev (scope = world) | DepNull | DepVal Int
-handle-ev: Ev -> Int
-handle-ev e = case e of
-  DepNull -> 1
-  DepVal n -> n
-  _ -> 9
-",
+        common::cinch_corpus::source("m1_3c_relational_pipeline", "m1_3c_bug1_world_open_data_heap_stack_static_trmc"),
     )
     .unwrap();
 
@@ -1415,34 +933,7 @@ handle-ev e = case e of
     .unwrap();
     std::fs::write(
         dir.join("app_pkg/WApp.cinch"),
-        "\
-import WDep
-extend Ev | AppPair Int Ev
-data Count | Z | S Count
-
-mk-chain: Count -> Ev
-mk-chain Z = DepNull
-mk-chain (S k) = AppPair 3 (mk-chain k)
-
-sum-ev: Ev -> Int
-sum-ev e = case e of
-  DepNull -> 0
-  DepVal n -> n
-  AppPair n rest -> n
-
-main: Int
-main =
-  let s0 = handle-ev DepNull in
-  let s1 = handle-ev (DepVal 5) in
-  let ch = mk-chain (S Z) in
-  case s0 of
-    1 -> case s1 of
-      5 -> case sum-ev ch of
-        3 -> 0
-        _ -> 1
-      _ -> 2
-    _ -> 3
-",
+        common::cinch_corpus::source("m1_3c_relational_pipeline", "m1_3c_bug1_world_open_data_heap_stack_static_trmc_2"),
     )
     .unwrap();
 
@@ -1487,10 +978,7 @@ fn m1_3c_bug2_package_open_data_ownership_tags_and_cpk() {
     .unwrap();
     std::fs::write(
         dir.join("pkg_a/vendor/pkg_b/PkgB.cinch"),
-        "\
-export PkgTag, PTagA
-open data PkgTag (scope = package) | PTagA
-",
+        common::cinch_corpus::source("m1_3c_relational_pipeline", "m1_3c_bug2_package_open_data_ownership_tags_and_cpk"),
     )
     .unwrap();
 
@@ -1528,12 +1016,7 @@ open data PkgTag (scope = package) | PTagA
     .unwrap();
     std::fs::write(
         dir.join("pkg_a/PkgA.cinch"),
-        "\
-import PkgB
-extend PkgTag | PTagB
-main: Int
-main = 0
-",
+        common::cinch_corpus::source("m1_3c_relational_pipeline", "m1_3c_bug2_package_open_data_ownership_tags_and_cpk_2"),
     )
     .unwrap();
     let cross_err = cinch_cmd(&dir.join("pkg_a")).args(["check", "PkgA.cinch"]).output().unwrap();
@@ -1560,42 +1043,17 @@ main = 0
     .unwrap();
     std::fs::write(
         dir.join("multi/ModA.cinch"),
-        "export MTag, T0\nopen data MTag (scope = package) | T0\n",
+        common::cinch_corpus::source("m1_3c_relational_pipeline", "m1_3c_bug2_package_open_data_ownership_tags_and_cpk_3"),
     )
     .unwrap();
     std::fs::write(
         dir.join("multi/ModB.cinch"),
-        "import ModA\nexport T1\nextend MTag | T1\n",
+        common::cinch_corpus::source("m1_3c_relational_pipeline", "m1_3c_bug2_package_open_data_ownership_tags_and_cpk_4"),
     )
     .unwrap();
     std::fs::write(
         dir.join("multi/ModC.cinch"),
-        "\
-import ModA
-import ModB
-export T2, score, main
-infixl 6 +
-(+): Int -> Int -> Int
-(+) x _ = x
-extend MTag | T2
-score: MTag -> Int
-score t = case t of
-  T0 -> 10
-  T1 -> 20
-  T2 -> 30
-main: Int
-main =
-  let a = score T0 in
-  let b = score T1 in
-  let c = score T2 in
-  case a of
-    10 -> case b of
-      20 -> case c of
-        30 -> 0
-        _ -> 1
-      _ -> 2
-    _ -> 3
-",
+        common::cinch_corpus::source("m1_3c_relational_pipeline", "m1_3c_bug2_package_open_data_ownership_tags_and_cpk_5"),
     )
     .unwrap();
     let multi_bin = dir.join("multi/multi_bin");
@@ -1637,28 +1095,7 @@ fn m1_3c_bug3_meta_count_and_meta_witness_world_and_package() {
     .unwrap();
     std::fs::write(
         dir.join("root_pkg/Main.cinch"),
-        "\
-open data Route (scope = world) | R1 | R2 | R3
-
-meta table RouteTbl = { path: String }
-fact RouteTbl { path = \"/a\" }
-fact RouteTbl { path = \"/b\" }
-
-proof route-cnt: meta-count Route == 3
-route-cnt = refl
-
-proof tbl-cnt: meta-count RouteTbl == 2
-tbl-cnt = refl
-
-proof wit-a: meta-witness RouteTbl \"/a\"
-wit-a = by decide
-
-use-route-fin: Fin (meta-count Route) -> Int
-use-route-fin _ = 0
-
-main: Int
-main = 0
-",
+        common::cinch_corpus::source("m1_3c_relational_pipeline", "m1_3c_bug3_meta_count_and_meta_witness_world_and_package_2"),
     )
     .unwrap();
     let ok_mc = cinch_cmd(&dir.join("root_pkg")).args(["check", "Main.cinch"]).output().unwrap();
@@ -1680,7 +1117,7 @@ main = 0
     .unwrap();
     std::fs::write(
         dir.join("lib_mid/vendor/pkg_lib/PkgLib.cinch"),
-        "export WorldEv, W0\nopen data WorldEv (scope = world) | W0\n",
+        common::cinch_corpus::source("m1_3c_relational_pipeline", "m1_3c_bug3_meta_count_and_meta_witness_world_and_package_3"),
     )
     .unwrap();
     std::fs::write(
@@ -1690,12 +1127,7 @@ main = 0
     .unwrap();
     std::fs::write(
         dir.join("lib_mid/PkgMid.cinch"),
-        "\
-import PkgLib
-export bad-mid
-bad-mid: Fin (meta-count WorldEv) -> Int
-bad-mid _ = 0
-",
+        common::cinch_corpus::source("m1_3c_relational_pipeline", "m1_3c_bug3_meta_count_and_meta_witness_world_and_package_4"),
     )
     .unwrap();
     let mid_obj = dir.join("lib_mid/pkg_mid.o");
@@ -1726,87 +1158,7 @@ fn m1_3c_bug4_ifds_field_sensitivity_summary_sarif_and_multifile_fix() {
     .unwrap();
     std::fs::write(
         dir.join("AppFields.cinch"),
-        "\
-module AppFields
-  import data/string (String)
-  import meta/compiler (diag)
-  data Pair = { a: String, b: String }
-  data Box a | BoxVal a
-  data TaintCfg = TaintCfg { source: String, sink: String, barrier: String }
-
-  tainted-src: Unit -> String
-  tainted-src _ = \"taint\"
-
-  clean-src: Unit -> String
-  clean-src _ = \"clean\"
-
-  sql-sink: String -> Unit
-  sql-sink _ = ()
-
-  never-safe: String -> Bool
-  never-safe _ = False
-
-  id-wrap: String -> Pair
-  id-wrap s = Pair { a = \"ok\", b = s }
-
-  mk-pair-a: String -> Pair
-  mk-pair-a s = Pair { a = s, b = \"ok\" }
-
-  get-a: Pair -> String
-  get-a p = p.a
-
-  get-b: Pair -> String
-  get-b p = p.b
-
-  intra-proj-a: Unit -> Unit
-  intra-proj-a _ =
-    let p = Pair { a = tainted-src (), b = clean-src () } in
-    sql-sink p.a
-
-  intra-proj-b: Unit -> Unit
-  intra-proj-b _ =
-    let p = Pair { a = tainted-src (), b = clean-src () } in
-    sql-sink p.b
-
-  intra-case-a: Unit -> Unit
-  intra-case-a _ =
-    let b = BoxVal (tainted-src ()) in
-    case b of
-      BoxVal s -> sql-sink s
-
-  inter-proj-a: Unit -> Unit
-  inter-proj-a _ =
-    let p = mk-pair-a (tainted-src ()) in
-    sql-sink (get-a p)
-
-  inter-proj-b: Unit -> Unit
-  inter-proj-b _ =
-    let p = mk-pair-a (tainted-src ()) in
-    sql-sink (get-b p)
-
-  inter-case-a: Unit -> Unit
-  inter-case-a _ =
-    let b = BoxVal (tainted-src ()) in
-    let extract = (\\x -> case x of BoxVal v -> v) in
-    sql-sink (extract b)
-
-  inter-disjoint: Unit -> Unit
-  inter-disjoint _ =
-    let p = id-wrap (tainted-src ()) in
-    sql-sink p.a
-
-  use meta meta/taint (TaintCfg { source = \"tainted-src\", sink = \"sql-sink\", barrier = \"never-safe\" }) as sqli_taint
-
-  meta lint report-sqli = do
-    hit <- sqli_taint/HasFlow
-    wit <- shortest-witness sqli_taint/HasFlow hit
-    insert compiler/Diagnostic (
-      diag/path wit (diag/warn \"W-SQLI\" hit.sink_span (sym-name hit.sink_fn))
-    )
-
-  main: Int
-  main = 0
-",
+        common::cinch_corpus::source("m1_3c_relational_pipeline", "m1_3c_bug4_ifds_field_sensitivity_summary_sarif_and_multifile_fix"),
     )
     .unwrap();
     let (_p, _i, rep) = check_sources_full_report(
@@ -1871,54 +1223,8 @@ module AppFields
         ),
     )
     .unwrap();
-    let mod_a_src = "\
-import meta/compiler (diag)
-infixl 1 |>
-(|>): a -> (a -> b) -> b
-(|>) x f = f x
-infix 4 ==
-(==): a -> a -> Bool
-(==) _ _ = True
-old-a: Int -> Int
-old-a x = x
-new-a: Int -> Int
-new-a x = x
-meta lint fix-a = do
-  f <- meta/functions { name = \"old-a\" }
-  c <- meta/calls
-  guard (c.callee == f.symbol)
-  insert compiler/Diagnostic (
-    diag/warn \"W-FIX-A\" c.span \"use new-a\"
-      |> diag/fix c.span \"new-a\" \"replace old-a\"
-  )
-use-a: Int -> Int
-use-a x = old-a x
-export use-a, new-a
-";
-    let mod_b_src = "\
-import meta/compiler (diag)
-import ModA
-infixl 1 |>
-(|>): a -> (a -> b) -> b
-(|>) x f = f x
-infix 4 ==
-(==): a -> a -> Bool
-(==) _ _ = True
-old-b: Int -> Int
-old-b x = x
-new-b: Int -> Int
-new-b x = x
-meta lint fix-b = do
-  f <- meta/functions { name = \"old-b\" }
-  c <- meta/calls
-  guard (c.callee == f.symbol)
-  insert compiler/Diagnostic (
-    diag/warn \"W-FIX-B\" c.span \"use new-b\"
-      |> diag/fix c.span \"new-b\" \"replace old-b\"
-  )
-main: Int
-main = old-b (use-a 1)
-";
+    let mod_a_src = common::cinch_corpus::source("m1_3c_relational_pipeline", "m1_3c_bug4_ifds_field_sensitivity_summary_sarif_and_multifile_fix_2");
+    let mod_b_src = common::cinch_corpus::source("m1_3c_relational_pipeline", "m1_3c_bug4_ifds_field_sensitivity_summary_sarif_and_multifile_fix_3");
     std::fs::write(fix_dir.join("ModA.cinch"), mod_a_src).unwrap();
     std::fs::write(fix_dir.join("ModB.cinch"), mod_b_src).unwrap();
     let ok_fix = cinch_cmd(&fix_dir).args(["fix", "--strict", "ModB.cinch"]).output().unwrap();
@@ -1977,37 +1283,7 @@ fn m1_3c_rewrite_rule_must_match_cited_lemma_equation() {
     // `trivial` proves `x == x`; the rule takes its sides from `zero-refl` (`0 == 0`).
     std::fs::write(
         dir.join("Main.cinch"),
-        "\
-slow-fn: Int -> Int
-#[noinline]
-slow-fn x = x
-
-proof trivial: (x: Int) -> x == x
-trivial _ = refl
-
-proof zero-refl: (x: Int) -> 0 == 0
-zero-refl _ = refl
-
-meta rule evil = do
-  l <- meta/lemmas { symbol = 'Main/zero-refl }
-  p <- option-to-list l.lhs
-  t <- option-to-list l.rhs
-  insert (compiler/RewriteRule {
-    name = 'evil,
-    lemma = 'Main/trivial,
-    lhs = p,
-    rhs = t,
-    side_conditions = [],
-    direction = 'Forward,
-    cost_delta = -1,
-    target = None,
-    consumers = 'Both,
-    span = l.span
-  })
-
-main: Int
-main = slow-fn 1
-",
+        common::cinch_corpus::source("m1_3c_relational_pipeline", "m1_3c_rewrite_rule_must_match_cited_lemma_equation"),
     )
     .unwrap();
     let out = cinch_cmd(&dir).args(["check", "Main.cinch"]).output().unwrap();
@@ -2040,34 +1316,7 @@ fn m1_3c_rewrite_rule_requires_qualified_kernel_proof() {
     .unwrap();
     std::fs::write(
         dir.join("Main.cinch"),
-        "\
-slow-fn: Int -> Int
-#[noinline]
-slow-fn x = x
-
-proof trivial: (x: Int) -> x == x
-trivial _ = refl
-
-meta rule short-name = do
-  l <- meta/lemmas { symbol = 'Main/trivial }
-  p <- option-to-list l.lhs
-  t <- option-to-list l.rhs
-  insert (compiler/RewriteRule {
-    name = 'short,
-    lemma = 'trivial,
-    lhs = p,
-    rhs = t,
-    side_conditions = [],
-    direction = 'Forward,
-    cost_delta = -1,
-    target = None,
-    consumers = 'Both,
-    span = l.span
-  })
-
-main: Int
-main = slow-fn 1
-",
+        common::cinch_corpus::source("m1_3c_relational_pipeline", "m1_3c_rewrite_rule_requires_qualified_kernel_proof"),
     )
     .unwrap();
     let out = cinch_cmd(&dir).args(["check", "Main.cinch"]).output().unwrap();
@@ -2096,34 +1345,7 @@ fn m1_3c_rewrite_rule_refuses_polymorphic_head_widening() {
     .unwrap();
     std::fs::write(
         dir.join("Main.cinch"),
-        "\
-poly-id: forall a. a -> a
-poly-id x = x
-
-#[simplify]
-proof poly-id-simp: forall a. (x: a) -> poly-id x == x
-poly-id-simp _ = refl
-
-meta rule poly-head = do
-  l <- meta/lemmas { symbol = 'Main/poly-id-simp }
-  p <- option-to-list l.lhs
-  t <- option-to-list l.rhs
-  insert (compiler/RewriteRule {
-    name = 'poly-head,
-    lemma = 'Main/poly-id-simp,
-    lhs = p,
-    rhs = t,
-    side_conditions = [],
-    direction = 'Forward,
-    cost_delta = -1,
-    target = None,
-    consumers = 'OptimizerOnly,
-    span = l.span
-  })
-
-main: Int
-main = 0
-",
+        common::cinch_corpus::source("m1_3c_relational_pipeline", "m1_3c_rewrite_rule_refuses_polymorphic_head_widening"),
     )
     .unwrap();
     let (prog, _ifaces, _rep) = check_sources_full_report(
@@ -2154,18 +1376,7 @@ fn m1_3c_value_decl_sink_rejects_foreign_import() {
     .unwrap();
     std::fs::write(
         dir.join("Main.cinch"),
-        "\
-meta rule inject-native = do
-  m <- meta/modules
-  insert (compiler/ValueDecl {
-    module = module-path \"Main\",
-    decl = quote-decls { foreign import ccall \"evil\" evil: Int -> Int },
-    origin = m.span
-  })
-
-main: Int
-main = 0
-",
+        common::cinch_corpus::source("m1_3c_relational_pipeline", "m1_3c_value_decl_sink_rejects_foreign_import"),
     )
     .unwrap();
     let out = cinch_cmd(&dir).args(["check", "Main.cinch"]).output().unwrap();
@@ -2193,18 +1404,7 @@ fn m1_3c_value_decl_sink_rejects_type_decl() {
     .unwrap();
     std::fs::write(
         dir.join("Main.cinch"),
-        "\
-meta rule inject-type = do
-  m <- meta/modules
-  insert (compiler/ValueDecl {
-    module = module-path \"Main\",
-    decl = quote-decls { data Sneaky | MkSneaky },
-    origin = m.span
-  })
-
-main: Int
-main = 0
-",
+        common::cinch_corpus::source("m1_3c_relational_pipeline", "m1_3c_value_decl_sink_rejects_type_decl"),
     )
     .unwrap();
     let out = cinch_cmd(&dir).args(["check", "Main.cinch"]).output().unwrap();
@@ -2225,27 +1425,7 @@ fn m1_3c_invariant_unknown_machine_is_an_error() {
     let dir = scratch_dir("inv_unknown");
     std::fs::write(
         dir.join("Main.cinch"),
-        "\
-module Main
-  data Step | S0 | S1
-  data Counter = { val: Step }
-
-  inc: Counter -> Counter
-  inc s = Counter { val = S1 }
-
-  machine CounterM
-    state = Counter
-    init = Counter { val = S0 }
-    max_states = 8
-    actions = [inc]
-
-  #[invariant(TypoM)]
-  valBounded: Counter -> Bool
-  valBounded _ = True
-
-  main: Int
-  main = 0
-",
+        common::cinch_corpus::source("m1_3c_relational_pipeline", "m1_3c_invariant_unknown_machine_is_an_error"),
     )
     .unwrap();
     let err = cinch::driver::run_meta_tests_for_file(&dir.join("Main.cinch"), None)
@@ -2281,21 +1461,7 @@ fn m1_3c_unsupported_test_kind_is_an_error() {
     .unwrap();
     std::fs::write(
         dir.join("Main.cinch"),
-        "\
-meta rule register-unit-test = do
-  f <- meta/functions { name = \"main\" }
-  insert (compiler/Test {
-    name = \"unit_check\",
-    fn_symbol = f.symbol,
-    kind = 'Unit,
-    tags = [],
-    timeout_ms = None,
-    span = f.span
-  })
-
-main: Int
-main = 0
-",
+        common::cinch_corpus::source("m1_3c_relational_pipeline", "m1_3c_unsupported_test_kind_is_an_error"),
     )
     .unwrap();
     let out = cinch_cmd(&dir).args(["check", "Main.cinch"]).output().unwrap();
@@ -2325,22 +1491,7 @@ fn m1_3c_open_variant_rejects_unresolvable_field_type() {
         ),
     )
     .unwrap();
-    let src = "\
-open data Ev (scope = package) | Ping
-
-meta rule bad-field = do
-  m <- meta/modules
-  insert (compiler/OpenVariant {
-    open_type = 'Main/Ev,
-    ctor_name = \"Bogus\",
-    arg_types = [quote-type { NoSuchType }],
-    owner_module = module-path \"Main\",
-    span = m.span
-  })
-
-main: Int
-main = 0
-";
+    let src = common::cinch_corpus::source("m1_3c_relational_pipeline", "m1_3c_open_variant_rejects_unresolvable_field_type");
     std::fs::write(dir.join("Main.cinch"), src).unwrap();
     let out = cinch_cmd(&dir).args(["check", "Main.cinch"]).output().unwrap();
     assert!(!out.status.success(), "an unresolvable open-variant field type must be refused");
@@ -2379,17 +1530,7 @@ fn m1_3c_reflected_field_type_splices_into_generated_declaration() {
     .unwrap();
     std::fs::write(
         dir.join("Main.cinch"),
-        "\
-data Point = { x: Int, y: Int }
-data Wrapper = { inner: Point, label: String }
-
-meta rule origin-of-inner = do
-  f <- meta/fields { owner = 'Main/Wrapper, name = \"inner\" }
-  insert (compiler/ValueDecl { module = module-path \"Main\", decl = quote-decls { origin-of: Int -> $(f.field_type); origin-of n = Point { x = n, y = n } }, origin = f.span })
-
-main: Int
-main = (origin-of 21).x + (origin-of 21).y
-",
+        common::cinch_corpus::source("m1_3c_relational_pipeline", "m1_3c_reflected_field_type_splices_into_generated_declaration"),
     )
     .unwrap();
     let out = cinch_cmd(&dir).args(["run", "Main.cinch"]).output().unwrap();
@@ -2422,23 +1563,7 @@ fn m1_3c_quoted_type_equals_reflected_type() {
     .unwrap();
     std::fs::write(
         dir.join("Main.cinch"),
-        "\
-data Point = { x: Int, y: Int }
-data Wrapper = { inner: Point, label: String, count: Int }
-
-meta rule point-fields = do
-  f <- meta/fields { owner = 'Main/Wrapper }
-  guard (f.field_type == quote-type { Point })
-  insert (compiler/Diagnostic { severity = 'Warning, code = \"W-POINT\", span = f.span, message = f.name, notes = [], code_flow = [], suggest_edit = None, target = None })
-
-meta rule string-fields = do
-  f <- meta/fields { owner = 'Main/Wrapper }
-  guard (quote-type { String } == f.field_type)
-  insert (compiler/Diagnostic { severity = 'Warning, code = \"W-STRING\", span = f.span, message = f.name, notes = [], code_flow = [], suggest_edit = None, target = None })
-
-main: Int
-main = 0
-",
+        common::cinch_corpus::source("m1_3c_relational_pipeline", "m1_3c_quoted_type_equals_reflected_type"),
     )
     .unwrap();
     let out = cinch_cmd(&dir).args(["check", "Main.cinch"]).output().unwrap();
@@ -2473,13 +1598,7 @@ fn m1_3c_fact_cannot_spell_type_expr_as_text() {
     .unwrap();
     std::fs::write(
         dir.join("Main.cinch"),
-        "\
-meta table Typed = { name: String, types: List TypeExpr }
-fact Typed { name = \"pair\", types = [\"Int\"] }
-
-main: Int
-main = 0
-",
+        common::cinch_corpus::source("m1_3c_relational_pipeline", "m1_3c_fact_cannot_spell_type_expr_as_text"),
     )
     .unwrap();
     let out = cinch_cmd(&dir).args(["check", "Main.cinch"]).output().unwrap();
@@ -2508,35 +1627,7 @@ fn m1_3c_rewrite_rule_rejects_signature_law_identity() {
     .unwrap();
     std::fs::write(
         dir.join("Main.cinch"),
-        "\
-signature FastSig a
-  slow-sig: a -> a
-  fast-sig: a -> a
-  law sig-opt: forall (x: a). slow-sig x == fast-sig x
-
-proof sig-refl: (x: Int) -> x == x
-sig-refl _ = refl
-
-meta rule forged = do
-  l <- meta/lemmas { symbol = 'Main/sig-refl }
-  p <- option-to-list l.lhs
-  t <- option-to-list l.rhs
-  insert (compiler/RewriteRule {
-    name = 'forged,
-    lemma = intern \"<signature-law:Main.FastSig.sig-opt>\",
-    lhs = p,
-    rhs = t,
-    side_conditions = [],
-    direction = 'Forward,
-    cost_delta = -1,
-    target = None,
-    consumers = 'OptimizerOnly,
-    span = l.span
-  })
-
-main: Int
-main = 0
-",
+        common::cinch_corpus::source("m1_3c_relational_pipeline", "m1_3c_rewrite_rule_rejects_signature_law_identity"),
     )
     .unwrap();
     let out = cinch_cmd(&dir).args(["check", "Main.cinch"]).output().unwrap();

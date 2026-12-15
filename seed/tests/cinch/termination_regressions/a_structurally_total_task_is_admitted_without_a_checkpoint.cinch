@@ -1,0 +1,16 @@
+data Peano
+  | Pz
+  | Ps Peano
+
+spec spawn: Unit -> ( [IO] Bytes) %1 -> [IO] Unit
+
+down: Peano -> [IO] Nat
+down p = case p of
+  Pz -> 0
+  Ps q -> down q
+
+run: Peano -> [IO] Unit
+run p = spawn () (down p)
+
+main: Int
+main = 0

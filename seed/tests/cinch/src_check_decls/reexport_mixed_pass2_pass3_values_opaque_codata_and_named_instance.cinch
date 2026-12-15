@@ -1,0 +1,9 @@
+opaque type MyOpaque: Type
+codata MyStream a =
+  { head: a }
+signature EqLike a
+  eq-like: a -> Int
+named instance my-inst: EqLike Int
+  eq-like x = x
+base-fn: Int -> Int
+base-fn x = x + 1

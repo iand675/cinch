@@ -1,0 +1,3 @@
+meta rule warn-first = do
+  m <- meta/modules { path = module-path "app" }
+  warn-at m "plugin-note" "note from plugin"

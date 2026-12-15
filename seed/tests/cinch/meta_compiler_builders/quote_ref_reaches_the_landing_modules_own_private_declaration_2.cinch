@@ -1,0 +1,11 @@
+import meta/compiler (decl, package)
+export marker
+
+marker: Int
+marker = 0
+
+meta rule emit = do
+  m <- package/meta/modules { path = module-path "Leaf" }
+  insert compiler/ValueDecl (decl/in m.path m.span (quote-value
+    from-secret: Int
+    from-secret = $(quoteRef 'Leaf/secret) + 1))

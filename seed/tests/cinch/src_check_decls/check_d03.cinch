@@ -1,0 +1,15 @@
+export (+), (==), (>), (>=), (<), (<=)
+infixl 6 +
+infix 4 ==, >, >=, <, <=
+(+): Int -> Int -> Int
+(+) x _ = x
+(==): Int -> Int -> Bool
+(==) _ _ = True
+(>): Int -> Int -> Bool
+(>) _ _ = True
+(>=): Int -> Int -> Bool
+(>=) _ _ = True
+(<): Int -> Int -> Bool
+(<) _ _ = True
+(<=): Int -> Int -> Bool
+(<=) _ _ = True

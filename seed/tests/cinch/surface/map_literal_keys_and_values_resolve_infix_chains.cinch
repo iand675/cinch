@@ -1,0 +1,11 @@
+m: Map Nat Nat
+m = {1 + 2 => 3}
+bump: Nat -> Map Nat Nat
+bump n = {n + 1 => n}
+main: Int
+main = case map-lookup 3 m of
+  None -> 1
+  Some v -> case map-lookup 8 (bump 7) of
+    None -> 2
+    Some w -> if v == 3 && w == 7 then 0 else 3
+-- expect: run 0

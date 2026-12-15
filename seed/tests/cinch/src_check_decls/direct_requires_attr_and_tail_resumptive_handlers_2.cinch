@@ -1,0 +1,11 @@
+#[direct]
+effect Bail
+  bail: Unit -> [Bail] Int
+
+do-bail: Unit -> [Bail] Int
+do-bail _ = bail ()
+
+bad: Int
+bad = handle do-bail () with Bail
+  return x -> x
+  bail _ -> 0

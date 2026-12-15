@@ -1,0 +1,3 @@
+import ModA
+export T1
+extend MTag | T1

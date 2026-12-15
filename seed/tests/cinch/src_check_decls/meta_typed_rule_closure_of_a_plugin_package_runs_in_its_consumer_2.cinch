@@ -1,0 +1,3 @@
+use meta pw/plug
+main: Int
+main = 0

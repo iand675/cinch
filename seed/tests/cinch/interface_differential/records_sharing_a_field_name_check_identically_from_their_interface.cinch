@@ -1,0 +1,6 @@
+module main
+
+import text/util
+
+main: Int
+main = let b = Box { size = 2, label = 5 } in let c = Crate { count = 7, size = 3 } in b.size * 10 + c.size + b.label * 100 + c.count * 1000

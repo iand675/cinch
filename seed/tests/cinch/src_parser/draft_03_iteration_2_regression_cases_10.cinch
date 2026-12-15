@@ -1,0 +1,2 @@
+data Foo | Bar deriving data/eq/Eq
+data Baz | Qux deriving data/my/CustomClass

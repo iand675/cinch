@@ -1,0 +1,17 @@
+meta attr route (method: String, path: String) on fn
+meta table MatchedRoute = { fn_sym: Symbol, method: String, path: String }
+
+meta rule collect-get = do
+  r <- attr/route { path = "/users" }
+  insert (MatchedRoute { fn_sym = r.target, method = r.method, path = r.path })
+
+#[route("GET", "/users")]
+get-users: Int -> Int
+get-users x = x
+
+#[route("POST", "/posts")]
+post-posts: Int -> Int
+post-posts x = x
+
+main: Int
+main = get-users 1

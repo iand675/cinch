@@ -1,0 +1,8 @@
+signature Run a
+  run: a -> Nat -> Int
+instance Run_Int: Run Int
+  run x n = helper n
+helper: Nat -> Int
+helper n = run 0 n
+main: Int
+main = helper 3

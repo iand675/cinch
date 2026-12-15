@@ -1,0 +1,2 @@
+main: [IO r] Int
+main = with-background (let _ = apply-hof (ignore-first noop run-bg) (\() -> spin ()) in ()) 0

@@ -1,0 +1,11 @@
+data Token
+  | Tok: I64 -> Token
+instance Eq_Token: Eq Token
+  (==) a b = case a of
+    Tok x -> case b of
+      Tok y -> primEqI64 x y
+  (/=) a b = case a of
+    Tok x -> case b of
+      Tok y -> primNeI64 x y
+foreign import ccall "cinch.prim.eqI64" primEqI64: I64 -> I64 -> Bool
+foreign import ccall "cinch.prim.neI64" primNeI64: I64 -> I64 -> Bool

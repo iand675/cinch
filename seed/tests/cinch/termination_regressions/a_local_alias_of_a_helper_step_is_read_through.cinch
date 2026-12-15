@@ -1,0 +1,10 @@
+dec: U64 -> U64
+dec w = wrapping-sub-u64 w 1
+
+down: U64 -> U64
+down i =
+  if eq-u64 i 0 then 0
+  else let j = dec i in down j
+
+main: Int
+main = 0

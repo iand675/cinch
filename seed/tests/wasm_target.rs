@@ -236,361 +236,160 @@ fn matrix(case: &Case) {
 // the one that returned 1 is a program whose answer is wrong.
 
 /// Integer recursion: the control for everything else.
-const FIB: &str = "\n\
-fib: Int -> Int\n\
-fib n = if n < 2 then n else fib (n - 1) + fib (n - 2)\n\
-\n\
-main: Int\n\
-main = if fib 20 == 6765 then 0 else 1\n\
-";
+fn fib_src() -> &'static str {
+    common::cinch_corpus::source("wasm_target", "fib")
+}
 
 /// `Nat` beyond the machine word on both sides of 2^31 and 2^32, and
 /// `Int` below zero: the bignum boundary is where a 32-bit target differs
 /// from the host.
-const NAT_EDGE: &str = "\n\
-dbl: Nat -> Nat\n\
-dbl n = n + n\n\
-\n\
-pow: Int -> Nat -> Nat\n\
-pow k acc = if k == 0 then acc else pow (k - 1) (dbl acc)\n\
-\n\
-add: Nat -> Nat -> Nat\n\
-add a b = a + b\n\
-\n\
-main: Int\n\
-main =\n\
-\x20 if pow 30 1 /= 1073741824 then 1\n\
-\x20 else if pow 31 1 /= 2147483648 then 2\n\
-\x20 else if pow 40 1 /= 1099511627776 then 3\n\
-\x20 else if add 1073741823 1073741824 /= 2147483647 then 4\n\
-\x20 else if add 2147483647 1 /= 2147483648 then 5\n\
-\x20 else if add 4294967295 1 /= 4294967296 then 6\n\
-\x20 else 0\n\
-";
+fn nat_edge_src() -> &'static str {
+    common::cinch_corpus::source("wasm_target", "nat_edge")
+}
 
 /// Negative `Int` results and a product past 2^32: the sign handling and
 /// the limb carry a 32-bit word stresses.
-const INT_EDGE: &str = "\n\
-neg: Int -> Int\n\
-neg x = 0 - x\n\
-\n\
-dec: Int -> Int\n\
-dec x = x - 1\n\
-\n\
-mul: Int -> Int -> Int\n\
-mul a b = a * b\n\
-\n\
-main: Int\n\
-main =\n\
-\x20 if neg 5 /= 0 - 5 then 1\n\
-\x20 else if neg 1073741824 /= 0 - 1073741824 then 2\n\
-\x20 else if dec (neg 1073741824) /= 0 - 1073741825 then 3\n\
-\x20 else if neg (dec (neg 1073741824)) /= 1073741825 then 4\n\
-\x20 else if mul (0 - 70000) 70000 /= 0 - 4900000000 then 5\n\
-\x20 else if neg (neg (0 - 3)) /= 0 - 3 then 6\n\
-\x20 else 0\n\
-";
+fn int_edge_src() -> &'static str {
+    common::cinch_corpus::source("wasm_target", "int_edge")
+}
 
 /// A closure passed to `map` and folded: the apply stub and the static
 /// closure block, whose header describes its own saved fields.
-const CLOSURE_LIST: &str = "\n\
-import data/list\n\
-\n\
-total: List Nat -> Nat\n\
-total xs = foldr (\\x acc -> x + acc) 0 xs\n\
-\n\
-main: Int\n\
-main = if total (map (\\i -> i * 3) (replicate 10 1000000000)) == 30000000000 then 0 else 1\n\
-";
+fn closure_list_src() -> &'static str {
+    common::cinch_corpus::source("wasm_target", "closure_list")
+}
 
 /// Mutual tail recursion across three million calls: the emitted
 /// `musttail` calls have to stay tail calls in the module, or the
 /// linear memory the stack grows into runs out.
-const MUTUAL_TAIL: &str = "\n\
-isEven: Int -> Bool\n\
-isEven n = if n == 0 then True else isOdd (n - 1)\n\
-\n\
-isOdd: Int -> Bool\n\
-isOdd n = if n == 0 then False else isEven (n - 1)\n\
-\n\
-main: Int\n\
-main = if isEven 3000000 then 0 else 1\n\
-";
+fn mutual_tail_src() -> &'static str {
+    common::cinch_corpus::source("wasm_target", "mutual_tail")
+}
 
 /// A mutual group whose accumulators differ in type, so the tail call
 /// crosses a `Nat` widening at every step.
-const MIXED_TAIL: &str = "\n\
-countA: Int -> Nat -> Nat\n\
-countA n acc = if n == 0 then acc else countB (n - 1) (acc + 1)\n\
-\n\
-countB: Int -> Nat -> Nat\n\
-countB n acc = if n == 0 then acc else countA (n - 1) (acc + 2)\n\
-\n\
-main: Int\n\
-main = if countA 3000000 0 == 4500000 then 0 else 1\n\
-";
+fn mixed_tail_src() -> &'static str {
+    common::cinch_corpus::source("wasm_target", "mixed_tail")
+}
 
 /// A user ADT with two constructors and a recursive builder: the tag
 /// word, the field layout, and the allocation the heap grows for.
-const ADT: &str = "\n\
-data Tree\n\
-\x20 | Leaf: Tree\n\
-\x20 | Node: Tree -> Nat -> Tree -> Tree\n\
-\n\
-build: Int -> Nat -> Tree\n\
-build d v = if d == 0 then Leaf else Node (build (d - 1) (v + v)) v (build (d - 1) (v + 1))\n\
-\n\
-sumT: Tree -> Nat\n\
-sumT t = case t of\n\
-\x20 Leaf -> 0\n\
-\x20 Node l v r -> sumT l + v + sumT r\n\
-\n\
-depth: Tree -> Int\n\
-depth t = case t of\n\
-\x20 Leaf -> 0\n\
-\x20 Node l _ _ -> 1 + depth l\n\
-\n\
-main: Int\n\
-main = if depth (build 12 1000000000) /= 12 then 1 else if sumT (build 3 1) /= 19 then 2 else 0\n\
-";
+fn adt_src() -> &'static str {
+    common::cinch_corpus::source("wasm_target", "adt")
+}
 
 /// A `U8` function stored in a list: the narrow representation crosses a
 /// closure boundary and comes back.
-const NARROW_U8: &str = "\n\
-import data/list\n\
-\n\
-tag: U8 -> U8\n\
-tag x = x\n\
-\n\
-keep: List (U8 -> U8)\n\
-keep = Cons tag Nil\n\
-\n\
-main: Int\n\
-main = length keep - 1\n\
-";
+fn narrow_u8_src() -> &'static str {
+    common::cinch_corpus::source("wasm_target", "narrow_u8")
+}
 
 /// A recursive group whose members are taken as values in a list: the
 /// closure accessors and the direct calls have to agree, which is where a
 /// 32-bit pointer and a 64-bit word mix up.
-const GROUP: &str = "\n\
-import data/list\n\
-\n\
-isEven: Int -> List Nat -> Bool\n\
-isEven n xs = if n == 0 then True else isOdd (n - 1) (Cons 1 Nil)\n\
-\n\
-isOdd: Int -> List Nat -> Bool\n\
-isOdd n xs = if n == 0 then False else isEven (n - 1) xs\n\
-\n\
-fs: List (Int -> List Nat -> Bool)\n\
-fs = Cons isEven (Cons isOdd Nil)\n\
-\n\
-main: Int\n\
-main = if isEven 3000000 Nil then (if isOdd 3000001 Nil then length fs - 2 else 2) else 1\n\
-";
+fn group_src() -> &'static str {
+    common::cinch_corpus::source("wasm_target", "group")
+}
 
 /// Two mutual groups of different arities, both taken as values: the
 /// apply stubs are per arity, and a list of them exercises both.
-const GROUP_MIXED: &str = "\n\
-import data/list\n\
-\n\
-pa: Int -> List Nat -> Bool\n\
-pa n xs = if n == 0 then True else pb (Cons 1 xs) (n - 1)\n\
-\n\
-pb: List Nat -> Int -> Bool\n\
-pb xs n = if n == 0 then False else pa (n - 1) (tail' xs)\n\
-\n\
-tail': List Nat -> List Nat\n\
-tail' xs = case xs of\n\
-\x20 Nil -> Nil\n\
-\x20 Cons _ r -> r\n\
-\n\
-qa: Int -> Nat -> Bool\n\
-qa n k = if n == 0 then True else qb (n - 1) (k + 1)\n\
-\n\
-qb: Int -> Nat -> Bool\n\
-qb n k = if n == 0 then False else qa (n - 1) (k + 2)\n\
-\n\
-fs: List (Int -> List Nat -> Bool)\n\
-fs = Cons pa Nil\n\
-\n\
-gs: List (List Nat -> Int -> Bool)\n\
-gs = Cons pb Nil\n\
-\n\
-hs: List (Int -> Nat -> Bool)\n\
-hs = Cons qa (Cons qb Nil)\n\
-\n\
-main: Int\n\
-main = if pa 3000000 Nil then (if qa 3000000 0 then length fs + length gs + length hs - 4 else 2) else 1\n\
-";
+fn group_mixed_src() -> &'static str {
+    common::cinch_corpus::source("wasm_target", "group_mixed")
+}
 
 /// The same shape over `I64` and `Nat`: the 64-bit machine type beside the
 /// bignum, which is where a 32-bit target's word and pointer widths differ
 /// from the host's most visibly.
-const GROUP_WIDE: &str = "\n\
-import data/list\n\
-import data/machine\n\
-\n\
-ca: I64 -> List Nat -> Bool\n\
-ca n xs = if n == 0 then True else cb xs (wrapping-sub-i64 n 1)\n\
-\n\
-cb: List Nat -> I64 -> Bool\n\
-cb xs n = if n == 0 then False else ca (wrapping-sub-i64 n 1) xs\n\
-\n\
-fs: List (I64 -> List Nat -> Bool)\n\
-fs = Cons ca Nil\n\
-\n\
-gs: List (List Nat -> I64 -> Bool)\n\
-gs = Cons cb Nil\n\
-\n\
-main: Int\n\
-main = if ca 3000000 Nil then length fs + length gs - 2 else 1\n\
-";
+fn group_wide_src() -> &'static str {
+    common::cinch_corpus::source("wasm_target", "group_wide")
+}
 
 /// A four-argument recursive walker taken as a value, over a `Nat` past
 /// 2^31 and a rank-1 polymorphic `use`: the widest signature in the
 /// matrix, and the one that reads every width at once.
-const CSIZE: &str = "import data/list\n\
-import data/machine\n\
-walk: List Nat -> Nat -> Int -> I64 -> Nat\n\
-walk xs k d w = case xs of\n\
-\x20 Nil -> k\n\
-\x20 Cons x rest -> walk rest (k + x) (d - 1) (wrapping-sub-i64 w 1)\n\
-walkers: List (List Nat -> Nat -> Int -> I64 -> Nat)\n\
-walkers = Cons walk Nil\n\
-use: forall a. (a -> a) -> a -> Nat -> a\n\
-use f x n = if n == 0 then f x else use f x (n - 1)\n\
-main: Int\n\
-main = case walkers of\n\
-\x20 Nil -> 3\n\
-\x20 Cons g _ -> if g (Cons 2147483648 (Cons 5 Nil)) 0 0 7 == 2147483653 then (if use (\\x -> x) (2147483647: Nat) 0 == 2147483647 then 0 else 2) else 1\n\
-";
+fn csize_src() -> &'static str {
+    common::cinch_corpus::source("wasm_target", "csize")
+}
 
 /// A `U8` pair through two calls: the narrow width is preserved, not
 /// widened to the word.
-const NARROW: &str = "\n\
-pick: U8 -> U8 -> U8\n\
-pick a b = a\n\
-\n\
-use: U8 -> U8\n\
-use x = pick x x\n\
-\n\
-main: Int\n\
-main = if use 7 == 7 then 0 else 1\n\
-";
+fn narrow_src() -> &'static str {
+    common::cinch_corpus::source("wasm_target", "narrow")
+}
 
 /// Rank-1 polymorphism through a function parameter: the dictionary or
 /// the inlined body has to survive the narrower target.
-const POLY: &str = "\n\
-use: forall a. (a -> a) -> a -> a\n\
-use f x = f x\n\
-\n\
-main: Int\n\
-main = if use (\\x -> x) 5 == 5 then 0 else 1\n\
-";
+fn poly_src() -> &'static str {
+    common::cinch_corpus::source("wasm_target", "poly")
+}
 
 /// A `Nat` counter beside a `U8` narrowing in one module.
-const MIXED_WIDTHS: &str = "\n\
-count: Nat -> Int\n\
-count n = if n == 0 then 0 else 1 + count (n - 1)\n\
-\n\
-pick: U8 -> U8 -> U8\n\
-pick a b = a\n\
-\n\
-use: U8 -> U8\n\
-use x = pick x x\n\
-\n\
-main: Int\n\
-main = if count 3 == 3 && use 7 == 7 then 0 else 1\n\
-";
+fn mixed_widths_src() -> &'static str {
+    common::cinch_corpus::source("wasm_target", "mixed_widths")
+}
 
 /// A `U8` argument the function never reads: the parameter is still part
 /// of the signature the module exports.
-const U8_PARAM: &str = "\n\
-down: U8 -> Nat -> Nat\n\
-down limit n = if n == 0 then 0 else 1 + down limit (n - 1)\n\
-\n\
-main: Int\n\
-main = if down 9 3 == 3 then 0 else 1\n\
-";
+fn u8_param_src() -> &'static str {
+    common::cinch_corpus::source("wasm_target", "u8_param")
+}
 
 /// `#[noinline]` on both units: the calls are real calls in the module, so
 /// the two apply paths are both present.
-const NOINLINE: &str = "\n\
-#[noinline]\n\
-id8: U8 -> U8\n\
-id8 x = x\n\
-\n\
-#[noinline]\n\
-twice: U8 -> U8\n\
-twice x = id8 x\n\
-\n\
-main: Int\n\
-main = if twice 5 == 5 then 0 else 1\n\
-";
+fn noinline_src() -> &'static str {
+    common::cinch_corpus::source("wasm_target", "noinline")
+}
 
 /// A `U8` recursion that ignores its narrowing argument and loops forever
 /// (`odd8` calls `even8 n` without decrementing). The program compiles,
 /// so the module exists; running it never returns, which is the one case
 /// this matrix cannot assert by exit value and states here instead.
-const FOREVER: &str = "\n\
-even8: U8 -> Bool\n\
-even8 n = if n == 0 then True else odd8 n\n\
-\n\
-odd8: U8 -> Bool\n\
-odd8 n = if n == 0 then False else even8 n\n\
-\n\
-main: Int\n\
-main = if even8 4 then 0 else 1\n\
-";
+fn forever_src() -> &'static str {
+    common::cinch_corpus::source("wasm_target", "forever")
+}
 
 /// A wrong answer on purpose: `down 9 3` is 3, so comparing it to 99 makes
 /// `main` return 1. The module has to return 1, not 0 and not a trap,
 /// which is what proves the exit value is the program's and not a
 /// constant the harness assumes.
-const WRONG_ANSWER: &str = "\n\
-down: U8 -> Nat -> Nat\n\
-down limit n = if n == 0 then 0 else 1 + down limit (n - 1)\n\
-\n\
-main: Int\n\
-main = if down 9 3 == 99 then 0 else 1\n\
-";
+fn wrong_answer_src() -> &'static str {
+    common::cinch_corpus::source("wasm_target", "wrong_answer")
+}
 
 /// A `Usize` literal that fits the host and not a 32-bit word: the target
 /// narrows the type, so the check refuses it before any code generation.
-const USIZE_TOO_WIDE: &str = "\n\
-big: Usize\n\
-big = 4294967296\n\
-\n\
-main: Int\n\
-main = if big == 0 then 0 else 1\n\
-";
+fn usize_too_wide_src() -> &'static str {
+    common::cinch_corpus::source("wasm_target", "usize_too_wide")
+}
 
 /// Every case, in the order the matrix ran.
-const CASES: &[Case] = &[
-    Case { name: "fib", source: FIB, expect: Expect::Exit(0) },
-    Case { name: "nat_edge", source: NAT_EDGE, expect: Expect::Exit(0) },
-    Case { name: "int_edge", source: INT_EDGE, expect: Expect::Exit(0) },
-    Case { name: "closure_list", source: CLOSURE_LIST, expect: Expect::Exit(0) },
-    Case { name: "mutual_tail", source: MUTUAL_TAIL, expect: Expect::Exit(0) },
-    Case { name: "mixed_tail", source: MIXED_TAIL, expect: Expect::Exit(0) },
-    Case { name: "adt", source: ADT, expect: Expect::Exit(0) },
-    Case { name: "narrow_u8", source: NARROW_U8, expect: Expect::Exit(0) },
-    Case { name: "group", source: GROUP, expect: Expect::Exit(0) },
-    Case { name: "group_mixed", source: GROUP_MIXED, expect: Expect::Exit(0) },
-    Case { name: "group_wide", source: GROUP_WIDE, expect: Expect::Exit(0) },
-    Case { name: "csize", source: CSIZE, expect: Expect::Exit(0) },
-    Case { name: "narrow", source: NARROW, expect: Expect::Exit(0) },
-    Case { name: "poly", source: POLY, expect: Expect::Exit(0) },
-    Case { name: "mixed_widths", source: MIXED_WIDTHS, expect: Expect::Exit(0) },
-    Case { name: "u8_param", source: U8_PARAM, expect: Expect::Exit(0) },
-    Case { name: "noinline", source: NOINLINE, expect: Expect::Exit(0) },
-    Case { name: "wrong_answer", source: WRONG_ANSWER, expect: Expect::Exit(1) },
+fn cases() -> Vec<Case> {
+    vec![
+    Case { name: "fib", source: fib_src(), expect: Expect::Exit(0) },
+    Case { name: "nat_edge", source: nat_edge_src(), expect: Expect::Exit(0) },
+    Case { name: "int_edge", source: int_edge_src(), expect: Expect::Exit(0) },
+    Case { name: "closure_list", source: closure_list_src(), expect: Expect::Exit(0) },
+    Case { name: "mutual_tail", source: mutual_tail_src(), expect: Expect::Exit(0) },
+    Case { name: "mixed_tail", source: mixed_tail_src(), expect: Expect::Exit(0) },
+    Case { name: "adt", source: adt_src(), expect: Expect::Exit(0) },
+    Case { name: "narrow_u8", source: narrow_u8_src(), expect: Expect::Exit(0) },
+    Case { name: "group", source: group_src(), expect: Expect::Exit(0) },
+    Case { name: "group_mixed", source: group_mixed_src(), expect: Expect::Exit(0) },
+    Case { name: "group_wide", source: group_wide_src(), expect: Expect::Exit(0) },
+    Case { name: "csize", source: csize_src(), expect: Expect::Exit(0) },
+    Case { name: "narrow", source: narrow_src(), expect: Expect::Exit(0) },
+    Case { name: "poly", source: poly_src(), expect: Expect::Exit(0) },
+    Case { name: "mixed_widths", source: mixed_widths_src(), expect: Expect::Exit(0) },
+    Case { name: "u8_param", source: u8_param_src(), expect: Expect::Exit(0) },
+    Case { name: "noinline", source: noinline_src(), expect: Expect::Exit(0) },
+    Case { name: "wrong_answer", source: wrong_answer_src(), expect: Expect::Exit(1) },
     Case {
         name: "usize_too_wide",
-        source: USIZE_TOO_WIDE,
+        source: usize_too_wide_src(),
         expect: Expect::Refused("out of range for Usize"),
     },
-];
+    ]
+}
 
 /// Run the complete matrix. Each failure names its program.
 #[test]
@@ -599,7 +398,7 @@ fn the_matrix_runs_every_program() {
         skip("the_matrix_runs_every_program", &reason);
         return;
     }
-    for case in CASES {
+    for case in &cases() {
         matrix(case);
     }
 }
@@ -622,7 +421,7 @@ fn build_produces_a_wasm_module() {
         "`{clang}` reports clang {major:?}, below the {} the emitted IR needs",
         cinch::driver::CLANG_MIN_MAJOR
     );
-    let bytes = build_case(&CASES[0]);
+    let bytes = build_case(&cases()[0]);
     assert!(
         bytes.starts_with(b"\0asm"),
         "the artifact does not begin with the Wasm magic: {:02x?}",
@@ -637,7 +436,7 @@ fn build_produces_a_wasm_module() {
 /// hand it. Emission needs no linker, so this runs everywhere.
 #[test]
 fn the_emitted_module_is_the_freestanding_entry() {
-    let dir = project("ir-beside", CASES[0].source);
+    let dir = project("ir-beside", cases()[0].source);
     let ir_path = dir.join("program.ll");
     let result = common::drive_native_opts(Mode::EmitIr, &dir, "Main.cinch", Some(ir_path.clone()), &wasm_target());
     if let Err(error) = result {
@@ -661,7 +460,7 @@ fn the_emitted_module_is_the_freestanding_entry() {
 /// one would see an empty list with no diagnostic.
 #[test]
 fn run_refuses_program_arguments_it_cannot_deliver() {
-    let dir = project("run-args", CASES[0].source);
+    let dir = project("run-args", cases()[0].source);
     let opts = DriverOptions {
         program_args: vec!["--flag".to_string()],
         ..wasm_target()
@@ -691,7 +490,7 @@ fn a_native_target_still_runs_here() {
 /// freestanding one.
 #[test]
 fn an_unknown_triple_is_refused_with_the_list() {
-    let dir = project("unknown-triple", CASES[0].source);
+    let dir = project("unknown-triple", cases()[0].source);
     let opts = DriverOptions {
         target: Some("wasm32".to_string()),
         ..DriverOptions::default()
@@ -731,7 +530,7 @@ fn the_freestanding_archive_is_built_when_the_flag_is_absent() {
     }
     // No `--runtime-archive`: the build has to find or produce the archive
     // itself.
-    let dir = project("auto-archive", CASES[0].source);
+    let dir = project("auto-archive", cases()[0].source);
     let out = dir.join("program.wasm");
     let result = common::drive_native_opts(Mode::Build, &dir, "Main.cinch", Some(out.clone()), &wasm_target());
     let built = result.is_ok();
@@ -743,7 +542,7 @@ fn the_freestanding_archive_is_built_when_the_flag_is_absent() {
 /// an archive is refused by name rather than reaching the linker.
 #[test]
 fn a_runtime_archive_that_is_not_one_is_refused() {
-    let dir = project("bad-archive", CASES[0].source);
+    let dir = project("bad-archive", cases()[0].source);
     let archive = dir.join("libcinchruntime.a");
     std::fs::write(&archive, b"not an archive").expect("write the bogus archive");
     let opts = DriverOptions {
@@ -761,7 +560,7 @@ fn a_runtime_archive_that_is_not_one_is_refused() {
 /// failing inside it.
 #[test]
 fn a_host_archive_is_refused_for_the_wasm_target() {
-    let dir = project("host-archive", CASES[0].source);
+    let dir = project("host-archive", cases()[0].source);
     // A minimal ELF64 aarch64 object header, which is what a host archive
     // of this machine holds.
     let mut object = vec![0u8; 32];
@@ -800,7 +599,7 @@ fn a_nonterminating_program_still_builds() {
         skip("a_nonterminating_program_still_builds", &reason);
         return;
     }
-    let case = Case { name: "forever", source: FOREVER, expect: Expect::Exit(0) };
+    let case = Case { name: "forever", source: forever_src(), expect: Expect::Exit(0) };
     let bytes = build_case(&case);
     assert!(bytes.starts_with(b"\0asm"), "the nonterminating program did not produce a module");
 }

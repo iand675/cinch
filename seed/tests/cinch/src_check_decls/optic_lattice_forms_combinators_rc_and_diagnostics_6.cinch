@@ -1,0 +1,5 @@
+data User = User { name: Int }
+bad: User -> Int
+bad u = get .naem u
+main: Int
+main = 0

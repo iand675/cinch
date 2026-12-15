@@ -1,0 +1,4 @@
+module main
+import text/util (wrap as indirect, safe)
+main: Int
+main = safe 42

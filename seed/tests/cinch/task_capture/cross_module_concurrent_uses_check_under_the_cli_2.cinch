@@ -1,0 +1,16 @@
+module main
+  import Lib (make, measure, fork)
+  work: Nat -> [Async r, IO r, Cancel r] Result Int Nat
+  work count = withScope $ \s -> do
+    h <- spawn s (make count)
+    joinAllOrCancel s h
+  partial: Nat -> [Async r, IO r, Cancel r] Result Int Nat
+  partial count = withScope $ \s -> do
+    h <- spawn s (measure count)
+    joinAllOrCancel s h
+  forwarded: Nat -> [Async r, IO r, Cancel r] Result Int Nat
+  forwarded count = withScope $ \s -> do
+    h <- fork s (Ok (count + 1))
+    joinAllOrCancel s h
+  main: Int
+  main = 0

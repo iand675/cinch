@@ -1,0 +1,16 @@
+meta table Item = { name: String, n: Nat }
+meta table Joined = { s: String }
+fact Item { name = "a", n = 1 }
+fact Item { name = "b", n = 2 }
+
+meta shout: String -> String
+meta shout s = string-concat s "!"
+
+meta rule joined = do
+  i <- Item
+  let up = shout i.name
+  let both = map (\c -> string-concat c up) ["<", ">"]
+  insert Joined { s = string-concat (string-join both "|") (nat-to-string i.n) }
+
+main: Int
+main = 0

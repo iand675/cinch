@@ -1,0 +1,3 @@
+import Lib (one as uno, two)
+main: Int
+main = if uno + two == 3 then 0 else 1

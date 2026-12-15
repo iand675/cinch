@@ -1,0 +1,6 @@
+#[decreases(n)]
+count: Int -> Int
+count n = if n == 0 then 0 else count n
+
+main: Int
+main = 0

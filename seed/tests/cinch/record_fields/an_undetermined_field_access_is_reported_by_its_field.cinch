@@ -1,0 +1,8 @@
+data Person = { name: String }
+
+which: Int
+which = case (\x -> x.name) of
+  _ -> 0
+
+main: Int
+main = which

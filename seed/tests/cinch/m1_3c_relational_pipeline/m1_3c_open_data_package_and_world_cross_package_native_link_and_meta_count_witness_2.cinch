@@ -1,0 +1,13 @@
+import Dep
+
+extend Event | AppKey Int
+
+main: Int
+main =
+  let a = handle-event (DepClick 10) in
+  let b = handle-event (AppKey 9) in
+  case a of
+    10 -> case b of
+      77 -> 0
+      _ -> 1
+    _ -> 2

@@ -1,0 +1,6 @@
+import data/core/box
+import data/use/helper as helper
+main: Int
+main =
+  let b = (helper/wrap 42: data/core/box/Box Int)
+  in helper/unbox b

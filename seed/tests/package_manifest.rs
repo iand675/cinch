@@ -169,7 +169,7 @@ fn the_family_still_checks_with_the_manifest_order() {
     // facade re-exports no class home, and an imported name is not
     // re-exported by the importing module, so `<>` needs
     // Algebra.Semigroup and `mempty` needs Algebra.Monoid.
-    let src = "import algebra/semigroup\nimport algebra/monoid\n\nmain: Int\nmain = case mempty <> (mempty: Sum) of\n  Sum n -> nat-to-int n\n";
+    let src = common::cinch_corpus::source("package_manifest", "the_manifest_ordered_family_still_checks");
     match check_sources(src, "<manifest-order>") {
         Ok(_) => {}
         Err(e) => panic!("the manifest-ordered family must still check: {e}"),
@@ -415,18 +415,7 @@ fn stdlib_modules_import_directly_without_copying_source_files() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp dir");
     let entry = dir.join("main.cinch");
-    let src = "\
-import data/rational (Rational, from-int, numerator)
-import text/json (parse-json)
-
-sample: Rational
-sample = from-int 42
-
-main: Int
-main =
-  let parsed = parse-json \"<test>\" (string-to-bytes \"1\")
-  in numerator sample - 42
-";
+    let src = common::cinch_corpus::source("package_manifest", "stdlib_modules_import_directly_without_copying_source_files");
     std::fs::write(&entry, src).expect("write main.cinch");
     let result = cinch::driver::driver_opts(
         cinch::driver::Mode::Check,
@@ -454,13 +443,13 @@ fn emit_ir_per_module_emits_and_assembles_separate_module_objects() {
     std::fs::create_dir_all(&dir).expect("create temp dir");
     std::fs::write(
         dir.join("Helper.cinch"),
-        "export sum-to\n#[diverges]\nsum-to: Int -> Int\nsum-to n = if n <= 0 then 0 else n + sum-to (n - 1)\n",
+        common::cinch_corpus::source("package_manifest", "emit_ir_per_module_emits_and_assembles_separate_module_objects"),
     )
     .expect("write Helper.cinch");
     let entry = dir.join("Main.cinch");
     std::fs::write(
         &entry,
-        "import Helper\nmain: Int\nmain = sum-to 9\n",
+        common::cinch_corpus::source("package_manifest", "emit_ir_per_module_emits_and_assembles_separate_module_objects_2"),
     )
     .expect("write Main.cinch");
     let ir_dir = dir.join("ir-modules");

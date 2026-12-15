@@ -1,0 +1,12 @@
+data Box a
+  | MkBox a
+
+consume-box: Box Int %1 -> Int
+consume-box b = case b of
+  MkBox n -> n
+
+take-int: Int -> Int
+take-int x = x
+
+bad: Box Int %1 -> Int
+bad b = take-int (consume-box b) + consume-box b

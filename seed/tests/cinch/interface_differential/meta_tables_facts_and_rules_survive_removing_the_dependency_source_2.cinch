@@ -1,0 +1,5 @@
+module main
+import text/util
+
+main: Int
+main = bump 41

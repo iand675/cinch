@@ -1,0 +1,2 @@
+module (seq: ResultSequencing ConfigError, k: Int)
+f = 1

@@ -1,0 +1,5 @@
+data Span = MkSpan { start: Int, end: Int }
+bad: Span -> Int
+bad (MkSpan { start, start }) = start
+main: Int
+main = 0

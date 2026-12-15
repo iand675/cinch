@@ -4,6 +4,8 @@
 //! a damaged entry is a miss that gets rewritten, and parallel cold checks
 //! agree. Every test runs `cinch` with its own cache root.
 
+mod common;
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -15,40 +17,18 @@ fn base_dir() -> PathBuf {
 
 /// A program that uses base instances and a class, a meta rule that builds
 /// a declaration through `data/reflect`'s `module-path`, and runs.
-const RICH: &str = "\
-import text/show
-
-meta rule inject-twice = do
-  m <- meta/modules
-  insert (compiler/ValueDecl {
-    module = module-path \"Main\",
-    decl = quote-decls { twice: Int -> Int; twice n = n + n },
-    origin = m.span
-  })
-
-data Color
-  | Red
-  | Green
-
-instance Show_Color: Show Color
-  show c = case c of
-    Red -> \"red\"
-    Green -> \"green\"
-
-main: Int
-main = if show Green == \"green\" && show 7 == \"7\" then twice 21 else 9
-";
+fn rich_src() -> &'static str {
+    common::cinch_corpus::source("base_cache", "rich")
+}
 
 /// A program the checker refuses, for comparing diagnostics.
-const BROKEN: &str = "\
-main: Int
-main = if True then \"text\" else 0
-";
+fn broken_src() -> &'static str {
+    common::cinch_corpus::source("base_cache", "broken")
+}
 
-const PLAIN: &str = "\
-main: Int
-main = 0
-";
+fn plain_src() -> &'static str {
+    common::cinch_corpus::source("base_cache", "plain")
+}
 
 struct Project {
     dir: tempfile::TempDir,
@@ -141,7 +121,7 @@ fn a_cached_base_checks_runs_and_emits_exactly_like_a_cold_one() {
     let exe = exe();
     let base = base_dir();
     let cache = tempfile::tempdir().unwrap();
-    let project = Project::new(RICH);
+    let project = Project::new(rich_src());
     let p = project.path();
 
     let (cold_check, notes) = run(&mut cinch(&exe, p, cache.path(), &base, &["check", "Main.cinch"]));
@@ -193,7 +173,7 @@ fn a_cached_base_checks_runs_and_emits_exactly_like_a_cold_one() {
     // A refused program reports the same diagnostic from a cold cache, a
     // warm one, and without the cache. It has no meta rule, so its base
     // check is keyed apart from the program above.
-    let broken = Project::new(BROKEN);
+    let broken = Project::new(broken_src());
     let b = broken.path();
     let (cold_err, notes) = run(&mut cinch(&exe, b, cache.path(), &base, &["check", "Main.cinch"]));
     assert!(has(&notes, "stored"), "{notes:?}");
@@ -211,7 +191,7 @@ fn a_cached_base_checks_runs_and_emits_exactly_like_a_cold_one() {
 fn an_entry_is_reused_only_for_the_same_base_bytes_and_compiler() {
     let exe = exe();
     let cache = tempfile::tempdir().unwrap();
-    let project = Project::new(PLAIN);
+    let project = Project::new(plain_src());
     let p = project.path();
 
     // A private copy of the base, so one of its bytes can change.
@@ -250,7 +230,7 @@ fn a_truncated_or_corrupt_entry_is_a_miss_and_is_rewritten() {
     let exe = exe();
     let base = base_dir();
     let cache = tempfile::tempdir().unwrap();
-    let project = Project::new(PLAIN);
+    let project = Project::new(plain_src());
     let p = project.path();
 
     let (first, _) = run(&mut cinch(&exe, p, cache.path(), &base, &["check", "Main.cinch"]));
@@ -282,7 +262,7 @@ fn parallel_cold_checks_all_succeed_with_one_output() {
     let exe = exe();
     let base = base_dir();
     let cache = tempfile::tempdir().unwrap();
-    let project = Project::new(RICH);
+    let project = Project::new(rich_src());
     let p = project.path();
 
     let children: Vec<_> = (0..4)
@@ -316,67 +296,21 @@ const DETERMINISM_RUNS: usize = 5;
 
 /// A program whose instances, deriving, lambdas and meta rule all reach the
 /// emitted code.
-const VARIED: &str = "\
-import text/show
-
-meta rule inject-twice = do
-  m <- meta/modules
-  insert (compiler/ValueDecl {
-    module = module-path \"Main\",
-    decl = quote-decls { twice: Int -> Int; twice n = n + n },
-    origin = m.span
-  })
-
-data Color
-  | Red
-  | Green
-
-instance Show_Color: Show Color
-  show c = case c of
-    Red -> \"red\"
-    Green -> \"green\"
-
-data Shape
-  | Circle: Int -> Shape
-  | Square: Int -> Int -> Shape
-deriving (Eq)
-
-apply: (Int -> Int) -> Int -> Int
-apply f x = f x
-
-main: Int
-main =
-  let k = 3 in
-  let add = \\n -> n + k in
-  let mul = \\n -> n * k in
-  if show Green == \"green\" && Circle 1 == Circle 1 && Square 1 2 /= Square 2 1 && apply add 1 == 4 && apply mul 2 == 6
-  then twice 21 else 9
-";
+fn varied_src() -> &'static str {
+    common::cinch_corpus::source("base_cache", "varied")
+}
 
 /// An eager cycle that `a` closes through three bindings: the refusal names
 /// the first one `a` references.
-const CYCLE: &str = "\
-a: Int
-a = b + c + d
-
-b: Int
-b = a + 1
-
-c: Int
-c = a + 2
-
-d: Int
-d = c + 3
-
-main: Int
-main = a
-";
+fn cycle_src() -> &'static str {
+    common::cinch_corpus::source("base_cache", "cycle")
+}
 
 #[test]
 fn cold_entries_from_separate_processes_are_byte_identical() {
     let exe = exe();
     let base = base_dir();
-    let project = Project::new(PLAIN);
+    let project = Project::new(plain_src());
     let entry = || -> Vec<u8> {
         let cache = tempfile::tempdir().unwrap();
         let (o, notes) = run(&mut cinch(&exe, project.path(), cache.path(), &base, &["check", "Main.cinch"]));
@@ -397,9 +331,9 @@ fn separate_processes_emit_identical_ir_interfaces_and_diagnostics() {
     let exe = exe();
     let base = base_dir();
     let cache = tempfile::tempdir().unwrap();
-    let project = Project::new(VARIED);
+    let project = Project::new(varied_src());
     let p = project.path();
-    let cycle = Project::new(CYCLE);
+    let cycle = Project::new(cycle_src());
     let uncached = |dir: &Path, args: &[&str]| {
         let mut cmd = cinch(&exe, dir, cache.path(), &base, args);
         cmd.env("CINCH_BASE_CACHE", "0");
@@ -496,29 +430,16 @@ fn same_with_and_without_the_cache(p: &Path, expect_ok: bool) {
 
 /// A proof over a program function that unfolds the base's machine
 /// primitives, which brings them into the program's proof cohort.
-const PRIM_PROOF: &str = "\
-import data/machine
-import relation/eq (Eq, (==))
-
-bump: U8 -> U8
-bump x = if lt-u8 x 255 then wrapping-add-u8 x 1 else x
-
-proof bump-saturates:
-  (x: U8) ->
-  (h: Eq x 255) ->
-  Eq (bump x) 255
-bump-saturates x h = by bv_decide
-
-main: Int
-main = if bump 3 == 4 then 42 else 1
-";
+fn prim_proof_src() -> &'static str {
+    common::cinch_corpus::source("base_cache", "prim_proof")
+}
 
 #[test]
 fn a_proof_reaching_base_primitives_uses_the_entry() {
-    let good = modules_project(&[("Main.cinch", PRIM_PROOF)]);
+    let good = modules_project(&[("Main.cinch", prim_proof_src())]);
     same_with_and_without_the_cache(good.path(), true);
-    let refuted = PRIM_PROOF.replace("  Eq (bump x) 255\n", "  Eq (bump x) 0\n");
-    assert_ne!(refuted, PRIM_PROOF);
+    let refuted = prim_proof_src().replace("  Eq (bump x) 255\n", "  Eq (bump x) 0\n");
+    assert_ne!(refuted, prim_proof_src());
     let bad = modules_project(&[("Main.cinch", &refuted)]);
     same_with_and_without_the_cache(bad.path(), false);
 }
@@ -531,25 +452,11 @@ fn a_module_named_like_a_base_module_uses_the_entry() {
     let project = modules_project(&[
         (
             "Main.cinch",
-            "\
-import data/wide
-import text/show (Show, show)
-import app/show (loud)
-
-main: Int
-main = if loud 7 == \"8\" && show 8 == \"8\" then 42 else 1
-",
+            common::cinch_corpus::source("base_cache", "a_module_named_like_a_base_module_uses_the_entry"),
         ),
         (
             "app/show.cinch",
-            "\
-import text/show (Show, show)
-
-export loud
-
-loud: Int -> String
-loud n = show (n + 1)
-",
+            common::cinch_corpus::source("base_cache", "a_module_named_like_a_base_module_uses_the_entry_2"),
         ),
     ]);
     same_with_and_without_the_cache(project.path(), true);
@@ -573,7 +480,7 @@ fn an_edited_module_outside_the_prelude_is_keyed_by_its_source() {
         assert_ne!(text, original);
         std::fs::write(&module, format!("{text}\ncache-probe: Int\ncache-probe = {value}\n")).unwrap();
     };
-    let project = Project::new("import data/wide (cache-probe)\n\nmain: Int\nmain = cache-probe + 41\n");
+    let project = Project::new(common::cinch_corpus::source("base_cache", "an_edited_module_outside_the_prelude_is_keyed_by_its_source"));
     let p = project.path();
 
     with_probe(1);

@@ -1,0 +1,2 @@
+greet: Int -> Int
+greet x = x + 1

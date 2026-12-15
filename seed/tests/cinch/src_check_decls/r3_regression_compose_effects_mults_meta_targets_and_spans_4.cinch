@@ -1,0 +1,12 @@
+data User = User { name: Int }
+
+use-lin: Int %1 -> Int
+use-lin x = x + 1
+
+bad: User -> Int
+bad u =
+  let comp = (>>>)
+  in get (comp .name use-lin) u
+
+main: Int
+main = 0

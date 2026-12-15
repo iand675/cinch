@@ -1,0 +1,8 @@
+need-ps: forall {e}. ParSafe e => (Unit -> [..e] Int) -> [..e] Int
+need-ps f = f ()
+
+bad: [IO r] Int
+bad = need-ps @[IO r] (\_ -> 1)
+
+main: Int
+main = 0

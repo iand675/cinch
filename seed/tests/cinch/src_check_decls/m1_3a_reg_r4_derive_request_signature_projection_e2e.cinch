@@ -1,0 +1,30 @@
+signature Eq a
+  (==): a -> a -> Bool
+  (/=): a -> a -> Bool
+infix 4 ==
+
+data Req = MkReq { signature: Int, module: Int }
+
+get-sig: Req -> Int
+get-sig r = r.signature
+
+pat-sig: Req -> Int
+pat-sig r = case r of
+  MkReq { signature = s, .. } -> s
+
+meta table ReqRows = { target: Symbol, signature: Symbol }
+fact ReqRows { target = 'Tag, signature = 'Eq }
+meta table SeenSig = { sig: Symbol, target: Symbol }
+
+meta rule collect-sigs = do
+  req <- ReqRows { signature = 'Eq }
+  guard (req.signature == 'Eq)
+  insert (SeenSig { sig = req.signature, target = req.target })
+
+meta rule query-compiler-derive-req = do
+  req <- compiler/DeriveRequest { signature = 'Eq }
+  guard (req.signature == 'Eq)
+  insert (SeenSig { sig = req.signature, target = req.target })
+
+main: Int
+main = get-sig (MkReq { signature = 1, module = 2 }) + pat-sig (MkReq { signature = 3, module = 4 })

@@ -1,0 +1,13 @@
+meta lint always-warn = do
+  f <- meta/functions { module = module-path "Main" }
+  warn-at f "always-warn" "always warned"
+
+#[deny "always-warn"]
+bad-fn: Int
+bad-fn = 2
+
+good-fn: Int
+good-fn = 1
+
+main: Int
+main = bad-fn + good-fn

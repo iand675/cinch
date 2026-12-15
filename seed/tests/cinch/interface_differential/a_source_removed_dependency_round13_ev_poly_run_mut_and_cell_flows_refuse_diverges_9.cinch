@@ -1,0 +1,8 @@
+{{header}}
+main: [IO r] Int
+main = with-background (
+  let f_eff = run-eff-ty-arg-ok () in
+  let f1 = run-mut-cb-ok () in
+  let f3 = join-cb-ok () in
+  case make-cell-pair-ok () of
+    CellBoxOf f4 -> let _ = f_eff () in let _ = f1 () in let _ = f3 () in f4 ()) 0

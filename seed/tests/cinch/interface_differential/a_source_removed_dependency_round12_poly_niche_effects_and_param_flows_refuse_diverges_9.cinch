@@ -1,0 +1,7 @@
+{{header}}
+main: [IO r] Int
+main =
+  let _ = invoke-outer (BoxOf OkTok0) in
+  with-background (case pick-opt True ok-cb of
+    NoFn -> ()
+    YesFn (FnBoxOf f) -> f ()) 0

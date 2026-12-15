@@ -1,0 +1,4 @@
+main: [IO r] Int
+main = with-background (case pick-opt True (\() -> spin ()) of
+  NoFn -> ()
+  YesFn (FnBoxOf f) -> f ()) 0

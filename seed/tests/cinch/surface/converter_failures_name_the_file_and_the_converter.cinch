@@ -1,0 +1,3 @@
+import data "config.json" as config
+main: Int
+main = 0

@@ -54,21 +54,11 @@ fn multi_file_module_links_and_runs() {
     let dir = write_project(&[
         (
             "Lib.cinch",
-            "double: Int -> Int\n\
-             double x = x + x\n\
-             data Wrapper\n\
-             \x20 | W: Int -> Wrapper\n\
-             unwrap: Wrapper -> Int\n\
-             unwrap w = case w of\n\
-             \x20 W n -> double n\n\
-             ",
+            common::cinch_corpus::source("modules", "multi_file_module_links_and_runs"),
         ),
         (
             "Main.cinch",
-            "import Lib\n\
-             main: Int\n\
-             main = if lib/unwrap (lib/W 21) == 42 then 0 else 1\n\
-             ",
+            common::cinch_corpus::source("modules", "multi_file_module_links_and_runs_2"),
         ),
     ]);
     let code = run_entry(&dir, "Main.cinch").expect("multi-file run");
@@ -88,17 +78,11 @@ fn imported_fixity_is_visible() {
     let dir = write_project(&[
         (
             "Ops.cinch",
-            "infixl 5 <+>\n\
-             (<+>): Int -> Int -> Int\n\
-             (<+>) a b = a * 10 + b\n\
-             ",
+            common::cinch_corpus::source("modules", "imported_fixity_is_visible"),
         ),
         (
             "Main.cinch",
-            "import Ops\n\
-             main: Int\n\
-             main = if 1 <+> 2 == 12 then 0 else 1\n\
-             ",
+            common::cinch_corpus::source("modules", "imported_fixity_is_visible_2"),
         ),
     ]);
     let code = run_entry(&dir, "Main.cinch").expect("fixity run");
@@ -110,28 +94,15 @@ fn instance_coherence_across_modules() {
     let dir = write_project(&[
         (
             "A.cinch",
-            "data T\n\
-             \x20 | T: Int -> T\n\
-             instance Eq_T_A: Eq T\n\
-             \x20 (==) x y = True\n\
-             \x20 (/=) x y = False\n\
-             ",
+            common::cinch_corpus::source("modules", "instance_coherence_across_modules"),
         ),
         (
             "B.cinch",
-            "import A\n\
-             instance Eq_T_B: Eq T\n\
-             \x20 (==) x y = False\n\
-             \x20 (/=) x y = True\n\
-             ",
+            common::cinch_corpus::source("modules", "instance_coherence_across_modules_2"),
         ),
         (
             "Main.cinch",
-            "import A\n\
-             import B\n\
-             main: Int\n\
-             main = if a/T 1 == a/T 2 then 0 else 1\n\
-             ",
+            common::cinch_corpus::source("modules", "instance_coherence_across_modules_3"),
         ),
     ]);
     let err = check_entry(&dir, "Main.cinch").expect_err("coherence");
@@ -140,18 +111,10 @@ fn instance_coherence_across_modules() {
 
 #[test]
 fn instance_coherence_keeps_generic_heads_in_nominal_buckets() {
-    let header = "data Alpha\n\
-        \x20 | MkAlpha: Alpha\n\
-        data Beta\n\
-        \x20 | MkBeta: Beta\n\
-        signature Echo a\n\
-        \x20 echo: a -> a\n\
-        main: Int\n\
-        main = 0\n\
-        ";
-    let alpha = "  instance EchoAlpha: Echo Alpha where\\n    echo x = x\\n";
-    let beta = "  instance EchoBeta: Echo Beta where\\n    echo x = x\\n";
-    let generic = "  instance EchoAny a: Echo a where\\n    echo x = x\\n";
+    let header = common::cinch_corpus::source("modules", "instance_coherence_keeps_generic_heads_in_nominal_buckets");
+    let alpha = common::cinch_corpus::source("modules", "instance_coherence_keeps_generic_heads_in_nominal_buckets_alpha");
+    let beta = common::cinch_corpus::source("modules", "instance_coherence_keeps_generic_heads_in_nominal_buckets_beta");
+    let generic = common::cinch_corpus::source("modules", "instance_coherence_keeps_generic_heads_in_nominal_buckets_generic");
     for (first, second, conflict) in [(alpha, beta, false), (alpha, generic, true), (generic, beta, true)] {
         let source = format!("{header}{first}{second}");
         let dir = write_project(&[("Main.cinch", &source)]);
@@ -171,7 +134,7 @@ fn instance_coherence_checks_flexible_peers_in_later_argument_positions() {
     let dir = write_project(&[("Main.cinch", header)]);
     check_entry(&dir, "Main.cinch").expect("the later nominal argument distinguishes the instances");
 
-    let generic = "  instance FitAny a b: Fit (List a) b where\\n    fits x y = True\\n";
+    let generic = common::cinch_corpus::source("modules", "instance_coherence_checks_flexible_peers_in_later_argument_positions_generic");
     std::fs::write(dir.join("Main.cinch"), format!("{header}{generic}")).unwrap();
     let err = check_entry(&dir, "Main.cinch").expect_err("the flexible later argument can overlap");
     assert!(err.contains("FitAlpha and FitAny have unifiable targets"), "{err}");
@@ -182,24 +145,15 @@ fn import_cycle_is_rejected() {
     let dir = write_project(&[
         (
             "A.cinch",
-            "import B\n\
-             f: Int -> Int\n\
-             f x = x\n\
-             ",
+            common::cinch_corpus::source("modules", "import_cycle_is_rejected"),
         ),
         (
             "B.cinch",
-            "import A\n\
-             g: Int -> Int\n\
-             g x = x\n\
-             ",
+            common::cinch_corpus::source("modules", "import_cycle_is_rejected_2"),
         ),
         (
             "Main.cinch",
-            "import A\n\
-             main: Int\n\
-             main = a/f 1\n\
-             ",
+            common::cinch_corpus::source("modules", "import_cycle_is_rejected_3"),
         ),
     ]);
     let err = check_entry(&dir, "Main.cinch").expect_err("cycle");
@@ -210,10 +164,7 @@ fn import_cycle_is_rejected() {
 fn missing_import_file_is_named() {
     let dir = write_project(&[(
         "Main.cinch",
-        "import Ghost\n\
-         main: Int\n\
-         main = 0\n\
-         ",
+        common::cinch_corpus::source("modules", "missing_import_file_is_named"),
     )]);
     let err = check_entry(&dir, "Main.cinch").expect_err("missing");
     assert!(err.contains("Ghost"), "{err}");
@@ -229,16 +180,11 @@ fn imported_module_is_resolved_by_declaration() {
     let dir = write_project(&[
         (
             "Lib.cinch",
-            "f: Int -> Int\n\
-             f x = x\n\
-             ",
+            common::cinch_corpus::source("modules", "imported_module_is_resolved_by_declaration"),
         ),
         (
             "Main.cinch",
-            "import Lib\n\
-             main: Int\n\
-             main = lib/f 1\n\
-             ",
+            common::cinch_corpus::source("modules", "imported_module_is_resolved_by_declaration_2"),
         ),
     ]);
     let err = check_entry(&dir, "Main.cinch").expect_err("no module Lib");
@@ -246,16 +192,11 @@ fn imported_module_is_resolved_by_declaration() {
     let dir = write_project(&[
         (
             "Lib.cinch",
-            "f: Int -> Int\n\
-             f x = x\n\
-             ",
+            common::cinch_corpus::source("modules", "imported_module_is_resolved_by_declaration_3"),
         ),
         (
             "Main.cinch",
-            "import Wrong\n\
-             main: Int\n\
-             main = wrong/f 1\n\
-             ",
+            common::cinch_corpus::source("modules", "imported_module_is_resolved_by_declaration_4"),
         ),
     ]);
     let code = run_entry(&dir, "Main.cinch").expect("directory-scan resolution");
@@ -268,9 +209,7 @@ fn entry_module_name_is_free() {
     // resolved by name, so its declared module may differ from its stem.
     let dir = write_project(&[(
         "smoke.cinch",
-        "main: Int\n\
-         main = 7\n\
-         ",
+        common::cinch_corpus::source("modules", "entry_module_name_is_free"),
     )]);
     let code = run_entry(&dir, "smoke.cinch").expect("free entry name");
     assert_eq!(code, 7);
@@ -283,15 +222,7 @@ fn multi_module_file_links_and_runs() {
     // other across the blocks.
     let dir = write_project(&[(
         "Main.cinch",
-        "module Lib\n\
-         \x20 double: Int -> Int\n\
-         \x20 double x = x + x\n\
-         \n\
-         module main\n\
-         \x20 import Lib\n\
-         \x20 main: Int\n\
-         \x20 main = if lib/double 21 == 42 then 0 else 1\n\
-         ",
+        common::cinch_corpus::source("modules", "multi_module_file_links_and_runs"),
     )]);
     let code = run_entry(&dir, "Main.cinch").expect("multi-module file run");
     assert_eq!(code, 0);
@@ -301,7 +232,7 @@ fn multi_module_file_links_and_runs() {
 
 #[test]
 fn a_module_can_import_a_signature_declared_later_in_the_same_file() {
-    let dir = write_project(&[("Main.cinch", "module main\n  import LocalSignature (Echo, echo)\n  instance IntEcho: Echo Int\n    echo x = x + 1\n  main: Int\n  main = if echo 18446744073709551616 == 18446744073709551617 then 213 else 1\nmodule LocalSignature\n  export Echo, echo\n  signature Echo a\n    echo: a -> a\n")]);
+    let dir = write_project(&[(common::cinch_corpus::source("modules", "a_module_can_import_a_signature_declared_later_in_the_same_file"), "module main\n  import LocalSignature (Echo, echo)\n  instance IntEcho: Echo Int\n    echo x = x + 1\n  main: Int\n  main = if echo 18446744073709551616 == 18446744073709551617 then 213 else 1\nmodule LocalSignature\n  export Echo, echo\n  signature Echo a\n    echo: a -> a\n")]);
     assert_eq!(run_entry(&dir, "Main.cinch").expect("dependency before its importer"), 213);
     let main = common::project_interface(&dir, "Main.cinch", "Main");
     assert!(main.imports.iter().any(|dependency| dependency.module == "LocalSignature"));
@@ -313,25 +244,11 @@ fn imported_instance_is_used_by_the_importer() {
     let dir = write_project(&[
         (
             "Lib.cinch",
-            "data Token\n\
-             \x20 | Tok: I64 -> Token\n\
-             instance Eq_Token: Eq Token\n\
-             \x20 (==) a b = case a of\n\
-             \x20   Tok x -> case b of\n\
-             \x20     Tok y -> primEqI64 x y\n\
-             \x20 (/=) a b = case a of\n\
-             \x20   Tok x -> case b of\n\
-             \x20     Tok y -> primNeI64 x y\n\
-             foreign import ccall \"cinch.prim.eqI64\" primEqI64: I64 -> I64 -> Bool\n\
-             foreign import ccall \"cinch.prim.neI64\" primNeI64: I64 -> I64 -> Bool\n\
-             ",
+            common::cinch_corpus::source("modules", "imported_instance_is_used_by_the_importer"),
         ),
         (
             "Main.cinch",
-            "import Lib\n\
-             main: Int\n\
-             main = if lib/Tok 5 == lib/Tok 5 then 0 else 1\n\
-             ",
+            common::cinch_corpus::source("modules", "imported_instance_is_used_by_the_importer_2"),
         ),
     ]);
     let code = run_entry(&dir, "Main.cinch").expect("cross-module instance");
@@ -343,9 +260,7 @@ fn interface_round_trips_through_disk() {
     // The written .cinchif must parse back and keep its identity.
     let dir = write_project(&[(
         "Main.cinch",
-        "main: Int\n\
-         main = 0\n\
-         ",
+        common::cinch_corpus::source("modules", "interface_round_trips_through_disk"),
     )]);
     check_entry(&dir, "Main.cinch").expect("check");
     let text = common::project_interface(&dir, "Main.cinch", "Main").to_json();
@@ -364,16 +279,11 @@ fn a_failure_in_a_sibling_module_names_its_file() {
     let dir = write_project(&[
         (
             "Lib.cinch",
-            "broken: Int -> Int\n\
-             broken x = x + missing-name\n\
-             ",
+            common::cinch_corpus::source("modules", "a_failure_in_a_sibling_module_names_its_file"),
         ),
         (
             "Main.cinch",
-            "import Lib\n\
-             main: Int\n\
-             main = lib/broken 1\n\
-             ",
+            common::cinch_corpus::source("modules", "a_failure_in_a_sibling_module_names_its_file_2"),
         ),
     ]);
     let err = check_entry(&dir, "Main.cinch").expect_err("the sibling module is broken");
@@ -394,30 +304,15 @@ fn a_failure_in_a_sibling_module_names_its_file() {
 
 /// The two modules a hiding import is tested against: both export
 /// `shared`, and `A` exports an operator with a fixity beside it.
-const HIDING_SOURCES: [(&str, &str); 2] = [
-    (
-        "A.cinch",
-        "export shared, other, (<+>)\n\
-         infixl 5 <+>\n\
-         shared: Int\n\
-         shared = 1\n\
-         other: Int\n\
-         other = 10\n\
-         (<+>): Int -> Int -> Int\n\
-         (<+>) a b = a * 10 + b\n\
-         ",
-    ),
-    (
-        "B.cinch",
-        "export shared\n\
-         shared: Int\n\
-         shared = 2\n\
-         ",
-    ),
-];
+fn hiding_sources() -> [(&'static str, &'static str); 2] {
+    [
+        ("A.cinch", common::cinch_corpus::source("modules", "hiding_sources")),
+        ("B.cinch", common::cinch_corpus::source("modules", "hiding_sources_2")),
+    ]
+}
 
 fn hiding_project(main: &'static str) -> PathBuf {
-    write_project(&[HIDING_SOURCES[0], HIDING_SOURCES[1], ("Main.cinch", main)])
+    write_project(&[hiding_sources()[0], hiding_sources()[1], ("Main.cinch", main)])
 }
 
 /// Two imports that export one name collide. `hiding` leaves one of them
@@ -426,11 +321,7 @@ fn hiding_project(main: &'static str) -> PathBuf {
 #[test]
 fn a_hiding_import_resolves_a_name_two_modules_export() {
     let dir = hiding_project(
-        "import A hiding (shared)\n\
-         import B\n\
-         main: Int\n\
-         main = if shared + other + (1 <+> 2) == 24 then 0 else 1\n\
-         ",
+        common::cinch_corpus::source("modules", "a_hiding_import_resolves_a_name_two_modules_export"),
     );
     let code = run_entry(&dir, "Main.cinch").expect("hiding run");
     assert_eq!(code, 0);
@@ -442,10 +333,7 @@ fn a_hiding_import_resolves_a_name_two_modules_export() {
 #[test]
 fn a_hidden_name_is_not_reachable_through_the_qualifier() {
     let dir = hiding_project(
-        "import A hiding (shared)\n\
-         main: Int\n\
-         main = a/shared\n\
-         ",
+        common::cinch_corpus::source("modules", "a_hidden_name_is_not_reachable_through_the_qualifier"),
     );
     let err = check_entry(&dir, "Main.cinch").expect_err("the hidden name is used");
     assert!(err.contains("shared"), "the refusal does not name the hidden name: {err}");
@@ -458,27 +346,12 @@ fn a_hidden_name_is_not_reachable_through_the_qualifier() {
 /// comes first: `10 <+> 3 <+> 2` is `10 - (3 - 2)`.
 #[test]
 fn a_hidden_operator_does_not_bring_its_fixity() {
-    const C: (&str, &str) = (
-        "C.cinch",
-        "export (<+>)\n\
-         infixr 5 <+>\n\
-         (<+>): Int -> Int -> Int\n\
-         (<+>) a b = a - b\n\
-         ",
-    );
+    let c = ("C.cinch", common::cinch_corpus::source("modules", "a_hidden_operator_does_not_bring_its_fixity"));
     for main in [
-        "import A hiding ((<+>))\n\
-         import C\n\
-         main: Int\n\
-         main = if 10 <+> 3 <+> 2 == 9 then 0 else 1\n\
-         ",
-        "import C\n\
-         import A hiding ((<+>))\n\
-         main: Int\n\
-         main = if 10 <+> 3 <+> 2 == 9 then 0 else 1\n\
-         ",
+        common::cinch_corpus::source("modules", "a_hidden_operator_does_not_bring_its_fixity_2"),
+        common::cinch_corpus::source("modules", "a_hidden_operator_does_not_bring_its_fixity_3"),
     ] {
-        let dir = write_project(&[HIDING_SOURCES[0], C, ("Main.cinch", main)]);
+        let dir = write_project(&[hiding_sources()[0], c, ("Main.cinch", main)]);
         let code = run_entry(&dir, "Main.cinch").expect("hidden operator run");
         assert_eq!(code, 0);
         let _ = std::fs::remove_dir_all(&dir);
@@ -490,20 +363,14 @@ fn a_hidden_operator_does_not_bring_its_fixity() {
 #[test]
 fn a_hiding_import_names_only_members_and_excludes_a_selection() {
     let dir = hiding_project(
-        "import A hiding (missing)\n\
-         main: Int\n\
-         main = other\n\
-         ",
+        common::cinch_corpus::source("modules", "a_hiding_import_names_only_members_and_excludes_a_selection"),
     );
     let err = check_entry(&dir, "Main.cinch").expect_err("no such member");
     assert!(err.contains("`A` has no member `missing` to hide"), "{err}");
     let _ = std::fs::remove_dir_all(&dir);
 
     let dir = hiding_project(
-        "import A hiding (shared) (other)\n\
-         main: Int\n\
-         main = other\n\
-         ",
+        common::cinch_corpus::source("modules", "a_hiding_import_names_only_members_and_excludes_a_selection_2"),
     );
     let err = check_entry(&dir, "Main.cinch").expect_err("hiding and selecting");
     assert!(err.contains("either selects members or hides them"), "{err}");
@@ -514,11 +381,7 @@ fn a_hiding_import_names_only_members_and_excludes_a_selection() {
 #[test]
 fn an_import_collision_suggests_renaming_or_hiding() {
     let dir = hiding_project(
-        "import A\n\
-         import B\n\
-         main: Int\n\
-         main = other\n\
-         ",
+        common::cinch_corpus::source("modules", "an_import_collision_suggests_renaming_or_hiding"),
     );
     let err = check_entry(&dir, "Main.cinch").expect_err("collision");
     assert!(err.contains("the name `shared` is imported from both A and B"), "{err}");

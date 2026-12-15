@@ -1,0 +1,43 @@
+import category/foldable
+import data/non-empty
+import algebra/semigroup
+same: List Int -> List Int -> Bool
+same a b = case a of
+  Nil -> case b of
+    Nil -> True
+    Cons y ys -> False
+  Cons x xs -> case b of
+    Nil -> False
+    Cons y ys -> if x == y then same xs ys else False
+append: List Int -> List Int -> List Int
+append a b = case a of
+  Nil -> b
+  Cons x xs -> Cons x (append xs b)
+check1: Int
+check1 = case non-empty (Cons (1: Int) (Cons 2 Nil)) of
+  None -> 1
+  Some a -> case non-empty (Cons (3: Int) Nil) of
+    None -> 1
+    Some b -> if same (to-list (a <> b)) (append (to-list a) (to-list b)) then 0 else 1
+check2: Int
+check2 = case non-empty (Cons (1: Int) (Cons 2 Nil)) of
+  None -> 2
+  Some a -> case non-empty (Cons (3: Int) Nil) of
+    None -> 2
+    Some b -> case non-empty (Cons (4: Int) (Cons 5 Nil)) of
+      None -> 2
+      Some c -> if same (to-list ((a <> b) <> c)) (to-list (a <> (b <> c))) then 0 else 2
+check3: Int
+check3 = case non-empty (Cons (1: Int) (Cons 2 Nil)) of
+  None -> 4
+  Some a -> case non-empty (Cons (3: Int) Nil) of
+    None -> 4
+    Some b -> if same (to-list (a <> b)) (Cons 1 (Cons 2 (Cons 3 Nil))) then 0 else 4
+check4: Int
+check4 = case non-empty (Cons (1: Int) (Cons 2 Nil)) of
+  None -> 8
+  Some a -> case non-empty (Cons (3: Int) Nil) of
+    None -> 8
+    Some b -> if same (to-list (b <> a)) (Cons 3 (Cons 1 (Cons 2 Nil))) then 0 else 8
+main: Int
+main = check1 + check2 + check3 + check4

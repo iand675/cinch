@@ -1,0 +1,18 @@
+import meta/compiler (decl)
+import Lib (answer-decl)
+
+signature Private a
+  mark: a -> Int
+
+named instance Word: Private Int
+  mark value = 0
+
+hidden: Bool
+hidden = False
+
+meta rule emit = do
+  m <- meta/modules { path = module-path "Main" }
+  insert compiler/ValueDecl (decl/here answer-decl)
+
+main: Int
+main = answer

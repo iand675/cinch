@@ -1,0 +1,8 @@
+export base-byte
+base-byte = 1
+module word
+  export word-val, module le
+  word-val = 2
+  module le
+    export le-val
+    le-val = 3

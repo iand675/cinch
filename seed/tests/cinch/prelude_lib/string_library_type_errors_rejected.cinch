@@ -1,0 +1,5 @@
+main: Int
+main =
+  let s = nat-to-string 7 in
+  if eq-u32 s 7 then 0 else 1
+-- expect: refuse "expected"

@@ -1,0 +1,3 @@
+import parent (10) as p10
+main: Int
+main = p10/use-deep

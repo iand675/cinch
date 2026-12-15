@@ -1,0 +1,6 @@
+#[decreases(i + j)]
+walk: Nat -> Int -> Int
+walk i j = if j < 1000 then walk i (j - 1) else j
+
+main: Int
+main = 0

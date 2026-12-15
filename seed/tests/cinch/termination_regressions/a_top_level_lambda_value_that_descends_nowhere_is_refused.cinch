@@ -1,0 +1,5 @@
+va: Int -> Int
+va = \n -> if n == 0 then 0 else va n
+
+main: Int
+main = 0

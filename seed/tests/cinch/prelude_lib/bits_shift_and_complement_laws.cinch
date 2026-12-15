@@ -1,0 +1,11 @@
+main: Int
+main =
+  let x = 201: U32 in
+  let y = complement-bit x 0 in
+  let s = shift-left x 1 in
+  if eq-u32 y 200 then
+    if eq-u32 s 402 then
+      if eq-u32 (count-ones (bit-xor x x)) 0 then 0 else 3
+    else 2
+  else 1
+-- expect: run 0

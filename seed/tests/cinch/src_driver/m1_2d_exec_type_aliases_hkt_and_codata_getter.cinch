@@ -1,0 +1,20 @@
+type CityId = Int
+type OptInt = Option CityId
+type WrapF (f: Type -> Type) a = f a
+codata Counter = { val: Int, step: Int -> Later Counter }
+
+corec mk-counter: Int -> Counter
+mk-counter n = Counter { val = n, step = \d -> delay (\() -> mk-counter (n + d)) }
+
+read-opt: WrapF Option CityId -> Int
+read-opt o = case o of
+  None -> 0
+  Some v -> v
+
+main: Int
+main =
+  let c0 = mk-counter 10
+      c1 = force (c0.step 12)
+      v = get .val c1
+      o = (Some 20: OptInt)
+  in v + read-opt o

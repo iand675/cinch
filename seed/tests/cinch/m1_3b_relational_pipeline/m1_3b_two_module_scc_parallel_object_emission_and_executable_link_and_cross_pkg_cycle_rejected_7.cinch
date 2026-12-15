@@ -1,0 +1,3 @@
+import X
+helper: Int
+helper = 1

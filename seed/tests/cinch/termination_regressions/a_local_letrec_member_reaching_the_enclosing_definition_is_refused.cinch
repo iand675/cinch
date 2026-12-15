@@ -1,0 +1,5 @@
+va: Nat -> Int
+va = \n -> letrec go: Nat -> Int; go = \k -> va k in go n
+
+main: Int
+main = va 0

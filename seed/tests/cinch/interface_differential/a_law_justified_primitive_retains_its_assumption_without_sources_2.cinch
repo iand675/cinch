@@ -1,0 +1,10 @@
+import prim/machine (wrapping-add-u32)
+export twice
+prim twice: U32 -> U32
+  llvm {
+    %s = add i32 %0, %0
+    ret i32 %s
+  } justify TwiceLaws/twice-law
+
+signature TwiceLaws
+  law twice-law: (x: U32) -> Eq (text/util/twice x) (wrapping-add-u32 x x)

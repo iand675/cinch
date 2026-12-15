@@ -1,0 +1,40 @@
+data Color
+  | MkColor Int
+
+data ColorTag
+  | MkColorTag Int
+
+data Flag
+  | MkFlag Bool
+
+data FlagTag
+  | MkFlagTag Bool
+
+repack-color: ColorTag -> ColorTag
+repack-color t = case t of
+  MkColorTag n -> MkColorTag n
+
+repack-flag: FlagTag -> FlagTag
+repack-flag t = case t of
+  MkFlagTag b -> MkFlagTag b
+
+signature ReprLaws p
+  law color-ret: (t: ColorTag) -> Eq (repack-color t) t
+  law flag-ret: (t: FlagTag) -> Eq (repack-flag t) t
+
+instance Represent Color ColorTag
+  MkColor n = MkColorTag n
+  view t = case t of
+    MkColorTag n -> MkColor n
+  justify MkColor n = refl
+  justify view t = ReprLaws/color-ret t
+
+instance Represent Flag FlagTag
+  MkFlag b = MkFlagTag b
+  view t = case t of
+    MkFlagTag b -> MkFlag b
+  justify MkFlag b = refl
+  justify view t = ReprLaws/flag-ret t
+
+main: Int
+main = 0

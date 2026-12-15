@@ -1,0 +1,22 @@
+import meta/compiler (decl)
+import meta/ast as ast
+
+meta guarded: ExprAst -> ExprAst
+meta guarded c =
+  let
+    yes = quote-value { 1 }
+    no = quote-value { 2 }
+  in quote-value { if $(c) then $(yes) else $(no) }
+
+meta typed: Code Int
+meta typed =
+  let two = quote-value { 2 } in
+  quote-value { $(two) + 40 }
+
+meta rule emit = do
+  insert compiler/ValueDecl (decl/here (quote-value
+    picked: Int
+    picked = $(guarded (ast/bool-lit False)) + $(typed)))
+
+main: Int
+main = picked

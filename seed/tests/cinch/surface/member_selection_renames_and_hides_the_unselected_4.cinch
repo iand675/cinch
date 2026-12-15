@@ -1,0 +1,3 @@
+import Lib (one as uno)
+main: Int
+main = one

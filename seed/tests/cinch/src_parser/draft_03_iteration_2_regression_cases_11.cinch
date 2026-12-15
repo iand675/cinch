@@ -1,0 +1,2 @@
+named instance Eq Int
+  (==) a b = True

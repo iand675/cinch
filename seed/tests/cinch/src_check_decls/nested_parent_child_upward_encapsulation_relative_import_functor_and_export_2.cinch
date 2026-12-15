@@ -1,0 +1,28 @@
+export read-direct, use-imported, use-functor, word/word-fn, module word/le
+
+module word
+  export word-fn, module le
+  word-fn: Int -> Int
+  word-fn x = x + 1
+
+  module le
+    export deep-fn
+    deep-fn: Int
+    deep-fn = 11
+
+module ordered (base: Int)
+  export ord-val
+  ord-val: Int -> Int
+  ord-val x = x + base
+
+import word (word-fn as imported-word-fn)
+import ordered (5) as int-ordered
+
+read-direct: Int
+read-direct = word/word-fn word/le/deep-fn
+
+use-imported: Int
+use-imported = imported-word-fn 4
+
+use-functor: Int
+use-functor = int-ordered/ord-val 6

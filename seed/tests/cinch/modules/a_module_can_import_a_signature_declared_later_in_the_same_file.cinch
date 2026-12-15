@@ -1,0 +1,10 @@
+module main
+  import LocalSignature (Echo, echo)
+  instance IntEcho: Echo Int
+    echo x = x + 1
+  main: Int
+  main = if echo 18446744073709551616 == 18446744073709551617 then 213 else 1
+module LocalSignature
+  export Echo, echo
+  signature Echo a
+    echo: a -> a

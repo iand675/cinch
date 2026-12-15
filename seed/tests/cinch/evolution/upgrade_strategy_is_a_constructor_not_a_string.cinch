@@ -1,0 +1,5 @@
+{{STATES}}instance Upgrade StateV1 StateV2
+  migrate = migrate-v1
+  strategy = "drain"
+main: Int
+main = 0

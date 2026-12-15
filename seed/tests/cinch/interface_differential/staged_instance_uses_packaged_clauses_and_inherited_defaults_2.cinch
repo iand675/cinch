@@ -1,0 +1,11 @@
+export Shape, Square, Circle, Score, score, bonus
+data Shape | Square Int | Circle Int
+signature Score a
+  score: a -> Int
+  bonus: a -> Int
+  bonus _ = 2
+private-step: Int -> Int
+private-step x = x + 1
+instance ShapeScore: Score Shape
+  score (Square x) = private-step x
+  score (Circle _) = 0

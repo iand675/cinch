@@ -1,0 +1,7 @@
+xs: List Nat
+xs = [1, 2, 3]
+pick: Nat -> List Nat
+pick n = [n, 2]
+main: Int
+main = if length xs == 3 && length (pick 7) == 2 then 0 else 1
+-- expect: run 0

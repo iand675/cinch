@@ -1,0 +1,16 @@
+main: Int
+main =
+  let x = 201: U32 in
+  let y = x & 15 in
+  let z = x | 14 in
+  let w = x ^ 255 in
+  let s = x >> 2 in
+  let t = (1: U32) << 5 in
+  if eq-u32 y 9 then
+    if eq-u32 z 207 then
+      if eq-u32 w 54 then
+        if eq-u32 s 50 then (if eq-u32 t 32 then 0 else 5) else 4
+      else 3
+    else 2
+  else 1
+-- expect: run 0

@@ -1,0 +1,11 @@
+signature Mapper c
+  map: (c -> Int) -> c -> Int
+
+instance Mapper_Nat: Mapper Nat
+  map g x = g (x + 1)
+
+spec s: Nat -> Int
+s n = map s n
+
+main: Int
+main = 0

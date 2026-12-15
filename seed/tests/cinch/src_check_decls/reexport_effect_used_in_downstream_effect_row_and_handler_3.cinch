@@ -1,0 +1,12 @@
+import app/helper as helper
+
+run-q: Int -> [helper/Fail, helper/MyEff] Int
+run-q x =
+  let a = helper/fail-op x
+  in helper/ping a
+
+main: Int
+main =
+  handle
+    (handle (run-q 7) with (handler helper/MyEff { ping x resume k -> k (x + 1); return x -> x }))
+    with (handler helper/Fail { fail-op x resume k -> k (x + 2); return x -> x })

@@ -1,0 +1,10 @@
+y: Int
+y = 1000
+macro named: Syntax -> Syntax -> Declarations
+macro named nm bump = quoteDecls where
+  $(nm): Int
+  $(nm) = let y = 1 in y + $(bump)
+generate do
+  emit (named!('result, y))
+main: Int
+main = if result == 1001 && y == 1000 then 0 else 1

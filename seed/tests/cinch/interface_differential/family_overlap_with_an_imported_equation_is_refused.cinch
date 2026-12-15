@@ -1,0 +1,7 @@
+module main
+import text/util
+
+type instance Storage Bool = Bool
+
+main: Int
+main = 0

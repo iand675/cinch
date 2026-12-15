@@ -1,0 +1,8 @@
+import Base0
+export LibType, lib-val
+
+data LibType
+  | LibType
+
+lib-val: Int
+lib-val = base-val

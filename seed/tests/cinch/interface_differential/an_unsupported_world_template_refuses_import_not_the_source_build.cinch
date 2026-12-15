@@ -1,0 +1,5 @@
+{{OPEN_EVENTS}}
+score: Event -> Int
+score e = case e of
+  Click n -> eval [| 2 |]
+  _ -> 0

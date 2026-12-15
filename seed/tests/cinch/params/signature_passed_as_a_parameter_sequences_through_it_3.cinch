@@ -1,0 +1,4 @@
+import Lib
+import ImportConfig (SeqResult) as IC
+main: Int
+main = if fromOk (IC/load 2) == 103 && fromOk (IC/load 0) == 0 then 0 else 1

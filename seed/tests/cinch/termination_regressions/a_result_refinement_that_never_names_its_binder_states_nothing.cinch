@@ -1,0 +1,9 @@
+f: (i: Nat) -> { r: Nat | i < 5 }
+f i = 0
+
+#[decreases(5 - i)]
+walk: Nat -> Nat
+walk i = let j = f i in walk (i + 1)
+
+main: Int
+main = 0

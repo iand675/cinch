@@ -1,0 +1,4 @@
+module main
+import text/util
+main: Int
+main = if mask 42 == 42 && twice 21 == 42 && plus 17 25 == 42 then 42 else 1

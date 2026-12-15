@@ -1,0 +1,6 @@
+export List, Nil, Cons, foldr, foldl
+data List a | Nil | Cons a (List a)
+foldr: (a -> b -> b) -> b -> List a -> b
+foldr f z xs = case xs of Nil -> z; Cons x rest -> f x (foldr f z rest)
+foldl: (b -> a -> b) -> b -> List a -> b
+foldl f z xs = case xs of Nil -> z; Cons x rest -> foldl f (f z x) rest

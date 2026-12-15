@@ -1,0 +1,12 @@
+meta rule emit-bad-ob = do
+  m <- meta/modules
+  insert (compiler/ProofObligation {
+    target = 'Main/main,
+    name = "ob_false",
+    prop = quote-type { Eq 1 2 },
+    tactic = "decide",
+    span = m.span
+  })
+
+main: Int
+main = 0

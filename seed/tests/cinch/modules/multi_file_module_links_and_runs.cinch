@@ -1,0 +1,7 @@
+double: Int -> Int
+double x = x + x
+data Wrapper
+  | W: Int -> Wrapper
+unwrap: Wrapper -> Int
+unwrap w = case w of
+  W n -> double n

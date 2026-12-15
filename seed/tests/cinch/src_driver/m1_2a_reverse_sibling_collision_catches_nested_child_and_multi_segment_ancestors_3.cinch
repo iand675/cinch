@@ -1,0 +1,5 @@
+export c
+c = 3
+module deep
+  export d
+  d = 4

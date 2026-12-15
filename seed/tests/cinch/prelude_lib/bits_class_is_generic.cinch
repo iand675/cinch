@@ -1,0 +1,8 @@
+maskCount: forall a. (bits: Bits a) => a -> a -> U32
+maskCount x m = count-ones (bit-and x m)
+main: Int
+main =
+  let a = maskCount (255: U8) (bit-not (0: U8)) in
+  let b = maskCount (3: U64) (bit-not (0: U64)) in
+  if eq-u32 a 8 then (if eq-u32 b 2 then 0 else 2) else 1
+-- expect: run 0

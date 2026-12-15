@@ -1,0 +1,6 @@
+#[decreases(i)]
+walk: Nat -> Nat
+walk i = let m = nat-to-int i - 5 in if m < 0 then walk i else 0
+
+main: Int
+main = 0

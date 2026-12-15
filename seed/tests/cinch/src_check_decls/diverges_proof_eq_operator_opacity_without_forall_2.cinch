@@ -1,0 +1,12 @@
+#[diverges]
+spin: Int -> Int
+spin n = spin n
+
+wrap: Int -> Int
+wrap n = spin n
+
+proof bad-pf2: (wrap 0 == wrap 0)
+bad-pf2 = refl
+
+main: Int
+main = 0

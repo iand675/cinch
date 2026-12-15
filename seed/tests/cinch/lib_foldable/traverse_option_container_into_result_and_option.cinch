@@ -1,0 +1,36 @@
+import category/foldable
+import category/traversable
+same: List Int -> List Int -> Bool
+same a b = case a of
+  Nil -> case b of
+    Nil -> True
+    Cons y ys -> False
+  Cons x xs -> case b of
+    Nil -> False
+    Cons y ys -> if x == y then same xs ys else False
+half: Int -> Result Int Int
+half x = if x == 2 then Err 2 else Ok x
+not-two: Int -> Option Int
+not-two x = if x == 2 then None else Some x
+check-a: Int
+check-a = case (traverse half (Some (2: Int)): Result Int (Option Int)) of
+  Err e -> if e == 2 then 0 else 1
+  Ok v -> 1
+check-b: Int
+check-b = case (traverse half (Some (1: Int)): Result Int (Option Int)) of
+  Err e -> 2
+  Ok v -> case v of
+    None -> 2
+    Some y -> if y == 1 then 0 else 2
+check-c: Int
+check-c = case (traverse half (None: Option Int): Result Int (Option Int)) of
+  Err e -> 4
+  Ok v -> case v of
+    None -> 0
+    Some y -> 4
+check-d: Int
+check-d = case (traverse not-two (Some (2: Int)): Option (Option Int)) of
+  None -> 0
+  Some v -> 8
+main: Int
+main = check-a + check-b + check-c + check-d

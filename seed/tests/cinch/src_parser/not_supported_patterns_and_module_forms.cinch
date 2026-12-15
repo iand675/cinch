@@ -1,0 +1,2 @@
+module u: Sig
+  f = 1

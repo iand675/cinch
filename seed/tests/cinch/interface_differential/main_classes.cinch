@@ -1,0 +1,13 @@
+module main
+
+import text/util
+
+data Point
+  | Point Int Int
+
+instance Pretty Point
+  pretty p = case p of
+    Point x y -> x + y
+
+main: Int
+main = if Red == Blue then 0 else pretty (Square 2) + pretty-twice (Point 1 2) + loudest 1

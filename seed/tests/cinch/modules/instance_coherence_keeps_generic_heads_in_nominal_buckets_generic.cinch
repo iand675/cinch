@@ -1,0 +1,1 @@
+  instance EchoAny a: Echo a where\n    echo x = x\n

@@ -1,0 +1,21 @@
+import prim/machine (wrapping-add-u32)
+export mask, twice, plus
+prim plus: U32 -> U32 -> U32 spec (\x y -> wrapping-add-u32 x y)
+  llvm {
+    %s = add i32 %0, %1
+    ret i32 %s
+  } justify verify
+
+spec twice-spec: U32 -> U32
+twice-spec x = wrapping-add-u32 x x
+prim twice: U32 -> U32 spec twice-spec
+  llvm {
+    %s = add i32 %0, %0
+    ret i32 %s
+  } justify verify
+
+prim mask: U64 -> U64
+  llvm {
+    %r = and i64 %0, 255
+    ret i64 %r
+  } justify verify

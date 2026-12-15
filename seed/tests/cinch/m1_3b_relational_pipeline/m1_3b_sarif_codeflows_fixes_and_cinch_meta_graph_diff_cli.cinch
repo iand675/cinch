@@ -1,0 +1,14 @@
+helper: Int -> Int
+helper x = x
+
+keep-call: Int -> Int
+keep-call n = helper n
+
+meta lint flag-helper = do
+  f <- meta/functions { name = "helper" }
+  c <- meta/calls
+  guard (c.callee == f.symbol)
+  warn-at c "W-DEMO-CALL" "avoid helper"
+
+main: Int
+main = keep-call 1

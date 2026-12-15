@@ -1,0 +1,2 @@
+data Opt a where
+  None: Opt a

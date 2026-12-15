@@ -1,0 +1,36 @@
+import Lib
+import Other
+import meta/compiler (local, package, world)
+import meta/derive (ctors-of)
+
+meta table Seen = { scope: String, ty: Symbol }
+meta table Ctors = { scope: String, ty: Symbol, n: Nat }
+
+data MainType
+  | MainType
+
+meta rule see-local = do
+  t <- local/meta/types
+  guard (t.name == "MainType" || t.name == "OtherType" || t.name == "LibType" || t.name == "BaseType")
+  insert Seen { scope = "local", ty = t.symbol }
+
+meta rule see-package = do
+  t <- package/meta/types
+  guard (t.name == "MainType" || t.name == "OtherType" || t.name == "LibType" || t.name == "BaseType")
+  insert Seen { scope = "package", ty = t.symbol }
+
+meta rule see-world = do
+  t <- world/meta/types
+  guard (t.name == "MainType" || t.name == "OtherType" || t.name == "LibType" || t.name == "BaseType")
+  insert Seen { scope = "world", ty = t.symbol }
+
+meta rule ctors-local = do
+  c <- ctors-of local 'Other/OtherType
+  insert Ctors { scope = "local", ty = c.owner, n = c.index }
+
+meta rule ctors-package = do
+  c <- ctors-of package 'Other/OtherType
+  insert Ctors { scope = "package", ty = c.owner, n = c.index }
+
+main: Int
+main = lib-val

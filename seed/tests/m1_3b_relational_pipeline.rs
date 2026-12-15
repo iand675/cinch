@@ -113,34 +113,17 @@ fn m1_3b_two_module_scc_parallel_object_emission_and_executable_link_and_cross_p
     // Mutually recursive intra-package SCC: `A` <-> `B` (`ping` calls `pong`, `pong` returns 0)
     std::fs::write(
         dir.join("A.cinch"),
-        "\
-import B
-export ping
-ping: Int -> Int
-ping n = pong n
-",
+        common::cinch_corpus::source("m1_3b_relational_pipeline", "m1_3b_two_module_scc_parallel_object_emission_and_executable_link_and_cross_pkg_cycle_rejected"),
     )
     .unwrap();
     std::fs::write(
         dir.join("B.cinch"),
-        "\
-import A
-export pong, bounce
-bounce: Int -> Int
-bounce n = ping n
-pong: Int -> Int
-pong n = n
-",
+        common::cinch_corpus::source("m1_3b_relational_pipeline", "m1_3b_two_module_scc_parallel_object_emission_and_executable_link_and_cross_pkg_cycle_rejected_2"),
     )
     .unwrap();
     std::fs::write(
         dir.join("Main.cinch"),
-        "\
-import A
-import B
-main: Int
-main = ping 0
-",
+        common::cinch_corpus::source("m1_3b_relational_pipeline", "m1_3b_two_module_scc_parallel_object_emission_and_executable_link_and_cross_pkg_cycle_rejected_3"),
     )
     .unwrap();
 
@@ -161,12 +144,12 @@ main = ping 0
     .unwrap();
     std::fs::write(
         lib_dir.join("A.cinch"),
-        "import B\nexport ping\nping: Int -> Int\nping n = pong n\n",
+        common::cinch_corpus::source("m1_3b_relational_pipeline", "m1_3b_two_module_scc_parallel_object_emission_and_executable_link_and_cross_pkg_cycle_rejected_4"),
     )
     .unwrap();
     std::fs::write(
         lib_dir.join("B.cinch"),
-        "import A\nexport pong, bounce\nbounce: Int -> Int\nbounce n = ping n\npong: Int -> Int\npong n = n\n",
+        common::cinch_corpus::source("m1_3b_relational_pipeline", "m1_3b_two_module_scc_parallel_object_emission_and_executable_link_and_cross_pkg_cycle_rejected_5"),
     )
     .unwrap();
     let obj_out = lib_dir.join("build/scc_pkg.o");
@@ -211,8 +194,8 @@ main = ping 0
         no_prelude_manifest("acme/dep-pkg", r#"[{ "path": "Y.cinch", "name": "Y", "exposed": true }]"#),
     )
     .unwrap();
-    std::fs::write(cyc_dir.join("X.cinch"), "import Y\nmain: Int\nmain = 0\n").unwrap();
-    std::fs::write(cyc_dir.join("vendor/dep_pkg/Y.cinch"), "import X\nhelper: Int\nhelper = 1\n").unwrap();
+    std::fs::write(cyc_dir.join("X.cinch"), common::cinch_corpus::source("m1_3b_relational_pipeline", "m1_3b_two_module_scc_parallel_object_emission_and_executable_link_and_cross_pkg_cycle_rejected_6")).unwrap();
+    std::fs::write(cyc_dir.join("vendor/dep_pkg/Y.cinch"), common::cinch_corpus::source("m1_3b_relational_pipeline", "m1_3b_two_module_scc_parallel_object_emission_and_executable_link_and_cross_pkg_cycle_rejected_7")).unwrap();
     let cyc_res = cinch_cmd(&cyc_dir)
         .args(["check", "X.cinch"])
         .output()
@@ -243,19 +226,7 @@ fn m1_3b_cinchpk1_v11_no_cinchif_and_cross_package_world_union_artifacts_cli() {
     .unwrap();
     std::fs::write(
         dir.join("dep_pkg/plugin.cinch"),
-        "\
-meta helper-tag: Int
-meta helper-tag = 42
-
-meta rule emit-world-artifact = do
-  m <- world/meta/modules
-  guard (m.path == module-path \"app\")
-  insert (compiler/Artifact { rel_path = \"manifests/world.txt\", content = string-to-bytes \"world-ok\", format = \"text\", span = m.span })
-
-export entry-unused
-entry-unused: Int
-entry-unused = 0
-",
+        common::cinch_corpus::source("m1_3b_relational_pipeline", "m1_3b_cinchpk1_v11_no_cinchif_and_cross_package_world_union_artifacts_cli"),
     )
     .unwrap();
     let dep_obj = dir.join("dep_pkg/dep.o");
@@ -281,10 +252,7 @@ entry-unused = 0
     // Consumer `app.cinch` has NO local `meta` declarations at all.
     std::fs::write(
         dir.join("app_pkg/app.cinch"),
-        "\
-main: Int
-main = 0
-",
+        common::cinch_corpus::source("m1_3b_relational_pipeline", "m1_3b_cinchpk1_v11_no_cinchif_and_cross_package_world_union_artifacts_cli_2"),
     )
     .unwrap();
 
@@ -362,13 +330,7 @@ main = 0
         .unwrap();
         std::fs::write(
             sym_dir.join("main.cinch"),
-            "\
-meta rule try-symlink = do
-  m <- meta/modules
-  insert (compiler/Artifact { rel_path = \"symdir/escape/pwned.txt\", content = string-to-bytes \"PWNED\", format = \"text\", span = m.span })
-main: Int
-main = 0
-",
+            common::cinch_corpus::source("m1_3b_relational_pipeline", "m1_3b_cinchpk1_v11_no_cinchif_and_cross_package_world_union_artifacts_cli_3"),
         )
         .unwrap();
         let sym_out = cinch_cmd(&sym_dir)
@@ -398,22 +360,7 @@ fn m1_3b_sarif_codeflows_fixes_and_cinch_meta_graph_diff_cli() {
         base_manifest("acme/sarif-demo", r#"[{ "path": "Main.cinch", "name": "Main", "exposed": true }]"#),
     )
     .unwrap();
-    let src_v1 = "\
-helper: Int -> Int
-helper x = x
-
-keep-call: Int -> Int
-keep-call n = helper n
-
-meta lint flag-helper = do
-  f <- meta/functions { name = \"helper\" }
-  c <- meta/calls
-  guard (c.callee == f.symbol)
-  warn-at c \"W-DEMO-CALL\" \"avoid helper\"
-
-main: Int
-main = keep-call 1
-";
+    let src_v1 = common::cinch_corpus::source("m1_3b_relational_pipeline", "m1_3b_sarif_codeflows_fixes_and_cinch_meta_graph_diff_cli");
     std::fs::write(dir.join("Main.cinch"), src_v1).unwrap();
 
     // 1. Verify `--format sarif` emits valid SARIF 2.1.0 JSON via CLI
@@ -508,28 +455,7 @@ main = keep-call 1
     //     (including `codeFlows` from `diag/path` and `fixes` from `diag/fix`) with non-zero exit.
     std::fs::write(
         dir.join("Main.cinch"),
-        "\
-import meta/compiler (diag)
-
-helper: Int -> Int
-helper x = x
-
-keep-call: Int -> Int
-keep-call n = helper n
-
-meta lint err-helper = do
-  f <- meta/functions { name = \"helper\" }
-  c <- meta/calls
-  guard (c.callee == f.symbol)
-  insert compiler/Diagnostic (
-    diag/error \"E-FLOW-ERR\" c.span \"forbidden helper\"
-      |> diag/path [(f.span, \"defined here\"), (c.span, \"called here\")]
-      |> diag/fix c.span \"n\" \"inline helper\"
-  )
-
-main: Int
-main = keep-call 1
-",
+        common::cinch_corpus::source("m1_3b_relational_pipeline", "m1_3b_sarif_codeflows_fixes_and_cinch_meta_graph_diff_cli_2"),
     )
     .unwrap();
     let sarif_err_out = cinch_cmd(&dir)
@@ -571,11 +497,7 @@ main = keep-call 1
     .unwrap();
     std::fs::write(
         dir.join("Lib.cinch"),
-        "\
-export helper
-helper: Int -> Int
-helper x = x
-",
+        common::cinch_corpus::source("m1_3b_relational_pipeline", "m1_3b_sarif_codeflows_fixes_and_cinch_meta_graph_diff_cli_3"),
     )
     .unwrap();
     let o1 = dir.join("v1.o");
@@ -587,13 +509,7 @@ helper x = x
         .success());
     std::fs::write(
         dir.join("Lib.cinch"),
-        "\
-export helper, extra-pub
-helper: Int -> Int
-helper x = x
-extra-pub: Int -> Int
-extra-pub y = y
-",
+        common::cinch_corpus::source("m1_3b_relational_pipeline", "m1_3b_sarif_codeflows_fixes_and_cinch_meta_graph_diff_cli_4"),
     )
     .unwrap();
     let o2 = dir.join("v2.o");
@@ -613,7 +529,7 @@ extra-pub y = y
         String::from_utf8_lossy(&diff_out.stderr)
     );
     let diff_s = String::from_utf8_lossy(&diff_out.stdout);
-    assert!(diff_s.contains("module Lib:"), "expected diff on Lib, got: {diff_s}");
+    assert!(diff_s.contains(common::cinch_corpus::source("m1_3b_relational_pipeline", "m1_3b_sarif_codeflows_fixes_and_cinch_meta_graph_diff_cli_6")), "expected diff on Lib, got: {diff_s}");
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -628,20 +544,7 @@ fn m1_3b_incremental_session_cinchpk1_no_cinchif_and_salsa_query_memory() {
     .unwrap();
     std::fs::write(
         dir.join("Main.cinch"),
-        "\
-meta table Tag = { sym: Symbol, score: Nat }
-fact Tag { sym = 'Main/helper, score = 7 }
-
-meta rule emit-gen = do
-  t <- meta/modules
-  guard (t.path == module-path \"Main\")
-  insert (compiler/ValueDecl { module = module-path \"Main\", decl = quote-decls { gen-id: Int -> Int; gen-id x = x }, origin = t.span })
-
-helper: Int -> Int
-helper x = x
-main: Int
-main = helper 0
-",
+        common::cinch_corpus::source("m1_3b_relational_pipeline", "m1_3b_incremental_session_cinchpk1_no_cinchif_and_salsa_query_memory"),
     )
     .unwrap();
 
@@ -656,7 +559,7 @@ main = helper 0
     // Exercise live `Session` queries: `Signature`, `GeneratedDecls`, `MetaStratum`, `MetaTable`, `CoreAnalysisFacts`.
     let sig = session
         .query(Query::Signature("v:Main.helper".into()))
-        .expect("signature query");
+        .expect(common::cinch_corpus::source("m1_3b_relational_pipeline", "m1_3b_incremental_session_cinchpk1_no_cinchif_and_salsa_query_memory_2"));
     assert!(sig.contains("Int"), "{sig}");
     let gen_q = session
         .query(Query::GeneratedDecls("Main".into()))
@@ -664,7 +567,7 @@ main = helper 0
     assert!(gen_q.contains("gen-id"), "expected gen-id in GeneratedDecls, got: {gen_q}");
     let stratum_q = session
         .query(Query::MetaStratum(MetaScope::Package, 0))
-        .expect("meta stratum query");
+        .expect(common::cinch_corpus::source("m1_3b_relational_pipeline", "m1_3b_incremental_session_cinchpk1_no_cinchif_and_salsa_query_memory_3"));
     assert!(stratum_q.contains("tables="), "expected MetaStratum digest, got: {stratum_q}");
     let calls_tid = cinch::meta_tables::TableRegistry::with_builtins()
         .id_of("meta/calls")
@@ -713,12 +616,7 @@ fn m1_3b_hidesymbol_spread_by_rule_and_param_needs_unconstrained_source_instance
     //    `world/meta/calls` (dep's `.cpk` `call_summary`) hides `dep/wrapper-fn` by name.
     let hide_rule = |spread: bool| {
         let spread_rule = if spread {
-            "meta rule hide-callers = do
-  m <- meta/modules
-  guard (m.path == module-path \"app\")
-  c <- world/meta/calls { callee = 'dep/secret-fn }
-  insert (compiler/HideSymbol { in_module = module-path \"app\", symbol = c.caller, reason = \"calls the secret\", span = m.span })
-"
+            common::cinch_corpus::source("m1_3b_relational_pipeline", "m1_3b_hidesymbol_spread_by_rule_and_param_needs_unconstrained_source_instance_cli")
         } else {
             ""
         };
@@ -755,13 +653,7 @@ main = wrapper-fn 1
         .unwrap();
         std::fs::write(
             dir.join("vendor/dep/dep.cinch"),
-            "\
-export secret-fn, wrapper-fn
-secret-fn: Int -> Int
-secret-fn x = x
-wrapper-fn: Int -> Int
-wrapper-fn x = secret-fn x
-",
+            common::cinch_corpus::source("m1_3b_relational_pipeline", "m1_3b_hidesymbol_spread_by_rule_and_param_needs_unconstrained_source_instance_cli_2"),
         )
         .unwrap();
         std::fs::write(dir.join("app.cinch"), hide_rule(spread)).unwrap();
@@ -800,65 +692,12 @@ wrapper-fn x = secret-fn x
     .unwrap();
     std::fs::write(
         pn_dir.join("eqsig.cinch"),
-        "\
-import app
-import data/bool (not)
-import meta/compiler (diag, decl)
-import text/show (show)
-export EqSig, eq-sig, List, Nil, Cons
-data List a | Nil | Cons a (List a)
-signature EqSig a
-  eq-sig: a -> a -> Bool
-
-meta inst-box: InstanceDeclAst
-meta inst-box = quote-instance
-  instance EqSig (Box Int)
-    eq-sig _ _ = True
-
-meta inst-rose: InstanceDeclAst
-meta inst-rose = quote-instance
-  instance EqSig (Rose Int)
-    eq-sig _ _ = True
-
-meta rule report-param-needs = do
-  pn <- meta/ParamNeeds
-  guard (pn.needed)
-  t <- meta/types { symbol = pn.type_name }
-  insert compiler/Diagnostic (diag/warning \"W-PN-TRUE\" t.span (show pn.type_name))
-
-meta rule report-param-false = do
-  pn <- meta/ParamNeeds
-  guard (not pn.needed)
-  t <- meta/types { symbol = pn.type_name }
-  insert compiler/Diagnostic (diag/warning \"W-PN-FALSE\" t.span (show pn.type_name))
-
-meta rule derive-box = do
-  req <- compiler/DeriveRequest
-  t <- meta/types { name = \"Box\" }
-  guard (req.target == t.symbol)
-  insert compiler/InstanceDecl (decl/in req.target_module req.span inst-box)
-
-meta rule derive-rose = do
-  req <- compiler/DeriveRequest
-  t <- meta/types { name = \"Rose\" }
-  guard (req.target == t.symbol)
-  insert compiler/InstanceDecl (decl/in req.target_module req.span inst-rose)
-",
+        common::cinch_corpus::source("m1_3b_relational_pipeline", "m1_3b_hidesymbol_spread_by_rule_and_param_needs_unconstrained_source_instance_cli_3"),
     )
     .unwrap();
     std::fs::write(
         pn_dir.join("app.cinch"),
-        "\
-import eqsig
-export Box, MkBox, Rose, Node
-data Ptr a | MkPtr a
-instance EqSig (Ptr a)
-  eq-sig _ _ = True
-data Box a deriving (EqSig) | MkBox (Ptr a)
-data Rose a deriving (EqSig) | Node a (List (Rose a))
-main: Int
-main = 0
-",
+        common::cinch_corpus::source("m1_3b_relational_pipeline", "m1_3b_hidesymbol_spread_by_rule_and_param_needs_unconstrained_source_instance_cli_4"),
     )
     .unwrap();
     let pn_out = cinch_cmd(&pn_dir)
@@ -902,25 +741,7 @@ fn m1_3b_multi_insert_meta_lint_and_rule_before_antijoin_hashjoin_cli() {
     .unwrap();
     std::fs::write(
         dir.join("Main.cinch"),
-        "\
-import meta/compiler (diag)
-
-helper: Int -> Int
-helper x = x
-
-keep-call: Int -> Int
-keep-call n = helper n
-
-meta lint two-diags = do
-  f <- meta/functions { name = \"helper\" }
-  c <- meta/calls
-  guard (c.callee == f.symbol)
-  error-at c \"E-FIRST\" \"must fail\"
-  warn-at f \"W-SECOND\" \"just a warning\"
-
-main: Int
-main = keep-call 1
-",
+        common::cinch_corpus::source("m1_3b_relational_pipeline", "m1_3b_multi_insert_meta_lint_and_rule_before_antijoin_hashjoin_cli"),
     )
     .unwrap();
 
@@ -974,29 +795,7 @@ main = keep-call 1
     // Also test two `insert compiler/Diagnostic` statements with `diag/path` + `diag/fix` then `diag/warn`
     std::fs::write(
         dir.join("Main.cinch"),
-        "\
-import meta/compiler (diag)
-
-helper: Int -> Int
-helper x = x
-
-keep-call: Int -> Int
-keep-call n = helper n
-
-meta lint two-flow-diags = do
-  f <- meta/functions { name = \"helper\" }
-  c <- meta/calls
-  guard (c.callee == f.symbol)
-  insert compiler/Diagnostic (
-    diag/error \"E-FLOW-ERR\" c.span \"forbidden helper\"
-      |> diag/path [(f.span, \"defined here\"), (c.span, \"called here\")]
-      |> diag/fix c.span \"n\" \"inline helper\"
-  )
-  insert compiler/Diagnostic (diag/warn \"W-FLOW-WARN\" f.span \"warn helper\")
-
-main: Int
-main = keep-call 1
-",
+        common::cinch_corpus::source("m1_3b_relational_pipeline", "m1_3b_multi_insert_meta_lint_and_rule_before_antijoin_hashjoin_cli_2"),
     )
     .unwrap();
     let sarif2 = cinch_cmd(&dir)
@@ -1040,45 +839,7 @@ main = keep-call 1
     .unwrap();
     std::fs::write(
         rdir.join("Main.cinch"),
-        "\
-meta table Block = { label: String }
-meta table Side = { tag: String, key: Int }
-meta table Hop = { src: Int, dst: Int }
-fact Hop { src = 1, dst = 2 }
-fact Hop { src = 2, dst = 3 }
-
-helper: Int -> Int
-helper x = x
-
-keep-call: Int -> Int
-keep-call n = helper n
-
-meta rule insert-then-none = do
-  m <- meta/modules
-  insert (compiler/Artifact { rel_path = \"before_none.txt\", content = string-to-bytes \"ok-before-none\", format = \"text\", span = m.span })
-  guard (none? (do b <- Block; pure b))
-  insert (compiler/Artifact { rel_path = \"after_none.txt\", content = string-to-bytes \"ok-after-none\", format = \"text\", span = m.span })
-
-meta rule insert-then-hashjoin = do
-  f <- meta/functions { name = \"helper\" }
-  insert (compiler/Artifact { rel_path = \"before_hj.txt\", content = string-to-bytes \"ok-before-hj\", format = \"text\", span = f.span })
-  c <- meta/calls { callee = f.symbol }
-  insert (compiler/Artifact { rel_path = \"after_hj.txt\", content = string-to-bytes \"ok-after-hj\", format = \"text\", span = c.span })
-
-meta rule self-join-with-side-insert = do
-  h1 <- Hop
-  insert (Side { tag = \"visited\", key = h1.src })
-  h2 <- Hop { src = h1.dst }
-  insert (Hop { src = h1.src, dst = h2.dst })
-
-meta lint check-side = do
-  s <- Side { key = 1 }
-  h <- Hop { src = 1, dst = 3 }
-  warn-at (1, 1) \"W-SIDE-AND-HOP\" \"both side and transitive hop present\"
-
-main: Int
-main = keep-call 1
-",
+        common::cinch_corpus::source("m1_3b_relational_pipeline", "m1_3b_multi_insert_meta_lint_and_rule_before_antijoin_hashjoin_cli_3"),
     )
     .unwrap();
 

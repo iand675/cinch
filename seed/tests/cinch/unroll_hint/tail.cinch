@@ -1,0 +1,7 @@
+{{attr}}
+sum: Nat -> Nat -> Nat
+sum acc n = if n == 0 then acc else sum (acc + n) (n - 1)
+
+main: Int
+main = case sum 0 100 of
+  total -> if total == 5050 then 0 else 1

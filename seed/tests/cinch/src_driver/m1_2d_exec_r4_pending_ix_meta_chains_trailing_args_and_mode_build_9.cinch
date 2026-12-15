@@ -1,0 +1,5 @@
+main: Int
+main =
+  let fb = FnBox { f = \x -> x }
+      fb2 = set (no-ix .f) (\x -> x + 1) fb
+  in get .f fb2 41

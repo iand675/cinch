@@ -1,0 +1,10 @@
+import meta/compiler (decl)
+meta rule emit = do
+  m <- meta/modules { path = module-path "Main" }
+  let body = [| 40 + 2 |]
+  insert compiler/ValueDecl (decl/here (quote-value
+    answer: Int
+    answer = $(body)))
+
+main: Int
+main = answer

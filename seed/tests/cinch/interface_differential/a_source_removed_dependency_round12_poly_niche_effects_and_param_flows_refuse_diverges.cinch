@@ -1,0 +1,58 @@
+module text/util
+
+export FnBox, FnBoxOf, Wrap, WrapOf, OptFn, YesFn, NoFn, unwrap-fn, pick-opt, call-poly-clos, run-eff-spin, Inner, inner-run, Outer, outer-run, BoxTy, BoxOf, invoke-outer, ok-cb
+
+#[diverges]
+spin-util: Unit -> Unit
+spin-util u = spin-util u
+
+ok-cb: Unit -> Unit
+ok-cb _ = ()
+
+data FnBox
+  | FnBoxOf: (Unit -> Unit) -> FnBox
+
+#[repr(niche)]
+data OptFn
+  | YesFn: FnBox -> OptFn
+  | NoFn: OptFn
+
+#[repr(unboxed)]
+data Wrap
+  | WrapOf: OptFn -> Wrap
+
+unwrap-fn: Wrap -> (Unit -> Unit)
+unwrap-fn (WrapOf o) = case o of
+  NoFn -> ok-cb
+  YesFn (FnBoxOf f) -> f
+
+pick-opt: Bool -> (Unit -> Unit) -> OptFn
+pick-opt b f = if b then YesFn (FnBoxOf f) else NoFn
+
+call-poly-clos: forall a. a -> ((Unit -> Unit) -> Int) -> Int
+call-poly-clos _ k =
+  let h = \x -> k x in
+  h (\() -> spin-util ())
+
+effect GetFn
+  get-fn: Unit -> [GetFn] (Unit -> Unit)
+
+run-eff-spin: (((Unit -> Unit) -> Int) -> Int) -> Int
+run-eff-spin use-k = handle (let f = get-fn () in use-k (\g -> let _ = g (f ()) in 0)) with (handler GetFn
+  return x -> x
+  get-fn _ resume k -> k (\() -> spin-util ()))
+
+data BoxTy a
+  | BoxOf: a -> BoxTy a
+
+signature Inner a
+  inner-run: a -> Unit
+
+signature Outer a
+  outer-run: a -> Unit
+
+instance Outer_Box: Inner a => Outer (BoxTy a)
+  outer-run (BoxOf x) = inner-run x
+
+invoke-outer: forall a (r: Region). (Outer a, Runtime r) => a %1 -> [IO r, Async r, Cancel r] Int
+invoke-outer x = withScope (\s -> let h = spawn s (\() -> (Ok (outer-run x): Result Int Unit)) in case joinAllOrCancel s h of Ok _ -> 0; Err _ -> 0)

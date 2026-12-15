@@ -1,0 +1,11 @@
+export top2
+module pub-sub
+  export module deep
+  sub-val: Int
+  sub-val = 10
+  module deep
+    export deep-val
+    deep-val: Int
+    deep-val = sub-val + 1
+top2: Int
+top2 = pub-sub/deep/deep-val

@@ -1,0 +1,12 @@
+export Pick, Storage, bump
+
+type family Pick (a: Type): Type {
+  Pick Int = Int;
+  Pick a = Bool
+}
+
+type family Storage a: Type
+type instance Storage Bool = Int
+
+bump: Int -> Int
+bump x = x + 1

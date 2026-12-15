@@ -1,0 +1,8 @@
+import meta/compiler (test)
+
+meta rule register = do
+  f <- meta/functions { name = "main" }
+  insert compiler/Test (test/unit "unit_check" f.symbol f.span)
+
+main: Int
+main = 0

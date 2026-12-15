@@ -1,0 +1,2 @@
+main: Int
+main = eval [| $(let q = quote-value { 2 } in q) + 40 |]

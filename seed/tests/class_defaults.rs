@@ -35,78 +35,20 @@ fn outcome(mode: Mode, dir: &Path) -> Result<i32, String> {
 
 /// The class module. `double-of` is private: a default may use it, an
 /// instance in another module cannot name it.
-const SHAPES: &str = "import data/nat\n\
-         import algebra/semigroup\n\
-         \n\
-         export Describe, size, twice, Combine, unit, combine-all\n\
-         \n\
-         double-of: Nat -> Nat\n\
-         double-of n = n + n\n\
-         \n\
-         signature Describe a\n\
-         \x20 size: a -> Nat\n\
-         \x20 twice: a -> Nat\n\
-         \x20 twice x = double-of (size x)\n\
-         \n\
-         signature Combine a\n\
-         \x20 unit: a\n\
-         \x20 combine-all: (s: Semigroup a) => List a -> a\n\
-         \x20 combine-all xs = case xs of\n\
-         \x20   Nil -> unit\n\
-         \x20   Cons y ys -> y <> combine-all ys\n\
-         ";
+fn shapes_src() -> &'static str {
+    common::cinch_corpus::source("class_defaults", "shapes")
+}
 
-const MAIN: &str = "import Shapes\n\
-         import algebra/semigroup\n\
-         import data/int\n\
-         import data/nat\n\
-         import data/machine\n\
-         \n\
-         data Box\n\
-         \x20 | Box: Nat -> Box\n\
-         \n\
-         data Pair\n\
-         \x20 | Pair: Nat -> Nat -> Pair\n\
-         \n\
-         instance Describe_Box: Describe Box\n\
-         \x20 size b = case b of\n\
-         \x20   Box n -> n\n\
-         \n\
-         instance Describe_Pair: Describe Pair\n\
-         \x20 size p = case p of\n\
-         \x20   Pair a b -> a + b\n\
-         \x20 twice p = 7\n\
-         \n\
-         instance Semigroup_Box: Semigroup Box\n\
-         \x20 (<>) x y = case x of\n\
-         \x20   Box a -> case y of\n\
-         \x20     Box b -> Box (a + b)\n\
-         \n\
-         instance Combine_Box: Combine Box\n\
-         \x20 unit = Box 0\n\
-         \n\
-         unbox: Box -> Nat\n\
-         unbox b = case b of\n\
-         \x20 Box n -> n\n\
-         \n\
-         check: Bool -> Nat -> Nat\n\
-         check ok bit = if ok then 0 else bit\n\
-         \n\
-         main: Int\n\
-         main =\n\
-         \x20 let a = check (twice (Box 5) == 10) 1 in\n\
-         \x20 let b = check (twice (Pair 2 3) == 7) 2 in\n\
-         \x20 let c = check (unbox (combine-all (Cons (Box 1) (Cons (Box 2) (Cons (Box 3) Nil)))) == 6) 4 in\n\
-         \x20 let d = check (unbox (combine-all (Nil: List Box)) == 0) 8 in\n\
-         \x20 nat-to-int (a + b + c + d)\n\
-         ";
+fn main_src() -> &'static str {
+    common::cinch_corpus::source("class_defaults", "main")
+}
 
 #[test]
 fn an_omitted_method_takes_its_default_and_a_definition_overrides_it() {
     // Bits: 1 the default (through the class module's private helper),
     // 2 the override, 4 a default using its method's own constraint,
     // 8 that default's empty case.
-    let dir = project(&[("Shapes.cinch", SHAPES), ("Main.cinch", MAIN)]);
+    let dir = project(&[("Shapes.cinch", shapes_src()), ("Main.cinch", main_src())]);
     assert_eq!(outcome(Mode::Run, &dir), Ok(0));
 }
 
@@ -132,22 +74,22 @@ fn a_wide_instance_keeps_equation_order_and_can_take_a_default() {
 
 #[test]
 fn an_omitted_method_without_a_default_is_still_refused() {
-    let main = MAIN.replace(
+    let main = main_src().replace(
         "    size b = case b of\n      Box n -> n\n",
         "    twice b = 3\n",
     );
-    let dir = project(&[("Shapes.cinch", SHAPES), ("Main.cinch", &main)]);
+    let dir = project(&[("Shapes.cinch", shapes_src()), ("Main.cinch", &main)]);
     let err = outcome(Mode::Check, &dir).expect_err("size has no default");
     assert!(err.contains("instance Describe_Box does not define method size"), "{err}");
 }
 
 #[test]
 fn a_default_for_an_undeclared_method_is_refused_at_the_class() {
-    let shapes = SHAPES.replace(
+    let shapes = shapes_src().replace(
         "    twice x = double-of (size x)\n",
         "    twice x = double-of (size x)\n    thrice x = 3\n",
     );
-    let dir = project(&[("Shapes.cinch", &shapes), ("Main.cinch", MAIN)]);
+    let dir = project(&[("Shapes.cinch", &shapes), ("Main.cinch", main_src())]);
     let err = outcome(Mode::Check, &dir).expect_err("thrice is not a method");
     assert!(err.contains("`thrice` is not a method of Describe"), "{err}");
     assert!(err.contains("Shapes.cinch"), "the refusal names the class's file: {err}");
@@ -157,7 +99,7 @@ fn a_default_for_an_undeclared_method_is_refused_at_the_class() {
 fn an_ill_typed_default_is_reported_at_its_class_with_no_instance() {
     // No instance anywhere takes the broken default: the class's own check
     // must still find it.
-    let shapes = SHAPES.replace("twice x = double-of (size x)", "twice x = double-of x");
+    let shapes = shapes_src().replace("twice x = double-of (size x)", "twice x = double-of x");
     let main = "import Shapes\nmain: Int\nmain = 0\n";
     let dir = project(&[("Shapes.cinch", &shapes), ("Main.cinch", main)]);
     let err = outcome(Mode::Check, &dir).expect_err("the default is ill-typed");
@@ -182,7 +124,7 @@ fn default_ids(dir: &Path) -> Vec<(String, Option<String>)> {
 
 #[test]
 fn a_changed_default_changes_the_class_contract_and_only_that_method() {
-    let dir = project(&[("Shapes.cinch", SHAPES), ("Main.cinch", MAIN)]);
+    let dir = project(&[("Shapes.cinch", shapes_src()), ("Main.cinch", main_src())]);
     let before = default_ids(&dir);
     let get = |ids: &[(String, Option<String>)], k: &str| {
         ids.iter().find(|(n, _)| n == k).map(|(_, d)| d.clone()).expect(k)
@@ -193,7 +135,7 @@ fn a_changed_default_changes_the_class_contract_and_only_that_method() {
 
     std::fs::write(
         dir.join("Shapes.cinch"),
-        SHAPES.replace("twice x = double-of (size x)", "twice x = double-of (size x) + 0"),
+        shapes_src().replace("twice x = double-of (size x)", "twice x = double-of (size x) + 0"),
     )
     .unwrap();
     let after = default_ids(&dir);

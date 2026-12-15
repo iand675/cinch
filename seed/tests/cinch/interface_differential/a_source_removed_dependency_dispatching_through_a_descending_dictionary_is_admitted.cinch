@@ -1,0 +1,6 @@
+import text/util (Run, run, call-through)
+data Peano | Pz | Ps Peano
+instance Run_Peano: Run Peano
+  run p n = case p of Pz -> 0; Ps q -> call-through q n
+main: Int
+main = 0

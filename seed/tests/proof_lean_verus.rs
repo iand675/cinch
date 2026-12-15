@@ -79,7 +79,7 @@ fn calc_blocks_assert_by_and_have_by() {
 
 #[test]
 fn axioms_are_disclosed_in_the_defining_interface() {
-    let source = "module main\naxiom named-assumption: (n: Nat) -> n == 0\nmain: Int\nmain = 42\n";
+    let source = common::cinch_corpus::source("proof_lean_verus", "axioms_are_disclosed_in_the_defining_interface");
     let interfaces = common::source_frontend::check_source_interfaces(source, "main.cinch").unwrap();
     let main = interfaces.iter().find(|i| i.module == "main").unwrap();
     assert!(main.assumptions.declared.iter().any(|a| a.contains("axiom named-assumption")),
@@ -88,16 +88,7 @@ fn axioms_are_disclosed_in_the_defining_interface() {
 
 #[test]
 fn explicit_axiom_citations_do_not_become_checked_seals() {
-    let source = "\
-module main
-axiom collapse: (n: Nat) -> n + 1 == 0
-proof cited: (n: Nat) -> n + 1 == 0
-cited n = by simp [collapse]
-proof forwarded: (n: Nat) -> n + 1 == 0
-forwarded n = cited n
-main: Int
-main = 0
-";
+    let source = common::cinch_corpus::source("proof_lean_verus", "explicit_axiom_citations_do_not_become_checked_seals");
     let interfaces = common::source_frontend::check_source_interfaces(source, "main.cinch").unwrap();
     let main = interfaces.iter().find(|i| i.module == "main").unwrap();
     for id in ["main.collapse", "main.cited", "main.forwarded"] {

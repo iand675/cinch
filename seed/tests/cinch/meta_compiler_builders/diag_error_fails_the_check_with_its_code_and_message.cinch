@@ -1,0 +1,11 @@
+import meta/compiler (diag)
+
+helper: Int -> Int
+helper x = x
+
+meta lint report = do
+  f <- meta/functions { name = "helper" }
+  insert compiler/Diagnostic (diag/error "E-HELPER" f.span "no helpers")
+
+main: Int
+main = helper 0

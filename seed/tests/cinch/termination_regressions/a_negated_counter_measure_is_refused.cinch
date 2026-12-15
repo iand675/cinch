@@ -1,0 +1,6 @@
+#[decreases(0 - n)]
+spin: Nat -> Nat
+spin n = spin (n + 1)
+
+main: Int
+main = 0

@@ -1,0 +1,6 @@
+generate do
+  emit (quoteDecls where
+    broken: Int
+    broken = True)
+main: Int
+main = broken

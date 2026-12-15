@@ -1,0 +1,8 @@
+f = \x y -> x
+g = let x = 1 in x
+h = if c then 1 else 2
+k = case v of
+  A -> 1
+  B | guard v -> 2
+  _ -> 3
+m = e: Int

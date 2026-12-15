@@ -1,0 +1,19 @@
+import data/nat
+import algebra/semigroup
+
+export Describe, size, twice, Combine, unit, combine-all
+
+double-of: Nat -> Nat
+double-of n = n + n
+
+signature Describe a
+  size: a -> Nat
+  twice: a -> Nat
+  twice x = double-of (size x)
+
+signature Combine a
+  unit: a
+  combine-all: (s: Semigroup a) => List a -> a
+  combine-all xs = case xs of
+    Nil -> unit
+    Cons y ys -> y <> combine-all ys

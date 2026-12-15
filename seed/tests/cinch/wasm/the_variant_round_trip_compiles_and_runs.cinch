@@ -1,0 +1,27 @@
+
+foreign import ccall "cinch_evo_module_new" evoNew: I64 -> [Global, IO] I64
+foreign import ccall "cinch_evo_version_new" evoVer: I64 -> I64 -> I64 -> [Global, IO] I64
+foreign import ccall "cinch_evo_feature_avail" evoFeat: I64 -> I64 -> [Global, IO] I64
+foreign import ccall "cinch_evo_variant_install" evoVInst: I64 -> I64 -> I64 -> I64 -> [Global, IO] I64
+foreign import ccall "cinch_evo_variant_check_guard" evoVGuard: I64 -> I64 -> [Global, IO] I64
+foreign import ccall "cinch_evo_variant_enter" evoVEnt: I64 -> [Global, IO] I64
+foreign import ccall "cinch_evo_variant_retire" evoVRet: I64 -> [Global, IO] I64
+foreign import ccall "cinch_evo_variant_retired" evoVRetd: I64 -> [Global, IO] I64
+foreign import ccall "cinch_evo_variant_resident" evoVRes: I64 -> [Global, IO] I64
+foreign import ccall "cinch_evo_frame_version" evoFVer: I64 -> [Global, IO] I64
+
+main: [Global, IO] Int
+main =
+  let m = evoNew 0 in
+  let vb = evoVer m {{base_w}} 0 in
+  let vs = evoVer m {{spec_w}} 0 in
+  let av = evoFeat 7 1 in
+  let v = evoVInst m vb vs 7 in
+  let g = evoVGuard v 7 in
+  let bad = evoVGuard v 8 in
+  let f = evoVEnt v in
+  let fv = evoFVer f in
+  let rr = evoVRet v in
+  let retd = evoVRetd v in
+  let res = evoVRes v in
+  if g == 0 then (if bad < 0 then (if fv == vs then (if retd == 1 then (if res == 1 then 0 else 1) else 2) else 3) else 4) else 5

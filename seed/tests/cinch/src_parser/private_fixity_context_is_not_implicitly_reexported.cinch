@@ -1,0 +1,9 @@
+module owner
+  infixr 6 <+>
+  (<+>) a b = b
+module private
+  import owner
+  value = 1 <+> 2
+module main
+  import private
+  f = 1 <+> 2

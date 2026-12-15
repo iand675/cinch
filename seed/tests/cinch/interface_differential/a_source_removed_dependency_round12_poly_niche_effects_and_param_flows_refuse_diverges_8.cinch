@@ -1,0 +1,2 @@
+main: [IO r] Int
+main = invoke-outer (BoxOf BadTok0)

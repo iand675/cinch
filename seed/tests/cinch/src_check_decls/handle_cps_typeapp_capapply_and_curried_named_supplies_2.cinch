@@ -1,0 +1,25 @@
+data Lin
+  | MkLin Int
+
+effect Ask a
+  ask: Unit -> [Ask a] a
+
+higher: Int -> (forall a. a -> a)
+higher _ = \x -> x
+
+consume: Lin %1 -> Int
+consume l = case l of
+  MkLin n -> n
+
+bad: Int
+bad =
+  let l: Lin %1 = MkLin 1
+  in handle
+    let f = (higher (ask ())) @Int
+    in consume l + f 2
+  with Ask Int
+    return x -> x
+    ask _ -> 0
+
+main: Int
+main = bad

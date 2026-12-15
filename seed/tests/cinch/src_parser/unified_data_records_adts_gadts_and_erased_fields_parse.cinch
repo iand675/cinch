@@ -1,0 +1,7 @@
+data Point = { x: Int, y: Int }
+data Bounded (lim: Nat) = MkBounded { bytes: Bytes, erased bound: lim }
+data Empty
+data Marker = {}
+data Vec (n: Nat) a
+  | Nil: Vec 0 a
+  | Cons: a -> Vec k a -> Vec (k + 1) a

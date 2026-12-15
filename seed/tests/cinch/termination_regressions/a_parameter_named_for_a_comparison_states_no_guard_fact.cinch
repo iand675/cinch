@@ -1,0 +1,5 @@
+f: U64 -> (U64 -> U64 -> Bool) -> U64
+f i lt-u64 = if lt-u64 i 100 then f (wrapping-add-u64 i 1) lt-u64 else 0
+
+main: Int
+main = 0

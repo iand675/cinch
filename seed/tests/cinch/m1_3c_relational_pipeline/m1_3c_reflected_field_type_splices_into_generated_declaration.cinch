@@ -1,0 +1,9 @@
+data Point = { x: Int, y: Int }
+data Wrapper = { inner: Point, label: String }
+
+meta rule origin-of-inner = do
+  f <- meta/fields { owner = 'Main/Wrapper, name = "inner" }
+  insert (compiler/ValueDecl { module = module-path "Main", decl = quote-decls { origin-of: Int -> $(f.field_type); origin-of n = Point { x = n, y = n } }, origin = f.span })
+
+main: Int
+main = (origin-of 21).x + (origin-of 21).y

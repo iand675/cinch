@@ -1,0 +1,15 @@
+import meta/compiler (decl)
+
+meta wrap: ExprAst -> ExprAst
+meta wrap c = quote-value { $(c) + 0 }
+
+meta picked-syntax: ExprAst
+meta picked-syntax = let q = quote-value { True } in wrap q
+
+meta rule emit = do
+  insert compiler/ValueDecl (decl/here (quote-value
+    picked: Int
+    picked = $(picked-syntax)))
+
+main: Int
+main = picked

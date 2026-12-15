@@ -63,13 +63,7 @@ fn self_call_in_a_list_literal_checks_and_stays_runtime() {
     // `f 0` terminates, so this was never a runaway evaluation. The
     // checker recursed through on-demand compilation alone.
     let folds = literal_folds(
-        "g: List Nat -> Nat\n\
-         g xs = 0\n\
-         f: Nat -> Nat\n\
-         f n = if n == 0 then 0 else g [f 0]\n\
-         main: Int\n\
-         main = 0\n\
-         ",
+        common::cinch_corpus::source("literal_fold_recursion", "self_call_in_a_list_literal_checks_and_stays_runtime"),
     );
     assert_eq!(folds, vec![runtime_list()]);
 }
@@ -79,13 +73,7 @@ fn divergent_self_call_in_a_list_literal_checks() {
     // The program loops at runtime, which is the program's own business.
     // Checking it must still terminate.
     let folds = literal_folds(
-        "g: List Nat -> Nat\n\
-         g xs = 0\n\
-         f: Nat -> Nat\n\
-         f n = g [f 0]\n\
-         main: Int\n\
-         main = 0\n\
-         ",
+        common::cinch_corpus::source("literal_fold_recursion", "divergent_self_call_in_a_list_literal_checks"),
     );
     assert_eq!(folds, vec![runtime_list()]);
 }
@@ -95,15 +83,7 @@ fn mutual_recursion_through_a_list_literal_checks() {
     // `f`'s literal compiles `h` on demand, and `h` calls back into `f`,
     // which is still being checked.
     let folds = literal_folds(
-        "g: List Nat -> Nat\n\
-         g xs = 0\n\
-         f: Nat -> Nat\n\
-         f n = if n == 0 then 0 else g [h 1]\n\
-         h: Nat -> Nat\n\
-         h n = if n == 0 then 0 else f (n - 1)\n\
-         main: Int\n\
-         main = 0\n\
-         ",
+        common::cinch_corpus::source("literal_fold_recursion", "mutual_recursion_through_a_list_literal_checks"),
     );
     assert_eq!(folds, vec![runtime_list()]);
 }
@@ -113,13 +93,7 @@ fn literal_over_a_finished_definition_still_folds() {
     // The guard only covers definitions on the checker's stack: `k` is
     // not on it, so `[k 0, 2]` still evaluates and folds.
     let folds = literal_folds(
-        "k: Nat -> Nat\n\
-         k n = n + 1\n\
-         f: Nat -> List Nat\n\
-         f n = if n == 0 then [k 0, 2] else Nil\n\
-         main: Int\n\
-         main = 0\n\
-         ",
+        common::cinch_corpus::source("literal_fold_recursion", "literal_over_a_finished_definition_still_folds"),
     );
     assert_eq!(folds, vec![("list".to_string(), true)]);
 }
@@ -138,18 +112,7 @@ fn bytes_concat_of_self_calls_checks() {
             ),
             (
                 "Main.cinch",
-                "import data/bytes/build\n\
-                 fill: Bytes -> Nat -> Nat -> Nat -> Nat\n\
-                 fill out kind i seed = if i >= bytes-len out then seed else let w = bytes-set out i 7 in fill out kind (i + 1) (seed * 31 + kind)\n\
-                 corpus: Nat -> Nat -> Bytes\n\
-                 corpus kind size =\n\
-                 \x20 if kind == 6 then bytes-concat [corpus 2 700, corpus 4 900]\n\
-                 \x20 else let out = bytes-new size in let filled = fill out kind 0 12345 in out\n\
-                 expected: Nat -> Nat -> Bytes\n\
-                 expected kind size = if kind == 6 then bytes-concat [corpus 2 700, corpus 4 900] else corpus kind size\n\
-                 main: Int\n\
-                 main = nat-to-int (bytes-len (corpus 6 0) + bytes-len (expected 6 0))\n\
-                 ",
+                common::cinch_corpus::source("literal_fold_recursion", "bytes_concat_of_self_calls_checks"),
             ),
         ],
     );

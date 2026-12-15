@@ -1,0 +1,14 @@
+import meta/compiler (decl, package)
+export marker
+
+marker: Int
+marker = 0
+
+hidden: Int
+hidden = 1
+
+meta rule emit = do
+  m <- package/meta/modules { path = module-path "Main" }
+  insert compiler/ValueDecl (decl/in m.path m.span (quote-value
+    leaked: Int
+    leaked = $(quoteRef 'Rules/hidden)))

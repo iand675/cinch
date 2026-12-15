@@ -1,0 +1,14 @@
+import meta/compiler (decl)
+import ext-class
+import ext-type
+meta bad-inst: InstanceDeclAst
+meta bad-inst = quote-instance
+  instance ext-class/Show ext-type/Box
+    show-x _ = 1
+
+meta rule emit-orphan = do
+  m <- meta/modules { path = module-path "bad-derive" }
+  insert compiler/InstanceDecl (decl/here bad-inst)
+
+main: Int
+main = 0

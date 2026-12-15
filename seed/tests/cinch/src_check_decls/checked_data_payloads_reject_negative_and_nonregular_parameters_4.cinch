@@ -1,0 +1,6 @@
+module Main
+  {{declaration}}
+  data Bad
+    | Bad: Container Bad -> Bad
+  main: Unit -> Int
+  main _ = 0

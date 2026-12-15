@@ -1,0 +1,6 @@
+meta attr route (path: Int) on fn
+#[route "not-an-int"]
+f: Int
+f = 1
+main: Int
+main = f

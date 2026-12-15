@@ -1,0 +1,29 @@
+import data/string (string-join)
+
+data Person = {
+  name: String,
+  #[json(flatten)]
+  span: Int,
+}
+
+data Pet = { name: String }
+
+meta table Seen = { who: String, flagged: Bool }
+
+meta rule flags = do
+  f <- meta/fields { owner = 'Main/Person }
+  insert Seen { who = f.name, flagged = has-attr-in f.attrs "json-flatten" }
+
+names: List Person -> String
+names ps = string-join (map (\p -> p.name) ps) ","
+
+spans: List Person -> List Int
+spans ps = map (\p -> p.span) ps
+
+main: Int
+main =
+  let ps = [Person { name = "a", span = 1 }, Person { name = "b", span = 2 }] in
+  if names ps /= "a,b" then 1
+  else if spans ps /= [1, 2] then 2
+  else if (Pet { name = "rex" }).name /= "rex" then 3
+  else 0

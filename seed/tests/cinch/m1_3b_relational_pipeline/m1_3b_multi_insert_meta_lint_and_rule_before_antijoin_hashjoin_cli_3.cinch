@@ -1,0 +1,37 @@
+meta table Block = { label: String }
+meta table Side = { tag: String, key: Int }
+meta table Hop = { src: Int, dst: Int }
+fact Hop { src = 1, dst = 2 }
+fact Hop { src = 2, dst = 3 }
+
+helper: Int -> Int
+helper x = x
+
+keep-call: Int -> Int
+keep-call n = helper n
+
+meta rule insert-then-none = do
+  m <- meta/modules
+  insert (compiler/Artifact { rel_path = "before_none.txt", content = string-to-bytes "ok-before-none", format = "text", span = m.span })
+  guard (none? (do b <- Block; pure b))
+  insert (compiler/Artifact { rel_path = "after_none.txt", content = string-to-bytes "ok-after-none", format = "text", span = m.span })
+
+meta rule insert-then-hashjoin = do
+  f <- meta/functions { name = "helper" }
+  insert (compiler/Artifact { rel_path = "before_hj.txt", content = string-to-bytes "ok-before-hj", format = "text", span = f.span })
+  c <- meta/calls { callee = f.symbol }
+  insert (compiler/Artifact { rel_path = "after_hj.txt", content = string-to-bytes "ok-after-hj", format = "text", span = c.span })
+
+meta rule self-join-with-side-insert = do
+  h1 <- Hop
+  insert (Side { tag = "visited", key = h1.src })
+  h2 <- Hop { src = h1.dst }
+  insert (Hop { src = h1.src, dst = h2.dst })
+
+meta lint check-side = do
+  s <- Side { key = 1 }
+  h <- Hop { src = 1, dst = 3 }
+  warn-at (1, 1) "W-SIDE-AND-HOP" "both side and transitive hop present"
+
+main: Int
+main = keep-call 1

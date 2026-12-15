@@ -1,0 +1,3 @@
+import data/list (List, Nil, Cons, foldr, foldl)
+{{body}}main: Int
+main = 0

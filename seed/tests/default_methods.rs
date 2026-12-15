@@ -50,26 +50,7 @@ fn exits(source: &str, code: i32) {
 #[test]
 fn the_default_mconcat_folds_a_user_monoid() {
     exits(
-        "\
-import algebra/semigroup
-import algebra/monoid
-
-data Sum
-  | Sum: Int -> Sum
-
-get: Sum -> Int
-get s = case s of
-  Sum n -> n
-
-instance Semigroup_Sum: Semigroup Sum
-  (<>) a b = Sum (get a + get b)
-
-instance Monoid_Sum: Monoid Sum
-  mempty = Sum 0
-
-main: Int
-main = get (mconcat [Sum 10, Sum 30, Sum 2]) + get (mconcat ([]: List Sum))
-",
+        common::cinch_corpus::source("default_methods", "the_default_mconcat_folds_a_user_monoid"),
         42,
     );
 }
@@ -79,24 +60,7 @@ main = get (mconcat [Sum 10, Sum 30, Sum 2]) + get (mconcat ([]: List Sum))
 #[test]
 fn a_default_calls_the_instance_s_overridden_methods() {
     exits(
-        "\
-signature Describe a
-  name: a -> Int
-  base: a
-  describe: a -> Int
-  describe x = name x + name base
-
-data T
-  | T: Int -> T
-
-instance Describe_T: Describe T
-  name t = case t of
-    T n -> n
-  base = T 2
-
-main: Int
-main = describe (T 40)
-",
+        common::cinch_corpus::source("default_methods", "a_default_calls_the_instance_s_overridden_methods"),
         42,
     );
 }
@@ -106,25 +70,7 @@ main = describe (T 40)
 #[test]
 fn an_instance_method_reads_a_nullary_sibling() {
     exits(
-        "\
-signature Zero a
-  zero: a
-  pick: List a -> a
-
-data N
-  | N: Int -> N
-
-get: N -> Int
-get n = case n of
-  N v -> v
-
-instance Zero_N: Zero N
-  zero = N 41
-  pick xs = zero
-
-main: Int
-main = get (pick [N 1]) + 1
-",
+        common::cinch_corpus::source("default_methods", "an_instance_method_reads_a_nullary_sibling"),
         42,
     );
 }
@@ -135,33 +81,7 @@ main = get (pick [N 1]) + 1
 #[test]
 fn a_default_constrained_by_another_class() {
     exits(
-        "\
-signature Combine a
-  combine: a -> a -> a
-
-signature Empty a
-  empty: a
-  concat-all: (c: Combine a) => List a -> a
-  concat-all xs = case xs of
-    Nil -> empty
-    Cons x rest -> combine x (concat-all rest)
-
-data N
-  | N: Int -> N
-
-get: N -> Int
-get n = case n of
-  N v -> v
-
-instance Combine_N: Combine N
-  combine a b = N (get a + get b)
-
-instance Empty_N: Empty N
-  empty = N 2
-
-main: Int
-main = get (concat-all [N 10, N 30])
-",
+        common::cinch_corpus::source("default_methods", "a_default_constrained_by_another_class"),
         42,
     );
 }

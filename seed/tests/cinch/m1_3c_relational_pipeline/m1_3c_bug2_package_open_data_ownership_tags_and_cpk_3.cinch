@@ -1,0 +1,2 @@
+export MTag, T0
+open data MTag (scope = package) | T0

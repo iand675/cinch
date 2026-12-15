@@ -1,0 +1,9 @@
+module decl
+  export (in), (meta)
+  (in): Int -> Int
+  (in) x = x + 1
+  (meta): Int -> Int
+  (meta) x = x + 2
+
+main: Int
+main = decl/in (decl/meta 0)

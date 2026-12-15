@@ -1,0 +1,20 @@
+open data Route (scope = world) | R1 | R2 | R3
+
+meta table RouteTbl = { path: String }
+fact RouteTbl { path = "/a" }
+fact RouteTbl { path = "/b" }
+
+proof route-cnt: meta-count Route == 3
+route-cnt = refl
+
+proof tbl-cnt: meta-count RouteTbl == 2
+tbl-cnt = refl
+
+proof wit-a: meta-witness RouteTbl "/a"
+wit-a = by decide
+
+use-route-fin: Fin (meta-count Route) -> Int
+use-route-fin _ = 0
+
+main: Int
+main = 0

@@ -1,0 +1,5 @@
+module Main
+  open data Ext (scope = package) | DupA
+  extend Ext | DupA
+  main: Int
+  main = 0

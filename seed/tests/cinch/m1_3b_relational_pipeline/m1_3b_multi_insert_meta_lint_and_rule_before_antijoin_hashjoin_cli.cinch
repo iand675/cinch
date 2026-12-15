@@ -1,0 +1,17 @@
+import meta/compiler (diag)
+
+helper: Int -> Int
+helper x = x
+
+keep-call: Int -> Int
+keep-call n = helper n
+
+meta lint two-diags = do
+  f <- meta/functions { name = "helper" }
+  c <- meta/calls
+  guard (c.callee == f.symbol)
+  error-at c "E-FIRST" "must fail"
+  warn-at f "W-SECOND" "just a warning"
+
+main: Int
+main = keep-call 1

@@ -1,0 +1,24 @@
+import meta/compiler (decl)
+import data/option
+
+data Mode | Fast | Slow
+
+data Tag (m: Mode) a = { payload: a }
+
+meta field: Symbol -> TypeExpr -> TypeDeclAst
+meta field name t = quote-type
+  data Slot ctx = { $(name): Tag $(t) ctx }
+
+meta rule gen = do
+  let left = field 'left (quote-type { Fast })
+  let right = field 'right (quote-type { Slow })
+  insert compiler/TypeDecl (decl/here (quote-type
+    data Pair ctx = {
+      $(#fields [left, right])
+    }))
+
+pair: Pair Int
+pair = Pair (Tag 40) (Tag 2)
+
+main: Int
+main = pair.left.payload + pair.right.payload

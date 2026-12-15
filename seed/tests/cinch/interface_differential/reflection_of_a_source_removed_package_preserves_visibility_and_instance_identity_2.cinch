@@ -1,0 +1,14 @@
+export Visible, Abstract, Describe, describe, answer
+signature Describe a
+  describe: a -> Int
+data Visible | Visible
+data Hidden | Hidden
+data Abstract | PrivateCtor Int
+named instance Twin: Describe Visible
+  describe _ = 1
+instance Describe Hidden
+  describe _ = 41
+private-helper: Int
+private-helper = describe Hidden
+answer: Int
+answer = private-helper + 1

@@ -1,0 +1,5 @@
+export Pet, Owner
+
+data Pet = { name: String, legs: Int }
+
+data Owner = { pet: Pet, name: String }

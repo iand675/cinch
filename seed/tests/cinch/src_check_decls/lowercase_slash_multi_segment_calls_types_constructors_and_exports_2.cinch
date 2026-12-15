@@ -1,0 +1,4 @@
+import data/core/box
+export wrap, module data/core/box
+wrap: forall a. a -> Box a
+wrap x = data/core/box/MkBox x

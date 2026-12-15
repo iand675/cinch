@@ -1,0 +1,19 @@
+import data/list
+
+meta table Owner = { id: Int }
+meta table Owned = { owner: Int, item: String }
+meta table Holding = { owner: Int, items: Nat }
+
+fact Owner { id = 1 }
+fact Owner { id = 2 }
+fact Owned { owner = 1, item = "a" }
+fact Owned { owner = 1, item = "b" }
+fact Owned { owner = 2, item = "c" }
+
+meta rule tally = do
+  o <- Owner
+  items <- to-list (Owned { owner = o.id })
+  insert Holding { owner = o.id, items = list-length items }
+
+main: Int
+main = 0

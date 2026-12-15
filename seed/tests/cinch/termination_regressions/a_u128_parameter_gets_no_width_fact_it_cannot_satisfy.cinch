@@ -1,0 +1,6 @@
+#[decreases(n)]
+spin: U128 -> U128
+spin n = spin n
+
+main: Int
+main = 0

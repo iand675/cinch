@@ -1,0 +1,10 @@
+x: Int
+x = 41
+macro addVia: Syntax -> Declarations
+macro addVia arg = quoteDecls where
+  result: Int
+  result = let x = 1 in x + $(arg)
+generate do
+  emit (addVia!(x))
+main: Int
+main = result

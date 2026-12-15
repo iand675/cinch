@@ -1,0 +1,5 @@
+data Guarded = MkGuarded { n: Int, pf: (n > 0) }
+bad: Guarded -> Guarded
+bad g = MkGuarded { ..g, n = 0 }
+main: Int
+main = 0

@@ -1,0 +1,9 @@
+
+pick: U8 -> U8 -> U8
+pick a b = a
+
+use: U8 -> U8
+use x = pick x x
+
+main: Int
+main = if use 7 == 7 then 0 else 1

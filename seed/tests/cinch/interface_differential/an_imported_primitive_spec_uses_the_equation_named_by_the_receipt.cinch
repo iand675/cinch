@@ -1,0 +1,4 @@
+module main
+import text/util
+main: Int
+main = if double 21 == 42 then 42 else 0

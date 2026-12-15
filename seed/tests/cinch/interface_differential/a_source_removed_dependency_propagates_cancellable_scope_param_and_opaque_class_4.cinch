@@ -1,0 +1,8 @@
+import text/util (run-bg)
+
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+main: [IO r] Int
+main = run-bg (\() -> spin ())

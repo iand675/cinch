@@ -1,0 +1,2 @@
+main: [IO r] Int
+main = with-background (let _ = call-with-opaque-cb (\cb -> let _ = cb () in 0) BadOp0 in ()) 0

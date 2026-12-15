@@ -1,0 +1,4 @@
+export (+)
+infixl 6 +
+(+): Int -> Int -> Int
+(+) x _ = x

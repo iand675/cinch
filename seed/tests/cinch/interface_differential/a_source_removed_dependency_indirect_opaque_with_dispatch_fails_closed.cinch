@@ -1,0 +1,17 @@
+export Step, step, T, T0, call-middle
+
+signature Step a
+  step: a -> Nat -> Int
+
+data T | T0: T
+
+named instance Step_Ok: Step T
+  step _ _ = 0
+
+call-outer: Bool -> T -> Nat -> Int
+call-outer flag t n =
+  let chosen = if flag then Step_Ok else Step_Ok
+  in with (dict = chosen) in step t n
+
+call-middle: T -> Nat -> Int
+call-middle t n = call-outer True t n

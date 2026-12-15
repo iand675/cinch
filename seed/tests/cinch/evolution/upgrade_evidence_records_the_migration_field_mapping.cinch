@@ -1,0 +1,4 @@
+{{STATES}}instance Upgrade StateV1 StateV2
+  migrate = migrate-v1
+main: Int
+main = 0

@@ -1,0 +1,4 @@
+export x, module word
+x = 1
+module word
+  w = 2

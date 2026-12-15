@@ -8758,26 +8758,7 @@ mod tests {
     #[test]
     fn parses_every_declaration_form() {
         let p = ok(
-            "import prelude\n\
-             import data/list as list\n\
-             infixl 6 +\n\
-             infixr 5 &&\n\
-             data Option a\n\
-             \x20 | None\n\
-             \x20 | Some a\n\
-             signature Eq a\n\
-             \x20 eq: a -> a -> Bool\n\
-             \x20 (/=): a -> a -> Bool\n\
-             instance Eq a => Eq (Option a)\n\
-             \x20 eq x y = primEq x y\n\
-             proof thm: Int -> Int\n\
-             thm x = x\n\
-             plus: Int -> Int -> Int\n\
-             plus x y = x + y\n\
-             foreign import ccall \"sin\" sinF: Int -> Int\n\
-             foreign export ccall \"put\" putF: Int -> Int\n\
-             (+) x y = x\n\
-             (&&) x y = x\n",
+            crate::cinch_corpus::source("src_parser", "parses_every_declaration_form"),
         );
         let m = &p.module;
         assert_eq!(m.name.text, "");
@@ -8862,7 +8843,7 @@ mod tests {
 
     #[test]
     fn precedence_and_order_independence() {
-        let p = ok("f = 1 + 2 * 3\ninfixl 6 +\ninfixl 7 *\n(+) x y = x\n(*) x y = x\n");
+        let p = ok(crate::cinch_corpus::source("src_parser", "precedence_and_order_independence"));
         let (f, args) = app(eq_body(&p.module, "f"));
         assert_eq!(var(f), "+");
         assert_eq!(int(&args[0]), 1);
@@ -8874,7 +8855,7 @@ mod tests {
 
     #[test]
     fn left_associativity() {
-        let p = ok("infixl 6 -\nf = 1 - 2 - 3\n(-) x y = x\n");
+        let p = ok(crate::cinch_corpus::source("src_parser", "left_associativity"));
         let (f, args) = app(eq_body(&p.module, "f"));
         assert_eq!(var(f), "-");
         assert_eq!(int(&args[1]), 3);
@@ -8886,7 +8867,7 @@ mod tests {
 
     #[test]
     fn right_associativity() {
-        let p = ok("infixr 6 ^\nf = 1 ^ 2 ^ 3\n(^) x y = x\n");
+        let p = ok(crate::cinch_corpus::source("src_parser", "right_associativity"));
         let (f, args) = app(eq_body(&p.module, "f"));
         assert_eq!(var(f), "^");
         assert_eq!(int(&args[0]), 1);
@@ -8898,25 +8879,25 @@ mod tests {
 
     #[test]
     fn non_associative_chain_is_rejected() {
-        let e = err("infix 4 ==\nf = 1 == 2 == 3\n(==) x y = x\n");
+        let e = err(crate::cinch_corpus::source("src_parser", "non_associative_chain_is_rejected"));
         assert!(e.contains("cannot be chained"), "{e}");
     }
 
     #[test]
     fn mixed_associativity_at_equal_precedence_is_rejected() {
-        let e = err("infixl 6 +\ninfixr 6 ^\nf = 1 + 2 ^ 3\n(+) x y = x\n(^) x y = x\n");
+        let e = err(crate::cinch_corpus::source("src_parser", "mixed_associativity_at_equal_precedence_is_rejected"));
         assert!(e.contains("incompatible associativity"), "{e}");
     }
 
     #[test]
     fn undeclared_operator_is_rejected() {
-        let e = err("f = 1 + 2\n");
+        let e = err(crate::cinch_corpus::source("src_parser", "undeclared_operator_is_rejected"));
         assert!(e.contains("no default for an undeclared operator"), "{e}");
     }
 
     #[test]
     fn dollar_is_right_associative_application() {
-        let p = ok("f = g $ h $ x\n");
+        let p = ok(crate::cinch_corpus::source("src_parser", "dollar_is_right_associative_application"));
         let (f, args) = app(eq_body(&p.module, "f"));
         assert_eq!(var(f), "g");
         let (g, gargs) = app(&args[0]);
@@ -8929,7 +8910,7 @@ mod tests {
         // `$` adds its right operand to the left operand's application
         // spine (`p + q $ x` is `(+) p q x`), which is what an arity
         // check sees.
-        let p = ok("infixl 6 +\nf = p + q $ x\n(+) a b = a\n");
+        let p = ok(crate::cinch_corpus::source("src_parser", "dollar_is_looser_than_infix_operators"));
         let (f, args) = app(eq_body(&p.module, "f"));
         assert_eq!(var(f), "+");
         assert_eq!(args.len(), 3);
@@ -8940,7 +8921,7 @@ mod tests {
 
     #[test]
     fn dollar_extends_the_application_spine() {
-        let p = ok("f = g a $ b\n");
+        let p = ok(crate::cinch_corpus::source("src_parser", "dollar_extends_the_application_spine"));
         let (f, args) = app(eq_body(&p.module, "f"));
         assert_eq!(var(f), "g");
         assert_eq!(args.len(), 2);
@@ -8950,7 +8931,7 @@ mod tests {
 
     #[test]
     fn dollar_takes_a_full_term_on_the_right() {
-        let p = ok("f = g $ \\x -> x\n");
+        let p = ok(crate::cinch_corpus::source("src_parser", "dollar_takes_a_full_term_on_the_right"));
         let (f, args) = app(eq_body(&p.module, "f"));
         assert_eq!(var(f), "g");
         assert!(matches!(&args[0], Term::Lam(pats, _, _) if pats.len() == 1));
@@ -8959,14 +8940,7 @@ mod tests {
     #[test]
     fn lambda_let_if_case_and_ascription_terms() {
         let p = ok(
-            "f = \\x y -> x\n\
-             g = let x = 1 in x\n\
-             h = if c then 1 else 2\n\
-             k = case v of\n\
-             \x20 A -> 1\n\
-             \x20 B | guard v -> 2\n\
-             \x20 _ -> 3\n\
-             m = e: Int\n",
+            crate::cinch_corpus::source("src_parser", "lambda_let_if_case_and_ascription_terms"),
         );
         let m = &p.module;
         match eq_body(m, "f") {
@@ -9010,7 +8984,7 @@ mod tests {
 
     #[test]
     fn memo_bindings_parse_and_tilde_stays_reserved_elsewhere() {
-        let p = ok("f x = y\n  where ~y = x\n");
+        let p = ok(crate::cinch_corpus::source("src_parser", "memo_bindings_parse_and_tilde_stays_reserved_elsewhere"));
         let locals = p
             .module
             .decls
@@ -9024,15 +8998,14 @@ mod tests {
             matches!(locals.as_slice(), [LocalDecl::Lazy { .. }]),
             "expected one memo binding, got {locals:?}"
         );
-        assert!(err("f ~x = x\n").contains("irrefutable"));
-        assert!(err("main: Int\nmain = ~x\n").contains("memo"));
+        assert!(err(crate::cinch_corpus::source("src_parser", "memo_bindings_parse_and_tilde_stays_reserved_elsewhere_2")).contains("irrefutable"));
+        assert!(err(crate::cinch_corpus::source("src_parser", "memo_bindings_parse_and_tilde_stays_reserved_elsewhere_3")).contains("memo"));
     }
 
     #[test]
     fn effect_rows_and_comp_types_parse() {
         let p = ok(
-            "f: forall a e r. Lazy [e] r a -> [Eval r, ..e] a\n\
-             f x = demand x\n",
+            crate::cinch_corpus::source("src_parser", "effect_rows_and_comp_types_parse"),
         );
         match &p.module.decls[0] {
             Decl::ValueSig { ty, .. } => match ty {
@@ -9060,12 +9033,7 @@ mod tests {
     #[test]
     fn local_blocks_hold_sigs_equations_and_pattern_bindings() {
         let p = ok(
-            "f x = y\n\
-             \x20 where\n\
-             \x20   y = g x\n\
-             \x20   Just z = x\n\
-             \x20   w: Int\n\
-             \x20   w = 1\n",
+            crate::cinch_corpus::source("src_parser", "local_blocks_hold_sigs_equations_and_pattern_bindings"),
         );
         let eqs: Vec<&Equation> = p
             .module
@@ -9093,13 +9061,7 @@ mod tests {
     #[test]
     fn forall_arrow_constraints_and_dependent_types() {
         let p = ok(
-            "sigA: forall a (b: Type) {c}. a -> b -> c\n\
-             sigB: (x: Int) -> Int\n\
-             sigC: Int %1 -> [IO, ..e] Int\n\
-             sigD: (d: Show a) => a -> Int\n\
-             sigD2: Show a => a -> Int\n\
-             sigE: Sigma (n: Nat). Vec n a\n\
-             sigF: { n: Nat | 0 < n } -> Int\n",
+            crate::cinch_corpus::source("src_parser", "forall_arrow_constraints_and_dependent_types"),
         );
         let m = &p.module;
         match sig_ty(m, "sigA") {
@@ -9176,7 +9138,7 @@ mod tests {
 
     #[test]
     fn application_spine_and_operator_values() {
-        let p = ok("f = g x y\nh = (+)\n");
+        let p = ok(crate::cinch_corpus::source("src_parser", "application_spine_and_operator_values"));
         let (f, args) = app(eq_body(&p.module, "f"));
         assert_eq!(var(f), "g");
         assert_eq!(args.len(), 2);
@@ -9185,14 +9147,14 @@ mod tests {
 
     #[test]
     fn not_supported_declarations_are_named() {
-        let e = err("effect E (r: Row)\n  op: Int\n");
+        let e = err(crate::cinch_corpus::source("src_parser", "not_supported_declarations_are_named"));
         assert!(e.contains("effect parameters must have kind `Region` or `Type`"), "{e}");
     }
 
     #[test]
     fn codata_declarations_parse_observations() {
         let p = ok(
-            "codata Stream (a: Type) = {\n  head: a,\n  tail: Later (Stream a),\n}\n",
+            crate::cinch_corpus::source("src_parser", "codata_declarations_parse_observations"),
         );
         match &p.module.decls[0] {
             Decl::Codata(r) => {
@@ -9207,20 +9169,14 @@ mod tests {
             }
             other => panic!("expected a codata declaration, got {other:?}"),
         }
-        let e = err("codata C = { erased x: Int }\n");
+        let e = err(crate::cinch_corpus::source("src_parser", "codata_declarations_parse_observations_2"));
         assert!(e.contains("erased"), "{e}");
     }
 
     #[test]
     fn unified_data_records_adts_gadts_and_erased_fields_parse() {
         let p = ok(
-            "data Point = { x: Int, y: Int }\n\
-             data Bounded (lim: Nat) = MkBounded { bytes: Bytes, erased bound: lim }\n\
-             data Empty\n\
-             data Marker = {}\n\
-             data Vec (n: Nat) a\n\
-             \x20 | Nil: Vec 0 a\n\
-             \x20 | Cons: a -> Vec k a -> Vec (k + 1) a\n",
+            crate::cinch_corpus::source("src_parser", "unified_data_records_adts_gadts_and_erased_fields_parse"),
         );
         match &p.module.decls[0] {
             Decl::Data(d) => match &d.body {
@@ -9266,14 +9222,14 @@ mod tests {
 
     #[test]
     fn not_supported_terms_are_named() {
-        let p = ok("f = 1.5\n");
+        let p = ok(crate::cinch_corpus::source("src_parser", "not_supported_terms_are_named"));
         match eq_body(&p.module, "f") {
             Term::Float(v, _) => assert_eq!(v, "1.5"),
             other => panic!("expected a float literal, got {other:?}"),
         }
-        let e = err("f = m ! x\n");
+        let e = err(crate::cinch_corpus::source("src_parser", "not_supported_terms_are_named_2"));
         assert!(e.contains("needs a balanced token tree"), "{e}");
-        let p = ok("f = m! x\n");
+        let p = ok(crate::cinch_corpus::source("src_parser", "not_supported_terms_are_named_3"));
         match eq_body(&p.module, "f") {
             Term::App(head, args, _) => {
                 let Term::Var(path) = &**head else { panic!("expected a variable head") };
@@ -9287,20 +9243,7 @@ mod tests {
     #[test]
     fn meta_and_quotation_forms_parse() {
         let p = ok(
-            "meta add-one: Code Nat -> Code Nat\n\
-             meta add-one c = [| let x = $(c) in x |]\n\
-             meta build-eq: TypeInfo -> List ConstraintAst -> List AltAst -> InstanceDeclAst\n\
-             meta build-eq ty ctx alts = quote-instance\n\
-             \x20 instance $(#constraints ctx) => Eq $(ty)\n\
-             \x20   (==) a b = case a of\n\
-             \x20     $(#alts alts)\n\
-             meta gen-decls: Term -> List DeclAst\n\
-             meta gen-decls x = quote-decls\n\
-             \x20 #[codec]\n\
-             \x20 generated: Int\n\
-             \x20 generated = $(x)\n\
-             main: Int\n\
-             main = decorate!(1 + 1)\n",
+            crate::cinch_corpus::source("src_parser", "meta_and_quotation_forms_parse"),
         );
         let m = &p.module;
         let gen = m
@@ -9342,19 +9285,7 @@ mod tests {
     #[test]
     fn effects_handlers_do_and_capabilities_parse() {
         let p = ok(
-            "effect Poke\n\
-             \x20 poke: [Poke] Int\n\n\
-             run: (io: Read Config) => [Poke, IO r] Int\n\
-             run = with (io = cfg) in handle poke with Poke\n\
-             \x20 return x -> x\n\
-             \x20 poke resume k -> k 1\n\n\
-             call: Unit -> [IO r] Unit\n\
-             call u = run @{ io = io } u2\n\
-             \x20 where u2 = ()\n\n\
-             seq: Result Error Int -> Result Error Int\n\
-             seq n = do (Result)\n\
-             \x20 x <-? n\n\
-             \x20 pure x\n",
+            crate::cinch_corpus::source("src_parser", "effects_handlers_do_and_capabilities_parse"),
         );
         let m = &p.module;
         assert!(
@@ -9381,7 +9312,7 @@ mod tests {
 
     #[test]
     fn tuples_lists_projection_and_record_construction_parse() {
-        let p = ok("f = (1, 2, 3)\ng = [1, 2]\nh = []\ni = x.y\nj = R { a = 1, b }\nk = R { ..r, a.b = 2 }\nl = R {}\n");
+        let p = ok(crate::cinch_corpus::source("src_parser", "tuples_lists_projection_and_record_construction_parse"));
         match eq_body(&p.module, "f") {
             Term::Tuple(items, _) => assert_eq!(items.len(), 3),
             other => panic!("expected a tuple, got {other:?}"),
@@ -9426,7 +9357,7 @@ mod tests {
 
     #[test]
     fn tuple_types_parse() {
-        let p = ok("f: (Int, Bool, Int)\nf = (1, True, 3)\n");
+        let p = ok(crate::cinch_corpus::source("src_parser", "tuple_types_parse"));
         match sig_ty(&p.module, "f") {
             Type::Tuple(items, _) => {
                 assert_eq!(items.len(), 3);
@@ -9438,20 +9369,20 @@ mod tests {
 
     #[test]
     fn not_supported_patterns_and_module_forms() {
-        let e = err("module u: Sig\n  f = 1\n");
+        let e = err(crate::cinch_corpus::source("src_parser", "not_supported_patterns_and_module_forms"));
         assert!(e.contains("module signatures are not supported"), "{e}");
-        let e = err("import m (d as e) as N\nf = 1\n");
+        let e = err(crate::cinch_corpus::source("src_parser", "not_supported_patterns_and_module_forms_2"));
         assert!(
             e.contains("a member selection and a module alias cannot combine"),
             "{e}"
         );
-        let e = err("import m (3)\nf = 1\n");
+        let e = err(crate::cinch_corpus::source("src_parser", "not_supported_patterns_and_module_forms_3"));
         assert!(e.contains("expected a member name"), "{e}");
     }
 
     #[test]
     fn import_renaming_and_exports_parse() {
-        let p = ok("import m (d as e, f)\nf = 1\n");
+        let p = ok(crate::cinch_corpus::source("src_parser", "import_renaming_and_exports_parse"));
         let imp = match &p.module.decls[0] {
             Decl::Import(i) => i.clone(),
             other => panic!("expected an import, got {other:?}"),
@@ -9465,7 +9396,7 @@ mod tests {
         assert_eq!(imp.members[1].name.text, "f");
         assert!(imp.members[1].as_name.is_none());
 
-        let p = ok("import data/list as list\nf = 1\n");
+        let p = ok(crate::cinch_corpus::source("src_parser", "import_renaming_and_exports_parse_2"));
         let imp = match &p.module.decls[0] {
             Decl::Import(i) => i.clone(),
             other => panic!("expected an import, got {other:?}"),
@@ -9474,7 +9405,7 @@ mod tests {
         assert_eq!(imp.alias.as_ref().map(|a| a.text.as_str()), Some("list"));
         assert!(imp.members.is_empty());
 
-        let p = ok("import data/list as list\nexport module list, helper, list/thing\nf = 1\n");
+        let p = ok(crate::cinch_corpus::source("src_parser", "import_renaming_and_exports_parse_3"));
         let items = match &p.module.decls[1] {
             Decl::Export(e) => e.items.clone(),
             other => panic!("expected an export, got {other:?}"),
@@ -9487,10 +9418,10 @@ mod tests {
 
     #[test]
     fn module_parameters_and_instantiations_parse() {
-        let p = ok("module (seq: ResultSequencing ConfigError, k: Int)\nf = 1\n");
+        let p = ok(crate::cinch_corpus::source("src_parser", "module_parameters_and_instantiations_parse"));
         let names: Vec<&str> = p.module.params.iter().map(|x| x.name.text.as_str()).collect();
         assert_eq!(names, vec!["seq", "k"]);
-        let p = ok("import m (StepUp, 3) as N\nf = 1\n");
+        let p = ok(crate::cinch_corpus::source("src_parser", "module_parameters_and_instantiations_parse_2"));
         let imp = match &p.module.decls[0] {
             Decl::Import(i) => i.clone(),
             other => panic!("expected an import, got {other:?}"),
@@ -9503,7 +9434,7 @@ mod tests {
     #[test]
     fn tuple_list_and_record_patterns_parse() {
         let p = ok(
-            "f = case x of\n  (a, b) -> 1\n  [p, q] -> 2\n  [] -> 3\n  C { a = p, b, .. } -> 4\n",
+            crate::cinch_corpus::source("src_parser", "tuple_list_and_record_patterns_parse"),
         );
         let alts = match eq_body(&p.module, "f") {
             Term::Case(_, alts, _) => alts.clone(),
@@ -9534,30 +9465,7 @@ mod tests {
 
     #[test]
     fn parses_inline_draft_03_prelude_program() {
-        let src = "\
-#![inline]
-
-module core/option
-  infixl 4 ==
-  data Option a
-    | None
-    | Some a
-  signature Eq a
-    (==): a -> a -> Bool
-  instance Eq a => Eq (Option a)
-    (==) a b = case (a, b) of
-      (None, None) -> True
-      (Some x, Some y) -> x == y
-      _ -> False
-
-module core/io
-  effect IO r
-    read-line: [IO r] String
-  main: [IO r] Int
-  main = do
-    _ <- read-line
-    0
-";
+        let src = crate::cinch_corpus::source("src_parser", "parses_inline_draft_03_prelude_program");
         let parsed = module_program(src, &FixityTable::new()).expect("inline Draft 0.3 prelude");
         assert_eq!(parsed.modules.len(), 2);
         assert_eq!(parsed.modules[0].name.text, "core/option");
@@ -9583,7 +9491,7 @@ module core/io
         let mut imported = FixityTable::new();
         imported.insert("+", Assoc::Right, 9).unwrap();
         for declaration in ["infixl 6 +", "infixr 9 +"] {
-            let source = format!("{declaration}\nf = 1 + 2 + 3\n");
+            let source = crate::cinch_corpus::fill(crate::cinch_corpus::source("src_parser", "imported_fixities_cannot_be_redeclared"), &[("declaration", declaration)]);
             let toks = crate::layout::layout(crate::lexer::lex(&source).unwrap()).unwrap();
             let error = parse_module(&toks, &imported).unwrap_err();
             assert!(error.message.contains("only the module declaring operator"), "{error}");
@@ -9600,9 +9508,7 @@ module core/io
     #[test]
     fn operator_fixities_follow_selected_renamed_reexports() {
         let parsed = module_program(
-            "module owner\n  infixr 6 <+>\n  (<+>) a b = b\n\
-             module facade\n  import owner ((<+>) as (<*>))\n  export (<*>)\n\
-             module main\n  import facade\n  f = 1 <*> 2 <*> 3\n",
+            crate::cinch_corpus::source("src_parser", "operator_fixities_follow_selected_renamed_reexports"),
             &FixityTable::new(),
         )
         .unwrap();
@@ -9619,9 +9525,7 @@ module core/io
 
     #[test]
     fn private_fixity_context_is_not_implicitly_reexported() {
-        let source = "module owner\n  infixr 6 <+>\n  (<+>) a b = b\n\
-                      module private\n  import owner\n  value = 1 <+> 2\n\
-                      module main\n  import private\n  f = 1 <+> 2\n";
+        let source = crate::cinch_corpus::source("src_parser", "private_fixity_context_is_not_implicitly_reexported");
         assert!(module_program(source, &FixityTable::new()).is_err());
     }
 
@@ -9629,14 +9533,14 @@ module core/io
     fn new_operator_without_fixity_is_prefix_only_despite_inherited_spelling() {
         let mut base = FixityTable::new();
         base.insert("+", Assoc::Left, 8).unwrap();
-        let prefix = "module local-mod\n  (+) a b = a\n  f = (+) 1 2\n";
+        let prefix = crate::cinch_corpus::source("src_parser", "new_operator_without_fixity_is_prefix_only_despite_inherited_spelling");
         module_program(prefix, &base).unwrap();
-        let infix = "module local-mod\n  (+) a b = a\n  f = 1 + 2\n";
+        let infix = crate::cinch_corpus::source("src_parser", "new_operator_without_fixity_is_prefix_only_despite_inherited_spelling_2");
         assert!(module_program(infix, &base).is_err());
-        let imported_prefix = "module owner\n  (+) a b = a\nmodule main\n  import owner\n  f = (+) 1 2\n";
+        let imported_prefix = crate::cinch_corpus::source("src_parser", "new_operator_without_fixity_is_prefix_only_despite_inherited_spelling_3");
         let parsed = module_program(imported_prefix, &base).unwrap();
         assert_eq!(parsed.fixities["main"].get("+"), None);
-        let imported_infix = "module owner\n  (+) a b = a\nmodule main\n  import owner\n  f = 1 + 2\n";
+        let imported_infix = crate::cinch_corpus::source("src_parser", "new_operator_without_fixity_is_prefix_only_despite_inherited_spelling_4");
         assert!(module_program(imported_infix, &base).is_err());
     }
 
@@ -9645,8 +9549,7 @@ module core/io
         let mut base = FixityTable::new();
         base.insert("+", Assoc::Left, 8).unwrap();
         let parsed = module_program(
-            "module facade\n  export (+)\n\
-             module main\n  import facade\n  f = 1 + 2 + 3\n",
+            crate::cinch_corpus::source("src_parser", "implicit_prelude_operator_reexport_carries_its_fixity"),
             &base,
         )
         .unwrap();
@@ -9656,36 +9559,7 @@ module core/io
     #[test]
     fn draft_03_optics_type_app_and_meta_dsl_parse() {
         let p = ok(
-            "#![profile \"strict\"]\n\
-             infixl 6 +\n\
-             (+) a b = a\n\
-             infixl 7 /\n\
-             (/) a b = a\n\
-             type Positive = { n: Nat | 0 < n }\n\
-             type Optic k s t a b = IxOptic k [] s t a b\n\
-             open data AppError (scope = world) deriving Show\n\
-             \x20 | NotFound String\n\
-             extend core/AppError\n\
-             \x20 | Timeout\n\
-             meta table Route = { method: HttpMethod, path: String }\n\
-             meta lattice TouchesPii (fn: Symbol): Set PiiKind\n\
-             meta attr route (method: HttpMethod, path: String) on Function\n\
-             scoped meta rule collect-routes = do\n\
-             \x20 f <- package/meta/functions { symbol = a }\n\
-             \x20 pii <- world/TouchesPii[f]\n\
-             \x20 insert Route { method = 'GET, path = \"/\" }\n\
-             fact Route { method = 'POST, path = \"/x\" }\n\
-             scoped fact TouchesPii 'fn = set-empty\n\
-             use meta meta/std (cfg) as stdm\n\
-             snapshot \"postgres-schema\" (env = \"CINCH_SCHEMA_TOOL\") into DbColumn\n\
-             snapshot schema-snap: SchemaRow = read-schema\n\
-             lens-ex = .users.[].contact.Some.email\n\
-             ix-ex = .headers.[\"content-type\"]\n\
-             incomplete-ex = .user.\n\
-             tapp-ex = choose True @Int @(List String) @_ @[IO r, ..e] @{ r = reg }\n\
-             list-ctor = Some [1, 2]\n\
-             div-ex = n/(k + 1)\n\
-             kw-path = data/list/map (cinch/type)\n",
+            crate::cinch_corpus::source("src_parser", "draft_03_optics_type_app_and_meta_dsl_parse"),
         );
         let m = &p.module;
         assert_eq!(m.inner_attrs.len(), 1);
@@ -9722,19 +9596,7 @@ module core/io
     fn draft_03_iteration_2_regression_cases() {
         // 1. Bare scoped table refs & contextual `local`/`package`/`world` module paths.
         let p = ok(
-            "infixl 4 ==\n\
-             (==) a b = True\n\
-             a-local = local/Foo\n\
-             b-pkg = package/Bar\n\
-             c-world = world/Baz\n\
-             d-helper = local/helper x\n\
-             meta rule collect-routes = do\n\
-             \x20\x20a <- package/attr/route\n\
-             \x20\x20c <- world/meta/calls\n\
-             \x20\x20rep <- world/RepeatedCall\n\
-             \x20\x20path <- shortest-witness world/sqli/HasFlow hit\n\
-             \x20\x20cols <- group-by (.table_name) package/DbColumn\n\
-             \x20\x20pure (a, c, rep, path, cols)\n",
+            crate::cinch_corpus::source("src_parser", "draft_03_iteration_2_regression_cases"),
         );
         assert!(matches!(eq_body(&p.module, "a-local"), Term::Con(cp) if cp.parts() == ["local", "Foo"]));
         assert!(matches!(eq_body(&p.module, "b-pkg"), Term::Con(cp) if cp.parts() == ["package", "Bar"]));
@@ -9743,10 +9605,7 @@ module core/io
 
         // 2. `meta attr name: PayloadType on Target...` (while keeping `on` contextual elsewhere).
         let p = ok(
-            "meta attr tag: String on Function, Data\n\
-             meta attr complex: (F on) -> List String on Function\n\
-             on: Foo on -> Int\n\
-             on x = 1\n",
+            crate::cinch_corpus::source("src_parser", "draft_03_iteration_2_regression_cases_2"),
         );
         match &p.module.decls[0] {
             Decl::Meta(MetaDecl::Attr { name, payload, targets, .. }) => {
@@ -9767,9 +9626,7 @@ module core/io
 
         // 3. Projection splice `a.$(f.name)` inside quotation and template hole collection.
         let p = ok(
-            "infixl 4 ==\n\
-             (==) a b = True\n\
-             eq-expr = [| a.$(f.name) == b.$(f.name) |]\n",
+            crate::cinch_corpus::source("src_parser", "draft_03_iteration_2_regression_cases_3"),
         );
         match eq_body(&p.module, "eq-expr") {
             Term::Quote { body, .. } => match &**body {
@@ -9784,11 +9641,7 @@ module core/io
 
         // 4. `$(#fields fs)` inside record literals, updates, and record patterns (incl. template holes).
         let p = ok(
-            "lit-q = quote-value\n\
-             \x20\x20R { $(#fields fs) }\n\
-             upd-q = quote-value\n\
-             \x20\x20R { ..r, $(#fields fs) }\n\
-             pat-q = quote-value { case x of { R { x, $(#fields fs), .. } -> 1 } }\n",
+            crate::cinch_corpus::source("src_parser", "draft_03_iteration_2_regression_cases_4"),
         );
         let mut q1 = eq_body(&p.module, "lit-q").clone();
         let mut holes1 = Vec::new();
@@ -9809,7 +9662,7 @@ module core/io
         assert!(matches!(&holes3[0], HoleExpr::Slot { kind: SpliceKind::Fields, .. }));
 
         // 5. PR #38 `snapshot` syntax.
-        let p = ok("snapshot \"postgres-schema\" (env = \"CINCH_SCHEMA_TOOL\") into DbColumn\n");
+        let p = ok(crate::cinch_corpus::source("src_parser", "draft_03_iteration_2_regression_cases_5"));
         assert!(matches!(
             &p.module.decls[0],
             Decl::Meta(MetaDecl::Snapshot { name, options, table: Some(t), source: None, .. })
@@ -9820,11 +9673,11 @@ module core/io
         ));
 
         // 6. Explicit `;` after `#![...]` inside braced nested modules.
-        let p = ok("module m { #![inline]; #![no-alloc]; f = 1 }\n");
+        let p = ok(crate::cinch_corpus::source("src_parser", "draft_03_iteration_2_regression_cases_6"));
         assert_eq!(p.module.name.text, "m");
         assert_eq!(p.module.inner_attrs.len(), 2);
         assert_eq!(p.module.decls.len(), 1);
-        let p = ok("top = 0\nmodule m { #![inline]; #![no-alloc]; f = 1 }\n");
+        let p = ok(crate::cinch_corpus::source("src_parser", "draft_03_iteration_2_regression_cases_7"));
         match &p.module.decls[1] {
             Decl::Module(sub) => {
                 assert_eq!(sub.name.text, "m");
@@ -9835,7 +9688,7 @@ module core/io
         }
 
         // 7. Multiline `signature Foo {a}\n  (b: a)\n  op: b -> b`.
-        let p = ok("signature Foo {a}\n  (b: a)\n  op: b -> b\n");
+        let p = ok(crate::cinch_corpus::source("src_parser", "draft_03_iteration_2_regression_cases_8"));
         match &p.module.decls[0] {
             Decl::Signature(sig) => {
                 assert_eq!(sig.name.text, "Foo");
@@ -9846,11 +9699,11 @@ module core/io
         }
 
         // 8. Indented `handler Eff` inside parentheses.
-        let p = ok("f = g (handler Eff\n  return x -> x\n  op a resume k -> k a)\n");
+        let p = ok(crate::cinch_corpus::source("src_parser", "draft_03_iteration_2_regression_cases_9"));
         assert!(matches!(eq_body(&p.module, "f"), Term::App(_, args, _) if matches!(&args[0], Term::Handler(_))));
 
         // 9. `deriving mod/Class` without parens is preserved on DataDecl (not erased by parser).
-        let p = ok("data Foo | Bar deriving data/eq/Eq\ndata Baz | Qux deriving data/my/CustomClass\n");
+        let p = ok(crate::cinch_corpus::source("src_parser", "draft_03_iteration_2_regression_cases_10"));
         match &p.module.decls[0] {
             Decl::Data(d) => {
                 assert!(matches!(&d.body, DataBody::Ctors(cs) if cs.len() == 1 && cs[0].name.text == "Bar"));
@@ -9869,9 +9722,9 @@ module core/io
         }
 
         // 10. `named instance` must require a name.
-        let e = err("named instance Eq Int\n  (==) a b = True\n");
+        let e = err(crate::cinch_corpus::source("src_parser", "draft_03_iteration_2_regression_cases_11"));
         assert!(e.contains("`named instance` requires an explicit instance name"), "{e}");
-        let p = ok("named instance my-eq: Eq Int\n  (==) a b = True\n");
+        let p = ok(crate::cinch_corpus::source("src_parser", "draft_03_iteration_2_regression_cases_12"));
         assert!(matches!(
             &p.module.decls[0],
             Decl::Instance(inst) if inst.named && inst.name.as_ref().is_some_and(|n| n.text == "my-eq")
@@ -9882,17 +9735,7 @@ module core/io
     fn quote_value_type_decl_mode_name_splice_and_constraints_splice_parse() {
         // Gap (a) + (b): quote-value decl-mode with $(sym) name splice & quote-type decl-mode
         let p = ok(
-            "infixl 6 +\n\
-             (+) a b = a\n\
-             gen-val sym ty body = quote-value\n\
-             \x20 $(sym): $(ty)\n\
-             \x20 $(sym) x = $(body)\n\
-             gen-val-expr = quote-value\n\
-             \x20 1 + 2\n\
-             gen-ty-decl nm = quote-type\n\
-             \x20 data $(nm) | Mk$(nm)\n\
-             gen-ty-expr = quote-type\n\
-             \x20 List Int\n",
+            crate::cinch_corpus::source("src_parser", "quote_value_type_decl_mode_name_splice_and_constraints_splice_parse"),
         );
         assert!(matches!(
             eq_body(&p.module, "gen-val"),
@@ -9913,9 +9756,7 @@ module core/io
 
         // Gap (c): $(#constraints ...) inside parenthesized constraint list
         let p = ok(
-            "gen-inst ctx ty = quote-instance\n\
-             \x20 instance (Show Int, $(#constraints ctx)) => Eq $(ty)\n\
-             \x20   eq a b = True\n",
+            crate::cinch_corpus::source("src_parser", "quote_value_type_decl_mode_name_splice_and_constraints_splice_parse_2"),
         );
         match eq_body(&p.module, "gen-inst") {
             Term::QuoteBlock { kind: QuoteKind::Instance, body: QuoteBody::Instance(inst), .. } => {
@@ -9929,30 +9770,30 @@ module core/io
     #[test]
     fn draft_03_rejects_retired_draft_02_syntax() {
         let cases = [
-            "module T where\n  x = 1\n",
-            "signature Eq a where\n  (==): a -> a -> Bool\n",
-            "instance Eq Int where\n  (==) a b = True\n",
-            "effect State s where\n  get: [State s] s\n",
-            "data Opt a where\n  None: Opt a\n",
-            "codata Stream a where\n  head: a\n",
-            "record Point where\n  x: Int\n",
-            "implicit instance Eq_Int: Eq Int\n  (==) a b = True\n",
-            "f :: Int -> Int\nf x = x\n",
-            "f: using (d: Eq a) => a -> Bool\n",
-            "f: Int ->{IO r} Int\n",
-            "f: [IO r | e] Int\n",
-            "f : Int -> Int\n",
-            "import Data.List\n",
-            "import data \"cfg.json\" as cfg\n",
-            "data family F a\n",
-            "data instance F Int | C\n",
-            "rewrite r match x replace x justify refl\n",
-            "upgrade A to B where\n  x = 1\n",
-            "contract C\n  invariant True\n",
-            "generate do\n  emit 1\n",
-            "f = quote-decls where\n  x: Int\n  x = 1\n",
-            "stage f: Int\nf = 1\n",
-            "macro m: Int -> Int\nm x = x\n",
+            crate::cinch_corpus::source("src_parser", "draft_03_rejects_retired_draft_02_syntax"),
+            crate::cinch_corpus::source("src_parser", "draft_03_rejects_retired_draft_02_syntax_2"),
+            crate::cinch_corpus::source("src_parser", "draft_03_rejects_retired_draft_02_syntax_3"),
+            crate::cinch_corpus::source("src_parser", "draft_03_rejects_retired_draft_02_syntax_4"),
+            crate::cinch_corpus::source("src_parser", "draft_03_rejects_retired_draft_02_syntax_5"),
+            crate::cinch_corpus::source("src_parser", "draft_03_rejects_retired_draft_02_syntax_6"),
+            crate::cinch_corpus::source("src_parser", "draft_03_rejects_retired_draft_02_syntax_7"),
+            crate::cinch_corpus::source("src_parser", "draft_03_rejects_retired_draft_02_syntax_8"),
+            crate::cinch_corpus::source("src_parser", "draft_03_rejects_retired_draft_02_syntax_9"),
+            crate::cinch_corpus::source("src_parser", "draft_03_rejects_retired_draft_02_syntax_10"),
+            crate::cinch_corpus::source("src_parser", "draft_03_rejects_retired_draft_02_syntax_11"),
+            crate::cinch_corpus::source("src_parser", "draft_03_rejects_retired_draft_02_syntax_12"),
+            crate::cinch_corpus::source("src_parser", "draft_03_rejects_retired_draft_02_syntax_13"),
+            crate::cinch_corpus::source("src_parser", "draft_03_rejects_retired_draft_02_syntax_14"),
+            crate::cinch_corpus::source("src_parser", "draft_03_rejects_retired_draft_02_syntax_15"),
+            crate::cinch_corpus::source("src_parser", "draft_03_rejects_retired_draft_02_syntax_16"),
+            crate::cinch_corpus::source("src_parser", "draft_03_rejects_retired_draft_02_syntax_17"),
+            crate::cinch_corpus::source("src_parser", "draft_03_rejects_retired_draft_02_syntax_18"),
+            crate::cinch_corpus::source("src_parser", "draft_03_rejects_retired_draft_02_syntax_19"),
+            crate::cinch_corpus::source("src_parser", "draft_03_rejects_retired_draft_02_syntax_20"),
+            crate::cinch_corpus::source("src_parser", "draft_03_rejects_retired_draft_02_syntax_21"),
+            crate::cinch_corpus::source("src_parser", "draft_03_rejects_retired_draft_02_syntax_22"),
+            crate::cinch_corpus::source("src_parser", "draft_03_rejects_retired_draft_02_syntax_23"),
+            crate::cinch_corpus::source("src_parser", "draft_03_rejects_retired_draft_02_syntax_24"),
         ];
         for (i, src) in cases.iter().enumerate() {
             assert!(
@@ -9965,7 +9806,7 @@ module core/io
     #[test]
     fn path_derived_implicit_root_and_parameterized_unnamed_module() {
         let bare_toks = crate::layout::layout(
-            crate::lexer::lex("id: a -> a\nid x = x\n").unwrap(),
+            crate::lexer::lex(crate::cinch_corpus::source("src_parser", "path_derived_implicit_root_and_parameterized_unnamed_module")).unwrap(),
         )
         .unwrap();
         let bare = parse_modules_with_root(
@@ -9980,7 +9821,7 @@ module core/io
         assert_eq!(bare.modules[0].parent_module, None);
 
         let param_toks = crate::layout::layout(
-            crate::lexer::lex("module (a: Type)\nid: a -> a\nid x = x\n").unwrap(),
+            crate::lexer::lex(crate::cinch_corpus::source("src_parser", "path_derived_implicit_root_and_parameterized_unnamed_module_2")).unwrap(),
         )
         .unwrap();
         let param = parse_modules_with_root(
@@ -9998,17 +9839,7 @@ module core/io
 
     #[test]
     fn nested_submodules_flatten_recursively_and_inherit_fixities_top_down() {
-        let src = "\
-module data/bytes
-  infixl 6 <+>
-  (<+>) a b = a
-  module word
-    infixr 7 <*>
-    (<*>) a b = b
-    child-val = (1 <+> 2) <*> 3
-    module le
-      grand-val = (1 <+> 2) <*> 3
-";
+        let src = crate::cinch_corpus::source("src_parser", "nested_submodules_flatten_recursively_and_inherit_fixities_top_down");
         let toks = crate::layout::layout(crate::lexer::lex(src).unwrap()).unwrap();
         let parsed = parse_modules_with_root(
             &toks,
@@ -10033,13 +9864,7 @@ module data/bytes
         assert_eq!(parsed.fixities["data/bytes/word/le"].get("<*>"), Some((Assoc::Right, 7)));
 
         // Child fixity must NOT leak into parent body.
-        let leak = "\
-module data/bytes
-  module word
-    infixr 7 <*>
-    (<*>) a b = b
-  bad = 1 <*> 2
-";
+        let leak = crate::cinch_corpus::source("src_parser", "nested_submodules_flatten_recursively_and_inherit_fixities_top_down_2");
         let leak_toks = crate::layout::layout(crate::lexer::lex(leak).unwrap()).unwrap();
         assert!(parse_modules_with_root(
             &leak_toks,
@@ -10052,16 +9877,7 @@ module data/bytes
 
     #[test]
     fn derive_attributes_survive_parsing_in_an_implicit_root_and_its_nested_child() {
-        let src = "\
-#[derive(Generic, Show)]
-data TopModel
-  | MkTop Int
-
-module child
-  #[derive(Generic, Show)]
-  data ChildModel
-    | MkChild Int
-";
+        let src = crate::cinch_corpus::source("src_parser", "derive_attributes_survive_parsing_in_an_implicit_root_and_its_nested_child");
         let toks = crate::layout::layout(crate::lexer::lex(src).unwrap()).unwrap();
         let parsed = parse_modules_with_root(
             &toks,
@@ -10095,11 +9911,7 @@ module child
 
     #[test]
     fn spj_brace_signature_parses_single_and_multi_methods_and_implicit_binder() {
-        let src = "\
-signature Eq a { eq: a -> a -> Bool }
-signature Ord a { cmp: a -> a -> Int ; lt: a -> a -> Bool }
-signature Scoped {r: Region} a { touch: a -> Int }
-";
+        let src = crate::cinch_corpus::source("src_parser", "spj_brace_signature_parses_single_and_multi_methods_and_implicit_binder");
         let toks = crate::layout::layout(crate::lexer::lex(src).unwrap()).unwrap();
         let parsed = parse_modules_with_root(
             &toks,
@@ -10142,17 +9954,7 @@ signature Scoped {r: Region} a { touch: a -> Int }
     #[test]
     fn m1_3a_reg_r4_contextual_signature_and_module_field_projections() {
         let p = ok(
-            "data Req = MkReq { signature: String, module: String }\n\
-             get-sig: Req -> String\n\
-             get-sig req = req.signature\n\
-             get-mod: Req -> String\n\
-             get-mod req = req.module\n\
-             pat-sig: Req -> String\n\
-             pat-sig (MkReq { signature = s, .. }) = s\n\
-             meta rule check-req = do\n\
-             \x20 req <- compiler/DeriveRequest { signature = 'Eq }\n\
-             \x20 guard ((==) req.signature 'Eq)\n\
-             \x20 pure req.signature\n",
+            crate::cinch_corpus::source("src_parser", "m1_3a_reg_r4_contextual_signature_and_module_field_projections"),
         );
         match eq_body(&p.module, "get-sig") {
             Term::Proj(_, field, _) => assert_eq!(field.text, "signature"),
@@ -10167,29 +9969,7 @@ signature Scoped {r: Region} a { touch: a -> Int }
     #[test]
     fn m1_3a_reg_r5_field_keywords_and_erased_modifier_disambiguation() {
         let p = ok(
-            "data R = MkR { prim: Int, in: Int, where: Int, of: Int, with: Int, erased: Int }\n\
-             data Er = MkEr { erased witness: Int, erased erased: Int }\n\
-             meta table T = { prim: Int, in: Int, where: Int, of: Int, with: Int, erased: Int }\n\
-             fact T { prim = 1, in = 2, where = 3, of = 4, with = 5, erased = 6 }\n\
-             mk: R\n\
-             mk = MkR { prim = 1, in = 2, where = 3, of = 4, with = 5, erased = 6 }\n\
-             proj-prim r = r.prim\n\
-             proj-in r = r.in\n\
-             proj-where r = r.where\n\
-             proj-of r = r.of\n\
-             proj-with r = r.with\n\
-             proj-erased r = r.erased\n\
-             pat-all (MkR { prim = a, in = b, where = c, of = d, with = e, erased = f }) = a\n\
-             pat-pun (MkR { prim, in, where, of, with, erased }) = 1\n\
-             in-handle r = handle r.with\n\
-             \x20 with State Int\n\
-             \x20   return x -> x\n\
-             real-blocks x = case let y = x in y of\n\
-             \x20   0 -> z\n\
-             \x20   n -> n\n\
-             \x20 where z = 1\n\
-             prim prim-fn: Int\n\
-             \x20 llvm { ret i64 0 }\n",
+            crate::cinch_corpus::source("src_parser", "m1_3a_reg_r5_field_keywords_and_erased_modifier_disambiguation"),
         );
 
         // Verify `R` fields and `Er` erased modifier vs `erased:` field name.

@@ -1,0 +1,9 @@
+data False
+
+#[diverges]
+boom: False
+boom = boom
+
+main: Int
+main = 0
+-- expect: refuse "inhabited"

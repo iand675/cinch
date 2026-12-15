@@ -1,0 +1,5 @@
+up: U64 -> U64 -> U64
+up lo hi = if gt-u64 lo hi then 0 else up (wrapping-add-u64 lo 1) hi
+
+main: Int
+main = 0

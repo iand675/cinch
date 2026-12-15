@@ -1,0 +1,5 @@
+import Plug
+
+main: Int
+main = case tagged of
+  _ -> if shown == "42" then 7 + marker else 1

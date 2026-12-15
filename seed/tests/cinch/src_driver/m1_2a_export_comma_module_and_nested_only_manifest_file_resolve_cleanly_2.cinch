@@ -1,0 +1,10 @@
+module child
+  export cval, x, module word
+  module word
+    export wval
+    wval: Int
+    wval = 7
+  x: Int
+  x = 1
+  cval: Int
+  cval = 42

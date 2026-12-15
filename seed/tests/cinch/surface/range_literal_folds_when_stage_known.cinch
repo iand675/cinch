@@ -1,0 +1,7 @@
+xs: List Int
+xs = [1..3]
+pick: Int -> List Int
+pick n = [n..n + 2]
+main: Int
+main = if length xs == 3 && length (pick 7) == 3 then 0 else 1
+-- expect: run 0

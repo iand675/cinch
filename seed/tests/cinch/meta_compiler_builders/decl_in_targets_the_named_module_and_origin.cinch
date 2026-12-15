@@ -1,0 +1,17 @@
+import meta/compiler (decl)
+
+meta gen-val: ValueDeclAst
+meta gen-val = quote-value
+  injected: Int
+  injected = 5
+
+helper: Int -> Int
+helper x = x
+
+meta rule inject = do
+  f <- meta/functions { name = "helper" }
+  m <- meta/modules { path = module-path "Main" }
+  insert compiler/ValueDecl (decl/in m.path f.span gen-val)
+
+main: Int
+main = helper injected

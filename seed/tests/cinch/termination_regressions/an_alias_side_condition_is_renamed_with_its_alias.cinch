@@ -1,0 +1,8 @@
+f: U64 -> U64 -> U64 -> U64
+f a b c =
+  if gt-u64 a 0 && gt-u64 b 0 then
+    let b = wrapping-sub-u64 a b in f b c c
+  else 0
+
+main: Int
+main = 0

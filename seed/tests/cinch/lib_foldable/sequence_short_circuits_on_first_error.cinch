@@ -1,0 +1,37 @@
+import category/foldable
+import category/traversable
+import data/non-empty
+same: List Int -> List Int -> Bool
+same a b = case a of
+  Nil -> case b of
+    Nil -> True
+    Cons y ys -> False
+  Cons x xs -> case b of
+    Nil -> False
+    Cons y ys -> if x == y then same xs ys else False
+check-a: Int
+check-a = case (sequence (Cons (Ok (1: Int)) (Cons (Err (7: Int)) (Cons (Err (9: Int)) Nil))): Result Int (List Int)) of
+  Err e -> if e == 7 then 0 else 1
+  Ok vs -> 1
+check-b: Int
+check-b = case (sequence (Cons (Ok (1: Int)) (Cons (Ok (2: Int)) Nil)): Result Int (List Int)) of
+  Err e -> 2
+  Ok vs -> if same vs (Cons 1 (Cons 2 Nil)) then 0 else 2
+check-c: Int
+check-c = case (sequence (Cons (Some (1: Int)) (Cons None (Cons (Some 3) Nil))): Option (List Int)) of
+  None -> 0
+  Some vs -> 4
+check-d: Int
+check-d = case non-empty (Cons (Ok (1: Int)) (Cons (Err (7: Int)) (Cons (Err (9: Int)) Nil))) of
+  None -> 8
+  Some ne -> case (sequence ne: Result Int (NonEmpty Int)) of
+    Err e -> if e == 7 then 0 else 8
+    Ok v -> 8
+check-e: Int
+check-e = case non-empty (Cons (Ok (1: Int)) (Cons (Ok (2: Int)) Nil)) of
+  None -> 16
+  Some ne -> case (sequence ne: Result Int (NonEmpty Int)) of
+    Err e -> 16
+    Ok v -> if same (to-list v) (Cons 1 (Cons 2 Nil)) then 0 else 16
+main: Int
+main = check-a + check-b + check-c + check-d + check-e

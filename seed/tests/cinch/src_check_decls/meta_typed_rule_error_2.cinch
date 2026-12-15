@@ -1,0 +1,9 @@
+meta table Item = { name: String, n: Nat }
+meta table Out = { s: String }
+fact Item { name = "a", n = 1 }
+
+meta rule r = do
+{{body}}
+
+main: Int
+main = 0

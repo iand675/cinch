@@ -1,0 +1,6 @@
+
+  export {{witness}}
+
+  -- | Observe the defining private carrier kind without adding an operation.
+  {{witness}} :: forall (r :: Region) {{parameters}}. {{target}} -> {{target}}
+  {{witness}} value = value

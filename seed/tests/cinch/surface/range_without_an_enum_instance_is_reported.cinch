@@ -1,0 +1,8 @@
+data Toggle
+  | Off: Toggle
+  | On: Toggle
+bad: List Toggle
+bad = [Off..On]
+main: Int
+main = 0
+-- expect: refuse "no instance for Enum"

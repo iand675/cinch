@@ -1,0 +1,7 @@
+import app/helper (MyOpaque, MyStream, EqLike, eq-like, my-inst, base-fn)
+
+use-all: MyOpaque -> MyStream Int -> Int
+use-all _ s = base-fn (s.head)
+
+main: Int
+main = base-fn 10

@@ -1,0 +1,9 @@
+import text/show
+main: Int
+main =
+  if int-to-string (42: Int) == "42" then
+    (if int-to-string (0 - 7) == "-7" then
+      (if int-to-string (1000000: Int) == "1000000" then
+        (if int-to-string (0 - 1000000) == "-1000000" then
+          (if nat-to-string 42 == "42" then 0 else 5) else 4) else 3) else 2)
+    else 1

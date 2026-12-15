@@ -1,0 +1,4 @@
+import B
+export ping
+ping: Int -> Int
+ping n = pong n

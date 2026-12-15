@@ -1,0 +1,7 @@
+export step
+step: Int -> Result Int Int
+step n = case Ok n of
+  Err e -> Err e
+  Ok a -> Ok (a + 1)
+main: Int
+main = 0

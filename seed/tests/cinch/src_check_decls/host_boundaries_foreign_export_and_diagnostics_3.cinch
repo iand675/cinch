@@ -1,0 +1,5 @@
+effect Ask a
+  ask: Unit -> [Ask a] a
+
+main: [Ask Int] Int
+main = ask @Int ()

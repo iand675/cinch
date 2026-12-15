@@ -1,0 +1,5 @@
+export helper, extra-pub
+helper: Int -> Int
+helper x = x
+extra-pub: Int -> Int
+extra-pub y = y

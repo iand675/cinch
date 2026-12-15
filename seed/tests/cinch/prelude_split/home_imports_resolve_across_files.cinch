@@ -1,0 +1,32 @@
+import data/list
+import algebra/group
+import algebra/semiring
+import data/set
+import data/hash
+import data/hash-map
+import text/codec
+import text/show
+
+lib-invert: Int -> Int
+lib-invert x = invert x
+
+lib-add: Nat
+lib-add = add 2 3
+
+lib-set-size: U64
+lib-set-size = set-size (set-insert 1 (set-insert 1 set-empty))
+
+lib-map-lookup: Option Nat
+lib-map-lookup = hash-map-lookup 1 (hash-map-insert 1 2 hash-map-empty)
+
+lib-hash: Nat
+lib-hash = hash (7: Nat)
+
+lib-codec: Option I64
+lib-codec = decode (encode (9: I64))
+
+lib-show: String
+lib-show = show (5: Nat)
+
+lib-map-list: List Nat
+lib-map-list = map (\x -> x + 1) (Cons 1 (Cons 2 Nil))

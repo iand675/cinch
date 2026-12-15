@@ -1,0 +1,26 @@
+slow-fn: Int -> Int
+#[noinline]
+slow-fn x = x
+
+proof trivial: (x: Int) -> x == x
+trivial _ = refl
+
+meta rule short-name = do
+  l <- meta/lemmas { symbol = 'Main/trivial }
+  p <- option-to-list l.lhs
+  t <- option-to-list l.rhs
+  insert (compiler/RewriteRule {
+    name = 'short,
+    lemma = 'trivial,
+    lhs = p,
+    rhs = t,
+    side_conditions = [],
+    direction = 'Forward,
+    cost_delta = -1,
+    target = None,
+    consumers = 'Both,
+    span = l.span
+  })
+
+main: Int
+main = slow-fn 1

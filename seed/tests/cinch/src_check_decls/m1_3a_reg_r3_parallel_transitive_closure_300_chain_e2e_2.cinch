@@ -1,0 +1,15 @@
+meta rule tc = do
+  a <- Path
+  b <- Path { u = a.v }
+  insert (Path { u = a.u, v = b.v })
+
+meta lint check-threehop = do
+  guard (none? (Path { u = "n0", v = "n3" }))
+  error-at (1, 1) "MISSING_3HOP_N0_N3"
+
+meta lint check-full-reach = do
+  guard (none? (Path { u = "n0", v = "n300" }))
+  error-at (1, 1) "MISSING_300HOP_N0_N300"
+
+main: Int
+main = 0

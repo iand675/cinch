@@ -1,0 +1,8 @@
+pair: (Nat -> Int, Nat)
+pair = (\n -> fst pair n, 0)
+
+fst: (Nat -> Int, Nat) -> (Nat -> Int)
+fst p = case p of (f, _) -> f
+
+main: Int
+main = 0

@@ -1,0 +1,2 @@
+  i <- Item
+  insert Out { s = i.nmae }

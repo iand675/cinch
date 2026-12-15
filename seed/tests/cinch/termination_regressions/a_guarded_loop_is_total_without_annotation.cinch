@@ -1,0 +1,7 @@
+walk: Bytes -> Nat -> Nat
+walk b i = case i < bytes-len b of
+  False -> 0
+  True -> walk b (i + 1)
+
+main: Int
+main = 0

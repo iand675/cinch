@@ -1,0 +1,13 @@
+meta rule register-unit-test = do
+  f <- meta/functions { name = "main" }
+  insert (compiler/Test {
+    name = "unit_check",
+    fn_symbol = f.symbol,
+    kind = 'Unit,
+    tags = [],
+    timeout_ms = None,
+    span = f.span
+  })
+
+main: Int
+main = 0

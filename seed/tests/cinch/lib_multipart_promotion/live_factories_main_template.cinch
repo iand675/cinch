@@ -1,0 +1,8 @@
+
+  -- | Execute all three live factories and real independent kernel/resource observations.
+  main: [IO r, Mut r] Int
+  main = let kernels = raw-kernels 0 in
+    let part = live-part-control () in
+    let sink = live-sink-control {{trace}} {{output_hash}} {{size}} in
+    let file = live-file-control () in
+    if eq-i32 kernels 0 then (if part then (if sink then (if file then 0 else 3) else 2) else 1) else 250

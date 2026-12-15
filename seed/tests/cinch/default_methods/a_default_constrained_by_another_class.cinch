@@ -1,0 +1,26 @@
+signature Combine a
+  combine: a -> a -> a
+
+signature Empty a
+  empty: a
+  concat-all: (c: Combine a) => List a -> a
+  concat-all xs = case xs of
+    Nil -> empty
+    Cons x rest -> combine x (concat-all rest)
+
+data N
+  | N: Int -> N
+
+get: N -> Int
+get n = case n of
+  N v -> v
+
+instance Combine_N: Combine N
+  combine a b = N (get a + get b)
+
+instance Empty_N: Empty N
+  empty = N 2
+
+main: Int
+main = get (concat-all [N 10, N 30])
+-- expect: run 42

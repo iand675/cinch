@@ -1,0 +1,26 @@
+data Box a
+  | MkBox a
+
+consume-box: Box Int %1 -> Int
+consume-box b = case b of
+  MkBox n -> n
+
+compute: Int -> [Cancel r] Int
+compute x = if poll-cancel () then 0 else x + 1
+
+id-int: Int -> Int
+id-int x = x
+
+linear-and-app: Runtime r => Box Int %1 -> Int -> [IO r, Async r, Cancel r] Int
+linear-and-app b x =
+  let a = case timeout 50 (compute x) of
+        None -> 0
+        Some v -> v
+      c = case timeout 50 ((compute x): [Cancel r] Int) of
+        None -> 0
+        Some v -> v
+      d = id-int (consume-box b)
+  in a + c + d
+
+main: [IO r] Int
+main = linear-and-app (MkBox 5) 10

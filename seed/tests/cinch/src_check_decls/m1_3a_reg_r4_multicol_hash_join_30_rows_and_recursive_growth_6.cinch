@@ -1,0 +1,1 @@
+fact Next { a = {{seed}}, b = {{hop}}, na = {{seed}}, nb = {{nb}} }

@@ -1,0 +1,41 @@
+import meta/compiler (decl, package)
+import meta/derive (DerivedConstraint, fields-of, ctors-of, source-instance, has-instance, derived-constraints)
+export Size, size
+
+signature Size a
+  size: a -> Int
+
+instance Size Int
+  size _ = 1
+
+meta table Seen = { ty: Symbol, fields: List String, ctors: List String, ctx: List String }
+meta table Has = { ty: Symbol, has: Bool }
+
+-- One template for every derived instance: the head is the type applied
+-- to its own parameters (`ty.applied_type`: `Main.Point`, `Main.Box a`),
+-- and the context is the list `derived-constraints` computed, spliced
+-- with `$(#constraints ...)` (`Size a` for `Box a`, nothing for the
+-- phantom `Tag a` or a type without parameters).
+meta size-inst: TypeExpr -> List DerivedConstraint -> Int -> InstanceDeclAst
+meta size-inst head ctx n = quote-instance
+  instance $(#constraints ctx) => Size $(head)
+    size _ = $(quoteInt n)
+
+-- The value each derived `size` returns records what the deriver read:
+-- ten per field, three per constructor, one per context constraint.
+scoped meta rule derive-size = do
+  req <- compiler/DeriveRequest
+  guard (req.signature == 'Plug/Size)
+  ty <- meta/types { symbol = req.target }
+  guard (none? (source-instance req.signature ty.symbol))
+  fields <- sort-by (.index) (fields-of package ty.symbol)
+  ctors <- sort-by (.index) (ctors-of package ty.symbol)
+  ctx <- derived-constraints req.signature ty.symbol
+  let n = 10 * length fields + 3 * length ctors + length ctx
+  insert Seen { ty = ty.symbol, fields = map (.name) fields, ctors = map (.name) ctors, ctx = map (.constraint) ctx }
+  insert compiler/InstanceDecl (decl/in req.target_module req.span (size-inst ty.applied_type ctx n))
+
+scoped meta rule report-has = do
+  t <- meta/types
+  guard (t.name == "Point" || t.name == "Manual" || t.name == "Plain")
+  insert Has { ty = t.symbol, has = has-instance package 'Plug/Size t.symbol }

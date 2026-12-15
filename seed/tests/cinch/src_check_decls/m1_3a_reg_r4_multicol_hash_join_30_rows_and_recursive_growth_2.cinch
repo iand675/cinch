@@ -1,0 +1,6 @@
+meta rule join30 = do
+  l <- L
+  r <- R { a = l.a, b = l.b }
+  insert (Out { tag = r.tag })
+main: Int
+main = 0

@@ -1,0 +1,5 @@
+module Main
+  data Closed | C1
+  extend Closed | C2
+  main: Int
+  main = 0

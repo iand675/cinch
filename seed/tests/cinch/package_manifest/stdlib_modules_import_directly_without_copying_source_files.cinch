@@ -1,0 +1,10 @@
+import data/rational (Rational, from-int, numerator)
+import text/json (parse-json)
+
+sample: Rational
+sample = from-int 42
+
+main: Int
+main =
+  let parsed = parse-json "<test>" (string-to-bytes "1")
+  in numerator sample - 42

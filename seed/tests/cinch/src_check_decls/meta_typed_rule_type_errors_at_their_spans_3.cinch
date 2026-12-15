@@ -1,0 +1,3 @@
+  i <- Item
+  guard i.n
+  insert Out { s = i.name }

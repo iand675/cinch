@@ -1,0 +1,5 @@
+meta table Typed = { name: String, types: List TypeExpr }
+fact Typed { name = "pair", types = ["Int"] }
+
+main: Int
+main = 0

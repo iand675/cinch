@@ -1,0 +1,11 @@
+data Person = { name: String, span: Int }
+data Pet = { name: String, legs: Int }
+
+name-of: forall r. HasField "name" r String => r -> String
+name-of x = x.name
+
+pick: Bool -> String
+pick b = if b then name-of (Person { name = "ada", span = 1 }) else name-of (Pet { name = "rex", legs = 4 })
+
+main: Int
+main = if pick True == "ada" then 0 else 1

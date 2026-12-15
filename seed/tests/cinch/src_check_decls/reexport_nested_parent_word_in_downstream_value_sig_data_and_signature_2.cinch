@@ -1,0 +1,25 @@
+import parent
+
+data Wrap
+  | MkW (ChildBox Int)
+  | MkWOpaque parent/ChildOpaque
+  | MkWCo (ChildCo Int)
+
+signature UnboxC a
+  unbox-c: ChildSig a => ChildBox a -> a
+
+unbox-q: ParentBox (parent/ChildBox Int) -> Int
+unbox-q p = case p of
+  MkParent (MkChild x) -> x
+
+unbox-u: ParentBox (ChildBox Int) -> Int
+unbox-u p = unbox-q p
+
+use-opaque: parent/ChildOpaque -> ChildOpaque
+use-opaque o = o
+
+use-co: ChildCo Int -> Int
+use-co c = c.co-head
+
+main: Int
+main = unbox-u (parent/wrap-both 42)

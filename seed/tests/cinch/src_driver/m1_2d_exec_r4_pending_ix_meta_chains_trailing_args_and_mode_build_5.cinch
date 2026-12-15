@@ -1,0 +1,5 @@
+main: Int
+main =
+  let bs = Cons (Box { score = 1 }) Nil
+      bs2 = set (mapped >>> .score) 42 bs
+  in or-zero (preview .[0].score bs2)

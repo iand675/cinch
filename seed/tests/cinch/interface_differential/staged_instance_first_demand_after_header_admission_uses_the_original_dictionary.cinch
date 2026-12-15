@@ -1,0 +1,9 @@
+module main
+import text/util
+#[invariant(Gate)]
+closed: Bool -> Bool
+closed bit = if bit then False else True
+main: Int
+main = case advance False of
+  Some True -> 42
+  _ -> 0

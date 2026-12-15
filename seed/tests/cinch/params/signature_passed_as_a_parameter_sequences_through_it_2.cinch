@@ -1,0 +1,7 @@
+module (Seq: ResultSequencing ConfigError)
+import Lib
+load: Int -> Result ConfigError Int
+load n = do
+  v <- fetch n
+  w <- parse v
+  pure w

@@ -1,0 +1,6 @@
+{{STATES}}to-nat: StateV1 %1 -> Nat
+to-nat s = s.value
+instance Upgrade StateV1 Nat
+  migrate = to-nat
+main: Int
+main = 0

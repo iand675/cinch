@@ -1,0 +1,13 @@
+import text/util (Div, div-m, wrap-bg)
+
+data Bad | Bad0: Bad
+
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+instance Div_Bad: Div Bad
+  div-m _ = spin ()
+
+main: [IO r] Int
+main = wrap-bg Bad0

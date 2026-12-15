@@ -1,0 +1,1 @@
+  instance EchoAlpha: Echo Alpha where\n    echo x = x\n

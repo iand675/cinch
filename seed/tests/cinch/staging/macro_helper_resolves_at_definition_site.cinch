@@ -1,0 +1,16 @@
+module Macros
+  helper: Int
+  helper = 1
+  macro useHelper: Syntax -> Declarations
+  macro useHelper arg = quoteDecls where
+    result: Int
+    result = $(arg) + helper
+
+module main
+  import stage Macros
+  helper: Int
+  helper = 100
+  generate do
+    emit (useHelper!(helper))
+  main: Int
+  main = result

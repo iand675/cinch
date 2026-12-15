@@ -1,0 +1,8 @@
+#![{{header}}]
+import Safe
+import Lib
+
+main: Int
+main = 0
+
+{{body}}

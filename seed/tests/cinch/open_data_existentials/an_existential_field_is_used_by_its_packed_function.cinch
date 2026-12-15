@@ -1,0 +1,19 @@
+open data Ex
+extend Ex
+  | MkEx: a -> (a -> Int) -> Ex
+
+use-ex: Ex -> Int
+use-ex e = case e of
+  MkEx x f -> f x
+
+total: List Int -> Int
+total xs = case xs of
+  Nil -> 0
+  Cons y ys -> y + total ys
+
+bit: Bool -> Int
+bit b = if b then 2 else 0
+
+main: Int
+main = use-ex (MkEx [10, 20, 5] total) + use-ex (MkEx True bit) + use-ex (MkEx 5 (\n -> n))
+-- expect: run 42

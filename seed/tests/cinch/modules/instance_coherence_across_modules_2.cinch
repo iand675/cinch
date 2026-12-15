@@ -1,0 +1,4 @@
+import A
+instance Eq_T_B: Eq T
+  (==) x y = False
+  (/=) x y = True

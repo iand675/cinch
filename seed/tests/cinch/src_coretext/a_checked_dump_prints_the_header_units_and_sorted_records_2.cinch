@@ -1,0 +1,7 @@
+module main
+  zed: Int
+  zed = 1
+  alpha: Int
+  alpha = zed
+  main: Int
+  main = alpha

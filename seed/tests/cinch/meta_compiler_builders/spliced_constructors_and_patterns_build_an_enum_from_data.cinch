@@ -1,0 +1,45 @@
+import meta/compiler (decl)
+import data/list
+import data/option
+import relation/eq ((==))
+
+signature Labeled e
+  to-label: e -> String
+  from-label: String -> Option e
+
+meta table Label = { name: String, ctor: Symbol }
+
+fact Label { name = "red", ctor = 'Red }
+fact Label { name = "dark green", ctor = 'DarkGreen }
+
+meta ctor: Symbol -> TypeDeclAst
+meta ctor c = quote-type
+  data Slot
+    | $(c)
+
+meta to-alt: Label -> ExprAst
+meta to-alt l = quote-value { case () of $(l.ctor) -> $(quoteString l.name) }
+
+meta from-alt: Label -> ExprAst
+meta from-alt l = quote-value { case () of $(quoteString l.name) -> Some $(sym-to-name l.ctor) }
+
+meta rule gen = do
+  ls <- sort-by (.name) Label
+  let ctors = map (\l -> ctor l.ctor) ls
+  let tos = map to-alt ls
+  let froms = map from-alt ls
+  insert compiler/TypeDecl (decl/here (quote-type
+    data $('Color)
+      | $(#ctors ctors)))
+  insert compiler/InstanceDecl (decl/here (quote-instance
+    instance Labeled $('Color)
+      to-label c = case c of
+        $(#alts tos)
+      from-label s = case s of
+        $(#alts froms)
+        _ -> None))
+
+main: Int
+main = case (from-label "dark green", from-label "blue": Option Color) of
+  (Some DarkGreen, None) -> if to-label Red == "red" then 42 else 1
+  _ -> 2

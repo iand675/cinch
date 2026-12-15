@@ -1,0 +1,2 @@
+secret-api: Int -> Int
+secret-api x = x

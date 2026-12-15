@@ -1,0 +1,16 @@
+import meta/compiler (decl)
+data Boxed = Boxed { val: Int }
+
+meta make-fn: Symbol -> Name -> ValueDeclAst
+meta make-fn fn-name fld =
+  let acc = [| \r -> r.$(fld) |] in
+  quote-value
+    $(fn-name): Boxed -> Int
+    $(fn-name) r = ($(acc)) r
+
+meta rule emit-read-val = do
+  t <- meta/types { name = "Boxed" }
+  insert compiler/ValueDecl (decl/here (make-fn 'read-val (sym-to-name 'val)))
+
+main: Int
+main = read-val (Boxed 42)

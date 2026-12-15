@@ -1,0 +1,35 @@
+import data/core (Option, None, Some, Result, Ok, Err)
+export (+), (-), (*), nat-sub, nat-zero, (==), (/=), (>), (>=), (<), (<=), (&&), (||), not, Option, None, Some, Result, Ok, Err
+infixl 6 +, -
+infixl 7 *
+infix 4 ==, /=, >, >=, <, <=
+infixr 3 &&
+infixr 2 ||
+(+): Int -> Int -> Int
+(+) x _ = x
+(-): Int -> Int -> Int
+(-) x _ = x
+nat-sub: Nat -> Nat -> Nat
+nat-sub x _ = x
+nat-zero: Nat -> Bool
+nat-zero _ = True
+(*): Int -> Int -> Int
+(*) x _ = x
+(==): Int -> Int -> Bool
+(==) _ _ = True
+(/=): Int -> Int -> Bool
+(/=) _ _ = False
+(>): Int -> Int -> Bool
+(>) _ _ = True
+(>=): Int -> Int -> Bool
+(>=) _ _ = True
+(<): Int -> Int -> Bool
+(<) _ _ = True
+(<=): Int -> Int -> Bool
+(<=) _ _ = True
+(&&): Bool -> Bool -> Bool
+(&&) _ _ = True
+(||): Bool -> Bool -> Bool
+(||) _ _ = True
+not: Bool -> Bool
+not b = if b then False else True

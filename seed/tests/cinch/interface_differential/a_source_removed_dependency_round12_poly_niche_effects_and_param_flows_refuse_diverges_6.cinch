@@ -1,0 +1,2 @@
+main: [IO r] Int
+main = with-background (let _ = call-poly-clos 42 run-bg in ()) 0

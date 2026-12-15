@@ -1,0 +1,5 @@
+import data/hash
+probe: Nat
+probe = hash (5: Nat)
+main: Int
+main = if probe == 5 then 0 else 1

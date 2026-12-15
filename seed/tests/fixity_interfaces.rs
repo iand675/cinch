@@ -22,15 +22,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 /// Claim 1: the single-source path carries the imported fixity.
 #[test]
 fn imported_fixity_parses_in_a_single_source_program() {
-    let src = "import algebra/semigroup\n\
-               \n\
-               main: Int\n\
-               main =\n\
-               \x20 let xs = (Cons 1 Nil) <> (Cons 2 Nil)\n\
-               \x20 in case xs of\n\
-               \x20   Nil -> 1\n\
-               \x20   Cons _ _ -> 0\n\
-               ";
+    let src = common::cinch_corpus::source("fixity_interfaces", "imported_fixity_parses_in_a_single_source_program");
     let result = if common::external_frontend::configured().expect("frontend selection").is_some() {
         let dir = common::project("fixity_single_source", &[("Main.cinch", src)]);
         let result = common::check(&dir, "Main.cinch");
@@ -47,19 +39,9 @@ fn imported_fixity_parses_in_a_single_source_program() {
     }
 }
 
-const PLUS_SIBLING: &str = "export (<+>)\n\
-                            \n\
-                            infixr 6 <+>\n\
-                            \n\
-                            (<+>): Int -> Int -> Int\n\
-                            (<+>) a b = a - b\n\
-                            infixl 8 <->\n\
-                            (<->): Int -> Int -> Int\n\
-                            (<->) a b = a\n\
-                            \n\
-                            add-and-flag: Int -> Int -> Int\n\
-                            add-and-flag a b = a <+> b\n\
-                            ";
+fn plus_sibling_src() -> &'static str {
+    common::cinch_corpus::source("fixity_interfaces", "plus_sibling")
+}
 
 /// Claims 2 and 3: a project consumer parses the imported operator, and
 /// the interface records the fixity that let it.
@@ -73,17 +55,13 @@ fn project_consumer_parses_imported_operator_and_iface_records_it() {
     ));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp project dir");
-    std::fs::write(dir.join("Sibling.cinch"), PLUS_SIBLING).expect("write sibling");
+    std::fs::write(dir.join("Sibling.cinch"), plus_sibling_src()).expect("write sibling");
     std::fs::write(dir.join("Facade.cinch"),
-        "import Sibling ((<+>) as (<*>))\nexport (<*>)\n"
+        common::cinch_corpus::source("fixity_interfaces", "project_consumer_parses_imported_operator_and_iface_records_it_2")
     ).expect("write facade");
     std::fs::write(
         dir.join("Main.cinch"),
-        "import Facade\n\
-         \n\
-         main: Int\n\
-         main = 10 <*> 3 <*> 2\n\
-         ",
+        common::cinch_corpus::source("fixity_interfaces", "project_consumer_parses_imported_operator_and_iface_records_it"),
     )
     .expect("write main");
 

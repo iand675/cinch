@@ -1,0 +1,4 @@
+export seven
+
+seven: Int
+seven = 7

@@ -1,0 +1,6 @@
+meta attr safe on Module
+meta attr no-alloc on Module
+meta attr unsafe on Fn
+meta attr trustworthy on Fn
+
+{{walkthrough}}

@@ -1,0 +1,66 @@
+module Lib
+  export slow-u, fast-u, slow-g, fast-g, is-ok, poly-id, poly-id-simp, FastSig
+  data Switch | On | Off
+  fast-u: Int -> Int
+  #[noinline]
+  fast-u x = if x == 0 then 1 else x
+  is-ok: Int -> Bool
+  #[noinline]
+  is-ok x = if x == 0 then False else True
+  switch-of: Int -> Switch
+  #[noinline]
+  switch-of x = if x == 0 then On else Off
+  pick-same: Switch -> Int -> Int
+  pick-same _ y = y
+  proof pick-same-id: (s: Switch) -> (y: Int) -> pick-same s y == y
+  pick-same-id _ _ = by simp
+  slow-u: Int -> Int
+  #[noinline]
+  slow-u x = pick-same (switch-of x) (fast-u x)
+  pick-ok: Bool -> Int -> Int
+  pick-ok True y = y
+  pick-ok False _ = 0
+  fast-g: Int -> Int
+  #[noinline]
+  fast-g x = if x == 0 then 1 else x
+  slow-g: Int -> Int
+  #[noinline]
+  slow-g x = pick-ok (is-ok x) (fast-g x)
+  #[rewrite]
+  proof rw-u: (x: Int) -> slow-u x == fast-u x
+  rw-u _ = by simp
+  #[rewrite]
+  proof rw-g: (x: Int) -> (h: is-ok x == True) %0 -> slow-g x == fast-g x
+  rw-g _ h = by simp [h]
+
+  signature FastSig a
+    slow-sig: a -> a
+    fast-sig: a -> a
+    law sig-opt: forall (x: a). slow-sig x == fast-sig x
+
+  poly-id: forall a. a -> a
+  poly-id x = x
+
+  #[simplify]
+  proof poly-id-simp: forall a. (x: a) -> poly-id x == x
+  poly-id-simp _ = refl
+
+module Main
+  import Lib
+  use-uncond: Int -> Int
+  use-uncond x = slow-u x
+
+  use-guard-match: Int -> Int
+  use-guard-match x = if is-ok x then slow-g x else 0
+
+  use-guard-mismatch: Int -> Int -> Int
+  use-guard-mismatch x y = if is-ok y then slow-g x else 0
+
+  use-guard-else: Int -> Int
+  use-guard-else x = if is-ok x then 0 else slow-g x
+
+  proof cross-simp-ok: forall a. (x: a) -> poly-id x == x
+  cross-simp-ok x = by simp
+
+  main: Int
+  main = use-uncond 1 + use-guard-match 2 + use-guard-mismatch 3 4 + use-guard-else 5

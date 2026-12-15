@@ -1,0 +1,42 @@
+import app
+import data/bool (not)
+import meta/compiler (diag, decl)
+import text/show (show)
+export EqSig, eq-sig, List, Nil, Cons
+data List a | Nil | Cons a (List a)
+signature EqSig a
+  eq-sig: a -> a -> Bool
+
+meta inst-box: InstanceDeclAst
+meta inst-box = quote-instance
+  instance EqSig (Box Int)
+    eq-sig _ _ = True
+
+meta inst-rose: InstanceDeclAst
+meta inst-rose = quote-instance
+  instance EqSig (Rose Int)
+    eq-sig _ _ = True
+
+meta rule report-param-needs = do
+  pn <- meta/ParamNeeds
+  guard (pn.needed)
+  t <- meta/types { symbol = pn.type_name }
+  insert compiler/Diagnostic (diag/warning "W-PN-TRUE" t.span (show pn.type_name))
+
+meta rule report-param-false = do
+  pn <- meta/ParamNeeds
+  guard (not pn.needed)
+  t <- meta/types { symbol = pn.type_name }
+  insert compiler/Diagnostic (diag/warning "W-PN-FALSE" t.span (show pn.type_name))
+
+meta rule derive-box = do
+  req <- compiler/DeriveRequest
+  t <- meta/types { name = "Box" }
+  guard (req.target == t.symbol)
+  insert compiler/InstanceDecl (decl/in req.target_module req.span inst-box)
+
+meta rule derive-rose = do
+  req <- compiler/DeriveRequest
+  t <- meta/types { name = "Rose" }
+  guard (req.target == t.symbol)
+  insert compiler/InstanceDecl (decl/in req.target_module req.span inst-rose)

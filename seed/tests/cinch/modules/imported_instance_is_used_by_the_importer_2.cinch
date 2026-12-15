@@ -1,0 +1,3 @@
+import Lib
+main: Int
+main = if lib/Tok 5 == lib/Tok 5 then 0 else 1

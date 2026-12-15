@@ -1,0 +1,27 @@
+compute-val: Int -> [Cancel r] Int
+compute-val x = if poll-cancel () then 0 else x
+
+slow-val: Unit -> [IO r, Cancel r] Int
+slow-val _ =
+  let _ = sleep-or-cancel 400
+  in 99
+
+fast-val: Int -> [IO r, Cancel r] Int
+fast-val v =
+  let _ = sleep-or-cancel 2
+  in v
+
+main: [IO r] Int
+main =
+  let a = case timeout 200 (compute-val 15) of
+        None -> 0
+        Some 15 -> 15
+        Some _ -> 0
+      b = case timeout 10 (slow-val ()) of
+        None -> 5
+        Some _ -> 0
+      c = race (fast-val 10) (slow-val ())
+      d = race (slow-val ()) (fast-val 12)
+  in case (a, b, c, d) of
+    (15, 5, 10, 12) -> 42
+    _ -> 1

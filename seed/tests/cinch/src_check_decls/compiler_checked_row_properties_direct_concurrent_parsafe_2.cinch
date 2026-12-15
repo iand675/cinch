@@ -1,0 +1,11 @@
+effect Throw a
+  throw: forall b. a -> [Throw a] b
+
+need-direct: forall {e}. Direct e => (Unit -> [..e] Int) -> [..e] Int
+need-direct f = f ()
+
+bad: [Throw Int] Int
+bad = need-direct @[Throw Int] (\_ -> throw 1)
+
+main: Int
+main = 0

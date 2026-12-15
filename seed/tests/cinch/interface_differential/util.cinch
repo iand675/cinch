@@ -1,0 +1,13 @@
+export bump, Shape, Circle, Square, area
+
+data Shape
+  | Circle Int
+  | Square Int
+
+bump: Int -> Int
+bump x = x + 1
+
+area: Shape -> Int
+area s = case s of
+  Circle r -> r * r * 3
+  Square w -> w * w

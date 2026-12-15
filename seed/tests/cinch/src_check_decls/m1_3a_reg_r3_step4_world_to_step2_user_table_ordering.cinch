@@ -1,0 +1,12 @@
+meta table WOut = { m: ModulePath }
+
+meta rule step4-producer = do
+  x <- world/meta/modules
+  insert (WOut { m = x.path })
+
+meta lint step2-consumer = do
+  guard (none? WOut)
+  warn-at (1, 1) "missing-wout" "WOut was empty when step2 ran!"
+
+main: Int
+main = 0

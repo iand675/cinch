@@ -1,0 +1,5 @@
+data Wrap = Wrap { inner: Int }
+check-iso: Iso Wrap Int -> Wrap -> Int
+check-iso i w = get i w
+main: Int
+main = 0

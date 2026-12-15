@@ -1,0 +1,18 @@
+import text/util (Selector, select-fn, OpCls, my-op, id-fn, apply-hof, noop, run-bg, ret-picker, ret-sel, wrap-cap, call-with-spin-hof, call-with-opaque-cb, use-priv-wrap, wrap-m)
+
+data SelFirst | SelFirst0: SelFirst
+data SelSecond | SelSecond0: SelSecond
+data BadOp | BadOp0: BadOp
+
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+instance Selector_First: Selector SelFirst
+  select-fn _ x _ = x
+
+instance Selector_Second: Selector SelSecond
+  select-fn _ _ y = y
+
+instance OpCls_Bad: OpCls BadOp
+  my-op _ = spin ()

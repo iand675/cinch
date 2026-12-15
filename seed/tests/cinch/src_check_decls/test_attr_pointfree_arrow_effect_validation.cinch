@@ -1,0 +1,9 @@
+effect Throw a
+  throw: forall b. a -> [Throw a] b
+
+#[test]
+test-pf: Unit -> [Throw Int] Unit
+test-pf = \_ -> throw 1
+
+main: Int
+main = 0

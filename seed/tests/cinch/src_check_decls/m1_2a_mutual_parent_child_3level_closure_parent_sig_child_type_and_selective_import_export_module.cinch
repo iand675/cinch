@@ -1,0 +1,23 @@
+export ParentBox, MkParent, top, use-child, module word
+
+data ParentBox a
+  | MkParent a
+
+s: Int
+s = 55
+
+module word
+  export ChildBox, MkChild, sv, wrap-both
+  data ChildBox a
+    | MkChild a
+  sv: Int
+  sv = s + 1
+  wrap-both: forall a. a -> ParentBox (ChildBox a)
+  wrap-both x = MkParent (MkChild x)
+
+use-child: word/ChildBox Int -> Int
+use-child c = case c of
+  word/MkChild x -> x
+
+top: Int
+top = word/sv + use-child (word/MkChild 2)

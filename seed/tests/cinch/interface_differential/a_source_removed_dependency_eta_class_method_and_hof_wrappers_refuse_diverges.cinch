@@ -1,0 +1,16 @@
+export Runner, run-item, apply-hof, ignore-first, generic-wrapper-eta, eta-wrapper
+
+signature Runner a
+  run-item: forall (e: Row). a -> (Unit -> [..e] Unit) -> [..e] Int
+
+apply-hof: forall a b (e: Row). (a -> [..e] b) -> a -> [..e] b
+apply-hof k x = k x
+
+ignore-first: forall a b. a -> b -> b
+ignore-first _ b = b
+
+generic-wrapper-eta: forall a (e: Row). Runner a => a -> (Unit -> [..e] Unit) -> [..e] Int
+generic-wrapper-eta c = \g -> run-item c g
+
+eta-wrapper: forall a (e: Row). Runner a => a -> (Unit -> [..e] Unit) -> [..e] Int
+eta-wrapper c = run-item c

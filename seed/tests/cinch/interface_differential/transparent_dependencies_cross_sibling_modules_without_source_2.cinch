@@ -1,0 +1,7 @@
+export forward
+infixr 6 <+>
+(<+>): Bool -> Bool -> Bool
+(<+>) True _ = True
+(<+>) False other = other
+forward: Bool -> Bool
+forward value = value <+> False

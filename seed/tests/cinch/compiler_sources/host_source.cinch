@@ -1,0 +1,14 @@
+-- The machine this compiler was built on. The staged builder renders
+-- this module from the build host before hashing the complete sources,
+-- because `--target` defaults to the host and a compiled program cannot
+-- ask Rust for its own triple. Nothing derives the target from it.
+module Cinch.Host where
+  export host-triple, host-os, host-arch, host-libc
+  host-triple :: String
+  host-triple = "{{arch}}-{{vendor}}-{{family}}"
+  host-os :: String
+  host-os = "{{os}}"
+  host-arch :: String
+  host-arch = "{{arch}}"
+  host-libc :: String
+  host-libc = "{{libc}}"

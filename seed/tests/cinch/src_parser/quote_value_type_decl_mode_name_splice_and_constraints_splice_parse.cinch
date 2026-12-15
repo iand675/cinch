@@ -1,0 +1,11 @@
+infixl 6 +
+(+) a b = a
+gen-val sym ty body = quote-value
+  $(sym): $(ty)
+  $(sym) x = $(body)
+gen-val-expr = quote-value
+  1 + 2
+gen-ty-decl nm = quote-type
+  data $(nm) | Mk$(nm)
+gen-ty-expr = quote-type
+  List Int

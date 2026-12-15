@@ -1,0 +1,6 @@
+#[diverges]
+meta lint l = do
+  m <- meta/modules
+  pure ()
+main: Int
+main = 0

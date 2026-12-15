@@ -1,0 +1,5 @@
+skip: Bytes -> I64 -> I64
+skip b i = if lt-i64 i 100 then (let k = wrapping-sub-i64 (bytes-len-i64 b) i in if lt-i64 k 0 then skip b i else skip b (wrapping-add-i64 i 1)) else i
+
+main: Int
+main = 0

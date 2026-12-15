@@ -1,0 +1,6 @@
+import text/util (Run, run, grow-through, Peano, Pz, Ps)
+data T | T0: T
+instance Run_T: Run T
+  run t p = case p of Pz -> 0; Ps q -> grow-through t q
+main: Int
+main = run T0 (Ps Pz)

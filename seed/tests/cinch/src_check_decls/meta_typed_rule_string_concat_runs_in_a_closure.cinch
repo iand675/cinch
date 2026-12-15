@@ -1,0 +1,11 @@
+meta table Item = { name: String }
+meta table Out = { s: String, k: String }
+fact Item { name = "a" }
+fact Item { name = "b" }
+
+meta rule concat = do
+  i <- Item
+  insert Out { s = string-concat i.name "-row", k = string-concat "con" "stant" }
+
+main: Int
+main = 0

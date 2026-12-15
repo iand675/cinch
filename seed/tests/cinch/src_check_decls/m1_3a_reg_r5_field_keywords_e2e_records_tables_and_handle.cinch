@@ -1,0 +1,36 @@
+effect Ask
+  ask: Int -> [Ask] Int
+
+data KwRec = MkKwRec { prim: Int, in: Int, where: Int, of: Int, with: Int, erased: Int }
+data ErasedField = MkErasedField { erased witness: Int, erased: Int }
+
+meta table KwRows = { prim: Int, in: Int, where: Int, of: Int, with: Int, erased: Int }
+fact KwRows { prim = 1, in = 2, where = 3, of = 4, with = 5, erased = 6 }
+
+meta table KwOut = { p: Int, i: Int, w: Int, o: Int, wt: Int, e: Int }
+
+meta rule collect-kw = do
+  row <- KwRows { prim = 1, erased = 6 }
+  guard (row.in == 2)
+  insert (KwOut { p = row.prim, i = row.in, w = row.where, o = row.of, wt = row.with, e = row.erased })
+
+sum-rec: KwRec -> Int
+sum-rec r =
+  let base = r.prim + r.in + r.where + r.of + r.erased
+  in handle r.with
+    with Ask
+      return x -> base + x
+      ask _ resume k -> k 0
+
+pat-rec: KwRec -> Int
+pat-rec r = case r of
+    MkKwRec { prim = p, in = i, where = w, of = o, with = wt, erased = e } ->
+      p + i + w + o + wt + e + local-bonus
+  where
+    local-bonus = 0
+
+main: Int
+main =
+  let r = MkKwRec { prim = 1, in = 2, where = 3, of = 4, with = 5, erased = 6 }
+      ef = MkErasedField { witness = 10, erased = 20 }
+  in sum-rec r + pat-rec r + ef.erased

@@ -1,0 +1,2 @@
+meta table Next = { a: Int, b: Int, na: Int, nb: Int }
+meta table Reach = { a: Int, b: Int }

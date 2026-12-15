@@ -1,0 +1,11 @@
+import data/bytes/build
+fill: Bytes -> Nat -> Nat -> Nat -> Nat
+fill out kind i seed = if i >= bytes-len out then seed else let w = bytes-set out i 7 in fill out kind (i + 1) (seed * 31 + kind)
+corpus: Nat -> Nat -> Bytes
+corpus kind size =
+  if kind == 6 then bytes-concat [corpus 2 700, corpus 4 900]
+  else let out = bytes-new size in let filled = fill out kind 0 12345 in out
+expected: Nat -> Nat -> Bytes
+expected kind size = if kind == 6 then bytes-concat [corpus 2 700, corpus 4 900] else corpus kind size
+main: Int
+main = nat-to-int (bytes-len (corpus 6 0) + bytes-len (expected 6 0))

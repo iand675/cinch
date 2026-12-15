@@ -1,0 +1,50 @@
+data Addr = Addr { city: Int, zip: Int }
+data User = User { name: Int, addr: Addr }
+data Box a = MkBox { tag: Int, val: a }
+codata Stream = { head: Int, tail: Int -> Stream }
+data CustomBag a
+  | Bag a a
+
+instance Each (CustomBag a) (CustomBag b) Int a b
+  each-fold f acc b = case b of
+    Bag x y -> f 0 x (f 1 y acc)
+  each-over f b = case b of
+    Bag x y -> Bag (f 0 x) (f 1 y)
+
+instance Ix (CustomBag a) Int a
+  ix-preview i b = case b of
+    Bag x y -> if i == 0 then Some x else Some y
+  ix-over i f b = case b of
+    Bag x y -> if i == 0 then Bag (f x) y else Bag x (f y)
+
+read-city: User -> Int
+read-city u = get (.addr >>> .city) u
+
+first-class-optic: User -> Int
+first-class-optic u =
+  let l = .addr >>> .city
+  in get l u
+
+read-names: List User -> List Int
+read-names us = map .name us
+
+poly-set-box: Box Int -> Box Bool
+poly-set-box b = set .val True b
+
+poly-over-some: Option Int -> Option Bool
+poly-over-some o = over .Some (\_ -> True) o
+
+use-custom-bag: CustomBag Int -> List (Int, Int)
+use-custom-bag b = ito-list (.[] ) b
+
+use-ix-list: List Int -> List Int
+use-ix-list xs = set (.[0]) 99 xs
+
+use-codata-get: Stream -> Int
+use-codata-get s = get .head s
+
+use-ops: List User -> List Int
+use-ops us = to-list (.[] >>> filtered (\u -> u.name > 0) >>> .addr >>> .city) us
+
+main: Int
+main = read-city (User { name = 1, addr = Addr { city = 7, zip = 8 } })

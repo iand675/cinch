@@ -1,0 +1,20 @@
+import meta/compiler (diag)
+
+helper: Int -> Int
+helper x = x
+
+keep-call: Int -> Int
+keep-call n = helper n
+
+meta lint err-helper = do
+  f <- meta/functions { name = "helper" }
+  c <- meta/calls
+  guard (c.callee == f.symbol)
+  insert compiler/Diagnostic (
+    diag/error "E-FLOW-ERR" c.span "forbidden helper"
+      |> diag/path [(f.span, "defined here"), (c.span, "called here")]
+      |> diag/fix c.span "n" "inline helper"
+  )
+
+main: Int
+main = keep-call 1

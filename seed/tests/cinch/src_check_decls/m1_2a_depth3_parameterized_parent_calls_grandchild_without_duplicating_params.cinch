@@ -1,0 +1,15 @@
+module (p: Int)
+export use-deep, module word
+
+module word
+  export word-fn, module le
+  word-fn: Int -> Int
+  word-fn x = x + p
+
+  module le
+    export le-fn
+    le-fn: Int
+    le-fn = p + 1
+
+use-deep: Int
+use-deep = word/word-fn word/le/le-fn

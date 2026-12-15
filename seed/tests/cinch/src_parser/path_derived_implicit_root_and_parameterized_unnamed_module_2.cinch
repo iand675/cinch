@@ -1,0 +1,3 @@
+module (a: Type)
+id: a -> a
+id x = x

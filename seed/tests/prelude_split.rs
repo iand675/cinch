@@ -545,13 +545,7 @@ fn private_ctors_are_unreachable_through_an_import() {
     // reach it in pattern or term position; the type stays fully
     // usable through its conversions (the round trips live in
     // tests/string_literals.rs).
-    let pat = "import data/string\n\
-         leak: String -> Nat\n\
-         leak s = case s of\n\
-         \x20 StrBuf b -> 1\n\
-         main: Int\n\
-         main = 0\n\
-         ";
+    let pat = common::cinch_corpus::source("prelude_split", "private_ctors_are_unreachable_through_an_import");
     match check_sources(pat, "<test>") {
         Ok(_) => panic!("StrBuf pattern: expected a not-exported refusal"),
         Err(e) => {
@@ -562,12 +556,7 @@ fn private_ctors_are_unreachable_through_an_import() {
             );
         }
     }
-    let term = "import data/string\n\
-         leak: Bytes -> String\n\
-         leak b = StrBuf b\n\
-         main: Int\n\
-         main = 0\n\
-         ";
+    let term = common::cinch_corpus::source("prelude_split", "private_ctors_are_unreachable_through_an_import_2");
     match check_sources(term, "<test>") {
         Ok(_) => panic!("StrBuf term: expected a not-exported refusal"),
         Err(e) => {
@@ -581,12 +570,7 @@ fn private_ctors_are_unreachable_through_an_import() {
     // The single-constructor type-name alias is construction too
     // (D308): `String b` must not reach the private constructor
     // through the type's exported name.
-    let alias = "import data/string\n\
-         leak: Bytes -> String\n\
-         leak b = String b\n\
-         main: Int\n\
-         main = 0\n\
-         ";
+    let alias = common::cinch_corpus::source("prelude_split", "private_ctors_are_unreachable_through_an_import_3");
     match check_sources(alias, "<test>") {
         Ok(_) => panic!("String alias: expected a refusal"),
         Err(e) => {
@@ -607,16 +591,7 @@ fn int_to_string_renders_digits_most_significant_first() {
     // agreed while both were wrong; these are real digit strings.
     expect_exit(
         "int-digits",
-        "import text/show\n\
-         main: Int\n\
-         main =\n\
-         \x20 if int-to-string (42: Int) == \"42\" then\n\
-         \x20   (if int-to-string (0 - 7) == \"-7\" then\n\
-         \x20     (if int-to-string (1000000: Int) == \"1000000\" then\n\
-         \x20       (if int-to-string (0 - 1000000) == \"-1000000\" then\n\
-         \x20         (if nat-to-string 42 == \"42\" then 0 else 5) else 4) else 3) else 2)\n\
-         \x20   else 1\n\
-         ",
+        common::cinch_corpus::source("prelude_split", "int_to_string_renders_digits_most_significant_first"),
         0,
     );
 }
@@ -646,32 +621,17 @@ fn curated_names_are_unreachable_through_prelude() {
     // Each name resolves through its home, and works there.
     expect_exit(
         "invert-home",
-        "import algebra/group\n\
-         probe: Int\n\
-         probe = invert (0 - 1)\n\
-         main: Int\n\
-         main = if probe == 1 then 0 else 1\n\
-         ",
+        common::cinch_corpus::source("prelude_split", "curated_names_are_unreachable_through_prelude"),
         0,
     );
     expect_exit(
         "show-home",
-        "import text/show\n\
-         probe: String\n\
-         probe = show (5: Nat)\n\
-         main: Int\n\
-         main = if probe == nat-to-string 5 then 0 else 1\n\
-         ",
+        common::cinch_corpus::source("prelude_split", "curated_names_are_unreachable_through_prelude_2"),
         0,
     );
     expect_exit(
         "hash-home",
-        "import data/hash\n\
-         probe: Nat\n\
-         probe = hash (5: Nat)\n\
-         main: Int\n\
-         main = if probe == 5 then 0 else 1\n\
-         ",
+        common::cinch_corpus::source("prelude_split", "curated_names_are_unreachable_through_prelude_3"),
         0,
     );
 }
@@ -684,80 +644,11 @@ fn home_imports_resolve_across_files() {
     let dir = write_project(&[
         (
             "Lib.cinch",
-            "import data/list\n\
-             import algebra/group\n\
-             import algebra/semiring\n\
-             import data/set\n\
-             import data/hash\n\
-             import data/hash-map\n\
-             import text/codec\n\
-             import text/show\n\
-             \n\
-             lib-invert: Int -> Int\n\
-             lib-invert x = invert x\n\
-             \n\
-             lib-add: Nat\n\
-             lib-add = add 2 3\n\
-             \n\
-             lib-set-size: U64\n\
-             lib-set-size = set-size (set-insert 1 (set-insert 1 set-empty))\n\
-             \n\
-             lib-map-lookup: Option Nat\n\
-             lib-map-lookup = hash-map-lookup 1 (hash-map-insert 1 2 hash-map-empty)\n\
-             \n\
-             lib-hash: Nat\n\
-             lib-hash = hash (7: Nat)\n\
-             \n\
-             lib-codec: Option I64\n\
-             lib-codec = decode (encode (9: I64))\n\
-             \n\
-             lib-show: String\n\
-             lib-show = show (5: Nat)\n\
-             \n\
-             lib-map-list: List Nat\n\
-             lib-map-list = map (\\x -> x + 1) (Cons 1 (Cons 2 Nil))\n\
-             ",
+            common::cinch_corpus::source("prelude_split", "home_imports_resolve_across_files"),
         ),
         (
             "Main.cinch",
-            "import Lib\n\
-             \n\
-             eq-list: forall a. (ea: Eq a) => List a -> List a -> Bool\n\
-             eq-list a b = case a of\n\
-             \x20 Nil -> case b of\n\
-             \x20   Nil -> True\n\
-             \x20   Cons _ _ -> False\n\
-             \x20 Cons x xs -> case b of\n\
-             \x20   Nil -> False\n\
-             \x20   Cons y ys -> if x == y then eq-list xs ys else False\n\
-             \n\
-             eq-opt: forall a. (ea: Eq a) => Option a -> Option a -> Bool\n\
-             eq-opt x y = case x of\n\
-             \x20 None -> case y of\n\
-             \x20   None -> True\n\
-             \x20   Some _ -> False\n\
-             \x20 Some p -> case y of\n\
-             \x20   None -> False\n\
-             \x20   Some q -> p == q\n\
-             \n\
-             main: Int\n\
-             main =\n\
-             \x20 if lib/lib-invert (0 - 3) == 3 then\n\
-             \x20   (if lib/lib-add == 5 then\n\
-             \x20     (if lib/lib-set-size == 1 then\n\
-             \x20       (if eq-opt lib/lib-map-lookup (Some 2) then\n\
-             \x20         (if lib/lib-hash == 7 then\n\
-             \x20           (if eq-opt lib/lib-codec (Some 9) then\n\
-             \x20             (if lib/lib-show == nat-to-string 5 then\n\
-             \x20               (if eq-list lib/lib-map-list (Cons 2 (Cons 3 Nil)) then 0 else 8)\n\
-             \x20             else 7)\n\
-             \x20           else 6)\n\
-             \x20         else 5)\n\
-             \x20       else 4)\n\
-             \x20     else 3)\n\
-             \x20   else 2)\n\
-             \x20 else 1\n\
-             ",
+            common::cinch_corpus::source("prelude_split", "home_imports_resolve_across_files_2"),
         ),
     ]);
     check_entry(&dir, "Main.cinch").expect("the multi-file project checks");
@@ -777,56 +668,7 @@ fn parked_semigroup_instances_behave_identically() {
     // with their pre-split behavior.
     expect_exit(
         "parked-semigroup",
-        "import algebra/semigroup\n\
-         \n\
-         \n\
-         eq-list: forall a. (ea: Eq a) => List a -> List a -> Bool\n\
-         eq-list a b = case a of\n\
-         \x20 Nil -> case b of\n\
-         \x20   Nil -> True\n\
-         \x20   Cons _ _ -> False\n\
-         \x20 Cons x xs -> case b of\n\
-         \x20   Nil -> False\n\
-         \x20   Cons y ys -> if x == y then eq-list xs ys else False\n\
-         \n\
-         eq-opt: forall a. (ea: Eq a) => Option a -> Option a -> Bool\n\
-         eq-opt x y = case x of\n\
-         \x20 None -> case y of\n\
-         \x20   None -> True\n\
-         \x20   Some _ -> False\n\
-         \x20 Some p -> case y of\n\
-         \x20   None -> False\n\
-         \x20   Some q -> p == q\n\
-         \n\
-         ord-tag: Ordering -> Nat\n\
-         ord-tag o = case o of\n\
-         \x20 LT -> 0\n\
-         \x20 EQ -> 1\n\
-         \x20 GT -> 2\n\
-         \n\
-         eq-ord: Ordering -> Ordering -> Bool\n\
-         eq-ord x y = ord-tag x == ord-tag y\n\
-         \n\
-         str-a: String\n\
-         str-a = case u32-to-char 97 of\n\
-         \x20 None -> empty-string\n\
-         \x20 Some c -> char-string c\n\
-         \n\
-         str-b: String\n\
-         str-b = case u32-to-char 98 of\n\
-         \x20 None -> empty-string\n\
-         \x20 Some c -> char-string c\n\
-         \n\
-         main: Int\n\
-         main =\n\
-         \x20 if eq-list (Cons (1: Nat) (Cons 2 Nil) <> Cons 3 Nil) (Cons 1 (Cons 2 (Cons 3 Nil))) then\n\
-         \x20   (if eq-opt (Some (1: Nat) <> None) (Some 1) && eq-opt (None <> Some 2) (Some 2) && eq-opt (Some 1 <> Some 2) (Some 1) then\n\
-         \x20     (if str-a <> str-b == string-concat str-a str-b then\n\
-         \x20       (if eq-ord (LT <> EQ) LT && eq-ord (EQ <> GT) GT && eq-ord (LT <> GT) LT && eq-ord (EQ <> EQ) EQ then 0 else 4)\n\
-         \x20     else 3)\n\
-         \x20   else 2)\n\
-         \x20 else 1\n\
-         ",
+        common::cinch_corpus::source("prelude_split", "parked_semigroup_instances_behave_identically"),
         0,
     );
 }
@@ -839,39 +681,7 @@ fn parked_functor_instances_behave_identically() {
     // the class method over the moved instances.
     expect_exit(
         "parked-functor",
-        "import category/functor\n\
-         \n\
-         eq-list: forall a. (ea: Eq a) => List a -> List a -> Bool\n\
-         eq-list a b = case a of\n\
-         \x20 Nil -> case b of\n\
-         \x20   Nil -> True\n\
-         \x20   Cons _ _ -> False\n\
-         \x20 Cons x xs -> case b of\n\
-         \x20   Nil -> False\n\
-         \x20   Cons y ys -> if x == y then eq-list xs ys else False\n\
-         \n\
-         eq-opt: forall a. (ea: Eq a) => Option a -> Option a -> Bool\n\
-         eq-opt x y = case x of\n\
-         \x20 None -> case y of\n\
-         \x20   None -> True\n\
-         \x20   Some _ -> False\n\
-         \x20 Some p -> case y of\n\
-         \x20   None -> False\n\
-         \x20   Some q -> p == q\n\
-         \n\
-         inc: Nat -> Nat\n\
-         inc x = x + 1\n\
-         \n\
-         main: Int\n\
-         main =\n\
-         \x20 if eq-opt (map inc (Some 1)) (Some 2) then\n\
-         \x20   (if eq-opt (map inc None) (None: Option Nat) then\n\
-         \x20     (if eq-list (map inc (Cons 1 (Cons 2 Nil))) (Cons 2 (Cons 3 Nil)) then\n\
-         \x20       (if eq-opt ((<$>) inc (Some 3)) (Some 4) then 0 else 4)\n\
-         \x20     else 3)\n\
-         \x20   else 2)\n\
-         \x20 else 1\n\
-         ",
+        common::cinch_corpus::source("prelude_split", "parked_functor_instances_behave_identically"),
         0,
     );
 }
@@ -884,35 +694,7 @@ fn parked_show_and_codec_instances_round_trip() {
     // exactly as documented.
     expect_exit(
         "parked-show-codec",
-        "import text/show\n\
-         import text/codec\n\
-         \n\
-         eq-opt: forall a. (ea: Eq a) => Option a -> Option a -> Bool\n\
-         eq-opt x y = case x of\n\
-         \x20 None -> case y of\n\
-         \x20   None -> True\n\
-         \x20   Some _ -> False\n\
-         \x20 Some p -> case y of\n\
-         \x20   None -> False\n\
-         \x20   Some q -> p == q\n\
-         \n\
-         char-show: Bool\n\
-         char-show = case u32-to-char 65 of\n\
-         \x20 None -> True\n\
-         \x20 Some c -> show c == char-string c\n\
-         \n\
-         main: Int\n\
-         main =\n\
-         \x20 if show (42: Nat) == nat-to-string 42 then\n\
-         \x20   (if show ((0 - 7): Int) == int-to-string (0 - 7) then\n\
-         \x20     (if char-show then\n\
-         \x20       (if eq-opt (decode (encode (255: I64))) (Some (255: I64)) then\n\
-         \x20         (if eq-opt (decode (encode True)) (Some True) then 0 else 5)\n\
-         \x20       else 4)\n\
-         \x20     else 3)\n\
-         \x20   else 2)\n\
-         \x20 else 1\n\
-         ",
+        common::cinch_corpus::source("prelude_split", "parked_show_and_codec_instances_round_trip"),
         0,
     );
 }

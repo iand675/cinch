@@ -1,0 +1,24 @@
+import app/helper as helper
+import app/selective (MyBox as SelBox, MkMyBox as MkSel)
+
+data Wrapper
+  | MkW (helper/MyBox Int)
+
+data Proxy (t: helper/Tag)
+  | MkProxy
+
+signature Unboxable a
+  unbox-m: helper/MyBox a -> a
+
+unbox-q: helper/MyBox Int -> Int
+unbox-q b = helper/unbox b
+
+unbox-s: SelBox Int -> Int
+unbox-s b = case b of
+  MkSel x -> x
+
+main: Int
+main =
+  let w = MkW (helper/MkMyBox 10)
+  in case w of
+    MkW b -> unbox-q b + unbox-s (MkSel 5)

@@ -1,0 +1,22 @@
+#![inline]
+
+module core/option
+  infixl 4 ==
+  data Option a
+    | None
+    | Some a
+  signature Eq a
+    (==): a -> a -> Bool
+  instance Eq a => Eq (Option a)
+    (==) a b = case (a, b) of
+      (None, None) -> True
+      (Some x, Some y) -> x == y
+      _ -> False
+
+module core/io
+  effect IO r
+    read-line: [IO r] String
+  main: [IO r] Int
+  main = do
+    _ <- read-line
+    0

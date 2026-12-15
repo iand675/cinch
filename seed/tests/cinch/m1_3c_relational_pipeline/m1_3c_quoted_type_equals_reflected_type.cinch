@@ -1,0 +1,15 @@
+data Point = { x: Int, y: Int }
+data Wrapper = { inner: Point, label: String, count: Int }
+
+meta rule point-fields = do
+  f <- meta/fields { owner = 'Main/Wrapper }
+  guard (f.field_type == quote-type { Point })
+  insert (compiler/Diagnostic { severity = 'Warning, code = "W-POINT", span = f.span, message = f.name, notes = [], code_flow = [], suggest_edit = None, target = None })
+
+meta rule string-fields = do
+  f <- meta/fields { owner = 'Main/Wrapper }
+  guard (quote-type { String } == f.field_type)
+  insert (compiler/Diagnostic { severity = 'Warning, code = "W-STRING", span = f.span, message = f.name, notes = [], code_flow = [], suggest_edit = None, target = None })
+
+main: Int
+main = 0

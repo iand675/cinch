@@ -1,0 +1,6 @@
+export b-total
+
+import text/util
+
+b-total: Int -> Int
+b-total n = total (Circle n) + 1

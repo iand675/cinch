@@ -1,0 +1,132 @@
+-- | Concurrent multi-task pool contention and shared-store queries.
+import data/bool
+import data/list
+import data/machine
+import data/nat
+import data/option hiding (or-else)
+import data/result
+import data/sql
+import data/string
+import effect/concurrent
+import effect/sql
+import effect/stm
+import relation/eq
+
+-- | Insert `n` rows for a given worker ID via a shared pool gate and memory store.
+#[diverges]
+worker-insert: forall r. SqlPoolGate -> SqlMemoryStore -> I64 -> I64 -> [IO r, STM] Result LoadError Nat
+worker-insert gate store worker-id count =
+  case sql-open-with-gate gate (sql-memory-driver store) "memory://conc" of
+    Err _ -> Err (LoadError 1)
+    Ok db -> insert-loop db worker-id count 0
+
+-- | Tail-recursive insert loop.
+#[diverges]
+insert-loop: forall r. SqlDb r -> I64 -> I64 -> Nat -> [IO r, STM] Result LoadError Nat
+insert-loop db worker-id rem done =
+  if rem <= 0 then Ok done
+  else
+    case sql-db-exec db "INSERT INTO events VALUES (?, ?)" [sql-arg (SqlInt worker-id), sql-arg (SqlInt rem)] of
+      Err _ -> Err (LoadError 2)
+      Ok _ -> insert-loop db worker-id (wrapping-sub-i64 rem 1) (done + 1)
+
+-- | Hold an active transaction until `release-flag` turns True, signaling `entered` once acquired.
+#[diverges]
+tx-holder: forall r. SqlPoolGate -> SqlMemoryStore -> TVar Nat -> TVar Bool -> [IO r, STM] Result LoadError Nat
+tx-holder gate store entered release-flag =
+  case sql-open-with-gate gate (sql-memory-driver store) "memory://hold" of
+    Err _ -> Err (LoadError 3)
+    Ok db ->
+      case sql-db-begin db of
+        Err _ -> Err (LoadError 4)
+        Ok tx ->
+          case atomically (tvar-modify entered (\n -> n + 1)) of
+            _ ->
+              case atomically (stm-bind (tvar-read release-flag) (\go -> check go)) of
+                _ -> case sql-tx-commit tx of
+                  Err _ -> Err (LoadError 5)
+                  Ok _ -> Ok 1
+
+-- | Wait until both holders have checked out connections, then ping (which blocks on max-open = 2),
+-- while a fourth task waits until wait-count >= 1 and releases the holders.
+#[diverges]
+blocked-pinger: forall r. SqlPoolGate -> SqlMemoryStore -> TVar Nat -> [IO r, STM] Result LoadError Nat
+blocked-pinger gate store entered =
+  case atomically (stm-bind (tvar-read entered) (\n -> check (n == 2))) of
+    _ -> case sql-open-with-gate gate (sql-memory-driver store) "memory://wait" of
+      Err _ -> Err (LoadError 6)
+      Ok db -> case sql-db-ping db of
+        Err _ -> Err (LoadError 7)
+        Ok _ -> Ok 1
+
+-- | Wait until the pool gate records at least one waiter, then release the transaction holders.
+#[diverges]
+waiter-releaser: SqlPoolGate -> TVar Bool -> [STM] Result LoadError Nat
+waiter-releaser gate release-flag =
+  let _ = wait-for-waiter gate in
+  case atomically (tvar-write release-flag True) of
+    _ -> Ok 1
+
+-- | Poll until wait-count >= 1 using STM retry on a helper read.
+#[diverges]
+wait-for-waiter: SqlPoolGate -> [STM] Nat
+wait-for-waiter gate =
+  if stats-wait-count (sql-pool-gate-stats gate) >= 1 then 1
+  else wait-for-waiter gate
+
+-- | Spawn 4 concurrent workers inserting 20 rows each through a max-open=2 shared gate.
+#[diverges]
+run-parallel-inserts: forall r. SqlPoolGate -> SqlMemoryStore -> [Async r, IO r, Cancel r, STM] Result LoadError (Nat, Nat, Nat, Nat)
+run-parallel-inserts gate store = withScope $ \s -> do
+  h1 <- spawn s (\() -> worker-insert gate store 1 20)
+  h2 <- spawn s (\() -> worker-insert gate store 2 20)
+  h3 <- spawn s (\() -> worker-insert gate store 3 20)
+  h4 <- spawn s (\() -> worker-insert gate store 4 20)
+  joinAllOrCancel s h1 h2 h3 h4
+
+-- | Spawn 2 tx holders + 1 blocked pinger + 1 releaser to prove blocking wait-count and wakeup.
+#[diverges]
+run-contention: forall r. SqlPoolGate -> SqlMemoryStore -> TVar Nat -> TVar Bool -> [Async r, IO r, Cancel r, STM] Result LoadError (Nat, Nat, Nat, Nat)
+run-contention gate store entered release-flag = withScope $ \s -> do
+  h1 <- spawn s (\() -> tx-holder gate store entered release-flag)
+  h2 <- spawn s (\() -> tx-holder gate store entered release-flag)
+  h3 <- spawn s (\() -> blocked-pinger gate store entered)
+  h4 <- spawn s (\() -> waiter-releaser gate release-flag)
+  joinAllOrCancel s h1 h2 h3 h4
+
+-- | Run concurrent pool and contention tests.
+#[diverges]
+main: [Async r, IO r, Cancel r, STM] Int
+main = let store = sql-memory-store-new () in
+  let gate = sql-pool-gate-new () in
+  let _lim = sql-pool-gate-set-max-open gate 2 in
+  case sql-open-with-gate gate (sql-memory-driver store) "memory://init" of
+    Err _ -> 1
+    Ok db ->
+      case sql-db-exec db "CREATE TABLE events (worker, seq)" [] of
+        Err _ -> 2
+        Ok _ ->
+          case run-parallel-inserts gate store of
+            Err _ -> 3
+            Ok counts -> case counts of
+              (c1, c2, c3, c4) ->
+                if c1 + c2 + c3 + c4 /= 80 then 4
+                else case sql-db-query-row db "SELECT COUNT(*) FROM events" [] of
+                  Err _ -> 5
+                  Ok row ->
+                    case scan-i64 row 0 of
+                      Err _ -> 6
+                      Ok total ->
+                        if total /= 80 then 6
+                        else
+                          let entered = tvar-new-io (0: Nat) in
+                          let release-flag = tvar-new-io False in
+                          case run-contention gate store entered release-flag of
+                            Err _ -> 7
+                            Ok _ ->
+                              let st = sql-pool-gate-stats gate in
+                              if stats-wait-count st < 1 then 8
+                              else if stats-in-use st /= 0 then 9
+                              else if stats-open-connections st /= 0 then 10
+                              else if sql-memory-store-open-count store /= sql-memory-store-close-count store then 11
+                              else 200

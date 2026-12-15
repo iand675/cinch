@@ -57,15 +57,7 @@ fn integer_widening_and_mathematical_conversions_evaluate_at_compile_time() {
 #[test]
 fn quote_with_typed_splice_evaluates_at_runtime() {
     let code = run(
-        "stage addOne: Code Int -> Code Int\n\
-         stage addOne c = [| let x = $(c) in x + 1 |]\n\
-         generate do\n\
-         \x20 emit (quoteDecls where\n\
-         \x20   answer: Int\n\
-         \x20   answer = $(addOne [| 21 |]))\n\
-         main: Int\n\
-         main = answer\n\
-         ",
+        common::cinch_corpus::source("staging", "quote_with_typed_splice_evaluates_at_runtime"),
     )
     .expect("quote and splice compile and run");
     assert_eq!(code, 22);
@@ -92,17 +84,7 @@ fn generated_expressions_expand_nested_scalar_and_code_splices() {
 #[test]
 fn quote_decls_splice_produces_checked_declaration() {
     let code = run(
-        "stage mkBase: Code Int -> Code Int\n\
-         stage mkBase c = [| $(c) + 1 |]\n\
-         generate do\n\
-         \x20 emit (quoteDecls where\n\
-         \x20   base: Int\n\
-         \x20   base = $(mkBase [| 20 |])\n\
-         \x20   answer: Int\n\
-         \x20   answer = base + 22)\n\
-         main: Int\n\
-         main = answer\n\
-         ",
+        common::cinch_corpus::source("staging", "quote_decls_splice_produces_checked_declaration"),
     )
     .expect("quoteDecls produces checked declarations");
     assert_eq!(code, 43);
@@ -122,17 +104,7 @@ fn macro_expansion_keeps_each_equations_local_binding() {
 #[test]
 fn macro_binder_does_not_capture_caller_name() {
     let code = run(
-        "x: Int\n\
-         x = 41\n\
-         macro addVia: Syntax -> Declarations\n\
-         macro addVia arg = quoteDecls where\n\
-         \x20 result: Int\n\
-         \x20 result = let x = 1 in x + $(arg)\n\
-         generate do\n\
-         \x20 emit (addVia!(x))\n\
-         main: Int\n\
-         main = result\n\
-         ",
+        common::cinch_corpus::source("staging", "macro_binder_does_not_capture_caller_name"),
     )
     .expect("hygienic macro compiles and runs");
     assert_eq!(code, 42);
@@ -146,23 +118,7 @@ fn macro_binder_does_not_capture_caller_name() {
 #[test]
 fn macro_helper_resolves_at_definition_site() {
     let code = run(
-        "module Macros\n\
-         \x20 helper: Int\n\
-         \x20 helper = 1\n\
-         \x20 macro useHelper: Syntax -> Declarations\n\
-         \x20 macro useHelper arg = quoteDecls where\n\
-         \x20   result: Int\n\
-         \x20   result = $(arg) + helper\n\
-         \n\
-         module main\n\
-         \x20 import stage Macros\n\
-         \x20 helper: Int\n\
-         \x20 helper = 100\n\
-         \x20 generate do\n\
-         \x20   emit (useHelper!(helper))\n\
-         \x20 main: Int\n\
-         \x20 main = result\n\
-         ",
+        common::cinch_corpus::source("staging", "macro_helper_resolves_at_definition_site"),
     )
     .expect("definition-site helper resolution compiles and runs");
     assert_eq!(code, 101);
@@ -189,17 +145,7 @@ fn declaration_macro_keeps_its_own_type_and_value_scope() {
 #[test]
 fn name_splice_names_the_generated_declaration() {
     let code = run(
-        "y: Int\n\
-         y = 1000\n\
-         macro named: Syntax -> Syntax -> Declarations\n\
-         macro named nm bump = quoteDecls where\n\
-         \x20 $(nm): Int\n\
-         \x20 $(nm) = let y = 1 in y + $(bump)\n\
-         generate do\n\
-         \x20 emit (named!('result, y))\n\
-         main: Int\n\
-         main = if result == 1001 && y == 1000 then 0 else 1\n\
-         ",
+        common::cinch_corpus::source("staging", "name_splice_names_the_generated_declaration"),
     )
     .expect("a name splice names the generated declaration");
     assert_eq!(code, 0);
@@ -213,19 +159,7 @@ fn name_splice_names_the_generated_declaration() {
 #[test]
 fn macro_name_members_and_sym_reification_round_trip() {
     let code = run(
-        "macro reName: Name -> Name\n\
-         macro reName nm = sym-to-name (name-to-sym nm)\n\
-         macro roundTrip: Name -> Declarations\n\
-         macro roundTrip nm = quoteDecls where\n\
-         \x20 $(reName!(answer)): Symbol\n\
-         \x20 $(reName!(answer)) = $(name-to-sym nm)\n\
-         \x20 echo: Symbol\n\
-         \x20 echo = $(nm)\n\
-         generate do\n\
-         \x20 emit (roundTrip!('answer))\n\
-         main: Int\n\
-         main = if answer == 'answer && echo == 'answer then 0 else 1\n\
-         ",
+        common::cinch_corpus::source("staging", "macro_name_members_and_sym_reification_round_trip"),
     )
     .expect("Name members and the reification round trip compile and run");
     assert_eq!(code, 0);
@@ -244,11 +178,7 @@ fn declaration_macro_checks_unused_name_operands() {
 #[test]
 fn name_splice_outside_a_template_is_refused() {
     let err = run_err(
-        "$(x): Int\n\
-         $(x) = 1\n\
-         main: Int\n\
-         main = 0\n\
-         ",
+        common::cinch_corpus::source("staging", "name_splice_outside_a_template_is_refused"),
     );
     assert!(
         err.contains("only meaningful inside a `quoteDecls` template"),
@@ -264,21 +194,7 @@ fn name_splice_outside_a_template_is_refused() {
 #[test]
 fn expansion_provenance_in_error_span() {
     let err = run_err(
-        "module Macros\n\
-         \x20 wrong: Bool\n\
-         \x20 wrong = True\n\
-         \x20 macro bad: Syntax -> Declarations\n\
-         \x20 macro bad arg = quoteDecls where\n\
-         \x20   broken: Int\n\
-         \x20   broken = wrong\n\
-         \n\
-         module main\n\
-         \x20 import stage Macros\n\
-         \x20 generate do\n\
-         \x20   emit (bad!())\n\
-         \x20 main: Int\n\
-         \x20 main = 0\n\
-         ",
+        common::cinch_corpus::source("staging", "expansion_provenance_in_error_span"),
     );
     assert!(err.contains("in expansion of"), "{err}");
     assert!(err.contains("bad"), "{err}");
@@ -296,15 +212,7 @@ fn generate_file_capability_feeds_the_program() {
         ("input.txt", "42\n"),
         (
             "Main.cinch",
-            "generate do\n\
-             \x20 n <- snapshot \"inputs\" (\\io ->\n\
-             \x20   withReadFiles io (\\fs -> strNat (readFile fs \"input.txt\")))\n\
-             \x20 emit (quoteDecls where\n\
-             \x20   answer: Nat\n\
-             \x20   answer = $(quoteNat n))\n\
-             main: Int\n\
-             main = nat-to-int answer\n\
-             ",
+            common::cinch_corpus::source("staging", "generate_file_capability_feeds_the_program"),
         ),
     ]);
     let code = drive_with(Mode::Run, StageMode::Refresh, &dir, "Main.cinch", None)
@@ -328,15 +236,7 @@ fn stage_replay_uses_captured_inputs() {
         ("input.txt", "42\n"),
         (
             "Main.cinch",
-            "generate do\n\
-             \x20 n <- snapshot \"inputs\" (\\io ->\n\
-             \x20   withReadFiles io (\\fs -> strNat (readFile fs \"input.txt\")))\n\
-             \x20 emit (quoteDecls where\n\
-             \x20   answer: Nat\n\
-             \x20   answer = $(quoteNat n))\n\
-             main: Int\n\
-             main = nat-to-int answer\n\
-             ",
+            common::cinch_corpus::source("staging", "stage_replay_uses_captured_inputs"),
         ),
     ]);
     drive_with(Mode::Check, StageMode::Refresh, &dir, "Main.cinch", None).expect("refresh");
@@ -347,15 +247,7 @@ fn stage_replay_uses_captured_inputs() {
     // Without any snapshot, replay names the missing input.
     let dir = write_project(&[(
         "Main.cinch",
-        "generate do\n\
-         \x20 n <- snapshot \"inputs\" (\\io ->\n\
-         \x20   withReadFiles io (\\fs -> strNat (readFile fs \"input.txt\")))\n\
-         \x20 emit (quoteDecls where\n\
-         \x20   answer: Nat\n\
-         \x20   answer = $(quoteNat n))\n\
-         main: Int\n\
-         main = nat-to-int answer\n\
-         ",
+        common::cinch_corpus::source("staging", "stage_replay_uses_captured_inputs_2"),
     )]);
     let err = drive_with(Mode::Check, StageMode::Replay, &dir, "Main.cinch", None)
         .expect_err("no captured input");
@@ -370,15 +262,7 @@ fn stage_replay_uses_captured_inputs() {
 fn generate_subprocess_capability_runs_a_tool() {
     let dir = write_project(&[(
         "Main.cinch",
-        "generate do\n\
-         \x20 out <- snapshot \"tools\" (\\io ->\n\
-         \x20   withProcess io (\\p -> run p \"/bin/echo\" [\"hi\"]))\n\
-         \x20 emit (quoteDecls where\n\
-         \x20   answer: Nat\n\
-         \x20   answer = $(quoteNat (strLen out)))\n\
-         main: Int\n\
-         main = nat-to-int answer\n\
-         ",
+        common::cinch_corpus::source("staging", "generate_subprocess_capability_runs_a_tool"),
     )]);
     let code = drive_with(Mode::Run, StageMode::Refresh, &dir, "Main.cinch", None)
         .expect("subprocess capability run");
@@ -392,14 +276,7 @@ fn generate_subprocess_capability_runs_a_tool() {
 fn secret_cannot_be_embedded() {
     std::env::set_var("CINCH_TEST_SECRET_42", "999999");
     let err = run_err(
-        "generate do\n\
-         \x20 s <- secret \"CINCH_TEST_SECRET_42\"\n\
-         \x20 emit (quoteDecls where\n\
-         \x20   answer: Nat\n\
-         \x20   answer = $(quoteNat (strNat s)))\n\
-         main: Int\n\
-         main = nat-to-int answer\n\
-         ",
+        common::cinch_corpus::source("staging", "secret_cannot_be_embedded"),
     );
     assert!(
         err.contains("Secret") || err.contains("secret"),
@@ -425,21 +302,12 @@ fn generator_lets_scope_checked_values_over_later_actions() {
 #[test]
 fn stage_dependency_cycle_shows_the_cycle() {
     let err = run_err(
-        "stage f: Nat\n\
-         stage f = n\n\
-         generate do\n\
-         \x20 let x = f\n\
-         \x20 emit (quoteDecls where\n\
-         \x20   n: Nat\n\
-         \x20   n = 1)\n\
-         main: Int\n\
-         main = 0\n\
-         ",
+        common::cinch_corpus::source("staging", "stage_dependency_cycle_shows_the_cycle"),
     );
-    assert!(err.contains("stage dependency cycle"), "{err}");
+    assert!(err.contains(common::cinch_corpus::source("staging", "stage_dependency_cycle_shows_the_cycle_2")), "{err}");
     assert!(err.contains("->"), "{err}");
     assert!(err.contains("`f`"), "{err}");
-    assert!(err.contains("generate block"), "{err}");
+    assert!(err.contains(common::cinch_corpus::source("staging", "stage_dependency_cycle_shows_the_cycle_3")), "{err}");
 }
 
 /// Generated declarations are checked under ordinary rules: a generated
@@ -447,13 +315,7 @@ fn stage_dependency_cycle_shows_the_cycle() {
 #[test]
 fn generated_declaration_fails_ordinary_checks() {
     let err = run_err(
-        "generate do\n\
-         \x20 emit (quoteDecls where\n\
-         \x20   broken: Int\n\
-         \x20   broken = True)\n\
-         main: Int\n\
-         main = broken\n\
-         ",
+        common::cinch_corpus::source("staging", "generated_declaration_fails_ordinary_checks"),
     );
     assert!(err.contains("Bool"), "{err}");
 }
@@ -465,15 +327,7 @@ fn generated_declaration_fails_ordinary_checks() {
 #[test]
 fn multi_module_source_file_compiles_and_runs() {
     let code = run(
-        "module Lib\n\
-         \x20 double: Int -> Int\n\
-         \x20 double x = x + x\n\
-         \n\
-         module main\n\
-         \x20 import Lib\n\
-         \x20 main: Int\n\
-         \x20 main = if lib/double 21 == 42 then 0 else 1\n\
-         ",
+        common::cinch_corpus::source("staging", "multi_module_source_file_compiles_and_runs"),
     )
     .expect("multi-module source compiles and runs");
     assert_eq!(code, 0);
@@ -484,19 +338,7 @@ fn multi_module_source_file_compiles_and_runs() {
 #[test]
 fn multi_module_staging_crosses_modules() {
     let code = run(
-        "module Gen\n\
-         \x20 stage answerCode: Code Int\n\
-         \x20 stage answerCode = [| 42 |]\n\
-         \n\
-         module main\n\
-         \x20 import stage Gen\n\
-         \x20 generate do\n\
-         \x20   emit (quoteDecls where\n\
-         \x20     answer: Int\n\
-         \x20     answer = $(answerCode))\n\
-         \x20 main: Int\n\
-         \x20 main = answer\n\
-         ",
+        common::cinch_corpus::source("staging", "multi_module_staging_crosses_modules"),
     )
     .expect("cross-module staging compiles and runs");
     assert_eq!(code, 42);
@@ -524,7 +366,7 @@ fn schema_tool(name: &str, doc: &str) -> String {
 /// turns the captured snapshot into the row record and its codec pair,
 /// and `main` round-trips a row through them.
 fn a6_program_src() -> &'static str {
-    common::cinch_corpus::source("staging", "a6_program")
+    common::cinch_corpus::source("staging", "A6_PROGRAM")
 }
 
 /// The introspection tool, the consistency check and the codec generator
@@ -659,7 +501,7 @@ fn quoted_using_contexts_keep_their_following_argument_binders() {
         ("literal nullary truth", "good: (True) => Nat; good = 42", true, ""),
         ("interleaved erased argument", "good: (n > 0) => True -> (n: Nat) -> Nat; good h value = value", true, ""),
         ("effect and numeric context", "good: forall r. (io: Io r, n > 0) => (n: Nat) -> True -> [IO r] Int; good value h = 0", true, ""),
-        ("proof cannot be numeric", "bad: (h > 0) => (h: True) -> Nat; bad h = 0", false, "numeric index"),
+        (common::cinch_corpus::source("staging", "quoted_using_contexts_keep_their_following_argument_binders"), "bad: (h > 0) => (h: True) -> Nat; bad h = 0", false, "numeric index"),
         ("function cannot be numeric", "bad: (f > 0) => (f: Unit -> Nat) -> Nat; bad f = 0", false, "numeric index"),
         ("nested argument binder stays local", "bad: (inner > 0) => (f: (inner: Nat) -> Nat) -> Nat; bad f = 0", false, "does not resolve"),
     ];

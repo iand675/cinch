@@ -1,0 +1,15 @@
+meta table Item = { name: String, n: Nat }
+meta table Dyn = { w: MetaDyn }
+meta table Back = { same: Bool }
+fact Item { name = "a", n = 1 }
+
+meta rule write = do
+  i <- Item
+  insert Dyn { w = DynRecord [("name", DynString i.name), ("tags", DynList [DynSymbol 'x, DynNat i.n])] }
+
+meta rule read = do
+  d <- Dyn
+  insert Back { same = d.w == DynRecord [("name", DynString "a"), ("tags", DynList [DynSymbol 'x, DynNat 1])] }
+
+main: Int
+main = 0

@@ -1,0 +1,4 @@
+bad: Option Int -> Int
+bad o = get .Some o
+main: Int
+main = 0

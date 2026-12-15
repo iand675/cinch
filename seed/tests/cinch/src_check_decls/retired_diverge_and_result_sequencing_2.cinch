@@ -1,0 +1,4 @@
+bad: ResultSequencing => Int -> Int
+bad x = x
+main: Int
+main = 0

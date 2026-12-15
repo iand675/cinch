@@ -1,0 +1,6 @@
+import data/path
+import effect/fs
+main: [IO r] Int
+main = case fs-list (path-from-string ".") of
+  Ok b -> 0
+  Err e -> 1

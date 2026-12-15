@@ -1,0 +1,15 @@
+import meta/compiler (decl)
+data User | MkUser Int
+
+meta derive-answer: Name -> ValueDeclAst
+meta derive-answer nm = quote-value
+  $(nm): Int
+  $(nm) = 99
+
+meta rule gen-answer = do
+  t <- meta/types { name = "User" }
+  let decl = derive-answer (sym-to-name 'user-answer)
+  insert compiler/ValueDecl (decl/here decl)
+
+main: Int
+main = user-answer

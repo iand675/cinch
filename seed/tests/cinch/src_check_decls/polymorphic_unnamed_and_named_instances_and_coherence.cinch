@@ -1,0 +1,51 @@
+export Box, MkBox, Vec, VNil, VCons, Tagged, MkTagged, MyThunk, MkMyThunk, PosTag, MkPos, Pos, Eq, eq, Show, show, box-eq, box-eq-forall
+data Box a
+  | MkBox a
+
+data Vec (n: Nat) a
+  | VNil: Vec 0 a
+  | VCons: a -> Vec k a -> Vec (k + 1) a
+
+data Tagged (r: Region) a
+  | MkTagged a
+
+data MyThunk f
+  | MkMyThunk f
+
+prop Pos (n: Int) = n > 0
+data PosTag (n: Int)
+  | MkPos
+
+signature Eq a
+  eq: a -> a -> Bool
+
+signature Show a
+  show: a -> Int
+
+instance Eq Int
+  eq x y = x == y
+
+instance Eq a => Eq (Box a)
+  eq x y = case (x, y) of
+    (MkBox a, MkBox b) -> eq a b
+
+instance forall {r: Region} a. Eq a => Eq (Tagged r a)
+  eq x y = case (x, y) of
+    (MkTagged a, MkTagged b) -> eq a b
+
+instance Show (MyThunk (Unit -> [..e] a))
+  show _ = 1
+
+instance Eq a => Eq (Vec n a)
+  eq _ _ = True
+
+instance Pos n => Eq (PosTag n)
+  eq _ _ = True
+
+named instance box-eq: Eq a => Eq (Box a)
+  eq x y = case (x, y) of
+    (MkBox a, MkBox b) -> eq a b
+
+named instance box-eq-forall: forall a. Eq a => Eq (Box a)
+  eq x y = case (x, y) of
+    (MkBox a, MkBox b) -> eq a b

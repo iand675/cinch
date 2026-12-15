@@ -1,0 +1,50 @@
+data Addr = Addr { city: Int }
+data User = User { name: Int, addr: Addr }
+data Member = Member { score: Int }
+data Group = Group { members: List Member }
+data Box a = Box { score: a }
+
+foreign import ccall "cinch.runtime.intFromNat" nat-to-int: Nat -> Int
+
+instance Ix (List a) Nat a
+  ix-preview _ xs = case xs of
+    Nil -> None
+    Cons h _ -> Some h
+  ix-over _ f xs = case xs of
+    Nil -> Nil
+    Cons h t -> Cons (f h) t
+
+p3-reindexed: Group -> Int
+p3-reindexed g =
+  let g2 = iover (reindexed nat-to-int .members.[].score) (\i s -> i + s + 2) g
+  in case preview .members.[0].score g2 of
+    None -> 0
+    Some x -> x
+
+f3-mapped: List (Box Int) -> List Int
+f3-mapped bs =
+  let bs2 = set (mapped >>> .score) 42 bs
+  in to-list .[].score bs2
+
+a2-let-compose: User -> Int
+a2-let-compose u =
+  let l = .addr >>> .city
+      u2 = set l 42 u
+  in get .addr.city u2
+
+a1-let-noix: User -> Int
+a1-let-noix u =
+  let u2 = set (no-ix .name) 42 u
+  in get .name u2
+
+a4-direct-noix: User -> Int
+a4-direct-noix u = get .name (set (no-ix .name) 42 u)
+
+f1-over-noix: User -> Int
+f1-over-noix u =
+  let u2 = over (no-ix .name) (\x -> x + 1) u
+      u3 = set .name 10 u2
+  in get .name u3
+
+main: Int
+main = 0

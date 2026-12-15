@@ -1,0 +1,9 @@
+data Config = {
+  port: Nat,
+  debug: Bool,
+}
+config: Config
+import data "config.json" as config
+main: Int
+main = case config of
+  Config { port = p, debug = b } -> if p == 8080 && b then 0 else 1

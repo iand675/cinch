@@ -1,0 +1,5 @@
+import Api
+import Tally (StepUp) as Up
+import Tally (api/StepDown) as Down
+main: Int
+main = if Up/bump 1 == 2 && Down/bump 1 == 0 then 0 else 1

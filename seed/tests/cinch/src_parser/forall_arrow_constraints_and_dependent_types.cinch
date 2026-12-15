@@ -1,0 +1,7 @@
+sigA: forall a (b: Type) {c}. a -> b -> c
+sigB: (x: Int) -> Int
+sigC: Int %1 -> [IO, ..e] Int
+sigD: (d: Show a) => a -> Int
+sigD2: Show a => a -> Int
+sigE: Sigma (n: Nat). Vec n a
+sigF: { n: Nat | 0 < n } -> Int

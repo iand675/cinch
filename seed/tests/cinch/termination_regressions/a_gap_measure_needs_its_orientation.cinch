@@ -1,0 +1,6 @@
+#[decreases(lo - hi)]
+up: Nat -> Nat -> List Nat
+up lo hi = if hi < lo then Nil else Cons lo (up (lo + 1) hi)
+
+main: Int
+main = 0

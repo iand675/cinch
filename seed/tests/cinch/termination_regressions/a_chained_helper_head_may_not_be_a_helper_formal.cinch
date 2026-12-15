@@ -1,0 +1,14 @@
+step: U64 -> U64
+step k = wrapping-add-u64 k 1
+
+inc: U64 -> (U64 -> U64) -> U64
+inc w step = step w
+
+id: U64 -> U64
+id x = x
+
+walk: U64 -> U64 -> U64
+walk i n = if lt-u64 i n then walk (inc i id) n else i
+
+main: Int
+main = 0

@@ -1,0 +1,6 @@
+
+use: forall a. (a -> a) -> a -> a
+use f x = f x
+
+main: Int
+main = if use (\x -> x) 5 == 5 then 0 else 1

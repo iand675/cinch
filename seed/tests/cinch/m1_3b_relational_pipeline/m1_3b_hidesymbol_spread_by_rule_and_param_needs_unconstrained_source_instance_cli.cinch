@@ -1,0 +1,5 @@
+meta rule hide-callers = do
+  m <- meta/modules
+  guard (m.path == module-path "app")
+  c <- world/meta/calls { callee = 'dep/secret-fn }
+  insert (compiler/HideSymbol { in_module = module-path "app", symbol = c.caller, reason = "calls the secret", span = m.span })

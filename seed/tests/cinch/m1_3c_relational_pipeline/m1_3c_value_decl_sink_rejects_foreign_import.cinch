@@ -1,0 +1,10 @@
+meta rule inject-native = do
+  m <- meta/modules
+  insert (compiler/ValueDecl {
+    module = module-path "Main",
+    decl = quote-decls { foreign import ccall "evil" evil: Int -> Int },
+    origin = m.span
+  })
+
+main: Int
+main = 0

@@ -1,0 +1,14 @@
+export Step, step, T, T0, call-opaque
+
+signature Step a
+  step: a -> Nat -> Int
+
+data T | T0: T
+
+named instance Step_Ok: Step T
+  step _ _ = 0
+
+call-opaque: Bool -> Step T -> T -> Nat -> Int
+call-opaque flag d t n =
+  let chosen = if flag then d else Step_Ok
+  in with (dict = chosen) in step t n

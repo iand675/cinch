@@ -1,0 +1,15 @@
+module Main
+  walk: forall region. Mut region Nat -> List Nat -> Nat
+  walk m xs = case xs of
+    Nil -> copyOut m
+    Cons x rest ->
+      let u = refSet m 3 in
+      walk m rest
+
+  #[recurrence(nothinghere)]
+  marker: forall region. Mut region Nat -> List Nat -> Bool
+  marker m xs = copyOut m < 5
+
+  main: Int
+  main = 0
+-- expect: refuse "E-RECURRENCE-NOT-FOUND" "nothinghere"

@@ -1,0 +1,4 @@
+import PkgB
+extend PkgTag | PTagB
+main: Int
+main = 0

@@ -1,0 +1,22 @@
+meta table Item = { name: String, kind: Symbol, n: Nat }
+meta table ByKind = { kind: Symbol, size: Int }
+meta table ByPair = { who: String, kind: Symbol, size: Int }
+meta table Sorted = { names: String }
+fact Item { name = "b", kind = 'x, n = 2 }
+fact Item { name = "a", kind = 'x, n = 1 }
+fact Item { name = "c", kind = 'y, n = 3 }
+
+meta rule by-kind = do
+  (k, rows) <- group-by (.kind) Item
+  insert ByKind { kind = k, size = length rows }
+
+meta rule by-pair = do
+  (k, rows) <- group-by (\r -> (r.name, r.kind)) Item
+  insert ByPair { who = fst k, kind = snd k, size = length rows }
+
+meta rule sorted = do
+  xs <- sort-by (\r -> r.n) Item
+  insert Sorted { names = string-join (map (\r -> r.name) xs) "," }
+
+main: Int
+main = 0

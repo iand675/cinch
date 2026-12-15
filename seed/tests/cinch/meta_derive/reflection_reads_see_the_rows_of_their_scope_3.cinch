@@ -1,0 +1,4 @@
+export OtherType
+
+data OtherType
+  | OtherType

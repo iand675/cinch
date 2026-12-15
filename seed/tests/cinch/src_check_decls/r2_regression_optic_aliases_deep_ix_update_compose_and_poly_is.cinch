@@ -1,0 +1,106 @@
+data Addr = Addr { city: Int, zip: Int }
+data User = User { name: Int, addr: Addr }
+data Order = Order { id: Int, user: User }
+data Team = Team { tid: Int, members: List User }
+data Box a = MkBox { tag: Int, val: a }
+
+foreign import ccall "cinch.runtime.intFromNat" nat-to-int: Nat -> Int
+
+instance Ix (List a) Nat a
+  ix-preview _ xs = case xs of
+    Nil -> None
+    Cons h _ -> Some h
+  ix-over _ f xs = case xs of
+    Nil -> Nil
+    Cons h t -> Cons (f h) t
+
+-- 1. 2-arg monomorphic optic aliases & 4-arg type-changing aliases
+city-lens: Lens Order Int
+city-lens = .user >>> .addr >>> .city
+
+apply-lens: Lens User Int -> User -> Int
+apply-lens l u = get l u
+
+id-iso: Iso Int Int
+id-iso = .[] >>> .[] -- wait: use simple User -> User? No, use .addr
+use-aliases: Lens User Addr -> Prism (Option Int) Int -> Affine (List Int) Int -> Traversal (List Int) Int -> Setter (Box Int) Int -> PLens (Box Int) (Box Bool) Int Bool -> PPrism (Option Int) (Option Bool) Int Bool -> PTraversal (List Int) (List Bool) Int Bool -> PSetter (Box Int) (Box Bool) Int Bool -> Int
+use-aliases _ _ _ _ _ _ _ _ _ = 0
+
+-- 2. Deep record update with `.[k]`
+upd-member-ix: Team -> Team
+upd-member-ix t = Team { ..t, members.[0].name = 42 }
+
+-- 3. Contextual / let-bound `>>>`, `optic >>> (\x -> ...)`, `map (.a >>> .b)`
+ctx-compose: User -> Int
+ctx-compose u =
+  let l = .addr >>> .city
+  in apply-lens l u + apply-lens (.addr >>> .city) u
+
+map-compose: List User -> List Int
+map-compose us = map (.addr >>> .city) us
+
+loud-cities: List User -> List Int
+loud-cities us = to-list (.[] >>> .addr >>> .city >>> (\x -> x + 2)) us
+
+-- 4. Polymorphic `Is k Target => Optic' k s a` (exact and subkind transitivity)
+apply-optic: forall k s a. Is k K_Getter => Optic' k s a -> s -> a
+apply-optic o s = get o s
+
+apply-lens-as-getter: forall k s a. Is k K_Lens => Optic' k s a -> s -> a
+apply-lens-as-getter o s = get o s
+
+over-poly: forall k s a. Is k K_Setter => Optic' k s a -> (a -> a) -> s -> s
+over-poly o f s = over o f s
+
+set-poly: forall k s a. Is k K_Setter => Optic' k s a -> a -> s -> s
+set-poly o x s = set o x s
+
+preview-poly: forall k s a. Is k K_Affine => Optic' k s a -> s -> Option a
+preview-poly o s = preview o s
+
+to-list-poly: forall k s a. Is k K_Fold => Optic' k s a -> s -> List a
+to-list-poly o s = to-list o s
+
+iget-poly: forall k i s a. Is k K_Getter => IxOptic k (Cons i Nil) s s a a -> s -> (i, a)
+iget-poly o s = iget o s
+
+ipreview-poly: forall k i s a. Is k K_Affine => IxOptic k (Cons i Nil) s s a a -> s -> Option (i, a)
+ipreview-poly o s = ipreview o s
+
+ito-list-poly: forall k i s a. Is k K_Fold => IxOptic k (Cons i Nil) s s a a -> s -> List (i, a)
+ito-list-poly o s = ito-list o s
+
+iset-poly: forall k i s a. Is k K_Setter => IxOptic k (Cons i Nil) s s a a -> a -> s -> s
+iset-poly o x s = iset o x s
+
+iover-poly: forall k i s a. Is k K_Setter => IxOptic k (Cons i Nil) s s a a -> (i -> a -> a) -> s -> s
+iover-poly o f s = iover o f s
+
+use-ix-aliases: IxGetter Int User Int -> IxAffine Int User Int -> IxTraversal Int (List Int) Int -> IxFold Int (List Int) Int -> IxSetter Int (Box Int) (Box Bool) Int Bool -> Int
+use-ix-aliases _ _ _ _ _ = 0
+
+-- 5. `reindexed` with literal optic
+reix-scores: Team -> List (Int, Int)
+reix-scores t = ito-list (reindexed nat-to-int .members.[].name) t
+
+-- 6. Nullary constructors in `review`/`over` & 2-arg `pure` in plain `do`
+nullary-optics: Option Int -> Option Unit
+nullary-optics o =
+  let _ = review .None ()
+      _ = over .None (\_ -> ()) o
+  in Some ()
+
+plain-do-pure2: Int -> Int
+plain-do-pure2 x = do
+  let y = x + 1
+  pure (\z -> z + y) 20
+
+-- 7. Explicit `@` type args on optic combinators
+explicit-get-lens: User -> Int
+explicit-get-lens u = get @K_Lens .name u
+
+main: Int
+main =
+  let u = User { name = 1, addr = Addr { city = 10, zip = 2 } }
+      o = Order { id = 0, user = u }
+  in get city-lens o + ctx-compose u + apply-optic .name u + apply-lens-as-getter .name u + explicit-get-lens u + plain-do-pure2 1

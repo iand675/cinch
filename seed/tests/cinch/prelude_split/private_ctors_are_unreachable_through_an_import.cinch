@@ -1,0 +1,6 @@
+import data/string
+leak: String -> Nat
+leak s = case s of
+  StrBuf b -> 1
+main: Int
+main = 0

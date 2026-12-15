@@ -1,0 +1,16 @@
+effect Poke
+  poke: [Poke] Int
+
+run: (io: Read Config) => [Poke, IO r] Int
+run = with (io = cfg) in handle poke with Poke
+  return x -> x
+  poke resume k -> k 1
+
+call: Unit -> [IO r] Unit
+call u = run @{ io = io } u2
+  where u2 = ()
+
+seq: Result Error Int -> Result Error Int
+seq n = do (Result)
+  x <-? n
+  pure x

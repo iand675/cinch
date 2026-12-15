@@ -1,0 +1,3 @@
+import Y
+main: Int
+main = 0

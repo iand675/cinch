@@ -1,0 +1,34 @@
+import text/show
+
+meta rule inject-twice = do
+  m <- meta/modules
+  insert (compiler/ValueDecl {
+    module = module-path "Main",
+    decl = quote-decls { twice: Int -> Int; twice n = n + n },
+    origin = m.span
+  })
+
+data Color
+  | Red
+  | Green
+
+instance Show_Color: Show Color
+  show c = case c of
+    Red -> "red"
+    Green -> "green"
+
+data Shape
+  | Circle: Int -> Shape
+  | Square: Int -> Int -> Shape
+deriving (Eq)
+
+apply: (Int -> Int) -> Int -> Int
+apply f x = f x
+
+main: Int
+main =
+  let k = 3 in
+  let add = \n -> n + k in
+  let mul = \n -> n * k in
+  if show Green == "green" && Circle 1 == Circle 1 && Square 1 2 /= Square 2 1 && apply add 1 == 4 && apply mul 2 == 6
+  then twice 21 else 9

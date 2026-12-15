@@ -1,0 +1,10 @@
+data ConfigError
+  | Bad: ConfigError
+fetch: Int -> Result ConfigError Int
+fetch n = if n > 0 then Ok n else Err Bad
+parse: Int -> Result ConfigError Int
+parse n = Ok (n + 1)
+fromOk: Result ConfigError Int -> Int
+fromOk r = case r of
+  Ok v -> v + 100
+  Err _ -> 0

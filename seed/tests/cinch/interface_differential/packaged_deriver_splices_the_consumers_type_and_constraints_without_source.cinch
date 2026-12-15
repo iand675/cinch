@@ -1,0 +1,8 @@
+module main
+import text/util
+
+data Box a deriving (Size)
+  | Box a
+
+main: Int
+main = size (Box (3: Int))

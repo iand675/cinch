@@ -49,51 +49,7 @@ fn fixture_base() -> &'static Path {
         .expect("write fixture manifest");
         std::fs::write(
             p.join("prelude.cinch"),
-            "\
-infixl 6 +
-infixl 6 -
-infix 4 ==
-infix 4 <
-infix 4 <=
-infixl 3 &&
-export (+), (-), (==), (<), (<=), (&&), not, length, bytes-len, eq-u64, gt-u64, le-u64, lt-u64, saturating-sub-u64, wrapping-sub-u64, wrapping-add-u64, wrapping-shr-u64, wrapping-shr-u64, lt-i64, gt-i64, le-i64, wrapping-add-i64, wrapping-sub-i64, lt-isize, wrapping-sub-isize
-(+): Nat -> Nat -> Nat
-(+) x _ = x
-(-): Nat -> Nat -> Nat
-(-) x _ = x
-(==): Int -> Int -> Bool
-(==) _ _ = True
-(<): Nat -> Nat -> Bool
-(<) _ _ = True
-(<=): Nat -> Nat -> Bool
-(<=) _ _ = True
-(&&): Bool -> Bool -> Bool
-(&&) x _ = x
-not: Bool -> Bool
-not x = x
--- The baked length measure over the builtin `Bytes` carrier.
-foreign import ccall \"cinch.runtime.bytesLen\" bytes-len: Bytes -> Nat
-length: Nat -> Nat
-length x = x
--- The machine comparisons and countdown steps the measure proofs read.
--- They live in the base: the reader gives a step its meaning only when the
--- name resolves to the base library's definition.
-foreign import ccall \"cinch.prim.eqU64\" eq-u64: U64 -> U64 -> Bool
-foreign import ccall \"cinch.prim.gtU64\" gt-u64: U64 -> U64 -> Bool
-foreign import ccall \"cinch.prim.leU64\" le-u64: U64 -> U64 -> Bool
-foreign import ccall \"cinch.prim.saturatingSubU64\" saturating-sub-u64: U64 -> U64 -> U64
-foreign import ccall \"cinch.prim.wrappingSubU64\" wrapping-sub-u64: U64 -> U64 -> U64
-foreign import ccall \"cinch.prim.wrappingAddU64\" wrapping-add-u64: U64 -> U64 -> U64
-foreign import ccall \"cinch.prim.ltU64\" lt-u64: U64 -> U64 -> Bool
-foreign import ccall \"cinch.prim.wrappingShrU64\" wrapping-shr-u64: U64 -> U32 -> U64
-foreign import ccall \"cinch.prim.ltI64\" lt-i64: I64 -> I64 -> Bool
-foreign import ccall \"cinch.prim.gtI64\" gt-i64: I64 -> I64 -> Bool
-foreign import ccall \"cinch.prim.leI64\" le-i64: I64 -> I64 -> Bool
-foreign import ccall \"cinch.prim.wrappingAddI64\" wrapping-add-i64: I64 -> I64 -> I64
-foreign import ccall \"cinch.prim.wrappingSubI64\" wrapping-sub-i64: I64 -> I64 -> I64
-foreign import ccall \"cinch.prim.ltIsize\" lt-isize: Isize -> Isize -> Bool
-foreign import ccall \"cinch.prim.wrappingSubIsize\" wrapping-sub-isize: Isize -> Isize -> Isize
-",
+            common::cinch_corpus::source("termination_regressions", "fixture_base_2"),
         )
         .expect("write fixture prelude");
         p
@@ -165,15 +121,7 @@ fn a_linear_thunk_passed_to_spawn_is_used_once() {
     // read from the argument-shape probe.
     accepts(
         "spawn-linear-thunk",
-        "\n\
-         spec spawn: Unit -> ( [IO] Bytes) %1 -> [IO] Unit\n\
-         \n\
-         \n\
-         run: ( [IO] Bytes) %1 -> [IO] Unit\n\
-         run act = spawn () act\n\
-         \n\
-         main: Int\n\
-         main = 0\n",
+        common::cinch_corpus::source("termination_regressions", "a_linear_thunk_passed_to_spawn_is_used_once"),
     );
 }
 
@@ -184,13 +132,7 @@ fn a_genuine_double_use_of_a_linear_thunk_is_rejected() {
     // refused; the probe fix must not have weakened this.
     rejects(
         "spawn-linear-double-use",
-        "spec spawn: Unit -> ( [IO] Bytes) %1 -> [IO] Unit\n\
-         \n\
-         twice: ( [IO] Bytes) %1 -> [IO] Unit\n\
-         twice act = spawn () act\n\
-         \n\
-         main: Int\n\
-         main = 0\n",
+        common::cinch_corpus::source("termination_regressions", "a_genuine_double_use_of_a_linear_thunk_is_rejected"),
         "multiplicity",
     );
 }
@@ -204,22 +146,7 @@ fn a_structurally_total_task_is_admitted_without_a_checkpoint() {
     // cancellation rule does not apply to it (section 7.7).
     accepts(
         "total-task-spawn",
-        "data Peano\n\
-         \x20 | Pz\n\
-         \x20 | Ps Peano\n\
-         \n\
-         spec spawn: Unit -> ( [IO] Bytes) %1 -> [IO] Unit\n\
-         \n\
-         down: Peano -> [IO] Nat\n\
-         down p = case p of\n\
-         \x20 Pz -> 0\n\
-         \x20 Ps q -> down q\n\
-         \n\
-         run: Peano -> [IO] Unit\n\
-         run p = spawn () (down p)\n\
-         \n\
-         main: Int\n\
-         main = 0\n",
+        common::cinch_corpus::source("termination_regressions", "a_structurally_total_task_is_admitted_without_a_checkpoint"),
     );
 }
 
@@ -228,17 +155,7 @@ fn a_structurally_total_task_is_admitted_without_a_checkpoint() {
 fn a_diverging_task_needs_a_cancellation_checkpoint() {
     rejects(
         "diverging-task-spawn",
-        "spec spawn: Unit -> ( [IO] Bytes) %1 -> [IO] Unit\n\
-         \n\
-         #[diverges]\n\
-         spin: (ne: Nonempty Nat) => Nat -> [IO] Nat\n\
-         spin n = spin n\n\
-         \n\
-         run: Nat -> [IO] Unit\n\
-         run n = spawn () (spin n)\n\
-         \n\
-         main: Int\n\
-         main = 0\n",
+        common::cinch_corpus::source("termination_regressions", "a_diverging_task_needs_a_cancellation_checkpoint"),
         "Cancel r",
     );
 }
@@ -251,13 +168,7 @@ fn a_guarded_loop_is_total_without_annotation() {
     // so the checker synthesizes `bytes-len b - i` and proves it.
     accepts(
         "guarded-loop",
-        "walk: Bytes -> Nat -> Nat\n\
-         walk b i = case i < bytes-len b of\n\
-         \x20 False -> 0\n\
-         \x20 True -> walk b (i + 1)\n\
-         \n\
-         main: Int\n\
-         main = 0\n",
+        common::cinch_corpus::source("termination_regressions", "a_guarded_loop_is_total_without_annotation"),
     );
 }
 
@@ -265,11 +176,7 @@ fn a_guarded_loop_is_total_without_annotation() {
 fn an_unguarded_loop_is_refused() {
     rejects(
         "unguarded-loop",
-        "walk: Bytes -> Nat -> Nat\n\
-         walk b i = walk b (i + 1)\n\
-         \n\
-         main: Int\n\
-         main = 0\n",
+        common::cinch_corpus::source("termination_regressions", "an_unguarded_loop_is_refused"),
         "not proved terminating",
     );
 }
@@ -282,14 +189,7 @@ fn a_case_guard_supplies_the_measure_hypothesis() {
     // the explicit measure `n - i` needs to stay non-negative.
     accepts(
         "case-guard-measure",
-        "#[decreases(n - i)]\n\
-         walk: Nat -> Nat -> Nat\n\
-         walk n i = case i < n of\n\
-         \x20 False -> 0\n\
-         \x20 True -> walk n (i + 1)\n\
-         \n\
-         main: Int\n\
-         main = 0\n",
+        common::cinch_corpus::source("termination_regressions", "a_case_guard_supplies_the_measure_hypothesis"),
     );
 }
 
@@ -297,26 +197,7 @@ fn a_case_guard_supplies_the_measure_hypothesis() {
 fn tuple_scrutinee_descent_passes_sct() {
     accepts(
         "tuple-scrutinee-sct",
-        "data Seq\n\
-         \x20 | Empty\n\
-         \x20 | Cell Int Seq\n\
-         \n\
-         same-pair-seqs: Seq -> Seq -> Bool\n\
-         same-pair-seqs xs ys = case (xs, ys) of\n\
-         \x20 (Empty, Empty) -> True\n\
-         \x20 (Cell a ra, Cell b rb) -> if a == b then same-pair-seqs ra rb else False\n\
-         \x20 _ -> False\n\
-         \n\
-         same-let-pair: Seq -> Seq -> Bool\n\
-         same-let-pair xs ys =\n\
-         \x20 let pair = (xs, ys) in\n\
-         \x20 case pair of\n\
-         \x20   (Empty, Empty) -> True\n\
-         \x20   (Cell a ra, Cell b rb) -> if a == b then same-let-pair ra rb else False\n\
-         \x20   _ -> False\n\
-         \n\
-         main: Int\n\
-         main = if same-pair-seqs (Cell 1 Empty) (Cell 1 Empty) && same-let-pair Empty Empty then 0 else 1\n",
+        common::cinch_corpus::source("termination_regressions", "tuple_scrutinee_descent_passes_sct"),
     );
 }
 
@@ -329,12 +210,7 @@ fn a_nat_measure_needs_no_non_negative_proof() {
     // `Nat` literal instance, so this runs against the real prelude, where
     // the surface `-` on `Nat` is the exact difference (the checker demands
     // `b <= a` at the use) and `n - 1` is a real descent.
-    let source = "#[decreases(n)]\n\
-         count: Nat -> Nat\n\
-         count n = if n == 0 then 0 else count (n - 1)\n\
-         \n\
-         main: Int\n\
-         main = 0\n";
+    let source = common::cinch_corpus::source("termination_regressions", "a_nat_measure_needs_no_non_negative_proof");
     match crate::common::source_frontend::check_sources(source, "nat-measure-nonneg.cinch") {
         Ok(()) => {}
         Err(e) => panic!("nat-measure-nonneg: expected the module to check, got: {e}"),
@@ -350,12 +226,7 @@ fn a_signed_measure_keeps_the_non_negative_obligation() {
     // decrease; the point is that the measure is refused at all.
     rejects(
         "int-measure-nonneg",
-        "#[decreases(n)]\n\
-         count: Int -> Int\n\
-         count n = if n == 0 then 0 else count n\n\
-         \n\
-         main: Int\n\
-         main = 0\n",
+        common::cinch_corpus::source("termination_regressions", "a_signed_measure_keeps_the_non_negative_obligation"),
         "not provably non-negative",
     );
 }
@@ -367,12 +238,7 @@ fn a_guarded_saturating_countdown_proves() {
     // clamp never engages.
     accepts(
         "saturating-guarded",
-        "#[decreases(n)]\n\
-         count: U64 -> U64\n\
-         count n = if eq-u64 n 0 then 0 else count (saturating-sub-u64 n 1)\n\
-         \n\
-         main: Int\n\
-         main = 0\n",
+        common::cinch_corpus::source("termination_regressions", "a_guarded_saturating_countdown_proves"),
     );
 }
 
@@ -380,12 +246,7 @@ fn a_guarded_saturating_countdown_proves() {
 fn a_gt_guarded_saturating_countdown_proves() {
     accepts(
         "saturating-gt-guarded",
-        "#[decreases(n)]\n\
-         count: U64 -> U64\n\
-         count n = if gt-u64 n 0 then count (saturating-sub-u64 n 1) else 0\n\
-         \n\
-         main: Int\n\
-         main = 0\n",
+        common::cinch_corpus::source("termination_regressions", "a_gt_guarded_saturating_countdown_proves"),
     );
 }
 
@@ -395,12 +256,7 @@ fn a_guarded_wrapping_countdown_proves() {
     // `eq-u64 n 0` else-branch supplies.
     accepts(
         "wrapping-guarded",
-        "#[decreases(n)]\n\
-         count: U64 -> U64\n\
-         count n = if eq-u64 n 0 then 0 else count (wrapping-sub-u64 n 1)\n\
-         \n\
-         main: Int\n\
-         main = 0\n",
+        common::cinch_corpus::source("termination_regressions", "a_guarded_wrapping_countdown_proves"),
     );
 }
 
@@ -411,12 +267,7 @@ fn an_unguarded_saturating_loop_is_refused() {
     // decrease `n - 0 < n` is false. Either way it must not prove.
     rejects(
         "saturating-unguarded-zero",
-        "#[decreases(n)]\n\
-         spin: U64 -> U64\n\
-         spin n = spin (saturating-sub-u64 n 0)\n\
-         \n\
-         main: Int\n\
-         main = 0\n",
+        common::cinch_corpus::source("termination_regressions", "an_unguarded_saturating_loop_is_refused"),
         "did not strictly decrease",
     );
 }
@@ -428,12 +279,7 @@ fn an_unguarded_saturating_step_is_refused() {
     // guard would be unsound.
     rejects(
         "saturating-unguarded",
-        "#[decreases(n)]\n\
-         spin: U64 -> U64\n\
-         spin n = spin (saturating-sub-u64 n 1)\n\
-         \n\
-         main: Int\n\
-         main = 0\n",
+        common::cinch_corpus::source("termination_regressions", "an_unguarded_saturating_step_is_refused"),
         "exactness",
     );
 }
@@ -444,12 +290,7 @@ fn an_unguarded_wrapping_step_is_refused() {
     // at the wrap. Without the guard the step is not a descent.
     rejects(
         "wrapping-unguarded",
-        "#[decreases(n)]\n\
-         spin: U64 -> U64\n\
-         spin n = spin (wrapping-sub-u64 n 1)\n\
-         \n\
-         main: Int\n\
-         main = 0\n",
+        common::cinch_corpus::source("termination_regressions", "an_unguarded_wrapping_step_is_refused"),
         "exactness",
     );
 }
@@ -461,12 +302,7 @@ fn a_mutated_guard_is_refused() {
     // guard `2 <= n` does not follow, so the proof must fail.
     rejects(
         "saturating-mutated-guard",
-        "#[decreases(n)]\n\
-         spin: U64 -> U64\n\
-         spin n = if eq-u64 n 0 then 0 else spin (saturating-sub-u64 n 2)\n\
-         \n\
-         main: Int\n\
-         main = 0\n",
+        common::cinch_corpus::source("termination_regressions", "a_mutated_guard_is_refused"),
         "exactness",
     );
 }
@@ -476,14 +312,7 @@ fn a_let_alias_of_a_nat_step_proves() {
     // The step may be bound first (`let m = n - 1 in f m`), in either local
     // declaration shape. The alias carries the sort and the equation, so
     // the measure proof sees the step itself.
-    let source = "#[decreases(n)]\n\
-         count: Nat -> Nat\n\
-         count n =\n\
-         \x20 if n == 0 then 0\n\
-         \x20 else let m = n - 1 in count m\n\
-         \n\
-         main: Int\n\
-         main = 0\n";
+    let source = common::cinch_corpus::source("termination_regressions", "a_let_alias_of_a_nat_step_proves");
     match crate::common::source_frontend::check_sources(source, "let-alias-step.cinch") {
         Ok(()) => {}
         Err(e) => panic!("let-alias-step: expected the module to check, got: {e}"),
@@ -495,14 +324,7 @@ fn a_case_fallthrough_supplies_the_guard() {
     // `case n of 0 -> ...; k -> ...` is first-match, so the `k` arm knows
     // `n /= 0`, which is the guard `n - 1` needs. Without the fallthrough
     // fact the arm's step has no floor.
-    let source = "#[decreases(n)]\n\
-         count: Nat -> Nat\n\
-         count n = case n of\n\
-         \x20 0 -> 0\n\
-         \x20 k -> count (k - 1)\n\
-         \n\
-         main: Int\n\
-         main = 0\n";
+    let source = common::cinch_corpus::source("termination_regressions", "a_case_fallthrough_supplies_the_guard");
     match crate::common::source_frontend::check_sources(source, "case-fallthrough.cinch") {
         Ok(()) => {}
         Err(e) => panic!("case-fallthrough-guard: expected the module to check, got: {e}"),
@@ -518,11 +340,7 @@ fn an_exit_guarded_ascending_loop_is_total_without_annotation() {
     // fact is `lo <= hi`, so the measure that stays non-negative and descends
     // is `hi + 1 - lo`. Both orientations of the gap are candidates now, and
     // the verifier keeps the one the branch facts justify.
-    let source = "up: Nat -> Nat -> List Nat\n\
-         up lo hi = if lo > hi then Nil else Cons lo (up (lo + 1) hi)\n\
-         \n\
-         main: Int\n\
-         main = 0\n";
+    let source = common::cinch_corpus::source("termination_regressions", "an_exit_guarded_ascending_loop_is_total_without_annotation");
     match crate::common::source_frontend::check_sources(source, "exit-guarded-up.cinch") {
         Ok(()) => {}
         Err(e) => panic!("exit-guarded-up: expected the module to check, got: {e}"),
@@ -533,11 +351,7 @@ fn an_exit_guarded_ascending_loop_is_total_without_annotation() {
 fn an_entry_guarded_ascending_loop_is_total_without_annotation() {
     // The same loop with the bound written the other way round; here the
     // recursion sits under the guard itself and `hi + 1 - lo` again holds.
-    let source = "up: Nat -> Nat -> List Nat\n\
-         up lo hi = if hi < lo then Nil else Cons lo (up (lo + 1) hi)\n\
-         \n\
-         main: Int\n\
-         main = 0\n";
+    let source = common::cinch_corpus::source("termination_regressions", "an_entry_guarded_ascending_loop_is_total_without_annotation");
     match crate::common::source_frontend::check_sources(source, "entry-guarded-up.cinch") {
         Ok(()) => {}
         Err(e) => panic!("entry-guarded-up: expected the module to check, got: {e}"),
@@ -549,11 +363,7 @@ fn a_counter_against_a_literal_is_its_own_measure() {
     // `if n < 1 then 0 else f (n - 1)` bounds a *counter*, not a gap: the
     // counter is the measure and the literal is its floor. Reading only the
     // gap (`1 - n`) gives nothing.
-    let source = "down: Nat -> Nat\n\
-         down n = if n < 1 then 0 else down (n - 1)\n\
-         \n\
-         main: Int\n\
-         main = 0\n";
+    let source = common::cinch_corpus::source("termination_regressions", "a_counter_against_a_literal_is_its_own_measure");
     match crate::common::source_frontend::check_sources(source, "counter-literal.cinch") {
         Ok(()) => {}
         Err(e) => panic!("counter-literal: expected the module to check, got: {e}"),
@@ -563,11 +373,7 @@ fn a_counter_against_a_literal_is_its_own_measure() {
 #[test]
 fn an_unguarded_nat_loop_is_still_refused() {
     // The wider candidate set must not admit a loop with no bound at all.
-    let source = "spin: Nat -> Nat\n\
-         spin n = spin (n + 1)\n\
-         \n\
-         main: Int\n\
-         main = 0\n";
+    let source = common::cinch_corpus::source("termination_regressions", "an_unguarded_nat_loop_is_still_refused");
     match crate::common::source_frontend::check_sources(source, "unguarded-nat.cinch") {
         Ok(()) => panic!("unguarded-nat: expected the module to be refused"),
         Err(e) => assert!(
@@ -583,12 +389,7 @@ fn a_gap_measure_needs_its_orientation() {
     // while `lo <= hi`, where `lo - hi` is not non-negative, so the measure
     // has no floor at the recursing call. Its mirror image, `hi - lo`, is the
     // right one and proves.
-    let refused = "#[decreases(lo - hi)]\n\
-         up: Nat -> Nat -> List Nat\n\
-         up lo hi = if hi < lo then Nil else Cons lo (up (lo + 1) hi)\n\
-         \n\
-         main: Int\n\
-         main = 0\n";
+    let refused = common::cinch_corpus::source("termination_regressions", "a_gap_measure_needs_its_orientation");
     match crate::common::source_frontend::check_sources(refused, "mutated-gap.cinch") {
         Ok(()) => panic!("mutated-gap: expected the measure to be refused"),
         Err(e) => assert!(
@@ -596,12 +397,7 @@ fn a_gap_measure_needs_its_orientation() {
             "mutated-gap: error {e:?} does not name the non-negativity obligation"
         ),
     }
-    let accepted = "#[decreases(hi - lo)]\n\
-         up: Nat -> Nat -> List Nat\n\
-         up lo hi = if hi < lo then Nil else Cons lo (up (lo + 1) hi)\n\
-         \n\
-         main: Int\n\
-         main = 0\n";
+    let accepted = common::cinch_corpus::source("termination_regressions", "a_gap_measure_needs_its_orientation_2");
     match crate::common::source_frontend::check_sources(accepted, "right-gap.cinch") {
         Ok(()) => {}
         Err(e) => panic!("right-gap: expected the module to check, got: {e}"),
@@ -614,12 +410,7 @@ fn a_strided_signed_loop_proves() {
     // index stepping by 16 while `off < 1024` descends `1024 - off` past zero
     // on its last step, and the loop exits there, so the overshoot is not a
     // counterexample.
-    let source = "#[decreases(1024 - off)]\n\
-         stride: I64 -> Unit\n\
-         stride off = if off < 1024 then stride (wrapping-add-i64 off 16) else ()\n\
-         \n\
-         main: Int\n\
-         main = 0\n";
+    let source = common::cinch_corpus::source("termination_regressions", "a_strided_signed_loop_proves");
     match crate::common::source_frontend::check_sources(source, "strided-signed.cinch") {
         Ok(()) => {}
         Err(e) => panic!("strided-signed: expected the module to check, got: {e}"),
@@ -631,12 +422,7 @@ fn a_negated_counter_measure_is_refused() {
     // `0 - n` is `-n`. Reading it as non-negative because `n` is a `Nat`
     // would accept a measure that appears to descend while the loop runs
     // away, so a subtraction must earn non-negativity from the branch facts.
-    let source = "#[decreases(0 - n)]\n\
-         spin: Nat -> Nat\n\
-         spin n = spin (n + 1)\n\
-         \n\
-         main: Int\n\
-         main = 0\n";
+    let source = common::cinch_corpus::source("termination_regressions", "a_negated_counter_measure_is_refused");
     match crate::common::source_frontend::check_sources(source, "negated-counter.cinch") {
         Ok(()) => panic!("negated-counter: expected the measure to be refused"),
         Err(e) => assert!(
@@ -655,14 +441,7 @@ fn a_step_spelled_through_a_helper_is_read_as_arithmetic() {
     // sees `i + 1` rather than an opaque call.
     accepts(
         "helper-inc-step",
-        "inc: U64 -> U64\n\
-         inc w = wrapping-add-u64 w 1\n\
-         \n\
-         walk: U64 -> U64 -> U64\n\
-         walk i n = if lt-u64 i n then walk (inc i) n else i\n\
-         \n\
-         main: Int\n\
-         main = 0\n",
+        common::cinch_corpus::source("termination_regressions", "a_step_spelled_through_a_helper_is_read_as_arithmetic"),
     );
 }
 
@@ -672,14 +451,7 @@ fn a_clamping_helper_step_needs_its_guard() {
     // the guard holds; under `gt-u64 n 0` it does, so the countdown proves.
     accepts(
         "helper-clamp-guarded",
-        "minus: U64 -> U64 -> U64\n\
-         minus a b = if le-u64 b a then wrapping-sub-u64 a b else 0\n\
-         \n\
-         down: U64 -> U64\n\
-         down n = if gt-u64 n 0 then down (minus n 1) else 0\n\
-         \n\
-         main: Int\n\
-         main = 0\n",
+        common::cinch_corpus::source("termination_regressions", "a_clamping_helper_step_needs_its_guard"),
     );
 }
 
@@ -689,14 +461,7 @@ fn an_unguarded_clamping_helper_step_is_refused() {
     // loop sticks, so the helper's guard obligation fails.
     rejects(
         "helper-clamp-unguarded",
-        "minus: U64 -> U64 -> U64\n\
-         minus a b = if le-u64 b a then wrapping-sub-u64 a b else 0\n\
-         \n\
-         down: U64 -> U64\n\
-         down n = down (minus n 1)\n\
-         \n\
-         main: Int\n\
-         main = 0\n",
+        common::cinch_corpus::source("termination_regressions", "an_unguarded_clamping_helper_step_is_refused"),
         "not proved terminating",
     );
 }
@@ -708,15 +473,7 @@ fn a_multi_clause_helper_is_not_unfolded() {
     // readable descent.
     rejects(
         "helper-multi-clause",
-        "step: U64 -> U64\n\
-         step 0 = 0\n\
-         step k = wrapping-sub-u64 k 1\n\
-         \n\
-         down: U64 -> U64\n\
-         down n = if gt-u64 n 0 then down (step n) else 0\n\
-         \n\
-         main: Int\n\
-         main = 0\n",
+        common::cinch_corpus::source("termination_regressions", "a_multi_clause_helper_is_not_unfolded"),
         "not proved terminating",
     );
 }
@@ -730,11 +487,7 @@ fn a_guarded_halving_loop_is_total_without_annotation() {
     // itself, and the quotient is non-negative because `k` is.
     accepts(
         "halving-guarded",
-        "halve: U64 -> U64\n\
-         halve k = if gt-u64 k 0 then halve (wrapping-shr-u64 k 1) else 0\n\
-         \n\
-         main: Int\n\
-         main = 0\n",
+        common::cinch_corpus::source("termination_regressions", "a_guarded_halving_loop_is_total_without_annotation"),
     );
 }
 
@@ -746,12 +499,7 @@ fn an_unguarded_halving_loop_is_refused() {
     // and the step is not a descent.
     rejects(
         "halving-unguarded",
-        "#[decreases(k)]\n\
-         halve: U64 -> U64\n\
-         halve k = halve (wrapping-shr-u64 k 1)\n\
-         \n\
-         main: Int\n\
-         main = 0\n",
+        common::cinch_corpus::source("termination_regressions", "an_unguarded_halving_loop_is_refused"),
         "div k 2",
     );
 }
@@ -761,11 +509,7 @@ fn a_zero_shift_step_is_refused() {
     // `k >> 0` is `k`, so the guard does not make the step a descent.
     rejects(
         "halving-zero-shift",
-        "halve: U64 -> U64\n\
-         halve k = if gt-u64 k 0 then halve (wrapping-shr-u64 k 0) else 0\n\
-         \n\
-         main: Int\n\
-         main = 0\n",
+        common::cinch_corpus::source("termination_regressions", "a_zero_shift_step_is_refused"),
         "not proved terminating",
     );
 }
@@ -773,12 +517,7 @@ fn a_zero_shift_step_is_refused() {
 #[test]
 fn a_division_by_one_step_is_refused() {
     // `nat-div n 1` is `n`; a divisor of one is not a descent.
-    let source = "#[decreases(n)]\n\
-         same: Nat -> Nat\n\
-         same n = if n > 0 then same (nat-div n 1) else 0\n\
-         \n\
-         main: Int\n\
-         main = 0\n";
+    let source = common::cinch_corpus::source("termination_regressions", "a_division_by_one_step_is_refused");
     match crate::common::source_frontend::check_sources(source, "div-by-one.cinch") {
         Ok(()) => panic!("div-by-one: expected the measure to be refused"),
         Err(e) => assert!(
@@ -796,16 +535,7 @@ fn a_local_alias_of_a_helper_step_is_read_through() {
     // call, so the measure sees the step the alias stands for.
     accepts(
         "let-alias-helper-step",
-        "dec: U64 -> U64\n\
-         dec w = wrapping-sub-u64 w 1\n\
-         \n\
-         down: U64 -> U64\n\
-         down i =\n\
-         \x20 if eq-u64 i 0 then 0\n\
-         \x20 else let j = dec i in down j\n\
-         \n\
-         main: Int\n\
-         main = 0\n",
+        common::cinch_corpus::source("termination_regressions", "a_local_alias_of_a_helper_step_is_read_through"),
     );
 }
 
@@ -816,11 +546,7 @@ fn an_equality_guarded_counter_is_its_own_measure() {
     // an ordering does.
     accepts(
         "eq-guarded-counter",
-        "down: U64 -> U64\n\
-         down i = if eq-u64 i 0 then 0 else down (wrapping-sub-u64 i 1)\n\
-         \n\
-         main: Int\n\
-         main = 0\n",
+        common::cinch_corpus::source("termination_regressions", "an_equality_guarded_counter_is_its_own_measure"),
     );
 }
 
@@ -829,11 +555,7 @@ fn an_equality_guarded_counter_whose_step_does_not_descend_is_refused() {
     // The equality test alone is not a bound: `i + 1` never reaches `0`.
     rejects(
         "eq-guarded-runaway",
-        "up: U64 -> U64\n\
-         up i = if eq-u64 i 0 then 0 else up (wrapping-add-u64 i 1)\n\
-         \n\
-         main: Int\n\
-         main = 0\n",
+        common::cinch_corpus::source("termination_regressions", "an_equality_guarded_counter_whose_step_does_not_descend_is_refused"),
         "not proved terminating",
     );
 }
@@ -845,14 +567,7 @@ fn an_alias_carries_the_exactness_of_its_step() {
     // `eq-u64 i 0` else-branch, so the alias is a real descent.
     accepts(
         "alias-step-sides",
-        "#[decreases(i)]\n\
-         down: U64 -> U64\n\
-         down i =\n\
-         \x20 if eq-u64 i 0 then 0\n\
-         \x20 else let j = wrapping-sub-u64 i 1 in down j\n\
-         \n\
-         main: Int\n\
-         main = 0\n",
+        common::cinch_corpus::source("termination_regressions", "an_alias_carries_the_exactness_of_its_step"),
     );
 }
 
@@ -861,12 +576,7 @@ fn an_alias_without_its_guard_is_refused() {
     // The same alias with no branch fact giving `1 <= i` is not a descent.
     rejects(
         "alias-step-unguarded",
-        "#[decreases(i)]\n\
-         spin: U64 -> U64\n\
-         spin i = let j = wrapping-sub-u64 i 1 in spin j\n\
-         \n\
-         main: Int\n\
-         main = 0\n",
+        common::cinch_corpus::source("termination_regressions", "an_alias_without_its_guard_is_refused"),
         "exactness",
     );
 }
@@ -880,14 +590,7 @@ fn a_helper_step_does_not_capture_its_actuals() {
     // read `1 - 1`. `f 1 2` then steps to `f 0 2`, back to `f 1 2`, forever.
     rejects(
         "helper-formal-capture",
-        "minus: U64 -> U64 -> U64\n\
-         minus a b = if le-u64 b a then wrapping-sub-u64 a b else 0\n\
-         \n\
-         f: U64 -> U64 -> U64\n\
-         f a b = if gt-u64 a 0 then f (minus b 1) b else 0\n\
-         \n\
-         main: Int\n\
-         main = 0\n",
+        common::cinch_corpus::source("termination_regressions", "a_helper_step_does_not_capture_its_actuals"),
         "not proved terminating",
     );
 }
@@ -898,14 +601,7 @@ fn a_helper_step_does_not_capture_swapped_actuals() {
     // `1 - 1` after sequential substitution, so `f 1 2` oscillates.
     rejects(
         "helper-formal-capture-swapped",
-        "minus: U64 -> U64 -> U64\n\
-         minus a b = if le-u64 b a then wrapping-sub-u64 a b else 0\n\
-         \n\
-         f: U64 -> U64 -> U64\n\
-         f a b = if gt-u64 a 0 then f (minus b a) b else 0\n\
-         \n\
-         main: Int\n\
-         main = 0\n",
+        common::cinch_corpus::source("termination_regressions", "a_helper_step_does_not_capture_swapped_actuals"),
         "not proved terminating",
     );
 }
@@ -917,14 +613,7 @@ fn a_shadowed_helper_name_is_not_inlined() {
     // top-level definition would read the step as `i + 1` and accept it.
     rejects(
         "helper-shadowed-parameter",
-        "inc: U64 -> U64\n\
-         inc w = wrapping-add-u64 w 1\n\
-         \n\
-         walk: U64 -> U64 -> (U64 -> U64) -> U64\n\
-         walk i n inc = if lt-u64 i n then walk (inc i) n inc else i\n\
-         \n\
-         main: Int\n\
-         main = 0\n",
+        common::cinch_corpus::source("termination_regressions", "a_shadowed_helper_name_is_not_inlined"),
         "not proved terminating",
     );
 }
@@ -935,16 +624,7 @@ fn a_let_bound_helper_name_is_not_inlined() {
     // the identity, so the loop never advances.
     rejects(
         "helper-shadowed-let",
-        "inc: U64 -> U64\n\
-         inc w = wrapping-add-u64 w 1\n\
-         \n\
-         walk: U64 -> U64 -> U64\n\
-         walk i n =\n\
-         \x20 let inc w = w in\n\
-         \x20 if lt-u64 i n then walk (inc i) n else i\n\
-         \n\
-         main: Int\n\
-         main = 0\n",
+        common::cinch_corpus::source("termination_regressions", "a_let_bound_helper_name_is_not_inlined"),
         "not proved terminating",
     );
 }
@@ -957,14 +637,7 @@ fn an_alias_side_condition_is_renamed_with_its_alias() {
     // wraps at `f 1 5 5`.
     rejects(
         "alias-side-rename",
-        "f: U64 -> U64 -> U64 -> U64\n\
-         f a b c =\n\
-         \x20 if gt-u64 a 0 && gt-u64 b 0 then\n\
-         \x20   let b = wrapping-sub-u64 a b in f b c c\n\
-         \x20 else 0\n\
-         \n\
-         main: Int\n\
-         main = 0\n",
+        common::cinch_corpus::source("termination_regressions", "an_alias_side_condition_is_renamed_with_its_alias"),
         "not proved terminating",
     );
 }
@@ -977,12 +650,7 @@ fn a_wrapping_stride_past_the_range_is_refused() {
     // guard alone does not supply once the step is wider than one.
     rejects(
         "wrapping-stride",
-        "stride: U64 -> U64 -> Unit\n\
-         stride off limit =\n\
-         \x20 if lt-u64 off limit then stride (wrapping-add-u64 off 16) limit else ()\n\
-         \n\
-         main: Int\n\
-         main = 0\n",
+        common::cinch_corpus::source("termination_regressions", "a_wrapping_stride_past_the_range_is_refused"),
         "not proved terminating",
     );
 }
@@ -995,11 +663,7 @@ fn an_inclusive_guard_does_not_justify_a_wrapping_increment() {
     // not, and the proof must tell them apart.
     rejects(
         "wrapping-inclusive-guard",
-        "up: U64 -> U64 -> U64\n\
-         up lo hi = if gt-u64 lo hi then 0 else up (wrapping-add-u64 lo 1) hi\n\
-         \n\
-         main: Int\n\
-         main = 0\n",
+        common::cinch_corpus::source("termination_regressions", "an_inclusive_guard_does_not_justify_a_wrapping_increment"),
         "not proved terminating",
     );
 }
@@ -1014,12 +678,7 @@ fn a_u128_parameter_gets_no_width_fact_it_cannot_satisfy() {
     // be refused.
     rejects(
         "u128-vacuous-width",
-        "#[decreases(n)]\n\
-         spin: U128 -> U128\n\
-         spin n = spin n\n\
-         \n\
-         main: Int\n\
-         main = 0\n",
+        common::cinch_corpus::source("termination_regressions", "a_u128_parameter_gets_no_width_fact_it_cannot_satisfy"),
         "did not strictly decrease",
     );
 }
@@ -1031,12 +690,7 @@ fn a_signed_wrapping_add_owes_its_lower_bound() {
     // word, where `a > -100` still holds and the loop runs forever.
     rejects(
         "signed-add-underflow",
-        "#[decreases(a + 100)]\n\
-         f: I64 -> I64 -> I64\n\
-         f a b = if gt-i64 a (-100) then (if lt-i64 b 0 then f (wrapping-add-i64 a b) b else 0) else 0\n\
-         \n\
-         main: Int\n\
-         main = 0\n",
+        common::cinch_corpus::source("termination_regressions", "a_signed_wrapping_add_owes_its_lower_bound"),
         "exactness",
     );
 }
@@ -1049,12 +703,7 @@ fn a_signed_wrapping_sub_owes_its_lower_bound() {
     // step is no descent.
     rejects(
         "signed-sub-overflow",
-        "#[decreases(9223372036854775807 - a)]\n\
-         g: I64 -> I64 -> I64\n\
-         g a b = if lt-i64 b 0 then (if le-i64 b a then g (wrapping-sub-i64 a b) b else 0) else 0\n\
-         \n\
-         main: Int\n\
-         main = 0\n",
+        common::cinch_corpus::source("termination_regressions", "a_signed_wrapping_sub_owes_its_lower_bound"),
         "exactness",
     );
 }
@@ -1067,18 +716,7 @@ fn a_helper_guard_may_not_mention_a_non_formal() {
     // helper returns `0` and `f 0 5 7` never advances.
     rejects(
         "helper-guard-free-variable",
-        "cap: U64\n\
-         cap = 0\n\
-         \n\
-         plus: U64 -> U64 -> U64\n\
-         plus a b = if le-u64 b cap then wrapping-add-u64 a b else 0\n\
-         \n\
-         #[decreases(n - a)]\n\
-         f: U64 -> U64 -> U64 -> U64\n\
-         f a n cap = if lt-u64 a n then (if le-u64 1 cap then f (plus a 1) n cap else a) else a\n\
-         \n\
-         main: Int\n\
-         main = 0\n",
+        common::cinch_corpus::source("termination_regressions", "a_helper_guard_may_not_mention_a_non_formal"),
         "not a decidable arithmetic expression",
     );
 }
@@ -1091,17 +729,7 @@ fn a_pattern_bound_function_is_not_the_top_level_one() {
     // be any function, and `walk 0 5 (Pair id ())` never advances.
     rejects(
         "pattern-bound-function-not-inlined",
-        "data Pair a b\n\
-         \x20 | Pair a b\n\
-         \n\
-         inc: U64 -> U64\n\
-         inc w = wrapping-add-u64 w 1\n\
-         \n\
-         walk: U64 -> U64 -> Pair (U64 -> U64) Unit -> U64\n\
-         walk i n (Pair inc u) = if lt-u64 i n then walk (inc i) n (Pair inc u) else i\n\
-         \n\
-         main: Int\n\
-         main = 0\n",
+        common::cinch_corpus::source("termination_regressions", "a_pattern_bound_function_is_not_the_top_level_one"),
         "not proved terminating",
     );
 }
@@ -1114,20 +742,7 @@ fn a_chained_helper_head_may_not_be_a_helper_formal() {
     // ascends when `id` is passed and it never moves.
     rejects(
         "helper-chained-head-is-formal",
-        "step: U64 -> U64\n\
-         step k = wrapping-add-u64 k 1\n\
-         \n\
-         inc: U64 -> (U64 -> U64) -> U64\n\
-         inc w step = step w\n\
-         \n\
-         id: U64 -> U64\n\
-         id x = x\n\
-         \n\
-         walk: U64 -> U64 -> U64\n\
-         walk i n = if lt-u64 i n then walk (inc i id) n else i\n\
-         \n\
-         main: Int\n\
-         main = 0\n",
+        common::cinch_corpus::source("termination_regressions", "a_chained_helper_head_may_not_be_a_helper_formal"),
         "not proved terminating",
     );
 }
@@ -1140,12 +755,7 @@ fn an_alias_equation_is_not_asserted_before_its_sides() {
     // maximum word and the loop ran forever.
     rejects(
         "alias-equation-discharges-own-side",
-        "#[decreases(i)]\n\
-         f: U64 -> U64\n\
-         f i = let j = wrapping-sub-u64 i 3 in if gt-u64 i 0 then f j else 0\n\
-         \n\
-         main: Int\n\
-         main = 0\n",
+        common::cinch_corpus::source("termination_regressions", "an_alias_equation_is_not_asserted_before_its_sides"),
         "exactness",
     );
 }
@@ -1157,12 +767,7 @@ fn a_guard_reading_a_wrapping_step_is_not_exact() {
     // `f (2^64 - 8) (2^64 - 1)` steps to `8`, which is still below `n`.
     rejects(
         "guard-wrapping-step",
-        "#[decreases(n - i)]\n\
-         f: U64 -> U64 -> U64\n\
-         f i n = if lt-u64 (wrapping-add-u64 i 16) n then f (wrapping-add-u64 i 16) n else i\n\
-         \n\
-         main: Int\n\
-         main = 0\n",
+        common::cinch_corpus::source("termination_regressions", "a_guard_reading_a_wrapping_step_is_not_exact"),
         "exactness",
     );
 }
@@ -1175,15 +780,7 @@ fn an_unknown_wrapping_width_is_not_read_as_exact() {
     // ignores its arguments.
     rejects(
         "unknown-wrap-width",
-        "wrapping-add-u24: U64 -> U64 -> U64\n\
-         wrapping-add-u24 x y = if eq-u64 x x then x else y\n\
-         \n\
-         #[decreases(n - i)]\n\
-         f: U64 -> U64 -> U64\n\
-         f i n = if lt-u64 i n then f (wrapping-add-u24 i 1) n else i\n\
-         \n\
-         main: Int\n\
-         main = 0\n",
+        common::cinch_corpus::source("termination_regressions", "an_unknown_wrapping_width_is_not_read_as_exact"),
         "not a decidable arithmetic expression",
     );
 }
@@ -1197,11 +794,7 @@ fn a_parameter_named_for_a_division_step_is_not_read_as_one() {
     // proved `k / 2 < k`, but `halve 5 (\x y -> x)` sticks at `k = 5`.
     rejects(
         "shadowed-division-step",
-        "halve: U64 -> (U64 -> U64 -> U64) -> U64\n\
-         halve k div-u64 = if gt-u64 k 0 then halve (div-u64 k 2) div-u64 else 0\n\
-         \n\
-         main: Int\n\
-         main = 0\n",
+        common::cinch_corpus::source("termination_regressions", "a_parameter_named_for_a_division_step_is_not_read_as_one"),
         "not proved terminating",
     );
 }
@@ -1212,11 +805,7 @@ fn a_parameter_named_for_an_arithmetic_step_is_not_read_as_one() {
     // The identity leaves `i` where it is.
     rejects(
         "shadowed-add-step",
-        "walk: U64 -> U64 -> (U64 -> U64 -> U64) -> U64\n\
-         walk i n add = if lt-u64 i n then walk (add i 1) n add else i\n\
-         \n\
-         main: Int\n\
-         main = 0\n",
+        common::cinch_corpus::source("termination_regressions", "a_parameter_named_for_an_arithmetic_step_is_not_read_as_one"),
         "not proved terminating",
     );
 }
@@ -1226,12 +815,7 @@ fn a_parameter_named_for_a_wrapping_step_is_not_read_as_one() {
     // The same shadowing with the full intrinsic spelling.
     rejects(
         "shadowed-wrapping-add-step",
-        "walk: U64 -> U64 -> (U64 -> U64 -> U64) -> U64\n\
-         walk i n wrapping-add-u64 =\n\
-         \x20 if lt-u64 i n then walk (wrapping-add-u64 i 1) n wrapping-add-u64 else i\n\
-         \n\
-         main: Int\n\
-         main = 0\n",
+        common::cinch_corpus::source("termination_regressions", "a_parameter_named_for_a_wrapping_step_is_not_read_as_one"),
         "not proved terminating",
     );
 }
@@ -1243,11 +827,7 @@ fn a_parameter_named_for_a_comparison_states_no_guard_fact() {
     // the guard `i < 100` that the `i + 1` step needs.
     rejects(
         "shadowed-comparison-guard",
-        "f: U64 -> (U64 -> U64 -> Bool) -> U64\n\
-         f i lt-u64 = if lt-u64 i 100 then f (wrapping-add-u64 i 1) lt-u64 else 0\n\
-         \n\
-         main: Int\n\
-         main = 0\n",
+        common::cinch_corpus::source("termination_regressions", "a_parameter_named_for_a_comparison_states_no_guard_fact"),
         "not proved terminating",
     );
 }
@@ -1260,12 +840,7 @@ fn a_signed_truncating_step_on_an_unknown_width_is_unreadable() {
     // would claim a step for a form that can overflow.
     rejects(
         "unknown-width-signed-sub",
-        "#[decreases(n - i)]\n\
-         f: Isize -> Isize -> Isize\n\
-         f i n = if lt-isize i n then f (wrapping-sub-isize i 16) n else i\n\
-         \n\
-         main: Int\n\
-         main = 0\n",
+        common::cinch_corpus::source("termination_regressions", "a_signed_truncating_step_on_an_unknown_width_is_unreadable"),
         "not a decidable arithmetic expression",
     );
 }
@@ -1280,15 +855,7 @@ fn a_parameter_named_for_a_refined_callee_keeps_its_own_meaning() {
     // about it. `down 5 (\x -> x)` never moves; only the unshadowed spelling
     // may rely on the refinement. The control below keeps this from passing
     // for the wrong reason.
-    let shadowed = "half: (n: { n: Nat | n > 0 }) -> { r: Nat | r < n }\n\
-         half n = n - 1\n\
-         \n\
-         #[decreases(i)]\n\
-         down: Nat -> (Nat -> Nat) -> Nat\n\
-         down i half = if i > 0 then (let j = half i in down j half) else 0\n\
-         \n\
-         main: Int\n\
-         main = 0\n";
+    let shadowed = common::cinch_corpus::source("termination_regressions", "a_parameter_named_for_a_refined_callee_keeps_its_own_meaning");
     match crate::common::source_frontend::check_sources(shadowed, "shadowed-refined-callee.cinch") {
         Ok(()) => panic!("shadowed-refined-callee: expected the module to be refused"),
         Err(e) => assert!(
@@ -1296,15 +863,7 @@ fn a_parameter_named_for_a_refined_callee_keeps_its_own_meaning() {
             "shadowed-refined-callee: error {e:?} does not name a termination failure"
         ),
     }
-    let unshadowed = "half: (n: { n: Nat | n > 0 }) -> { r: Nat | r < n }\n\
-         half n = n - 1\n\
-         \n\
-         #[decreases(i)]\n\
-         down: Nat -> Nat\n\
-         down i = if i > 0 then (let j = half i in down j) else 0\n\
-         \n\
-         main: Int\n\
-         main = 0\n";
+    let unshadowed = common::cinch_corpus::source("termination_regressions", "a_parameter_named_for_a_refined_callee_keeps_its_own_meaning_2");
     match crate::common::source_frontend::check_sources(unshadowed, "unshadowed-refined-callee.cinch") {
         Ok(()) => {}
         Err(e) => panic!("unshadowed-refined-callee: expected the module to check, got: {e}"),
@@ -1318,16 +877,7 @@ fn a_memo_bound_function_is_not_the_top_level_one() {
     // definition made `walk` look like it ascends.
     rejects(
         "memo-bound-function",
-        "inc: U64 -> U64\n\
-         inc w = wrapping-add-u64 w 1\n\
-         \n\
-         walk: U64 -> U64 -> U64\n\
-         walk i n =\n\
-         \x20 let ~inc = \\x -> wrapping-sub-u64 x 3 in\n\
-         \x20 if lt-u64 i n then walk (inc i) n else i\n\
-         \n\
-         main: Int\n\
-         main = 0\n",
+        common::cinch_corpus::source("termination_regressions", "a_memo_bound_function_is_not_the_top_level_one"),
         "not proved terminating",
     );
 }
@@ -1340,14 +890,7 @@ fn a_true_conjunction_states_each_conjunct() {
     // conjunction states both sides on their own, so the bound `i < n` holds
     // beside a conjunct the arithmetic cannot read, and the loop needs no
     // annotation.
-    let source = "keep: Nat -> Bool\n\
-         keep i = True\n\
-         \n\
-         walk: Nat -> Nat -> Nat\n\
-         walk n i = if i < n && keep i then walk n (i + 1) else i\n\
-         \n\
-         main: Int\n\
-         main = 0\n";
+    let source = common::cinch_corpus::source("termination_regressions", "a_true_conjunction_states_each_conjunct");
     match crate::common::source_frontend::check_sources(source, "true-conjunction.cinch") {
         Ok(()) => {}
         Err(e) => panic!("true-conjunction: expected the module to check, got: {e}"),
@@ -1359,15 +902,7 @@ fn a_false_disjunction_states_each_negation() {
     // `A || B` is `if A then True else B`. A false disjunction is `not A` and
     // `not B`, each on its own, so the exit guard's first disjunct bounds the
     // measure whatever the second one reads.
-    let source = "stop: Nat -> Bool\n\
-         stop i = False\n\
-         \n\
-         #[decreases(n - i)]\n\
-         walk: Nat -> Nat -> Nat\n\
-         walk n i = if i >= n || stop i then i else walk n (i + 1)\n\
-         \n\
-         main: Int\n\
-         main = 0\n";
+    let source = common::cinch_corpus::source("termination_regressions", "a_false_disjunction_states_each_negation");
     match crate::common::source_frontend::check_sources(source, "false-disjunction.cinch") {
         Ok(()) => {}
         Err(e) => panic!("false-disjunction: expected the module to check, got: {e}"),
@@ -1379,17 +914,7 @@ fn a_partly_unreadable_conjunction_is_not_negated() {
     // The else branch of `A && B && C` knows only `not (A && B && C)`. Reading
     // the chain as its first two conjuncts and negating them claimed `n >= 1`
     // here, which admitted `f 0`, a loop: `minus 0 1` is `0`.
-    let source = "minus: Nat -> Nat -> Nat\n\
-         minus a b = if b <= a then a - b else 0\n\
-         \n\
-         stop: Nat -> Bool\n\
-         stop n = False\n\
-         \n\
-         f: Nat -> Nat\n\
-         f n = if n < 1 && n < 1 && stop n then 0 else f (minus n 1)\n\
-         \n\
-         main: Int\n\
-         main = 0\n";
+    let source = common::cinch_corpus::source("termination_regressions", "a_partly_unreadable_conjunction_is_not_negated");
     match crate::common::source_frontend::check_sources(source, "partial-conjunction.cinch") {
         Ok(()) => panic!("partial-conjunction: expected the module to be refused"),
         Err(e) => assert!(
@@ -1403,15 +928,7 @@ fn a_partly_unreadable_conjunction_is_not_negated() {
 fn a_true_disjunction_states_no_single_disjunct() {
     // A true `A || B` is only the disjunction, and with `B` unreadable nothing
     // is known: this loop runs forever once `i` reaches `n`.
-    let source = "again: Nat -> Bool\n\
-         again i = True\n\
-         \n\
-         #[decreases(n - i)]\n\
-         walk: Nat -> Nat -> Nat\n\
-         walk n i = if i < n || again i then walk n (i + 1) else i\n\
-         \n\
-         main: Int\n\
-         main = 0\n";
+    let source = common::cinch_corpus::source("termination_regressions", "a_true_disjunction_states_no_single_disjunct");
     match crate::common::source_frontend::check_sources(source, "true-disjunction.cinch") {
         Ok(()) => panic!("true-disjunction: expected the module to be refused"),
         Err(e) => assert!(
@@ -1429,15 +946,7 @@ fn a_dependent_result_refinement_is_a_fact_at_the_call() {
     // and its body proves. The refinement names a parameter, so its arrow is
     // dependent; the caller reads it with the actual arguments substituted,
     // and `j < n` with `i <= j` bounds the measure.
-    let source = "skip: (lim: Nat) -> (i: Nat) -> { r: Nat | i <= r }\n\
-         skip lim i = if i < lim then skip lim (i + 1) else i\n\
-         \n\
-         #[decreases(n - i)]\n\
-         walk: Nat -> Nat -> Nat\n\
-         walk n i = let j = skip 10 i in if j < n then walk n (j + 1) else j\n\
-         \n\
-         main: Int\n\
-         main = 0\n";
+    let source = common::cinch_corpus::source("termination_regressions", "a_dependent_result_refinement_is_a_fact_at_the_call");
     match crate::common::source_frontend::check_sources(source, "dependent-result-refinement.cinch") {
         Ok(()) => {}
         Err(e) => panic!("dependent-result-refinement: expected the module to check, got: {e}"),
@@ -1449,15 +958,7 @@ fn a_rebound_argument_is_the_outer_value_in_a_result_refinement() {
     // `let i = up i` passes the outer `i`. Reading the argument as the new
     // binding states `i < i`, a contradiction that proves any measure, and
     // `walk 1` climbs forever.
-    let source = "up: (i: Nat) -> { r: Nat | i < r }\n\
-         up i = if i < 5 then i + 1 else i + 2\n\
-         \n\
-         #[decreases(i)]\n\
-         walk: Nat -> Nat\n\
-         walk i = if i > 0 then (let i = up i in walk i) else 0\n\
-         \n\
-         main: Int\n\
-         main = 0\n";
+    let source = common::cinch_corpus::source("termination_regressions", "a_rebound_argument_is_the_outer_value_in_a_result_refinement");
     match crate::common::source_frontend::check_sources(source, "rebound-refinement-argument.cinch") {
         Ok(()) => panic!("rebound-refinement-argument: expected the module to be refused"),
         Err(e) => assert!(
@@ -1472,15 +973,7 @@ fn a_let_bound_call_has_its_declared_result_sort() {
     // `width` returns a `Nat`, so the value `w` binds is non-negative and
     // `w /= 0` is `w >= 1`: the step `i + w` advances. The call is not
     // arithmetic the reader can state, so only its declared type says so.
-    let source = "width: Nat -> Nat\n\
-         width i = if i < 3 then 1 else 2\n\
-         \n\
-         #[decreases(n - i)]\n\
-         walk: Nat -> Nat -> Nat\n\
-         walk n i = if i < n then (let w = width i in if w == 0 then i else walk n (i + w)) else i\n\
-         \n\
-         main: Int\n\
-         main = 0\n";
+    let source = common::cinch_corpus::source("termination_regressions", "a_let_bound_call_has_its_declared_result_sort");
     match crate::common::source_frontend::check_sources(source, "call-result-sort.cinch") {
         Ok(()) => {}
         Err(e) => panic!("call-result-sort: expected the module to check, got: {e}"),
@@ -1492,15 +985,7 @@ fn an_i64_byte_count_bounds_a_wrapping_index() {
     // `bytes-len-i64 b` is the byte count as an `I64`. Read as the length,
     // with the range its carrier gives it, it bounds the measure and keeps
     // the wrapping step `i + 1` below the maximum word.
-    let source = "import data/bytes\n\
-         import data/machine\n\
-         \n\
-         #[decreases(bytes-len b - i)]\n\
-         walk: Bytes -> I64 -> I64\n\
-         walk b i = if 0 <= i && i < bytes-len-i64 b then walk b (wrapping-add-i64 i 1) else i\n\
-         \n\
-         main: Int\n\
-         main = 0\n";
+    let source = common::cinch_corpus::source("termination_regressions", "an_i64_byte_count_bounds_a_wrapping_index");
     match crate::common::source_frontend::check_sources(source, "i64-byte-count.cinch") {
         Ok(()) => {}
         Err(e) => panic!("i64-byte-count: expected the module to check, got: {e}"),
@@ -1517,15 +1002,7 @@ fn a_module_s_own_byte_count_carries_no_machine_bound() {
     // a contradiction that proved any recursion, and `walk 0 3` loops.
     rejects(
         "own-bytes-len-i64",
-        "bytes-len-i64: Nat -> Nat\n\
-         bytes-len-i64 x = 100000000000000000000\n\
-         \n\
-         #[decreases(n)]\n\
-         walk: Nat -> Nat -> Nat\n\
-         walk x n = if 9223372036854775807 < bytes-len-i64 x then walk x n else n\n\
-         \n\
-         main: Int\n\
-         main = 0\n",
+        common::cinch_corpus::source("termination_regressions", "a_module_s_own_byte_count_carries_no_machine_bound"),
         "termination proof failed",
     );
 }
@@ -1537,15 +1014,7 @@ fn a_module_s_own_length_name_is_not_the_length_measure() {
     // guard `bytes-length x < 0` contradicted that sort.
     rejects(
         "own-bytes-length",
-        "bytes-length: Nat -> Nat\n\
-         bytes-length x = 5\n\
-         \n\
-         #[decreases(n)]\n\
-         walk: Nat -> Nat -> Nat\n\
-         walk x n = if bytes-length x < 0 then walk x n else n\n\
-         \n\
-         main: Int\n\
-         main = 0\n",
+        common::cinch_corpus::source("termination_regressions", "a_module_s_own_length_name_is_not_the_length_measure"),
         "termination proof failed",
     );
 }
@@ -1557,15 +1026,7 @@ fn a_module_s_own_not_is_not_negation() {
     // that branch with `i >= n` and climbs forever.
     rejects(
         "own-not",
-        "not: Bool -> Bool\n\
-         not x = x\n\
-         \n\
-         #[decreases(n - i)]\n\
-         walk: Nat -> Nat -> Nat\n\
-         walk n i = if not (i < n) then i else walk n (i + 1)\n\
-         \n\
-         main: Int\n\
-         main = 0\n",
+        common::cinch_corpus::source("termination_regressions", "a_module_s_own_not_is_not_negation"),
         "termination proof failed",
     );
 }
@@ -1577,15 +1038,7 @@ fn a_module_s_own_comparison_name_states_no_guard_fact() {
     // the bound `i < n` the step needs.
     rejects(
         "own-lt-prefix",
-        "lt-any: Nat -> Nat -> Bool\n\
-         lt-any a b = True\n\
-         \n\
-         #[decreases(n - i)]\n\
-         walk: Nat -> Nat -> Nat\n\
-         walk n i = if lt-any i n then walk n (i + 1) else i\n\
-         \n\
-         main: Int\n\
-         main = 0\n",
+        common::cinch_corpus::source("termination_regressions", "a_module_s_own_comparison_name_states_no_guard_fact"),
         "termination proof failed",
     );
 }
@@ -1597,15 +1050,7 @@ fn a_module_s_own_conversion_name_is_not_the_identity() {
     // bounded it, but the guard is `0 < 5` at every `i`.
     rejects(
         "own-conversion",
-        "nat-to-int: Nat -> Nat\n\
-         nat-to-int x = 0\n\
-         \n\
-         #[decreases(5 - nat-to-int i)]\n\
-         walk: Nat -> Nat\n\
-         walk i = if nat-to-int i < 5 then walk (i + 1) else i\n\
-         \n\
-         main: Int\n\
-         main = 0\n",
+        common::cinch_corpus::source("termination_regressions", "a_module_s_own_conversion_name_is_not_the_identity"),
         "must be an integer arithmetic expression",
     );
 }
@@ -1617,16 +1062,7 @@ fn a_name_ending_in_sub_is_not_subtraction() {
     // argument, so `walk 1` never moves.
     rejects(
         "suffix-sub",
-        "keep-sub: Nat -> Nat -> Nat\n\
-         keep-sub 0 b = 0\n\
-         keep-sub a b = a\n\
-         \n\
-         #[decreases(n)]\n\
-         walk: Nat -> Nat\n\
-         walk n = if 0 < n then walk (keep-sub n 1) else 0\n\
-         \n\
-         main: Int\n\
-         main = 0\n",
+        common::cinch_corpus::source("termination_regressions", "a_name_ending_in_sub_is_not_subtraction"),
         "not a decidable arithmetic expression",
     );
 }
@@ -1640,12 +1076,7 @@ fn a_mixed_sort_sum_keeps_its_non_negative_obligation() {
     // it is negative. The floor `i + j >= 0` is owed at every recursive call
     // and nothing here proves it. Taking the sort from `i` skipped it and
     // accepted `walk 0 0`, which counts `j` down forever.
-    let source = "#[decreases(i + j)]\n\
-         walk: Nat -> Int -> Int\n\
-         walk i j = if j < 1000 then walk i (j - 1) else j\n\
-         \n\
-         main: Int\n\
-         main = 0\n";
+    let source = common::cinch_corpus::source("termination_regressions", "a_mixed_sort_sum_keeps_its_non_negative_obligation");
     match crate::common::source_frontend::check_sources(source, "mixed-sort-sum.cinch") {
         Ok(()) => panic!("mixed-sort-sum: expected the module to be refused"),
         Err(e) => assert!(
@@ -1663,12 +1094,7 @@ fn a_difference_is_never_a_nat() {
     // reader drops the conversion and reads `i - 5`; taking the sort of its
     // first operand made `m` a `Nat`, which contradicted the guard `m < 0`
     // and proved `walk 0` terminating, though it never moves.
-    let source = "#[decreases(i)]\n\
-         walk: Nat -> Nat\n\
-         walk i = let m = nat-to-int i - 5 in if m < 0 then walk i else 0\n\
-         \n\
-         main: Int\n\
-         main = 0\n";
+    let source = common::cinch_corpus::source("termination_regressions", "a_difference_is_never_a_nat");
     match crate::common::source_frontend::check_sources(source, "difference-sort.cinch") {
         Ok(()) => panic!("difference-sort: expected the module to be refused"),
         Err(e) => assert!(
@@ -1685,12 +1111,7 @@ fn a_declared_result_type_outranks_the_arithmetic_sort() {
     // 1) 1` binds `k = -2^63` and loops. The arithmetic reading is the value
     // only under its range side, so the declared result type gives `k` its
     // sort.
-    let source = "#[decreases(n)]\n\
-         walk: Nat -> Nat -> Nat\n\
-         walk n m = if n <= 9223372036854775807 && m <= 9223372036854775807 then (let k = wrapping-add-i64 (nat-to-i64 n) (nat-to-i64 m) in if lt-i64 k 0 then walk n m else n) else n\n\
-         \n\
-         main: Int\n\
-         main = 0\n";
+    let source = common::cinch_corpus::source("termination_regressions", "a_declared_result_type_outranks_the_arithmetic_sort");
     match crate::common::source_frontend::check_sources(source, "declared-result-sort.cinch") {
         Ok(()) => panic!("declared-result-sort: expected the module to be refused"),
         Err(e) => assert!(
@@ -1706,11 +1127,7 @@ fn a_signed_count_difference_is_not_a_nat() {
     // `skip (bytes-new 4) 10` then sticks at `i = 10`. Read as a `Nat`, the
     // alias contradicted the guard `k < 0` and this loop needed no
     // annotation to pass.
-    let source = "skip: Bytes -> I64 -> I64\n\
-         skip b i = if lt-i64 i 100 then (let k = wrapping-sub-i64 (bytes-len-i64 b) i in if lt-i64 k 0 then skip b i else skip b (wrapping-add-i64 i 1)) else i\n\
-         \n\
-         main: Int\n\
-         main = 0\n";
+    let source = common::cinch_corpus::source("termination_regressions", "a_signed_count_difference_is_not_a_nat");
     match crate::common::source_frontend::check_sources(source, "signed-count-difference.cinch") {
         Ok(()) => panic!("signed-count-difference: expected the module to be refused"),
         Err(e) => assert!(
@@ -1729,15 +1146,7 @@ fn a_result_refinement_that_never_names_its_binder_states_nothing() {
     // `i < 5` was never checked, and reading it at the call as a fact about
     // the argument let `walk 0` climb forever under the measure `5 - i`. The
     // declaration is now refused outright, before any body is checked.
-    let source = "f: (i: Nat) -> { r: Nat | i < 5 }\n\
-         f i = 0\n\
-         \n\
-         #[decreases(5 - i)]\n\
-         walk: Nat -> Nat\n\
-         walk i = let j = f i in walk (i + 1)\n\
-         \n\
-         main: Int\n\
-         main = 0\n";
+    let source = common::cinch_corpus::source("termination_regressions", "a_result_refinement_that_never_names_its_binder_states_nothing");
     match crate::common::source_frontend::check_sources(source, "binder-free-refinement.cinch") {
         Ok(()) => panic!("binder-free-refinement: expected the module to be refused"),
         Err(e) => assert!(
@@ -1754,15 +1163,7 @@ fn a_result_refinement_binder_may_not_be_a_parameter() {
     // fallback made that same `n` the refined value. Substituting the
     // argument for both stated `i < 5` at the call, a bound the callee never
     // proved. The declaration is now refused outright.
-    let source = "f: (n: Nat) -> (m: { k: Nat | k <= n }) -> { r: Nat | n < 5 }\n\
-         f n m = 0\n\
-         \n\
-         #[decreases(5 - i)]\n\
-         walk: Nat -> Nat\n\
-         walk i = let j = f i 0 in walk (i + 1)\n\
-         \n\
-         main: Int\n\
-         main = 0\n";
+    let source = common::cinch_corpus::source("termination_regressions", "a_result_refinement_binder_may_not_be_a_parameter");
     match crate::common::source_frontend::check_sources(source, "parameter-binder-refinement.cinch") {
         Ok(()) => panic!("parameter-binder-refinement: expected the module to be refused"),
         Err(e) => assert!(
@@ -1778,15 +1179,7 @@ fn a_trusted_foreign_contract_proves_no_termination() {
     // build manifest records (`#[trust-contract]`); nothing checked `i < r`.
     // The real `labs 5` is `5`, so `walk 10 5` never moves. A totality claim
     // must not rest on such a contract, so the measure has no step.
-    let source = "#[trust-contract(\"probe\")]\n\
-         foreign import ccall \"labs\" up: (i: I64) -> [IO] { r: I64 | i < r }\n\
-         \n\
-         #[decreases(n - i)]\n\
-         walk: I64 -> I64 -> [IO] I64\n\
-         walk n i = if lt-i64 i n then (let j = up i in walk n j) else i\n\
-         \n\
-         main: Int\n\
-         main = 0\n";
+    let source = common::cinch_corpus::source("termination_regressions", "a_trusted_foreign_contract_proves_no_termination");
     match crate::common::source_frontend::check_sources(source, "trusted-foreign-contract.cinch") {
         Ok(()) => panic!("trusted-foreign-contract: expected the module to be refused"),
         Err(e) => assert!(
@@ -1806,20 +1199,7 @@ fn a_guarded_literal_arm_excludes_nothing() {
     // `f 0` never returns.
     rejects(
         "guarded-literal-arm",
-        "stop: Nat -> Bool\n\
-         stop n = False\n\
-         \n\
-         minus: Nat -> Nat -> Nat\n\
-         minus a b = if b <= a then a - b else 0\n\
-         \n\
-         #[decreases(n)]\n\
-         f: Nat -> Nat\n\
-         f n = case n of\n\
-         \x20 0 | stop n -> 0\n\
-         \x20 k -> f (minus k 1)\n\
-         \n\
-         main: Int\n\
-         main = 0\n",
+        common::cinch_corpus::source("termination_regressions", "a_guarded_literal_arm_excludes_nothing"),
         "termination proof failed",
     );
 }
@@ -1834,14 +1214,7 @@ fn a_module_s_own_nat_sub_is_no_size_change() {
     // descent and `walk 1` passed, though it never moves.
     rejects(
         "own-nat-sub-sct",
-        "nat-sub: Nat -> Nat -> Nat\n\
-         nat-sub a b = a\n\
-         \n\
-         walk: Nat -> Nat\n\
-         walk n = if 0 < n then walk (nat-sub n 1) else 0\n\
-         \n\
-         main: Int\n\
-         main = 0\n",
+        common::cinch_corpus::source("termination_regressions", "a_module_s_own_nat_sub_is_no_size_change"),
         "not proved terminating",
     );
 }
@@ -1852,14 +1225,7 @@ fn a_module_s_own_nat_div_is_no_size_change() {
     // halves `n`, but this one returns `n` unchanged.
     rejects(
         "own-nat-div-sct",
-        "nat-div: Nat -> Nat -> Nat\n\
-         nat-div a b = a\n\
-         \n\
-         walk: Nat -> Nat\n\
-         walk n = if 0 < n then walk (nat-div n 2) else 0\n\
-         \n\
-         main: Int\n\
-         main = 0\n",
+        common::cinch_corpus::source("termination_regressions", "a_module_s_own_nat_div_is_no_size_change"),
         "not proved terminating",
     );
 }
@@ -1872,15 +1238,7 @@ fn a_user_instance_s_plus_is_not_arithmetic() {
     // give `U64` one, and its `+` ignores the step. The name `+` resolves to
     // the base method, but the call dispatches through this instance, so
     // `i + 1` is no step and `walk 10 0` never moves.
-    let source = "instance Add_U64: Add U64\n\
-         \x20 (+) a b = a\n\
-         \n\
-         #[decreases(n - i)]\n\
-         walk: U64 -> U64 -> U64\n\
-         walk n i = if lt-u64 i n then walk n (i + 1) else i\n\
-         \n\
-         main: Int\n\
-         main = 0\n";
+    let source = common::cinch_corpus::source("termination_regressions", "a_user_instance_s_plus_is_not_arithmetic");
     match crate::common::source_frontend::check_sources(source, "user-add-instance.cinch") {
         Ok(()) => panic!("user-add-instance: expected the module to be refused"),
         Err(e) => assert!(
@@ -1895,14 +1253,7 @@ fn a_user_instance_s_minus_is_no_size_change() {
     // The same through the size-change fallback: with no annotation, `n - 1`
     // read as the base subtraction was a strict descent, but this `Sub U64`
     // instance returns `n`.
-    let source = "instance Sub_U64: Sub U64\n\
-         \x20 (-) a b = a\n\
-         \n\
-         walk: U64 -> U64\n\
-         walk n = if gt-u64 n 0 then walk (n - 1) else 0\n\
-         \n\
-         main: Int\n\
-         main = 0\n";
+    let source = common::cinch_corpus::source("termination_regressions", "a_user_instance_s_minus_is_no_size_change");
     match crate::common::source_frontend::check_sources(source, "user-sub-instance.cinch") {
         Ok(()) => panic!("user-sub-instance: expected the module to be refused"),
         Err(e) => assert!(
@@ -1921,12 +1272,7 @@ fn a_with_supplied_wrapping_instance_reads_as_its_intrinsic() {
     // real countdown. This is the accepted half of the dictionary-selected
     // reading; the refused half is a module's own instance
     // (`a_user_instance_s_plus_is_not_arithmetic`).
-    let source = "#[decreases(n)]\n\
-         walk: I64 -> I64\n\
-         walk n = with (sub = WrappingSubI64) in if gt-i64 n 0 then walk (n - 1) else 0\n\
-         \n\
-         main: Int\n\
-         main = 0\n";
+    let source = common::cinch_corpus::source("termination_regressions", "a_with_supplied_wrapping_instance_reads_as_its_intrinsic");
     match crate::common::source_frontend::check_sources(source, "with-supplied-wrapping.cinch") {
         Ok(()) => {}
         Err(e) => panic!("with-supplied-wrapping: expected the module to check, got: {e}"),
@@ -1940,12 +1286,7 @@ fn a_with_supplied_wrapping_instance_still_needs_its_side_condition() {
     // exactness side is unproved and the increment has no reading. A
     // dictionary-supplied instance grants the intrinsic's meaning, never a
     // reading free of the intrinsic's side conditions.
-    let source = "#[decreases(n)]\n\
-         walk: I64 -> I64\n\
-         walk n = with (sub = WrappingSubI64) in if lt-i64 n 100 then walk (n + 1) else 0\n\
-         \n\
-         main: Int\n\
-         main = 0\n";
+    let source = common::cinch_corpus::source("termination_regressions", "a_with_supplied_wrapping_instance_still_needs_its_side_condition");
     match crate::common::source_frontend::check_sources(source, "with-supplied-wrapping-refused.cinch") {
         Ok(()) => panic!("with-supplied-wrapping-refused: expected the module to be refused"),
         Err(e) => assert!(
@@ -1965,14 +1306,7 @@ fn a_rebound_measure_variable_drops_its_stale_alias_equations() {
     // `walk 20 -> walk 21 -> ...` forever.
     rejects(
         "shadow-stale-alias-equation",
-        "#[decreases(n)]\n\
-         walk: U64 -> U64\n\
-         walk n =\n\
-         \x20 let m = wrapping-add-u64 n 1 in\n\
-         \x20 if gt-u64 m 10 then (let n = wrapping-sub-u64 m 10 in walk m) else 0\n\
-         \n\
-         main: Int\n\
-         main = 0\n",
+        common::cinch_corpus::source("termination_regressions", "a_rebound_measure_variable_drops_its_stale_alias_equations"),
         "termination proof failed",
     );
 }
@@ -1985,14 +1319,7 @@ fn a_rebound_measure_variable_keeps_a_real_descent() {
     // the fix.
     accepts(
         "shadow-real-descent",
-        "#[decreases(n)]\n\
-         walk: U64 -> U64\n\
-         walk n =\n\
-         \x20 let m = n in\n\
-         \x20 if gt-u64 m 1 then (let k = wrapping-sub-u64 m 1 in walk k) else 0\n\
-         \n\
-         main: Int\n\
-         main = 0\n",
+        common::cinch_corpus::source("termination_regressions", "a_rebound_measure_variable_keeps_a_real_descent"),
     );
 }
 
@@ -2007,13 +1334,7 @@ fn a_top_level_lambda_value_reads_the_lambdas_parameters() {
     // real call cycle it is and refused for the actual reason.
     rejects(
         "top-lambda-mutual-descent",
-        "va: Int -> Int\n\
-         va = \\n -> if n == 0 then 0 else vb n\n\
-         vb: Int -> Int\n\
-         vb = \\n -> if n == 0 then 1 else va n\n\
-         \n\
-         main: Int\n\
-         main = if va 4 == 0 then 0 else 1\n",
+        common::cinch_corpus::source("termination_regressions", "a_top_level_lambda_value_reads_the_lambdas_parameters"),
         "mutually recursive definitions",
     );
 }
@@ -2024,11 +1345,7 @@ fn a_top_level_lambda_value_that_descends_nowhere_is_refused() {
     // parameter is the definition's, so the self-loop is read and refused.
     rejects(
         "top-lambda-single-loop",
-        "va: Int -> Int\n\
-         va = \\n -> if n == 0 then 0 else va n\n\
-         \n\
-         main: Int\n\
-         main = 0\n",
+        common::cinch_corpus::source("termination_regressions", "a_top_level_lambda_value_that_descends_nowhere_is_refused"),
         "not proved terminating",
     );
 }
@@ -2039,11 +1356,7 @@ fn a_top_level_lambda_value_that_does_not_descend_is_refused() {
     // proof: this loop applies its own parameter unchanged at the same size.
     rejects(
         "top-lambda-self-loop",
-        "va: Nat -> Int\n\
-         va = \\n -> va n\n\
-         \n\
-         main: Int\n\
-         main = va 0\n",
+        common::cinch_corpus::source("termination_regressions", "a_top_level_lambda_value_that_does_not_descend_is_refused"),
         "not proved terminating",
     );
 }
@@ -2057,11 +1370,7 @@ fn a_partial_application_of_a_top_level_lambda_value_is_refused() {
     // one-parameter call, so the refusal here is the type, not the arity.
     rejects(
         "top-lambda-partial-application",
-        "va: Nat -> Nat -> Int\n\
-         va = \\n m -> va n\n\
-         \n\
-         main: Int\n\
-         main = va 1 2\n",
+        common::cinch_corpus::source("termination_regressions", "a_partial_application_of_a_top_level_lambda_value_is_refused"),
         "type mismatch",
     );
 }
@@ -2075,11 +1384,7 @@ fn an_eager_self_referencing_value_is_named_as_an_eager_cycle() {
     // reporting a termination failure of a `spec`/`proof` definition.
     rejects(
         "eager-value-self",
-        "a: Nat\n\
-         a = a + 1\n\
-         \n\
-         main: Int\n\
-         main = 0\n",
+        common::cinch_corpus::source("termination_regressions", "an_eager_self_referencing_value_is_named_as_an_eager_cycle"),
         "is part of an eager reference cycle",
     );
 }
@@ -2091,11 +1396,7 @@ fn a_runtime_spin_does_not_claim_to_be_a_spec_definition() {
     // definition, which it is not.
     rejects(
         "runtime-spin-wording",
-        "spin: Nat -> Int\n\
-         spin n = spin n\n\
-         \n\
-         main: Int\n\
-         main = spin 0\n",
+        common::cinch_corpus::source("termination_regressions", "a_runtime_spin_does_not_claim_to_be_a_spec_definition"),
         "is not proved terminating",
     );
 }
@@ -2103,11 +1404,7 @@ fn a_runtime_spin_does_not_claim_to_be_a_spec_definition() {
 #[test]
 fn a_runtime_spin_is_never_described_as_a_spec() {
     // The same refusal must not mention the logical fragment's wording.
-    let source = "spin: Nat -> Int\n\
-         spin n = spin n\n\
-         \n\
-         main: Int\n\
-         main = spin 0\n";
+    let source = common::cinch_corpus::source("termination_regressions", "a_runtime_spin_is_never_described_as_a_spec");
     match check("runtime-spin-wording-absent", source) {
         Ok(()) => panic!("runtime-spin-wording-absent: expected the module to be refused"),
         Err(error) => assert!(
@@ -2122,11 +1419,7 @@ fn a_spec_still_says_it_is_a_spec_definition() {
     // The logical wording stays where it belongs.
     rejects(
         "spec-wording",
-        "spec s: Nat -> Int\n\
-         s n = s n\n\
-         \n\
-         main: Int\n\
-         main = 0\n",
+        common::cinch_corpus::source("termination_regressions", "a_spec_still_says_it_is_a_spec_definition"),
         "is a `spec`/`proof` definition and must terminate",
     );
 }
@@ -2140,17 +1433,7 @@ fn a_recursive_value_passed_as_an_argument_is_a_cycle() {
     // still reaches the definition, so the cycle must be refused.
     rejects(
         "non-call-peer-reference",
-        "apply: (Nat -> Int) -> Nat -> Int\n\
-         apply f x = f x\n\
-         \n\
-         fa: Nat -> Int\n\
-         fa n = apply fb n\n\
-         \n\
-         fb: Nat -> Int\n\
-         fb n = fa n\n\
-         \n\
-         main: Int\n\
-         main = fa 3\n",
+        common::cinch_corpus::source("termination_regressions", "a_recursive_value_passed_as_an_argument_is_a_cycle"),
         "not proved terminating",
     );
 }
@@ -2161,16 +1444,7 @@ fn a_recursive_value_aliased_by_a_let_is_a_cycle() {
     // back. The alias must not hide the cycle.
     rejects(
         "let-alias-peer-reference",
-        "vb: Nat -> Int\n\
-         vb n = vb n\n\
-         \n\
-         use: Nat -> Int\n\
-         use n =\n\
-         \x20 let g = vb in\n\
-         \x20 g n\n\
-         \n\
-         main: Int\n\
-         main = use 0\n",
+        common::cinch_corpus::source("termination_regressions", "a_recursive_value_aliased_by_a_let_is_a_cycle"),
         "not proved terminating",
     );
 }
@@ -2181,14 +1455,7 @@ fn a_recursive_value_stored_in_a_tuple_field_is_a_cycle() {
     // still a cycle.
     rejects(
         "tuple-field-peer-reference",
-        "pair: (Nat -> Int, Nat)\n\
-         pair = (\\n -> fst pair n, 0)\n\
-         \n\
-         fst: (Nat -> Int, Nat) -> (Nat -> Int)\n\
-         fst p = case p of (f, _) -> f\n\
-         \n\
-         main: Int\n\
-         main = 0\n",
+        common::cinch_corpus::source("termination_regressions", "a_recursive_value_stored_in_a_tuple_field_is_a_cycle"),
         "not proved terminating",
     );
 }
@@ -2202,17 +1469,7 @@ fn a_user_classes_map_is_not_a_structural_combinator() {
     // gets smaller and must be refused.
     rejects(
         "user-class-map-not-structural",
-        "signature Mapper c\n\
-         \x20 map: (c -> Int) -> c -> Int\n\
-         \n\
-         instance Mapper_Nat: Mapper Nat\n\
-         \x20 map g x = g (x + 1)\n\
-         \n\
-         spec s: Nat -> Int\n\
-         s n = map s n\n\
-         \n\
-         main: Int\n\
-         main = 0\n",
+        common::cinch_corpus::source("termination_regressions", "a_user_classes_map_is_not_a_structural_combinator"),
         "is a `spec`/`proof` definition and must terminate",
     );
 }
@@ -2223,17 +1480,7 @@ fn a_user_classes_map_that_descends_nothing_is_refused_for_a_runtime_definition_
     // refused, and named as a runtime definition.
     rejects(
         "user-class-map-runtime",
-        "signature Mapper c\n\
-         \x20 map: (c -> Int) -> c -> Int\n\
-         \n\
-         instance Mapper_Nat: Mapper Nat\n\
-         \x20 map g x = g (x + 1)\n\
-         \n\
-         f: Nat -> Int\n\
-         f n = map f n\n\
-         \n\
-         main: Int\n\
-         main = 0\n",
+        common::cinch_corpus::source("termination_regressions", "a_user_classes_map_that_descends_nothing_is_refused_for_a_runtime_definition_too"),
         "not proved terminating",
     );
 }
@@ -2246,10 +1493,7 @@ fn a_local_letrec_self_loop_is_refused() {
     // invisible to the reader, which only walked the definition's body.
     rejects(
         "local-letrec-self-loop",
-        "main: Int\n\
-         main =\n\
-         \x20 letrec go: Nat -> Int; go = \\k -> go (k + 1) in\n\
-         \x20 go 0\n",
+        common::cinch_corpus::source("termination_regressions", "a_local_letrec_self_loop_is_refused"),
         "not proved terminating",
     );
 }
@@ -2261,11 +1505,7 @@ fn a_local_letrec_self_loop_inside_a_spec_is_refused() {
     // checked there too.
     rejects(
         "local-letrec-spec-loop",
-        "spec s: Nat -> Int\n\
-         s n = letrec go: Nat -> Int; go = \\k -> go k in go n\n\
-         \n\
-         main: Int\n\
-         main = 0\n",
+        common::cinch_corpus::source("termination_regressions", "a_local_letrec_self_loop_inside_a_spec_is_refused"),
         "not proved terminating",
     );
 }
@@ -2275,14 +1515,7 @@ fn a_local_letrec_member_descending_structurally_is_admitted() {
     // The positive half: a group member that really descends stays admitted.
     accepts(
         "local-letrec-structural",
-        "data Peano\n\
-         \x20 | Pz\n\
-         \x20 | Ps Peano\n\
-         \n\
-         main: Int\n\
-         main =\n\
-         \x20 letrec down: Peano -> Int; down = \\p -> case p of Pz -> 0; Ps q -> down q in\n\
-         \x20 down Pz\n",
+        common::cinch_corpus::source("termination_regressions", "a_local_letrec_member_descending_structurally_is_admitted"),
     );
 }
 
@@ -2294,11 +1527,7 @@ fn a_local_letrec_member_reaching_the_enclosing_definition_is_refused() {
     // and descends nowhere.
     rejects(
         "local-letrec-into-enclosing",
-        "va: Nat -> Int\n\
-         va = \\n -> letrec go: Nat -> Int; go = \\k -> va k in go n\n\
-         \n\
-         main: Int\n\
-         main = va 0\n",
+        common::cinch_corpus::source("termination_regressions", "a_local_letrec_member_reaching_the_enclosing_definition_is_refused"),
         "not proved terminating",
     );
 }
@@ -2310,11 +1539,7 @@ fn a_local_letrec_member_that_only_passes_the_value_is_still_checked() {
     // reference is not one.
     accepts(
         "local-letrec-stored-reference",
-        "va: Nat -> Int\n\
-         va = \\n -> letrec go: Nat -> Int -> Int; go = \\k m -> m in go n 0\n\
-         \n\
-         main: Int\n\
-         main = va 0\n",
+        common::cinch_corpus::source("termination_regressions", "a_local_letrec_member_that_only_passes_the_value_is_still_checked"),
     );
 }
 
@@ -2327,20 +1552,7 @@ fn a_call_back_through_a_user_instance_is_a_cycle() {
     // instance's unit, so the back edge through it closes a real cycle.
     rejects(
         "instance-method-back-edge",
-        "signature Run a\n\
-         \x20 run: a -> Nat -> Int\n\
-         \n\
-         data T\n\
-         \x20 | T0: T\n\
-         \n\
-         instance Run_T: Run T\n\
-         \x20 run t n = helper t n\n\
-         \n\
-         helper: T -> Nat -> Int\n\
-         helper t n = run t n\n\
-         \n\
-         main: Int\n\
-         main = helper T0 3\n",
+        common::cinch_corpus::source("termination_regressions", "a_call_back_through_a_user_instance_is_a_cycle"),
         "not proved terminating",
     );
 }
@@ -2352,18 +1564,7 @@ fn a_method_call_that_descends_is_still_admitted() {
     // read, and it descends.
     accepts(
         "instance-method-descends",
-        "data Peano\n\
-         \x20 | Pz\n\
-         \x20 | Ps Peano\n\
-         \n\
-         signature Down a\n\
-         \x20 down: a -> Int\n\
-         \n\
-         instance Down_Peano: Down Peano\n\
-         \x20 down p = case p of Pz -> 0; Ps q -> down q\n\
-         \n\
-         main: Int\n\
-         main = 0\n",
+        common::cinch_corpus::source("termination_regressions", "a_method_call_that_descends_is_still_admitted"),
     );
 }
 
@@ -2378,14 +1579,7 @@ fn a_method_call_whose_instance_is_only_known_at_solve_time_is_a_cycle() {
     // uses, or the cycle is cut and the program is accepted.
     rejects(
         "dispatch-solve-time-key",
-        "signature Run a\n\
-         \x20 run: a -> Nat -> Int\n\
-         instance Run_Int: Run Int\n\
-         \x20 run x n = helper n\n\
-         helper: Nat -> Int\n\
-         helper n = run 0 n\n\
-         main: Int\n\
-         main = helper 3\n",
+        common::cinch_corpus::source("termination_regressions", "a_method_call_whose_instance_is_only_known_at_solve_time_is_a_cycle"),
         "not proved terminating",
     );
 }
@@ -2399,18 +1593,7 @@ fn a_method_value_passed_as_an_argument_is_a_cycle() {
     // the method can apply it, and the cycle through `helper` must be refused.
     rejects(
         "dispatch-method-value",
-        "signature Run a\n\
-         \x20 run: a -> Nat -> Int\n\
-         data T\n\
-         \x20 | T0: T\n\
-         instance Run_T: Run T\n\
-         \x20 run t n = helper t n\n\
-         apply: (T -> Nat -> Int) -> T -> Nat -> Int\n\
-         apply f t n = f t n\n\
-         helper: T -> Nat -> Int\n\
-         helper t n = apply run t n\n\
-         main: Int\n\
-         main = helper T0 3\n",
+        common::cinch_corpus::source("termination_regressions", "a_method_value_passed_as_an_argument_is_a_cycle"),
         "not proved terminating",
     );
 }
@@ -2423,14 +1606,7 @@ fn a_local_letrec_sibling_cycle_is_refused() {
     // definition, so only the group's own nodes carry the cycle.
     rejects(
         "letrec-sibling-cycle",
-        "main: Int\n\
-         main =\n\
-         \x20 letrec\n\
-         \x20   ping: Nat -> Int\n\
-         \x20   pong: Nat -> Int\n\
-         \x20   ping = \\k -> pong k\n\
-         \x20   pong = \\k -> ping k\n\
-         \x20 in ping 0\n",
+        common::cinch_corpus::source("termination_regressions", "a_local_letrec_sibling_cycle_is_refused"),
         "not proved terminating",
     );
 }
@@ -2441,12 +1617,7 @@ fn a_local_letrec_member_passed_as_a_value_is_a_cycle() {
     // site, so the reference must still record an edge.
     rejects(
         "letrec-member-value",
-        "apply: (Nat -> Int) -> Nat -> Int\n\
-         apply f x = f x\n\
-         va: Nat -> Int\n\
-         va = \\n -> letrec go: Nat -> Int; go = \\k -> va k in apply go n\n\
-         main: Int\n\
-         main = va 0\n",
+        common::cinch_corpus::source("termination_regressions", "a_local_letrec_member_passed_as_a_value_is_a_cycle"),
         "not proved terminating",
     );
 }
@@ -2458,17 +1629,7 @@ fn a_local_letrec_member_that_captures_is_still_admitted() {
     // and the structural descent is read: the loop is total.
     accepts(
         "letrec-capture-admitted",
-        "data Peano\n\
-         \x20 | Pz\n\
-         \x20 | Ps Peano\n\
-         \n\
-         va: Int -> Peano -> Int\n\
-         va n p =\n\
-         \x20 letrec go: Peano -> Int; go = \\q -> case q of Pz -> n; Ps r -> go r in\n\
-         \x20 go p\n\
-         \n\
-         main: Int\n\
-         main = 0\n",
+        common::cinch_corpus::source("termination_regressions", "a_local_letrec_member_that_captures_is_still_admitted"),
     );
 }
 
@@ -2481,16 +1642,7 @@ fn a_method_call_through_a_propagated_dictionary_is_a_cycle() {
     // the instance's method, so the back edge is a cycle.
     rejects(
         "dispatch-propagated-dictionary",
-        "signature Run a\n\
-         \x20 run: a -> Nat -> Int\n\
-         data T\n\
-         \x20 | T0: T\n\
-         instance Run_T: Run T\n\
-         \x20 run t n = poly t n\n\
-         poly: Run a => a -> Nat -> Int\n\
-         poly x n = run x n\n\
-         main: Int\n\
-         main = 0\n",
+        common::cinch_corpus::source("termination_regressions", "a_method_call_through_a_propagated_dictionary_is_a_cycle"),
         "not proved terminating",
     );
 }
@@ -2685,31 +1837,24 @@ fn foldr_and_foldl_with_excess_cps_arguments_do_not_drop_callback_loops() {
     .expect("write manifest with data/list");
     std::fs::write(
         base_dir.join("data/list.cinch"),
-        "export List, Nil, Cons, foldr, foldl\n\
-         data List a | Nil | Cons a (List a)\n\
-         foldr: (a -> b -> b) -> b -> List a -> b\n\
-         foldr f z xs = case xs of Nil -> z; Cons x rest -> f x (foldr f z rest)\n\
-         foldl: (b -> a -> b) -> b -> List a -> b\n\
-         foldl f z xs = case xs of Nil -> z; Cons x rest -> foldl f (f z x) rest\n",
+        common::cinch_corpus::source("termination_regressions", "foldr_and_foldl_with_excess_cps_arguments_do_not_drop_callback_loops"),
     )
     .expect("write data/list");
 
     for (tag, body) in [
         (
             "foldr-cps-loop",
-            "bad: List Nat -> Nat -> Int\n\
-             bad xs k = foldr (\\x rec acc -> bad xs (acc + 1)) (\\acc -> acc) xs k\n",
+            common::cinch_corpus::source("termination_regressions", "foldr_and_foldl_with_excess_cps_arguments_do_not_drop_callback_loops_2"),
         ),
         (
             "foldl-cps-loop",
-            "bad: List Nat -> Nat -> Int\n\
-             bad xs k = foldl (\\rec x acc -> bad xs (acc + 1)) (\\acc -> acc) xs k\n",
+            common::cinch_corpus::source("termination_regressions", "foldr_and_foldl_with_excess_cps_arguments_do_not_drop_callback_loops_3"),
         ),
     ] {
         let entry = dir.join(format!("{tag}.cinch"));
         std::fs::write(
             &entry,
-            format!("import data/list (List, Nil, Cons, foldr, foldl)\n{body}main: Int\nmain = 0\n"),
+            common::cinch_corpus::fill(common::cinch_corpus::source("termination_regressions", "foldr_and_foldl_with_excess_cps_arguments_do_not_drop_callback_loops_4"), &[("body", &(body).to_string())]),
         )
         .expect("write entry");
         let out = Command::new(env!("CARGO_BIN_EXE_cinch"))
@@ -2733,45 +1878,32 @@ fn non_is_fun_letrec_value_knot_and_escaped_closure_loops_are_refused() {
     for (tag, source, needle) in [
         (
             "letrec-box-lam-loop",
-            "main: Int\n\
-             main = letrec f: Nat -> Int; f = let x = 0 in \\n -> f n in f 1\n",
+            common::cinch_corpus::source("termination_regressions", "non_is_fun_letrec_value_knot_and_escaped_closure_loops_are_refused"),
             "not proved terminating",
         ),
         (
             "letrec-box-tuple-loop",
-            "main: Int\n\
-             main = letrec r: (Int, Unit -> Int); r = (0, \\() -> case r of (_, f) -> f ()) in case r of (_, f) -> f ()\n",
+            common::cinch_corpus::source("termination_regressions", "non_is_fun_letrec_value_knot_and_escaped_closure_loops_are_refused_2"),
             "not proved terminating",
         ),
         (
             "letrec-box-ctor-case-loop",
-            "main: Int\n\
-             main = letrec f: Nat -> Int; f = let x = 0 in \\n -> case (0, f) of (_, g) -> g n in f 1\n",
+            common::cinch_corpus::source("termination_regressions", "non_is_fun_letrec_value_knot_and_escaped_closure_loops_are_refused_3"),
             "not proved terminating",
         ),
         (
             "letrec-mkclos-alias-escape",
-            "foo: Nat -> Int\n\
-             foo n = letrec g: Nat -> Int; g x = g x in let h = g in h n\n\
-             main: Int\n\
-             main = 0\n",
+            common::cinch_corpus::source("termination_regressions", "non_is_fun_letrec_value_knot_and_escaped_closure_loops_are_refused_4"),
             "not proved terminating",
         ),
         (
             "decreases-with-local-letrec-loop",
-            "#[decreases(n)]\n\
-             foo: Nat -> Nat\n\
-             foo n = letrec go: Nat -> Nat; go k = go k in if 0 < n then foo (n - 1) else go n\n\
-             main: Int\n\
-             main = 0\n",
+            common::cinch_corpus::source("termination_regressions", "non_is_fun_letrec_value_knot_and_escaped_closure_loops_are_refused_5"),
             "not proved terminating",
         ),
         (
             "logical-lambda-value-loop",
-            "spec va: Nat -> Int\n\
-             va = \\n -> va (n + 1)\n\
-             main: Int\n\
-             main = 0\n",
+            common::cinch_corpus::source("termination_regressions", "non_is_fun_letrec_value_knot_and_escaped_closure_loops_are_refused_6"),
             "is a `spec`/`proof` definition and must terminate",
         ),
     ] {
@@ -2792,20 +1924,12 @@ fn over_applied_calls_do_not_strip_leading_arguments_into_descent() {
     for (tag, source, needle) in [
         (
             "over-applied-unit-runtime",
-            "data Peano | Pz | Ps Peano\n\
-             loop-fn: Unit -> Peano -> (Peano -> Int)\n\
-             loop-fn _ p = \\k -> case p of Pz -> 0; Ps q -> loop-fn () (Ps p) q\n\
-             main: Int\n\
-             main = loop-fn () (Ps Pz) Pz\n",
+            common::cinch_corpus::source("termination_regressions", "over_applied_calls_do_not_strip_leading_arguments_into_descent"),
             "not proved terminating",
         ),
         (
             "over-applied-unit-spec",
-            "data Peano | Pz | Ps Peano\n\
-             spec loop-spec: Unit -> Peano -> (Peano -> Int)\n\
-             loop-spec _ p = \\k -> case p of Pz -> 0; Ps q -> loop-spec () (Ps p) q\n\
-             main: Int\n\
-             main = 0\n",
+            common::cinch_corpus::source("termination_regressions", "over_applied_calls_do_not_strip_leading_arguments_into_descent_2"),
             "is a `spec`/`proof` definition and must terminate",
         ),
         (
@@ -2829,21 +1953,13 @@ fn over_applied_calls_do_not_strip_leading_arguments_into_descent() {
     .expect("write manifest with data/list");
     std::fs::write(
         base_dir.join("data/list.cinch"),
-        "export List, Nil, Cons, map\n\
-         data List a | Nil | Cons a (List a)\n\
-         map: (a -> b) -> List a -> List b\n\
-         map f xs = case xs of Nil -> Nil; Cons x rest -> Cons (f x) (map f rest)\n",
+        common::cinch_corpus::source("termination_regressions", "over_applied_calls_do_not_strip_leading_arguments_into_descent_3"),
     )
     .expect("write data/list");
     let entry = dir.join("Main.cinch");
     std::fs::write(
         &entry,
-        "import data/list (List, Nil, Cons, map)\n\
-         data Tree | Leaf | Node (List Tree)\n\
-         bad: Unit -> Tree -> (Tree -> Int)\n\
-         bad _ t = \\k -> case t of Leaf -> 0; Node ts -> case map (bad () (Node ts)) ts of _ -> 0\n\
-         main: Int\n\
-         main = 0\n",
+        common::cinch_corpus::source("termination_regressions", "over_applied_calls_do_not_strip_leading_arguments_into_descent_4"),
     )
     .expect("write entry");
     let out = Command::new(env!("CARGO_BIN_EXE_cinch"))
@@ -2941,12 +2057,7 @@ fn mixed_letrec_value_knot_lambda_return_taint_and_memo_knot_are_refused() {
     let entry = dir.join("Main.cinch");
     std::fs::write(
         &entry,
-        "loop: forall r. [Eval r] Int\n\
-         loop =\n\
-           letrec ~ x: Unit -> [Eval r] Int; ~ x = \\() -> (demand x) ()\n\
-           in (demand x) ()\n\
-         main: Int\n\
-         main = 0\n",
+        common::cinch_corpus::source("termination_regressions", "mixed_letrec_value_knot_lambda_return_taint_and_memo_knot_are_refused_3"),
     )
     .expect("write memo knot");
     let out = Command::new(env!("CARGO_BIN_EXE_cinch"))

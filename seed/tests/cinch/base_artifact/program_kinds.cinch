@@ -1,0 +1,25 @@
+import data/list
+import text/show
+
+data Op
+  | Inc: Int -> Op
+  | Dbl
+
+run: Op -> Int -> Int
+run op x = case op of
+  Inc n -> x + n
+  Dbl -> x * 2
+
+pipeline: List (Int -> Int)
+pipeline = [\x -> x + 1, \x -> x * 3, run (Inc 4), run Dbl]
+
+apply-all: List (Int -> Int) -> Int -> Int
+apply-all fs x = foldr (\f acc -> f acc) x fs
+
+total: List Int -> Int
+total xs = foldr (\a acc -> a + acc) 0 (map (\v -> v * 2) xs)
+
+main: Int
+main =
+  let s = show (length (reverse ([1, 2, 3]: List Int))) in
+  if s == "3" && ([1, 2]: List Int) == [1, 2] then apply-all pipeline 1 + total [1, 2, 3] - 12 else 1

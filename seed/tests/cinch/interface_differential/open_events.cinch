@@ -1,0 +1,13 @@
+open data Event (scope = world) | Click Int
+extend Event | Close
+open data Status (scope = package) | Ready
+extend Status | Done
+
+export Event, Click, Close, Status, Ready, Done, observe, make-click
+make-click: Int -> Event
+make-click n = Click n
+observe: Event -> Int
+observe e = case e of
+  Click n -> n
+  Close -> 3
+  _ -> 7

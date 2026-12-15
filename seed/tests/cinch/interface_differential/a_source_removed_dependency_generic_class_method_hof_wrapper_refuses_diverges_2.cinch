@@ -1,0 +1,13 @@
+import text/util (Runner, run-item, generic-wrapper)
+
+data Bad | Bad0: Bad
+
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+instance Runner_Bad: Runner Bad
+  run-item _ g = let _ = g () in 0
+
+main: [IO r] Int
+main = with-background (let _ = generic-wrapper Bad0 (\() -> spin ()) in ()) 0

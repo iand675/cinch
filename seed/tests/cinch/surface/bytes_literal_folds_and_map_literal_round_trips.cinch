@@ -1,0 +1,9 @@
+buf: Bytes
+buf = [1, 2, 3]
+m: Map Nat Nat
+m = {1 => 10, 2 => 20}
+main: Int
+main = case map-lookup 2 m of
+  None -> 1
+  Some v -> if v == 20 && bytes-len buf == 3 then 0 else 2
+-- expect: run 0

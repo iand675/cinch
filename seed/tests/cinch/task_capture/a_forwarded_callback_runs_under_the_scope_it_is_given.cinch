@@ -1,0 +1,7 @@
+#[diverges]
+work: forall r g. Ref g Nat -> [Async r, IO r, Cancel r] Result Int Nat
+work b = withScope $ \s -> do
+  h <- fork s (Ok (copyOut b))
+  joinAllOrCancel s h
+main: Int
+main = 0

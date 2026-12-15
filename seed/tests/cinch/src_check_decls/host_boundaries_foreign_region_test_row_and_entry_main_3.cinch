@@ -1,0 +1,5 @@
+export main
+use-rt: Runtime r => [IO r] Int
+use-rt = 1
+main: [IO r] Int
+main = force use-rt

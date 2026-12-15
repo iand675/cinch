@@ -1,0 +1,197 @@
+-- | Connection pooling, eviction, stats, SqlErrBadConn retry, and SqlErrSkip fallback tests.
+import algebra/semigroup
+import data/bool
+import data/list
+import data/machine
+import data/nat
+import data/option hiding (or-else)
+import data/result
+import data/sql
+import data/string
+import effect/sql
+import effect/stm
+import relation/eq
+
+-- | Return the 1-based index of the first failing check, or 200 when all pass.
+checks: List Bool -> Int -> Int
+checks xs i = case xs of
+  Nil -> 200
+  Cons ok rest -> if ok then checks rest (i + 1) else i
+
+-- | Check that a Result is Ok and equal to the expected value.
+res-ok: forall e a. (eq: Eq a) => Result e a -> a -> Bool
+res-ok r expected = case r of
+  Ok v -> v == expected
+  Err _ -> False
+
+-- | Check that a Result is Err and equal to the expected error.
+res-err: forall e a. (eq: Eq e) => Result e a -> e -> Bool
+res-err r expected = case r of
+  Err e -> e == expected
+  Ok _ -> False
+
+-- | Check that a Result Unit succeeded.
+res-ok-unit: forall e. Result e Unit -> Bool
+res-ok-unit r = case r of
+  Ok _ -> True
+  Err _ -> False
+
+-- | Wrap a driver so the first `fail-count` exec/query/ping/begin calls fail with `SqlErrBadConn`.
+bad-conn-driver: forall (r: Region). SqlDriver r -> TVar Nat -> SqlDriver r
+bad-conn-driver inner remaining =
+  sql-driver (\dsn ->
+    case driver-open inner dsn of
+      Err e -> Err e
+      Ok conn ->
+        let consume-fail = (\() ->
+          atomically (stm-bind (tvar-read remaining) (\n ->
+            if n == 0 then stm-pure False
+            else stm-then (tvar-write remaining (n - 1)) (stm-pure True)))) in
+        Ok (sql-driver-conn
+          (\() -> if consume-fail () then Err SqlErrBadConn else driver-conn-ping conn)
+          (\q args -> if consume-fail () then Err SqlErrBadConn else driver-conn-exec conn q args)
+          (\q args -> if consume-fail () then Err SqlErrBadConn else driver-conn-query conn q args)
+          (\q -> driver-conn-prepare conn q)
+          (\opts -> if consume-fail () then Err SqlErrBadConn else driver-conn-begin conn opts)
+          (\() -> driver-conn-close conn)))
+
+-- | Wrap a driver so direct exec/query return `SqlErrSkip`, forcing prepare+stmt fallback.
+skip-fastpath-driver: forall (r: Region). SqlDriver r -> TVar Nat -> SqlDriver r
+skip-fastpath-driver inner prepare-hits =
+  sql-driver (\dsn ->
+    case driver-open inner dsn of
+      Err e -> Err e
+      Ok conn ->
+        Ok (sql-driver-conn
+          (\() -> driver-conn-ping conn)
+          (\_ _ -> Err SqlErrSkip)
+          (\_ _ -> Err SqlErrSkip)
+          (\q -> case atomically (tvar-modify prepare-hits (\n -> n + 1)) of
+            _ -> driver-conn-prepare conn q)
+          (\opts -> driver-conn-begin conn opts)
+          (\() -> driver-conn-close conn)))
+
+-- | Test pool laziness, reuse, eviction, limits, and close semantics.
+#[diverges]
+test-pool-lifecycle: forall r. [IO r, STM] List Bool
+test-pool-lifecycle =
+  let store = sql-memory-store-new () in
+  let drv = sql-memory-driver store in
+  case sql-open drv "memory://pool" of
+    Err _ -> [False]
+    Ok db ->
+      -- 1. Lazy open: 0 connections opened initially.
+      let s0 = sql-db-stats db in
+      let ok-lazy = sql-memory-store-open-count store == 0 && stats-open-connections s0 == 0 && stats-idle s0 == 0 in
+      -- 2. Reuse: 4 sequential operations reuse 1 single connection.
+      let _1 = sql-db-exec db "CREATE TABLE t (k)" [] in
+      let _2 = sql-db-exec db "INSERT INTO t VALUES (?)" [sql-arg (SqlInt 1)] in
+      let _3 = sql-db-exec db "INSERT INTO t VALUES (?)" [sql-arg (SqlInt 2)] in
+      let _4 = sql-db-ping db in
+      let s1 = sql-db-stats db in
+      let ok-reuse = sql-memory-store-open-count store == 1 && stats-open-connections s1 == 1 && stats-in-use s1 == 0 && stats-idle s1 == 1 in
+      -- 3. Two simultaneous open cursors open a 2nd connection; closing both retains 2 idle (default max-idle = 2).
+      let ok-two = (case (sql-db-query db "SELECT * FROM t" [], sql-db-query db "SELECT * FROM t" []) of
+        (Ok r1, Ok r2) ->
+          let s-mid = sql-db-stats db in
+          let mid-ok = stats-open-connections s-mid == 2 && stats-in-use s-mid == 2 && stats-idle s-mid == 0 in
+          let _c1 = sql-rows-close r1 in
+          let _c2 = sql-rows-close r2 in
+          let s-after = sql-db-stats db in
+          mid-ok && stats-open-connections s-after == 2 && stats-in-use s-after == 0 && stats-idle s-after == 2 && sql-memory-store-open-count store == 2
+        _ -> False) in
+      -- 4. Shrinking max-idle to 1 immediately evicts 1 idle connection and bumps max-idle-closed.
+      let _ev = sql-db-set-max-idle-conns db 1 in
+      let s2 = sql-db-stats db in
+      let ok-evict = stats-open-connections s2 == 1 && stats-idle s2 == 1 && stats-max-idle-closed s2 == 1 && sql-memory-store-close-count store == 1 in
+      -- 5. Opening 2 cursors with max-idle = 1 evicts the 2nd on release.
+      let ok-release-evict = (case (sql-db-query db "SELECT * FROM t" [], sql-db-query db "SELECT * FROM t" []) of
+        (Ok r1, Ok r2) ->
+          let _c1 = sql-rows-close r1 in
+          let _c2 = sql-rows-close r2 in
+          let s3 = sql-db-stats db in
+          stats-open-connections s3 == 1 && stats-idle s3 == 1 && stats-max-idle-closed s3 == 2 && sql-memory-store-close-count store == 2
+        _ -> False) in
+      -- 6. Setting max-open = 1 after max-idle = 5 clamps max-idle to 1; setting max-idle = 0 evicts all idle.
+      let _m1 = sql-db-set-max-idle-conns db 5 in
+      let _m2 = sql-db-set-max-open-conns db 1 in
+      let s-clamped = sql-db-stats db in
+      let ok-clamp = stats-max-open-connections s-clamped == 1 && stats-idle s-clamped == 1 in
+      let _m3 = sql-db-set-max-idle-conns db 0 in
+      let s-zero-idle = sql-db-stats db in
+      let ok-zero-idle = stats-open-connections s-zero-idle == 0 && stats-idle s-zero-idle == 0 && sql-memory-store-close-count store == 3 in
+      -- 7. Restore idle=2, run query, then sql-db-close closes idle conns and rejects future ops.
+      let _m4 = sql-db-set-max-open-conns db 0 in
+      let _m5 = sql-db-set-max-idle-conns db 2 in
+      let _p = sql-db-ping db in
+      let c1 = sql-db-close db in
+      let c2 = sql-db-close db in
+      let s-closed = sql-db-stats db in
+      let all-closed = res-ok-unit c1 && res-ok-unit c2 && stats-open-connections s-closed == 0 && stats-idle s-closed == 0 && sql-memory-store-open-count store == sql-memory-store-close-count store in
+      let rejected = (res-err (sql-db-ping db) SqlErrPoolClosed &&
+        res-err (sql-db-exec db "SELECT * FROM t" []) SqlErrPoolClosed &&
+        res-err (sql-db-query-row db "SELECT * FROM t" []) SqlErrPoolClosed &&
+        (case sql-db-prepare db "SELECT * FROM t" of Err SqlErrPoolClosed -> True; _ -> False) &&
+        (case sql-db-begin db of Err SqlErrPoolClosed -> True; _ -> False)) in
+      [ok-lazy, ok-reuse, ok-two, ok-evict, ok-release-evict, ok-clamp, ok-zero-idle, all-closed, rejected]
+
+-- | Test automatic retry on SqlErrBadConn, exhaustion after 2 retries, SqlErrSkip fallback, and driver errors.
+#[diverges]
+test-retries-and-errors: forall r. [IO r, STM] List Bool
+test-retries-and-errors =
+  let store = sql-memory-store-new () in
+  let base = sql-memory-driver store in
+  let fails = tvar-new-io (2: Nat) in
+  let flaky = bad-conn-driver base fails in
+  let ok-retry-succeeds = (case sql-open flaky "memory://retry" of
+    Err _ -> False
+    Ok db ->
+      -- 2 failures then 3rd attempt succeeds (initial + 2 fresh retries).
+      let r-ping = sql-db-ping db in
+      let rem0 = tvar-read-io fails == 0 in
+      -- Driver opened 3 conns (2 bad closed + 1 good kept idle).
+      let open-ok = sql-memory-store-open-count store == 3 && sql-memory-store-close-count store == 2 in
+      -- Now inject 3 failures: exceeds 2 retries and returns SqlErrBadConn.
+      let _set3 = atomically (tvar-write fails 3) in
+      let r-fail = sql-db-ping db in
+      let clean-after = stats-in-use (sql-db-stats db) == 0 && stats-idle (sql-db-stats db) == 0 in
+      let _cl = sql-db-close db in
+      res-ok-unit r-ping && rem0 && open-ok && res-err r-fail SqlErrBadConn && clean-after) in
+  -- SqlErrSkip fallback to prepare + stmt-exec / stmt-query.
+  let prep-hits = tvar-new-io (0: Nat) in
+  let skip-drv = skip-fastpath-driver (sql-memory-driver-new ()) prep-hits in
+  let ok-skip = (case sql-open skip-drv "memory://skip" of
+    Err _ -> False
+    Ok db ->
+      let e1 = sql-db-exec db "CREATE TABLE s (v)" [] in
+      let e2 = sql-db-exec db "INSERT INTO s VALUES (?)" [sql-arg (SqlInt 77)] in
+      let q1 = sql-db-query-row db "SELECT v FROM s" [] in
+      let hits = tvar-read-io prep-hits in
+      let _cl = sql-db-close db in
+      let ok-val = (case q1 of Ok row -> res-ok (scan-i64 row 0) 77; Err _ -> False) in
+      (case (e1, e2) of (Ok _, Ok _) -> True; _ -> False) && ok-val && hits == 3) in
+  -- Driver open error rolls back reserved slot cleanly.
+  let ok-open-err = (case sql-open (sql-memory-driver-new ()) "fail-open" of
+    Err _ -> False
+    Ok db ->
+      let r = sql-db-ping db in
+      let s = sql-db-stats db in
+      let _cl = sql-db-close db in
+      (case r of Err (SqlErrDriver _) -> True; _ -> False) && stats-open-connections s == 0 && stats-in-use s == 0) in
+  -- Forced driver exec error keeps healthy connection reusable.
+  let ok-exec-err = (case sql-open (sql-memory-driver-new ()) "memory://err" of
+    Err _ -> False
+    Ok db ->
+      let r = sql-db-exec db "FAIL" [] in
+      let s = sql-db-stats db in
+      let _cl = sql-db-close db in
+      (case r of Err (SqlErrDriver _) -> True; _ -> False) && stats-in-use s == 0 && stats-idle s == 1) in
+  [ok-retry-succeeds, ok-skip, ok-open-err, ok-exec-err]
+
+-- | Run all pool, retry, and error checks.
+#[diverges]
+main: [IO r, STM] Int
+main =
+  let c1 = test-pool-lifecycle in
+  let c2 = test-retries-and-errors in
+  checks (c1 <> c2) 1

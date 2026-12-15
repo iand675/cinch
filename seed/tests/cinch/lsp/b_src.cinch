@@ -1,0 +1,6 @@
+
+import A
+f: Int -> Int
+f x = double x
+g: Int
+g = double 21

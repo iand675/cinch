@@ -1,0 +1,11 @@
+module Shelf.Slot
+  flip-inner: Bool -> Bool
+  flip-inner b = not b
+module Shelf
+  flip-outer: Bool -> Bool
+  flip-outer b = not b
+module main
+  import Shelf
+  import Shelf/slot
+  main: Int
+  main = if flip-outer (flip-inner True) then 0 else 1

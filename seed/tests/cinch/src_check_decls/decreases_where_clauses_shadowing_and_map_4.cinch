@@ -1,0 +1,9 @@
+#[decreases(n)]
+f: Int -> Int
+f n = if n <= 0 then 0 else g 1
+  where
+    g: Int -> Int
+    g k = if n > 0 then f (n - 1) else 0
+
+main: Int
+main = f 5

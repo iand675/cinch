@@ -1,0 +1,2 @@
+main: [IO r] Int
+main = with-background (let _ = run-eff-spin (\apply -> apply (\x -> x)) in ()) 0

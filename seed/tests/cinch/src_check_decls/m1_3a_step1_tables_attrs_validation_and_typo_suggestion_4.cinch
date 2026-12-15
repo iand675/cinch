@@ -1,0 +1,6 @@
+meta attr route (path: String) on fn
+#[roote "/typo"]
+f: Int
+f = 1
+main: Int
+main = f

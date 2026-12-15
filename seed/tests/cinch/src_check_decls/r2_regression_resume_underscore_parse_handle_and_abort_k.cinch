@@ -1,0 +1,46 @@
+effect Throw a
+  throw: forall b. a -> [Throw a] b
+
+effect Emit
+  emit: Int -> [Emit] Unit
+
+effect Abort
+  abort: forall a. Int -> [Abort] a
+
+h-indented: Int -> Result Int Int
+h-indented x = handle (if x == 0 then throw 7 else x) with Throw Int
+  return v -> Ok v
+  throw err resume _ -> Err err
+
+h-braced: Int -> Result Int Int
+h-braced x = handle (if x == 0 then throw 7 else x) with Throw Int { return v -> Ok v ; throw err resume _ -> Err err }
+
+h-no-ret: Int -> Int
+h-no-ret x = handle (if x == 0 then throw 7 else x) with Throw Int
+  throw err resume _ -> err
+
+h-old-handler: Int -> Int
+h-old-handler x = handle (throw x) with handler Throw Int
+  return v -> v
+  throw err resume _ -> err
+
+work: Int -> [Emit, Abort] Int
+work x =
+  let _ = emit 12
+  in abort x
+
+with-emit: Int -> [Abort] Int
+with-emit x = handle (work x) with Emit
+  return v -> v
+  emit n resume k -> n + k ()
+
+with-emit-noret: Int -> [Abort] Int
+with-emit-noret x = handle (work x) with Emit
+  emit n resume k -> n + k ()
+
+main: Int
+main =
+  let r = handle (with-emit 30 + with-emit-noret 30) with Abort
+            return v -> v
+            abort e resume _ -> e
+  in r + h-no-ret 0 + h-old-handler 1

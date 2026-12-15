@@ -1,0 +1,5 @@
+module data/bytes
+  module word
+    infixr 7 <*>
+    (<*>) a b = b
+  bad = 1 <*> 2

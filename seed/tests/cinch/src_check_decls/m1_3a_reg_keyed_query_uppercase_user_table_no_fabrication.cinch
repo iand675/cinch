@@ -1,0 +1,15 @@
+meta table MyTbl = { v: String }
+meta table HitsFake = { v: String }
+meta table HitsReal = { v: String }
+fact MyTbl { v = "REAL" }
+
+meta rule probe-fake = do
+  r <- MyTbl { v = "FAKE" }
+  insert (HitsFake { v = r.v })
+
+meta rule probe-real = do
+  r <- MyTbl { v = "REAL" }
+  insert (HitsReal { v = r.v })
+
+main: Int
+main = 0

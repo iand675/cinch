@@ -1,0 +1,14 @@
+main: Int
+main =
+  let a = (17: Nat) % 5 in
+  let b = (17: Nat) / 5 in
+  let c = (-17: Int) % 5 in
+  let d = (-17: Int) / 5 in
+  if nat-cmp a 2 == 0 then
+    if nat-cmp b 3 == 0 then
+      if int-cmp c (-2) == 0 then
+        if int-cmp d (-3) == 0 then 0 else 4
+      else 3
+    else 2
+  else 1
+-- expect: run 0

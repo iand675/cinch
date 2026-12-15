@@ -1,0 +1,4 @@
+import data/list
+import data/bytes/word
+import data/bytes/word/le
+main = le-val

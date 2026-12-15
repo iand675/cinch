@@ -1,0 +1,9 @@
+import dep
+use-dep: Int -> Int
+use-dep x = secret-fn x
+meta rule hide-sec = do
+  m <- meta/modules { path = module-path "app" }
+  f <- meta/functions { name = "secret-fn" }
+  insert (compiler/HideSymbol { in_module = m.path, symbol = f.symbol, reason = "secret", span = m.span })
+main: Int
+main = use-dep 1

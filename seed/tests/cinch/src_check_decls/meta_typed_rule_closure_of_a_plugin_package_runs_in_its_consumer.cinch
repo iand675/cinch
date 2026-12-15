@@ -1,0 +1,7 @@
+tag-of: String -> String
+tag-of s = string-concat "tagged-" s
+
+meta rule tag-modules = do
+  m <- world/meta/modules { path = module-path "app" }
+  let tag = tag-of (module-path-name m.path)
+  warn-at m.span "plugin-tag" tag

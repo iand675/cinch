@@ -1,0 +1,3 @@
+import A hiding (shared) (other)
+main: Int
+main = other

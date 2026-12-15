@@ -1,0 +1,3 @@
+import Lib as L
+main: Int
+main = greet 1

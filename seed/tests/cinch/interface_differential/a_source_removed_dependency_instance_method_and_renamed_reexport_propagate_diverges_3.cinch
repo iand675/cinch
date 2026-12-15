@@ -1,0 +1,5 @@
+import text/util (Div, div-m, T0)
+spec bad: Nat -> Nat
+bad _ = div-m T0
+main: Int
+main = 0

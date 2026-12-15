@@ -1,0 +1,35 @@
+import meta/compiler (decl)
+
+meta gen-type: TypeDeclAst
+meta gen-type = quote-type
+  data Color | Red | Green
+
+signature Count a
+  count-of: a -> Int
+
+meta gen-inst: InstanceDeclAst
+meta gen-inst = quote-instance
+  instance Count Bool
+    count-of _ = 7
+
+meta gen-answer: Symbol -> ValueDeclAst
+meta gen-answer name = quote-value
+  $(name): Int
+  $(name) = 35
+
+meta rule emit-type = do
+  insert compiler/TypeDecl (decl/here gen-type)
+
+meta rule emit-inst = do
+  insert compiler/InstanceDecl (decl/here gen-inst)
+
+meta rule emit-value = do
+  insert compiler/ValueDecl (decl/here (gen-answer 'answer))
+
+pick: Color -> Int
+pick c = case c of
+  Red -> 1
+  Green -> 0
+
+main: Int
+main = pick Green + count-of True + answer

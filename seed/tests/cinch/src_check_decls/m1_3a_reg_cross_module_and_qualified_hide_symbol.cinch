@@ -1,0 +1,5 @@
+export secret-api, ok-api
+secret-api: Int -> Int
+secret-api x = x
+ok-api: Int -> Int
+ok-api x = x

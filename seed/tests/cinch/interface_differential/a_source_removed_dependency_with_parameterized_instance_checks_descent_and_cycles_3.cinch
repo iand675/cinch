@@ -1,0 +1,6 @@
+import text/util (Peano, Pz, Ps, Run, run, poly)
+data T | T0: T
+instance Run_T: Run T
+  run t p = poly t p
+main: Int
+main = run T0 Pz

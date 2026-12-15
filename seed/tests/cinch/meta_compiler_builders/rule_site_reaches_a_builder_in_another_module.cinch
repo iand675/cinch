@@ -1,0 +1,5 @@
+import meta/compiler (diag)
+export site-warning
+
+site-warning: (site: RuleSite) => String -> CompilerDiagnostic
+site-warning code = diag/warn code current-span (module-path-name current-module)

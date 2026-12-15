@@ -1,0 +1,24 @@
+import ModA
+import ModB
+export T2, score, main
+infixl 6 +
+(+): Int -> Int -> Int
+(+) x _ = x
+extend MTag | T2
+score: MTag -> Int
+score t = case t of
+  T0 -> 10
+  T1 -> 20
+  T2 -> 30
+main: Int
+main =
+  let a = score T0 in
+  let b = score T1 in
+  let c = score T2 in
+  case a of
+    10 -> case b of
+      20 -> case c of
+        30 -> 0
+        _ -> 1
+      _ -> 2
+    _ -> 3

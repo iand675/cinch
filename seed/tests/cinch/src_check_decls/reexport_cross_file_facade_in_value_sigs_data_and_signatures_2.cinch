@@ -1,0 +1,2 @@
+import data/mybox
+export module data/mybox

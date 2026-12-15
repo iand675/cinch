@@ -1,0 +1,67 @@
+#[capability]
+data Cap (r: Region)
+  | MkCap
+
+data Box a
+  | MkBox a
+
+effect Ask a
+  ask: Unit -> [Ask a] a
+
+effect AskInt
+  ask-int: Unit -> [AskInt] Int
+
+effect Echo
+  echo-poly: Unit -> [Echo] (forall a. a -> a -> a)
+
+signature Eq a
+  eq: a -> a -> Bool
+
+instance Eq Int
+  eq x y = x == y
+
+use-cap: (cap: Cap r) => Int -> Int
+use-cap x = x
+
+use-cap-nullary: (cap: Cap r) => Int
+use-cap-nullary = 7
+
+higher: Int -> (forall a. a -> a -> a)
+higher _ = \x _ -> x
+
+curried: forall {a}. Eq a => (forall b. a -> b -> a)
+curried x _ = x
+
+test-cps: (cap: Cap r) => Int
+test-cps =
+  handle
+    handle
+      let a = use-cap @{ cap = ask () } 1
+      in let b = use-cap-nullary @{ cap = ask () }
+      in let c = (higher (ask-int ())) @Int 10 20
+      in let d = (higher (ask-int ())) @Int 30 40
+      in let e = case (MkBox @Int (ask-int ())) of
+                   MkBox n -> n
+      in let f = curried @{ b = Bool } 5 True
+      in a + b + c + d + e + f
+    with Ask (Cap r)
+      return x -> x
+      ask _ resume k -> k cap
+  with AskInt
+    return x -> x
+    ask-int _ resume k -> k 100
+
+test-echo: Int
+test-echo =
+  handle
+    handle
+      (echo-poly ()) @Int (ask-int ()) 20
+    with AskInt
+      return x -> x
+      ask-int _ resume k -> k 42
+  with Echo
+    return x -> x
+    echo-poly _ resume k -> k (\x _ -> x)
+
+main: Int
+main = test-echo

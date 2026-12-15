@@ -1,0 +1,2 @@
+codata Stream a where
+  head: a

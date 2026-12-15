@@ -1,0 +1,8 @@
+export MyBox, MkMyBox, Tag, MkTag, unbox
+data Tag
+  | MkTag
+data MyBox a
+  | MkMyBox a
+unbox: forall a. MyBox a -> a
+unbox b = case b of
+  MkMyBox x -> x

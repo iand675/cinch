@@ -1,0 +1,58 @@
+data Addr = Addr { city: Int }
+data User = User { name: Int, addr: Addr }
+data Member = Member { score: Int, addr: Addr }
+data Group = Group { members: List Member }
+data Box a = Box { score: a }
+data FnBox = FnBox { f: Int -> Int }
+
+foreign import ccall "cinch.runtime.intFromNat" nat-to-int: Nat -> Int
+
+instance Ix (List a) Nat a
+  ix-preview _ xs = case xs of
+    Nil -> None
+    Cons h _ -> Some h
+  ix-over _ f xs = case xs of
+    Nil -> Nil
+    Cons h t -> Cons (f h) t
+
+user-name: Lens User Int
+user-name = .name
+
+zero-nat: Unit -> Nat
+zero-nat _ = 0
+
+sum-list: List Int -> Int
+sum-list xs = case xs of
+  Nil -> 0
+  Cons h t -> h + sum-list t
+
+or-zero: Option Int -> Int
+or-zero o = case o of
+  None -> 0
+  Some x -> x
+
+main: Int
+main =
+  let u = User { name = 1, addr = Addr { city = 1 } }
+      m0 = Member { score = 2, addr = Addr { city = 1 } }
+      g = Group { members = Cons m0 Nil }
+      bs = Cons (Box { score = 1 }) Nil
+      fb = FnBox { f = \x -> x }
+      comp = (>>>)
+      r1 = get (comp user-name (\x -> x + 2)) u
+      r2 = sum-list (to-list (.members.[] >>> .addr.city >>> (\x -> x + 2)) g)
+      l = .members.[0].score
+      g1 = set l 5 g
+      r3 = or-zero (preview .members.[0].score g1)
+      g2 = iover (reindexed nat-to-int .members.[].score) (\i s -> i + s + 2) g
+      r4 = or-zero (preview .members.[0].score g2)
+      bs2 = set (mapped >>> .score) 6 bs
+      r5 = or-zero (preview .[0].score bs2)
+      g3 = set (no-ix .members.[0].score) 7 g
+      r6 = or-zero (preview .members.[zero-nat ()].score g3)
+      k = zero-nat ()
+      g4 = set .members.[k].score 8 g2
+      r7 = or-zero (preview .members.[0].score g4)
+      fb2 = set (no-ix .f) (\x -> x + 1) fb
+      r8 = get .f fb2 5
+  in r1 + r2 + r3 + r4 + r5 + r6 + r7 + r8

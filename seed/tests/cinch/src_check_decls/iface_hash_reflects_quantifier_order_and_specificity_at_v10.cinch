@@ -1,0 +1,4 @@
+id-fn: forall a b. a -> b -> a
+id-fn x _ = x
+main: Int
+main = 0

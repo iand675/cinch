@@ -1,0 +1,4 @@
+import PkgLib
+export bad-mid
+bad-mid: Fin (meta-count WorldEv) -> Int
+bad-mid _ = 0

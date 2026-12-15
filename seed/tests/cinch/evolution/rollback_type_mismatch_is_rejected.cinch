@@ -1,0 +1,7 @@
+{{STATES}}bad-rb: StateV2 %1 -> StateV2
+bad-rb s = s
+instance Upgrade StateV1 StateV2
+  migrate = migrate-v1
+  rollback = Some bad-rb
+main: Int
+main = 0

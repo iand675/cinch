@@ -1,0 +1,5 @@
+schema = 2
+name = "acme/other"
+version = "0.1.0"
+prelude = "none"
+modules = [{ path = "util.cinch", exposed = true }]

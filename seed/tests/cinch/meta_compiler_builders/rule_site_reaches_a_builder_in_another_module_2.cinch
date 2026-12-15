@@ -1,0 +1,8 @@
+import helper
+
+meta lint report = do
+  f <- meta/functions { name = "main" }
+  insert compiler/Diagnostic (site-warning "W-SITE")
+
+main: Int
+main = 0

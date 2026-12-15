@@ -1,0 +1,24 @@
+slow-fn: Int -> Int
+slow-fn x = fast-fn x
+fast-fn: Int -> Int
+fast-fn x = x
+proof fast-refl: (x: Int) -> fast-fn x == fast-fn x
+fast-refl _ = refl
+meta rule bad-rw = do
+  l <- meta/lemmas { symbol = 'Main/fast-refl }
+  p <- option-to-list l.lhs
+  t <- option-to-list l.rhs
+  insert (compiler/RewriteRule {
+    name = 'unproved,
+    lemma = 'Main/no-such-lemma,
+    lhs = p,
+    rhs = t,
+    side_conditions = [],
+    direction = 'Forward,
+    cost_delta = -1,
+    target = None,
+    consumers = 'OptimizerOnly,
+    span = l.span
+  })
+main: Int
+main = slow-fn 1

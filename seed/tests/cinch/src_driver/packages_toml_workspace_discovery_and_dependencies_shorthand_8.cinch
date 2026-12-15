@@ -1,0 +1,11 @@
+
+schema = 2
+name = "acme/shorthand"
+version = "0.1.0"
+modules = [{ path = "main.cinch" }]
+
+[dependencies]
+"ns/one" = "^1.0"
+"ns/two" = { version = "^2.0" }
+"ns/local" = { path = "../local" }
+"ns/git" = { git = "https://example.com/repo.git", rev = "deadbeef" }

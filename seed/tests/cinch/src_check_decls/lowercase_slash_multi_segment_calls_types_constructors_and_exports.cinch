@@ -1,0 +1,6 @@
+export Box, MkBox, unbox
+data Box a
+  | MkBox a
+unbox: forall a. Box a -> a
+unbox b = case b of
+  MkBox x -> x

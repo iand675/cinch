@@ -1,0 +1,20 @@
+data Seq
+  | Empty
+  | Cell Int Seq
+
+same-pair-seqs: Seq -> Seq -> Bool
+same-pair-seqs xs ys = case (xs, ys) of
+  (Empty, Empty) -> True
+  (Cell a ra, Cell b rb) -> if a == b then same-pair-seqs ra rb else False
+  _ -> False
+
+same-let-pair: Seq -> Seq -> Bool
+same-let-pair xs ys =
+  let pair = (xs, ys) in
+  case pair of
+    (Empty, Empty) -> True
+    (Cell a ra, Cell b rb) -> if a == b then same-let-pair ra rb else False
+    _ -> False
+
+main: Int
+main = if same-pair-seqs (Cell 1 Empty) (Cell 1 Empty) && same-let-pair Empty Empty then 0 else 1

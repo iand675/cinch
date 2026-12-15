@@ -1,0 +1,5 @@
+exp-io: I64 -> [IO r] I64
+exp-io x = x
+foreign export ccall "exp_io" exp-io: I64 -> [IO r] I64
+main: Int
+main = 0

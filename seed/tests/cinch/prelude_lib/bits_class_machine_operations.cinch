@@ -1,0 +1,13 @@
+main: Int
+main =
+  let x = set-bit (set-bit (0: U64) 3) 65 in
+  let y = count-ones x in
+  let z = rotate-left x 1 in
+  if eq-u32 y 2 then
+    if test-bit z 4 then
+      if eq-u64 (clear-bit x 3) (set-bit (0: U64) 1) then
+        if eq-u32 (leading-zeros (0: U64)) 64 then 0 else 4
+      else 3
+    else 2
+  else 1
+-- expect: run 0

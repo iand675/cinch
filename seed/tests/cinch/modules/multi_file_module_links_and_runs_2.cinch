@@ -1,0 +1,3 @@
+import Lib
+main: Int
+main = if lib/unwrap (lib/W 21) == 42 then 0 else 1

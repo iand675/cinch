@@ -1,0 +1,8 @@
+keep: Nat -> Bool
+keep i = True
+
+walk: Nat -> Nat -> Nat
+walk n i = if i < n && keep i then walk n (i + 1) else i
+
+main: Int
+main = 0

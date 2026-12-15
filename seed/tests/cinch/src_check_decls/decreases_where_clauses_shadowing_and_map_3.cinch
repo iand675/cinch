@@ -1,0 +1,9 @@
+#[decreases(n)]
+loop-where-shadow: Nat -> Int
+loop-where-shadow n = g 100
+  where
+    g: Nat -> Int
+    g n = if n > 0 then loop-where-shadow (n - 1) else 0
+
+main: Int
+main = 0

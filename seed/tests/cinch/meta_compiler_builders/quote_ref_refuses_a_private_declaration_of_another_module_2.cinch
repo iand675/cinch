@@ -1,0 +1,4 @@
+import Rules
+
+main: Int
+main = leaked + marker

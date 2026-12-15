@@ -1,0 +1,17 @@
+data Box a
+  | MkBox a
+
+#[diverges]
+alloc-spin: Runtime r => Int -> [Cancel r] Int
+alloc-spin x =
+  if poll-cancel () then 0
+  else case MkBox x of
+    MkBox y -> alloc-spin y
+
+fast-pair: Int -> [IO r, Cancel r] Int
+fast-pair v =
+  let _ = sleep-or-cancel 2
+  in v
+
+main: [IO r] Int
+main = race (alloc-spin 1) (fast-pair 42)

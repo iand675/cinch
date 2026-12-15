@@ -1,0 +1,13 @@
+#![profile "jpl"]
+import text/util (spin)
+export main
+
+bad: Nat -> Nat
+bad n = spin n
+
+main: Int
+main =
+  let x = 42
+  in let _ = decide (x > 0)
+  in let _ = decide (x < 100)
+  in x

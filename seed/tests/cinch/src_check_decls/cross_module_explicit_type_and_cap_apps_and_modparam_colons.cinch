@@ -1,0 +1,10 @@
+export Cap, MkCap, poly, cap-fn
+#[capability]
+data Cap (r: Region)
+  | MkCap
+
+poly: forall {a} (b: Type). a -> b -> a
+poly x _ = x
+
+cap-fn: (r: Cap reg) => Int -> Int
+cap-fn n = n + 1

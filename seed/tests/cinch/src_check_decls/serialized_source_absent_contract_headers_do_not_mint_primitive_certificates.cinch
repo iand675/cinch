@@ -1,0 +1,14 @@
+-- | Produce an ordinary private carrier contract.
+module PayloadFixture
+  export Carrier, make
+  -- | An ordinary positive-looking carrier still has no primitive authority.
+  data Carrier a
+    -- | Retain the actual defining private constructor.
+    | Held: a -> Carrier a
+  -- | Expose the carrier's defining nominal contract.
+  make: forall a. a -> Carrier a
+  make value = Held value
+module Main
+  -- | Keep contract production independent from construction.
+  main: Int
+  main = 0

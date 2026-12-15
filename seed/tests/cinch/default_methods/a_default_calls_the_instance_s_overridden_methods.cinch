@@ -1,0 +1,17 @@
+signature Describe a
+  name: a -> Int
+  base: a
+  describe: a -> Int
+  describe x = name x + name base
+
+data T
+  | T: Int -> T
+
+instance Describe_T: Describe T
+  name t = case t of
+    T n -> n
+  base = T 2
+
+main: Int
+main = describe (T 40)
+-- expect: run 42

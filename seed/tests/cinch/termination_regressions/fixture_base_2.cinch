@@ -1,0 +1,43 @@
+infixl 6 +
+infixl 6 -
+infix 4 ==
+infix 4 <
+infix 4 <=
+infixl 3 &&
+export (+), (-), (==), (<), (<=), (&&), not, length, bytes-len, eq-u64, gt-u64, le-u64, lt-u64, saturating-sub-u64, wrapping-sub-u64, wrapping-add-u64, wrapping-shr-u64, wrapping-shr-u64, lt-i64, gt-i64, le-i64, wrapping-add-i64, wrapping-sub-i64, lt-isize, wrapping-sub-isize
+(+): Nat -> Nat -> Nat
+(+) x _ = x
+(-): Nat -> Nat -> Nat
+(-) x _ = x
+(==): Int -> Int -> Bool
+(==) _ _ = True
+(<): Nat -> Nat -> Bool
+(<) _ _ = True
+(<=): Nat -> Nat -> Bool
+(<=) _ _ = True
+(&&): Bool -> Bool -> Bool
+(&&) x _ = x
+not: Bool -> Bool
+not x = x
+-- The baked length measure over the builtin `Bytes` carrier.
+foreign import ccall "cinch.runtime.bytesLen" bytes-len: Bytes -> Nat
+length: Nat -> Nat
+length x = x
+-- The machine comparisons and countdown steps the measure proofs read.
+-- They live in the base: the reader gives a step its meaning only when the
+-- name resolves to the base library's definition.
+foreign import ccall "cinch.prim.eqU64" eq-u64: U64 -> U64 -> Bool
+foreign import ccall "cinch.prim.gtU64" gt-u64: U64 -> U64 -> Bool
+foreign import ccall "cinch.prim.leU64" le-u64: U64 -> U64 -> Bool
+foreign import ccall "cinch.prim.saturatingSubU64" saturating-sub-u64: U64 -> U64 -> U64
+foreign import ccall "cinch.prim.wrappingSubU64" wrapping-sub-u64: U64 -> U64 -> U64
+foreign import ccall "cinch.prim.wrappingAddU64" wrapping-add-u64: U64 -> U64 -> U64
+foreign import ccall "cinch.prim.ltU64" lt-u64: U64 -> U64 -> Bool
+foreign import ccall "cinch.prim.wrappingShrU64" wrapping-shr-u64: U64 -> U32 -> U64
+foreign import ccall "cinch.prim.ltI64" lt-i64: I64 -> I64 -> Bool
+foreign import ccall "cinch.prim.gtI64" gt-i64: I64 -> I64 -> Bool
+foreign import ccall "cinch.prim.leI64" le-i64: I64 -> I64 -> Bool
+foreign import ccall "cinch.prim.wrappingAddI64" wrapping-add-i64: I64 -> I64 -> I64
+foreign import ccall "cinch.prim.wrappingSubI64" wrapping-sub-i64: I64 -> I64 -> I64
+foreign import ccall "cinch.prim.ltIsize" lt-isize: Isize -> Isize -> Bool
+foreign import ccall "cinch.prim.wrappingSubIsize" wrapping-sub-isize: Isize -> Isize -> Isize

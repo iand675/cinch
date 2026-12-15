@@ -1,0 +1,8 @@
+nat-div: Nat -> Nat -> Nat
+nat-div a b = a
+
+walk: Nat -> Nat
+walk n = if 0 < n then walk (nat-div n 2) else 0
+
+main: Int
+main = 0

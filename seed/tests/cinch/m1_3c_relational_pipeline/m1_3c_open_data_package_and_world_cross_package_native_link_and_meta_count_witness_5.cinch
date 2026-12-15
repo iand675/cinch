@@ -1,0 +1,6 @@
+module Main
+  open data Ev (scope = world) | Ping
+  badCount: Fin (meta-count Ev) -> Int
+  badCount _ = 0
+  main: Int
+  main = 0

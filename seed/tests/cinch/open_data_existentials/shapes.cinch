@@ -1,0 +1,15 @@
+data Z
+  | ZZ: Z
+
+data Dim (n: Nat) t
+  | DimV: Dim n t
+
+open data W sh
+extend W
+  | WZ: W Z
+extend W
+  | WDim: (d: Nat) -> W rest -> W (Dim d rest)
+extend W
+  | WNil: W []
+extend W
+  | WCons: (d: Nat) -> W rest -> W (Cons d rest)

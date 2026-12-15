@@ -1,0 +1,5 @@
+walk: U64 -> U64 -> (U64 -> U64 -> U64) -> U64
+walk i n add = if lt-u64 i n then walk (add i 1) n add else i
+
+main: Int
+main = 0

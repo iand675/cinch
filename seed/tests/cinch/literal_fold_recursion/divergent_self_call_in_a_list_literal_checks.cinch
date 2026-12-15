@@ -1,0 +1,6 @@
+g: List Nat -> Nat
+g xs = 0
+f: Nat -> Nat
+f n = g [f 0]
+main: Int
+main = 0

@@ -1,0 +1,10 @@
+meta lattice Depth (k: String): Max Nat
+fact Depth "x" = 42
+meta table Out = { k: String, v: Nat }
+
+meta rule scan-lat = do
+  cell <- Depth
+  insert (Out { k = cell.k, v = cell.value })
+
+main: Int
+main = 0

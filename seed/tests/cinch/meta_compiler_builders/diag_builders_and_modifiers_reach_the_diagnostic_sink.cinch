@@ -1,0 +1,20 @@
+import meta/compiler (diag)
+
+helper: Int -> Int
+helper x = x
+
+meta lint report = do
+  f <- meta/functions { name = "helper" }
+  insert compiler/Diagnostic (
+    diag/warning "W-ALL" f.span "warned"
+      |> diag/note f.span "a note"
+      |> diag/notes [(f.span, "second note")]
+      |> diag/path [(f.span, "defined here")]
+      |> diag/for-symbol f.symbol
+      |> diag/fix f.span "helper2" "rename it")
+  insert compiler/Diagnostic (diag/warn "W-SHORT" f.span "short")
+  insert compiler/Diagnostic (diag/hint "H-ONE" f.span "hinted")
+  insert compiler/Diagnostic (diag/info "I-ONE" f.span "informed")
+
+main: Int
+main = helper 0

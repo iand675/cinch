@@ -332,17 +332,7 @@ fn show_renders_bool_and_ordering() {
 fn emit_ir_references_the_constant_directly() {
     let dir = write_project(&[(
         "Main.cinch",
-        "#[noinline]\n\
-         greet: Nat -> String\n\
-         greet n = \"hello\"\n\
-         main: Int\n\
-         main =\n\
-         \x20 let a = string-to-bytes (greet 0) in\n\
-         \x20 let b = string-to-bytes (greet 1) in\n\
-         \x20 if bytes-len a == 5 && bytes-len b == 5 then\n\
-         \x20   if bytes-get b 4 == 111 then 0 else 2\n\
-         \x20 else 1\n\
-         ",
+        common::cinch_corpus::source("string_literals", "emit_ir_references_the_constant_directly"),
     )]);
     let ir_path = dir.join("out.ll");
     drive_with(

@@ -1,0 +1,8 @@
+import algebra/semigroup
+
+main: Int
+main =
+  let xs = (Cons 1 Nil) <> (Cons 2 Nil)
+  in case xs of
+    Nil -> 1
+    Cons _ _ -> 0

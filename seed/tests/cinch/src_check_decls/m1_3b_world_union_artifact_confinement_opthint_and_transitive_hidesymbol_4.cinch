@@ -1,0 +1,3 @@
+export secret-fn
+secret-fn: Int -> Int
+secret-fn x = x

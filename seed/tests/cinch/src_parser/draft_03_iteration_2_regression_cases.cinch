@@ -1,0 +1,13 @@
+infixl 4 ==
+(==) a b = True
+a-local = local/Foo
+b-pkg = package/Bar
+c-world = world/Baz
+d-helper = local/helper x
+meta rule collect-routes = do
+  a <- package/attr/route
+  c <- world/meta/calls
+  rep <- world/RepeatedCall
+  path <- shortest-witness world/sqli/HasFlow hit
+  cols <- group-by (.table_name) package/DbColumn
+  pure (a, c, rep, path, cols)

@@ -1,0 +1,16 @@
+import meta/compiler (decl)
+export answer-decl
+
+signature Private a
+  mark: a -> Int
+
+named instance Word: Private Int
+  mark value = value + 2
+
+hidden: Int
+hidden = 20
+
+meta answer-decl: ValueDeclAst
+meta answer-decl = quote-value
+  answer: Int
+  answer = hidden + (with (dict = Word) in mark 20)

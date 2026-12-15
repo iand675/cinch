@@ -1,0 +1,5 @@
+{{source}}
+export probe-extra
+
+probe-extra: Int
+probe-extra = 0

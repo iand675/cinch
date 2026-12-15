@@ -7,6 +7,8 @@
 //! incremental recheck report over the `.cinchif` chain, and the
 //! no-absolute-paths rule.
 
+mod common;
+
 use cinch::lsp::{frame, parse_json, Json, LspServer, TOKEN_TYPES};
 use std::collections::VecDeque;
 use std::io::{BufReader, Read, Write};
@@ -267,26 +269,32 @@ fn published_diagnostics(msg: &Json) -> &[Json] {
         .unwrap_or(&[])
 }
 
-const A_SRC: &str = "\ndouble: Int -> Int\ndouble n = n + n\n";
-const B_SRC: &str =
-    "\nimport A\nf: Int -> Int\nf x = double x\ng: Int\ng = double 21\n";
-const B_BAD: &str =
-    "\nimport A\nf: Int -> Int\nf x = True\ng: Int\ng = double 21\n";
+fn a_src() -> &'static str {
+    common::cinch_corpus::source("lsp", "a_src")
+}
+
+fn b_src() -> &'static str {
+    common::cinch_corpus::source("lsp", "b_src")
+}
+
+fn b_bad_src() -> &'static str {
+    common::cinch_corpus::source("lsp", "b_bad")
+}
 
 #[test]
 fn open_and_change_produce_diagnostics_with_correct_spans() {
     let (mut client, handle) = start("file:///project");
-    did_open(&mut client, "file:///project/A.cinch", A_SRC);
+    did_open(&mut client, "file:///project/A.cinch", a_src());
     // Read the initial publishes (no errors anywhere).
     let note = client.wait_note(|m| published_uri(m).ends_with("A.cinch"));
     assert_eq!(note.get("method").and_then(Json::as_str), Some("textDocument/publishDiagnostics"));
     assert!(published_diagnostics(&note).is_empty(), "{note:?}");
-    did_open(&mut client, "file:///project/B.cinch", B_SRC);
+    did_open(&mut client, "file:///project/B.cinch", b_src());
     let note = client.wait_note(|m| published_uri(m).ends_with("B.cinch"));
     assert!(published_diagnostics(&note).is_empty(), "{note:?}");
     // A change introduces a type error at `True` (line 5, col 9 of the
     // source: 1-based), reported on B with that span.
-    did_change(&mut client, "file:///project/B.cinch", B_BAD);
+    did_change(&mut client, "file:///project/B.cinch", b_bad_src());
     let note = client.wait_note(|m| {
         published_uri(m).ends_with("B.cinch") && !published_diagnostics(m).is_empty()
     });
@@ -314,8 +322,8 @@ fn open_and_change_produce_diagnostics_with_correct_spans() {
 #[test]
 fn hover_shows_a_scheme() {
     let (mut client, handle) = start("file:///project");
-    did_open(&mut client, "file:///project/A.cinch", A_SRC);
-    did_open(&mut client, "file:///project/B.cinch", B_SRC);
+    did_open(&mut client, "file:///project/A.cinch", a_src());
+    did_open(&mut client, "file:///project/B.cinch", b_src());
     // `double` in `g = double 21` (1-based 7:7; 0-based 6:6).
     let resp = client.request(
         "textDocument/hover",
@@ -338,8 +346,8 @@ fn hover_shows_a_scheme() {
 #[test]
 fn definition_crosses_files() {
     let (mut client, handle) = start("file:///project");
-    did_open(&mut client, "file:///project/A.cinch", A_SRC);
-    did_open(&mut client, "file:///project/B.cinch", B_SRC);
+    did_open(&mut client, "file:///project/A.cinch", a_src());
+    did_open(&mut client, "file:///project/B.cinch", b_src());
     let resp = client.request(
         "textDocument/definition",
         Json::obj(vec![
@@ -372,8 +380,8 @@ fn definition_crosses_files() {
 #[test]
 fn completions_offer_imported_and_prelude_names() {
     let (mut client, handle) = start("file:///project");
-    did_open(&mut client, "file:///project/A.cinch", A_SRC);
-    did_open(&mut client, "file:///project/B.cinch", B_SRC);
+    did_open(&mut client, "file:///project/A.cinch", a_src());
+    did_open(&mut client, "file:///project/B.cinch", b_src());
     // Inside `g = double 21`, completing `d` (0-based 6:8).
     let resp = client.request(
         "textDocument/completion",
@@ -416,7 +424,7 @@ fn completions_offer_imported_and_prelude_names() {
 #[test]
 fn semantic_tokens_are_delta_encoded() {
     let (mut client, handle) = start("file:///project");
-    did_open(&mut client, "file:///project/A.cinch", A_SRC);
+    did_open(&mut client, "file:///project/A.cinch", a_src());
     let resp = client.request(
         "textDocument/semanticTokens/full",
         Json::obj(vec![("textDocument", doc("file:///project/A.cinch"))]),
@@ -494,26 +502,26 @@ fn a_change_rechecks_the_file_and_its_dependents_only() {
     let (mut client, handle) = start("file:///project");
     // A is independent of D: B imports A, C imports B, D imports
     // nothing.
-    did_open(&mut client, "file:///project/A.cinch", A_SRC);
+    did_open(&mut client, "file:///project/A.cinch", a_src());
     did_open(
         &mut client,
         "file:///project/B.cinch",
-        "\nimport A\nf: Int -> Int\nf x = double x\n",
+        common::cinch_corpus::source("lsp", "a_change_rechecks_the_file_and_its_dependents_only"),
     );
     did_open(
         &mut client,
         "file:///project/C.cinch",
-        "\nimport B\nh: Int -> Int\nh x = f x\n",
+        common::cinch_corpus::source("lsp", "a_change_rechecks_the_file_and_its_dependents_only_2"),
     );
     did_open(
         &mut client,
         "file:///project/D.cinch",
-        "\nk: Int\nk = 1\n",
+        common::cinch_corpus::source("lsp", "a_change_rechecks_the_file_and_its_dependents_only_4"),
     );
     did_change(
         &mut client,
         "file:///project/A.cinch",
-        "\ndouble: Int -> Int\ndouble n = n + n + 0\n",
+        common::cinch_corpus::source("lsp", "a_change_rechecks_the_file_and_its_dependents_only_3"),
     );
     // Drain the publishes, then read the recheck report off the server.
     let note = client.wait_note(|m| published_uri(m).ends_with("D.cinch"));
@@ -531,8 +539,8 @@ fn a_change_rechecks_the_file_and_its_dependents_only() {
 #[test]
 fn no_output_carries_an_absolute_path() {
     let (mut client, handle) = start("file:///project");
-    did_open(&mut client, "file:///project/A.cinch", A_SRC);
-    did_open(&mut client, "file:///project/B.cinch", B_BAD);
+    did_open(&mut client, "file:///project/A.cinch", a_src());
+    did_open(&mut client, "file:///project/B.cinch", b_bad_src());
     client.request(
         "textDocument/hover",
         Json::obj(vec![
@@ -1153,7 +1161,7 @@ fn workspace_symbols_cover_every_open_core_document() {
 #[test]
 fn a_cinch_document_still_gets_its_analysis_diagnostics() {
     let (mut server, _) = start_core();
-    let notes = open_core(&mut server, "file:///project/B.cinch", B_BAD);
+    let notes = open_core(&mut server, "file:///project/B.cinch", b_bad_src());
     // The analysis publishes for every open surface document.
     assert!(!notes.is_empty(), "the analysis answered");
     let note = notes

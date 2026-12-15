@@ -1,0 +1,15 @@
+module Library
+  data Payload
+    | Payload: Int -> Payload
+  data Packet
+    | Packet: Bool -> Payload -> Int -> Packet
+  capture: Packet -> Unit -> Packet
+  capture x u = x
+  raw: I64 -> I64
+  raw x = x
+  tagged: Int -> Int
+  tagged x = x
+  signature Identity a
+    pick: a -> a
+  named instance IdentityPacket: Identity Packet
+    pick x = x

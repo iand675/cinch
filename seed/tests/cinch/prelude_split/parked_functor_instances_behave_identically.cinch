@@ -1,0 +1,32 @@
+import category/functor
+
+eq-list: forall a. (ea: Eq a) => List a -> List a -> Bool
+eq-list a b = case a of
+  Nil -> case b of
+    Nil -> True
+    Cons _ _ -> False
+  Cons x xs -> case b of
+    Nil -> False
+    Cons y ys -> if x == y then eq-list xs ys else False
+
+eq-opt: forall a. (ea: Eq a) => Option a -> Option a -> Bool
+eq-opt x y = case x of
+  None -> case y of
+    None -> True
+    Some _ -> False
+  Some p -> case y of
+    None -> False
+    Some q -> p == q
+
+inc: Nat -> Nat
+inc x = x + 1
+
+main: Int
+main =
+  if eq-opt (map inc (Some 1)) (Some 2) then
+    (if eq-opt (map inc None) (None: Option Nat) then
+      (if eq-list (map inc (Cons 1 (Cons 2 Nil))) (Cons 2 (Cons 3 Nil)) then
+        (if eq-opt ((<$>) inc (Some 3)) (Some 4) then 0 else 4)
+      else 3)
+    else 2)
+  else 1

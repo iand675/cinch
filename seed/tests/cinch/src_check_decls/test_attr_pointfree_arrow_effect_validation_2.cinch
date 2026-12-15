@@ -1,0 +1,6 @@
+#[test]
+test-pf-open: Unit -> [IO r, ..e] Unit
+test-pf-open = \_ -> ()
+
+main: Int
+main = 0

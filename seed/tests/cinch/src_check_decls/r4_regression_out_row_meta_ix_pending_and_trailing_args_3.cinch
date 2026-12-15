@@ -1,0 +1,32 @@
+effect Ask
+  ask: Unit -> [Ask] Int
+
+effect Throw e
+  throw: e -> [Throw e] a
+
+data Proxy a | Proxy
+
+add-ask: Int -> [Ask] Int
+add-ask x = x + ask ()
+
+add-throw: Int -> [Throw Int] Int
+add-throw x = throw x
+
+pair-same: forall a. a -> a -> Int
+pair-same _ _ = 0
+
+mk-out2: forall f g. f -> g -> Proxy (optic/Out f g)
+mk-out2 _ _ = Proxy
+
+expect-ask-fn: Proxy (Int -> [Ask] Int) -> Int
+expect-ask-fn _ = 0
+
+bad: Int
+bad =
+  let g = \y -> y + 1
+      _ = expect-ask-fn (mk-out2 add-ask g)
+      _ = pair-same g add-throw
+  in 0
+
+main: Int
+main = 0

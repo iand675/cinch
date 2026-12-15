@@ -1,0 +1,6 @@
+module text/util
+
+export bump
+
+bump: Int -> Int
+bump x = x + True

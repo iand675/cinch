@@ -1,0 +1,8 @@
+import lib (Cap, MkCap, poly, cap-fn)
+import mod (5) as m5
+
+run: (c: Cap r) => Int
+run = poly @Bool 42 True + cap-fn @{ r = c } m5/f
+
+main: Int
+main = with (c = MkCap) in run @{ c = c }

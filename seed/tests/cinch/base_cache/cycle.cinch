@@ -1,0 +1,14 @@
+a: Int
+a = b + c + d
+
+b: Int
+b = a + 1
+
+c: Int
+c = a + 2
+
+d: Int
+d = c + 3
+
+main: Int
+main = a

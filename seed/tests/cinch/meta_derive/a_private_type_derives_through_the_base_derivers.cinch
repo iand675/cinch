@@ -1,0 +1,9 @@
+import relation/eq ((==))
+import text/show (show)
+
+export main
+
+data Hidden = { a: Int } deriving (Eq, Show)
+
+main: Int
+main = if Hidden { a = 1 } == Hidden { a = 1 } && show (Hidden { a = 2 }) == "Hidden { a = 2 }" then 7 else 1

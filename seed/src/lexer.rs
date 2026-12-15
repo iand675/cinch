@@ -2159,9 +2159,9 @@ mod tests {
 
     #[test]
     fn prim_fragment_capture_without_where() {
-        let toks = kinds("prim add: I64 -> I64 -> I64\n  llvm { %r = add i64 %0, %1 }\nnext = 1");
+        let toks = kinds(crate::cinch_corpus::source("src_lexer", "prim_fragment_capture_without_where"));
         assert!(toks.iter().any(|t| matches!(t, Tok::Fragment(s) if s.contains("add i64"))));
-        let braced = kinds("unsafe prim sub: I64 -> I64 { llvm { %r = sub i64 %0, %1 } }");
+        let braced = kinds(crate::cinch_corpus::source("src_lexer", "prim_fragment_capture_without_where_2"));
         assert!(braced.iter().any(|t| matches!(t, Tok::Fragment(s) if s.contains("sub i64"))));
     }
 

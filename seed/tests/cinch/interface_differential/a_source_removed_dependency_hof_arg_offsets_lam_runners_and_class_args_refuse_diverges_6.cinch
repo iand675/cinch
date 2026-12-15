@@ -1,0 +1,2 @@
+main: [IO r] Int
+main = with-background (let _ = call-with-run-item Bad0 (\f -> f (\() -> spin ())) in ()) 0

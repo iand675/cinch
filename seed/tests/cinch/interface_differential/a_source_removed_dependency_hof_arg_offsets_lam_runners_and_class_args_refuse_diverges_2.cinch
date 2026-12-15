@@ -1,0 +1,10 @@
+import text/util (Runner, run-item, wrap-hof-partial, call-with-bg-hof, call-with-run-item)
+
+data Bad | Bad0: Bad
+
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+instance Runner_Bad: Runner Bad
+  run-item _ g = let _ = g () in 0

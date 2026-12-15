@@ -1,0 +1,6 @@
+#[diverges]
+meta f: Int -> Int
+#[diverges]
+meta f x = x
+main: Int
+main = 0

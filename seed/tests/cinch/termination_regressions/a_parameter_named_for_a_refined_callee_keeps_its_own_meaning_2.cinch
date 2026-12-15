@@ -1,0 +1,9 @@
+half: (n: { n: Nat | n > 0 }) -> { r: Nat | r < n }
+half n = n - 1
+
+#[decreases(i)]
+down: Nat -> Nat
+down i = if i > 0 then (let j = half i in down j) else 0
+
+main: Int
+main = 0

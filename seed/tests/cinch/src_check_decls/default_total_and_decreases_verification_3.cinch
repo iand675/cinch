@@ -1,0 +1,6 @@
+even-f: Int -> Bool
+even-f n = odd-f n
+odd-f: Int -> Bool
+odd-f n = even-f n
+main: Int
+main = 0

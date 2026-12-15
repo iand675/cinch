@@ -1,0 +1,6 @@
+module main
+  shadow: Int -> Int
+  shadow x = let x = x + 1 in case x of
+    n -> let n = n + 1 in n
+  main: Int
+  main = shadow 1

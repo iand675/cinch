@@ -1,0 +1,21 @@
+data Addr = Addr { city: Int, zip: Int }
+data User = User { name: Int, addr: Addr }
+data Order = Order { id: Int, user: User }
+data Team = Team { tid: Int, members: List User }
+data Box a = MkBox { tag: Int, val: a }
+
+update-order: Order -> Order
+update-order o = Order { ..o, user.addr.city = 99, user.addr.zip = 123 }
+
+zero-members: Team -> Team
+zero-members t = Team { ..t, members.[].name = 0 }
+
+retype-box: Box Int -> Box Bool
+retype-box b = MkBox { ..b, val = True }
+
+main: Int
+main =
+  let o = Order { id = 1, user = User { name = 2, addr = Addr { city = 3, zip = 4 } } }
+      o2 = update-order o
+      b2 = retype-box (MkBox { tag = 1, val = 10 })
+  in o2.user.addr.city

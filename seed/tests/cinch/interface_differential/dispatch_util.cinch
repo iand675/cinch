@@ -1,0 +1,7 @@
+export Run, run, call-through
+
+signature Run a
+  run: a -> Nat -> Int
+
+call-through: Run a => a -> Nat -> Int
+call-through x n = run x n

@@ -1,0 +1,2 @@
+module TestSig
+  f: {{sig_src}}

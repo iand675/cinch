@@ -1,0 +1,8 @@
+#[decreases(n)]
+loop-shadow2: Nat -> Int
+loop-shadow2 n =
+  let n = 100
+  in loop-shadow2 (n - 1)
+
+main: Int
+main = 0

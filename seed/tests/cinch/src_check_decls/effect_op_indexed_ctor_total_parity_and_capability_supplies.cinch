@@ -1,0 +1,26 @@
+#[capability]
+data Cap (r: Region)
+  | MkCap
+
+data Vec (n: Nat) a
+  | VNil: Vec 0 a
+  | VCons: forall (k: Nat). a -> Vec k a -> Vec (k + 1) a
+
+effect Ask a
+  ask: Unit -> [Ask a] a
+
+id-total: a -> a
+id-total x = x
+
+use-cap: (cap: Cap r) => a -> a
+use-cap x = x
+
+use-effects: (cap: Cap r) => Int -> [Ask Int] Int
+use-effects n =
+  let x = ask @Int ()
+  in let v = (VCons @Int @0 x (VNil @Int): Vec 1 Int)
+  in case v of
+    VCons h _ -> id-total @Int (use-cap @{ cap = cap, a = Int } (h + n))
+
+main: Int
+main = 0

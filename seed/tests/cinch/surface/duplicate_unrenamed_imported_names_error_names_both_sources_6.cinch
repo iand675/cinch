@@ -1,0 +1,4 @@
+import A
+import B (shared as theirs)
+main: Int
+main = if shared + theirs == 3 then 0 else 1

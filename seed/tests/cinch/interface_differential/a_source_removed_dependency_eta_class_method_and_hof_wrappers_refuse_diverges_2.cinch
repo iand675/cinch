@@ -1,0 +1,16 @@
+import text/util (Runner, run-item, apply-hof, ignore-first, generic-wrapper-eta, eta-wrapper)
+
+data Bad | Bad0: Bad
+
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+instance Runner_Bad: Runner Bad
+  run-item _ g = let _ = g () in 0
+
+run-bg: (Unit -> Unit) -> Int
+run-bg g = let _ = g () in 0
+
+noop: (Unit -> Unit) -> Int
+noop _ = 0

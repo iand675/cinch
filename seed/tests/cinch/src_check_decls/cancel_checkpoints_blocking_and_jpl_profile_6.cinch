@@ -1,0 +1,8 @@
+#![profile "jpl"]
+export spin
+#[diverges]
+spin: Nat -> Int
+spin n =
+  let _ = decide (n > 0)
+  in let _ = decide (n < 100)
+  in spin n

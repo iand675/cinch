@@ -1,0 +1,4 @@
+module (n: Int)
+export f
+f: Int
+f = n

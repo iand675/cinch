@@ -1,0 +1,4 @@
+export sum-to
+#[diverges]
+sum-to: Int -> Int
+sum-to n = if n <= 0 then 0 else n + sum-to (n - 1)

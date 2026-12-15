@@ -1,0 +1,4 @@
+spec local-flag: Bool
+local-flag = forward True
+choose True = local-flag
+choose _ = False

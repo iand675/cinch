@@ -1,0 +1,13 @@
+import meta/compiler (decl)
+use meta plugin
+meta gen-app: ValueDeclAst
+meta gen-app = quote-value
+  app-generated: Int
+  app-generated = 77
+
+meta rule emit-app = do
+  m <- meta/modules { path = module-path "app" }
+  insert compiler/ValueDecl (decl/here gen-app)
+
+main: Int
+main = app-generated

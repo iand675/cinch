@@ -1,0 +1,6 @@
+#[decreases(k)]
+halve: U64 -> U64
+halve k = halve (wrapping-shr-u64 k 1)
+
+main: Int
+main = 0

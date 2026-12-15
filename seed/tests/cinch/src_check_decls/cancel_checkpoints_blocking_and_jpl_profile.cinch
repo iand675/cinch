@@ -1,0 +1,7 @@
+export spin-cancel
+#[diverges]
+spin-cancel: Runtime r => Nat -> [Cancel r] Int
+spin-cancel n = if poll-cancel () then 0 else spin-cancel n
+
+main: [IO r] Int
+main = with-background (let _ = spin-cancel 10 in ()) 42

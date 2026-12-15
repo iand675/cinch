@@ -1,0 +1,5 @@
+use meta plugin
+helper: Int
+helper = 1
+main: Int
+main = helper

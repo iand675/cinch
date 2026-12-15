@@ -1,0 +1,7 @@
+export answer-decl
+hidden: Int
+hidden = 40
+meta answer-decl: Code Int -> ValueDeclAst
+meta answer-decl n = quote-value
+  answer: Int -> Int
+  answer n = hidden + $([| $(n) |]) + n

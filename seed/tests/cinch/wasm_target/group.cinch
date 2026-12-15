@@ -1,0 +1,14 @@
+
+import data/list
+
+isEven: Int -> List Nat -> Bool
+isEven n xs = if n == 0 then True else isOdd (n - 1) (Cons 1 Nil)
+
+isOdd: Int -> List Nat -> Bool
+isOdd n xs = if n == 0 then False else isEven (n - 1) xs
+
+fs: List (Int -> List Nat -> Bool)
+fs = Cons isEven (Cons isOdd Nil)
+
+main: Int
+main = if isEven 3000000 Nil then (if isOdd 3000001 Nil then length fs - 2 else 2) else 1

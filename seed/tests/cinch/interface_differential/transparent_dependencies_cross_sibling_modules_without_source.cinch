@@ -1,0 +1,8 @@
+module main
+import text/util (choose)
+forward: Bool -> Bool
+forward _ = False
+proof chosen: choose True == True
+chosen = by simp
+main: Int
+main = 42

@@ -1,0 +1,7 @@
+import text/model (double-spec)
+export double
+prim double: U32 -> U32 spec double-spec
+  llvm {
+    %sum = add i32 %0, %0
+    ret i32 %sum
+  } justify verify

@@ -1,0 +1,4 @@
+module Library
+  export library-string
+  library-string: Unit -> String
+  library-string u = "boundaries"

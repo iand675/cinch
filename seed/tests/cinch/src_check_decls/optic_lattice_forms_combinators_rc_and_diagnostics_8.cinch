@@ -1,0 +1,7 @@
+data Box a = MkBox { val: a }
+consume: Box Int %1 -> Int
+consume (MkBox { val = x }) = x
+bad: Box Int %1 -> List Int -> List Int
+bad tok xs = over (.[] ) (\x -> x + consume tok) xs
+main: Int
+main = 0

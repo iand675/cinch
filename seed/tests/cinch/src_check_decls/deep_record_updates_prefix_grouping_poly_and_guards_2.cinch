@@ -1,0 +1,5 @@
+data SamePair a = SamePair { fst: a, snd: a }
+bad: SamePair Int -> SamePair Bool
+bad p = SamePair { ..p, fst = True }
+main: Int
+main = 0

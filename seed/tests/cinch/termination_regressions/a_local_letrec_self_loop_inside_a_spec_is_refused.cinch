@@ -1,0 +1,5 @@
+spec s: Nat -> Int
+s n = letrec go: Nat -> Int; go = \k -> go k in go n
+
+main: Int
+main = 0

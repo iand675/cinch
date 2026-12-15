@@ -1,0 +1,34 @@
+effect Get
+  get: [Get] Int
+
+read-nullary: [Get] Int
+read-nullary = get + 1
+
+pure-thunk: [] Int
+pure-thunk = 42
+
+unwrap-pure: Int
+unwrap-pure = pure-thunk
+
+wrap-thunk: Int -> [] ([] Int)
+wrap-thunk x = x
+
+forced-val: [Get] Int
+forced-val = force read-nullary
+
+compute-thunk: Unit -> [Get] Int
+compute-thunk _ =
+  let t1 = (get: [Get] Int)
+      t2 = (get: [Get] Int)
+  in t1 + force t2
+
+run-it: Int
+run-it =
+  let a = unwrap-pure + force (wrap-thunk 1)
+  in handle a + compute-thunk ()
+  with Get
+    return x -> x
+    get resume k -> k 10
+
+main: Int
+main = run-it

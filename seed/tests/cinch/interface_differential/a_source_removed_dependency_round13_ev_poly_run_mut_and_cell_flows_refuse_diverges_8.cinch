@@ -1,0 +1,4 @@
+main: [IO r] Int
+main = case timeout 50 (blocking-helper-util 1) of
+  None -> 0
+  Some x -> x

@@ -1,0 +1,25 @@
+import data/string (string-concat)
+
+data Color
+  | Red: Color
+  | Green: Color
+
+data Swatch = { color: Color, size: Nat }
+
+meta table Seen = { what: String }
+
+name: Color -> String
+name c = case c of
+  Red -> "red"
+  Green -> "green"
+
+meta rule colors = do
+  c <- [Red, Green]
+  insert Seen { what = name c }
+
+meta rule swatches = do
+  s <- [Swatch { color = Green, size = 1 }]
+  insert Seen { what = string-concat "swatch-" (name s.color) }
+
+main: Int
+main = 0

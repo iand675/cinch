@@ -1,0 +1,5 @@
+down: Nat -> Nat
+down n = if n < 1 then 0 else down (n - 1)
+
+main: Int
+main = 0

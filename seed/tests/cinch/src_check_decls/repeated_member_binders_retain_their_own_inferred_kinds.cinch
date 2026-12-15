@@ -1,0 +1,14 @@
+module Category/Traversable
+  signature Applicative f
+    pure: a -> f a
+  signature Traversable t
+    sequence: Applicative f => t (f a) -> f (t a)
+
+module Main
+  import Category/Traversable
+  signature Carry t
+    carry-first: forall f a. t -> f a -> f a
+    carry-second: forall f a. t -> f a -> f a
+    carry-scalar: forall f. t -> f -> f
+  main: Int
+  main = 0

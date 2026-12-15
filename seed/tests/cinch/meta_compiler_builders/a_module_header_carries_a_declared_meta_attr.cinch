@@ -1,0 +1,13 @@
+#![safe]
+
+meta attr safe on Module
+
+meta table SafeModule = { path: ModulePath }
+
+meta rule safe-modules = do
+  m <- meta/modules
+  guard (has-attr-in m.attrs "safe")
+  insert SafeModule { path = m.path }
+
+main: Int
+main = 0

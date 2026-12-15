@@ -1,0 +1,5 @@
+walk: Bytes -> Nat -> Nat
+walk b i = walk b (i + 1)
+
+main: Int
+main = 0

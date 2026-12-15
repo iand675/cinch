@@ -1,0 +1,20 @@
+export use-grand, MkP, PBox, UseG, use-g, module word
+
+module word
+  export ChildBox, MkChild, module grand
+  data ChildBox a
+    | MkChild a
+  module grand
+    export GBox, MkG
+    data GBox a
+      | MkG a
+
+data PBox
+  | MkP (word/ChildBox Int) (word/GBox Int)
+
+signature UseG a
+  use-g: word/GBox a -> a
+
+use-grand: word/GBox Int -> Int
+use-grand g = case g of
+  word/MkG x -> x

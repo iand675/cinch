@@ -1,0 +1,4 @@
+schema = 2
+name = "acme/root-pkg"
+version = "0.1.0"
+modules = [{ path = "a.cinch", name = "a" }]

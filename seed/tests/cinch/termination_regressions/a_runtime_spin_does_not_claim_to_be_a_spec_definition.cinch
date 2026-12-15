@@ -1,0 +1,5 @@
+spin: Nat -> Int
+spin n = spin n
+
+main: Int
+main = spin 0

@@ -1,13 +1,5 @@
-schema = 2
-name = "acme/app-world"
-version = "0.1.0"
-prelude = "none"
-
-[[modules]]
-path = "app.cinch"
-name = "app"
-exposed = true
-
-[[meta_plugins]]
-module = "plugin"
-allow = ["artifacts", "world"]
+meta rule try-symlink = do
+  m <- meta/modules
+  insert (compiler/Artifact { rel_path = "symdir/escape/pwned.txt", content = string-to-bytes "PWNED", format = "text", span = m.span })
+main: Int
+main = 0

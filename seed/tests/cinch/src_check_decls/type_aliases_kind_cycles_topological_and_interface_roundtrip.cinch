@@ -1,0 +1,8 @@
+export UserId, Pair, MaybeOpt, Wrap, mk-wrap
+type UserId = Int
+type Pair a b = (a, b)
+type MaybeOpt (a: Type): Type = Option a
+type Wrap (f: Type -> Type) a = f a
+
+mk-wrap: a -> Wrap Option a
+mk-wrap x = Some x

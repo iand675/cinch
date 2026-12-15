@@ -1,0 +1,9 @@
+{{STATES}}back: StateV2 %1 -> StateV1
+back s = StateV1 { value = s.base + s.delta }
+choose: Option (StateV2 %1 -> StateV1)
+choose = Some back
+instance Upgrade StateV1 StateV2
+  migrate = migrate-v1
+  rollback = choose
+main: Int
+main = 0

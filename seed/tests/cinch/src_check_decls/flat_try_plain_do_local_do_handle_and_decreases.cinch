@@ -1,0 +1,64 @@
+export plain-pure, plain-step, try-res, try-opt, local-res, custom-do, use-handle, dec-try
+effect Ask
+  ask: Unit -> [Ask] Int
+
+signature CustomSeq f
+  pure: forall a. a -> f a
+  bind: forall a b. f a -> (a -> f b) -> f b
+
+data Wrap a
+  | MkWrap a
+
+instance CustomSeq Wrap
+  pure x = MkWrap x
+  bind w k = case w of
+    MkWrap x -> k x
+
+plain-pure: Int -> Int
+plain-pure x = do
+  a <- x + 1
+  let b = a + x
+  pure (b + 1)
+
+plain-step: Int -> [Ask] Int
+plain-step x = do
+  a <- ask ()
+  let b = a + x
+  pure (b + 1)
+
+try-res: Result Int Int -> Result Int Int
+try-res r = do
+  x <-? r
+  y <-? Ok (x + 1)
+  Ok (y + 2)
+
+try-opt: Option Int -> Option Int
+try-opt o = do
+  x <-? o
+  Some (x + 10)
+
+local-res: Result Int Int -> Result Int Int
+local-res r = do (ResultSequencing)
+  x <- r
+  y <- Ok (x + 1)
+  pure (x + y)
+
+custom-do: Wrap Int -> Wrap Int
+custom-do w = do (CustomSeq)
+  x <- w
+  pure (x + 5)
+
+use-handle: Int -> Int
+use-handle n = handle (plain-step n) with Ask
+  ask _ resume k -> k 40
+
+#[decreases(n)]
+dec-try: Int -> Option Int
+dec-try n =
+  if n <= 0 then Some 0
+  else do
+    prev <-? dec-try (n - 1)
+    Some (prev + n)
+
+main: Int
+main = use-handle 1

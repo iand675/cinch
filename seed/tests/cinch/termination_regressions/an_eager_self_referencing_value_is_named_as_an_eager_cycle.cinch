@@ -1,0 +1,5 @@
+a: Nat
+a = a + 1
+
+main: Int
+main = 0

@@ -1,0 +1,18 @@
+main: Int
+main =
+  let b1 = bytes-new 2 in
+  let a0 = bytes-set b1 0 97 in
+  let a1 = bytes-set b1 1 98 in
+  case string-from-bytes b1 of
+    None -> 1
+    Some x -> case string-from-bytes b1 of
+      None -> 2
+      Some y ->
+        let z = string-concat x y in
+        let w = string-slice z 1 3 in
+        if nat-cmp (string-byte-length z) 4 == 0 then
+          if nat-cmp (string-length w) 2 == 0 then
+            if string-compare x y == 0 then 0 else 4
+          else 3
+        else 2
+-- expect: run 0

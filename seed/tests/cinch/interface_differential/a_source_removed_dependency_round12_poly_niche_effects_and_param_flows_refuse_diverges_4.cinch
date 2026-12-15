@@ -1,0 +1,2 @@
+main: [IO r] Int
+main = with-background (let f = unwrap-fn (WrapOf (YesFn (FnBoxOf (\() -> spin ())))) in f ()) 0

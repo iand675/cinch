@@ -1,0 +1,4 @@
+import A hiding (shared)
+import B
+main: Int
+main = if shared + other + (1 <+> 2) == 24 then 0 else 1

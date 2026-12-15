@@ -1,0 +1,36 @@
+import meta/compiler (decl)
+import meta/derive (derived-constraints)
+import Main
+export EqSig
+signature EqSig a
+  eqv: a -> a -> Bool
+
+meta table NeedsReport = { ty: Symbol, needs: List Bool }
+
+meta inst-rose: InstanceDeclAst
+meta inst-rose = quote-instance
+  instance EqSig (Rose Int)
+    eqv _ _ = True
+
+meta inst-phan: InstanceDeclAst
+meta inst-phan = quote-instance
+  instance EqSig (Phantom Never)
+    eqv _ _ = True
+
+scoped meta rule inspect-param-needs = do
+  req <- compiler/DeriveRequest
+  pn <- meta/ParamNeeds { signature = req.signature, type_name = req.target, param_index = 0 }
+  cs <- derived-constraints req.signature req.target
+  insert (NeedsReport { ty = req.target, needs = [pn.needed, length cs > 0] })
+
+scoped meta rule derive-EqSig = do
+  req <- compiler/DeriveRequest
+  m <- meta/types { name = "Rose" }
+  guard (req.target == m.symbol)
+  insert compiler/InstanceDecl (decl/in req.target_module req.span inst-rose)
+
+scoped meta rule derive-EqSig-phan = do
+  req <- compiler/DeriveRequest
+  m <- meta/types { name = "Phantom" }
+  guard (req.target == m.symbol)
+  insert compiler/InstanceDecl (decl/in req.target_module req.span inst-phan)

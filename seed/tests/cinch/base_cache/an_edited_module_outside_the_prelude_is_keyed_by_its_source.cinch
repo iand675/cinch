@@ -1,0 +1,4 @@
+import data/wide (cache-probe)
+
+main: Int
+main = cache-probe + 41

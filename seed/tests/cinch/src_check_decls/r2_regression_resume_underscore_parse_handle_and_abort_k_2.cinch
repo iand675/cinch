@@ -1,0 +1,10 @@
+effect Throw a
+  throw: forall b. a -> [Throw a] b
+
+bad: Int -> Int
+bad x = handle (throw x) with Throw Int
+  return v -> v
+  throw err resume -> err
+
+main: Int
+main = 0

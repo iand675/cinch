@@ -1,0 +1,17 @@
+#[direct]
+effect Get
+  get: Unit -> [Get] Int
+
+take-get: [Get] Int -> [Get] Int
+take-get a = force a
+
+id-get: [Get] Int -> [] ([Get] Int)
+id-get t2 = t2
+
+run-get: [Get] Int -> [Get] Int
+run-get t2 = take-get (id-get t2)
+
+main: Int
+main = handle (run-get (get ())) with Get
+  return x -> x
+  get _ resume k -> k 42

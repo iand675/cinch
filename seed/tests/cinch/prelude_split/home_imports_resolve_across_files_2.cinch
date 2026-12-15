@@ -1,0 +1,37 @@
+import Lib
+
+eq-list: forall a. (ea: Eq a) => List a -> List a -> Bool
+eq-list a b = case a of
+  Nil -> case b of
+    Nil -> True
+    Cons _ _ -> False
+  Cons x xs -> case b of
+    Nil -> False
+    Cons y ys -> if x == y then eq-list xs ys else False
+
+eq-opt: forall a. (ea: Eq a) => Option a -> Option a -> Bool
+eq-opt x y = case x of
+  None -> case y of
+    None -> True
+    Some _ -> False
+  Some p -> case y of
+    None -> False
+    Some q -> p == q
+
+main: Int
+main =
+  if lib/lib-invert (0 - 3) == 3 then
+    (if lib/lib-add == 5 then
+      (if lib/lib-set-size == 1 then
+        (if eq-opt lib/lib-map-lookup (Some 2) then
+          (if lib/lib-hash == 7 then
+            (if eq-opt lib/lib-codec (Some 9) then
+              (if lib/lib-show == nat-to-string 5 then
+                (if eq-list lib/lib-map-list (Cons 2 (Cons 3 Nil)) then 0 else 8)
+              else 7)
+            else 6)
+          else 5)
+        else 4)
+      else 3)
+    else 2)
+  else 1

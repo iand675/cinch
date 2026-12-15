@@ -1,0 +1,6 @@
+stride: U64 -> U64 -> Unit
+stride off limit =
+  if lt-u64 off limit then stride (wrapping-add-u64 off 16) limit else ()
+
+main: Int
+main = 0

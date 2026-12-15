@@ -1,0 +1,3 @@
+import parent
+main: Int
+main = parent/top + parent/use-child (parent/MkChild 3)

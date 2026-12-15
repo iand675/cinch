@@ -1,0 +1,4 @@
+one: Int
+one = 1
+two: Int
+two = 2

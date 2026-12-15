@@ -1,0 +1,14 @@
+import EqSigPlug
+use meta EqSigPlug
+export Rose, Node, Phantom, MkPhantom, Never
+
+data Never
+
+data Rose a deriving (EqSig)
+  | Node a (List (Rose a))
+
+data Phantom a deriving (EqSig)
+  | MkPhantom Int
+
+main: Int
+main = 0

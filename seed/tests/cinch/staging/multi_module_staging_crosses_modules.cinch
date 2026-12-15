@@ -1,0 +1,12 @@
+module Gen
+  stage answerCode: Code Int
+  stage answerCode = [| 42 |]
+
+module main
+  import stage Gen
+  generate do
+    emit (quoteDecls where
+      answer: Int
+      answer = $(answerCode))
+  main: Int
+  main = answer

@@ -1,0 +1,6 @@
+export Token, Tok, describe
+data Token
+  | Tok: I64 -> Token
+describe: Token -> I64
+describe t = case t of
+  Tok n -> n

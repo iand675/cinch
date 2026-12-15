@@ -1,0 +1,27 @@
+effect Ask
+  ask: Unit -> [Ask] Int
+
+data User = User { name: Int }
+data Proxy a | Proxy
+
+add-ask: Int -> [Ask] Int
+add-ask x = x + ask ()
+
+pair-same: forall a. a -> a -> Int
+pair-same _ _ = 0
+
+mk-out: forall f. f -> Proxy (optic/Out (Lens User Int) f)
+mk-out _ = Proxy
+
+expect-getter: Proxy (Getter User Int) -> Int
+expect-getter _ = 0
+
+bad: Int
+bad =
+  let g = \x -> x + 1
+      _ = expect-getter (mk-out g)
+      _ = pair-same g add-ask
+  in 0
+
+main: Int
+main = 0

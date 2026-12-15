@@ -1,0 +1,4 @@
+data Step
+  | ExtraDone: Step
+data Done
+  | Done: Done

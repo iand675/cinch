@@ -1,0 +1,13 @@
+export Runner, run-item, wrap-hof-partial, call-with-bg-hof, call-with-run-item
+
+signature Runner a
+  run-item: a -> (Unit -> Unit) -> Int
+
+wrap-hof-partial: forall a b c (e: Row). ((a -> [..e] b) -> [..e] c) -> (Int -> a -> [..e] b) -> [..e] c
+wrap-hof-partial f h = f (h 0)
+
+call-with-bg-hof: forall a (e: Row). (((Unit -> Unit) -> Int) -> [..e] a) -> [..e] a
+call-with-bg-hof k = k (\g -> let _ = g () in 0)
+
+call-with-run-item: forall a b (e: Row). Runner a => a -> (((Unit -> Unit) -> Int) -> [..e] b) -> [..e] b
+call-with-run-item x k = k (run-item x)

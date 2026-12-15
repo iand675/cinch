@@ -1,0 +1,11 @@
+data Pair a b
+  | Pair a b
+
+inc: U64 -> U64
+inc w = wrapping-add-u64 w 1
+
+walk: U64 -> U64 -> Pair (U64 -> U64) Unit -> U64
+walk i n (Pair inc u) = if lt-u64 i n then walk (inc i) n (Pair inc u) else i
+
+main: Int
+main = 0

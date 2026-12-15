@@ -1,0 +1,29 @@
+import Plug
+use meta Plug
+
+data Point deriving (Size) = { x: Int, y: Int }
+
+data Shape deriving (Size)
+  | Circle Int
+  | Square Int Int
+
+data Box a deriving (Size)
+  | Box a
+
+data Tag a deriving (Size)
+  | Tag Int
+
+data Manual deriving (Size)
+  | Manual
+
+data Plain
+  | Plain
+
+instance Size Manual
+  size _ = 100
+
+tag: Tag Bool
+tag = Tag 4
+
+main: Int
+main = size (Point 1 2) + size (Circle 1) + size (Box 3) + size tag + size Manual

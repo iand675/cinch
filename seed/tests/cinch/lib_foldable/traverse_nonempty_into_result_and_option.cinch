@@ -1,0 +1,41 @@
+import category/foldable
+import category/traversable
+import data/non-empty
+same: List Int -> List Int -> Bool
+same a b = case a of
+  Nil -> case b of
+    Nil -> True
+    Cons y ys -> False
+  Cons x xs -> case b of
+    Nil -> False
+    Cons y ys -> if x == y then same xs ys else False
+half: Int -> Result Int Int
+half x = if x == 2 then Err 2 else if x == 4 then Err 4 else Ok x
+not-two: Int -> Option Int
+not-two x = if x == 2 then None else Some x
+check-a: Int
+check-a = case non-empty (Cons (1: Int) (Cons 3 (Cons 5 Nil))) of
+  None -> 1
+  Some ne -> case (traverse half ne: Result Int (NonEmpty Int)) of
+    Err e -> 1
+    Ok v -> if same (to-list v) (to-list ne) then 0 else 1
+check-b: Int
+check-b = case non-empty (Cons (1: Int) (Cons 2 (Cons 4 Nil))) of
+  None -> 2
+  Some tail-bad -> case (traverse half tail-bad: Result Int (NonEmpty Int)) of
+    Err e -> if e == 2 then 0 else 2
+    Ok v -> 2
+check-c: Int
+check-c = case non-empty (Cons (2: Int) (Cons 4 Nil)) of
+  None -> 4
+  Some head-bad -> case (traverse half head-bad: Result Int (NonEmpty Int)) of
+    Err e -> if e == 2 then 0 else 4
+    Ok v -> 4
+check-d: Int
+check-d = case non-empty (Cons (1: Int) (Cons 3 (Cons 5 Nil))) of
+  None -> 8
+  Some ne -> case (traverse not-two ne: Option (NonEmpty Int)) of
+    None -> 8
+    Some w -> if same (to-list w) (to-list ne) then 0 else 8
+main: Int
+main = check-a + check-b + check-c + check-d

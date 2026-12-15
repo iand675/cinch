@@ -1,0 +1,10 @@
+export spin, caller
+#[diverges]
+spin: Nat -> Int
+spin n = spin n
+
+caller: Nat -> Int
+caller n = spin n + 1
+
+main: Int
+main = 0

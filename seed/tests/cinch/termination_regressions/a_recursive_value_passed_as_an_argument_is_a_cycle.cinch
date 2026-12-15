@@ -1,0 +1,11 @@
+apply: (Nat -> Int) -> Nat -> Int
+apply f x = f x
+
+fa: Nat -> Int
+fa n = apply fb n
+
+fb: Nat -> Int
+fb n = fa n
+
+main: Int
+main = fa 3

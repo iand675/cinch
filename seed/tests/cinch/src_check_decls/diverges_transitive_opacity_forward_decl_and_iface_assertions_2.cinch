@@ -1,0 +1,5 @@
+{{base_defs}}
+spec bad-s: Nat
+bad-s = wrap 0
+main: Int
+main = 0

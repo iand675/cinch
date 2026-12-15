@@ -1,0 +1,14 @@
+#[direct]
+effect Ask
+  ask: Unit -> [Ask] Int
+
+effect Throw a
+  throw: forall b. a -> [Throw a] b
+
+bad: [Throw Int] Int
+bad = handle ask () with Ask
+  return x -> x
+  ask _ resume k -> k (throw 1)
+
+main: Int
+main = 0

@@ -1,0 +1,12 @@
+meta attr route (path: String) on fn
+meta rule collect-routes = do
+  r <- attr/route
+  insert (UserRoutes { sym = r.target })
+meta table UserRoutes = { sym: Symbol }
+
+#[route "/users"]
+get-users: Int -> Int
+get-users x = x
+
+main: Int
+main = get-users 7

@@ -1,0 +1,12 @@
+meta table Tag = { sym: Symbol, score: Nat }
+fact Tag { sym = 'Main/helper, score = 7 }
+
+meta rule emit-gen = do
+  t <- meta/modules
+  guard (t.path == module-path "Main")
+  insert (compiler/ValueDecl { module = module-path "Main", decl = quote-decls { gen-id: Int -> Int; gen-id x = x }, origin = t.span })
+
+helper: Int -> Int
+helper x = x
+main: Int
+main = helper 0

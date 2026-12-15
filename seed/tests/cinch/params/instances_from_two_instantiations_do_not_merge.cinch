@@ -1,0 +1,6 @@
+signature Tag
+  tag: Int -> Int
+named instance TagA: Tag
+  tag x = 1
+named instance TagB: Tag
+  tag x = 2

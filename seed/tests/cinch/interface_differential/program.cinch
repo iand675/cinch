@@ -1,0 +1,32 @@
+import helper
+import text/show
+
+meta rule inject-twice = do
+  m <- meta/modules
+  insert (compiler/ValueDecl {
+    module = module-path "Main",
+    decl = quote-decls { twice-of: Int -> Int; twice-of n = n + n },
+    origin = m.span
+  })
+
+data Color
+  | Red
+  | Green
+
+instance Show_Color: Show Color
+  show c = case c of
+    Red -> "red"
+    Green -> "green"
+
+add-all: Int -> List Int -> List Int
+add-all n xs = map (\x -> x + n) xs
+
+count-down: Nat -> Nat
+count-down n =
+  letrec go: Nat -> Nat -> Nat; go = \k acc -> if k == 0 then acc else go (k - 1) (acc + k)
+  in go n 0
+
+main: Int
+main = if show Green == "green" && count-down 3 == 6
+  then twice (\x -> x + 1) (length (add-all 2 [1, 2, 3]) + twice-of 0)
+  else 9

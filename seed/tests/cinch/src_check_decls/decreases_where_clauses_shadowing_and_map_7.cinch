@@ -1,0 +1,11 @@
+#[decreases(n)]
+bad-map: Nat -> List (Int, Int)
+bad-map n = { 1 => match-val n }
+  where
+    match-val: Nat -> Int
+    match-val m = case bad-map m of
+      Nil -> 0
+      Cons _ _ -> 1
+
+main: Int
+main = 0

@@ -1,0 +1,14 @@
+import lib
+import mod (lib/box-eq) as m-box
+
+use-tagged: forall {r: Region}. Unit -> Bool
+use-tagged _ = eq (MkTagged @r 3) (MkTagged @r 3)
+
+main: Int
+main =
+  let ok1 = eq (MkBox 1) (MkBox 1)
+  in let ok2 = m-box/check-box (MkBox 2) (MkBox 2)
+  in let ok3 = use-tagged ()
+  in let s = show (MkMyThunk (\_ -> 1))
+  in let ok4 = eq (VNil @Int) (VNil @Int)
+  in if ok1 then (if ok2 then (if ok3 then (if ok4 then s else 0) else 0) else 0) else 0

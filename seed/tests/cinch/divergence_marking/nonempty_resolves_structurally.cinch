@@ -1,0 +1,9 @@
+data Pair
+  | MkPair: U32 -> U32 -> Pair
+
+need: forall a. (ne: Nonempty a) => a -> a
+need x = x
+
+main: Int
+main = 0
+-- expect: check

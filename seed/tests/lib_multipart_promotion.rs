@@ -133,11 +133,9 @@ fn promo_observation_source(source: &str, changes: &[serde_json::Value]) -> Stri
         } else {
             format!("{name} r {parameters}")
         };
-        observed.push_str(&format!(
-            "\n  export {witness}\n\n\
-             \x20 -- | Observe the defining private carrier kind without adding an operation.\n\
-             \x20 {witness} :: forall (r :: Region) {parameters}. {target} -> {target}\n\
-             \x20 {witness} value = value\n"
+        observed.push_str(&common::cinch_corpus::fill(
+            common::cinch_corpus::source("lib_multipart_promotion", "private_carrier_witness_template"),
+            &[("witness", witness), ("parameters", parameters), ("target", &target)],
         ));
     }
     observed
@@ -372,16 +370,9 @@ fn selected_compiler_executes_isolated_multipart_factories_with_region_metadata(
         );
     }
     let (trace, output_hash, size) = promo_expected_sink();
-    consumer.push_str(&format!(
-        "\n\
-         \x20 -- | Execute all three live factories and real independent kernel/resource observations.\n\
-         \x20 main: [IO r, Mut r] Int\n\
-         \x20 main = let kernels = raw-kernels 0 in\n\
-         \x20   let part = live-part-control () in\n\
-         \x20   let sink = live-sink-control {trace} {output_hash} {size} in\n\
-         \x20   let file = live-file-control () in\n\
-         \x20   if eq-i32 kernels 0 then (if part then (if sink then (if file then 0 else 3) else 2) else 1) else 250\n\
-         "
+    consumer.push_str(&common::cinch_corpus::fill(
+        common::cinch_corpus::source("lib_multipart_promotion", "live_factories_main_template"),
+        &[("trace", trace), ("output_hash", output_hash), ("size", size)],
     ));
 
     let mut overrides = BTreeMap::new();

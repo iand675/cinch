@@ -1,0 +1,14 @@
+module (p: Int)
+export use-wfn, module word
+
+module word
+  export word-fn, other-fn
+  word-fn: Int -> Int
+  word-fn x = x + p
+  other-fn: Int
+  other-fn = p + 9
+
+import word (word-fn as wfn)
+
+use-wfn: Int -> Int
+use-wfn x = wfn x

@@ -1,0 +1,7 @@
+#[unroll(2)]
+sum: Nat -> Nat -> Nat
+#[unroll(disable)]
+sum acc n = if n == 0 then acc else sum (acc + n) (n - 1)
+
+main: Int
+main = 0

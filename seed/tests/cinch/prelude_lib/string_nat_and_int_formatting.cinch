@@ -1,0 +1,16 @@
+main: Int
+main =
+  let s = nat-to-string 12345 in
+  let t = int-to-string (-42) in
+  let u = int-to-string 1000000000000000000000000 in
+  if nat-cmp (string-length s) 5 == 0 then
+    case string-char-at s 0 of
+      None -> 1
+      Some c ->
+        if eq-u32 (char-to-u32 c) 49 then
+          if nat-cmp (string-length t) 3 == 0 then
+            if nat-cmp (string-length u) 25 == 0 then 0 else 4
+          else 3
+        else 2
+  else 1
+-- expect: run 0

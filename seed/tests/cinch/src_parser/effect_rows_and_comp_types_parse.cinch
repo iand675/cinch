@@ -1,0 +1,2 @@
+f: forall a e r. Lazy [e] r a -> [Eval r, ..e] a
+f x = demand x

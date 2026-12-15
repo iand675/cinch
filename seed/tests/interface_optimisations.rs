@@ -8,6 +8,8 @@
 //! byte, it is keyed by the interface identity it was made against, and a
 //! foreign body replaces a call site exactly as a local body does.
 
+mod common;
+
 use cinch::core::{Core, FnDef, Program, SimplifyReport};
 use cinch::ifaceopt::{foreign_defs, for_module, load_package, Optimisation};
 use cinch::simplify::{simplify_with_foreign, SimplifyOptions};
@@ -61,12 +63,9 @@ fn calls_to(program: &Program, prefixes: &[&str]) -> usize {
     n
 }
 
-const MAIN: &str = "import data/bool\n\
-f: Bool -> Int\n\
-f b = if not b then 1 else 0\n\
-main: Int\n\
-main = f True\n\
-";
+fn main_src() -> &'static str {
+    common::cinch_corpus::source("interface_optimisations", "main")
+}
 
 fn check(src: &str) -> (Program, Vec<cinch::interface::Iface>) {
     cinch::driver::check_sources_ifaces(src, "iface-opt.cinch").expect("check")
@@ -74,18 +73,7 @@ fn check(src: &str) -> (Program, Vec<cinch::interface::Iface>) {
 
 #[test]
 fn indexed_artifacts_match_single_module_output_including_nested_modules() {
-    let (program, ifaces) = check("module Shelf.Slot\n\
-\x20 flip-inner: Bool -> Bool\n\
-\x20 flip-inner b = not b\n\
-module Shelf\n\
-\x20 flip-outer: Bool -> Bool\n\
-\x20 flip-outer b = not b\n\
-module main\n\
-\x20 import Shelf\n\
-\x20 import Shelf/slot\n\
-\x20 main: Int\n\
-\x20 main = if flip-outer (flip-inner True) then 0 else 1\n\
-");
+    let (program, ifaces) = check(common::cinch_corpus::source("interface_optimisations", "indexed_artifacts_match_single_module_output_including_nested_modules"));
     let class = cinch::simplify::unfoldable_names(&program);
     let index = cinch::ifaceopt::ModuleBodyIndex::new(&program, &class);
     for module in ["Shelf", "Shelf.Slot", "Main"] {
@@ -101,7 +89,7 @@ module main\n\
 
 #[test]
 fn artifact_round_trips_and_carries_the_class() {
-    let (program, ifaces) = check(MAIN);
+    let (program, ifaces) = check(main_src());
     let bool_iface = ifaces.iter().find(|i| i.module == "Data.Bool").expect("Data.Bool");
     let artifact = for_module(bool_iface, &program);
     assert!(
@@ -129,7 +117,7 @@ mod cpk;
 fn a_stale_artifact_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("Main.cinch");
-    std::fs::write(&source, MAIN).unwrap();
+    std::fs::write(&source, main_src()).unwrap();
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_cinch"))
         .args(["check", "--emit-interface-optimisations"])
         .arg(&source).env("CINCH_STORE", dir.path().join("store"))
@@ -153,7 +141,7 @@ fn a_stale_artifact_is_refused() {
 
 #[test]
 fn a_foreign_body_replaces_the_same_call_a_local_body_does() {
-    let (mut program, ifaces) = check(MAIN);
+    let (mut program, ifaces) = check(main_src());
     let bool_iface = ifaces.iter().find(|i| i.module == "Data.Bool").unwrap().clone();
     // The artifact is produced while the producer still owns the body.
     let foreign = foreign_defs(&for_module(&bool_iface, &program));

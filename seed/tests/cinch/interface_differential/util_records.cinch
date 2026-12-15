@@ -1,0 +1,11 @@
+export Box, Crate
+
+data Box = {
+  size: Int,
+  label: Int,
+}
+
+data Crate = {
+  count: Int,
+  size: Int,
+}

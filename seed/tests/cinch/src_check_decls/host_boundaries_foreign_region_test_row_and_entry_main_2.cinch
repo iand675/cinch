@@ -1,0 +1,9 @@
+effect Throw a
+  throw: a -> [Throw a] Int
+
+#[test]
+my-bad-test: [Throw Int] Int
+my-bad-test = throw 1
+
+main: Int
+main = 0

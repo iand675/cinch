@@ -1,0 +1,20 @@
+import text/util (FnBox, FnBoxOf, Wrap, WrapOf, OptFn, YesFn, NoFn, unwrap-fn, pick-opt, call-poly-clos, run-eff-spin, Inner, inner-run, Outer, outer-run, BoxTy, BoxOf, invoke-outer, ok-cb)
+
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+data BadTok
+  | BadTok0: BadTok
+
+data OkTok
+  | OkTok0: OkTok
+
+instance Inner_BadTok: Inner BadTok
+  inner-run _ = spin ()
+
+instance Inner_OkTok: Inner OkTok
+  inner-run _ = ()
+
+run-bg: (Unit -> Unit) -> Int
+run-bg g = let _ = g () in 0

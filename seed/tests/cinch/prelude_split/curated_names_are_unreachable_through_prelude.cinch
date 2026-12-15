@@ -1,0 +1,5 @@
+import algebra/group
+probe: Int
+probe = invert (0 - 1)
+main: Int
+main = if probe == 1 then 0 else 1

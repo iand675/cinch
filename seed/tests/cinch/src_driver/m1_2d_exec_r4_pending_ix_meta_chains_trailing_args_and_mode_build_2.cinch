@@ -1,0 +1,22 @@
+data Member = Member { score: Int }
+data Group = Group { members: List Member }
+data Box a = Box { score: a }
+data FnBox = FnBox { f: Int -> Int }
+
+foreign import ccall "cinch.runtime.intFromNat" nat-to-int: Nat -> Int
+
+instance Ix (List a) Nat a
+  ix-preview _ xs = case xs of
+    Nil -> None
+    Cons h _ -> Some h
+  ix-over _ f xs = case xs of
+    Nil -> Nil
+    Cons h t -> Cons (f h) t
+
+zero-nat: Unit -> Nat
+zero-nat _ = 0
+
+or-zero: Option Int -> Int
+or-zero o = case o of
+  None -> 0
+  Some x -> x

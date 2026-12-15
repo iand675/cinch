@@ -1,0 +1,6 @@
+
+down: U8 -> Nat -> Nat
+down limit n = if n == 0 then 0 else 1 + down limit (n - 1)
+
+main: Int
+main = if down 9 3 == 3 then 0 else 1

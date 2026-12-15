@@ -1,0 +1,4 @@
+bad: Int
+bad = let _ = newIO () in 0
+main: Int
+main = bad

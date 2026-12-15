@@ -1,0 +1,15 @@
+import meta/compiler (diag, lint, Everywhere)
+
+loud: Int -> Int
+loud x = x
+
+meta rule deny-loud = do
+  m <- meta/modules { path = module-path "Main" }
+  insert compiler/DenyLint (lint/deny Everywhere "W-LOUD")
+
+meta lint warn-loud = do
+  f <- meta/functions { name = "loud" }
+  insert compiler/Diagnostic (diag/warning "W-LOUD" f.span "loud warns")
+
+main: Int
+main = loud 0

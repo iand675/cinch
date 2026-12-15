@@ -1,0 +1,22 @@
+import meta/compiler (diag)
+import ModA
+infixl 1 |>
+(|>): a -> (a -> b) -> b
+(|>) x f = f x
+infix 4 ==
+(==): a -> a -> Bool
+(==) _ _ = True
+old-b: Int -> Int
+old-b x = x
+new-b: Int -> Int
+new-b x = x
+meta lint fix-b = do
+  f <- meta/functions { name = "old-b" }
+  c <- meta/calls
+  guard (c.callee == f.symbol)
+  insert compiler/Diagnostic (
+    diag/warn "W-FIX-B" c.span "use new-b"
+      |> diag/fix c.span "new-b" "replace old-b"
+  )
+main: Int
+main = old-b (use-a 1)

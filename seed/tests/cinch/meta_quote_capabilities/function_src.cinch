@@ -1,0 +1,14 @@
+import meta/compiler (decl)
+
+meta total-decl: ValueDeclAst
+meta total-decl = quote-value
+  total: List Int -> Int
+  total Nil = 0
+  total (Cons x rest) = x + total rest
+
+meta rule emit = do
+  m <- meta/modules { path = module-path "Main" }
+  insert compiler/ValueDecl (decl/here total-decl)
+
+main: Int
+main = total [20, 22]

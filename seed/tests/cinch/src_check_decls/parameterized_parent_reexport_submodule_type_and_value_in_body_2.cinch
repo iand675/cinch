@@ -1,0 +1,7 @@
+import parent (10) as p10
+
+main: Int
+main =
+  let b = (p10/MkChild (p10/word-fn 5): p10/ChildBox Int)
+  in case b of
+    p10/MkChild x -> x

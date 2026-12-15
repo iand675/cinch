@@ -1,0 +1,3 @@
+module local-mod
+  (+) a b = a
+  f = (+) 1 2

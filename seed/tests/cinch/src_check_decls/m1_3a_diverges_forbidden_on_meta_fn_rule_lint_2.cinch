@@ -1,0 +1,6 @@
+#[diverges]
+meta rule r = do
+  m <- meta/modules
+  pure ()
+main: Int
+main = 0

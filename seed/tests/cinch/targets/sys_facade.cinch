@@ -1,0 +1,5 @@
+import prim/sys
+
+main: [IO r] Int
+main = case sys-open-read "/dev/null" of
+    _ -> 0

@@ -1,0 +1,14 @@
+meta lint emit-body-warns = do
+  warn-at (7, 3) "body-warn" "body line warn"
+  warn-at (10, 1) "body-warn" "bad fn warn"
+
+#[allow "body-warn"]
+multi-fn: Int -> Int
+multi-fn x =
+  x + 1
+
+bad-fn: Int
+bad-fn = 2
+
+main: Int
+main = multi-fn bad-fn

@@ -1,0 +1,14 @@
+instance Ix (List a) Nat a
+  ix-preview _ xs = case xs of
+    Nil -> None
+    Cons h _ -> Some h
+  ix-over _ f xs = case xs of
+    Nil -> Nil
+    Cons h t -> Cons (f h) t
+
+main: Int
+main =
+  let f = ix-preview (0: Nat)
+  in case f (Cons 42 Nil) of
+    None -> 0
+    Some x -> x

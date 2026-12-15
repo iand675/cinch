@@ -1,0 +1,15 @@
+import meta/compiler (decl)
+
+meta call: List (Code Int) -> Code Int
+meta call xs = quote-value { add $(#args xs) }
+
+meta rule emit = do
+  insert compiler/ValueDecl (decl/here (quote-value
+    answer: Int
+    answer = $(call [[| 1 |], [| 2 |]])))
+
+add: Int -> Int -> Int
+add a b = a + b
+
+main: Int
+main = answer

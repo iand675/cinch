@@ -1,0 +1,4 @@
+import data/core (List, Nil, Cons)
+export List, Nil, Cons, from-map
+from-map: forall k v. List (k, v) -> List (k, v)
+from-map xs = xs

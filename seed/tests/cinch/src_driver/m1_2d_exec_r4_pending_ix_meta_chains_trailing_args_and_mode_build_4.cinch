@@ -1,0 +1,5 @@
+main: Int
+main =
+  let g = Group { members = Cons (Member { score = 40 }) Nil }
+      g2 = iover (reindexed nat-to-int .members.[].score) (\i s -> i + s + 2) g
+  in or-zero (preview .members.[0].score g2)

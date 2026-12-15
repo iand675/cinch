@@ -1,0 +1,8 @@
+module main
+import text/util
+
+row: Row Int
+row = Row 42
+
+main: Int
+main = project row

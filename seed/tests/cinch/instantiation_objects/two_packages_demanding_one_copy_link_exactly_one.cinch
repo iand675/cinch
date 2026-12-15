@@ -1,0 +1,8 @@
+module main
+
+import text/a
+import text/b
+import text/util
+
+main: Int
+main = a-total 2 + b-total 1 + total 3

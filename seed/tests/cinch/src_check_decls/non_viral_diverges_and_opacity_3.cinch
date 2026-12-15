@@ -1,0 +1,9 @@
+#[diverges]
+spin: Nat -> Nat
+spin n = spin n
+
+spec bad-spec: Nat
+bad-spec = spin 0
+
+main: Int
+main = 0

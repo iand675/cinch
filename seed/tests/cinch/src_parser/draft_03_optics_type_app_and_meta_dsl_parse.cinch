@@ -1,0 +1,30 @@
+#![profile "strict"]
+infixl 6 +
+(+) a b = a
+infixl 7 /
+(/) a b = a
+type Positive = { n: Nat | 0 < n }
+type Optic k s t a b = IxOptic k [] s t a b
+open data AppError (scope = world) deriving Show
+  | NotFound String
+extend core/AppError
+  | Timeout
+meta table Route = { method: HttpMethod, path: String }
+meta lattice TouchesPii (fn: Symbol): Set PiiKind
+meta attr route (method: HttpMethod, path: String) on Function
+scoped meta rule collect-routes = do
+  f <- package/meta/functions { symbol = a }
+  pii <- world/TouchesPii[f]
+  insert Route { method = 'GET, path = "/" }
+fact Route { method = 'POST, path = "/x" }
+scoped fact TouchesPii 'fn = set-empty
+use meta meta/std (cfg) as stdm
+snapshot "postgres-schema" (env = "CINCH_SCHEMA_TOOL") into DbColumn
+snapshot schema-snap: SchemaRow = read-schema
+lens-ex = .users.[].contact.Some.email
+ix-ex = .headers.["content-type"]
+incomplete-ex = .user.
+tapp-ex = choose True @Int @(List String) @_ @[IO r, ..e] @{ r = reg }
+list-ctor = Some [1, 2]
+div-ex = n/(k + 1)
+kw-path = data/list/map (cinch/type)

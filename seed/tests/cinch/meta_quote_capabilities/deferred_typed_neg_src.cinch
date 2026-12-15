@@ -1,0 +1,15 @@
+import meta/compiler (decl)
+
+meta idc: Code Int -> Code Int
+meta idc c = c
+
+meta mk: Code Int
+meta mk = let q = quote-value { True } in idc q
+
+meta rule emit = do
+  insert compiler/ValueDecl (decl/here (quote-value
+    got: Int
+    got = $(mk) + 40))
+
+main: Int
+main = got

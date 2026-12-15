@@ -1,10 +1,5 @@
-
-schema = 2
-name = "acme/rev-col-b"
-version = "0.1.0"
-prelude = "none"
-modules = [
-  { path = "entry.cinch" },
-  { path = "a.cinch" },
-  { path = "a/b/c.cinch" },
-]
+export p
+p = 1
+module child
+  export c
+  c = 2

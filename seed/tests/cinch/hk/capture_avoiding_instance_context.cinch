@@ -1,0 +1,13 @@
+data Dual a
+  | Dual: a -> Dual a
+signature Semi a
+  comb: a -> a -> a
+instance Semi_Int: Semi Int
+  comb x y = x + y
+instance Semi_Dual a: (sa: Semi a) => Semi (Dual a)
+  comb x y = case x of
+    Dual p -> case y of
+      Dual q -> Dual (comb q p)
+main: Int
+main = case comb (Dual (1: Int)) (Dual 2) of
+  Dual n -> if n == 3 then 0 else 1

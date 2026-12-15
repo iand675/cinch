@@ -1,0 +1,8 @@
+wrap-thunk: Int -> [] ([] Int)
+wrap-thunk x = x
+
+take-one: [] Int -> Int
+take-one a = force a
+
+main: Int
+main = take-one (wrap-thunk 42)

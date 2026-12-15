@@ -1,0 +1,3 @@
+import parent2
+main: Int
+main = parent2/top2

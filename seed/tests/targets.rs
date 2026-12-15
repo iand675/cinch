@@ -28,7 +28,9 @@ const AARCH64_DARWIN_LAYOUT: &str =
     "e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-n32:64-S128";
 
 /// A two-line module: enough for `check`, `emit-ir`, and `build`.
-const TRIVIAL: &str = "main: Int\nmain = 0\n";
+fn trivial_src() -> &'static str {
+    common::cinch_corpus::source("targets", "trivial")
+}
 
 /// A module that reaches the Linux syscall layer, so the emitted IR carries
 /// the `asm` bodies the target selects. `sys-o-rdonly` names the module
@@ -38,25 +40,16 @@ const TRIVIAL: &str = "main: Int\nmain = 0\n";
 /// never run: the body is what this asserts on. It goes through
 /// `sys-open-read`, because a whole-program build emits only the units an
 /// entry point reaches and the constant `sys-o-rdonly` alone folds away.
-const SYS: &str = "import prim/sys/linux\n\
-\n\
-main: [IO r] Int\n\
-main = case sys-open-read \"\" of\n\
-\x20   _ -> 0\n\
-";
+fn sys_src() -> &'static str {
+    common::cinch_corpus::source("targets", "sys")
+}
 
 /// A module that runs a transaction, so the emitted IR carries the atomic
 /// operations and the two architecture-gated bodies of `Effect.Stm` (the
 /// spin hint and the cycle counter).
-const STM: &str = "import effect/stm\n\
-\n\
-#[diverges]\n\
-main: [STM] Int\n\
-main =\n\
-\x20 let t = tvar-new-io (41: Nat) in\n\
-\x20 case atomically (tvar-modify t (\\x -> x + 1)) of\n\
-\x20   _ -> if tvar-read-io t == 42 then 0 else 1\n\
-";
+fn stm_src() -> &'static str {
+    common::cinch_corpus::source("targets", "stm")
+}
 
 /// An AArch64 target distinct from the host, for cross-link and execution refusals.
 fn foreign_arm_triple() -> &'static str {
@@ -220,7 +213,7 @@ fn the_host_triple_is_accepted_and_keeps_the_host_profile() {
 
 #[test]
 fn the_emitted_module_names_the_target_and_its_datalayout() {
-    let arm = emit("sys-arm", SYS, &profile("aarch64-unknown-linux-gnu"));
+    let arm = emit("sys-arm", sys_src(), &profile("aarch64-unknown-linux-gnu"));
     assert!(
         arm.contains("target triple = \"aarch64-unknown-linux-gnu\""),
         "the module names the target triple: {arm}"
@@ -233,7 +226,7 @@ fn the_emitted_module_names_the_target_and_its_datalayout() {
     assert!(arm.contains("svc #0"), "the aarch64 trap instruction: {arm}");
     assert!(!arm.contains("mov rax"), "no x86_64 body survived: {arm}");
 
-    let x86 = emit("sys-x86", SYS, &profile("x86_64-unknown-linux-gnu"));
+    let x86 = emit("sys-x86", sys_src(), &profile("x86_64-unknown-linux-gnu"));
     assert!(
         x86.contains("target triple = \"x86_64-unknown-linux-gnu\""),
         "the module names the target triple: {x86}"
@@ -254,8 +247,8 @@ fn the_emitted_module_names_the_target_and_its_datalayout() {
 fn the_target_gated_bodies_assemble_for_each_architecture() {
     for triple in ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "aarch64-apple-darwin"] {
         let target = profile(triple);
-        assemble(&format!("asm-sys-{triple}"), &emit("asm-sys", SYS, &target), triple);
-        let stm = emit("asm-stm", STM, &target);
+        assemble(&format!("asm-sys-{triple}"), &emit("asm-sys", sys_src(), &target), triple);
+        let stm = emit("asm-stm", stm_src(), &target);
         let (hint, counter) = if triple.starts_with("x86_64") {
             ("\"pause\"", "\"rdtsc\"")
         } else {
@@ -269,7 +262,7 @@ fn the_target_gated_bodies_assemble_for_each_architecture() {
 
 #[test]
 fn a_darwin_target_emits_a_macho_datalayout() {
-    let ir = emit("trivial-arm-darwin", TRIVIAL, &profile("aarch64-apple-darwin"));
+    let ir = emit("trivial-arm-darwin", trivial_src(), &profile("aarch64-apple-darwin"));
     assert!(ir.contains("target triple = \"aarch64-apple-darwin\""), "{ir}");
     assert!(
         ir.contains(&format!("target datalayout = \"{AARCH64_DARWIN_LAYOUT}\"")),
@@ -282,7 +275,7 @@ fn a_darwin_target_emits_a_macho_datalayout() {
 
 #[test]
 fn a_cross_build_without_a_runtime_archive_names_what_is_missing() {
-    let dir = write_project("cross-no-archive", TRIVIAL);
+    let dir = write_project("cross-no-archive", trivial_src());
     let out = dir.join("prog");
     let opts = DriverOptions {
         target: Some(foreign_arm_triple().to_owned()),
@@ -306,7 +299,7 @@ fn a_cross_build_without_a_runtime_archive_names_what_is_missing() {
 
 #[test]
 fn a_runtime_archive_that_is_absent_is_named_by_path() {
-    let dir = write_project("cross-absent-archive", TRIVIAL);
+    let dir = write_project("cross-absent-archive", trivial_src());
     let missing = dir.join("nope").join("libcinchruntime.a");
     let opts = DriverOptions {
         target: Some(foreign_arm_triple().to_owned()),
@@ -323,7 +316,7 @@ fn a_runtime_archive_that_is_absent_is_named_by_path() {
 
 #[test]
 fn a_runtime_archive_of_the_wrong_architecture_is_named_as_such() {
-    let dir = write_project("cross-wrong-archive", TRIVIAL);
+    let dir = write_project("cross-wrong-archive", trivial_src());
     // A well-formed archive whose one member is an x86_64 Mach-O object,
     // offered for an AArch64 target.
     let mut object = vec![0u8; 32];
@@ -347,7 +340,7 @@ fn a_runtime_archive_of_the_wrong_architecture_is_named_as_such() {
 
 #[test]
 fn run_refuses_a_foreign_target_and_says_why() {
-    let dir = write_project("cross-run", TRIVIAL);
+    let dir = write_project("cross-run", trivial_src());
     let opts = DriverOptions {
         target: Some(foreign_arm_triple().to_owned()),
         ..DriverOptions::default()
@@ -365,7 +358,7 @@ fn run_refuses_a_foreign_target_and_says_why() {
 
 #[test]
 fn the_artifact_manifest_records_the_target_of_a_cross_check() {
-    let dir = write_project("cross-manifest", TRIVIAL);
+    let dir = write_project("cross-manifest", trivial_src());
     let opts = DriverOptions {
         target: Some("aarch64-unknown-linux-gnu".to_string()),
         ..DriverOptions::default()
@@ -431,12 +424,9 @@ fn assemble_llc(name: &str, ir: &str, triple: &str) {
 
 /// A program that exercises the target-selected `Prim.Sys` facade across every
 /// OS and architecture in the matrix.
-const SYS_FACADE: &str = "import prim/sys\n\
-\n\
-main: [IO r] Int\n\
-main = case sys-open-read \"/dev/null\" of\n\
-\x20   _ -> 0\n\
-";
+fn sys_facade_src() -> &'static str {
+    common::cinch_corpus::source("targets", "sys_facade")
+}
 
 #[test]
 fn every_supported_triple_emits_prim_sys_ir_and_assembles_to_object() {
@@ -445,7 +435,7 @@ fn every_supported_triple_emits_prim_sys_ir_and_assembles_to_object() {
 
         // 1. Whole-program emission includes `Prim.Sys.*` bodies so we can verify
         //    the exact OS errno symbol / inline asm syscall and assemble it with llc.
-        let ir = emit(&format!("matrix-{triple}"), SYS_FACADE, &p);
+        let ir = emit(&format!("matrix-{triple}"), sys_facade_src(), &p);
         assert!(
             ir.contains(&format!("target triple = \"{triple}\"")),
             "{triple}: missing target triple header"
@@ -499,7 +489,7 @@ fn every_supported_triple_emits_prim_sys_ir_and_assembles_to_object() {
             true
         };
         if run_frontend {
-            let dir = write_project(&format!("stage-matrix-{triple}"), TRIVIAL);
+            let dir = write_project(&format!("stage-matrix-{triple}"), trivial_src());
             let out_ll = dir.join("Main.ll");
             let opts = DriverOptions {
                 target: Some((*triple).to_string()),
@@ -527,12 +517,7 @@ fn every_supported_triple_emits_prim_sys_ir_and_assembles_to_object() {
 /// `+tail-call`, no host argv).
 #[test]
 fn wasm64_uses_64bit_usize_and_freestanding_entry() {
-    let src = "big: Usize\n\
-big = 4294967296\n\
-\n\
-main: Int\n\
-main = if big > 0 then 0 else 1\n\
-";
+    let src = common::cinch_corpus::source("targets", "wasm64_uses_64bit_usize_and_freestanding_entry");
     let ir = if std::env::var_os("CINCH_TEST_RUNTIME_ARCHIVE").is_some() {
         // Under Stage 3 with a pre-matrix pinned `library-provider`, cross base-library
         // materialisation is limited to the pinned provider's triples; exercise whole-program

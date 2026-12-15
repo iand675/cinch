@@ -1,0 +1,11 @@
+meta test "snippet local table" =
+  check-snippet """
+    meta table LocalInSnip = { x: String }
+    fact LocalInSnip { x = "ok" }
+    main: Int
+    main = 0
+  """
+  |> expect-table-contains "LocalInSnip" (LocalInSnip { x = "ok" })
+
+main: Int
+main = 0

@@ -1,0 +1,8 @@
+signature Eq a
+  eq: a -> a -> Bool
+data Pair a b
+  | MkPair a b
+instance forall a. Eq (Pair a b)
+  eq _ _ = True
+main: Int
+main = 0

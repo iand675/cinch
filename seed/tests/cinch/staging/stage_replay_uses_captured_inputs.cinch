@@ -1,0 +1,8 @@
+generate do
+  n <- snapshot "inputs" (\io ->
+    withReadFiles io (\fs -> strNat (readFile fs "input.txt")))
+  emit (quoteDecls where
+    answer: Nat
+    answer = $(quoteNat n))
+main: Int
+main = nat-to-int answer

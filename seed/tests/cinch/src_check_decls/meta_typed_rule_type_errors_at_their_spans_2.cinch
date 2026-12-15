@@ -1,0 +1,2 @@
+  i <- Item
+  insert Out (Item { name = i.name, n = i.n })

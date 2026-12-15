@@ -1,0 +1,4 @@
+import A
+import B
+main: Int
+main = if a/T 1 == a/T 2 then 0 else 1

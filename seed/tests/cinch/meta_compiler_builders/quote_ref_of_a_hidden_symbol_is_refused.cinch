@@ -1,0 +1,14 @@
+import Leaf
+import meta/compiler (decl, hide)
+
+meta rule hide-seven = do
+  m <- meta/modules { path = module-path "Main" }
+  insert compiler/HideSymbol (hide/symbol m.path 'Leaf/seven "use eight")
+
+meta rule emit = do
+  insert compiler/ValueDecl (decl/here (quote-value
+    answer: Int
+    answer = $(quoteRef 'Leaf/seven)))
+
+main: Int
+main = answer

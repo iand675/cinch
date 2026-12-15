@@ -1,0 +1,8 @@
+schema = 2
+name = "acme/app"
+version = "0.1.0"
+prelude = "none"
+modules = [{ path = "main.cinch" }]
+
+[dependencies]
+"acme/util" = { path = "../libs/util" }

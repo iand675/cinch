@@ -1,0 +1,12 @@
+data Vec (n: Nat) a
+  | VNil: Vec 0 a
+  | VCons: (k: Nat) -> a -> Vec k a -> Vec (k + 1) a
+
+len: forall (n: Nat) a. Vec n a -> Int
+len v = case v of
+  VNil -> 0
+  VCons k _ rest -> 1 + len rest
+
+main: Int
+main = 40 + len (VCons 1 [1] (VCons 0 [2, 3] VNil))
+-- expect: run 42

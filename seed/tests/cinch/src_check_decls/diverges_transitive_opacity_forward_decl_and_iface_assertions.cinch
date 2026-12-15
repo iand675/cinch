@@ -1,0 +1,10 @@
+export spin, wrap, Vec, VNil
+data Vec (n: Nat) a
+  | VNil: Vec 0 a
+
+#[diverges]
+spin: Nat -> Nat
+spin n = spin n
+
+wrap: Nat -> Nat
+wrap n = spin n

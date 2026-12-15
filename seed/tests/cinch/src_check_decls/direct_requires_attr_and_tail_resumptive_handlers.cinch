@@ -1,0 +1,8 @@
+effect Bail
+  bail: Unit -> [Bail] Int
+
+need-direct: forall e. Direct e => (Unit -> [..e] Int) -> [..e] Int
+need-direct f = f ()
+
+bad: [Bail] Int
+bad = need-direct @[Bail] (\_ -> bail ())

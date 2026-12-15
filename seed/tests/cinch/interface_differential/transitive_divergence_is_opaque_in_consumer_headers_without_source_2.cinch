@@ -1,0 +1,8 @@
+export wrap, safe
+#[diverges]
+spin: Nat -> Nat
+spin n = spin n
+wrap: Nat -> Nat
+wrap n = spin n
+safe: Int -> Int
+safe n = n

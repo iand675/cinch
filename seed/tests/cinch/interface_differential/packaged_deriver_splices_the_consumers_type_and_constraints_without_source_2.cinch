@@ -1,0 +1,20 @@
+import meta/compiler (decl, package)
+import meta/derive (DerivedConstraint, derived-constraints)
+export Size, size
+
+signature Size a
+  size: a -> Int
+
+instance Size Int
+  size _ = 1
+
+meta size-inst: Symbol -> List DerivedConstraint -> InstanceDeclAst
+meta size-inst t ctx = quote-instance
+  instance $(#constraints ctx) => Size ($(t) a)
+    size _ = 42
+
+scoped meta rule derive-size = do
+  req <- compiler/DeriveRequest
+  guard (req.signature == 'text/util/Size)
+  ctx <- derived-constraints req.signature req.target
+  insert compiler/InstanceDecl (decl/in req.target_module req.span (size-inst req.target ctx))

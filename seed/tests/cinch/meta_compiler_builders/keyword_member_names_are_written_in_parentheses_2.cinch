@@ -1,0 +1,7 @@
+module decl
+  export in
+  in: Int -> Int
+  in x = x
+
+main: Int
+main = 0

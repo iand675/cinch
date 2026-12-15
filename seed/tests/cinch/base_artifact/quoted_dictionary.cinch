@@ -1,0 +1,7 @@
+proof p: Eq 3 3
+p = refl
+main: Int
+main = case toNat (3: U32) of
+  n -> if n == 3 then
+         eval [| 41 + 1 |]
+       else 1

@@ -1,0 +1,12 @@
+macro reName: Name -> Name
+macro reName nm = sym-to-name (name-to-sym nm)
+macro roundTrip: Name -> Declarations
+macro roundTrip nm = quoteDecls where
+  $(reName!(answer)): Symbol
+  $(reName!(answer)) = $(name-to-sym nm)
+  echo: Symbol
+  echo = $(nm)
+generate do
+  emit (roundTrip!('answer))
+main: Int
+main = if answer == 'answer && echo == 'answer then 0 else 1

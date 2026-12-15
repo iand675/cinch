@@ -1,0 +1,9 @@
+nat-to-int: Nat -> Nat
+nat-to-int x = 0
+
+#[decreases(5 - nat-to-int i)]
+walk: Nat -> Nat
+walk i = if nat-to-int i < 5 then walk (i + 1) else i
+
+main: Int
+main = 0

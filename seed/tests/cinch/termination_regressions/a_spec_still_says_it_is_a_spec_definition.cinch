@@ -1,0 +1,5 @@
+spec s: Nat -> Int
+s n = s n
+
+main: Int
+main = 0

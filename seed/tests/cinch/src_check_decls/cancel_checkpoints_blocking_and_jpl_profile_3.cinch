@@ -1,0 +1,19 @@
+raw-block: Int -> [Blocking] Int
+raw-block x = x + 1
+
+ok-outside: Runtime r => [Async r] Int
+ok-outside = run-blocking (raw-block 1)
+
+ok-with-cancel: Runtime r => [IO r, Async r, Cancel r] Int
+ok-with-cancel = case timeout 50 (run-blocking-with-cancel () (raw-block 3)) of
+  None -> 0
+  Some x -> x
+
+ok-abandon: Runtime r => [IO r, Async r, Cancel r] Int
+ok-abandon = case timeout 50 (run-blocking-or-abandon (raw-block 4)) of
+  None -> 0
+  Some (Some x) -> x
+  Some None -> 0
+
+main: [IO r] Int
+main = force ok-outside + force ok-with-cancel + force ok-abandon

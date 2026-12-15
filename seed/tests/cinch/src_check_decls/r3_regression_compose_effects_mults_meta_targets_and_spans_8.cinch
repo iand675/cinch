@@ -1,0 +1,8 @@
+data Member = Member { score: Int }
+data Team = Team { members: List Member }
+
+bad: Team -> List (Int, Int)
+bad t = ito-list (reindexed (\x -> x + 1) .members.[].score) t
+
+main: Int
+main = 0

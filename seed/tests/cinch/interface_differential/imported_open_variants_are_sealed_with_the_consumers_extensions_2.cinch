@@ -1,0 +1,5 @@
+module main
+import text/util
+extend Status | Invalid
+main: Int
+main = 0

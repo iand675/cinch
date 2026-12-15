@@ -1,0 +1,18 @@
+main: Int
+main =
+  let b = bytes-new 4 in
+  let u0 = bytes-set b 0 104 in
+  let u1 = bytes-set b 1 195 in
+  let u2 = bytes-set b 2 169 in
+  let u3 = bytes-set b 3 105 in
+  case string-from-bytes b of
+    None -> 1
+    Some s -> case string-char-at s 1 of
+      None -> 2
+      Some c ->
+        if eq-u32 (char-to-u32 c) 233 then
+          case string-char-at s 2 of
+            None -> 3
+            Some d -> if eq-u32 (char-to-u32 d) 105 then 0 else 4
+        else 5
+-- expect: run 0

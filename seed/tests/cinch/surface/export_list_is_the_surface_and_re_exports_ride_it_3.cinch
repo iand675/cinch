@@ -1,0 +1,5 @@
+export mine
+mine: Int
+mine = 1
+secret: Int
+secret = 2

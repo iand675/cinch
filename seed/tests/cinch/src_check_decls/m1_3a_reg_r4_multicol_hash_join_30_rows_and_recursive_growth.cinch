@@ -1,0 +1,3 @@
+meta table L = { a: Int, b: Int }
+meta table R = { a: Int, b: Int, tag: Int }
+meta table Out = { tag: Int }

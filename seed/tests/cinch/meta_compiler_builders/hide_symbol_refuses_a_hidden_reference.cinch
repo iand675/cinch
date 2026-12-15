@@ -1,0 +1,11 @@
+import meta/compiler (hide)
+
+secret-api: Int -> Int
+secret-api x = x
+
+meta rule hide-secret = do
+  m <- meta/modules { path = module-path "Main" }
+  insert compiler/HideSymbol (hide/symbol m.path 'Main/secret-api "internal only")
+
+main: Int
+main = secret-api 5

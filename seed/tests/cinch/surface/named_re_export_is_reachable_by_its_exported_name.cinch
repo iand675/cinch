@@ -1,0 +1,2 @@
+parse: Int -> Int
+parse x = x + 1

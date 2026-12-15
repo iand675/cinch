@@ -1,0 +1,16 @@
+import meta/compiler (decl)
+signature Marker a
+  mark: a -> Int
+data Item
+  | MkItem
+instance Marker Item
+  mark _ = 1
+meta dup-inst: InstanceDeclAst
+meta dup-inst = quote-instance
+  instance Marker Item
+    mark _ = 2
+meta rule emit-dup = do
+  m <- meta/modules { path = module-path "Main" }
+  insert compiler/InstanceDecl (decl/here dup-inst)
+main: Int
+main = 0

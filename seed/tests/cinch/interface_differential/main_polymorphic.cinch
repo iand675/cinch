@@ -1,0 +1,13 @@
+module main
+
+import text/util
+
+data Point
+  | Point Int Int
+
+instance Pretty Point
+  pretty p = case p of
+    Point x y -> x + y
+
+main: Int
+main = pick (pick3 7 (Square 1) Red + loudest 1)

@@ -1,0 +1,8 @@
+stage addOne: Code Int -> Code Int
+stage addOne c = [| let x = $(c) in x + 1 |]
+generate do
+  emit (quoteDecls where
+    answer: Int
+    answer = $(addOne [| 21 |]))
+main: Int
+main = answer

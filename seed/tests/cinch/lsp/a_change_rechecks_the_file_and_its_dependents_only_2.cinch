@@ -1,0 +1,4 @@
+
+import B
+h: Int -> Int
+h x = f x

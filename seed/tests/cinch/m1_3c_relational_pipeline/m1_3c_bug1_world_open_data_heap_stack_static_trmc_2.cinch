@@ -1,0 +1,26 @@
+import WDep
+extend Ev | AppPair Int Ev
+data Count | Z | S Count
+
+mk-chain: Count -> Ev
+mk-chain Z = DepNull
+mk-chain (S k) = AppPair 3 (mk-chain k)
+
+sum-ev: Ev -> Int
+sum-ev e = case e of
+  DepNull -> 0
+  DepVal n -> n
+  AppPair n rest -> n
+
+main: Int
+main =
+  let s0 = handle-ev DepNull in
+  let s1 = handle-ev (DepVal 5) in
+  let ch = mk-chain (S Z) in
+  case s0 of
+    1 -> case s1 of
+      5 -> case sum-ev ch of
+        3 -> 0
+        _ -> 1
+      _ -> 2
+    _ -> 3

@@ -1,0 +1,5 @@
+export secret-fn, wrapper-fn
+secret-fn: Int -> Int
+secret-fn x = x
+wrapper-fn: Int -> Int
+wrapper-fn x = secret-fn x

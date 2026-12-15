@@ -1,0 +1,5 @@
+{{base_defs}}
+bad-idx: Vec (wrap 0) Int
+bad-idx = VNil
+main: Int
+main = 0

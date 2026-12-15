@@ -1,0 +1,15 @@
+import meta/compiler (decl)
+
+pick: Bool -> String
+pick b = if b then "" else "héllo ✓"
+
+meta rule emit = do
+  insert compiler/ValueDecl (decl/here (quote-value
+    empty: String
+    empty = $(quoteString (pick True))))
+  insert compiler/ValueDecl (decl/here (quote-value
+    greeting: String
+    greeting = $(quoteString (pick False))))
+
+main: Int
+main = if empty == "" && greeting == "héllo ✓" then 0 else 1

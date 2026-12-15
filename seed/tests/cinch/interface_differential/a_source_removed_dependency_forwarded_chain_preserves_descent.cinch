@@ -1,0 +1,10 @@
+export Run, run, forward-through
+
+signature Run a
+  run: a -> Nat -> Int
+
+leaf: Run a => a -> Nat -> Int
+leaf x n = run x n
+
+forward-through: Run a => a -> Nat -> Int
+forward-through x n = leaf x n

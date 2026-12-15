@@ -1,0 +1,20 @@
+meta attr help (text: String) on Field
+meta attr note (text: String) on Function
+
+data Opts = {
+  #[help("who to greet")]
+  name: String,
+  loud: Bool,
+}
+
+#[note("entry")]
+main: Int
+main = 0
+
+meta table Seen = { what: String }
+
+meta rule read-them = do
+  h <- attr/help
+  n <- attr/note
+  f <- meta/fields { owner = 'Main/Opts }
+  insert Seen { what = f.name }

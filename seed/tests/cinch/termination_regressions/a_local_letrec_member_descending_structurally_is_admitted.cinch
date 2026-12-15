@@ -1,0 +1,8 @@
+data Peano
+  | Pz
+  | Ps Peano
+
+main: Int
+main =
+  letrec down: Peano -> Int; down = \p -> case p of Pz -> 0; Ps q -> down q in
+  down Pz

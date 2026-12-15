@@ -1,0 +1,48 @@
+import meta/compiler (local, package, world)
+import meta/derive (fields-of, ctors-of, source-instance, has-instance)
+
+signature Describe a
+  describe: a -> Int
+
+data Point = { x: Int, y: Int }
+
+data Shape
+  | Circle Int
+  | Square Int Int
+
+data Plain
+  | Plain
+
+instance Describe Point
+  describe _ = 1
+
+meta table Fields = { owner: String, name: String, index: Nat }
+meta table Ctors = { owner: String, names: List String }
+meta table Counts = { ty: String, local-n: Nat, package-n: Nat, world-n: Nat, written: Nat, has: Bool }
+
+meta rule fields = do
+  t <- meta/types
+  guard (t.name == "Point" || t.name == "Shape")
+  f <- fields-of package t.symbol
+  insert Fields { owner = t.name, name = f.name, index = f.index }
+
+meta rule ctors = do
+  t <- meta/types
+  guard (t.name == "Point" || t.name == "Shape")
+  cs <- sort-by (.index) (ctors-of world t.symbol)
+  insert Ctors { owner = t.name, names = map (.name) cs }
+
+meta rule counts = do
+  t <- meta/types
+  guard (t.name == "Point" || t.name == "Plain")
+  insert Counts {
+    ty = t.name,
+    local-n = count (fields-of local t.symbol),
+    package-n = count (fields-of package t.symbol),
+    world-n = count (fields-of world t.symbol),
+    written = count (source-instance 'Main/Describe t.symbol),
+    has = has-instance package 'Main/Describe t.symbol,
+  }
+
+main: Int
+main = describe (Point 1 2)

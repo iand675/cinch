@@ -1,0 +1,6 @@
+f x = y
+  where
+    y = g x
+    Just z = x
+    w: Int
+    w = 1

@@ -1,0 +1,4 @@
+{{EVO_DECLS}}
+  main: [Global, IO] Int
+  main =
+{{body}}

@@ -110,6 +110,16 @@ fn run_exe(exe: &Path, input: &[u8]) -> (i32, String) {
 // write the result to the output sink)
 // ----------------------------------------------------------------
 
+/// A two-module project with data, instances and values, so the manifest
+/// tables it fills are not empty.
+fn lib_src() -> &'static str {
+    common::cinch_corpus::source("json", "lib")
+}
+
+fn main_src() -> &'static str {
+    common::cinch_corpus::source("json", "main")
+}
+
 /// stdin -> parse -> canonical print -> stdout; the error bundle on
 /// failure (exit 1).
 fn canonical_io_src() -> &'static str {
@@ -303,31 +313,11 @@ fn bootstrap_manifest_round_trip_is_byte_identical() {
         &[
             (
                 "Lib.cinch",
-                "export Token, Tok, describe, peek\n\
-                 data Token\n\
-                 \x20 | Tok: I64 -> Token\n\
-                 describe: Token -> I64\n\
-                 describe t = case t of\n\
-                 \x20 Tok n -> n\n\
-                 peek: Token -> Token\n\
-                 peek t = case t of\n\
-                 \x20 Tok n -> Tok n\n\
-                 foreign import ccall \"cinch.prim.eqI64\" primEqI64: I64 -> I64 -> Bool\n\
-                 instance Eq_Token: Eq Token\n\
-                 \x20 (==) a b = case a of\n\
-                 \x20   Tok x -> case b of\n\
-                 \x20     Tok y -> primEqI64 x y\n\
-                 \x20 (/=) a b = case a of\n\
-                 \x20   Tok x -> case b of\n\
-                 \x20     Tok y -> not (primEqI64 x y)\n\
-                 ",
+                lib_src(),
             ),
             (
                 "Main.cinch",
-                "import Lib\n\
-                 main: Int\n\
-                 main = if lib/describe (lib/Tok 7) == 7 then 0 else 1\n\
-                 ",
+                main_src(),
             ),
         ],
     );

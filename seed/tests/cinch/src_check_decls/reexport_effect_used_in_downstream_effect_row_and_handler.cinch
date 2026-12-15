@@ -1,0 +1,5 @@
+export Fail, fail-op, MyEff, ping
+effect Fail
+  fail-op: Int -> [Fail] Int
+effect MyEff
+  ping: Int -> [MyEff] Int

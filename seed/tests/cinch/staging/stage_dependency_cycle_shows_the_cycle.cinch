@@ -1,0 +1,9 @@
+stage f: Nat
+stage f = n
+generate do
+  let x = f
+  emit (quoteDecls where
+    n: Nat
+    n = 1)
+main: Int
+main = 0

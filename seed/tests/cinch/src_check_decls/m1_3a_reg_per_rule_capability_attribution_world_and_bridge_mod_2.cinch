@@ -1,0 +1,9 @@
+import meta/compiler (decl)
+meta gen-bad: ValueDeclAst
+meta gen-bad = quote-value
+  injected-bad: Int
+  injected-bad = 2
+
+meta rule emit-plugin = do
+  m <- meta/modules { path = module-path "app" }
+  insert compiler/ValueDecl (decl/in m.path m.span gen-bad)

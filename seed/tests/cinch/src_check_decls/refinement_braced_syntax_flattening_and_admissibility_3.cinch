@@ -1,0 +1,6 @@
+effect Fail
+  fail-op: Unit -> [Fail] Bool
+bad: { x: Int | fail-op () } -> Int
+bad x = x
+main: Int
+main = 0

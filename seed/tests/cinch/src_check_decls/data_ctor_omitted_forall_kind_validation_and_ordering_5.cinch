@@ -1,0 +1,10 @@
+data Vec (n: Nat) (a: Type)
+  | VNil: Vec 0 a
+  | VCons: forall (k: Nat). a -> Vec k a -> Vec (k + 1) a
+
+main: Int
+main =
+  let v0 = VNil @Int
+  in let v1 = VCons @Int @0 42 v0
+  in case v1 of
+    VCons x _ -> x

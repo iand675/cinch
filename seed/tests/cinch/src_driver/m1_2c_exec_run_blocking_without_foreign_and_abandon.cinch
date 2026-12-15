@@ -1,0 +1,12 @@
+raw-block: Int -> [Blocking] Int
+raw-block x = x
+
+main: [IO r] Int
+main =
+  let a = run-blocking-with-cancel () (raw-block 23)
+      b = case run-blocking-or-abandon (raw-block 19) of
+        None -> 0
+        Some v -> v
+  in case (a, b) of
+    (23, 19) -> 42
+    _ -> 1

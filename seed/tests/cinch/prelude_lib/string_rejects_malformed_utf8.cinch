@@ -1,0 +1,9 @@
+main: Int
+main =
+  let b = bytes-new 2 in
+  let u0 = bytes-set b 0 192 in
+  let u1 = bytes-set b 1 128 in
+  case string-from-bytes b of
+    None -> 0
+    Some s -> 1
+-- expect: run 0

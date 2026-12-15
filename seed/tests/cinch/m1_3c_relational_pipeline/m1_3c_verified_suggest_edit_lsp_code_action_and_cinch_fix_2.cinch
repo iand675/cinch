@@ -1,0 +1,26 @@
+import meta/compiler (diag)
+infixl 1 |>
+(|>): a -> (a -> b) -> b
+(|>) x f = f x
+
+infix 4 ==
+(==): a -> a -> Bool
+(==) _ _ = True
+
+old-fn: Int -> Int
+old-fn x = x
+
+new-fn: Int -> Int
+new-fn x = x
+
+meta lint suggest-new = do
+  f <- meta/functions { name = "old-fn" }
+  c <- meta/calls
+  guard (c.callee == f.symbol)
+  insert compiler/Diagnostic (
+    diag/warn "W-USE-NEW" c.span "use new-fn"
+      |> diag/fix c.span "new-fn" "replace old-fn call"
+  )
+
+main: Int
+main = old-fn 1

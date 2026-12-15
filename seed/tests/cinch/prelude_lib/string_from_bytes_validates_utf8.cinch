@@ -1,0 +1,16 @@
+main: Int
+main =
+  let b = bytes-new 6 in
+  let u0 = bytes-set b 0 104 in
+  let u1 = bytes-set b 1 195 in
+  let u2 = bytes-set b 2 169 in
+  let u3 = bytes-set b 3 108 in
+  let u4 = bytes-set b 4 108 in
+  let u5 = bytes-set b 5 111 in
+  case string-from-bytes b of
+    None -> 1
+    Some s ->
+      if nat-cmp (string-byte-length s) 6 == 0 then
+        if nat-cmp (string-length s) 5 == 0 then 0 else 3
+      else 2
+-- expect: run 0

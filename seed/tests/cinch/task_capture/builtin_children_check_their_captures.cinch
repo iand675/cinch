@@ -1,0 +1,4 @@
+t: Nat
+t = let f = timeout in 0
+main: Int
+main = 0

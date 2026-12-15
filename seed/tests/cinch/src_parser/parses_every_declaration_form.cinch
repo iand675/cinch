@@ -1,0 +1,20 @@
+import prelude
+import data/list as list
+infixl 6 +
+infixr 5 &&
+data Option a
+  | None
+  | Some a
+signature Eq a
+  eq: a -> a -> Bool
+  (/=): a -> a -> Bool
+instance Eq a => Eq (Option a)
+  eq x y = primEq x y
+proof thm: Int -> Int
+thm x = x
+plus: Int -> Int -> Int
+plus x y = x + y
+foreign import ccall "sin" sinF: Int -> Int
+foreign export ccall "put" putF: Int -> Int
+(+) x y = x
+(&&) x y = x

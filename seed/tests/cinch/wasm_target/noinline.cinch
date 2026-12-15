@@ -1,0 +1,11 @@
+
+#[noinline]
+id8: U8 -> U8
+id8 x = x
+
+#[noinline]
+twice: U8 -> U8
+twice x = id8 x
+
+main: Int
+main = if twice 5 == 5 then 0 else 1

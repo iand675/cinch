@@ -1,0 +1,5 @@
+type Pair a b = (a, b)
+f: Pair Int -> Int
+f x = 0
+main: Int
+main = 0

@@ -1,0 +1,9 @@
+module owner
+  infixr 6 <+>
+  (<+>) a b = b
+module facade
+  import owner ((<+>) as (<*>))
+  export (<*>)
+module main
+  import facade
+  f = 1 <*> 2 <*> 3

@@ -1,0 +1,7 @@
+spec spawn: Unit -> ( [IO] Bytes) %1 -> [IO] Unit
+
+twice: ( [IO] Bytes) %1 -> [IO] Unit
+twice act = spawn () act
+
+main: Int
+main = 0

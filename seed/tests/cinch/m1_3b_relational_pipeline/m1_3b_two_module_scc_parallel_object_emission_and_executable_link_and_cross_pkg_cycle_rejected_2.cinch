@@ -1,0 +1,6 @@
+import A
+export pong, bounce
+bounce: Int -> Int
+bounce n = ping n
+pong: Int -> Int
+pong n = n

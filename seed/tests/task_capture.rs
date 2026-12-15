@@ -68,7 +68,7 @@ fn builtin_children_check_their_captures() {
     checks("race-safe", race_safe_src());
     refused("with-background", background_src(), SHARE);
     checks("with-background-safe", background_safe_src());
-    refused("first-class-timeout", "t: Nat\nt = let f = timeout in 0\nmain: Int\nmain = 0\n", "timeout must be applied directly");
+    refused("first-class-timeout", common::cinch_corpus::source("task_capture", "builtin_children_check_their_captures"), "timeout must be applied directly");
 }
 
 #[test]
@@ -266,15 +266,12 @@ fn a_many_shot_concurrent_position_does_not_admit_a_transfer() {
 /// application would run the caller's capture zero or many times.
 #[test]
 fn a_forwarder_that_launders_its_parameter_is_not_a_transfer_position() {
-    const CONSUME: &str = "\
-consume: forall r. Bytes %1 -> [IO r] Nat
-consume b = bytes-len b
-";
+    let consume = common::cinch_corpus::source("task_capture", "consume");
     // Through a `%many` position.
     refused(
         "launder-through-many",
         &format!(
-            "{CONSUME}\
+            "{consume}\
 #[diverges]
 work: forall r. Bytes %1 -> [Async r, IO r, Cancel r] Nat
 work x = fwd (consume x)
@@ -292,7 +289,7 @@ main = 0
     refused(
         "launder-through-tuple",
         &format!(
-            "{CONSUME}\
+            "{consume}\
 #[diverges]
 work: forall r. Bytes %1 -> [Async r, IO r, Cancel r] Nat
 work x = keep (consume x)
@@ -309,7 +306,7 @@ main = 0
     refused(
         "launder-through-partial-application",
         &format!(
-            "{CONSUME}\
+            "{consume}\
 #[diverges]
 work: forall r. Bytes %1 -> [Async r, IO r, Cancel r] Nat
 work x = twice2 (\\a b -> consume x)
@@ -326,7 +323,7 @@ main = 0
     checks(
         "forwarder-that-spawns-preserves",
         &format!(
-            "{CONSUME}\
+            "{consume}\
 fork: forall r s x a e. Concurrent e => Scope r s -> ( [..e] Result x a) %1 -> [Async r, ..e] Task s x a
 fork scope body = spawn scope body
 #[diverges]
@@ -347,18 +344,12 @@ main = 0
 /// refuse; a direct computation argument (`spawn s f`) stays accepted.
 #[test]
 fn a_task_body_that_launders_its_capture_is_refused() {
-    const CONSUME: &str = "\
-consume: forall r. Bytes %1 -> [IO r] Nat
-consume b = bytes-len b
-";
-    const BOTH: &str = "\
-both: forall e. Concurrent e => ( [..e] Nat) %many -> [..e] Nat
-both c = c + c
-";
+    let consume = common::cinch_corpus::source("task_capture", "consume");
+    let both = common::cinch_corpus::source("task_capture", "both");
     refused(
         "spawned-task-launders",
         &format!(
-            "{CONSUME}\
+            "{consume}\
 #[diverges]
 work: forall r. Bytes %1 -> [Async r, IO r, Cancel r] Result Int Nat
 work x = fwd (consume x)
@@ -367,7 +358,7 @@ fwd: forall r e. Concurrent e => ( [..e] Nat) %1 -> [Async r, IO r, Cancel r, ..
 fwd c = withScope $ \\s -> do
   h <- spawn s (Ok (both c))
   joinAllOrCancel s h
-{BOTH}\
+{both}\
 main: Int
 main = 0
 "
@@ -377,14 +368,14 @@ main = 0
     refused(
         "blocking-offload-launders",
         &format!(
-            "{CONSUME}\
+            "{consume}\
 #[diverges]
 work: forall r. Bytes %1 -> [Async r, IO r, Cancel r] Nat
 work x = fwd (consume x)
 #[diverges]
 fwd: forall r e. Concurrent e => ( [..e] Nat) %1 -> [Async r, IO r, Cancel r, ..e] Nat
 fwd c = run-blocking (both c)
-{BOTH}\
+{both}\
 main: Int
 main = 0
 "
@@ -395,7 +386,7 @@ main = 0
     checks(
         "direct-computation-argument",
         &format!(
-            "{CONSUME}\
+            "{consume}\
 fork: forall r s x a e. Concurrent e => Scope r s -> ( [..e] Result x a) %1 -> [Async r, ..e] Task s x a
 fork scope body = spawn scope body
 #[diverges]
@@ -416,15 +407,12 @@ main = 0
 /// aliases it rather than forcing it, so neither preserves the promise.
 #[test]
 fn a_partial_application_or_function_alias_does_not_preserve_the_promise() {
-    const CONSUME: &str = "\
-consume: forall r. Bytes %1 -> [IO r] Nat
-consume b = bytes-len b
-";
+    let consume = common::cinch_corpus::source("task_capture", "consume");
     // A partial application of a `%1` helper: `h 1 + h 2` forces twice.
     refused(
         "partial-application-position",
         &format!(
-            "{CONSUME}\
+            "{consume}\
 #[diverges]
 work: forall r. Bytes %1 -> [Async r, IO r, Cancel r] Nat
 work x = fwd (consume x)
@@ -442,7 +430,7 @@ main = 0
     refused(
         "function-valued-case-alias",
         &format!(
-            "{CONSUME}\
+            "{consume}\
 #[diverges]
 work: forall r. Bytes %1 -> [Async r, IO r, Cancel r] Nat
 work x = fwd (\\u -> consume x)
@@ -490,24 +478,15 @@ fn prelude_forwarders_accept_a_moved_capture() {
 /// spelling (a local binding shadows a top-level name).
 #[test]
 fn a_forwarder_verdict_is_order_independent_and_shadowing_is_refused() {
-    const CONSUME: &str = "\
-consume: forall r. Bytes %1 -> [IO r] Nat
-consume b = bytes-len b
-";
-    const HEADER: &str = "\
-#[diverges]
-work: forall r. Bytes %1 -> [Async r, IO r, Cancel r] Nat
-work x = fwd (consume x)
-main: Int
-main = 0
-";
+    let consume = common::cinch_corpus::source("task_capture", "consume");
+    let header = common::cinch_corpus::source("task_capture", "a_forwarder_verdict_is_order_independent_and_shadowing_is_refused");
     // The laundering callee sorts *after* the forwarder (a forward
     // reference) and *before* it: both refuse.
     for (name, callee_name) in [("forward-reference", "zzz"), ("backward-reference", "aaa")] {
         refused(
             name,
             &format!(
-                "{CONSUME}{HEADER}\
+                "{consume}{header}\
 fwd: forall e. Concurrent e => ( [..e] Nat) %1 -> [..e] Nat
 fwd c = {callee_name} c
 {callee_name}: forall e. Concurrent e => ( [..e] Nat) %1 -> [..e] Nat
@@ -524,7 +503,7 @@ both c = c + c
     refused(
         "shadowed-top-level-name",
         &format!(
-            "{CONSUME}{HEADER}\
+            "{consume}{header}\
 fwd: forall e. Concurrent e => ( [..e] Nat) %1 -> [..e] Nat
 fwd c = let keep = \\t -> (case t of n -> n) + (case t of m -> m) in keep c
 keep: forall e. Concurrent e => ( [..e] Nat) %1 -> [..e] Nat
@@ -537,7 +516,7 @@ keep t = case t of n -> n
     refused(
         "shadowed-builtin-name",
         &format!(
-            "{CONSUME}{HEADER}\
+            "{consume}{header}\
 fwd: forall e. Concurrent e => ( [..e] Nat) %1 -> [..e] Nat
 fwd c = let spawn = \\t -> both t in spawn c
 both: forall e. Concurrent e => ( [..e] Nat) %many -> [..e] Nat
@@ -601,28 +580,12 @@ fork scope body = spawn scope body
 ";
     // `Ref` of a caller region, through the forwarder and through `spawn`:
     // both accept, so the forwarder is not stricter than the builtin.
-    let reference = "\
-#[diverges]
-work: forall r g. Ref g Nat -> [Async r, IO r, Cancel r] Result Int Nat
-work b = withScope $ \\s -> do
-  h <- fork s (Ok (copyOut b))
-  joinAllOrCancel s h
-main: Int
-main = 0
-";
+    let reference = common::cinch_corpus::source("task_capture", "a_forwarded_callback_runs_under_the_scope_it_is_given");
     checks("forwarded-ref-capture", &format!("{FORK}{reference}"));
     let direct = reference.replace("fork s (Ok (copyOut b))", "spawn s (\\() -> Ok (copyOut b))");
     checks("direct-ref-capture", &format!("{FORK}{direct}"));
     // `Mut` refuses through both: the exclusive borrow never crosses.
-    let exclusive = "\
-#[diverges]
-work: forall r g. Mut g Bytes -> [Async r, IO r, Cancel r] Result Int Nat
-work m = withScope $ \\s -> do
-  h <- fork s (Ok (bytes-len (copyOut m)))
-  joinAllOrCancel s h
-main: Int
-main = 0
-";
+    let exclusive = common::cinch_corpus::source("task_capture", "a_forwarded_callback_runs_under_the_scope_it_is_given_2");
     refused(
         "forwarded-mut-capture",
         &format!("{FORK}{exclusive}"),
@@ -642,37 +605,11 @@ fn cross_module_concurrent_uses_check_under_the_cli() {
     };
     write(
         "Lib.cinch",
-        "\
-module Lib
-  export make, measure, fork
-  make: forall e. Concurrent e => Nat -> [] ( [..e] Result Int Nat)
-  make n = Ok (n + 1)
-  measure: Nat -> Unit -> Result Int Nat
-  measure n u = Ok n
-  fork: forall r s x a e. Concurrent e => Scope r s -> ( [..e] Result x a) -> [Async r, ..e] Task s x a
-  fork scope body = spawn scope body
-",
+        common::cinch_corpus::source("task_capture", "cross_module_concurrent_uses_check_under_the_cli"),
     );
     write(
         "Main.cinch",
-        "\
-module main
-  import Lib (make, measure, fork)
-  work: Nat -> [Async r, IO r, Cancel r] Result Int Nat
-  work count = withScope $ \\s -> do
-    h <- spawn s (make count)
-    joinAllOrCancel s h
-  partial: Nat -> [Async r, IO r, Cancel r] Result Int Nat
-  partial count = withScope $ \\s -> do
-    h <- spawn s (measure count)
-    joinAllOrCancel s h
-  forwarded: Nat -> [Async r, IO r, Cancel r] Result Int Nat
-  forwarded count = withScope $ \\s -> do
-    h <- fork s (Ok (count + 1))
-    joinAllOrCancel s h
-  main: Int
-  main = 0
-",
+        common::cinch_corpus::source("task_capture", "cross_module_concurrent_uses_check_under_the_cli_2"),
     );
     let caches = tempfile::tempdir().expect("cache dir");
     let output = Command::new(env!("CARGO_BIN_EXE_cinch"))
@@ -696,16 +633,7 @@ module main
     // so the acceptance is not vacuous.
     write(
         "Main.cinch",
-        "\
-module main
-  import Lib (fork)
-  work: Bytes -> [Async r, IO r, Cancel r] Result Int Nat
-  work bytes = withScope $ \\s -> do
-    h <- fork s (Ok (bytes-len bytes))
-    joinAllOrCancel s h
-  main: Int
-  main = 0
-",
+        common::cinch_corpus::source("task_capture", "cross_module_concurrent_uses_check_under_the_cli_3"),
     );
     let refused = Command::new(env!("CARGO_BIN_EXE_cinch"))
         .current_dir(dir.path())

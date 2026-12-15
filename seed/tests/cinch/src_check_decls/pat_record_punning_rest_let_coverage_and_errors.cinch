@@ -1,0 +1,15 @@
+data Addr = Addr { city: Int, zip: Int }
+data User = MkUser { name: Int, addr: Addr }
+
+get-city: User -> Int
+get-city u =
+  let MkUser { addr = Addr { city, .. }, .. } = u
+  in city
+
+match-user: User -> Int
+match-user u = case u of
+  MkUser { name = 0, .. } -> 0
+  MkUser { name, .. } -> name
+
+main: Int
+main = get-city (MkUser { name = 1, addr = Addr { city = 7, zip = 99 } })

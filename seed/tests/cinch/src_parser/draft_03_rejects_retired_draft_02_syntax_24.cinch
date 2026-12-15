@@ -1,0 +1,2 @@
+macro m: Int -> Int
+m x = x

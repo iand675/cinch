@@ -1,0 +1,24 @@
+
+  foreign import ccall "cinch_evo_module_new" evoNew: I64 -> [Global, IO] I64
+  foreign import ccall "cinch_evo_version_new" evoVer: I64 -> I64 -> I64 -> [Global, IO] I64
+  foreign import ccall "cinch_evo_current_version" evoCur: I64 -> [Global, IO] I64
+  foreign import ccall "cinch_evo_update_begin" evoBeg: I64 -> I64 -> [Global, IO] I64
+  foreign import ccall "cinch_evo_add_replacement" evoAdd: I64 -> I64 -> I64 -> [Global, IO] I64
+  foreign import ccall "cinch_evo_mark_complete" evoCmp: I64 -> I64 -> I64 -> [Global, IO] I64
+  foreign import ccall "cinch_evo_set_migration" evoMig: I64 -> I64 -> I64 -> I64 -> [Global, IO] I64
+  foreign import ccall "cinch_evo_activate" evoAct: I64 -> [Global, IO] I64
+  foreign import ccall "cinch_evo_feature_avail" evoFeat: I64 -> I64 -> [Global, IO] I64
+  foreign import ccall "cinch_evo_frame_enter" evoEnt: I64 -> [Global, IO] I64
+  foreign import ccall "cinch_evo_frame_exit" evoExt: I64 -> [Global, IO] I64
+  foreign import ccall "cinch_evo_frame_version" evoFVer: I64 -> [Global, IO] I64
+  foreign import ccall "cinch_evo_frame_resume" evoFRes: I64 -> I64 -> [Global, IO] I64
+  foreign import ccall "cinch_evo_version_live" evoLive: I64 -> [Global, IO] I64
+  foreign import ccall "cinch_evo_version_retired" evoRetd: I64 -> [Global, IO] I64
+  foreign import ccall "cinch_evo_version_resident" evoRes: I64 -> [Global, IO] I64
+  foreign import ccall "cinch_evo_version_try_drop" evoDrop: I64 -> I64 -> [Global, IO] I64
+  foreign import ccall "cinch_evo_variant_install" evoVInst: I64 -> I64 -> I64 -> I64 -> [Global, IO] I64
+  foreign import ccall "cinch_evo_variant_enter" evoVEnt: I64 -> [Global, IO] I64
+  foreign import ccall "cinch_evo_variant_retire" evoVRet: I64 -> [Global, IO] I64
+  foreign import ccall "cinch_evo_variant_retired" evoVRetd: I64 -> [Global, IO] I64
+  foreign import ccall "cinch_evo_variant_resident" evoVRes: I64 -> [Global, IO] I64
+  foreign import ccall "cinch_evo_deopt" evoDeopt: I64 -> I64 -> [Global, IO] I64

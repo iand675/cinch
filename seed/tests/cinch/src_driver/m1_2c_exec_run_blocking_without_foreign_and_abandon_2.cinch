@@ -1,0 +1,16 @@
+foreign import ccall "test_slow_block" c-slow: I64 -> [Blocking] I64
+foreign import ccall "test_fast_block" c-fast: I64 -> [Blocking] I64
+
+main: [IO r] Int
+main =
+  let a = case timeout 15 (run-blocking-or-abandon (c-slow 150)) of
+        None -> 12
+        Some (Some _) -> 0
+        Some None -> 1
+      b = case run-blocking-or-abandon (c-fast 30) of
+        None -> 0
+        Some 30 -> 30
+        Some _ -> 0
+  in case (a, b) of
+    (12, 30) -> 42
+    _ -> 1

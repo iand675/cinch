@@ -1,0 +1,2 @@
+{{UTIL}}
+axiom not-a-lemma: (x: Nat) -> x == 0

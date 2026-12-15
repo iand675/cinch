@@ -1,0 +1,3 @@
+import Ghost
+main: Int
+main = 0

@@ -1,0 +1,5 @@
+{{base_defs}}
+main: [IO r] Int
+main = case timeout 10 (wrap 0) of
+  None -> 0
+  Some _ -> 1

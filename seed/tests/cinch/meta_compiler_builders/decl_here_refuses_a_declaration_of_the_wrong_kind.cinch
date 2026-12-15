@@ -1,0 +1,12 @@
+import meta/compiler (decl)
+
+meta gen-val: ValueDeclAst
+meta gen-val = quote-value
+  v: Int
+  v = 1
+
+meta rule wrong = do
+  insert compiler/TypeDecl (decl/here gen-val)
+
+main: Int
+main = 0

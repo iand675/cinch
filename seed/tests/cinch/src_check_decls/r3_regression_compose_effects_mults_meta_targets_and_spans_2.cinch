@@ -1,0 +1,11 @@
+effect Ask
+  ask: Unit -> [Ask] Int
+
+bad: Int -> Int
+bad n =
+  let comp = (>>>)
+      f = comp (\x -> x + ask ()) (\y -> y + 1)
+  in f n
+
+main: Int
+main = 0

@@ -1,0 +1,6 @@
+module helper
+
+export twice
+
+twice: (Int -> Int) -> Int -> Int
+twice f x = (\y -> f y) ((\z -> f z) x)

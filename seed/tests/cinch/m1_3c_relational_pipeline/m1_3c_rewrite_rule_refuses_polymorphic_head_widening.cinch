@@ -1,0 +1,26 @@
+poly-id: forall a. a -> a
+poly-id x = x
+
+#[simplify]
+proof poly-id-simp: forall a. (x: a) -> poly-id x == x
+poly-id-simp _ = refl
+
+meta rule poly-head = do
+  l <- meta/lemmas { symbol = 'Main/poly-id-simp }
+  p <- option-to-list l.lhs
+  t <- option-to-list l.rhs
+  insert (compiler/RewriteRule {
+    name = 'poly-head,
+    lemma = 'Main/poly-id-simp,
+    lhs = p,
+    rhs = t,
+    side_conditions = [],
+    direction = 'Forward,
+    cost_delta = -1,
+    target = None,
+    consumers = 'OptimizerOnly,
+    span = l.span
+  })
+
+main: Int
+main = 0

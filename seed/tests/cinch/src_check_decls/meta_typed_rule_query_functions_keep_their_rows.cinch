@@ -1,0 +1,46 @@
+import meta/compiler (Scope, package)
+
+data Shape
+  | Circle Int
+  | Square Int
+
+meta table Counts = { via-fn: Nat, inline: Nat, in-fn: Nat }
+meta table Flags = { has: Bool, lacks: Bool }
+meta table Names = { names: String }
+meta table Item = { name: String, n: Nat }
+fact Item { name = "b", n = 2 }
+fact Item { name = "a", n = 1 }
+
+meta ctors-of: Scope -> Symbol -> Query MetaCtors
+meta ctors-of sc owner = do
+  c <- package/meta/ctors { owner = owner }
+  pure c
+
+meta n-ctors: Symbol -> Nat
+meta n-ctors owner = count (package/meta/ctors { owner = owner })
+
+meta has-ctors: Symbol -> Bool
+meta has-ctors owner = any? (package/meta/ctors { owner = owner })
+
+meta lacks-ctors: Symbol -> Bool
+meta lacks-ctors owner = none? (package/meta/ctors { owner = owner })
+
+meta items: Query Item
+meta items = do
+  i <- Item
+  pure i
+
+meta rule counts = do
+  t <- meta/types { name = "Shape" }
+  insert Counts { via-fn = count (ctors-of package t.symbol), inline = count (package/meta/ctors { owner = t.symbol }), in-fn = n-ctors t.symbol }
+
+meta rule flags = do
+  t <- meta/types { name = "Shape" }
+  insert Flags { has = has-ctors t.symbol, lacks = lacks-ctors t.symbol }
+
+meta rule sorted = do
+  xs <- sort-by (.n) items
+  insert Names { names = string-join (map (\r -> r.name) xs) "," }
+
+main: Int
+main = 0

@@ -1,0 +1,11 @@
+data Peano
+  | Pz
+  | Ps Peano
+
+va: Int -> Peano -> Int
+va n p =
+  letrec go: Peano -> Int; go = \q -> case q of Pz -> n; Ps r -> go r in
+  go p
+
+main: Int
+main = 0

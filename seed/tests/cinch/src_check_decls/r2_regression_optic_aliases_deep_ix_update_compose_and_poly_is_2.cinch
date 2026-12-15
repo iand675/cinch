@@ -1,0 +1,2 @@
+id-iso: Iso Int Int
+id-iso = .[] >>> .[] -- wait: use simple User -> User? No, use .addr

@@ -1,0 +1,5 @@
+export top
+top = 1
+module b/c
+  export x
+  x = 2

@@ -1,0 +1,4 @@
+import text/model as model
+export choose
+spec choose: Bool -> Bool
+choose value = model/forward value

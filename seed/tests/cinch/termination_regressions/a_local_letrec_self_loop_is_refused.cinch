@@ -1,0 +1,4 @@
+main: Int
+main =
+  letrec go: Nat -> Int; go = \k -> go (k + 1) in
+  go 0

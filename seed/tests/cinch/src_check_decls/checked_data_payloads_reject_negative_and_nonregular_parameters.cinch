@@ -1,0 +1,2 @@
+data Container a
+    | Container: (a -> Unit) -> Container a

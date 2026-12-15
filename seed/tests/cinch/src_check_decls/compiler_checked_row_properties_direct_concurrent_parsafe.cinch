@@ -1,0 +1,39 @@
+#[direct]
+effect Log
+  log: Int -> [Log] Unit
+
+#[direct]
+effect Ask a
+  ask: Unit -> [Ask a] a
+
+use-direct: forall e. Direct e => (Unit -> [..e] Int) -> [..e] Int
+use-direct f = f ()
+
+use-conc: forall e. Concurrent e => (Unit -> [..e] Int) -> [..e] Int
+use-conc f = f ()
+
+use-parsafe: forall e. ParSafe e => (Unit -> [..e] Int) -> [..e] Int
+use-parsafe f = f ()
+
+lift-direct: forall e. Direct e => (Unit -> [Log, ..e] Int) -> [Log, ..e] Int
+lift-direct f = use-direct @[Log, ..e] f
+
+conc-implies-direct: forall e. Concurrent e => (Unit -> [..e] Int) -> [..e] Int
+conc-implies-direct f = use-direct @e f
+
+parsafe-implies-conc: forall e. ParSafe e => (Unit -> [..e] Int) -> [..e] Int
+parsafe-implies-conc f = use-conc @e f
+
+run-parsafe-ask: Unit -> [Ask Int] Int
+run-parsafe-ask _ = use-parsafe @[Ask Int] (\_ -> ask @Int ())
+
+run-conc-io: Unit -> [IO r] Int
+run-conc-io _ = use-conc @[IO r] (\_ -> 1)
+
+main: [IO r] Int
+main =
+  let a = run-conc-io ()
+      b = handle run-parsafe-ask () with Ask Int
+        return x -> x
+        ask _ resume k -> k 5
+  in a + b

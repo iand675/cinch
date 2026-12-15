@@ -1,0 +1,2 @@
+consume: forall r. Bytes %1 -> [IO r] Nat
+consume b = bytes-len b

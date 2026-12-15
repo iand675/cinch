@@ -1,0 +1,4 @@
+import Api
+import Tally
+main: Int
+main = tally/bump 1

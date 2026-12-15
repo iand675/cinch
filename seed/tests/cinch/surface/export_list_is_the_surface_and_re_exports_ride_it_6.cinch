@@ -1,0 +1,4 @@
+export module lib, mine
+import Lib
+mine: Int
+mine = pub + 10

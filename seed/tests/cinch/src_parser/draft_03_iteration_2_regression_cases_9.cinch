@@ -1,0 +1,3 @@
+f = g (handler Eff
+  return x -> x
+  op a resume k -> k a)

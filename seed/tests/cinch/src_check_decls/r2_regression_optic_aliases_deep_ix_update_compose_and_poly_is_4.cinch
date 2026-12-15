@@ -1,0 +1,5 @@
+data User = User { name: Int }
+bad: User -> Int
+bad u = get @K_Setter .name u
+main: Int
+main = 0

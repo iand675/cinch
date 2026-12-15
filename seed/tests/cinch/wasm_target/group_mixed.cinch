@@ -1,0 +1,31 @@
+
+import data/list
+
+pa: Int -> List Nat -> Bool
+pa n xs = if n == 0 then True else pb (Cons 1 xs) (n - 1)
+
+pb: List Nat -> Int -> Bool
+pb xs n = if n == 0 then False else pa (n - 1) (tail' xs)
+
+tail': List Nat -> List Nat
+tail' xs = case xs of
+  Nil -> Nil
+  Cons _ r -> r
+
+qa: Int -> Nat -> Bool
+qa n k = if n == 0 then True else qb (n - 1) (k + 1)
+
+qb: Int -> Nat -> Bool
+qb n k = if n == 0 then False else qa (n - 1) (k + 2)
+
+fs: List (Int -> List Nat -> Bool)
+fs = Cons pa Nil
+
+gs: List (List Nat -> Int -> Bool)
+gs = Cons pb Nil
+
+hs: List (Int -> Nat -> Bool)
+hs = Cons qa (Cons qb Nil)
+
+main: Int
+main = if pa 3000000 Nil then (if qa 3000000 0 then length fs + length gs + length hs - 4 else 2) else 1

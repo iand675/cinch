@@ -1,0 +1,8 @@
+classify: BoundaryError -> Int
+classify e = case e of
+  ForeignError Malformed -> 1
+  ForeignError TooLarge -> 2
+  ContractViolation -> 3
+
+main: Int
+main = classify ContractViolation - 3

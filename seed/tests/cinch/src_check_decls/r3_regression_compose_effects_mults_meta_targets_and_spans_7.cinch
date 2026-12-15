@@ -1,0 +1,23 @@
+effect Ask
+  ask: Unit -> [Ask] Int
+
+data User = User { name: Int }
+
+good-direct: Int -> [Ask] Int
+good-direct n =
+  let f = (\x -> x + ask ()) >>> (\y -> y + 1)
+  in f n
+
+good-comp: Int -> [Ask] Int
+good-comp n =
+  let comp = (>>>)
+      f = comp (\x -> x + ask ()) (\y -> y + 1)
+  in f n
+
+good-optic-comp: User -> Int
+good-optic-comp u =
+  let comp = (>>>)
+  in get (comp .name (\x -> x + 1)) u
+
+main: Int
+main = 0

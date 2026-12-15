@@ -1,0 +1,9 @@
+import app/helper
+data Wrapper
+  | MkW (MyBox Int)
+signature Unboxable a
+  unbox-m: MyBox a -> a
+unbox-u: MyBox Int -> Int
+unbox-u b = unbox b
+main: Int
+main = unbox-u (MkMyBox 7)

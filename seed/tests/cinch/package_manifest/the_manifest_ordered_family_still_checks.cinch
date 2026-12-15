@@ -1,0 +1,6 @@
+import algebra/semigroup
+import algebra/monoid
+
+main: Int
+main = case mempty <> (mempty: Sum) of
+  Sum n -> nat-to-int n

@@ -1,0 +1,10 @@
+use-lin: Int %1 -> Int
+use-lin x = x + 1
+
+bad: Int -> Int
+bad n =
+  let f = (\x -> x + 1) >>> use-lin
+  in f n
+
+main: Int
+main = 0

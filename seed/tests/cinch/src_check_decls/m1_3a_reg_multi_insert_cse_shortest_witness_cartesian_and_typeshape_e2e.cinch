@@ -1,0 +1,42 @@
+meta table Out1 = { k: Symbol, shp: Symbol }
+meta table Out2 = { k: Symbol }
+meta table Edge = { u: String, v: String }
+meta table Reach = { u: String, v: String }
+meta table WitOut = { steps: Int }
+fact Edge { u = "a", v = "b" }
+
+data Color | Red | Green | Blue
+data Wrapper | MkWrapper Int
+data Rec = MkRec { x: Int }
+
+meta rule edge-reach = do
+  e <- Edge
+  insert (Reach { u = e.u, v = e.v })
+
+meta rule record-wit = do
+  r <- Reach { u = "a", v = "b" }
+  wit <- shortest-witness Reach r
+  insert (WitOut { steps = length wit })
+
+meta rule multi-and-cse-a = do
+  t <- meta/types { module = module-path "Main" }
+  insert (Out1 { k = t.symbol, shp = t.shape })
+  insert (Out2 { k = t.symbol })
+
+meta rule cse-b = do
+  t <- meta/types { module = module-path "Main" }
+  insert (Out2 { k = t.symbol })
+
+meta rule unjoined-warn = do
+  e <- Edge
+  f <- meta/functions { module = module-path "Main" }
+  insert (Out2 { k = f.symbol })
+
+#[allow "meta-cartesian"]
+meta rule suppressed-warn = do
+  e <- Edge
+  f <- meta/functions { module = module-path "Main" }
+  insert (Out2 { k = f.symbol })
+
+main: Int
+main = 0

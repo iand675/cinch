@@ -1,0 +1,3 @@
+import parent
+main: Int
+main = parent/word-fn 1 + parent/deep-fn + parent/read-direct + parent/use-imported + parent/use-functor

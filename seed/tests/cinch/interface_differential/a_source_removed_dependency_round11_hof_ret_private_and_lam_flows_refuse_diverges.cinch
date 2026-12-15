@@ -1,0 +1,49 @@
+module text/util
+
+export Selector, select-fn, OpCls, my-op, id-fn, apply-hof, noop, run-bg, ret-picker, ret-sel, wrap-cap, call-with-spin-hof, call-with-opaque-cb, use-priv-wrap, wrap-m
+
+signature Selector a
+  select-fn: forall x. a -> x -> x -> x
+
+signature OpCls a
+  my-op: a -> Unit
+
+#[diverges]
+spin-util: Unit -> Unit
+spin-util u = spin-util u
+
+id-fn: forall a. a -> a
+id-fn x = x
+
+apply-hof: forall a b (e: Row). (a -> [..e] b) -> a -> [..e] b
+apply-hof k x = k x
+
+noop: (Unit -> Unit) -> Int
+noop _ = 0
+
+run-bg: (Unit -> Unit) -> Int
+run-bg g = let _ = g () in 0
+
+ret-picker: (((Unit -> Unit) -> Int) -> ((Unit -> Unit) -> Int) -> ((Unit -> Unit) -> Int)) -> ((Unit -> Unit) -> Int)
+ret-picker p = p noop run-bg
+
+ret-sel: forall a. Selector a => a -> ((Unit -> Unit) -> Int) -> ((Unit -> Unit) -> Int) -> ((Unit -> Unit) -> Int)
+ret-sel s f1 f2 = select-fn s f1 f2
+
+wrap-cap: forall a b c (e1: Row) (e2: Row). ((a -> [..e1] b) -> [..e2] c) -> (a -> [..e1] b) -> [..e2] c
+wrap-cap f h = f (\x -> h x)
+
+call-with-spin-hof: forall a (e: Row). ((((Unit -> Unit) -> Int) -> Int) -> [..e] a) -> [..e] a
+call-with-spin-hof k = k (\g -> apply-hof g (\() -> spin-util ()))
+
+call-with-opaque-cb: forall a. OpCls a => ((Unit -> Unit) -> Int) -> a -> Int
+call-with-opaque-cb k x = k (\() -> my-op x)
+
+priv-runner: (((Unit -> Unit) -> Int) -> Int) -> ((Unit -> Unit) -> Int) -> Int
+priv-runner k h = k (\g -> h g)
+
+use-priv-wrap: (((Unit -> Unit) -> Int) -> Int) -> Int
+use-priv-wrap k = priv-runner k run-bg
+
+wrap-m: forall a b (e: Row) s. Selector s => s -> a -> a -> (a -> [..e] b) -> [..e] b
+wrap-m u h1 h2 k = k (select-fn u h1 h2)

@@ -1,0 +1,5 @@
+import data/core
+export (+), module data/core
+infixl 6 +
+(+): Int -> Int -> Int
+(+) x _ = x

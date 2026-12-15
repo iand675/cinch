@@ -1,0 +1,4 @@
+bad: List Int -> List Bool
+bad xs = over (.[0]) (\_ -> True) xs
+main: Int
+main = 0

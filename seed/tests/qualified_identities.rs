@@ -21,14 +21,14 @@ mod common;
 /// The embedded family with one module appended after its last one: a
 /// source provider that declares the producer library's own type
 /// spelling (`Step`) privately.
+fn extra_producer_src() -> &'static str {
+    common::cinch_corpus::source("qualified_identities", "extra_producer")
+}
+
 fn family_with_second_step() -> Vec<ast::Module> {
     let prelude = parse_prelude(&[]).expect("the embedded family parses");
     let extra = parse_source(
-        "data Step\n\
-         \x20 | ExtraDone: Step\n\
-         data Done\n\
-         \x20 | Done: Done\n\
-         ",
+        extra_producer_src(),
         "Extra.Producer.cinch",
         &prelude.base,
         &prelude.exported_fixities,
@@ -65,27 +65,14 @@ fn check(family: &[ast::Module], user: &[ast::Module]) -> Result<Vec<Iface>, Str
 
 /// The producer pipeline (`prod-fold`, `prod-map`) beside the vector
 /// producer, which is the builtin `vecStreamStep` typed at the step form.
-const PRODUCER_PROGRAM: &str = "step3: Nat -> Step Nat Nat\n\
-     step3 k = case k of\n\
-     \x20 0 -> Yield 3 1\n\
-     \x20 1 -> Yield 5 2\n\
-     \x20 _ -> Done\n\
-     srcP: Producer Nat Nat\n\
-     srcP = Producer step3 0\n\
-     doubleN: Nat -> Nat\n\
-     doubleN x = nat-add x x\n\
-     summed: Nat\n\
-     summed = prod-fold 0 nat-add (prod-map doubleN srcP)\n\
-     streamed: forall n region. Ref region (Vec n U32) -> U32\n\
-     streamed xs = scalar-sum-wrap32 xs\n\
-     main: Int\n\
-     main = if summed == 16 then 0 else 1\n\
-     ";
+fn producer_program_src() -> &'static str {
+    common::cinch_corpus::source("qualified_identities", "producer_program")
+}
 
 #[test]
 fn a_base_type_keeps_its_identity_beside_a_second_declaration() {
     let family = family_with_second_step();
-    let ifaces = check(&family, &parse_user(PRODUCER_PROGRAM)).expect("the program checks");
+    let ifaces = check(&family, &parse_user(producer_program_src())).expect("the program checks");
     let producer = ifaces
         .iter()
         .find(|iface| iface.module == "Data.Producer")
@@ -115,7 +102,7 @@ fn a_base_type_keeps_its_identity_beside_a_second_declaration() {
 #[test]
 fn a_second_step_changes_no_interface_of_any_other_module() {
     let family = family_with_second_step();
-    let user = parse_user(PRODUCER_PROGRAM);
+    let user = parse_user(producer_program_src());
     let with_second = check(&family, &user).expect("the program checks beside a second step");
     let family = parse_prelude(&[]).expect("the embedded family parses").modules;
     let without = check(&family, &user).expect("the program checks alone");
@@ -159,29 +146,11 @@ fn a_loaded_module_declaring_step_and_done_changes_nothing() {
         &[
             (
                 "Extra.Producer.cinch",
-                "data Step\n\
-                 \x20 | ExtraDone: Step\n\
-                 data Done\n\
-                 \x20 | Done: Done\n\
-                 ",
+                extra_producer_src(),
             ),
             (
                 "Main.cinch",
-                "import extra/producer as X\n\
-                 step3: Nat -> Step Nat Nat\n\
-                 step3 k = case k of\n\
-                 \x20 0 -> Yield 3 1\n\
-                 \x20 1 -> Yield 5 2\n\
-                 \x20 _ -> Done\n\
-                 srcP: Producer Nat Nat\n\
-                 srcP = Producer step3 0\n\
-                 doubleN: Nat -> Nat\n\
-                 doubleN x = nat-add x x\n\
-                 summed: Nat\n\
-                 summed = prod-fold 0 nat-add (prod-map doubleN srcP)\n\
-                 main: Int\n\
-                 main = if summed == 16 then 0 else 1\n\
-                 ",
+                common::cinch_corpus::source("qualified_identities", "a_loaded_module_declaring_step_and_done_changes_nothing_2"),
             ),
         ],
     );

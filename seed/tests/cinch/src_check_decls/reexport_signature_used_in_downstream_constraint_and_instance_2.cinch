@@ -1,0 +1,2 @@
+import base/eq
+export module base/eq

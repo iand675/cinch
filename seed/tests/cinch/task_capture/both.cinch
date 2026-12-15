@@ -1,0 +1,2 @@
+both: forall e. Concurrent e => ( [..e] Nat) %many -> [..e] Nat
+both c = c + c

@@ -1,0 +1,5 @@
+halve: U64 -> U64
+halve k = if gt-u64 k 0 then halve (wrapping-shr-u64 k 0) else 0
+
+main: Int
+main = 0

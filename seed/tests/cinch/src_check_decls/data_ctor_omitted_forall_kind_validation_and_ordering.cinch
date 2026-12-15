@@ -1,0 +1,4 @@
+data Box a
+  | MkBox: b -> Box a
+main: Int
+main = 0

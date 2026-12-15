@@ -1,0 +1,5 @@
+import Leaf
+import Rules
+
+main: Int
+main = seven * 6 + marker

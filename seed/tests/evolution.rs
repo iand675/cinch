@@ -51,15 +51,7 @@ fn upgrade_with_a_checked_migration_migrates_old_state() {
     // specification section 3).
     expect_ok(
         "migrate-observable",
-        &format!(
-            "{STATES}instance Upgrade StateV1 StateV2
-  migrate = migrate-v1
-view-v2: StateV2 -> Nat
-view-v2 s = s.base + s.delta
-main: Int
-main = if view-v2 (migrate (StateV1 {{ value = 5 }})) == 5 then 0 else 1
-"
-        , STATES = states_src()),
+        &common::cinch_corpus::fill(&common::cinch_corpus::source("evolution", "upgrade_with_a_checked_migration_migrates_old_state"), &[("STATES", &(states_src()).to_string())]),
         0,
     );
 }
@@ -69,15 +61,7 @@ fn migration_type_mismatch_is_rejected() {
     // The migration must be exactly `Old %1 -> New`.
     expect_err(
         "migrate-wrong-type",
-        &format!(
-            "{STATES}bad: StateV1 %1 -> StateV1
-bad s = s
-instance Upgrade StateV1 StateV2
-  migrate = bad
-main: Int
-main = 0
-"
-        , STATES = states_src()),
+        &common::cinch_corpus::fill(&common::cinch_corpus::source("evolution", "migration_type_mismatch_is_rejected"), &[("STATES", &(states_src()).to_string())]),
         "StateV2",
     );
 }
@@ -87,7 +71,7 @@ fn upgrade_without_a_migration_is_rejected() {
     // Every evolution names its migration: there is no implicit record view.
     expect_err(
         "no-migration",
-        &format!("{STATES}instance Upgrade StateV1 StateV2\nmain: Int\nmain = 0\n", STATES = states_src()),
+        &common::cinch_corpus::fill(&common::cinch_corpus::source("evolution", "upgrade_without_a_migration_is_rejected"), &[("STATES", &(states_src()).to_string())]),
         "does not define method migrate",
     );
 }
@@ -96,15 +80,7 @@ fn upgrade_without_a_migration_is_rejected() {
 fn upgrade_relates_record_types() {
     expect_err(
         "not-a-record",
-        &format!(
-            "{STATES}to-nat: StateV1 %1 -> Nat
-to-nat s = s.value
-instance Upgrade StateV1 Nat
-  migrate = to-nat
-main: Int
-main = 0
-"
-        , STATES = states_src()),
+        &common::cinch_corpus::fill(&common::cinch_corpus::source("evolution", "upgrade_relates_record_types"), &[("STATES", &(states_src()).to_string())]),
         "an Upgrade instance relates two record types",
     );
 }
@@ -113,14 +89,7 @@ main = 0
 fn upgrade_strategy_is_a_constructor_not_a_string() {
     expect_err(
         "string-strategy",
-        &format!(
-            "{STATES}instance Upgrade StateV1 StateV2
-  migrate = migrate-v1
-  strategy = \"drain\"
-main: Int
-main = 0
-"
-        , STATES = states_src()),
+        &common::cinch_corpus::fill(&common::cinch_corpus::source("evolution", "upgrade_strategy_is_a_constructor_not_a_string"), &[("STATES", &(states_src()).to_string())]),
         "an Upgrade strategy is one of the constructors",
     );
 }
@@ -131,18 +100,7 @@ fn upgrade_rollback_is_stated_directly() {
     // instance states it as `None` or `Some f`, not a computed option.
     expect_err(
         "computed-rollback",
-        &format!(
-            "{STATES}back: StateV2 %1 -> StateV1
-back s = StateV1 {{ value = s.base + s.delta }}
-choose: Option (StateV2 %1 -> StateV1)
-choose = Some back
-instance Upgrade StateV1 StateV2
-  migrate = migrate-v1
-  rollback = choose
-main: Int
-main = 0
-"
-        , STATES = states_src()),
+        &common::cinch_corpus::fill(&common::cinch_corpus::source("evolution", "upgrade_rollback_is_stated_directly"), &[("STATES", &(states_src()).to_string())]),
         "an Upgrade rollback is written `None` or `Some f`",
     );
 }
@@ -154,13 +112,7 @@ fn upgrade_evidence_records_the_migration_field_mapping() {
     // A checked migration records its schema compatibility evidence in
     // the module's interface (runtime evolution section 11): the added
     // fields and the fields the migration retypes and removes.
-    let iface = iface_of(&format!(
-        "{STATES}instance Upgrade StateV1 StateV2
-  migrate = migrate-v1
-main: Int
-main = 0
-"
-    , STATES = states_src()));
+    let iface = iface_of(&common::cinch_corpus::fill(&common::cinch_corpus::source("evolution", "upgrade_evidence_records_the_migration_field_mapping"), &[("STATES", &(states_src()).to_string())]));
     let upgrades = iface.upgrade_evidences();
     let ev = upgrades
         .iter()
@@ -234,16 +186,7 @@ fn upgrade_with_rollback_and_strategy_records_full_evidence() {
 fn rollback_type_mismatch_is_rejected() {
     expect_err(
         "rollback-wrong-type",
-        &format!(
-            "{STATES}bad-rb: StateV2 %1 -> StateV2
-bad-rb s = s
-instance Upgrade StateV1 StateV2
-  migrate = migrate-v1
-  rollback = Some bad-rb
-main: Int
-main = 0
-"
-        , STATES = states_src()),
+        &common::cinch_corpus::fill(&common::cinch_corpus::source("evolution", "rollback_type_mismatch_is_rejected"), &[("STATES", &(states_src()).to_string())]),
         "StateV1",
     );
 }
@@ -288,36 +231,15 @@ fn repr_change_forces_dependent_replacement() {
 
 /// The `cinch_evo_*` binding contracts a runtime test program uses. Each
 /// takes and returns `I64` words over the runtime's `Global` state.
-const EVO_DECLS: &str = r#"
-  foreign import ccall "cinch_evo_module_new" evoNew: I64 -> [Global, IO] I64
-  foreign import ccall "cinch_evo_version_new" evoVer: I64 -> I64 -> I64 -> [Global, IO] I64
-  foreign import ccall "cinch_evo_current_version" evoCur: I64 -> [Global, IO] I64
-  foreign import ccall "cinch_evo_update_begin" evoBeg: I64 -> I64 -> [Global, IO] I64
-  foreign import ccall "cinch_evo_add_replacement" evoAdd: I64 -> I64 -> I64 -> [Global, IO] I64
-  foreign import ccall "cinch_evo_mark_complete" evoCmp: I64 -> I64 -> I64 -> [Global, IO] I64
-  foreign import ccall "cinch_evo_set_migration" evoMig: I64 -> I64 -> I64 -> I64 -> [Global, IO] I64
-  foreign import ccall "cinch_evo_activate" evoAct: I64 -> [Global, IO] I64
-  foreign import ccall "cinch_evo_feature_avail" evoFeat: I64 -> I64 -> [Global, IO] I64
-  foreign import ccall "cinch_evo_frame_enter" evoEnt: I64 -> [Global, IO] I64
-  foreign import ccall "cinch_evo_frame_exit" evoExt: I64 -> [Global, IO] I64
-  foreign import ccall "cinch_evo_frame_version" evoFVer: I64 -> [Global, IO] I64
-  foreign import ccall "cinch_evo_frame_resume" evoFRes: I64 -> I64 -> [Global, IO] I64
-  foreign import ccall "cinch_evo_version_live" evoLive: I64 -> [Global, IO] I64
-  foreign import ccall "cinch_evo_version_retired" evoRetd: I64 -> [Global, IO] I64
-  foreign import ccall "cinch_evo_version_resident" evoRes: I64 -> [Global, IO] I64
-  foreign import ccall "cinch_evo_version_try_drop" evoDrop: I64 -> I64 -> [Global, IO] I64
-  foreign import ccall "cinch_evo_variant_install" evoVInst: I64 -> I64 -> I64 -> I64 -> [Global, IO] I64
-  foreign import ccall "cinch_evo_variant_enter" evoVEnt: I64 -> [Global, IO] I64
-  foreign import ccall "cinch_evo_variant_retire" evoVRet: I64 -> [Global, IO] I64
-  foreign import ccall "cinch_evo_variant_retired" evoVRetd: I64 -> [Global, IO] I64
-  foreign import ccall "cinch_evo_variant_resident" evoVRes: I64 -> [Global, IO] I64
-  foreign import ccall "cinch_evo_deopt" evoDeopt: I64 -> I64 -> [Global, IO] I64
-"#;
+fn evo_decls_src() -> &'static str {
+    common::cinch_corpus::source("evolution", "evo_decls")
+}
 
 /// Run one runtime test body: a `main` whose result is its exit code.
 fn run_evo(name: &str, body: &str, expected: i32) {
-    let src = format!(
-        "{EVO_DECLS}\n  main: [Global, IO] Int\n  main =\n{body}\n"
+    let src = common::cinch_corpus::fill(
+        common::cinch_corpus::source("evolution", "run_evo"),
+        &[("EVO_DECLS", evo_decls_src()), ("body", body)],
     );
     expect_ok(name, &src, expected);
 }

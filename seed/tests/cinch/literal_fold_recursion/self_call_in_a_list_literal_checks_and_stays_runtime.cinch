@@ -1,0 +1,6 @@
+g: List Nat -> Nat
+g xs = 0
+f: Nat -> Nat
+f n = if n == 0 then 0 else g [f 0]
+main: Int
+main = 0

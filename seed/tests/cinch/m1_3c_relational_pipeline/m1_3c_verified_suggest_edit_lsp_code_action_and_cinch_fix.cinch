@@ -1,0 +1,5 @@
+module Main
+  helper: Int -> Int
+  helper x = x
+  main: Int
+  main = helper 1

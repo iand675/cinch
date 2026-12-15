@@ -1,0 +1,6 @@
+signature CustomSig a
+  csig: a -> Int
+data Foo deriving (CustomSig)
+  | MkFoo
+main: Int
+main = 0

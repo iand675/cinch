@@ -23,155 +23,55 @@ fn base_dir() -> PathBuf {
 
 /// A program that uses base instances and a class, a meta rule that builds
 /// a declaration through `data/reflect`'s `module-path`, and runs.
-const RICH: &str = "\
-import text/show
-
-meta rule inject-twice = do
-  m <- meta/modules
-  insert (compiler/ValueDecl {
-    module = module-path \"Main\",
-    decl = quote-decls { twice: Int -> Int; twice n = n + n },
-    origin = m.span
-  })
-
-data Color
-  | Red
-  | Green
-
-instance Show_Color: Show Color
-  show c = case c of
-    Red -> \"red\"
-    Green -> \"green\"
-
-main: Int
-main = if show Green == \"green\" && show 7 == \"7\" then twice 21 else 9
-";
+fn rich_src() -> &'static str {
+    common::cinch_corpus::source("base_artifact", "rich")
+}
 
 /// Generic base list functions at a program type, strings, and a refined
 /// literal the checker proves against the base's `InRange`.
-const LISTS: &str = "\
-import data/list
-import data/string
-import text/show
-
-data Shape
-  | Circle: Int -> Shape
-  | Rect: Int -> Int -> Shape
-
-area: Shape -> Int
-area s = case s of
-  Circle r -> 3 * r * r
-  Rect w h -> w * h
-
-total: List Shape -> Int
-total shapes = foldr (\\a acc -> a + acc) 0 (map area (reverse shapes))
-
-small: List (InRange 1 4 Nat)
-small = [2, 3]
-
-main: Int
-main =
-  let shapes = [Circle 2, Rect 3 4, Circle 1] in
-  if string-concat (show (total shapes)) (show (length small)) == \"272\" then total shapes else 1
-";
+fn lists_src() -> &'static str {
+    common::cinch_corpus::source("base_artifact", "lists")
+}
 
 /// A staged quotation over base arithmetic (reference/20 block 6): the
 /// reified body holds the static closure of `data/int.Add_Int.mk`, a base
 /// dictionary factory, so this program must define a private copy of it.
-const QUOTED_DICTIONARY: &str = "\
-proof p: Eq 3 3
-p = refl
-main: Int
-main = case toNat (3: U32) of
-  n -> if n == 3 then
-         eval [| 41 + 1 |]
-       else 1
-";
+fn quoted_dictionary_src() -> &'static str {
+    common::cinch_corpus::source("base_artifact", "quoted_dictionary")
+}
 
 /// A staged quotation naming base functions directly: their static
 /// closures are in the quotation's constant data.
-const QUOTED_FUNCTIONS: &str = "\
-import data/list
-
-main: Int
-main = eval [| length (reverse [1, 2, 3]) + 39 |]
-";
+fn quoted_functions_src() -> &'static str {
+    common::cinch_corpus::source("base_artifact", "quoted_functions")
+}
 
 /// The program-side kinds of base code: specialisations of generic base
 /// functions at program closures (`data/list.map@TT.sp*`), lambda-set
 /// constructors (`#Defunc$*`), zero-field constructor blocks, base
 /// representation variants (`data/core.Cons@T`) and a base instance with a
 /// context (`Eq (List Int)`).
-const PROGRAM_KINDS: &str = "\
-import data/list
-import text/show
-
-data Op
-  | Inc: Int -> Op
-  | Dbl
-
-run: Op -> Int -> Int
-run op x = case op of
-  Inc n -> x + n
-  Dbl -> x * 2
-
-pipeline: List (Int -> Int)
-pipeline = [\\x -> x + 1, \\x -> x * 3, run (Inc 4), run Dbl]
-
-apply-all: List (Int -> Int) -> Int -> Int
-apply-all fs x = foldr (\\f acc -> f acc) x fs
-
-total: List Int -> Int
-total xs = foldr (\\a acc -> a + acc) 0 (map (\\v -> v * 2) xs)
-
-main: Int
-main =
-  let s = show (length (reverse ([1, 2, 3]: List Int))) in
-  if s == \"3\" && ([1, 2]: List Int) == [1, 2] then apply-all pipeline 1 + total [1, 2, 3] - 12 else 1
-";
+fn program_kinds_src() -> &'static str {
+    common::cinch_corpus::source("base_artifact", "program_kinds")
+}
 
 /// A base foreign import (`effect/fs.buf-new`, behind `fs-list`) taken as a
 /// value: the program reaches its closure through the accessor the base
 /// object publishes for it.
-const FOREIGN_VALUE: &str = "\
-import data/path
-import effect/fs
-main: [IO r] Int
-main = case fs-list (path-from-string \".\") of
-  Ok b -> 0
-  Err e -> 1
-";
+fn foreign_value_src() -> &'static str {
+    common::cinch_corpus::source("base_artifact", "foreign_value")
+}
 
 /// Base `prim` units and a base constructor taken as values and passed
 /// through base list code, so they stay values after optimisation.
-const PRIM_AND_CONSTRUCTOR_VALUES: &str = "\
-import prim/machine
-import data/list
-import data/option
-
-pick: List (I64 -> I64) -> I64 -> I64
-pick fs x = case fs of
-  Nil -> x
-  Cons f rest -> pick rest (f x)
-
-firsts: List (Int -> Option Int) -> Int
-firsts fs = case fs of
-  Nil -> 0
-  Cons f rest -> case f 5 of
-    Some n -> n
-    None -> 1
-
-main: Int
-main =
-  let bits = pick (reverse [reverse-bits-i64, swap-bytes-i64, reverse-bits-i64, swap-bytes-i64]) 5 in
-  if bits == 5 then firsts (reverse [Some, \\x -> None]) + length (map Some [1, 2]) else 99
-";
+fn prim_and_constructor_values_src() -> &'static str {
+    common::cinch_corpus::source("base_artifact", "prim_and_constructor_values")
+}
 
 /// A program the checker refuses, for comparing diagnostics.
-const BROKEN: &str = "\
-main: Int
-main = if True then \"text\" else 0
-";
+fn broken_src() -> &'static str {
+    common::cinch_corpus::source("base_artifact", "broken")
+}
 
 struct Project {
     dir: tempfile::TempDir,
@@ -466,7 +366,7 @@ fn relocated_base_checks_and_links_without_sources_or_snapshots() {
     for file in ["base.o", "build/package.cpk"] {
         std::fs::copy(built.join(file), base.join(file)).unwrap();
     }
-    let project = Project::new(LISTS);
+    let project = Project::new(lists_src());
     let cache = tempfile::tempdir().unwrap();
     let invoke = |args: &[&str]| {
         let mut cmd = cinch(project.path(), cache.path(), base, args);
@@ -516,31 +416,25 @@ fn relocated_base_checks_and_links_without_sources_or_snapshots() {
 
 #[test]
 fn base_instances_and_meta_reflection_run_against_the_artifact() {
-    assert_eq!(agrees_with_the_closed_program(RICH).0.code, Some(42));
+    assert_eq!(agrees_with_the_closed_program(rich_src()).0.code, Some(42));
 }
 
 #[test]
 fn generic_base_functions_and_refinements_run_against_the_artifact() {
-    assert_eq!(agrees_with_the_closed_program(LISTS).0.code, Some(27));
+    assert_eq!(agrees_with_the_closed_program(lists_src()).0.code, Some(27));
 }
 
 /// A program that value-specialises base functions the artifact defines
 /// (a known function passed to `map` and `foldr`): the specialisations are
 /// the program's own units, defined privately with every entry point its
 /// calls use, and the program links and runs.
-const SPECIALISED: &str = "\
-import data/list
-
-step: List Int -> Int
-step xs = foldr (\\a acc -> a + acc) 0 (map (\\x -> x * 2) xs)
-
-main: Int
-main = step [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] - 80
-";
+fn specialised_src() -> &'static str {
+    common::cinch_corpus::source("base_artifact", "specialised")
+}
 
 #[test]
 fn a_program_s_specialisations_of_artifact_units_are_its_own() {
-    let (ran, ir) = agrees_with_the_closed_program(SPECIALISED);
+    let (ran, ir) = agrees_with_the_closed_program(specialised_src());
     assert_eq!(ran.code, Some(30));
     assert!(ir.lines().any(|line| line.starts_with("define internal") && line.contains("@\"data/list.map@") && line.contains(".sp")),
         "the program defines its own value specialisation of `map` privately");
@@ -548,7 +442,7 @@ fn a_program_s_specialisations_of_artifact_units_are_its_own() {
 
 #[test]
 fn diagnostics_do_not_depend_on_the_artifact() {
-    let (refused, _) = agrees_with_the_closed_program(BROKEN);
+    let (refused, _) = agrees_with_the_closed_program(broken_src());
     assert_eq!(refused.code, Some(1));
     assert!(refused.stderr.contains("type mismatch") || refused.stderr.contains("expected"), "{}", refused.stderr);
 }
@@ -561,14 +455,14 @@ fn defines_privately(ir: &str, symbol: &str) -> bool {
 
 #[test]
 fn a_quoted_base_dictionary_is_a_private_copy() {
-    let (ran, ir) = agrees_with_the_closed_program(QUOTED_DICTIONARY);
+    let (ran, ir) = agrees_with_the_closed_program(quoted_dictionary_src());
     assert_eq!(ran.code, Some(42), "{}", ran.stderr);
     assert!(defines_privately(&ir, "data/int.Add_Int.mk"), "the quoted factory is copied");
 }
 
 #[test]
 fn quoted_base_functions_are_private_copies() {
-    let (ran, ir) = agrees_with_the_closed_program(QUOTED_FUNCTIONS);
+    let (ran, ir) = agrees_with_the_closed_program(quoted_functions_src());
     assert_eq!(ran.code, Some(42), "{}", ran.stderr);
     assert!(
         ir.lines().any(|l| l.starts_with("@\"data/list.") && l.contains(".clo#h\" = internal")),
@@ -578,7 +472,7 @@ fn quoted_base_functions_are_private_copies() {
 
 #[test]
 fn program_specialisations_and_lambda_set_constructors_link_against_the_artifact() {
-    let (ran, ir) = agrees_with_the_closed_program(PROGRAM_KINDS);
+    let (ran, ir) = agrees_with_the_closed_program(program_kinds_src());
     assert_eq!(ran.code, Some(19), "{}", ran.stderr);
     let private: Vec<&str> = ir.lines().filter(|l| l.starts_with("define internal")).collect();
     for kind in ["@\"#Defunc$", ".sp", "@\"data/core.Cons@"] {
@@ -593,14 +487,14 @@ fn calls_accessor(ir: &str, unit: &str) -> bool {
 
 #[test]
 fn a_base_foreign_import_taken_as_a_value_links_through_its_accessor() {
-    let (ran, ir) = agrees_with_the_closed_program(FOREIGN_VALUE);
+    let (ran, ir) = agrees_with_the_closed_program(foreign_value_src());
     assert_eq!(ran.code, Some(0), "{}", ran.stderr);
     assert!(calls_accessor(&ir, "effect/fs.buf-new"), "the foreign import is reached as a value");
 }
 
 #[test]
 fn base_prims_and_constructors_taken_as_values_link_through_their_accessors() {
-    let (ran, ir) = agrees_with_the_closed_program(PRIM_AND_CONSTRUCTOR_VALUES);
+    let (ran, ir) = agrees_with_the_closed_program(prim_and_constructor_values_src());
     assert_eq!(ran.code, Some(3), "{}", ran.stderr);
     assert!(calls_accessor(&ir, "prim/machine.reverse-bits-i64"), "a base prim is reached as a value");
     assert!(

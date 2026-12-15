@@ -1,0 +1,1 @@
+  instance FitAny a b: Fit (List a) b where\n    fits x y = True\n

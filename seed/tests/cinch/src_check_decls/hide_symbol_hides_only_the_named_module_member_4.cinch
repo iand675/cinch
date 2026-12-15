@@ -1,0 +1,9 @@
+import meta/compiler (hide)
+import Helper
+import Other (secret-api as other-api)
+meta rule hide-it = do
+  m <- meta/modules { path = module-path "Main" }
+  insert compiler/HideSymbol (hide/symbol m.path {{hidden}} "internal")
+
+main: Int
+main = {{body}}

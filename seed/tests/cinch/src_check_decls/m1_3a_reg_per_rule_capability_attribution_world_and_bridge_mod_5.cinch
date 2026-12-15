@@ -1,0 +1,3 @@
+meta rule world-lint = do
+  m <- world/meta/modules
+  warn-at m "world-check" "world module seen"

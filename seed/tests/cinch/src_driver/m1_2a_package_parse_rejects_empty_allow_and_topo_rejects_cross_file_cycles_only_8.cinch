@@ -1,0 +1,6 @@
+module m1
+  import m2
+  x = 1
+module m2
+  import m1
+  y = 2

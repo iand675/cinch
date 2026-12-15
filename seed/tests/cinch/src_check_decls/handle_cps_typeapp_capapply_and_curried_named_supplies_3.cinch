@@ -1,0 +1,8 @@
+signature Eq a
+  eq: a -> a -> Bool
+instance Eq Int
+  eq x y = x == y
+curried: forall {a}. Eq a => (forall b. a -> b -> a)
+curried x _ = x
+main: Int
+main = curried @{ bogus = Int } 1 2

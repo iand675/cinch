@@ -1,0 +1,8 @@
+import text/util (Runner, run-m)
+
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+main: [IO r] Int
+main = with-background (let _ = run-m True (\() -> spin ()) in ()) 0

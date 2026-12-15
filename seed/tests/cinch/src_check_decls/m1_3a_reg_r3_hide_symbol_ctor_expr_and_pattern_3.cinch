@@ -1,0 +1,8 @@
+import meta/compiler (hide)
+import Helper
+meta rule hide-it = do
+  m <- meta/modules { path = module-path "Main" }
+  insert compiler/HideSymbol (hide/symbol m.path 'Helper/MkSecret "internal ctor")
+
+main: Int
+main = Helper/unsecret (MkSecret 5)

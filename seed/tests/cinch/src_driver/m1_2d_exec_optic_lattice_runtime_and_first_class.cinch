@@ -1,0 +1,55 @@
+data Addr = Addr { city: Int, zip: Int }
+data User = User { name: Int, addr: Addr }
+data Box a = MkBox { tag: Int, val: a }
+data CustomBag a
+  | Bag a a
+
+instance Each (CustomBag a) (CustomBag b) Int a b
+  each-fold f acc b = case b of
+    Bag x y -> f 0 x (f 1 y acc)
+  each-over f b = case b of
+    Bag x y -> Bag (f 0 x) (f 1 y)
+
+instance Ix (CustomBag a) Int a
+  ix-preview i b = case b of
+    Bag x y -> if i == 0 then Some x else Some y
+  ix-over i f b = case b of
+    Bag x y -> if i == 0 then Bag (f x) y else Bag x (f y)
+
+sum-list: List Int -> Int
+sum-list xs = case xs of
+  Nil -> 0
+  Cons h t -> h + sum-list t
+
+sum-ix: List (Int, Int) -> Int
+sum-ix xs = case xs of
+  Nil -> 0
+  Cons (i, v) t -> i + v + sum-ix t
+
+fold-sum: Int -> Int -> Int -> Int
+fold-sum i v acc = acc + i + v
+
+main: Int
+main =
+  let u = User { name = 2, addr = Addr { city = 10, zip = 3 } }
+      l = .addr >>> .city
+      a = get l u
+      b = get (.addr >>> .zip) (set (.addr >>> .zip) 4 u)
+      c = case preview .Some (review .Some 5) of
+        None -> 0
+        Some v -> v
+      d = case over .Some (\_ -> True) (Some 1) of
+        None -> 0
+        Some ok -> if ok then 3 else 0
+      us = Cons u (Cons (User { name = 4, addr = Addr { city = 20, zip = 1 } }) Nil)
+      e = sum-list (map .name us)
+      f = sum-list (to-list (.[] >>> filtered (\x -> x.name > 3) >>> .addr >>> .city) us)
+      g = case preview (.[1]) (set (.[1]) 1 (Cons 0 (Cons 9 Nil))) of
+        None -> 0
+        Some v -> v
+      bag = over (.[] ) (\v -> v + 1) (Bag 1 2)
+      h = sum-ix (ito-list (.[] ) bag)
+      k = ifold (.[] ) fold-sum 0 (Bag 1 0)
+      mapped-list = over mapped (\x -> x + 1) (Cons 0 Nil)
+      m = sum-list mapped-list
+  in a + b + c + d + e + f + g + h + k + m

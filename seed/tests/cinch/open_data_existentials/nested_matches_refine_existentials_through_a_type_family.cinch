@@ -1,0 +1,35 @@
+{{SHAPES}}
+type family InitShape sh {
+  InitShape Z = Z;
+  InitShape (Dim _ Z) = Z;
+  InitShape (Dim n rest) = Dim n (InitShape rest);
+  InitShape [] = [];
+  InitShape (Cons _ []) = [];
+  InitShape (Cons d rest) = Cons d (InitShape rest);
+}
+
+rank: forall sh. W sh -> Int
+rank w = case w of
+  WZ -> 0
+  WDim _ rest -> 1 + rank rest
+  WNil -> 0
+  WCons _ rest -> 1 + rank rest
+
+winit: forall sh. W sh -> W (InitShape sh)
+winit w = case w of
+  WZ -> WZ
+  WDim d rest -> case rest of
+    WZ -> WZ
+    WDim d2 rest2 -> WDim d (winit (WDim d2 rest2))
+    WNil -> WDim d (winit WNil)
+    WCons d2 rest2 -> WDim d (winit (WCons d2 rest2))
+  WNil -> WNil
+  WCons d rest -> case rest of
+    WNil -> WNil
+    WCons d2 rest2 -> WCons d (winit (WCons d2 rest2))
+    WZ -> WCons d (winit WZ)
+    WDim d2 rest2 -> WCons d (winit (WDim d2 rest2))
+
+main: Int
+main = 10 * rank (winit (WDim 2 (WDim 3 (WDim 5 WZ)))) + rank (winit (WCons 7 (WCons 8 WNil))) + 21
+-- expect: run 42

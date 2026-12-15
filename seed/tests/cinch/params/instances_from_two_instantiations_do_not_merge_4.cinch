@@ -1,0 +1,4 @@
+import Api
+import Pub (TagA) as A
+main: Int
+main = if tag 0 == 3 then 0 else 1

@@ -1,0 +1,8 @@
+generate do
+  out <- snapshot "tools" (\io ->
+    withProcess io (\p -> run p "/bin/echo" ["hi"]))
+  emit (quoteDecls where
+    answer: Nat
+    answer = $(quoteNat (strLen out)))
+main: Int
+main = nat-to-int answer

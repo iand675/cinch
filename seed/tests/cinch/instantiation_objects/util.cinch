@@ -1,0 +1,21 @@
+export Pretty, pretty, pretty-twice, Shape, Circle, Square, Loud, total
+
+data Shape
+  | Circle Int
+  | Square Int
+
+signature Pretty a
+  pretty: a -> Int
+  pretty-twice: a -> Int
+  pretty-twice x = pretty x + pretty x
+
+instance Pretty Shape
+  pretty s = case s of
+    Circle r -> r * r * 3
+    Square w -> w * w
+
+instance Loud: Pretty Int
+  pretty n = n * 10
+
+total: forall a. (p: Pretty a) => a -> Int
+total x = pretty-twice x + 1

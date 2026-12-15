@@ -1,0 +1,5 @@
+raw-block: Int -> [Blocking] Int
+raw-block x = x
+
+main: [IO r] Int
+main = raw-block 1

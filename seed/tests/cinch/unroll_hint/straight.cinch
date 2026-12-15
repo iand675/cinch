@@ -1,0 +1,8 @@
+#[noinline]
+{{attr}}
+double: Nat -> Nat
+double x = x + x
+
+main: Int
+main = case double 21 of
+  total -> if total == 42 then 0 else 1

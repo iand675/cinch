@@ -1,0 +1,9 @@
+step: U64 -> U64
+step 0 = 0
+step k = wrapping-sub-u64 k 1
+
+down: U64 -> U64
+down n = if gt-u64 n 0 then down (step n) else 0
+
+main: Int
+main = 0

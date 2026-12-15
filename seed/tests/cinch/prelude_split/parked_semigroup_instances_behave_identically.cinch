@@ -1,0 +1,49 @@
+import algebra/semigroup
+
+
+eq-list: forall a. (ea: Eq a) => List a -> List a -> Bool
+eq-list a b = case a of
+  Nil -> case b of
+    Nil -> True
+    Cons _ _ -> False
+  Cons x xs -> case b of
+    Nil -> False
+    Cons y ys -> if x == y then eq-list xs ys else False
+
+eq-opt: forall a. (ea: Eq a) => Option a -> Option a -> Bool
+eq-opt x y = case x of
+  None -> case y of
+    None -> True
+    Some _ -> False
+  Some p -> case y of
+    None -> False
+    Some q -> p == q
+
+ord-tag: Ordering -> Nat
+ord-tag o = case o of
+  LT -> 0
+  EQ -> 1
+  GT -> 2
+
+eq-ord: Ordering -> Ordering -> Bool
+eq-ord x y = ord-tag x == ord-tag y
+
+str-a: String
+str-a = case u32-to-char 97 of
+  None -> empty-string
+  Some c -> char-string c
+
+str-b: String
+str-b = case u32-to-char 98 of
+  None -> empty-string
+  Some c -> char-string c
+
+main: Int
+main =
+  if eq-list (Cons (1: Nat) (Cons 2 Nil) <> Cons 3 Nil) (Cons 1 (Cons 2 (Cons 3 Nil))) then
+    (if eq-opt (Some (1: Nat) <> None) (Some 1) && eq-opt (None <> Some 2) (Some 2) && eq-opt (Some 1 <> Some 2) (Some 1) then
+      (if str-a <> str-b == string-concat str-a str-b then
+        (if eq-ord (LT <> EQ) LT && eq-ord (EQ <> GT) GT && eq-ord (LT <> GT) LT && eq-ord (EQ <> EQ) EQ then 0 else 4)
+      else 3)
+    else 2)
+  else 1

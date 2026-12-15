@@ -1,0 +1,14 @@
+open data Ev (scope = package) | Ping
+
+meta rule bad-field = do
+  m <- meta/modules
+  insert (compiler/OpenVariant {
+    open_type = 'Main/Ev,
+    ctor_name = "Bogus",
+    arg_types = [quote-type { NoSuchType }],
+    owner_module = module-path "Main",
+    span = m.span
+  })
+
+main: Int
+main = 0

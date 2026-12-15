@@ -1,0 +1,4 @@
+module main
+axiom named-assumption: (n: Nat) -> n == 0
+main: Int
+main = 42

@@ -1,0 +1,6 @@
+import data/core (Option, None, Some, List, Nil, Cons)
+export (+), Option, None, Some, List, Nil, Cons
+infixl 6 +
+foreign import ccall "cinch.runtime.intAdd" int-add: Int -> Int -> Int
+(+): Int -> Int -> Int
+(+) a b = int-add a b

@@ -1,0 +1,4 @@
+module main
+import text/util
+answer: I64
+answer = identity64 42

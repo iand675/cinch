@@ -1,0 +1,17 @@
+data User = User { name: Int }
+data Proxy a | Proxy
+
+mk-out: forall f. f -> Proxy (optic/Out (Lens User Int) f)
+mk-out _ = Proxy
+
+expect-getter: Proxy (Getter User Int) -> Int
+expect-getter _ = 0
+
+bad: Int
+bad =
+  let g = \x -> x + 1
+      _ = expect-getter (mk-out g)
+  in 0
+
+main: Int
+main = 0

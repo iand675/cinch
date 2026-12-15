@@ -1,0 +1,8 @@
+data Alpha
+  | MkAlpha: Alpha
+data Beta
+  | MkBeta: Beta
+signature Echo a
+  echo: a -> a
+main: Int
+main = 0

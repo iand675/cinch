@@ -1,0 +1,8 @@
+import effect/stm
+
+#[diverges]
+main: [STM] Int
+main =
+  let t = tvar-new-io (41: Nat) in
+  case atomically (tvar-modify t (\x -> x + 1)) of
+    _ -> if tvar-read-io t == 42 then 0 else 1

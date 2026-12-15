@@ -1,0 +1,3 @@
+{{STATES}}instance Upgrade StateV1 StateV2
+main: Int
+main = 0

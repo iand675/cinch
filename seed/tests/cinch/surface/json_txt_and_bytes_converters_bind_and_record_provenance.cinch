@@ -1,0 +1,25 @@
+import data "config.json" as config
+import data "note.txt" as note
+import data "blob.bytes" as blob
+sizes: Int
+sizes = if bytes-len blob == 3 && bytes-len (string-to-bytes note) == 5 then 0 else 100
+main: Int
+main = sizes + (case config of
+  JObj k v rest -> case rest of
+    JObj k2 v2 rest2 -> 0
+    JObjEnd -> 1
+    JNull -> 2
+    JBool b -> 3
+    JNum n -> 4
+    JFloat f -> 5
+    JStr s -> 6
+    JArr a t -> 7
+    JArrEnd -> 8
+  JObjEnd -> 9
+  JNull -> 9
+  JBool b -> 9
+  JNum n -> 9
+  JFloat f -> 9
+  JStr s -> 9
+  JArr a t -> 9
+  JArrEnd -> 9)

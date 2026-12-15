@@ -1,0 +1,6 @@
+walk: U64 -> U64 -> (U64 -> U64 -> U64) -> U64
+walk i n wrapping-add-u64 =
+  if lt-u64 i n then walk (wrapping-add-u64 i 1) n wrapping-add-u64 else i
+
+main: Int
+main = 0

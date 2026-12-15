@@ -1,0 +1,4 @@
+import C
+import A hiding ((<+>))
+main: Int
+main = if 10 <+> 3 <+> 2 == 9 then 0 else 1

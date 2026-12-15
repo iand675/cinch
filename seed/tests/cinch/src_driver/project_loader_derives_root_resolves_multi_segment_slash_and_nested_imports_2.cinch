@@ -1,0 +1,4 @@
+export Box, mk-box
+data Box a
+  | MkBox a
+mk-box x = MkBox x

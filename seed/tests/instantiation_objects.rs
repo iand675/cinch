@@ -3,6 +3,8 @@
 //! defines is instantiated from the package's template into an object of
 //! its own, cached by content, linked once however many objects demand it.
 
+mod common;
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -11,29 +13,9 @@ const UTIL_MANIFEST: &str =
 
 /// A package whose dictionary-taking `total` its object defines at no
 /// class vector at all: nothing in it calls `total`.
-const UTIL: &str = "\
-export Pretty, pretty, pretty-twice, Shape, Circle, Square, Loud, total
-
-data Shape
-  | Circle Int
-  | Square Int
-
-signature Pretty a
-  pretty: a -> Int
-  pretty-twice: a -> Int
-  pretty-twice x = pretty x + pretty x
-
-instance Pretty Shape
-  pretty s = case s of
-    Circle r -> r * r * 3
-    Square w -> w * w
-
-instance Loud: Pretty Int
-  pretty n = n * 10
-
-total: forall a. (p: Pretty a) => a -> Int
-total x = pretty-twice x + 1
-";
+fn util_src() -> &'static str {
+    common::cinch_corpus::source("instantiation_objects", "util")
+}
 
 /// The program's manifest: `main`, a path dependency on `acme/util` at
 /// `lib/util`, and one on each package `dependencies` names (package name,
@@ -48,23 +30,13 @@ fn app_manifest(dependencies: &[(String, String)]) -> String {
     text
 }
 
-const A: &str = "\
-export a-total
+fn a_src() -> &'static str {
+    common::cinch_corpus::source("instantiation_objects", "a")
+}
 
-import text/util
-
-a-total: Int -> Int
-a-total n = total (Square n)
-";
-
-const B: &str = "\
-export b-total
-
-import text/util
-
-b-total: Int -> Int
-b-total n = total (Circle n) + 1
-";
+fn b_src() -> &'static str {
+    common::cinch_corpus::source("instantiation_objects", "b")
+}
 
 /// A package's manifest: one module, and a path dependency on each of
 /// `dependencies` (package name, directory relative to this one).
@@ -250,8 +222,8 @@ fn symbol_rows(object: &Path, symbol: &str) -> (usize, bool) {
 #[test]
 fn a_dictionary_taking_function_runs_at_several_class_vectors_from_its_interface() {
     let caches = tempfile::tempdir().unwrap();
-    let main = "module main\n\nimport text/util\n\nmain: Int\nmain = total (Square 2) + total 3\n";
-    let (dir, util) = project(main, UTIL, &[], caches.path());
+    let main = common::cinch_corpus::source("instantiation_objects", "a_dictionary_taking_function_runs_at_several_class_vectors_from_its_interface");
+    let (dir, util) = project(main, util_src(), &[], caches.path());
     // `total (Square 2)` is 4 + 4 + 1 and `total 3` is 30 + 30 + 1: `total`
     // at `O` and at `T`, neither of which the package's object defines.
     let (code, stderr) = build_and_run(dir.path(), caches.path(), &[&util], "whole");
@@ -268,10 +240,10 @@ fn a_dictionary_taking_function_runs_at_several_class_vectors_from_its_interface
 #[test]
 fn two_packages_demanding_one_copy_link_exactly_one() {
     let caches = tempfile::tempdir().unwrap();
-    let main = "module main\n\nimport text/a\nimport text/b\nimport text/util\n\nmain: Int\nmain = a-total 2 + b-total 1 + total 3\n";
-    let (dir, util) = project(main, UTIL, &[("a", "text/a", A), ("b", "text/b", B)], caches.path());
-    let a = build_package(dir.path(), caches.path(), "a", "text/a", A, &util, "whole");
-    let b = build_package(dir.path(), caches.path(), "b", "text/b", B, &util, "whole");
+    let main = common::cinch_corpus::source("instantiation_objects", "two_packages_demanding_one_copy_link_exactly_one");
+    let (dir, util) = project(main, util_src(), &[("a", "text/a", a_src()), ("b", "text/b", b_src())], caches.path());
+    let a = build_package(dir.path(), caches.path(), "a", "text/a", a_src(), &util, "whole");
+    let b = build_package(dir.path(), caches.path(), "b", "text/b", b_src(), &util, "whole");
     // Each package calls `total` at `O` and embeds no copy: it records the
     // demand and references the name.
     for (object, name) in [(&a, "a"), (&b, "b")] {
@@ -292,8 +264,8 @@ fn two_packages_demanding_one_copy_link_exactly_one() {
 #[test]
 fn a_second_build_reuses_the_instantiation_object() {
     let caches = tempfile::tempdir().unwrap();
-    let main = "module main\n\nimport text/util\n\nmain: Int\nmain = total (Square 2)\n";
-    let (dir, util) = project(main, UTIL, &[], caches.path());
+    let main = common::cinch_corpus::source("instantiation_objects", "a_second_build_reuses_the_instantiation_object_2");
+    let (dir, util) = project(main, util_src(), &[], caches.path());
     let (code, first) = build_and_run(dir.path(), caches.path(), &[&util], "whole");
     assert_eq!(code, Some(9), "{first}");
     assert!(first.contains("stored text/util.total@O"), "{first}");
@@ -311,12 +283,12 @@ fn a_second_build_reuses_the_instantiation_object() {
 
 #[test]
 fn two_demanders_instantiate_byte_identical_objects() {
-    let one = "module main\n\nimport text/util\n\nmain: Int\nmain = total (Square 2)\n";
-    let two = "module main\n\nimport text/util\n\nhelper: Int -> Int\nhelper n = n * 2\n\nmain: Int\nmain = helper (total (Circle 1))\n";
+    let one = common::cinch_corpus::source("instantiation_objects", "two_demanders_instantiate_byte_identical_objects");
+    let two = common::cinch_corpus::source("instantiation_objects", "two_demanders_instantiate_byte_identical_objects_2");
     let mut found = Vec::new();
     for main in [one, two] {
         let caches = tempfile::tempdir().unwrap();
-        let (dir, util) = project(main, UTIL, &[], caches.path());
+        let (dir, util) = project(main, util_src(), &[], caches.path());
         build_and_run(dir.path(), caches.path(), &[&util], "whole");
         let objects = instantiations(caches.path());
         assert_eq!(objects.len(), 1, "one instantiation: {objects:?}");
@@ -330,18 +302,18 @@ fn two_demanders_instantiate_byte_identical_objects() {
 #[test]
 fn a_package_body_edit_replaces_the_instantiation_but_not_a_module_scope_consumer() {
     let caches = tempfile::tempdir().unwrap();
-    let main = "module main\n\nimport text/a\n\nmain: Int\nmain = a-total 2\n";
-    let (dir, util) = project(main, UTIL, &[("a", "text/a", A)], caches.path());
-    let a = build_package(dir.path(), caches.path(), "a", "text/a", A, &util, "module");
+    let main = common::cinch_corpus::source("instantiation_objects", "a_package_body_edit_replaces_the_instantiation_but_not_a_module_scope_consumer");
+    let (dir, util) = project(main, util_src(), &[("a", "text/a", a_src())], caches.path());
+    let a = build_package(dir.path(), caches.path(), "a", "text/a", a_src(), &util, "module");
     let a_before = std::fs::read(&a).unwrap();
     let (code, stderr) = build_and_run(dir.path(), caches.path(), &[&util, &a], "module");
     assert_eq!(code, Some(9), "{stderr}");
     let before = instantiations(caches.path());
     // The same contract, another body for `total`.
-    let edited = UTIL.replace("total x = pretty-twice x + 1", "total x = pretty-twice x + 2");
+    let edited = util_src().replace("total x = pretty-twice x + 1", "total x = pretty-twice x + 2");
     std::fs::write(dir.path().join("lib/util/text/util.cinch"), edited).unwrap();
     let util = build_util(dir.path(), caches.path());
-    let a = build_package(dir.path(), caches.path(), "a", "text/a", A, &util, "module");
+    let a = build_package(dir.path(), caches.path(), "a", "text/a", a_src(), &util, "module");
     assert!(std::fs::read(&a).unwrap() == a_before, "the consumer's object does not change");
     let (code, stderr) = build_and_run(dir.path(), caches.path(), &[&util, &a], "module");
     assert_eq!(code, Some(10), "the edited body runs: {stderr}");
@@ -355,8 +327,8 @@ fn a_package_body_edit_replaces_the_instantiation_but_not_a_module_scope_consume
 #[test]
 fn a_consumer_cache_hit_refreshes_the_instantiation_object_time() {
     let caches = tempfile::tempdir().unwrap();
-    let main = "module main\n\nimport text/util\n\nmain: Int\nmain = total (Square 2)\n";
-    let (dir, util) = project(main, UTIL, &[], caches.path());
+    let main = common::cinch_corpus::source("instantiation_objects", "a_consumer_cache_hit_refreshes_the_instantiation_object_time");
+    let (dir, util) = project(main, util_src(), &[], caches.path());
     let (code, first) = build_and_run(dir.path(), caches.path(), &[&util], "whole");
     assert_eq!(code, Some(9), "{first}");
     assert!(first.contains("stored text/util.total@O"), "{first}");
@@ -385,8 +357,8 @@ fn a_consumer_cache_hit_refreshes_the_instantiation_object_time() {
 #[test]
 fn an_instantiation_cache_hit_refreshes_the_object_time() {
     let caches = tempfile::tempdir().unwrap();
-    let main = "module main\n\nimport text/util\n\nmain: Int\nmain = total (Square 2)\n";
-    let (dir, util) = project(main, UTIL, &[], caches.path());
+    let main = common::cinch_corpus::source("instantiation_objects", "an_instantiation_cache_hit_refreshes_the_object_time");
+    let (dir, util) = project(main, util_src(), &[], caches.path());
     let (code, first) = build_and_run(dir.path(), caches.path(), &[&util], "whole");
     assert_eq!(code, Some(9), "{first}");
     let objects = instantiations(caches.path());
@@ -413,13 +385,13 @@ fn an_instantiation_cache_hit_refreshes_the_object_time() {
 #[test]
 fn an_interface_build_follows_a_path_dependency_without_its_source() {
     let caches = tempfile::tempdir().unwrap();
-    let main = "module main\n\nimport text/a\n\nmain: Int\nmain = a-total 2\n";
-    let (dir, util) = project(main, UTIL, &[("a", "text/a", A)], caches.path());
+    let main = common::cinch_corpus::source("instantiation_objects", "an_interface_build_follows_a_path_dependency_without_its_source");
+    let (dir, util) = project(main, util_src(), &[("a", "text/a", a_src())], caches.path());
     // Only `acme/util`'s manifest stays. The dependent package builds from
     // its interface, and the program from the dependent's: the path
     // dependency is resolved from the manifest, and no source is read.
     std::fs::remove_dir_all(dir.path().join("lib/util/text")).unwrap();
-    let a = build_package(dir.path(), caches.path(), "a", "text/a", A, &util, "module");
+    let a = build_package(dir.path(), caches.path(), "a", "text/a", a_src(), &util, "module");
     let (code, stderr) = build_and_run(dir.path(), caches.path(), &[&util, &a], "module");
     assert_eq!(code, Some(9), "{stderr}");
 }
@@ -429,8 +401,8 @@ fn an_interface_build_follows_a_path_dependency_without_its_source() {
 #[test]
 fn a_path_dependency_without_a_manifest_is_refused() {
     let caches = tempfile::tempdir().unwrap();
-    let main = "module main\n\nimport text/util\n\nmain: Int\nmain = total (Square 2)\n";
-    let (dir, util) = project(main, UTIL, &[], caches.path());
+    let main = common::cinch_corpus::source("instantiation_objects", "a_path_dependency_without_a_manifest_is_refused");
+    let (dir, util) = project(main, util_src(), &[], caches.path());
     std::fs::remove_file(dir.path().join("lib/util/package.toml")).unwrap();
     let mut args = vec!["build", "main.cinch", "-o", "bin", "--package-object", util.to_str().unwrap()];
     args.extend(["--dependency-checking", "interface", "--lowering-scope", "whole"]);

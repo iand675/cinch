@@ -131,13 +131,7 @@ fn shipped_category_functor_imports_across_files() {
         include_str!("../prelude/category/applicative.cinch"),
     )
     .expect("write Applicative");
-    let main = "import category/functor\n\
-         import category/applicative\n\
-         main: Int\n\
-         main = case map (\\x -> x + 1) (Some (1: Int)) of\n\
-         \x20 None -> 1\n\
-         \x20 Some n -> if n == 2 then 0 else 2\n\
-         ";
+    let main = common::cinch_corpus::source("hk", "shipped_category_functor_imports_across_files");
     std::fs::write(dir.join("Main.cinch"), main).expect("write Main");
     let code = match common::drive(Mode::Run, &dir, "Main.cinch", None) {
         Ok(code) => code,
@@ -257,40 +251,18 @@ fn probe12_dotted_import_multi_file() {
 
 // The slice's semantic acceptance items.
 
+/// `tm :: forall a. f (f a) -> f a` at `f := Option` substitutes to
+/// `Option (Option a) -> Option a` (the head's image collects its
+/// arguments), and the instance body checks against the reduced type.
+fn var_headed_beta_reduction_src() -> &'static str {
+    common::cinch_corpus::source("hk", "var_headed_beta_reduction")
+}
+
 #[test]
 fn var_headed_beta_reduction() {
-    // `tm :: forall a. f (f a) -> f a` at `f := Option` substitutes to
-    // `Option (Option a) -> Option a` (the head's image collects its
-    // arguments), and the instance body checks against the reduced
-    // type.
-    expect_ok(
-        "hk-beta.cinch",
-        "signature Twice (f: Type -> Type)\n\
-         \x20 tm: forall a. f (f a) -> f a\n\
-         instance Twice_Option: Twice Option\n\
-         \x20 tm oo = case oo of\n\
-         \x20   None -> None\n\
-         \x20   Some o -> o\n\
-         main: Int\n\
-         main = case tm (Some (Some (1: Int))) of\n\
-         \x20 None -> 1\n\
-         \x20 Some n -> if n == 1 then 0 else 2\n\
-         ",
-    );
-    let code = run_source(
-        "signature Twice (f: Type -> Type)\n\
-         \x20 tm: forall a. f (f a) -> f a\n\
-         instance Twice_Option: Twice Option\n\
-         \x20 tm oo = case oo of\n\
-         \x20   None -> None\n\
-         \x20   Some o -> o\n\
-         main: Int\n\
-         main = case tm (Some (Some (1: Int))) of\n\
-         \x20 None -> 1\n\
-         \x20 Some n -> if n == 1 then 0 else 2\n\
-         ",
-    )
-    .expect("beta program compiles");
+    expect_ok("hk-beta.cinch", var_headed_beta_reduction_src());
+    let code = run_source(var_headed_beta_reduction_src())
+        .expect("beta program compiles");
     assert_eq!(code, 0, "beta program exit code");
 }
 
@@ -300,19 +272,7 @@ fn kind_inference_matches_annotation() {
     // same kind from the same method shape.
     expect_ok(
         "hk-kinds.cinch",
-        "signature K1 (f: Type -> Type)\n\
-         \x20 m1: forall a. f a -> Int\n\
-         signature K2 f\n\
-         \x20 m2: forall a. f a -> Int\n\
-         data Id2 a\n\
-         \x20 | Id2: a -> Id2 a\n\
-         instance K1_Id2: K1 Id2\n\
-         \x20 m1 x = 0\n\
-         instance K2_Id2: K2 Id2\n\
-         \x20 m2 x = 0\n\
-         main: Int\n\
-         main = 0\n\
-         ",
+        common::cinch_corpus::source("hk", "kind_inference_matches_annotation"),
     );
 }
 
@@ -323,20 +283,7 @@ fn capture_avoiding_instance_context() {
     // must stay `sa :: Semi a`, so the body's `comb q p` at `a`
     // resolves through `sa` while the equation head is the instance
     // itself.
-    let src = "data Dual a\n\
-         \x20 | Dual: a -> Dual a\n\
-         signature Semi a\n\
-         \x20 comb: a -> a -> a\n\
-         instance Semi_Int: Semi Int\n\
-         \x20 comb x y = x + y\n\
-         instance Semi_Dual a: (sa: Semi a) => Semi (Dual a)\n\
-         \x20 comb x y = case x of\n\
-         \x20   Dual p -> case y of\n\
-         \x20     Dual q -> Dual (comb q p)\n\
-         main: Int\n\
-         main = case comb (Dual (1: Int)) (Dual 2) of\n\
-         \x20 Dual n -> if n == 3 then 0 else 1\n\
-         ";
+    let src = common::cinch_corpus::source("hk", "capture_avoiding_instance_context");
     expect_ok("hk-capture.cinch", src);
     let code = run_source(src).expect("capture program compiles");
     assert_eq!(code, 0, "capture program exit code");
@@ -346,13 +293,7 @@ fn capture_avoiding_instance_context() {
 fn nullary_method_round_trip() {
     // A class method with no parameters (`mempty :: a`'s shape): the
     // dictionary carries the value itself.
-    let src = "signature Pick a\n\
-         \x20 pick: a\n\
-         instance Pick_Int: Pick Int\n\
-         \x20 pick = 7\n\
-         main: Int\n\
-         main = if pick == (7: Int) then 0 else 1\n\
-         ";
+    let src = common::cinch_corpus::source("hk", "nullary_method_round_trip");
     expect_ok("hk-nullary.cinch", src);
     let code = run_source(src).expect("nullary program compiles");
     assert_eq!(code, 0, "nullary program exit code");

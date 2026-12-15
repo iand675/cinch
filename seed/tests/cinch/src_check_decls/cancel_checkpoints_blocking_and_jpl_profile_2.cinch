@@ -1,0 +1,8 @@
+#[diverges]
+spin: Nat -> Int
+spin n = spin n
+
+main: [IO r] Int
+main = case timeout 100 (spin 1) of
+  None -> 0
+  Some x -> x

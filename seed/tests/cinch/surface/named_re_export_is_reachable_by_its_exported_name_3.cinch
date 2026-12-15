@@ -1,0 +1,3 @@
+import Conf (parse)
+main: Int
+main = if parse 1 == 2 then 0 else 1

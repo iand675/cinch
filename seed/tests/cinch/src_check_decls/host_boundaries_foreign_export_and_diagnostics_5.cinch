@@ -1,0 +1,7 @@
+effect Throw a
+  throw: forall b. a -> [Throw a] b
+exp-throw: I64 -> [Throw Int] I64
+exp-throw x = throw 1
+foreign export ccall "exp_throw" exp-throw: I64 -> [Throw Int] I64
+main: Int
+main = 0

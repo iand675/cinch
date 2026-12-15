@@ -1,0 +1,4 @@
+foo: Nat -> Int
+foo n = letrec g: Nat -> Int; g x = g x in let h = g in h n
+main: Int
+main = 0

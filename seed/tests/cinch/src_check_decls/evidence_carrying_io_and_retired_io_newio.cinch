@@ -1,0 +1,8 @@
+write-it: Runtime r => Int -> [IO r] Int
+write-it x = x + 1
+
+fs-net-clock: Runtime r => Int -> [Fs r, Net r, Clock r] Int
+fs-net-clock x = x
+
+main: [IO r] Int
+main = write-it 41

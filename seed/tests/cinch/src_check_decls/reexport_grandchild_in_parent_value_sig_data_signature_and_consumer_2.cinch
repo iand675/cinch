@@ -1,0 +1,17 @@
+import parent
+
+data MainBox
+  | MkMain parent/PBox (GBox Int)
+
+use-parent-g: parent/GBox Int -> Int
+use-parent-g g = parent/use-grand g
+
+use-unqual-g: GBox Int -> Int
+use-unqual-g g = case g of
+  MkG x -> x
+
+main: Int
+main =
+  let b = MkMain (MkP (MkChild 1) (MkG 2)) (MkG 3)
+  in case b of
+    MkMain _ g -> use-parent-g g + use-unqual-g g

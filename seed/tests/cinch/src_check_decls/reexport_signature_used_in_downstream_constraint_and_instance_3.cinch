@@ -1,0 +1,15 @@
+import app/helper as helper
+
+signature SubEq a
+  sub-eq: helper/MyEq a => a -> Bool
+
+use-q: forall a. helper/MyEq a => a -> Bool
+use-q x = helper/eq-m x x
+
+instance helper/MyEq Int
+  eq-m x _ = True
+
+main: Int
+main = case use-q 1 of
+  True -> 1
+  False -> 0

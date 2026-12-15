@@ -1,0 +1,5 @@
+import Lib
+import AddK (base) as ByName
+import AddK (1) as ByLit
+main: Int
+main = if ByName/bump 1 == 42 && ByLit/bump 1 == 2 then 0 else 1

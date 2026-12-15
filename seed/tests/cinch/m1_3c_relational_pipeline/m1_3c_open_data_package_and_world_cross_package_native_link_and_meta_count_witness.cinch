@@ -1,0 +1,18 @@
+open data Tag (scope = package) | TagA
+extend Tag | TagB
+
+open data Event (scope = world) | DepClick Int
+
+tag-to-int: Tag -> Int
+tag-to-int t = case t of
+  TagA -> 10
+  TagB -> 20
+
+pkg-count: Fin (meta-count Tag) -> Int
+pkg-count _ = 2
+
+export Tag, TagA, TagB, Event, DepClick, handle-event, tag-to-int, pkg-count
+handle-event: Event -> Int
+handle-event ev = case ev of
+  DepClick n -> n
+  _ -> 77

@@ -1,0 +1,12 @@
+signature Run a
+  run: a -> Nat -> Int
+data T
+  | T0: T
+instance Run_T: Run T
+  run t n = helper t n
+apply: (T -> Nat -> Int) -> T -> Nat -> Int
+apply f t n = f t n
+helper: T -> Nat -> Int
+helper t n = apply run t n
+main: Int
+main = helper T0 3

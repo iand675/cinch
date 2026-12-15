@@ -1,0 +1,8 @@
+export shared, other, (<+>)
+infixl 5 <+>
+shared: Int
+shared = 1
+other: Int
+other = 10
+(<+>): Int -> Int -> Int
+(<+>) a b = a * 10 + b

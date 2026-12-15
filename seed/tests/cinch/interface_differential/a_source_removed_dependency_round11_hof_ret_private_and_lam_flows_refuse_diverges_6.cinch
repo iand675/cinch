@@ -1,0 +1,2 @@
+main: [IO r] Int
+main = with-background (let _ = wrap-cap id-fn run-bg (\() -> spin ()) in ()) 0

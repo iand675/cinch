@@ -1,0 +1,14 @@
+import meta/compiler (decl)
+import app
+export SigA, SigB
+signature SigA a
+  m-a: a -> Int
+signature SigB a
+  m-b: a -> Int
+meta bad-b: InstanceDeclAst
+meta bad-b = quote-instance
+  instance SigB MyVal
+    m-b _ = 1
+scoped meta rule derive-SigA = do
+  req <- compiler/DeriveRequest
+  insert compiler/InstanceDecl (decl/in req.target_module req.span bad-b)

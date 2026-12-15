@@ -1,0 +1,14 @@
+import meta/compiler (decl)
+
+meta triple: Code Int -> Code Bool -> Code Int -> ValueDeclAst
+meta triple a b c = quote-value
+  parts: (Int, Bool, Int)
+  parts = ($(a), $(b), $(c))
+
+meta rule emit = do
+  m <- meta/modules { path = module-path "Main" }
+  insert compiler/ValueDecl (decl/here (triple [| 20 |] [| True |] [| 22 |]))
+
+main: Int
+main = case parts of
+  (left, flag, right) -> if flag then left + right else 0

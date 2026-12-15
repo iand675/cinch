@@ -1,0 +1,27 @@
+import data/core (Option, None, Some, Result, Ok, Err, List, Nil, Cons)
+export (+), (-), (*), (==), (>), map, Option, None, Some, Result, Ok, Err, List, Nil, Cons
+infixl 6 +, -
+infixl 7 *
+infix 4 ==, >
+foreign import ccall "cinch.runtime.intAdd" int-add: Int -> Int -> Int
+foreign import ccall "cinch.runtime.intSub" int-sub: Int -> Int -> Int
+foreign import ccall "cinch.runtime.intMul" int-mul: Int -> Int -> Int
+foreign import ccall "cinch.runtime.intCmp" int-cmp: Int -> Int -> I64
+(+): Int -> Int -> Int
+(+) a b = int-add a b
+(-): Int -> Int -> Int
+(-) a b = int-sub a b
+(*): Int -> Int -> Int
+(*) a b = int-mul a b
+(==): Int -> Int -> Bool
+(==) a b = case int-cmp a b of
+  0 -> True
+  _ -> False
+(>): Int -> Int -> Bool
+(>) a b = case int-cmp a b of
+  1 -> True
+  _ -> False
+map: (a -> b) -> List a -> List b
+map f xs = case xs of
+  Nil -> Nil
+  Cons h t -> Cons (f h) (map f t)

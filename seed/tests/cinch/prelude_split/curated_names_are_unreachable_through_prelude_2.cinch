@@ -1,0 +1,5 @@
+import text/show
+probe: String
+probe = show (5: Nat)
+main: Int
+main = if probe == nat-to-string 5 then 0 else 1

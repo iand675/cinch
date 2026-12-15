@@ -1,0 +1,7 @@
+export BaseType, base-val
+
+data BaseType
+  | BaseType
+
+base-val: Int
+base-val = 1

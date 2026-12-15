@@ -1,0 +1,3 @@
+{{main}}
+proof wrong: Eq (indirect 0) (indirect 0)
+wrong = by refl

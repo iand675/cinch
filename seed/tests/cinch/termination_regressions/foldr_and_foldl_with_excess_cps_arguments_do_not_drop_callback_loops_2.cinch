@@ -1,0 +1,2 @@
+bad: List Nat -> Nat -> Int
+bad xs k = foldr (\x rec acc -> bad xs (acc + 1)) (\acc -> acc) xs k

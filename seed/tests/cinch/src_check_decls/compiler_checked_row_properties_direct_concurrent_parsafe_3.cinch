@@ -1,0 +1,11 @@
+effect State s
+  get: Unit -> [State s] s
+
+need-conc: forall {e}. Concurrent e => (Unit -> [..e] Int) -> [..e] Int
+need-conc f = f ()
+
+bad: [State Int] Int
+bad = need-conc @[State Int] (\_ -> get ())
+
+main: Int
+main = 0

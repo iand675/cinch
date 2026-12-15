@@ -1,0 +1,3 @@
+import parent (5) as p5
+main: Int
+main = p5/child-val + p5/leaf-val

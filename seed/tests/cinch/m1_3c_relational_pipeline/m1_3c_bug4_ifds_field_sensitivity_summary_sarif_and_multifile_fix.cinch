@@ -1,0 +1,79 @@
+module AppFields
+  import data/string (String)
+  import meta/compiler (diag)
+  data Pair = { a: String, b: String }
+  data Box a | BoxVal a
+  data TaintCfg = TaintCfg { source: String, sink: String, barrier: String }
+
+  tainted-src: Unit -> String
+  tainted-src _ = "taint"
+
+  clean-src: Unit -> String
+  clean-src _ = "clean"
+
+  sql-sink: String -> Unit
+  sql-sink _ = ()
+
+  never-safe: String -> Bool
+  never-safe _ = False
+
+  id-wrap: String -> Pair
+  id-wrap s = Pair { a = "ok", b = s }
+
+  mk-pair-a: String -> Pair
+  mk-pair-a s = Pair { a = s, b = "ok" }
+
+  get-a: Pair -> String
+  get-a p = p.a
+
+  get-b: Pair -> String
+  get-b p = p.b
+
+  intra-proj-a: Unit -> Unit
+  intra-proj-a _ =
+    let p = Pair { a = tainted-src (), b = clean-src () } in
+    sql-sink p.a
+
+  intra-proj-b: Unit -> Unit
+  intra-proj-b _ =
+    let p = Pair { a = tainted-src (), b = clean-src () } in
+    sql-sink p.b
+
+  intra-case-a: Unit -> Unit
+  intra-case-a _ =
+    let b = BoxVal (tainted-src ()) in
+    case b of
+      BoxVal s -> sql-sink s
+
+  inter-proj-a: Unit -> Unit
+  inter-proj-a _ =
+    let p = mk-pair-a (tainted-src ()) in
+    sql-sink (get-a p)
+
+  inter-proj-b: Unit -> Unit
+  inter-proj-b _ =
+    let p = mk-pair-a (tainted-src ()) in
+    sql-sink (get-b p)
+
+  inter-case-a: Unit -> Unit
+  inter-case-a _ =
+    let b = BoxVal (tainted-src ()) in
+    let extract = (\x -> case x of BoxVal v -> v) in
+    sql-sink (extract b)
+
+  inter-disjoint: Unit -> Unit
+  inter-disjoint _ =
+    let p = id-wrap (tainted-src ()) in
+    sql-sink p.a
+
+  use meta meta/taint (TaintCfg { source = "tainted-src", sink = "sql-sink", barrier = "never-safe" }) as sqli_taint
+
+  meta lint report-sqli = do
+    hit <- sqli_taint/HasFlow
+    wit <- shortest-witness sqli_taint/HasFlow hit
+    insert compiler/Diagnostic (
+      diag/path wit (diag/warn "W-SQLI" hit.sink_span (sym-name hit.sink_fn))
+    )
+
+  main: Int
+  main = 0

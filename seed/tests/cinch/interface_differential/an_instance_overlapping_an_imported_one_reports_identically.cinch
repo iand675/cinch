@@ -1,0 +1,4 @@
+instance Pretty Shape
+  pretty s = 0
+
+instance Pretty Point

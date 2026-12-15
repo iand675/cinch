@@ -1,0 +1,14 @@
+import data/machine
+import relation/eq (Eq, (==))
+
+bump: U8 -> U8
+bump x = if lt-u8 x 255 then wrapping-add-u8 x 1 else x
+
+proof bump-saturates:
+  (x: U8) ->
+  (h: Eq x 255) ->
+  Eq (bump x) 255
+bump-saturates x h = by bv_decide
+
+main: Int
+main = if bump 3 == 4 then 42 else 1

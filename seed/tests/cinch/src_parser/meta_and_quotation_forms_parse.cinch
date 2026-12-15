@@ -1,0 +1,14 @@
+meta add-one: Code Nat -> Code Nat
+meta add-one c = [| let x = $(c) in x |]
+meta build-eq: TypeInfo -> List ConstraintAst -> List AltAst -> InstanceDeclAst
+meta build-eq ty ctx alts = quote-instance
+  instance $(#constraints ctx) => Eq $(ty)
+    (==) a b = case a of
+      $(#alts alts)
+meta gen-decls: Term -> List DeclAst
+meta gen-decls x = quote-decls
+  #[codec]
+  generated: Int
+  generated = $(x)
+main: Int
+main = decorate!(1 + 1)

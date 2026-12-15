@@ -1,0 +1,7 @@
+module main
+
+import text/util
+import data/wide
+
+main: Int
+main = let w = (170141183460469231731687303715884105000: I128) in if pick3 w True (Square 1) == w then pick3 7 Red 3 else 0

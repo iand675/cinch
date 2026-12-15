@@ -1,0 +1,5 @@
+module facade
+  export (+)
+module main
+  import facade
+  f = 1 + 2 + 3

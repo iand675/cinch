@@ -1,0 +1,10 @@
+effect Throw a
+  throw: forall b. a -> [Throw a] b
+
+bad: Runtime r => Unit -> [Async r, Cancel r, Throw Int] Result Int (Int, Int)
+bad _ = with-scope $ \scope ->
+  let t = spawn scope (\() -> throw 1)
+  in joinAllOrCancel scope t
+
+main: Int
+main = 0

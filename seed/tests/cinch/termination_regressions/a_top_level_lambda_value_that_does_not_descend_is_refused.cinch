@@ -1,0 +1,5 @@
+va: Nat -> Int
+va = \n -> va n
+
+main: Int
+main = va 0

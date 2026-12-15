@@ -1,0 +1,3 @@
+type Bad: Int = Bool
+main: Int
+main = 0

@@ -1,0 +1,18 @@
+module Main
+  helper: Int -> Int
+  helper x = x
+
+  compute: Int -> Int
+  compute a =
+    let u = helper a in
+    let v = helper u in
+    v
+
+  meta lint check-spans = do
+    e0 <- meta/core-call-args { fn = 'Main/compute }
+    e1 <- meta/core-exprs { fn = 'Main/compute }
+    warn-at e0.span "W-SPAN-CALL" "call"
+    warn-at e1.span "W-SPAN-EXPR" "expr"
+
+  main: Int
+  main = compute 1

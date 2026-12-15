@@ -1,0 +1,19 @@
+#[materialize]
+meta lint touch-elab = do
+  e <- meta/elab-info
+  guard (map-option type-expr-text e.expected_ty == Some "never")
+  warn-at (1, 1) "W-ELAB-NEVER" "never"
+
+check-flag: Int -> Bool
+check-flag _ = True
+
+branchy: Int -> Int
+branchy x = if check-flag x then x else 0
+
+meta lint verify-dom = do
+  d <- meta/core-dominates { fn = 'Main/branchy }
+  guard (d.dom_block == d.block)
+  warn-at (1, 1) "W-DOM-SEEN" "euler dom seen"
+
+main: Int
+main = branchy 5

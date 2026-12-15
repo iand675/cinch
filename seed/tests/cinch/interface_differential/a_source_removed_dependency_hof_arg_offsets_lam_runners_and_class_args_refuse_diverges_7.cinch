@@ -1,0 +1,3 @@
+{{header}}
+main: [IO r] Int
+main = with-background (let _ = call-with-bg-hof (\f -> f (\() -> ())) in ()) 0

@@ -1,0 +1,14 @@
+import text/inner (spin)
+export Div, div-m, T, T0, Div_T, spin
+
+signature Div a
+  div-m: a -> Nat
+
+data T | T0: T
+
+#[diverges]
+spin-impl: Nat -> Nat
+spin-impl n = spin-impl (n + 1)
+
+instance Div_T: Div T
+  div-m _ = spin-impl 0

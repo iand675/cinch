@@ -1,0 +1,58 @@
+data Addr = Addr { city: Int, zip: Int }
+data User = User { name: Int, addr: Addr }
+data Order = Order { id: Int, user: User }
+data Team = Team { tid: Int, members: List User }
+
+foreign import ccall "cinch.runtime.intFromNat" nat-to-int: Nat -> Int
+
+instance Ix (List a) Nat a
+  ix-preview idx xs = case xs of
+    Nil -> None
+    Cons h _ -> Some h
+  ix-over idx f xs = case xs of
+    Nil -> Nil
+    Cons h t -> Cons (f h) t
+
+city-lens: Lens Order Int
+city-lens = .user >>> .addr >>> .city
+
+apply-lens: Lens User Int -> User -> Int
+apply-lens l u = get l u
+
+apply-optic: forall k s a. Is k K_Getter => Optic' k s a -> s -> a
+apply-optic o s = get o s
+
+sum-list: List Int -> Int
+sum-list xs = case xs of
+  Nil -> 0
+  Cons h t -> h + sum-list t
+
+sum-ix: List (Int, Int) -> Int
+sum-ix xs = case xs of
+  Nil -> 0
+  Cons (i, v) t -> i + v + sum-ix t
+
+plain-do-pure2: Int -> Int
+plain-do-pure2 x = do
+  let y = x + 1
+  pure (\z -> z + y) 20
+
+main: Int
+main =
+  let u1 = User { name = 1, addr = Addr { city = 3, zip = 0 } }
+      u2 = User { name = 2, addr = Addr { city = 4, zip = 0 } }
+      us = Cons u1 (Cons u2 Nil)
+      t = Team { tid = 1, members = us }
+      t2 = Team { ..t, members.[0].name = 5 }
+      a = sum-list (map .name t2.members)
+      l = .addr >>> .city
+      b = apply-lens l u1 + apply-lens (.addr >>> .city) u2
+      c = get city-lens (Order { id = 0, user = u1 })
+      d = sum-list (map (.addr >>> .city) us)
+      e = sum-list (to-list (.[] >>> .addr >>> .city >>> (\x -> x + 1)) us)
+      f = apply-optic .name u1
+      g = sum-ix (ito-list (reindexed nat-to-int .members.[].name) t)
+      _ = review .None ()
+      _ = over .None (\_ -> ()) (None: Option Int)
+      h = plain-do-pure2 1
+  in a + b + c + d + e + f + g + h

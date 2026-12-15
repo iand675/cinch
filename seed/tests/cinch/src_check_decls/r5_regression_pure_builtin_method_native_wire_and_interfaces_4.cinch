@@ -1,0 +1,10 @@
+instance Each (List a) (List b) Nat a b
+  each-fold f acc xs = case xs of
+    Nil -> acc
+    Cons h _ -> f 0 h acc
+  each-over f xs = case xs of
+    Nil -> Nil
+    Cons h t -> Cons (f 0 h) (each-over f t)
+
+main: Int
+main = each-fold (\_ x acc -> x + acc) 0 (Cons 42 Nil)

@@ -1,0 +1,82 @@
+import meta/compiler (diag)
+
+data BoxPair a b | BoxPair a b
+
+read-secret: Int -> Int
+read-secret x = x
+
+exec-sql: Int -> Int
+exec-sql x = x
+
+exec-cmd: Int -> Int
+exec-cmd x = x
+
+is-safe: Int -> Bool
+is-safe _ = True
+
+clean-helper: Int -> Int
+clean-helper n = n
+
+-- Field-sensitive: tainted secret enters field_0, sibling clean literal enters field_1!
+leak-field0: Int -> Int
+leak-field0 seed =
+  let s = read-secret seed in
+  let p = BoxPair s 99 in
+  case p of
+    BoxPair bad good -> exec-sql bad
+
+-- Sibling clean field_1 must NOT trigger false positive!
+safe-field1: Int -> Int
+safe-field1 seed =
+  let s = read-secret seed in
+  let p = BoxPair s 99 in
+  case p of
+    BoxPair bad good -> exec-sql good
+
+-- Guarded by BarrierGuard (`is-safe`) dominating the sink call!
+guarded-flow: Int -> Int
+guarded-flow seed =
+  let s = read-secret seed in
+  if is-safe s then exec-sql s else 0
+
+-- Parameterized meta/taint instances (isolated by alias!)
+data TaintCfg = TaintCfg { source: String, sink: String, barrier: String }
+
+use meta meta/taint (TaintCfg { source = "read-secret", sink = "exec-sql", barrier = "is-safe" }) as sql_taint
+use meta meta/taint (TaintCfg { source = "read-secret", sink = "exec-cmd", barrier = "is-safe" }) as cmd_taint
+
+-- User-defined parameterized `meta` module stamped twice under isolated aliases via `named instance`
+signature TagCfg
+  tag: String
+
+named instance tag_sql: TagCfg
+  tag = "sql"
+
+named instance tag_cmd: TagCfg
+  tag = "cmd"
+
+module ParamTag (cfg: TagCfg)
+  meta table Tagged = { tag: String }
+  meta rule emit-tag = do
+    m <- meta/modules
+    insert (Tagged { tag = cfg.tag })
+
+use meta ParamTag (tag_sql) as pt_sql
+use meta ParamTag (tag_cmd) as pt_cmd
+
+meta lint check-sql-taint = do
+  hit <- sql_taint/HasFlow
+  wit <- shortest-witness sql_taint/HasFlow hit
+  insert compiler/Diagnostic (
+    diag/path wit (diag/warn "W-TAINT-SQL" hit.sink_span (sym-name hit.sink_fn))
+  )
+
+meta lint check-cmd-taint = do
+  hit <- cmd_taint/HasFlow
+  wit <- shortest-witness cmd_taint/HasFlow hit
+  insert compiler/Diagnostic (
+    diag/path wit (diag/warn "W-TAINT-CMD" hit.sink_span (sym-name hit.sink_fn))
+  )
+
+main: Int
+main = leak-field0 1 + safe-field1 2 + guarded-flow 3 + clean-helper 4

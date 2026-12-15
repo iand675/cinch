@@ -6,6 +6,8 @@
 //! The builders are ordinary Cinch, so a builder whose row the sink rejects
 //! or misreads fails here.
 
+mod common;
+
 use cinch::driver::check_sources_full_report;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -59,35 +61,16 @@ fn line_of(src: &str, needle: &str) -> u32 {
     src.lines().position(|l| l.contains(needle)).expect("needle in source") as u32 + 1
 }
 
-const DIAG_SRC: &str = "\
-import meta/compiler (diag)
-
-helper: Int -> Int
-helper x = x
-
-meta lint report = do
-  f <- meta/functions { name = \"helper\" }
-  insert compiler/Diagnostic (
-    diag/warning \"W-ALL\" f.span \"warned\"
-      |> diag/note f.span \"a note\"
-      |> diag/notes [(f.span, \"second note\")]
-      |> diag/path [(f.span, \"defined here\")]
-      |> diag/for-symbol f.symbol
-      |> diag/fix f.span \"helper2\" \"rename it\")
-  insert compiler/Diagnostic (diag/warn \"W-SHORT\" f.span \"short\")
-  insert compiler/Diagnostic (diag/hint \"H-ONE\" f.span \"hinted\")
-  insert compiler/Diagnostic (diag/info \"I-ONE\" f.span \"informed\")
-
-main: Int
-main = helper 0
-";
+fn diag_src() -> &'static str {
+    common::cinch_corpus::source("meta_compiler_builders", "diag_builders_and_modifiers_reach_the_diagnostic_sink")
+}
 
 /// Each severity builder reaches `compiler/Diagnostic` with its code, span
 /// and message, and the modifiers thread their fields onto the row.
 #[test]
 fn diag_builders_and_modifiers_reach_the_diagnostic_sink() {
     let _ = BASE.as_path();
-    let (_, _, rep) = check_sources_full_report(DIAG_SRC, "Main.cinch").expect("warnings do not fail the check");
+    let (_, _, rep) = check_sources_full_report(diag_src(), "Main.cinch").expect("warnings do not fail the check");
     let find = |code: &str| {
         rep.meta_diagnostics
             .iter()
@@ -113,19 +96,7 @@ fn diag_builders_and_modifiers_reach_the_diagnostic_sink() {
 /// `diag/error` builds an `Error` row, which fails the build at its span.
 #[test]
 fn diag_error_fails_the_check_with_its_code_and_message() {
-    let src = "\
-import meta/compiler (diag)
-
-helper: Int -> Int
-helper x = x
-
-meta lint report = do
-  f <- meta/functions { name = \"helper\" }
-  insert compiler/Diagnostic (diag/error \"E-HELPER\" f.span \"no helpers\")
-
-main: Int
-main = helper 0
-";
+    let src = common::cinch_corpus::source("meta_compiler_builders", "diag_error_fails_the_check_with_its_code_and_message");
     let (dir, ok, out) = check_files("diag_error", &[("Main.cinch", src)]);
     assert!(!ok, "an Error diagnostic fails the check:\n{out}");
     assert!(out.contains("E-HELPER") && out.contains("no helpers"), "{out}");
@@ -137,43 +108,7 @@ main = helper 0
 /// origin is the span of the builder call.
 #[test]
 fn decl_here_emits_usable_type_instance_and_value_declarations() {
-    let src = "\
-import meta/compiler (decl)
-
-meta gen-type: TypeDeclAst
-meta gen-type = quote-type
-  data Color | Red | Green
-
-signature Count a
-  count-of: a -> Int
-
-meta gen-inst: InstanceDeclAst
-meta gen-inst = quote-instance
-  instance Count Bool
-    count-of _ = 7
-
-meta gen-answer: Symbol -> ValueDeclAst
-meta gen-answer name = quote-value
-  $(name): Int
-  $(name) = 35
-
-meta rule emit-type = do
-  insert compiler/TypeDecl (decl/here gen-type)
-
-meta rule emit-inst = do
-  insert compiler/InstanceDecl (decl/here gen-inst)
-
-meta rule emit-value = do
-  insert compiler/ValueDecl (decl/here (gen-answer 'answer))
-
-pick: Color -> Int
-pick c = case c of
-  Red -> 1
-  Green -> 0
-
-main: Int
-main = pick Green + count-of True + answer
-";
+    let src = common::cinch_corpus::source("meta_compiler_builders", "decl_here_emits_usable_type_instance_and_value_declarations");
     let _ = BASE.as_path();
     let (_, _, rep) = check_sources_full_report(src, "Main.cinch").expect("generated declarations check");
     let rows = table_rows(&rep, "compiler/ValueDecl");
@@ -200,20 +135,7 @@ main = pick Green + count-of True + answer
 /// rule is checked, before any rule runs.
 #[test]
 fn decl_here_refuses_a_declaration_of_the_wrong_kind() {
-    let src = "\
-import meta/compiler (decl)
-
-meta gen-val: ValueDeclAst
-meta gen-val = quote-value
-  v: Int
-  v = 1
-
-meta rule wrong = do
-  insert compiler/TypeDecl (decl/here gen-val)
-
-main: Int
-main = 0
-";
+    let src = common::cinch_corpus::source("meta_compiler_builders", "decl_here_refuses_a_declaration_of_the_wrong_kind");
     let (dir, ok, out) = check_files("decl_wrong", &[("Main.cinch", src)]);
     assert!(!ok && out.contains("no instance for DeclRow CompilerTypeDecl ValueDeclAst"), "{out}");
     let _ = std::fs::remove_dir_all(&dir);
@@ -223,19 +145,7 @@ main = 0
 /// refused with the rule's reason.
 #[test]
 fn hide_symbol_refuses_a_hidden_reference() {
-    let src = "\
-import meta/compiler (hide)
-
-secret-api: Int -> Int
-secret-api x = x
-
-meta rule hide-secret = do
-  m <- meta/modules { path = module-path \"Main\" }
-  insert compiler/HideSymbol (hide/symbol m.path 'Main/secret-api \"internal only\")
-
-main: Int
-main = secret-api 5
-";
+    let src = common::cinch_corpus::source("meta_compiler_builders", "hide_symbol_refuses_a_hidden_reference");
     let _ = BASE.as_path();
     let err = check_sources_full_report(src, "Main.cinch").map(|_| ()).expect_err("the reference is hidden");
     let msg = err.to_string();
@@ -246,50 +156,14 @@ main = secret-api 5
 /// everywhere turns a warning into an error.
 #[test]
 fn lint_allow_suppresses_and_lint_deny_upgrades() {
-    let allow = "\
-import meta/compiler (diag, lint, OnSymbol)
-
-quiet: Int -> Int
-quiet x = x
-
-loud: Int -> Int
-loud x = x
-
-meta rule allow-quiet = do
-  f <- meta/functions { name = \"quiet\" }
-  insert compiler/AllowLint (lint/allow (OnSymbol f.symbol) \"W-NOISE\" \"known\")
-
-meta lint noise = do
-  f <- meta/functions
-  guard (f.name == \"quiet\" || f.name == \"loud\")
-  insert compiler/Diagnostic (diag/warning \"W-NOISE\" f.span f.name |> diag/for-symbol f.symbol)
-
-main: Int
-main = quiet (loud 0)
-";
+    let allow = common::cinch_corpus::source("meta_compiler_builders", "lint_allow_suppresses_and_lint_deny_upgrades");
     let (dir, ok, out) = check_files("lint_allow", &[("Main.cinch", allow)]);
     assert!(ok, "{out}");
     assert!(out.contains("W-NOISE") && out.contains("loud"), "the unallowed warning stays:\n{out}");
     assert!(!out.contains("quiet"), "the allowed warning is suppressed:\n{out}");
     let _ = std::fs::remove_dir_all(&dir);
 
-    let deny = "\
-import meta/compiler (diag, lint, Everywhere)
-
-loud: Int -> Int
-loud x = x
-
-meta rule deny-loud = do
-  m <- meta/modules { path = module-path \"Main\" }
-  insert compiler/DenyLint (lint/deny Everywhere \"W-LOUD\")
-
-meta lint warn-loud = do
-  f <- meta/functions { name = \"loud\" }
-  insert compiler/Diagnostic (diag/warning \"W-LOUD\" f.span \"loud warns\")
-
-main: Int
-main = loud 0
-";
+    let deny = common::cinch_corpus::source("meta_compiler_builders", "lint_allow_suppresses_and_lint_deny_upgrades_2");
     let (dir, ok, out) = check_files("lint_deny", &[("Main.cinch", deny)]);
     assert!(!ok && out.contains("W-LOUD") && out.contains("loud warns"), "a denied warning fails:\n{out}");
     let _ = std::fs::remove_dir_all(&dir);
@@ -298,18 +172,8 @@ main = loud 0
 /// `artifact/text` writes its content under `build/artifacts/`.
 #[test]
 fn artifact_text_is_written() {
-    let src = "\
-import meta/compiler (artifact)
-
-meta rule write = do
-  m <- meta/modules { path = module-path \"Main\" }
-  insert compiler/Artifact (artifact/text \"notes/out.txt\" (\"written by \" <> module-path-name m.path))
-
-main: Int
-main = 0
-";
-    let src = format!("import algebra/semigroup ((<>))\n{src}");
-    let (dir, ok, out) = check_files("artifact", &[("Main.cinch", &src)]);
+    let src = common::cinch_corpus::source("meta_compiler_builders", "artifact_text_is_written");
+    let (dir, ok, out) = check_files("artifact", &[("Main.cinch", src)]);
     assert!(ok, "{out}");
     let written = std::fs::read_to_string(dir.join("build/artifacts/notes/out.txt")).expect("artifact file");
     assert_eq!(written, "written by Main");
@@ -329,41 +193,7 @@ fn test_builders_reach_the_test_runner() {
         "schema = 2\nname = \"acme/guard\"\nversion = \"0.1.0\"\nprelude = \"none\"\n\n[[modules]]\npath = \"Main.cinch\"\nname = \"Main\"\nexposed = true\n",
     )
     .unwrap();
-    let src = "\
-module Main
-  import meta/compiler (test)
-  data Option a | None | Some a
-  data State = { guarded: Bool, bad: Bool }
-
-  not-b: Bool -> Bool
-  not-b b = if b then False else True
-
-  apply-kernel: State -> State
-  apply-kernel s =
-    if s.guarded
-    then State { guarded = True, bad = False }
-    else State { guarded = True, bad = True }
-
-  step: State -> Option State
-  step s = Some (apply-kernel s)
-
-  machine SafeM
-    state = State
-    init = State { guarded = True, bad = False }
-    max_states = 16
-    actions = [step]
-
-  #[invariant(SafeM)]
-  notBad: State -> Bool
-  notBad s = not-b s.bad
-
-  meta rule emit-guard-test = do
-    f <- meta/functions { name = \"apply-kernel\" }
-    insert compiler/Test (test/guard-mutation \"guard_check\" f.symbol f.span |> test/tags [\"kernel\"] |> test/timeout-ms 500)
-
-  main: Int
-  main = 0
-";
+    let src = common::cinch_corpus::source("meta_compiler_builders", "test_builders_reach_the_test_runner");
     std::fs::write(dir.join("Main.cinch"), src).unwrap();
     cinch::driver::run_meta_tests_for_file(&dir.join("Main.cinch"), None).expect("the guard is load-bearing");
     // With an invariant that holds whatever the guard does, removing the
@@ -375,16 +205,7 @@ module Main
     assert!(err.contains("E-META-TEST-FAILED"), "{err}");
     let _ = std::fs::remove_dir_all(&dir);
 
-    let unit = "\
-import meta/compiler (test)
-
-meta rule register = do
-  f <- meta/functions { name = \"main\" }
-  insert compiler/Test (test/unit \"unit_check\" f.symbol f.span)
-
-main: Int
-main = 0
-";
+    let unit = common::cinch_corpus::source("meta_compiler_builders", "test_builders_reach_the_test_runner_2");
     let (dir, ok, out) = check_files("unit_test", &[("Main.cinch", unit)]);
     assert!(!ok && out.contains("E-META-UNSUPPORTED-SINK") && out.contains("unit_check"), "{out}");
     let _ = std::fs::remove_dir_all(&dir);
@@ -394,25 +215,7 @@ main = 0
 /// changes the result.
 #[test]
 fn wrap_around_is_applied() {
-    let src = "\
-import meta/compiler (wrap)
-
-with-bump: Symbol -> (Int -> Int) -> Int -> Int
-with-bump m proceed x = case proceed x of
-  41 -> 42
-  _ -> 0
-
-compute: Int -> Int
-compute x = x
-
-meta rule wrap-compute = do
-  f <- package/meta/functions
-  guard (f.symbol == 'Main/compute)
-  insert compiler/WrapFn (wrap/around f.symbol 'Main/with-bump |> wrap/priority 20 |> wrap/exclusive)
-
-main: Unit -> Int
-main u = compute 41
-";
+    let src = common::cinch_corpus::source("meta_compiler_builders", "wrap_around_is_applied");
     let dir = scratch_dir("wrap");
     std::fs::write(dir.join("Main.cinch"), src).unwrap();
     let exe = dir.join("app");
@@ -427,23 +230,8 @@ main u = compute 41
 /// the span of the call through `RuleSite`.
 #[test]
 fn rule_site_reaches_a_builder_in_another_module() {
-    let helper = "\
-import meta/compiler (diag)
-export site-warning
-
-site-warning: (site: RuleSite) => String -> CompilerDiagnostic
-site-warning code = diag/warn code current-span (module-path-name current-module)
-";
-    let main = "\
-import helper
-
-meta lint report = do
-  f <- meta/functions { name = \"main\" }
-  insert compiler/Diagnostic (site-warning \"W-SITE\")
-
-main: Int
-main = 0
-";
+    let helper = common::cinch_corpus::source("meta_compiler_builders", "rule_site_reaches_a_builder_in_another_module");
+    let main = common::cinch_corpus::source("meta_compiler_builders", "rule_site_reaches_a_builder_in_another_module_2");
     let (dir, ok, out) = check_files("site", &[("helper.cinch", helper), ("Main.cinch", main)]);
     assert!(ok, "{out}");
     let line = line_of(main, "(site-warning");
@@ -455,25 +243,7 @@ main = 0
 /// names; the member is declared as `(in)` in `meta/compiler`.
 #[test]
 fn decl_in_targets_the_named_module_and_origin() {
-    let src = "\
-import meta/compiler (decl)
-
-meta gen-val: ValueDeclAst
-meta gen-val = quote-value
-  injected: Int
-  injected = 5
-
-helper: Int -> Int
-helper x = x
-
-meta rule inject = do
-  f <- meta/functions { name = \"helper\" }
-  m <- meta/modules { path = module-path \"Main\" }
-  insert compiler/ValueDecl (decl/in m.path f.span gen-val)
-
-main: Int
-main = helper injected
-";
+    let src = common::cinch_corpus::source("meta_compiler_builders", "decl_in_targets_the_named_module_and_origin");
     let _ = BASE.as_path();
     let (_, _, rep) = check_sources_full_report(src, "Main.cinch").expect("the injected value checks");
     let rows = table_rows(&rep, "compiler/ValueDecl");
@@ -492,23 +262,7 @@ main = helper injected
 /// declared as `(meta)`.
 #[test]
 fn wrap_meta_sets_the_static_metadata() {
-    let src = "\
-import meta/compiler (wrap)
-
-observe-call: Symbol -> Unit
-observe-call _ = ()
-
-compute: Int -> Int
-compute x = x
-
-meta rule trace = do
-  f <- package/meta/functions
-  guard (f.symbol == 'Main/compute)
-  insert compiler/WrapFn (wrap/observe f.symbol 'Main/observe-call |> wrap/meta (DynSymbol 'Main/span-name))
-
-main: Int
-main = compute 0
-";
+    let src = common::cinch_corpus::source("meta_compiler_builders", "wrap_meta_sets_the_static_metadata");
     let _ = BASE.as_path();
     let (_, _, rep) = check_sources_full_report(src, "Main.cinch").expect("the wrap checks");
     let rows = table_rows(&rep, "compiler/WrapFn");
@@ -523,25 +277,16 @@ main = compute 0
 /// with a diagnostic that says how to write it.
 #[test]
 fn keyword_member_names_are_written_in_parentheses() {
-    let escaped = "\
-module decl
-  export (in), (meta)
-  (in): Int -> Int
-  (in) x = x + 1
-  (meta): Int -> Int
-  (meta) x = x + 2
-
-main: Int
-main = decl/in (decl/meta 0)
-";
+    let escaped = common::cinch_corpus::source("meta_compiler_builders", "keyword_member_names_are_written_in_parentheses");
     let (dir, ok, out) = check_files("kw_escaped", &[("Main.cinch", escaped)]);
     assert!(ok, "{out}");
     let _ = std::fs::remove_dir_all(&dir);
-    for (tag, src, hint) in [
-        ("kw_in", "module decl\n  export in\n  in: Int -> Int\n  in x = x\n\nmain: Int\nmain = 0\n", "`(in)`"),
-        ("kw_meta_export", "module wrap\n  export meta\n\nmain: Int\nmain = 0\n", "`(meta)`"),
-        ("kw_meta_decl", "meta: Int -> Int\nmeta x = x\n\nmain: Int\nmain = 0\n", "`(meta)`"),
+    for (tag, case, hint) in [
+        ("kw_in", "keyword_member_names_are_written_in_parentheses_2", "`(in)`"),
+        ("kw_meta_export", "keyword_member_names_are_written_in_parentheses_3", "`(meta)`"),
+        ("kw_meta_decl", "keyword_member_names_are_written_in_parentheses_4", "`(meta)`"),
     ] {
+        let src = common::cinch_corpus::source("meta_compiler_builders", case);
         let (dir, ok, out) = check_files(tag, &[("Main.cinch", src)]);
         assert!(!ok && out.contains(hint), "{tag}: {out}");
         let _ = std::fs::remove_dir_all(&dir);
@@ -571,53 +316,7 @@ fn build_and_run(tag: &str, src: &str) -> i32 {
 /// (`quoteString` code in a pattern position).
 #[test]
 fn spliced_constructors_and_patterns_build_an_enum_from_data() {
-    let src = "\
-import meta/compiler (decl)
-import data/list
-import data/option
-import relation/eq ((==))
-
-signature Labeled e
-  to-label: e -> String
-  from-label: String -> Option e
-
-meta table Label = { name: String, ctor: Symbol }
-
-fact Label { name = \"red\", ctor = 'Red }
-fact Label { name = \"dark green\", ctor = 'DarkGreen }
-
-meta ctor: Symbol -> TypeDeclAst
-meta ctor c = quote-type
-  data Slot
-    | $(c)
-
-meta to-alt: Label -> ExprAst
-meta to-alt l = quote-value { case () of $(l.ctor) -> $(quoteString l.name) }
-
-meta from-alt: Label -> ExprAst
-meta from-alt l = quote-value { case () of $(quoteString l.name) -> Some $(sym-to-name l.ctor) }
-
-meta rule gen = do
-  ls <- sort-by (.name) Label
-  let ctors = map (\\l -> ctor l.ctor) ls
-  let tos = map to-alt ls
-  let froms = map from-alt ls
-  insert compiler/TypeDecl (decl/here (quote-type
-    data $('Color)
-      | $(#ctors ctors)))
-  insert compiler/InstanceDecl (decl/here (quote-instance
-    instance Labeled $('Color)
-      to-label c = case c of
-        $(#alts tos)
-      from-label s = case s of
-        $(#alts froms)
-        _ -> None))
-
-main: Int
-main = case (from-label \"dark green\", from-label \"blue\": Option Color) of
-  (Some DarkGreen, None) -> if to-label Red == \"red\" then 42 else 1
-  _ -> 2
-";
+    let src = common::cinch_corpus::source("meta_compiler_builders", "spliced_constructors_and_patterns_build_an_enum_from_data");
     let _ = BASE.as_path();
     assert_eq!(build_and_run("splice_enum", src), 42);
 }
@@ -627,32 +326,7 @@ main = case (from-label \"dark green\", from-label \"blue\": Option Color) of
 /// record's, and a quoted type may name a promoted constructor.
 #[test]
 fn spliced_fields_take_their_names_and_the_receivers_parameters() {
-    let src = "\
-import meta/compiler (decl)
-import data/option
-
-data Mode | Fast | Slow
-
-data Tag (m: Mode) a = { payload: a }
-
-meta field: Symbol -> TypeExpr -> TypeDeclAst
-meta field name t = quote-type
-  data Slot ctx = { $(name): Tag $(t) ctx }
-
-meta rule gen = do
-  let left = field 'left (quote-type { Fast })
-  let right = field 'right (quote-type { Slow })
-  insert compiler/TypeDecl (decl/here (quote-type
-    data Pair ctx = {
-      $(#fields [left, right])
-    }))
-
-pair: Pair Int
-pair = Pair (Tag 40) (Tag 2)
-
-main: Int
-main = pair.left.payload + pair.right.payload
-";
+    let src = common::cinch_corpus::source("meta_compiler_builders", "spliced_fields_take_their_names_and_the_receivers_parameters");
     let _ = BASE.as_path();
     assert_eq!(build_and_run("splice_fields", src), 42);
 }
@@ -661,16 +335,7 @@ main = pair.left.payload + pair.right.payload
 /// `snapshot_module` column, whatever the payload says.
 #[test]
 fn snapshot_rows_record_the_declaring_module() {
-    let src = "\
-import data/reflect (ModulePath)
-
-meta table Item = { snapshot_module: ModulePath, name: String }
-
-snapshot items into Item = \"[{\\\"name\\\": \\\"a\\\", \\\"snapshot_module\\\": \\\"elsewhere\\\"}, {\\\"name\\\": \\\"b\\\"}]\"
-
-main: Int
-main = 0
-";
+    let src = common::cinch_corpus::source("meta_compiler_builders", "snapshot_rows_record_the_declaring_module");
     let _ = BASE.as_path();
     let (_, _, rep) = check_sources_full_report(src, "Main.cinch").expect("the snapshot checks");
     let rows = table_rows(&rep, "/Item");
@@ -687,27 +352,7 @@ main = 0
 /// query on `o.id` collects each owner's own items.
 #[test]
 fn an_aggregate_reads_the_rows_drawn_before_it() {
-    let src = "\
-import data/list
-
-meta table Owner = { id: Int }
-meta table Owned = { owner: Int, item: String }
-meta table Holding = { owner: Int, items: Nat }
-
-fact Owner { id = 1 }
-fact Owner { id = 2 }
-fact Owned { owner = 1, item = \"a\" }
-fact Owned { owner = 1, item = \"b\" }
-fact Owned { owner = 2, item = \"c\" }
-
-meta rule tally = do
-  o <- Owner
-  items <- to-list (Owned { owner = o.id })
-  insert Holding { owner = o.id, items = list-length items }
-
-main: Int
-main = 0
-";
+    let src = common::cinch_corpus::source("meta_compiler_builders", "an_aggregate_reads_the_rows_drawn_before_it");
     let _ = BASE.as_path();
     let (_, _, rep) = check_sources_full_report(src, "Main.cinch").expect("the rule checks");
     let mut rows: Vec<String> = table_rows(&rep, "/Holding").iter().map(|r| format!("{r:?}")).collect();
@@ -736,76 +381,32 @@ fn run_files(tag: &str, files: &[(&str, &str)]) -> Result<i32, String> {
     result
 }
 
-const LEAF: &str = "\
-export seven
-
-seven: Int
-seven = 7
-";
+fn leaf_src() -> &'static str {
+    common::cinch_corpus::source("meta_compiler_builders", "leaf")
+}
 
 /// `Mid` imports `Leaf`; `Main` imports only `Mid`.
-const MID: &str = "\
-import Leaf
-export ready
-
-ready: Int
-ready = 0
-";
+fn mid_src() -> &'static str {
+    common::cinch_corpus::source("meta_compiler_builders", "mid")
+}
 
 /// `quoteRef` turns a symbol into code referring to that declaration,
 /// whatever the module the code lands in imports: `Main` never imports
 /// `Leaf`.
 #[test]
 fn quote_ref_reaches_a_declaration_the_target_does_not_import() {
-    let main = "\
-import Mid
-import meta/compiler (decl)
-
-meta rule emit = do
-  insert compiler/ValueDecl (decl/here (quote-value
-    answer: Int
-    answer = $(quoteRef 'Leaf/seven) * 6))
-
-main: Int
-main = answer
-";
+    let main = common::cinch_corpus::source("meta_compiler_builders", "quote_ref_reaches_a_declaration_the_target_does_not_import");
     let _ = BASE.as_path();
-    assert_eq!(run_files("ref_far", &[("Leaf.cinch", LEAF), ("Mid.cinch", MID), ("Main.cinch", main)]), Ok(42));
+    assert_eq!(run_files("ref_far", &[("Leaf.cinch", leaf_src()), ("Mid.cinch", mid_src()), ("Main.cinch", main)]), Ok(42));
 }
 
 /// A rule in a library module may refer to a private declaration of the
 /// module its code lands in: the code sees what that module sees.
 #[test]
 fn quote_ref_reaches_the_landing_modules_own_private_declaration() {
-    let leaf = "\
-export seven
-
-secret: Int
-secret = 6
-
-seven: Int
-seven = from-secret
-";
-    let rules = "\
-import meta/compiler (decl, package)
-export marker
-
-marker: Int
-marker = 0
-
-meta rule emit = do
-  m <- package/meta/modules { path = module-path \"Leaf\" }
-  insert compiler/ValueDecl (decl/in m.path m.span (quote-value
-    from-secret: Int
-    from-secret = $(quoteRef 'Leaf/secret) + 1))
-";
-    let main = "\
-import Leaf
-import Rules
-
-main: Int
-main = seven * 6 + marker
-";
+    let leaf = common::cinch_corpus::source("meta_compiler_builders", "quote_ref_reaches_the_landing_modules_own_private_declaration");
+    let rules = common::cinch_corpus::source("meta_compiler_builders", "quote_ref_reaches_the_landing_modules_own_private_declaration_2");
+    let main = common::cinch_corpus::source("meta_compiler_builders", "quote_ref_reaches_the_landing_modules_own_private_declaration_3");
     let _ = BASE.as_path();
     assert_eq!(run_files("ref_own", &[("Leaf.cinch", leaf), ("Rules.cinch", rules), ("Main.cinch", main)]), Ok(42));
 }
@@ -814,28 +415,8 @@ main = seven * 6 + marker
 /// declaration: the code lands in `Main`, which could not name it.
 #[test]
 fn quote_ref_refuses_a_private_declaration_of_another_module() {
-    let rules = "\
-import meta/compiler (decl, package)
-export marker
-
-marker: Int
-marker = 0
-
-hidden: Int
-hidden = 1
-
-meta rule emit = do
-  m <- package/meta/modules { path = module-path \"Main\" }
-  insert compiler/ValueDecl (decl/in m.path m.span (quote-value
-    leaked: Int
-    leaked = $(quoteRef 'Rules/hidden)))
-";
-    let main = "\
-import Rules
-
-main: Int
-main = leaked + marker
-";
+    let rules = common::cinch_corpus::source("meta_compiler_builders", "quote_ref_refuses_a_private_declaration_of_another_module");
+    let main = common::cinch_corpus::source("meta_compiler_builders", "quote_ref_refuses_a_private_declaration_of_another_module_2");
     let (dir, ok, out) = check_files("ref_private", &[("Rules.cinch", rules), ("Main.cinch", main)]);
     assert!(!ok, "the reference must be refused:\n{out}");
     assert!(out.contains("'Rules/hidden") && out.contains("not exported from `Rules`") && out.contains("`Main`"), "{out}");
@@ -845,19 +426,8 @@ main = leaked + marker
 /// A symbol naming no declaration is an error where it is spliced.
 #[test]
 fn quote_ref_of_an_unknown_symbol_is_an_error() {
-    let main = "\
-import Leaf
-import meta/compiler (decl)
-
-meta rule emit = do
-  insert compiler/ValueDecl (decl/here (quote-value
-    answer: Int
-    answer = $(quoteRef 'Leaf/eight)))
-
-main: Int
-main = answer + seven
-";
-    let (dir, ok, out) = check_files("ref_unknown", &[("Leaf.cinch", LEAF), ("Main.cinch", main)]);
+    let main = common::cinch_corpus::source("meta_compiler_builders", "quote_ref_of_an_unknown_symbol_is_an_error");
+    let (dir, ok, out) = check_files("ref_unknown", &[("Leaf.cinch", leaf_src()), ("Main.cinch", main)]);
     assert!(!ok, "{out}");
     assert!(out.contains("no value or constructor `eight` is declared in module `Leaf`"), "{out}");
     let _ = std::fs::remove_dir_all(&dir);
@@ -867,23 +437,8 @@ main = answer + seven
 /// lands.
 #[test]
 fn quote_ref_of_a_hidden_symbol_is_refused() {
-    let main = "\
-import Leaf
-import meta/compiler (decl, hide)
-
-meta rule hide-seven = do
-  m <- meta/modules { path = module-path \"Main\" }
-  insert compiler/HideSymbol (hide/symbol m.path 'Leaf/seven \"use eight\")
-
-meta rule emit = do
-  insert compiler/ValueDecl (decl/here (quote-value
-    answer: Int
-    answer = $(quoteRef 'Leaf/seven)))
-
-main: Int
-main = answer
-";
-    let (dir, ok, out) = check_files("ref_hidden", &[("Leaf.cinch", LEAF), ("Main.cinch", main)]);
+    let main = common::cinch_corpus::source("meta_compiler_builders", "quote_ref_of_a_hidden_symbol_is_refused");
+    let (dir, ok, out) = check_files("ref_hidden", &[("Leaf.cinch", leaf_src()), ("Main.cinch", main)]);
     assert!(!ok, "{out}");
     assert!(out.contains("E-META-HIDDEN-SYMBOL") && out.contains("use eight"), "{out}");
     let _ = std::fs::remove_dir_all(&dir);
@@ -894,28 +449,7 @@ main = answer
 /// a declaration's attribute has no field.
 #[test]
 fn field_attributes_reach_the_attribute_tables() {
-    let src = "\
-meta attr help (text: String) on Field
-meta attr note (text: String) on Function
-
-data Opts = {
-  #[help(\"who to greet\")]
-  name: String,
-  loud: Bool,
-}
-
-#[note(\"entry\")]
-main: Int
-main = 0
-
-meta table Seen = { what: String }
-
-meta rule read-them = do
-  h <- attr/help
-  n <- attr/note
-  f <- meta/fields { owner = 'Main/Opts }
-  insert Seen { what = f.name }
-";
+    let src = common::cinch_corpus::source("meta_compiler_builders", "field_attributes_reach_the_attribute_tables");
     use cinch::meta_tables::MetaValue::{List, Option as Opt, String as Str, Symbol};
     let _ = BASE.as_path();
     let (_, _, rep) = check_sources_full_report(src, "Main.cinch").expect("field attributes check");
@@ -957,23 +491,7 @@ meta rule read-them = do
 /// time, empty or not ASCII, as well as one written in the rule.
 #[test]
 fn quote_string_takes_a_computed_string() {
-    let main = "\
-import meta/compiler (decl)
-
-pick: Bool -> String
-pick b = if b then \"\" else \"h\u{e9}llo \u{2713}\"
-
-meta rule emit = do
-  insert compiler/ValueDecl (decl/here (quote-value
-    empty: String
-    empty = $(quoteString (pick True))))
-  insert compiler/ValueDecl (decl/here (quote-value
-    greeting: String
-    greeting = $(quoteString (pick False))))
-
-main: Int
-main = if empty == \"\" && greeting == \"h\u{e9}llo \u{2713}\" then 0 else 1
-";
+    let main = common::cinch_corpus::source("meta_compiler_builders", "quote_string_takes_a_computed_string");
     let _ = BASE.as_path();
     assert_eq!(run_files("computed_string", &[("Main.cinch", main)]), Ok(0));
 }
@@ -984,21 +502,7 @@ main = if empty == \"\" && greeting == \"h\u{e9}llo \u{2713}\" then 0 else 1
 /// A name no declaration allows on a module is refused.
 #[test]
 fn a_module_header_carries_a_declared_meta_attr() {
-    let main = "\
-#![safe]
-
-meta attr safe on Module
-
-meta table SafeModule = { path: ModulePath }
-
-meta rule safe-modules = do
-  m <- meta/modules
-  guard (has-attr-in m.attrs \"safe\")
-  insert SafeModule { path = m.path }
-
-main: Int
-main = 0
-";
+    let main = common::cinch_corpus::source("meta_compiler_builders", "a_module_header_carries_a_declared_meta_attr");
     let (dir, ok, out) = check_files("module_attr", &[("Main.cinch", main)]);
     assert!(ok, "{out}");
     let inspect = |table: &str| {
@@ -1034,30 +538,7 @@ main = 0
 /// bound, row by row, and yields no row where that cell is `bottom`.
 #[test]
 fn a_lattice_probe_reads_each_rows_cell_and_skips_bottom() {
-    let src = "\
-meta lattice Seen (fn: Symbol): BoolOr
-meta lattice Copied (fn: Symbol): BoolOr
-
-meta rule seed-seen = do
-  f <- meta/functions { name = \"leaf\" }
-  join-cell Seen f.symbol True
-
-meta rule copy = do
-  c <- meta/calls
-  v <- Seen[c.callee]
-  join-cell Copied c.caller v
-
-#[noinline]
-leaf: Int -> Int
-leaf x = x
-
-#[noinline]
-mid: Int -> Int
-mid x = leaf x
-
-main: Int
-main = mid 1
-";
+    let src = common::cinch_corpus::source("meta_compiler_builders", "a_lattice_probe_reads_each_rows_cell_and_skips_bottom");
     let (_, _, rep) = check_sources_full_report(src, "Main.cinch").expect("the probe rules check");
     let rows: Vec<(String, bool)> = table_rows(&rep, "Copied")
         .iter()
@@ -1080,32 +561,17 @@ fn walkthrough_safe_and_no_alloc_modules_hide_what_they_forbid() {
     let spec = include_str!("../../design/relational-metaprogramming-proposal.md");
     let start = spec.find("-- meta/safe.cinch\n").expect("walkthrough 7's code in the specification");
     let walkthrough = &spec[start..start + spec[start..].find("```").expect("the end of walkthrough 7's code")];
-    let safe = format!(
-        "meta attr safe on Module\nmeta attr no-alloc on Module\nmeta attr unsafe on Fn\nmeta attr trustworthy on Fn\n\n{walkthrough}"
+    let safe = common::cinch_corpus::fill(
+        common::cinch_corpus::source("meta_compiler_builders", "walkthrough_safe_and_no_alloc_modules_hide_what_they_forbid_3"),
+        &[("walkthrough", walkthrough)],
     );
-    let lib = "\
-export poke, wrapped, vetted, total, singleton, rc-probe
-
-#[unsafe]
-poke: Int -> Int
-poke x = x
-
-wrapped: Int -> Int
-wrapped x = poke x
-
-#[trustworthy]
-vetted: Int -> Int
-vetted x = poke x
-
-total: Int -> Int
-total x = x
-
-singleton: Int -> List Int
-singleton x = [x]
-
-foreign import ccall \"rc_probe\" rc-probe: I64 -> [IO] I64
-";
-    let main = |header: &str, body: &str| format!("#![{header}]\nimport Safe\nimport Lib\n\nmain: Int\nmain = 0\n\n{body}\n");
+    let lib = common::cinch_corpus::source("meta_compiler_builders", "walkthrough_safe_and_no_alloc_modules_hide_what_they_forbid");
+    let main = |header: &str, body: &str| {
+        common::cinch_corpus::fill(
+            common::cinch_corpus::source("meta_compiler_builders", "walkthrough_safe_and_no_alloc_modules_hide_what_they_forbid_2"),
+            &[("header", header), ("body", body)],
+        )
+    };
     for (tag, header, body, refused) in [
         ("safe_unsafe", "safe", "use: Int -> Int\nuse x = poke x", Some("references hidden symbol `Lib/poke` in `Main`: transitively uses unsafe/prim/FFI code")),
         ("safe_spread", "safe", "use: Int -> Int\nuse x = wrapped x", Some("references hidden symbol `Lib/wrapped` in `Main`: transitively uses unsafe/prim/FFI code")),

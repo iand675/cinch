@@ -47,12 +47,9 @@ fn host_source() -> String {
         "windows" => "windows-msvc",
         other => other,
     };
-    format!(
-        "-- The machine this compiler was built on. The staged builder renders\n\
-         -- this module from the build host before hashing the complete sources,\n\
-         -- because `--target` defaults to the host and a compiled program cannot\n\
-         -- ask Rust for its own triple. Nothing derives the target from it.\n\
-         module Cinch.Host where\n  export host-triple, host-os, host-arch, host-libc\n  host-triple :: String\n  host-triple = \"{arch}-{vendor}-{family}\"\n  host-os :: String\n  host-os = \"{os}\"\n  host-arch :: String\n  host-arch = \"{arch}\"\n  host-libc :: String\n  host-libc = \"{libc}\"\n"
+    crate::common::cinch_corpus::fill(
+        crate::common::cinch_corpus::source("compiler_sources", "host_source"),
+        &[("arch", arch), ("vendor", vendor), ("family", family), ("os", os), ("libc", libc)],
     )
 }
 
@@ -208,7 +205,10 @@ pub fn compiler_sources(root: &Path) -> BTreeMap<String, String> {
         .collect();
     let mut imports = String::new();
     for (i, name) in modules.iter().enumerate() {
-        imports.push_str(&format!("  import {name} as CompilerSource{i}\n"));
+        imports.push_str(&crate::common::cinch_corpus::fill(
+            crate::common::cinch_corpus::source("compiler_sources", "compiler_source_import"),
+            &[("name", name), ("i", &i.to_string())],
+        ));
     }
     let updated_main = main_src.replacen(header, &format!("{header}{imports}"), 1);
     files.insert("Main.cinch".into(), updated_main);
@@ -217,7 +217,10 @@ pub fn compiler_sources(root: &Path) -> BTreeMap<String, String> {
     let epoch = format!("{:x}", Sha256::digest(epoch_input.as_bytes()));
     files.insert(
         "cinch/epoch.cinch".into(),
-        format!("export compiler-epoch\n\ncompiler-epoch: String\ncompiler-epoch = \"{epoch}\"\n"),
+        crate::common::cinch_corpus::fill(
+            crate::common::cinch_corpus::source("compiler_sources", "compiler_epoch"),
+            &[("epoch", &epoch)],
+        ),
     );
     files
 }

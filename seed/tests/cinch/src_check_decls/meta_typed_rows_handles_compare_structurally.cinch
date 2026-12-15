@@ -1,0 +1,23 @@
+meta table Before = { first: String, second: String }
+
+meta before: MetaSourceDecls -> MetaSourceDecls -> Bool
+meta before a b = a.module == b.module && a.span < b.span
+
+#[allow(meta-cartesian)]
+meta rule order = do
+  a <- meta/source-decls
+  b <- meta/source-decls
+  guard (a.name == "first-def" || a.name == "second-def")
+  guard (b.name == "first-def" || b.name == "second-def")
+  guard (a.name /= b.name)
+  guard (before a b)
+  insert Before { first = a.name, second = b.name }
+
+first-def: Int
+first-def = 1
+
+second-def: Int
+second-def = 2
+
+main: Int
+main = 0

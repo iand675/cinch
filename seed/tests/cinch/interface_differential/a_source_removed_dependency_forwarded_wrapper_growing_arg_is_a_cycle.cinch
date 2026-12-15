@@ -1,0 +1,14 @@
+export Run, run, forward-grow
+
+signature Run a
+  run: a -> Peano -> Int
+
+leaf: Run a => a -> Peano -> Int
+leaf x p = run x p
+
+forward-grow: Run a => a -> Peano -> Int
+forward-grow x p = leaf x (Ps p)
+
+data Peano
+  | Pz
+  | Ps Peano

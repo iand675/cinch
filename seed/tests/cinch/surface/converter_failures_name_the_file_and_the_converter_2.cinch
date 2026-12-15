@@ -1,0 +1,3 @@
+import data "thing.qoi" as thing
+main: Int
+main = 0

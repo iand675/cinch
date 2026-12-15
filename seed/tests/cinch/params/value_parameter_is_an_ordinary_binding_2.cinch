@@ -1,0 +1,3 @@
+module (k: Int)
+bump: Int -> Int
+bump x = x + k

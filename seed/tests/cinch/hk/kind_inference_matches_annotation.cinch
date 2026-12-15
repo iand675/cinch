@@ -1,0 +1,12 @@
+signature K1 (f: Type -> Type)
+  m1: forall a. f a -> Int
+signature K2 f
+  m2: forall a. f a -> Int
+data Id2 a
+  | Id2: a -> Id2 a
+instance K1_Id2: K1 Id2
+  m1 x = 0
+instance K2_Id2: K2 Id2
+  m2 x = 0
+main: Int
+main = 0

@@ -1,0 +1,4 @@
+import helper
+
+main: Int
+main = twice (\x -> x + 1) 0

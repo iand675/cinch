@@ -1,0 +1,19 @@
+import algebra/semigroup
+import algebra/monoid
+
+data Sum
+  | Sum: Int -> Sum
+
+get: Sum -> Int
+get s = case s of
+  Sum n -> n
+
+instance Semigroup_Sum: Semigroup Sum
+  (<>) a b = Sum (get a + get b)
+
+instance Monoid_Sum: Monoid Sum
+  mempty = Sum 0
+
+main: Int
+main = get (mconcat [Sum 10, Sum 30, Sum 2]) + get (mconcat ([]: List Sum))
+-- expect: run 42

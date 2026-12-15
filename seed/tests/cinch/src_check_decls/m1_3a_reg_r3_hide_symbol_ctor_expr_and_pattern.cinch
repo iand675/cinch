@@ -1,0 +1,4 @@
+data Vault | MkSecret Int
+unsecret: Vault -> Int
+unsecret s = case s of
+  MkSecret n -> n

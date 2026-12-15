@@ -1,0 +1,2 @@
+implicit instance Eq_Int: Eq Int
+  (==) a b = True

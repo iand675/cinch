@@ -1,0 +1,5 @@
+data Box = Box { items: List Int }
+upd: List Int -> Nat -> Box -> Box
+upd _ i b = Box { ..b, items.[i] = 7 }
+main: Int
+main = 0

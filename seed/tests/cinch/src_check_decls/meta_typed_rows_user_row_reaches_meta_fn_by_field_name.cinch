@@ -1,0 +1,14 @@
+meta table Tagged = { name: String, weight: Nat }
+meta table Shown = { s: String }
+fact Tagged { name = "alpha", weight = 3 }
+fact Tagged { name = "beta", weight = 5 }
+
+meta describe: Tagged -> String
+meta describe r = if r.weight > 4 then r.name else "light"
+
+meta rule show = do
+  r <- Tagged
+  insert Shown { s = describe r }
+
+main: Int
+main = 0

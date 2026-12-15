@@ -1,0 +1,6 @@
+import data/wide
+import text/show (Show, show)
+import app/show (loud)
+
+main: Int
+main = if loud 7 == "8" && show 8 == "8" then 42 else 1

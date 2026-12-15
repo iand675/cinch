@@ -1,0 +1,6 @@
+loop: forall r. [Eval r] Int
+loop =
+letrec ~ x: Unit -> [Eval r] Int; ~ x = \() -> (demand x) ()
+in (demand x) ()
+main: Int
+main = 0

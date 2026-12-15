@@ -1,0 +1,17 @@
+import meta/compiler (wrap)
+
+with-bump: Symbol -> (Int -> Int) -> Int -> Int
+with-bump m proceed x = case proceed x of
+  41 -> 42
+  _ -> 0
+
+compute: Int -> Int
+compute x = x
+
+meta rule wrap-compute = do
+  f <- package/meta/functions
+  guard (f.symbol == 'Main/compute)
+  insert compiler/WrapFn (wrap/around f.symbol 'Main/with-bump |> wrap/priority 20 |> wrap/exclusive)
+
+main: Unit -> Int
+main u = compute 41

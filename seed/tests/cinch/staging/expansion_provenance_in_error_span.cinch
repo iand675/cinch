@@ -1,0 +1,14 @@
+module Macros
+  wrong: Bool
+  wrong = True
+  macro bad: Syntax -> Declarations
+  macro bad arg = quoteDecls where
+    broken: Int
+    broken = wrong
+
+module main
+  import stage Macros
+  generate do
+    emit (bad!())
+  main: Int
+  main = 0

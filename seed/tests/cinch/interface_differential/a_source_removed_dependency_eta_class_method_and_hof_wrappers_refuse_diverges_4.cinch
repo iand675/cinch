@@ -1,0 +1,2 @@
+main: [IO r] Int
+main = with-background (let _ = generic-wrapper-eta Bad0 (\() -> spin ()) in ()) 0

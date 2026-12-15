@@ -1,0 +1,14 @@
+data Box = MkBox { val: Int }
+data User = User { name: Int }
+
+consume: Box %1 -> Int
+consume b = case b of
+  MkBox v -> v
+
+bad: Box %1 -> User -> Int
+bad b u =
+  let comp = (>>>)
+  in get (comp .name (\x -> x + consume b)) u
+
+main: Int
+main = 0

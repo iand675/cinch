@@ -1,0 +1,5 @@
+import text/util (Step, step, T, T0, call-opaque)
+named instance Step_Loop: Step T
+  step t n = call-opaque True Step_Loop t n
+main: Int
+main = with (dict = Step_Loop) in step T0 0

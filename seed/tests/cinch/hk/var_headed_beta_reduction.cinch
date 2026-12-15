@@ -1,0 +1,10 @@
+signature Twice (f: Type -> Type)
+  tm: forall a. f (f a) -> f a
+instance Twice_Option: Twice Option
+  tm oo = case oo of
+    None -> None
+    Some o -> o
+main: Int
+main = case tm (Some (Some (1: Int))) of
+  None -> 1
+  Some n -> if n == 1 then 0 else 2

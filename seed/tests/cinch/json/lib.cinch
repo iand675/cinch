@@ -1,0 +1,17 @@
+export Token, Tok, describe, peek
+data Token
+  | Tok: I64 -> Token
+describe: Token -> I64
+describe t = case t of
+  Tok n -> n
+peek: Token -> Token
+peek t = case t of
+  Tok n -> Tok n
+foreign import ccall "cinch.prim.eqI64" primEqI64: I64 -> I64 -> Bool
+instance Eq_Token: Eq Token
+  (==) a b = case a of
+    Tok x -> case b of
+      Tok y -> primEqI64 x y
+  (/=) a b = case a of
+    Tok x -> case b of
+      Tok y -> not (primEqI64 x y)

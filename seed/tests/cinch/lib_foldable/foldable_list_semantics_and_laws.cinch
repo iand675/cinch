@@ -1,0 +1,21 @@
+import category/foldable
+same: List Int -> List Int -> Bool
+same a b = case a of
+  Nil -> case b of
+    Nil -> True
+    Cons y ys -> False
+  Cons x xs -> case b of
+    Nil -> False
+    Cons y ys -> if x == y then same xs ys else False
+main: Int
+main =
+  let xs = Cons (1: Int) (Cons 2 (Cons 3 Nil)) in
+  let c1 = if foldr (\x acc -> x + acc) 0 xs == 6 then 0 else 1 in
+  let c2 = if foldl (\acc x -> acc + x) 0 xs == 6 then 0 else 2 in
+  let c3 = if same (foldr (\v acc -> Cons v acc) Nil xs) xs then 0 else 4 in
+  let c4 = if same (to-list (to-list xs)) (to-list xs) then 0 else 8 in
+  let c5 = if length xs == 3 then 0 else 16 in
+  let c6 = if null xs == False then 0 else 32 in
+  let c7 = if length (Nil: List Int) == 0 then 0 else 64 in
+  let c8 = if null (Nil: List Int) == True then 0 else 128 in
+  c1 + c2 + c3 + c4 + c5 + c6 + c7 + c8

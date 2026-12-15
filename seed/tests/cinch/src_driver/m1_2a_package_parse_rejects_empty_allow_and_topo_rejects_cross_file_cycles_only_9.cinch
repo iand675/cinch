@@ -1,0 +1,6 @@
+import word
+top = word/sv
+module word
+  import parent
+  export sv
+  sv = 1

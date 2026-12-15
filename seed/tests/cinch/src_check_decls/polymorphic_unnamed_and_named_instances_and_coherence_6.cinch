@@ -1,0 +1,10 @@
+signature Show a
+  show: a -> Int
+data MyThunk f
+  | MkMyThunk f
+instance Show (MyThunk (Unit -> [..e] a))
+  show _ = 1
+instance Show (MyThunk (Unit -> [] a))
+  show _ = 2
+main: Int
+main = 0

@@ -21,7 +21,7 @@ static BASE_DIR: LazyLock<PathBuf> = LazyLock::new(|| {
         common::cinch_corpus::source("meta_cli", "case"),
     )
     .unwrap();
-    std::fs::write(dir.join("prelude.cinch"), "export id-base\nid-base: a -> a\nid-base x = x\n")
+    std::fs::write(dir.join("prelude.cinch"), prelude_src())
         .unwrap();
     unsafe {
         std::env::set_var("CINCH_BASE", &dir);
@@ -381,26 +381,21 @@ fn git_project(base_source: &str, head_source: &str) -> PathBuf {
     dir
 }
 
-const DIFF_BASE: &str = "\
-#[key(name)]
-meta table Route = { name: String, handler: Symbol }
-fact Route { name = \"/a\", handler = 'alpha }
-main: Int
-main = 0
-";
+fn prelude_src() -> &'static str {
+    common::cinch_corpus::source("meta_cli", "prelude")
+}
 
-const DIFF_HEAD: &str = "\
-#[key(name)]
-meta table Route = { name: String, handler: Symbol }
-fact Route { name = \"/a\", handler = 'alpha }
-fact Route { name = \"/b\", handler = 'beta }
-main: Int
-main = 0
-";
+fn diff_base_src() -> &'static str {
+    common::cinch_corpus::source("meta_cli", "diff_base")
+}
+
+fn diff_head_src() -> &'static str {
+    common::cinch_corpus::source("meta_cli", "diff_head")
+}
 
 #[test]
 fn meta_diff_between_two_git_revisions_reports_added_rows() {
-    let dir = git_project(DIFF_BASE, DIFF_HEAD);
+    let dir = git_project(diff_base_src(), diff_head_src());
     let text = ok(&dir, &["diff", "HEAD~1..HEAD", "routes.cinch"]);
     // The new route appears, and nothing else: the base row is unchanged,
     // and the line shifts the second fact caused are not semantic changes.
@@ -410,7 +405,7 @@ fn meta_diff_between_two_git_revisions_reports_added_rows() {
 
 #[test]
 fn meta_diff_between_identical_revisions_reports_no_differences() {
-    let dir = git_project(DIFF_BASE, DIFF_HEAD);
+    let dir = git_project(diff_base_src(), diff_head_src());
     let text = ok(&dir, &["diff", "HEAD..HEAD", "routes.cinch"]);
     assert_eq!(text.trim(), "no table differences", "{text}");
     // The three-word spelling names the same range.
@@ -421,7 +416,7 @@ fn meta_diff_between_identical_revisions_reports_no_differences() {
 
 #[test]
 fn meta_diff_rejects_a_malformed_range() {
-    let dir = git_project(DIFF_BASE, DIFF_HEAD);
+    let dir = git_project(diff_base_src(), diff_head_src());
     let (code, _, stderr) = meta(&dir, &["diff", "HEAD", "routes.cinch"]);
     assert_eq!(code, 1);
     assert!(stderr.contains("is not a revision range"), "{stderr}");

@@ -1,0 +1,76 @@
+effect Ask
+  ask: Unit -> [Ask] Int
+
+signature BoxSeq f
+  pure: forall a. a -> f a
+  bind: forall a b. f a -> (a -> f b) -> f b
+
+data Wrap a
+  | MkWrap a
+
+instance BoxSeq Wrap
+  pure x = MkWrap x
+  bind w k = case w of
+    MkWrap x -> k x
+
+step-ask: Int -> [Ask] Int
+step-ask n = do
+  a <- ask ()
+  let b = a + n
+  pure (b + 1)
+
+calc-res: Int -> Result Int Int
+calc-res n = do
+  x <-? Ok n
+  y <-? (if x > 0 then Ok (x + 2) else Err 99)
+  Ok (y + 3)
+
+calc-res-short: Int -> Int
+calc-res-short n =
+  let r = do
+        x <-? (if n == 0 then Err 5 else Ok n)
+        Ok (x + 100)
+  in case r of
+    Err e -> e
+    Ok v -> v
+
+calc-opt: Option Int -> Int
+calc-opt o =
+  let res = do
+        x <-? o
+        y <-? Some (x + 1)
+        Some (y * 2)
+  in case res of
+    None -> 0
+    Some v -> v
+
+local-opt: Option Int -> Int
+local-opt o =
+  let res = do (OptionSequencing)
+        x <- o
+        y <- Some (x + 1)
+        pure (y + 1)
+  in case res of
+    None -> 0
+    Some v -> v
+
+custom-wrap: Wrap Int -> Int
+custom-wrap w =
+  let res = do (BoxSeq)
+        x <- w
+        pure (x + 1)
+  in case res of
+    MkWrap v -> v
+
+main: Int
+main =
+  let a = handle (step-ask 2) with Ask
+        ask _ resume k -> k 10
+      b = case calc-res 4 of
+        Err _ -> 0
+        Ok v -> v
+      c = calc-res-short 0
+      d = calc-opt (Some 3)
+      e = local-opt (Some 1)
+      f = custom-wrap (MkWrap 2)
+  in a + b + c + d + e + f

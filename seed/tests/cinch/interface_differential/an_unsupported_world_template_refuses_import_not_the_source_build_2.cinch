@@ -1,0 +1,4 @@
+module main
+import text/util
+main: Int
+main = observe Close

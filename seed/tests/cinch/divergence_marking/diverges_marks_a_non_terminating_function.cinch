@@ -1,0 +1,7 @@
+#[diverges]
+loop: Nat -> Nat
+loop n = loop n
+
+main: Int
+main = 0
+-- expect: check

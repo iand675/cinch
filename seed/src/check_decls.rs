@@ -37871,7 +37871,10 @@ mod interface_scheme_tests {
     use super::*;
 
     fn read_scheme(source: &str) -> Scheme {
-        let source = format!("module Contract\n  f: {source}\n");
+        let source = crate::cinch_corpus::fill(
+            crate::cinch_corpus::source("src_check_decls", "read_scheme"),
+            &[("source", source)],
+        );
         let tokens = crate::layout::layout(crate::lexer::lex(&source).unwrap()).unwrap();
         let parsed = crate::parser::parse_module(&tokens, &crate::parser::FixityTable::new())
             .unwrap_or_else(|e| panic!("parse failed on `{source}`: {e:?}"));
@@ -37918,23 +37921,9 @@ mod interface_scheme_tests {
 
     #[test]
     fn repeated_member_binders_retain_their_own_inferred_kinds() {
-        let source = "module Category/Traversable
-  signature Applicative f
-    pure: a -> f a
-  signature Traversable t
-    sequence: Applicative f => t (f a) -> f (t a)
-
-module Main
-  import Category/Traversable
-  signature Carry t
-    carry-first: forall f a. t -> f a -> f a
-    carry-second: forall f a. t -> f a -> f a
-    carry-scalar: forall f. t -> f -> f
-  main: Int
-  main = 0
-";
+        let source = crate::cinch_corpus::source("src_check_decls", "repeated_member_binders_retain_their_own_inferred_kinds");
         let fix = crate::parser::FixityTable::new();
-        let prelude_src = "export id-prelude\nid-prelude: Int -> Int\nid-prelude x = x\n";
+        let prelude_src = crate::cinch_corpus::source("src_check_decls", "repeated_member_binders_retain_their_own_inferred_kinds_2");
         let prelude_toks = crate::layout::layout(crate::lexer::lex(prelude_src).unwrap()).unwrap();
         let prelude_parsed = crate::parser::parse_modules_with_root(
             &prelude_toks,
@@ -38005,19 +37994,9 @@ module Main
             "invalid constraint syntax in rendered scheme: {rendered_unnamed}"
         );
 
-        let src = "\
-module Main
-  signature Eq a
-    eq: a -> a -> Bool
-  cmp: Eq a => a -> a -> Bool
-  cmp x y = eq x y
-  pick: forall {a} (b: Type). Eq b => a -> b -> a
-  pick x y = x
-  main: Int
-  main = 0
-";
+        let src = crate::cinch_corpus::source("src_check_decls", "unnamed_constraints_and_inferred_binders_round_trip_without_colon_prefix");
         let fix = crate::parser::FixityTable::new();
-        let prelude_src = "export id-p\nid-p: Int -> Int\nid-p x = x\n";
+        let prelude_src = crate::cinch_corpus::source("src_check_decls", "unnamed_constraints_and_inferred_binders_round_trip_without_colon_prefix_2");
         let prelude_toks = crate::layout::layout(crate::lexer::lex(prelude_src).unwrap()).unwrap();
         let prelude_parsed = crate::parser::parse_modules_with_root(
             &prelude_toks,
@@ -59317,11 +59296,14 @@ mod sealed_array_positivity_tests {
     #[test]
     fn checked_data_payloads_reject_negative_and_nonregular_parameters() {
         for declaration in [
-            "data Container a\n    | Container: (a -> Unit) -> Container a",
-            "data Container a\n    | Container: ((a -> Unit) -> Unit) -> Container a",
-            "data Container a\n    | Container: Container (a -> Unit) -> Container a",
+            crate::cinch_corpus::source("src_check_decls", "checked_data_payloads_reject_negative_and_nonregular_parameters"),
+            crate::cinch_corpus::source("src_check_decls", "checked_data_payloads_reject_negative_and_nonregular_parameters_2"),
+            crate::cinch_corpus::source("src_check_decls", "checked_data_payloads_reject_negative_and_nonregular_parameters_3"),
         ] {
-            let source = format!("module Main\n  {declaration}\n  data Bad\n    | Bad: Container Bad -> Bad\n  main: Unit -> Int\n  main _ = 0\n");
+            let source = crate::cinch_corpus::fill(
+                crate::cinch_corpus::source("src_check_decls", "checked_data_payloads_reject_negative_and_nonregular_parameters_4"),
+                &[("declaration", declaration)],
+            );
             let error = crate::driver::check_sources(&source, "<checked-negative-payload>").unwrap_err();
             assert!(error.to_string().contains("checked strict positivity"), "{error}");
         }
@@ -59384,7 +59366,7 @@ mod sealed_array_positivity_tests {
     /// Genuine API-produced contracts retain defining identities after source deletion and cannot mint primitive evidence.
     #[test]
     fn serialized_source_absent_contract_headers_do_not_mint_primitive_certificates() {
-        let source = "-- | Produce an ordinary private carrier contract.\nmodule PayloadFixture\n  export Carrier, make\n  -- | An ordinary positive-looking carrier still has no primitive authority.\n  data Carrier a\n    -- | Retain the actual defining private constructor.\n    | Held: a -> Carrier a\n  -- | Expose the carrier's defining nominal contract.\n  make: forall a. a -> Carrier a\n  make value = Held value\nmodule Main\n  -- | Keep contract production independent from construction.\n  main: Int\n  main = 0\n";
+        let source = crate::cinch_corpus::source("src_check_decls", "serialized_source_absent_contract_headers_do_not_mint_primitive_certificates");
         let directory = tempfile::tempdir().unwrap();
         let producer = directory.path().join("Producer.cinch");
         std::fs::write(&producer, source).unwrap();
@@ -59595,12 +59577,7 @@ mod m1_2a_scoping_tests {
 
     fn check_draft_03_units(files: &[(&str, &str)], entry: &str) -> Result<Program> {
         let base_fix = crate::parser::FixityTable::new();
-        let prelude_src = "\
-export (+)
-infixl 6 +
-(+): Int -> Int -> Int
-(+) x _ = x
-";
+        let prelude_src = crate::cinch_corpus::source("src_check_decls", "check_draft_03_units");
         let prelude_toks = crate::layout::layout(crate::lexer::lex(prelude_src)?)?;
         let prelude_parsed = crate::parser::parse_modules_with_root(
             &prelude_toks,
@@ -59640,28 +59617,9 @@ infixl 6 +
 
     #[test]
     fn lowercase_slash_multi_segment_calls_types_constructors_and_exports() {
-        let box_src = "\
-export Box, MkBox, unbox
-data Box a
-  | MkBox a
-unbox: forall a. Box a -> a
-unbox b = case b of
-  MkBox x -> x
-";
-        let helper_src = "\
-import data/core/box
-export wrap, module data/core/box
-wrap: forall a. a -> Box a
-wrap x = data/core/box/MkBox x
-";
-        let main_src = "\
-import data/core/box
-import data/use/helper as helper
-main: Int
-main =
-  let b = (helper/wrap 42: data/core/box/Box Int)
-  in helper/unbox b
-";
+        let box_src = crate::cinch_corpus::source("src_check_decls", "lowercase_slash_multi_segment_calls_types_constructors_and_exports");
+        let helper_src = crate::cinch_corpus::source("src_check_decls", "lowercase_slash_multi_segment_calls_types_constructors_and_exports_2");
+        let main_src = crate::cinch_corpus::source("src_check_decls", "lowercase_slash_multi_segment_calls_types_constructors_and_exports_3");
         let prog = check_draft_03_units(
             &[
                 ("data/core/box", box_src),
@@ -59676,52 +59634,9 @@ main =
 
     #[test]
     fn nested_parent_child_downward_inheritance_param_forwarding_and_shadowing() {
-        let helper_src = "\
-export hval
-hval: Int
-hval = 7
-";
-        let parent_src = "\
-module (n: Int)
-import data/helper
-export parent-plus, module child
-
--- Private (unexported) parent binding, visible inside `child` and `leaf`.
-secret: Int
-secret = 3
-
-shadow: Int
-shadow = 10
-
-parent-plus: Int -> Int
-parent-plus x = x + n
-
-module child
-  export child-val, shadow, module leaf
-
-  -- Child inherits parent parameter `n`, private `secret`, parent's import `hval`,
-  -- and calls parameterized parent function `parent-plus`.
-  child-val: Int
-  child-val = parent-plus (secret + hval)
-
-  -- Shadows parent's `shadow` without mutating parent's scope.
-  shadow: Int
-  shadow = 20
-
-  module leaf
-    export leaf-val
-    leaf-val: Int
-    leaf-val = child-val + shadow + secret
-
--- Parent keeps its own `shadow = 10`.
-parent-shadow: Int
-parent-shadow = shadow
-";
-        let main_src = "\
-import parent (5) as p5
-main: Int
-main = p5/child-val + p5/leaf-val
-";
+        let helper_src = crate::cinch_corpus::source("src_check_decls", "nested_parent_child_downward_inheritance_param_forwarding_and_shadowing");
+        let parent_src = crate::cinch_corpus::source("src_check_decls", "nested_parent_child_downward_inheritance_param_forwarding_and_shadowing_2");
+        let main_src = crate::cinch_corpus::source("src_check_decls", "nested_parent_child_downward_inheritance_param_forwarding_and_shadowing_3");
         let prog = check_draft_03_units(
             &[
                 ("data/helper", helper_src),
@@ -59738,15 +59653,7 @@ main = p5/child-val + p5/leaf-val
     #[test]
     fn nested_parent_child_upward_encapsulation_relative_import_functor_and_export() {
         // Parent cannot reference child's binding unqualified.
-        let leak_src = "\
-export bad
-module word
-  export hidden-fn
-  hidden-fn: Int
-  hidden-fn = 9
-bad: Int
-bad = hidden-fn
-";
+        let leak_src = crate::cinch_corpus::source("src_check_decls", "nested_parent_child_upward_encapsulation_relative_import_functor_and_export");
         let err = check_draft_03_units(&[("parent", leak_src)], "parent").unwrap_err();
         assert!(
             err.to_string().contains("unbound") || err.to_string().contains("hidden-fn"),
@@ -59755,41 +59662,8 @@ bad = hidden-fn
 
         // Parent CAN use `word/fn`, `word/le/deep`, `import word`,
         // `import ordered (int-ord) as int-ordered`, `export module word`, and `export word/fn`.
-        let ok_src = "\
-export read-direct, use-imported, use-functor, word/word-fn, module word/le
-
-module word
-  export word-fn, module le
-  word-fn: Int -> Int
-  word-fn x = x + 1
-
-  module le
-    export deep-fn
-    deep-fn: Int
-    deep-fn = 11
-
-module ordered (base: Int)
-  export ord-val
-  ord-val: Int -> Int
-  ord-val x = x + base
-
-import word (word-fn as imported-word-fn)
-import ordered (5) as int-ordered
-
-read-direct: Int
-read-direct = word/word-fn word/le/deep-fn
-
-use-imported: Int
-use-imported = imported-word-fn 4
-
-use-functor: Int
-use-functor = int-ordered/ord-val 6
-";
-        let consumer_src = "\
-import parent
-main: Int
-main = parent/word-fn 1 + parent/deep-fn + parent/read-direct + parent/use-imported + parent/use-functor
-";
+        let ok_src = crate::cinch_corpus::source("src_check_decls", "nested_parent_child_upward_encapsulation_relative_import_functor_and_export_2");
+        let consumer_src = crate::cinch_corpus::source("src_check_decls", "nested_parent_child_upward_encapsulation_relative_import_functor_and_export_3");
         let prog = check_draft_03_units(
             &[("parent", ok_src), ("app/main", consumer_src)],
             "app/main",
@@ -59800,28 +59674,8 @@ main = parent/word-fn 1 + parent/deep-fn + parent/read-direct + parent/use-impor
 
     #[test]
     fn m1_2a_depth3_parameterized_parent_calls_grandchild_without_duplicating_params() {
-        let parent_src = "\
-module (p: Int)
-export use-deep, module word
-
-module word
-  export word-fn, module le
-  word-fn: Int -> Int
-  word-fn x = x + p
-
-  module le
-    export le-fn
-    le-fn: Int
-    le-fn = p + 1
-
-use-deep: Int
-use-deep = word/word-fn word/le/le-fn
-";
-        let main_src = "\
-import parent (10) as p10
-main: Int
-main = p10/use-deep
-";
+        let parent_src = crate::cinch_corpus::source("src_check_decls", "m1_2a_depth3_parameterized_parent_calls_grandchild_without_duplicating_params");
+        let main_src = crate::cinch_corpus::source("src_check_decls", "m1_2a_depth3_parameterized_parent_calls_grandchild_without_duplicating_params_2");
         let prog = check_draft_03_units(
             &[("parent", parent_src), ("app/main", main_src)],
             "app/main",
@@ -59834,36 +59688,8 @@ main = p10/use-deep
     fn m1_2a_mutual_parent_child_3level_closure_parent_sig_child_type_and_selective_import_export_module() {
         // 1. Mutual parent<->child + `export module word` using `ParentBox`,
         //    plus parent value signature referencing `word/ChildBox`.
-        let mutual_src = "\
-export ParentBox, MkParent, top, use-child, module word
-
-data ParentBox a
-  | MkParent a
-
-s: Int
-s = 55
-
-module word
-  export ChildBox, MkChild, sv, wrap-both
-  data ChildBox a
-    | MkChild a
-  sv: Int
-  sv = s + 1
-  wrap-both: forall a. a -> ParentBox (ChildBox a)
-  wrap-both x = MkParent (MkChild x)
-
-use-child: word/ChildBox Int -> Int
-use-child c = case c of
-  word/MkChild x -> x
-
-top: Int
-top = word/sv + use-child (word/MkChild 2)
-";
-        let consumer1 = "\
-import parent
-main: Int
-main = parent/top + parent/use-child (parent/MkChild 3)
-";
+        let mutual_src = crate::cinch_corpus::source("src_check_decls", "m1_2a_mutual_parent_child_3level_closure_parent_sig_child_type_and_selective_import_export_module");
+        let consumer1 = crate::cinch_corpus::source("src_check_decls", "m1_2a_mutual_parent_child_3level_closure_parent_sig_child_type_and_selective_import_export_module_2");
         let prog1 = check_draft_03_units(
             &[("parent", mutual_src), ("app/main", consumer1)],
             "app/main",
@@ -59872,24 +59698,8 @@ main = parent/top + parent/use-child (parent/MkChild 3)
         assert!(prog1.fns.iter().any(|f| f.id.0 == "app/main.main"));
 
         // 2. 3-level downward inheritance closure (`parent2` -> `pub-sub` -> `pub-sub/deep`).
-        let three_level_src = "\
-export top2
-module pub-sub
-  export module deep
-  sub-val: Int
-  sub-val = 10
-  module deep
-    export deep-val
-    deep-val: Int
-    deep-val = sub-val + 1
-top2: Int
-top2 = pub-sub/deep/deep-val
-";
-        let consumer2 = "\
-import parent2
-main: Int
-main = parent2/top2
-";
+        let three_level_src = crate::cinch_corpus::source("src_check_decls", "m1_2a_mutual_parent_child_3level_closure_parent_sig_child_type_and_selective_import_export_module_3");
+        let consumer2 = crate::cinch_corpus::source("src_check_decls", "m1_2a_mutual_parent_child_3level_closure_parent_sig_child_type_and_selective_import_export_module_4");
         check_draft_03_units(
             &[("parent2", three_level_src), ("app/main", consumer2)],
             "app/main",
@@ -59897,27 +59707,8 @@ main = parent2/top2
         .unwrap();
 
         // 3. Selective `import word (word-fn as wfn)` inside `parent` must NOT shadow `export module word`.
-        let export_src = "\
-module (p: Int)
-export use-wfn, module word
-
-module word
-  export word-fn, other-fn
-  word-fn: Int -> Int
-  word-fn x = x + p
-  other-fn: Int
-  other-fn = p + 9
-
-import word (word-fn as wfn)
-
-use-wfn: Int -> Int
-use-wfn x = wfn x
-";
-        let consumer3 = "\
-import parent (10) as p10
-main: Int
-main = p10/word-fn 1 + p10/other-fn + p10/use-wfn 2
-";
+        let export_src = crate::cinch_corpus::source("src_check_decls", "m1_2a_mutual_parent_child_3level_closure_parent_sig_child_type_and_selective_import_export_module_5");
+        let consumer3 = crate::cinch_corpus::source("src_check_decls", "m1_2a_mutual_parent_child_3level_closure_parent_sig_child_type_and_selective_import_export_module_6");
         check_draft_03_units(
             &[("parent", export_src), ("app/main", consumer3)],
             "app/main",
@@ -59927,61 +59718,11 @@ main = p10/word-fn 1 + p10/other-fn + p10/use-wfn 2
 
     #[test]
     fn reexport_cross_file_facade_in_value_sigs_data_and_signatures() {
-        let mybox_src = "\
-export MyBox, MkMyBox, Tag, MkTag, unbox
-data Tag
-  | MkTag
-data MyBox a
-  | MkMyBox a
-unbox: forall a. MyBox a -> a
-unbox b = case b of
-  MkMyBox x -> x
-";
-        let helper_src = "\
-import data/mybox
-export module data/mybox
-";
-        let selective_src = "\
-import data/mybox
-export data/mybox/MyBox, data/mybox/MkMyBox
-";
-        let main_src = "\
-import app/helper as helper
-import app/selective (MyBox as SelBox, MkMyBox as MkSel)
-
-data Wrapper
-  | MkW (helper/MyBox Int)
-
-data Proxy (t: helper/Tag)
-  | MkProxy
-
-signature Unboxable a
-  unbox-m: helper/MyBox a -> a
-
-unbox-q: helper/MyBox Int -> Int
-unbox-q b = helper/unbox b
-
-unbox-s: SelBox Int -> Int
-unbox-s b = case b of
-  MkSel x -> x
-
-main: Int
-main =
-  let w = MkW (helper/MkMyBox 10)
-  in case w of
-    MkW b -> unbox-q b + unbox-s (MkSel 5)
-";
-        let unqual_main_src = "\
-import app/helper
-data Wrapper
-  | MkW (MyBox Int)
-signature Unboxable a
-  unbox-m: MyBox a -> a
-unbox-u: MyBox Int -> Int
-unbox-u b = unbox b
-main: Int
-main = unbox-u (MkMyBox 7)
-";
+        let mybox_src = crate::cinch_corpus::source("src_check_decls", "reexport_cross_file_facade_in_value_sigs_data_and_signatures");
+        let helper_src = crate::cinch_corpus::source("src_check_decls", "reexport_cross_file_facade_in_value_sigs_data_and_signatures_2");
+        let selective_src = crate::cinch_corpus::source("src_check_decls", "reexport_cross_file_facade_in_value_sigs_data_and_signatures_3");
+        let main_src = crate::cinch_corpus::source("src_check_decls", "reexport_cross_file_facade_in_value_sigs_data_and_signatures_4");
+        let unqual_main_src = crate::cinch_corpus::source("src_check_decls", "reexport_cross_file_facade_in_value_sigs_data_and_signatures_5");
         let prog1 = check_draft_03_units(
             &[
                 ("data/mybox", mybox_src),
@@ -60010,51 +59751,8 @@ main = unbox-u (MkMyBox 7)
     fn reexport_nested_parent_word_in_downstream_value_sig_data_and_signature() {
         // Deliberately name consumer `"app/main"` (< `"parent/word"` alphabetically)
         // so `post_surface_order` must order `parent/word` and `parent` before `app/main`.
-        let parent_src = "\
-export ParentBox, MkParent, module word
-
-data ParentBox a
-  | MkParent a
-
-module word
-  export ChildBox, MkChild, ChildOpaque, ChildCo, ChildSig, c-method, wrap-both
-  data ChildBox a
-    | MkChild a
-  opaque type ChildOpaque: Type
-  codata ChildCo a =
-    { co-head: a }
-  signature ChildSig a
-    c-method: a -> a
-  wrap-both: forall a. a -> ParentBox (ChildBox a)
-  wrap-both x = MkParent (MkChild x)
-";
-        let main_src = "\
-import parent
-
-data Wrap
-  | MkW (ChildBox Int)
-  | MkWOpaque parent/ChildOpaque
-  | MkWCo (ChildCo Int)
-
-signature UnboxC a
-  unbox-c: ChildSig a => ChildBox a -> a
-
-unbox-q: ParentBox (parent/ChildBox Int) -> Int
-unbox-q p = case p of
-  MkParent (MkChild x) -> x
-
-unbox-u: ParentBox (ChildBox Int) -> Int
-unbox-u p = unbox-q p
-
-use-opaque: parent/ChildOpaque -> ChildOpaque
-use-opaque o = o
-
-use-co: ChildCo Int -> Int
-use-co c = c.co-head
-
-main: Int
-main = unbox-u (parent/wrap-both 42)
-";
+        let parent_src = crate::cinch_corpus::source("src_check_decls", "reexport_nested_parent_word_in_downstream_value_sig_data_and_signature");
+        let main_src = crate::cinch_corpus::source("src_check_decls", "reexport_nested_parent_word_in_downstream_value_sig_data_and_signature_2");
         let prog = check_draft_03_units(
             &[("parent", parent_src), ("app/main", main_src)],
             "app/main",
@@ -60066,47 +59764,8 @@ main = unbox-u (parent/wrap-both 42)
 
     #[test]
     fn reexport_grandchild_in_parent_value_sig_data_signature_and_consumer() {
-        let parent_src = "\
-export use-grand, MkP, PBox, UseG, use-g, module word
-
-module word
-  export ChildBox, MkChild, module grand
-  data ChildBox a
-    | MkChild a
-  module grand
-    export GBox, MkG
-    data GBox a
-      | MkG a
-
-data PBox
-  | MkP (word/ChildBox Int) (word/GBox Int)
-
-signature UseG a
-  use-g: word/GBox a -> a
-
-use-grand: word/GBox Int -> Int
-use-grand g = case g of
-  word/MkG x -> x
-";
-        let main_src = "\
-import parent
-
-data MainBox
-  | MkMain parent/PBox (GBox Int)
-
-use-parent-g: parent/GBox Int -> Int
-use-parent-g g = parent/use-grand g
-
-use-unqual-g: GBox Int -> Int
-use-unqual-g g = case g of
-  MkG x -> x
-
-main: Int
-main =
-  let b = MkMain (MkP (MkChild 1) (MkG 2)) (MkG 3)
-  in case b of
-    MkMain _ g -> use-parent-g g + use-unqual-g g
-";
+        let parent_src = crate::cinch_corpus::source("src_check_decls", "reexport_grandchild_in_parent_value_sig_data_signature_and_consumer");
+        let main_src = crate::cinch_corpus::source("src_check_decls", "reexport_grandchild_in_parent_value_sig_data_signature_and_consumer_2");
         let prog = check_draft_03_units(
             &[("parent", parent_src), ("app/main", main_src)],
             "app/main",
@@ -60118,49 +59777,10 @@ main =
 
     #[test]
     fn reexport_signature_used_in_downstream_constraint_and_instance() {
-        let eq_src = "\
-export MyEq, eq-m
-signature MyEq a
-  eq-m: a -> a -> Bool
-";
-        let helper_src = "\
-import base/eq
-export module base/eq
-";
-        let main_src = "\
-import app/helper as helper
-
-signature SubEq a
-  sub-eq: helper/MyEq a => a -> Bool
-
-use-q: forall a. helper/MyEq a => a -> Bool
-use-q x = helper/eq-m x x
-
-instance helper/MyEq Int
-  eq-m x _ = True
-
-main: Int
-main = case use-q 1 of
-  True -> 1
-  False -> 0
-";
-        let unqual_main_src = "\
-import app/helper
-
-signature SubEq a
-  sub-eq: MyEq a => a -> Bool
-
-use-u: forall a. MyEq a => a -> Bool
-use-u x = eq-m x x
-
-instance MyEq Int
-  eq-m x _ = True
-
-main: Int
-main = case use-u 2 of
-  True -> 1
-  False -> 0
-";
+        let eq_src = crate::cinch_corpus::source("src_check_decls", "reexport_signature_used_in_downstream_constraint_and_instance");
+        let helper_src = crate::cinch_corpus::source("src_check_decls", "reexport_signature_used_in_downstream_constraint_and_instance_2");
+        let main_src = crate::cinch_corpus::source("src_check_decls", "reexport_signature_used_in_downstream_constraint_and_instance_3");
+        let unqual_main_src = crate::cinch_corpus::source("src_check_decls", "reexport_signature_used_in_downstream_constraint_and_instance_4");
         let prog1 = check_draft_03_units(
             &[
                 ("base/eq", eq_src),
@@ -60190,45 +59810,10 @@ main = case use-u 2 of
         // head `"base/eff.Fail"`, proving `effect_head` resolves re-exported
         // `[helper/Fail]` and `[Fail]` via `module_surface` rather than
         // fabricating a bare `"Fail"` symbolic label.
-        let eff_src = "\
-export Fail, fail-op, MyEff, ping
-effect Fail
-  fail-op: Int -> [Fail] Int
-effect MyEff
-  ping: Int -> [MyEff] Int
-";
-        let helper_src = "\
-import base/eff
-export module base/eff
-";
-        let main_src = "\
-import app/helper as helper
-
-run-q: Int -> [helper/Fail, helper/MyEff] Int
-run-q x =
-  let a = helper/fail-op x
-  in helper/ping a
-
-main: Int
-main =
-  handle
-    (handle (run-q 7) with (handler helper/MyEff { ping x resume k -> k (x + 1); return x -> x }))
-    with (handler helper/Fail { fail-op x resume k -> k (x + 2); return x -> x })
-";
-        let unqual_main_src = "\
-import app/helper
-
-run-u: Int -> [Fail, MyEff] Int
-run-u x =
-  let a = fail-op x
-  in ping a
-
-main: Int
-main =
-  handle
-    (handle (run-u 7) with (handler MyEff { ping x resume k -> k (x + 1); return x -> x }))
-    with (handler Fail { fail-op x resume k -> k (x + 2); return x -> x })
-";
+        let eff_src = crate::cinch_corpus::source("src_check_decls", "reexport_effect_used_in_downstream_effect_row_and_handler");
+        let helper_src = crate::cinch_corpus::source("src_check_decls", "reexport_effect_used_in_downstream_effect_row_and_handler_2");
+        let main_src = crate::cinch_corpus::source("src_check_decls", "reexport_effect_used_in_downstream_effect_row_and_handler_3");
+        let unqual_main_src = crate::cinch_corpus::source("src_check_decls", "reexport_effect_used_in_downstream_effect_row_and_handler_4");
         let prog1 = check_draft_03_units(
             &[
                 ("base/eff", eff_src),
@@ -60257,30 +59842,9 @@ main =
         // `base/items` has NO explicit `export` list, exercising default surface
         // visibility for Pass 2 (`OpaqueType`, `Codata`, `Signature`) and Pass 3
         // (`ValueSig`, named `Instance`) through `export module base/items`.
-        let items_src = "\
-opaque type MyOpaque: Type
-codata MyStream a =
-  { head: a }
-signature EqLike a
-  eq-like: a -> Int
-named instance my-inst: EqLike Int
-  eq-like x = x
-base-fn: Int -> Int
-base-fn x = x + 1
-";
-        let helper_src = "\
-import base/items
-export module base/items
-";
-        let main_src = "\
-import app/helper (MyOpaque, MyStream, EqLike, eq-like, my-inst, base-fn)
-
-use-all: MyOpaque -> MyStream Int -> Int
-use-all _ s = base-fn (s.head)
-
-main: Int
-main = base-fn 10
-";
+        let items_src = crate::cinch_corpus::source("src_check_decls", "reexport_mixed_pass2_pass3_values_opaque_codata_and_named_instance");
+        let helper_src = crate::cinch_corpus::source("src_check_decls", "reexport_mixed_pass2_pass3_values_opaque_codata_and_named_instance_2");
+        let main_src = crate::cinch_corpus::source("src_check_decls", "reexport_mixed_pass2_pass3_values_opaque_codata_and_named_instance_3");
         let prog = check_draft_03_units(
             &[
                 ("base/items", items_src),
@@ -60295,26 +59859,8 @@ main = base-fn 10
 
     #[test]
     fn parameterized_parent_reexport_submodule_type_and_value_in_body() {
-        let parent_src = "\
-module (p: Int)
-export module word
-
-module word
-  export ChildBox, MkChild, word-fn
-  data ChildBox a
-    | MkChild a
-  word-fn: Int -> Int
-  word-fn x = x + p
-";
-        let main_src = "\
-import parent (10) as p10
-
-main: Int
-main =
-  let b = (p10/MkChild (p10/word-fn 5): p10/ChildBox Int)
-  in case b of
-    p10/MkChild x -> x
-";
+        let parent_src = crate::cinch_corpus::source("src_check_decls", "parameterized_parent_reexport_submodule_type_and_value_in_body");
+        let main_src = crate::cinch_corpus::source("src_check_decls", "parameterized_parent_reexport_submodule_type_and_value_in_body_2");
         let prog = check_draft_03_units(
             &[("parent", parent_src), ("app/main", main_src)],
             "app/main",
@@ -60330,23 +59876,7 @@ mod m1_2b_tests {
 
     fn check_d03(src: &str) -> Result<(Program, Vec<crate::interface::Iface>)> {
         let base_fix = crate::parser::FixityTable::new();
-        let prelude_src = "\
-export (+), (==), (>), (>=), (<), (<=)
-infixl 6 +
-infix 4 ==, >, >=, <, <=
-(+): Int -> Int -> Int
-(+) x _ = x
-(==): Int -> Int -> Bool
-(==) _ _ = True
-(>): Int -> Int -> Bool
-(>) _ _ = True
-(>=): Int -> Int -> Bool
-(>=) _ _ = True
-(<): Int -> Int -> Bool
-(<) _ _ = True
-(<=): Int -> Int -> Bool
-(<=) _ _ = True
-";
+        let prelude_src = crate::cinch_corpus::source("src_check_decls", "check_d03");
         let prelude_toks = crate::layout::layout(crate::lexer::lex(prelude_src)?)?;
         let prelude_parsed = crate::parser::parse_modules_with_root(
             &prelude_toks,
@@ -60382,7 +59912,10 @@ infix 4 ==, >, >=, <, <=
     }
 
     fn parse_scheme(sig_src: &str) -> Result<Scheme> {
-        let src = format!("module TestSig\n  f: {sig_src}\n");
+        let src = crate::cinch_corpus::fill(
+            crate::cinch_corpus::source("src_check_decls", "parse_scheme"),
+            &[("sig_src", sig_src)],
+        );
         let fix = crate::parser::FixityTable::new();
         let toks = crate::layout::layout(crate::lexer::lex(&src)?)?;
         let parsed = crate::parser::parse_module(&toks, &fix)?;
@@ -60435,16 +59968,7 @@ infix 4 ==, >, >=, <, <=
 
     #[test]
     fn dep_fun_and_refined_auto_binders_avoid_false_capture() {
-        let src = "\
-export Pair, MkPair, with-pos
-data Pair a b
-  | MkPair a b
-prop Pos (n: Int) = n > 0
-with-pos: Pos n => (n: Int) -> b -> Pair Int b
-with-pos n x = MkPair n x
-main: Int
-main = 0
-";
+        let src = crate::cinch_corpus::source("src_check_decls", "dep_fun_and_refined_auto_binders_avoid_false_capture");
         let (_, ifaces) = check_d03(src).unwrap();
         let iface = ifaces.iter().find(|i| i.module == "Main").unwrap();
         let val = iface.exports.values.iter().find(|v| v.name == "with-pos").unwrap();
@@ -60485,80 +60009,14 @@ main = 0
 
     #[test]
     fn ctors_methods_effects_and_let_locals_support_explicit_apps() {
-        let src = "\
-data Box a
-  | Empty
-  | MkBox a
-
-signature Mapper f
-  map: (a -> b) -> f a -> f b
-
-instance Mapper Box
-  map f b = case b of
-    Empty -> Empty
-    MkBox x -> MkBox (f x)
-
-effect Ask a
-  ask: Unit -> [Ask a] a
-
-id: a -> a
-id x = x
-
-pick: forall {a} b. a -> b -> (a, b)
-pick x y = (x, y)
-
-higher: Bool -> (forall a. a -> a -> a)
-higher _ = \\x y -> x
-
-unbox: Box Int -> Int
-unbox b = case b of
-  Empty -> 0
-  MkBox n -> n
-
-is-just: Box Bool -> Bool
-is-just b = case b of
-  Empty -> False
-  MkBox fl -> fl
-
-use-all: Int
-use-all =
-  let loc = \\x -> x
-  in let a = id @Int 1
-  in let b = id @{ a = Int -> Bool } (\\x -> x == 0)
-  in let c = id @_ 2
-  in let d = loc @Int 3
-  in let e = unbox (MkBox @Int 4)
-  in let f = is-just (map @Box @Int @Bool (\\x -> x > 0) (MkBox 5))
-  in let (g1, g2) = pick @Bool 10 True
-  in let (h1, h2) = pick @{ a = Int, b = Bool } 10 True
-  in let k = (higher True) @Int 6 7
-  in if b 0 then (if f then (if g2 then (if h2 then a + c + d + e + g1 + h1 + k else 0) else 0) else 0) else 0
-
-main: Int
-main = use-all
-";
+        let src = crate::cinch_corpus::source("src_check_decls", "ctors_methods_effects_and_let_locals_support_explicit_apps");
         let (prog, _) = check_d03(src).unwrap();
         assert!(prog.fns.iter().any(|f| f.id.0 == "Main.use-all"));
     }
 
     #[test]
     fn effect_row_explicit_apps_and_named_supplies() {
-        let src = "\
-run-poly: (Unit -> [..e] a) -> [..e] a
-run-poly f = f ()
-
-wrap-pure: (Unit -> Int) -> Int
-wrap-pure f = run-poly @[] f
-
-wrap-open: (Unit -> [IO r, ..e] Int) -> [IO r, ..e] Int
-wrap-open f = run-poly @[IO r, ..e] f
-
-wrap-named: (Unit -> [IO r] Int) -> [IO r] Int
-wrap-named f = run-poly @{ e = [IO r] } f
-
-main: Int
-main = wrap-pure (\\_ -> 42)
-";
+        let src = crate::cinch_corpus::source("src_check_decls", "effect_row_explicit_apps_and_named_supplies");
         let (prog, _) = check_d03(src).unwrap();
         assert!(prog.fns.iter().any(|f| f.id.0 == "Main.wrap-named"));
     }
@@ -60566,15 +60024,9 @@ main = wrap-pure (\\_ -> 42)
     #[test]
     fn explicit_type_app_diagnostics() {
         let check_err = |body: &str| -> String {
-            let src = format!(
-                "\
-id: a -> a
-id x = x
-mono: Int -> Int
-mono x = x
-main: Int
-main = {body}
-"
+            let src = crate::cinch_corpus::fill(
+                crate::cinch_corpus::source("src_check_decls", "explicit_type_app_diagnostics"),
+                &[("body", body)],
             );
             check_d03(&src).unwrap_err().message
         };
@@ -60600,42 +60052,23 @@ main = {body}
 
     #[test]
     fn conv_oblig_unnamed_predicate_fallback_diagnostics() {
-        let ok_src = "\
-prop Pos (n: Int) = n > 0
-use-pos: Pos x => (x: Int) -> Int
-use-pos x = x + 1
-use-ord: NonZero x => (x: Int) -> Int
-use-ord x = x + 1
-main: Int
-main = 0
-";
+        let ok_src = crate::cinch_corpus::source("src_check_decls", "conv_oblig_unnamed_predicate_fallback_diagnostics");
         check_d03(ok_src).unwrap();
 
-        let typo_src = "\
-bad: TypoPred x => (x: Int) -> Int
-bad x = x
-main: Int
-main = 0
-";
+        let typo_src = crate::cinch_corpus::source("src_check_decls", "conv_oblig_unnamed_predicate_fallback_diagnostics_2");
         let err_typo = check_d03(typo_src).unwrap_err().message;
         assert!(err_typo.contains("unknown signature") && err_typo.contains("TypoPred"), "{err_typo}");
 
-        let named_pred_src = "\
-prop Pos (n: Int) = n > 0
-bad: (c: Pos x) => (x: Int) -> Int
-bad x = x
-main: Int
-main = 0
-";
+        let named_pred_src = crate::cinch_corpus::source("src_check_decls", "conv_oblig_unnamed_predicate_fallback_diagnostics_3");
         let err_named = check_d03(named_pred_src).unwrap_err().message;
         assert!(err_named.contains("unknown signature") && err_named.contains("Pos"), "{err_named}");
     }
 
     #[test]
     fn iface_hash_reflects_quantifier_order_and_specificity_at_v10() {
-        let src_a = "id-fn: forall a b. a -> b -> a\nid-fn x _ = x\nmain: Int\nmain = 0\n";
-        let src_b = "id-fn: forall b a. a -> b -> a\nid-fn x _ = x\nmain: Int\nmain = 0\n";
-        let src_c = "id-fn: forall {a} b. a -> b -> a\nid-fn x _ = x\nmain: Int\nmain = 0\n";
+        let src_a = crate::cinch_corpus::source("src_check_decls", "iface_hash_reflects_quantifier_order_and_specificity_at_v10");
+        let src_b = crate::cinch_corpus::source("src_check_decls", "iface_hash_reflects_quantifier_order_and_specificity_at_v10_2");
+        let src_c = crate::cinch_corpus::source("src_check_decls", "iface_hash_reflects_quantifier_order_and_specificity_at_v10_3");
 
         let (_, if_a) = check_d03(src_a).unwrap();
         let (_, if_b) = check_d03(src_b).unwrap();
@@ -60650,34 +60083,7 @@ main = 0
 
     #[test]
     fn effect_op_indexed_ctor_total_parity_and_capability_supplies() {
-        let src = "\
-#[capability]
-data Cap (r: Region)
-  | MkCap
-
-data Vec (n: Nat) a
-  | VNil: Vec 0 a
-  | VCons: forall (k: Nat). a -> Vec k a -> Vec (k + 1) a
-
-effect Ask a
-  ask: Unit -> [Ask a] a
-
-id-total: a -> a
-id-total x = x
-
-use-cap: (cap: Cap r) => a -> a
-use-cap x = x
-
-use-effects: (cap: Cap r) => Int -> [Ask Int] Int
-use-effects n =
-  let x = ask @Int ()
-  in let v = (VCons @Int @0 x (VNil @Int): Vec 1 Int)
-  in case v of
-    VCons h _ -> id-total @Int (use-cap @{ cap = cap, a = Int } (h + n))
-
-main: Int
-main = 0
-";
+        let src = crate::cinch_corpus::source("src_check_decls", "effect_op_indexed_ctor_total_parity_and_capability_supplies");
         let (prog, ifaces) = check_d03(src).unwrap();
         assert!(prog.fns.iter().any(|f| f.id.0 == "Main.use-effects"));
         let iface = ifaces.iter().find(|i| i.module == "Main").unwrap();
@@ -60692,23 +60098,7 @@ main = 0
         entry: &str,
     ) -> Result<(Program, Vec<crate::interface::Iface>)> {
         let base_fix = crate::parser::FixityTable::new();
-        let prelude_src = "\
-export (+), (==), (>), (>=), (<), (<=)
-infixl 6 +
-infix 4 ==, >, >=, <, <=
-(+): Int -> Int -> Int
-(+) x _ = x
-(==): Int -> Int -> Bool
-(==) _ _ = True
-(>): Int -> Int -> Bool
-(>) _ _ = True
-(>=): Int -> Int -> Bool
-(>=) _ _ = True
-(<): Int -> Int -> Bool
-(<) _ _ = True
-(<=): Int -> Int -> Bool
-(<=) _ _ = True
-";
+        let prelude_src = crate::cinch_corpus::source("src_check_decls", "check_d03_units");
         let prelude_toks = crate::layout::layout(crate::lexer::lex(prelude_src)?)?;
         let prelude_parsed = crate::parser::parse_modules_with_root(
             &prelude_toks,
@@ -60751,81 +60141,9 @@ infix 4 ==, >, >=, <, <=
     fn polymorphic_unnamed_and_named_instances_and_coherence() {
         // 1. Unnamed polymorphic (plain, constrained, explicit forall, Region, Row, Val, Prop)
         //    plus `named instance:` (constrained & forall) + module arg supply + cross-module iface.
-        let lib_src = "\
-export Box, MkBox, Vec, VNil, VCons, Tagged, MkTagged, MyThunk, MkMyThunk, PosTag, MkPos, Pos, Eq, eq, Show, show, box-eq, box-eq-forall
-data Box a
-  | MkBox a
-
-data Vec (n: Nat) a
-  | VNil: Vec 0 a
-  | VCons: a -> Vec k a -> Vec (k + 1) a
-
-data Tagged (r: Region) a
-  | MkTagged a
-
-data MyThunk f
-  | MkMyThunk f
-
-prop Pos (n: Int) = n > 0
-data PosTag (n: Int)
-  | MkPos
-
-signature Eq a
-  eq: a -> a -> Bool
-
-signature Show a
-  show: a -> Int
-
-instance Eq Int
-  eq x y = x == y
-
-instance Eq a => Eq (Box a)
-  eq x y = case (x, y) of
-    (MkBox a, MkBox b) -> eq a b
-
-instance forall {r: Region} a. Eq a => Eq (Tagged r a)
-  eq x y = case (x, y) of
-    (MkTagged a, MkTagged b) -> eq a b
-
-instance Show (MyThunk (Unit -> [..e] a))
-  show _ = 1
-
-instance Eq a => Eq (Vec n a)
-  eq _ _ = True
-
-instance Pos n => Eq (PosTag n)
-  eq _ _ = True
-
-named instance box-eq: Eq a => Eq (Box a)
-  eq x y = case (x, y) of
-    (MkBox a, MkBox b) -> eq a b
-
-named instance box-eq-forall: forall a. Eq a => Eq (Box a)
-  eq x y = case (x, y) of
-    (MkBox a, MkBox b) -> eq a b
-";
-        let mod_src = "\
-module (b-eq: lib/Eq (lib/Box Int))
-import lib (Box, MkBox, eq)
-check-box: Box Int -> Box Int -> Bool
-check-box x y = eq x y
-";
-        let main_src = "\
-import lib
-import mod (lib/box-eq) as m-box
-
-use-tagged: forall {r: Region}. Unit -> Bool
-use-tagged _ = eq (MkTagged @r 3) (MkTagged @r 3)
-
-main: Int
-main =
-  let ok1 = eq (MkBox 1) (MkBox 1)
-  in let ok2 = m-box/check-box (MkBox 2) (MkBox 2)
-  in let ok3 = use-tagged ()
-  in let s = show (MkMyThunk (\\_ -> 1))
-  in let ok4 = eq (VNil @Int) (VNil @Int)
-  in if ok1 then (if ok2 then (if ok3 then (if ok4 then s else 0) else 0) else 0) else 0
-";
+        let lib_src = crate::cinch_corpus::source("src_check_decls", "polymorphic_unnamed_and_named_instances_and_coherence");
+        let mod_src = crate::cinch_corpus::source("src_check_decls", "polymorphic_unnamed_and_named_instances_and_coherence_2");
+        let main_src = crate::cinch_corpus::source("src_check_decls", "polymorphic_unnamed_and_named_instances_and_coherence_3");
         let (prog, ifaces) = check_d03_units(
             &[("lib", lib_src), ("mod", mod_src), ("main", main_src)],
             "main",
@@ -60845,119 +60163,31 @@ main =
         }
 
         // 2. Coherence overlap across polymorphic unnamed Type, Region, and Row instances
-        let overlap_type = "\
-signature Eq a
-  eq: a -> a -> Bool
-data Box a
-  | MkBox a
-instance Eq (Box a)
-  eq _ _ = True
-instance Eq (Box Int)
-  eq _ _ = True
-main: Int
-main = 0
-";
+        let overlap_type = crate::cinch_corpus::source("src_check_decls", "polymorphic_unnamed_and_named_instances_and_coherence_4");
         assert!(check_d03(overlap_type).unwrap_err().message.contains("ambiguous instance"));
 
-        let overlap_region = "\
-signature Eq a
-  eq: a -> a -> Bool
-data Tagged (r: Region) a
-  | MkTagged a
-instance forall {r: Region} a. Eq (Tagged r a)
-  eq _ _ = True
-instance forall {r: Region}. Eq (Tagged r Int)
-  eq _ _ = True
-main: Int
-main = 0
-";
+        let overlap_region = crate::cinch_corpus::source("src_check_decls", "polymorphic_unnamed_and_named_instances_and_coherence_5");
         assert!(check_d03(overlap_region).unwrap_err().message.contains("ambiguous instance"));
 
-        let overlap_row = "\
-signature Show a
-  show: a -> Int
-data MyThunk f
-  | MkMyThunk f
-instance Show (MyThunk (Unit -> [..e] a))
-  show _ = 1
-instance Show (MyThunk (Unit -> [] a))
-  show _ = 2
-main: Int
-main = 0
-";
+        let overlap_row = crate::cinch_corpus::source("src_check_decls", "polymorphic_unnamed_and_named_instances_and_coherence_6");
         assert!(check_d03(overlap_row).unwrap_err().message.contains("ambiguous instance"));
 
         // 3. Explicit forall completeness on polymorphic instance rejects omitted var
-        let bad_forall_inst = "\
-signature Eq a
-  eq: a -> a -> Bool
-data Pair a b
-  | MkPair a b
-instance forall a. Eq (Pair a b)
-  eq _ _ = True
-main: Int
-main = 0
-";
+        let bad_forall_inst = crate::cinch_corpus::source("src_check_decls", "polymorphic_unnamed_and_named_instances_and_coherence_7");
         let err_bf = check_d03(bad_forall_inst).unwrap_err().message;
         assert!(err_bf.contains("unknown type") || err_bf.contains("b"), "{err_bf}");
     }
 
     #[test]
     fn multiple_unnamed_represent_instances_in_one_module() {
-        let src = "\
-data Color
-  | MkColor Int
-
-data ColorTag
-  | MkColorTag Int
-
-data Flag
-  | MkFlag Bool
-
-data FlagTag
-  | MkFlagTag Bool
-
-repack-color: ColorTag -> ColorTag
-repack-color t = case t of
-  MkColorTag n -> MkColorTag n
-
-repack-flag: FlagTag -> FlagTag
-repack-flag t = case t of
-  MkFlagTag b -> MkFlagTag b
-
-signature ReprLaws p
-  law color-ret: (t: ColorTag) -> Eq (repack-color t) t
-  law flag-ret: (t: FlagTag) -> Eq (repack-flag t) t
-
-instance Represent Color ColorTag
-  MkColor n = MkColorTag n
-  view t = case t of
-    MkColorTag n -> MkColor n
-  justify MkColor n = refl
-  justify view t = ReprLaws/color-ret t
-
-instance Represent Flag FlagTag
-  MkFlag b = MkFlagTag b
-  view t = case t of
-    MkFlagTag b -> MkFlag b
-  justify MkFlag b = refl
-  justify view t = ReprLaws/flag-ret t
-
-main: Int
-main = 0
-";
+        let src = crate::cinch_corpus::source("src_check_decls", "multiple_unnamed_represent_instances_in_one_module");
         check_d03(src).unwrap();
     }
 
     #[test]
     fn data_ctor_omitted_forall_kind_validation_and_ordering() {
         // 1. Negative: constructor-local type variable must fail even when `forall` is omitted
-        let bad_ctor = "\
-data Box a
-  | MkBox: b -> Box a
-main: Int
-main = 0
-";
+        let bad_ctor = crate::cinch_corpus::source("src_check_decls", "data_ctor_omitted_forall_kind_validation_and_ordering");
         let err = check_d03(bad_ctor).unwrap_err().message;
         assert!(
             err.contains("constructor-local type parameters are not supported"),
@@ -60965,232 +60195,47 @@ main = 0
         );
 
         // 2. Positive: Prop, Val(Bytes), and callback [..e] Row classification without duplication
-        let ok_kinds = "\
-data Dec (p: Prop)
-  | Yes
-  | No
-
-data EvWrap
-  | MkEvWrap: Dec p -> EvWrap
-
-data BVec (b: Bytes)
-  | MkBV
-
-data BWrap
-  | MkBWrap: BVec b -> BWrap
-
-data Cb a
-  | MkCb: (a -> [..e] a) -> Cb a
-
-use-cb: Cb Int -> Int
-use-cb c = case c of
-  MkCb _ -> 1
-
-main: Int
-main =
-  let c = MkCb @Int @[] (\\x -> x)
-  in use-cb c
-";
+        let ok_kinds = crate::cinch_corpus::source("src_check_decls", "data_ctor_omitted_forall_kind_validation_and_ordering_2");
         let (prog, _) = check_d03(ok_kinds).unwrap();
         assert!(prog.fns.iter().any(|f| f.id.0 == "Main.use-cb"));
 
         // 3. Complete explicit ctor `forall` overrides quantifier order (`[k, a]` -> `VCons @2 @Int`),
         //    while partial ctor `forall` keeps header-first (`[a, k]` -> `VCons @Int @2`).
-        let complete_order = "\
-data Vec (n: Nat) (a: Type)
-  | VNil: Vec 0 a
-  | VCons: forall (k: Nat) a. a -> Vec k a -> Vec (k + 1) a
-
-main: Int
-main =
-  let v0 = VNil @Int
-  in let v1 = VCons @0 @Int 42 v0
-  in case v1 of
-    VCons x _ -> x
-";
+        let complete_order = crate::cinch_corpus::source("src_check_decls", "data_ctor_omitted_forall_kind_validation_and_ordering_3");
         check_d03(complete_order).unwrap();
 
-        let swapped_complete = "\
-data Vec (n: Nat) (a: Type)
-  | VNil: Vec 0 a
-  | VCons: forall (k: Nat) a. a -> Vec k a -> Vec (k + 1) a
-
-main: Int
-main =
-  let v0 = VNil @Int
-  in let _ = VCons @Int @0 42 v0
-  in 0
-";
+        let swapped_complete = crate::cinch_corpus::source("src_check_decls", "data_ctor_omitted_forall_kind_validation_and_ordering_4");
         assert!(check_d03(swapped_complete).is_err());
 
-        let partial_order = "\
-data Vec (n: Nat) (a: Type)
-  | VNil: Vec 0 a
-  | VCons: forall (k: Nat). a -> Vec k a -> Vec (k + 1) a
-
-main: Int
-main =
-  let v0 = VNil @Int
-  in let v1 = VCons @Int @0 42 v0
-  in case v1 of
-    VCons x _ -> x
-";
+        let partial_order = crate::cinch_corpus::source("src_check_decls", "data_ctor_omitted_forall_kind_validation_and_ordering_5");
         check_d03(partial_order).unwrap();
     }
 
     #[test]
     fn handle_cps_typeapp_capapply_and_curried_named_supplies() {
-        let src = "\
-#[capability]
-data Cap (r: Region)
-  | MkCap
-
-data Box a
-  | MkBox a
-
-effect Ask a
-  ask: Unit -> [Ask a] a
-
-effect AskInt
-  ask-int: Unit -> [AskInt] Int
-
-effect Echo
-  echo-poly: Unit -> [Echo] (forall a. a -> a -> a)
-
-signature Eq a
-  eq: a -> a -> Bool
-
-instance Eq Int
-  eq x y = x == y
-
-use-cap: (cap: Cap r) => Int -> Int
-use-cap x = x
-
-use-cap-nullary: (cap: Cap r) => Int
-use-cap-nullary = 7
-
-higher: Int -> (forall a. a -> a -> a)
-higher _ = \\x _ -> x
-
-curried: forall {a}. Eq a => (forall b. a -> b -> a)
-curried x _ = x
-
-test-cps: (cap: Cap r) => Int
-test-cps =
-  handle
-    handle
-      let a = use-cap @{ cap = ask () } 1
-      in let b = use-cap-nullary @{ cap = ask () }
-      in let c = (higher (ask-int ())) @Int 10 20
-      in let d = (higher (ask-int ())) @Int 30 40
-      in let e = case (MkBox @Int (ask-int ())) of
-                   MkBox n -> n
-      in let f = curried @{ b = Bool } 5 True
-      in a + b + c + d + e + f
-    with Ask (Cap r)
-      return x -> x
-      ask _ resume k -> k cap
-  with AskInt
-    return x -> x
-    ask-int _ resume k -> k 100
-
-test-echo: Int
-test-echo =
-  handle
-    handle
-      (echo-poly ()) @Int (ask-int ()) 20
-    with AskInt
-      return x -> x
-      ask-int _ resume k -> k 42
-  with Echo
-    return x -> x
-    echo-poly _ resume k -> k (\\x _ -> x)
-
-main: Int
-main = test-echo
-";
+        let src = crate::cinch_corpus::source("src_check_decls", "handle_cps_typeapp_capapply_and_curried_named_supplies");
         let (prog, _) = check_d03(src).unwrap();
         assert!(prog.fns.iter().any(|f| f.id.0 == "Main.test-cps"));
         assert!(prog.fns.iter().any(|f| f.id.0 == "Main.test-echo"));
 
         // Linear `%1` captured across `(higher (ask ())) @Int` inside an aborting handler must be rejected
-        let linear_abort = "\
-data Lin
-  | MkLin Int
-
-effect Ask a
-  ask: Unit -> [Ask a] a
-
-higher: Int -> (forall a. a -> a)
-higher _ = \\x -> x
-
-consume: Lin %1 -> Int
-consume l = case l of
-  MkLin n -> n
-
-bad: Int
-bad =
-  let l: Lin %1 = MkLin 1
-  in handle
-    let f = (higher (ask ())) @Int
-    in consume l + f 2
-  with Ask Int
-    return x -> x
-    ask _ -> 0
-
-main: Int
-main = bad
-";
+        let linear_abort = crate::cinch_corpus::source("src_check_decls", "handle_cps_typeapp_capapply_and_curried_named_supplies_2");
         assert!(
             check_d03(linear_abort).is_err(),
             "aborting handler capturing %1 linear binding across CPS TypeApp must error"
         );
 
         // Curried `@{ bogus = Int }` must still fail with unknown parameter diagnostic
-        let bad_curried = "\
-signature Eq a
-  eq: a -> a -> Bool
-instance Eq Int
-  eq x y = x == y
-curried: forall {a}. Eq a => (forall b. a -> b -> a)
-curried x _ = x
-main: Int
-main = curried @{ bogus = Int } 1 2
-";
+        let bad_curried = crate::cinch_corpus::source("src_check_decls", "handle_cps_typeapp_capapply_and_curried_named_supplies_3");
         let err = check_d03(bad_curried).unwrap_err().message;
         assert!(err.contains("bogus") && err.contains("no type"), "{err}");
     }
 
     #[test]
     fn cross_module_explicit_type_and_cap_apps_and_modparam_colons() {
-        let lib_src = "\
-export Cap, MkCap, poly, cap-fn
-#[capability]
-data Cap (r: Region)
-  | MkCap
-
-poly: forall {a} (b: Type). a -> b -> a
-poly x _ = x
-
-cap-fn: (r: Cap reg) => Int -> Int
-cap-fn n = n + 1
-";
-        let mod_src = "\
-module (n: Int)
-export f
-f: Int
-f = n
-";
-        let main_src = "\
-import lib (Cap, MkCap, poly, cap-fn)
-import mod (5) as m5
-
-run: (c: Cap r) => Int
-run = poly @Bool 42 True + cap-fn @{ r = c } m5/f
-
-main: Int
-main = with (c = MkCap) in run @{ c = c }
-";
+        let lib_src = crate::cinch_corpus::source("src_check_decls", "cross_module_explicit_type_and_cap_apps_and_modparam_colons");
+        let mod_src = crate::cinch_corpus::source("src_check_decls", "cross_module_explicit_type_and_cap_apps_and_modparam_colons_2");
+        let main_src = crate::cinch_corpus::source("src_check_decls", "cross_module_explicit_type_and_cap_apps_and_modparam_colons_3");
         let (prog, ifaces) = check_d03_units(
             &[("lib", lib_src), ("mod", mod_src), ("main", main_src)],
             "main",
@@ -61218,52 +60263,8 @@ mod draft_03_m1_2c_tests {
         entry: &str,
     ) -> Result<(Program, Vec<crate::interface::Iface>)> {
         let base_fix = crate::parser::FixityTable::new();
-        let core_src = "\
-export Option, None, Some, Result, Ok, Err
-data Option a
-  | None
-  | Some a
-data Result e a
-  | Err e
-  | Ok a
-";
-        let prelude_src = "\
-import data/core (Option, None, Some, Result, Ok, Err)
-export (+), (-), (*), nat-sub, nat-zero, (==), (/=), (>), (>=), (<), (<=), (&&), (||), not, Option, None, Some, Result, Ok, Err
-infixl 6 +, -
-infixl 7 *
-infix 4 ==, /=, >, >=, <, <=
-infixr 3 &&
-infixr 2 ||
-(+): Int -> Int -> Int
-(+) x _ = x
-(-): Int -> Int -> Int
-(-) x _ = x
-nat-sub: Nat -> Nat -> Nat
-nat-sub x _ = x
-nat-zero: Nat -> Bool
-nat-zero _ = True
-(*): Int -> Int -> Int
-(*) x _ = x
-(==): Int -> Int -> Bool
-(==) _ _ = True
-(/=): Int -> Int -> Bool
-(/=) _ _ = False
-(>): Int -> Int -> Bool
-(>) _ _ = True
-(>=): Int -> Int -> Bool
-(>=) _ _ = True
-(<): Int -> Int -> Bool
-(<) _ _ = True
-(<=): Int -> Int -> Bool
-(<=) _ _ = True
-(&&): Bool -> Bool -> Bool
-(&&) _ _ = True
-(||): Bool -> Bool -> Bool
-(||) _ _ = True
-not: Bool -> Bool
-not b = if b then False else True
-";
+        let core_src = crate::cinch_corpus::source("src_check_decls", "check_d03_m12c_units");
+        let prelude_src = crate::cinch_corpus::source("src_check_decls", "check_d03_m12c_units_2");
         let core_toks = crate::layout::layout(crate::lexer::lex(core_src)?)?;
         let core_parsed = crate::parser::parse_modules_with_root(
             &core_toks,
@@ -61316,42 +60317,7 @@ not b = if b then False else True
         // First-class [E] T, bidirectional auto-thunking/forcing (no double-thunking),
         // [] a <-> a equivalence, explicit force, nullary [Eff] T defs & ops,
         // Draft 0.3 Ty::Display & analysis row-tail `..e` formatting.
-        let src = "\
-effect Get
-  get: [Get] Int
-
-read-nullary: [Get] Int
-read-nullary = get + 1
-
-pure-thunk: [] Int
-pure-thunk = 42
-
-unwrap-pure: Int
-unwrap-pure = pure-thunk
-
-wrap-thunk: Int -> [] ([] Int)
-wrap-thunk x = x
-
-forced-val: [Get] Int
-forced-val = force read-nullary
-
-compute-thunk: Unit -> [Get] Int
-compute-thunk _ =
-  let t1 = (get: [Get] Int)
-      t2 = (get: [Get] Int)
-  in t1 + force t2
-
-run-it: Int
-run-it =
-  let a = unwrap-pure + force (wrap-thunk 1)
-  in handle a + compute-thunk ()
-  with Get
-    return x -> x
-    get resume k -> k 10
-
-main: Int
-main = run-it
-";
+        let src = crate::cinch_corpus::source("src_check_decls", "effect_thunk_auto_thunking_forcing_and_nullary_ops");
         let (prog, ifaces) = check_d03_m12c(src).unwrap();
         assert!(prog.fns.iter().any(|f| f.id.0 == "Main.read-nullary"));
         let iface = ifaces.iter().find(|i| i.module == "Main").unwrap();
@@ -61389,220 +60355,73 @@ main = run-it
 
     #[test]
     fn evidence_carrying_io_and_retired_io_newio() {
-        let ok_src = "\
-write-it: Runtime r => Int -> [IO r] Int
-write-it x = x + 1
-
-fs-net-clock: Runtime r => Int -> [Fs r, Net r, Clock r] Int
-fs-net-clock x = x
-
-main: [IO r] Int
-main = write-it 41
-";
+        let ok_src = crate::cinch_corpus::source("src_check_decls", "evidence_carrying_io_and_retired_io_newio");
         let (prog, _) = check_d03_m12c(ok_src).unwrap();
         assert!(prog.fns.iter().any(|f| f.id.0 == "Main.main"));
 
         // Retired `Io r` class must be rejected outright.
-        let bad_io_class = "\
-bad: forall r. Io r => Int -> [IO r] Int
-bad x = x
-main: Int
-main = 0
-";
+        let bad_io_class = crate::cinch_corpus::source("src_check_decls", "evidence_carrying_io_and_retired_io_newio_2");
         assert!(check_d03_m12c(bad_io_class).is_err(), "retired `Io r` must error");
 
         // Retired `newIO` builtin must be rejected outright.
-        let bad_new_io = "\
-bad: Int
-bad = let _ = newIO () in 0
-main: Int
-main = bad
-";
+        let bad_new_io = crate::cinch_corpus::source("src_check_decls", "evidence_carrying_io_and_retired_io_newio_3");
         assert!(check_d03_m12c(bad_new_io).is_err(), "retired `newIO` must error");
     }
 
     #[test]
     fn compiler_checked_row_properties_direct_concurrent_parsafe() {
-        let ok_src = "\
-#[direct]
-effect Log
-  log: Int -> [Log] Unit
-
-#[direct]
-effect Ask a
-  ask: Unit -> [Ask a] a
-
-use-direct: forall e. Direct e => (Unit -> [..e] Int) -> [..e] Int
-use-direct f = f ()
-
-use-conc: forall e. Concurrent e => (Unit -> [..e] Int) -> [..e] Int
-use-conc f = f ()
-
-use-parsafe: forall e. ParSafe e => (Unit -> [..e] Int) -> [..e] Int
-use-parsafe f = f ()
-
-lift-direct: forall e. Direct e => (Unit -> [Log, ..e] Int) -> [Log, ..e] Int
-lift-direct f = use-direct @[Log, ..e] f
-
-conc-implies-direct: forall e. Concurrent e => (Unit -> [..e] Int) -> [..e] Int
-conc-implies-direct f = use-direct @e f
-
-parsafe-implies-conc: forall e. ParSafe e => (Unit -> [..e] Int) -> [..e] Int
-parsafe-implies-conc f = use-conc @e f
-
-run-parsafe-ask: Unit -> [Ask Int] Int
-run-parsafe-ask _ = use-parsafe @[Ask Int] (\\_ -> ask @Int ())
-
-run-conc-io: Unit -> [IO r] Int
-run-conc-io _ = use-conc @[IO r] (\\_ -> 1)
-
-main: [IO r] Int
-main =
-  let a = run-conc-io ()
-      b = handle run-parsafe-ask () with Ask Int
-        return x -> x
-        ask _ resume k -> k 5
-  in a + b
-";
+        let ok_src = crate::cinch_corpus::source("src_check_decls", "compiler_checked_row_properties_direct_concurrent_parsafe");
         check_d03_m12c(ok_src).unwrap();
 
         // Aborting effect `Throw` fails `Direct`.
-        let bad_direct_throw = "\
-effect Throw a
-  throw: forall b. a -> [Throw a] b
-
-need-direct: forall {e}. Direct e => (Unit -> [..e] Int) -> [..e] Int
-need-direct f = f ()
-
-bad: [Throw Int] Int
-bad = need-direct @[Throw Int] (\\_ -> throw 1)
-
-main: Int
-main = 0
-";
+        let bad_direct_throw = crate::cinch_corpus::source("src_check_decls", "compiler_checked_row_properties_direct_concurrent_parsafe_2");
         assert!(check_d03_m12c(bad_direct_throw).is_err(), "`Throw` must fail `Direct`");
 
         // `State` fails `Concurrent`.
-        let bad_conc_state = "\
-effect State s
-  get: Unit -> [State s] s
-
-need-conc: forall {e}. Concurrent e => (Unit -> [..e] Int) -> [..e] Int
-need-conc f = f ()
-
-bad: [State Int] Int
-bad = need-conc @[State Int] (\\_ -> get ())
-
-main: Int
-main = 0
-";
+        let bad_conc_state = crate::cinch_corpus::source("src_check_decls", "compiler_checked_row_properties_direct_concurrent_parsafe_3");
         assert!(check_d03_m12c(bad_conc_state).is_err(), "`State` must fail `Concurrent`");
 
         // `IO` fails `ParSafe` (directly and through `par-both`).
-        let bad_parsafe_io = "\
-need-ps: forall {e}. ParSafe e => (Unit -> [..e] Int) -> [..e] Int
-need-ps f = f ()
-
-bad: [IO r] Int
-bad = need-ps @[IO r] (\\_ -> 1)
-
-main: Int
-main = 0
-";
+        let bad_parsafe_io = crate::cinch_corpus::source("src_check_decls", "compiler_checked_row_properties_direct_concurrent_parsafe_4");
         assert!(check_d03_m12c(bad_parsafe_io).is_err(), "`IO` must fail `ParSafe`");
 
         // `spawn` rejects `Throw` via `Concurrent`, and `par-both` rejects `IO` via `ParSafe`.
-        let bad_spawn = "\
-effect Throw a
-  throw: forall b. a -> [Throw a] b
-
-bad: Runtime r => Unit -> [Async r, Cancel r, Throw Int] Result Int (Int, Int)
-bad _ = with-scope $ \\scope ->
-  let t = spawn scope (\\() -> throw 1)
-  in joinAllOrCancel scope t
-
-main: Int
-main = 0
-";
+        let bad_spawn = crate::cinch_corpus::source("src_check_decls", "compiler_checked_row_properties_direct_concurrent_parsafe_5");
         assert!(check_d03_m12c(bad_spawn).is_err(), "`spawn` must reject non-`Concurrent` task");
     }
 
     #[test]
     fn host_boundaries_foreign_export_and_diagnostics() {
         // `main: Int`
-        check_d03_m12c("main: Int\nmain = 42\n").unwrap();
+        check_d03_m12c(crate::cinch_corpus::source("src_check_decls", "host_boundaries_foreign_export_and_diagnostics")).unwrap();
 
         // `main: [IO r] Int` with region-bound work
-        let main_io = "\
-helper: Runtime r => Int -> [IO r] Int
-helper n = n + 1
-
-main: [IO r] Int
-main = helper 41
-";
+        let main_io = crate::cinch_corpus::source("src_check_decls", "host_boundaries_foreign_export_and_diagnostics_2");
         check_d03_m12c(main_io).unwrap();
 
         // Unhandled user effect escaping `main` must error.
-        let bad_main_eff = "\
-effect Ask a
-  ask: Unit -> [Ask a] a
-
-main: [Ask Int] Int
-main = ask @Int ()
-";
+        let bad_main_eff = crate::cinch_corpus::source("src_check_decls", "host_boundaries_foreign_export_and_diagnostics_3");
         assert!(check_d03_m12c(bad_main_eff).is_err(), "unhandled `Ask` must not escape `main`");
 
         // `foreign export ccall` allows `Direct` `[IO r]` and rejects non-`Direct` `Throw`.
-        let ok_export = "\
-exp-io: I64 -> [IO r] I64
-exp-io x = x
-foreign export ccall \"exp_io\" exp-io: I64 -> [IO r] I64
-main: Int
-main = 0
-";
+        let ok_export = crate::cinch_corpus::source("src_check_decls", "host_boundaries_foreign_export_and_diagnostics_4");
         check_d03_m12c(ok_export).unwrap();
 
-        let bad_export = "\
-effect Throw a
-  throw: forall b. a -> [Throw a] b
-exp-throw: I64 -> [Throw Int] I64
-exp-throw x = throw 1
-foreign export ccall \"exp_throw\" exp-throw: I64 -> [Throw Int] I64
-main: Int
-main = 0
-";
+        let bad_export = crate::cinch_corpus::source("src_check_decls", "host_boundaries_foreign_export_and_diagnostics_5");
         let err = check_d03_m12c(bad_export).unwrap_err().message;
         assert!(err.contains("Direct") || err.contains("foreign export"), "{err}");
     }
 
     #[test]
     fn retired_diverge_and_result_sequencing() {
-        let bad_div = "\
-bad: [Diverge] Int
-bad = 1
-main: Int
-main = 0
-";
+        let bad_div = crate::cinch_corpus::source("src_check_decls", "retired_diverge_and_result_sequencing");
         assert!(check_d03_m12c(bad_div).is_err(), "retired `Diverge` effect label must error");
 
-        let bad_rs = "\
-bad: ResultSequencing => Int -> Int
-bad x = x
-main: Int
-main = 0
-";
+        let bad_rs = crate::cinch_corpus::source("src_check_decls", "retired_diverge_and_result_sequencing_2");
         assert!(check_d03_m12c(bad_rs).is_err(), "retired `ResultSequencing` class must error");
 
         // Ensure Result sequencing functions never leak `ResultSequencing` into inferred/checked schemes.
-        let src_q = "\
-export step
-step: Int -> Result Int Int
-step n = case Ok n of
-  Err e -> Err e
-  Ok a -> Ok (a + 1)
-main: Int
-main = 0
-";
+        let src_q = crate::cinch_corpus::source("src_check_decls", "retired_diverge_and_result_sequencing_3");
         let (_, ifaces) = check_d03_m12c(src_q).unwrap();
         let iface = ifaces.iter().find(|i| i.module == "Main").unwrap();
         let step = iface.exports.values.iter().find(|v| v.name == "step").unwrap();
@@ -61612,49 +60431,11 @@ main = 0
     #[test]
     fn default_total_and_decreases_verification() {
         // Valid structural/SCT recursion, valid single `#[decreases]`, and valid lexicographic `#[decreases(m, n)]`.
-        let ok_src = "\
-data List a
-  | Nil
-  | Cons a (List a)
-
-len: List a -> Int
-len xs = case xs of
-  Nil -> 0
-  Cons _ rest -> 1 + len rest
-
-data N
-  | Z
-  | S N
-
-#[decreases(n)]
-countdown-n: N -> N
-countdown-n n = case n of
-  Z -> Z
-  S k -> countdown-n k
-
-#[decreases(m, n)]
-ack: Int -> Int -> Int
-ack m n =
-  if m <= 0 then n + 1
-  else if n <= 0 then ack (m - 1) 1
-  else ack m (n - 1)
-
-#[decreases(x)]
-int-countdown: Int -> Int
-int-countdown x = if x <= 0 then 0 else int-countdown (x - 1)
-
-main: Int
-main = len Nil
-";
+        let ok_src = crate::cinch_corpus::source("src_check_decls", "default_total_and_decreases_verification");
         check_d03_m12c(ok_src).unwrap();
 
         // Unannotated self-recursive loop must fail under default-total!
-        let bad_self = "\
-loop-fn: Int -> Int
-loop-fn x = loop-fn x
-main: Int
-main = 0
-";
+        let bad_self = crate::cinch_corpus::source("src_check_decls", "default_total_and_decreases_verification_2");
         let err_self = check_d03_m12c(bad_self).unwrap_err().message;
         assert!(
             err_self.contains("terminating") || err_self.contains("decreases") || err_self.contains("diverges"),
@@ -61662,34 +60443,15 @@ main = 0
         );
 
         // Unannotated mutual recursion must fail under default-total!
-        let bad_mutual = "\
-even-f: Int -> Bool
-even-f n = odd-f n
-odd-f: Int -> Bool
-odd-f n = even-f n
-main: Int
-main = 0
-";
+        let bad_mutual = crate::cinch_corpus::source("src_check_decls", "default_total_and_decreases_verification_3");
         assert!(check_d03_m12c(bad_mutual).is_err(), "unannotated mutual recursion must fail");
 
         // Non-decreasing `#[decreases(n)]` must fail!
-        let bad_nondec = "\
-#[decreases(n)]
-stuck: Nat -> Nat
-stuck n = if n == 0 then 0 else stuck n
-main: Int
-main = 0
-";
+        let bad_nondec = crate::cinch_corpus::source("src_check_decls", "default_total_and_decreases_verification_4");
         assert!(check_d03_m12c(bad_nondec).is_err(), "non-decreasing measure must fail");
 
         // Unbounded negative `#[decreases(x)]` on `Int` without `x >= 0` must fail!
-        let bad_neg = "\
-#[decreases(x)]
-neg-down: Int -> Int
-neg-down x = neg-down (x - 1)
-main: Int
-main = 0
-";
+        let bad_neg = crate::cinch_corpus::source("src_check_decls", "default_total_and_decreases_verification_5");
         assert!(check_d03_m12c(bad_neg).is_err(), "unbounded Int measure without >= 0 must fail");
     }
 
@@ -61697,18 +60459,7 @@ main = 0
     fn non_viral_diverges_and_opacity() {
         // `#[diverges]` on Nonempty return type; caller does NOT need `#[diverges]`!
         // Interface records `"diverges"` in `assertions` at SCHEMA_VERSION == 10.
-        let ok_src = "\
-export spin, caller
-#[diverges]
-spin: Nat -> Int
-spin n = spin n
-
-caller: Nat -> Int
-caller n = spin n + 1
-
-main: Int
-main = 0
-";
+        let ok_src = crate::cinch_corpus::source("src_check_decls", "non_viral_diverges_and_opacity");
         let (_, ifaces) = check_d03_m12c(ok_src).unwrap();
         let iface = ifaces.iter().find(|i| i.module == "Main").unwrap();
         assert!(
@@ -61718,44 +60469,19 @@ main = 0
         );
 
         // `#[diverges]` on uninhabited `Empty` return type must be rejected!
-        let bad_empty = "\
-data Empty
-#[diverges]
-spin-empty: Nat -> Empty
-spin-empty n = spin-empty n
-main: Int
-main = 0
-";
+        let bad_empty = crate::cinch_corpus::source("src_check_decls", "non_viral_diverges_and_opacity_2");
         let err_empty = check_d03_m12c(bad_empty).unwrap_err().message;
         assert!(err_empty.contains("Nonempty") || err_empty.contains("uninhabited"), "{err_empty}");
 
         // `#[diverges]` cannot be referenced inside `proof` / `spec` or type index.
-        let bad_in_spec = "\
-#[diverges]
-spin: Nat -> Nat
-spin n = spin n
-
-spec bad-spec: Nat
-bad-spec = spin 0
-
-main: Int
-main = 0
-";
+        let bad_in_spec = crate::cinch_corpus::source("src_check_decls", "non_viral_diverges_and_opacity_3");
         assert!(check_d03_m12c(bad_in_spec).is_err(), "`#[diverges]` must be opaque to `spec`/`proof`");
     }
 
     #[test]
     fn cancel_checkpoints_blocking_and_jpl_profile() {
         // Cancellable scope requires `Cancel r` checkpoint on `#[diverges]` calls.
-        let ok_cancel = "\
-export spin-cancel
-#[diverges]
-spin-cancel: Runtime r => Nat -> [Cancel r] Int
-spin-cancel n = if poll-cancel () then 0 else spin-cancel n
-
-main: [IO r] Int
-main = with-background (let _ = spin-cancel 10 in ()) 42
-";
+        let ok_cancel = crate::cinch_corpus::source("src_check_decls", "cancel_checkpoints_blocking_and_jpl_profile");
         let (_, ifaces) = check_d03_m12c(ok_cancel).unwrap();
         let iface = ifaces.iter().find(|i| i.module == "Main").unwrap();
         assert!(
@@ -61766,65 +60492,20 @@ main = with-background (let _ = spin-cancel 10 in ()) 42
             iface.assertions
         );
 
-        let bad_uncancelled_timeout = "\
-#[diverges]
-spin: Nat -> Int
-spin n = spin n
-
-main: [IO r] Int
-main = case timeout 100 (spin 1) of
-  None -> 0
-  Some x -> x
-";
+        let bad_uncancelled_timeout = crate::cinch_corpus::source("src_check_decls", "cancel_checkpoints_blocking_and_jpl_profile_2");
         let err_cancel = check_d03_m12c(bad_uncancelled_timeout).unwrap_err().message;
         assert!(err_cancel.contains("Cancel"), "{err_cancel}");
 
         // Dischargeable `[Blocking]`: `run-blocking`, `run-blocking-with-cancel`, `run-blocking-or-abandon`.
-        let ok_blocking = "\
-raw-block: Int -> [Blocking] Int
-raw-block x = x + 1
-
-ok-outside: Runtime r => [Async r] Int
-ok-outside = run-blocking (raw-block 1)
-
-ok-with-cancel: Runtime r => [IO r, Async r, Cancel r] Int
-ok-with-cancel = case timeout 50 (run-blocking-with-cancel () (raw-block 3)) of
-  None -> 0
-  Some x -> x
-
-ok-abandon: Runtime r => [IO r, Async r, Cancel r] Int
-ok-abandon = case timeout 50 (run-blocking-or-abandon (raw-block 4)) of
-  None -> 0
-  Some (Some x) -> x
-  Some None -> 0
-
-main: [IO r] Int
-main = force ok-outside + force ok-with-cancel + force ok-abandon
-";
+        let ok_blocking = crate::cinch_corpus::source("src_check_decls", "cancel_checkpoints_blocking_and_jpl_profile_3");
         check_d03_m12c(ok_blocking).unwrap();
 
         // Raw `[Blocking]` inside `timeout` must be rejected.
-        let bad_raw_blocking = "\
-raw-block: Int -> [Blocking] Int
-raw-block x = x
-
-main: [IO r] Int
-main = case timeout 50 (raw-block 1) of
-  None -> 0
-  Some x -> x
-";
+        let bad_raw_blocking = crate::cinch_corpus::source("src_check_decls", "cancel_checkpoints_blocking_and_jpl_profile_4");
         assert!(check_d03_m12c(bad_raw_blocking).is_err(), "raw `[Blocking]` inside `timeout` must error");
 
         // `run-blocking` (non-cancellable) inside `timeout` must be rejected.
-        let bad_run_blocking_in_timeout = "\
-raw-block: Int -> [Blocking] Int
-raw-block x = x
-
-main: [IO r] Int
-main = case timeout 50 (run-blocking (raw-block 1)) of
-  None -> 0
-  Some x -> x
-";
+        let bad_run_blocking_in_timeout = crate::cinch_corpus::source("src_check_decls", "cancel_checkpoints_blocking_and_jpl_profile_5");
         assert!(
             check_d03_m12c(bad_run_blocking_in_timeout).is_err(),
             "`run-blocking` inside `timeout` must error"
@@ -61832,200 +60513,76 @@ main = case timeout 50 (run-blocking (raw-block 1)) of
 
         // `#![profile "jpl"]` checks: forbids plain `#[diverges]`, allows JPL Rule 2 exemption,
         // forbids raw `[Blocking]` and `run-blocking-or-abandon`, allows `run-blocking-with-cancel`.
-        let jpl_bad_div = "\
-#![profile \"jpl\"]
-export spin
-#[diverges]
-spin: Nat -> Int
-spin n =
-  let _ = decide (n > 0)
-  in let _ = decide (n < 100)
-  in spin n
-";
+        let jpl_bad_div = crate::cinch_corpus::source("src_check_decls", "cancel_checkpoints_blocking_and_jpl_profile_6");
         let err_jpl_div = check_d03_m12c(jpl_bad_div).unwrap_err().message;
         assert!(err_jpl_div.contains("jpl") && err_jpl_div.contains("diverges"), "{err_jpl_div}");
 
-        let jpl_bad_abandon = "\
-#![profile \"jpl\"]
-export main
-raw-block: Int -> [Blocking] Int
-raw-block x = x
-
-main: [IO r] Int
-main = case run-blocking-or-abandon (raw-block 1) of
-  None -> 0
-  Some x ->
-    let _ = decide (x > 0)
-    in let _ = decide (x < 100)
-    in x
-";
+        let jpl_bad_abandon = crate::cinch_corpus::source("src_check_decls", "cancel_checkpoints_blocking_and_jpl_profile_7");
         let err_jpl_abandon = check_d03_m12c(jpl_bad_abandon).unwrap_err().message;
         assert!(err_jpl_abandon.contains("jpl") && err_jpl_abandon.contains("run-blocking-or-abandon"), "{err_jpl_abandon}");
 
-        let jpl_ok = "\
-#![profile \"jpl\"]
-export main
-#[diverges]
-#[recursion \"tail\"]
-#[stack \"constant\"]
-tick-loop: Runtime r => Nat -> [Cancel r] Int
-tick-loop n = if poll-cancel () then 0 else tick-loop n
-
-raw-block: Int -> [Blocking] Int
-raw-block x = x
-
-main: [IO r] Int
-main =
-  let a = with-background (let _ = tick-loop 10 in ()) 1
-  in let b = run-blocking-with-cancel () (raw-block 2)
-  in let _ = decide (b > 0)
-  in let _ = decide (b < 100)
-  in a + b
-";
+        let jpl_ok = crate::cinch_corpus::source("src_check_decls", "cancel_checkpoints_blocking_and_jpl_profile_8");
         check_d03_m12c(jpl_ok).unwrap();
     }
 
     #[test]
     fn direct_requires_attr_and_tail_resumptive_handlers() {
         // Custom effect without `#[direct]` is NOT admitted by `Direct` / `Concurrent` / `ParSafe`.
-        let unmarked = "\
-effect Bail
-  bail: Unit -> [Bail] Int
-
-need-direct: forall e. Direct e => (Unit -> [..e] Int) -> [..e] Int
-need-direct f = f ()
-
-bad: [Bail] Int
-bad = need-direct @[Bail] (\\_ -> bail ())
-";
+        let unmarked = crate::cinch_corpus::source("src_check_decls", "direct_requires_attr_and_tail_resumptive_handlers");
         let err = check_d03_m12c(unmarked).unwrap_err().message;
         assert!(err.contains("Direct") || err.contains("direct"), "{err}");
 
         // `#[direct]` effect with a non-tail-resumptive handler (dropping `resume` or wrapping `resume` call) is rejected.
-        let aborting_handler = "\
-#[direct]
-effect Bail
-  bail: Unit -> [Bail] Int
-
-do-bail: Unit -> [Bail] Int
-do-bail _ = bail ()
-
-bad: Int
-bad = handle do-bail () with Bail
-  return x -> x
-  bail _ -> 0
-";
+        let aborting_handler = crate::cinch_corpus::source("src_check_decls", "direct_requires_attr_and_tail_resumptive_handlers_2");
         let err_abort = check_d03_m12c(aborting_handler).unwrap_err().message;
         assert!(err_abort.contains("direct") || err_abort.contains("tail-resumptive"), "{err_abort}");
 
-        let non_tail_handler = "\
-#[direct]
-effect Bail
-  bail: Unit -> [Bail] Int
-
-do-bail: Unit -> [Bail] Int
-do-bail _ = bail ()
-
-bad: Int
-bad = handle do-bail () with Bail
-  return x -> x
-  bail _ resume k -> (k 1) + 1
-";
+        let non_tail_handler = crate::cinch_corpus::source("src_check_decls", "direct_requires_attr_and_tail_resumptive_handlers_3");
         let err_nontail = check_d03_m12c(non_tail_handler).unwrap_err().message;
         assert!(err_nontail.contains("direct") || err_nontail.contains("tail-resumptive"), "{err_nontail}");
     }
 
     #[test]
     fn auto_thunking_app_ann_and_linear_rollback() {
-        let src = "\
-data Box a
-  | MkBox a
-
-consume-box: Box Int %1 -> Int
-consume-box b = case b of
-  MkBox n -> n
-
-compute: Int -> [Cancel r] Int
-compute x = if poll-cancel () then 0 else x + 1
-
-id-int: Int -> Int
-id-int x = x
-
-linear-and-app: Runtime r => Box Int %1 -> Int -> [IO r, Async r, Cancel r] Int
-linear-and-app b x =
-  let a = case timeout 50 (compute x) of
-        None -> 0
-        Some v -> v
-      c = case timeout 50 ((compute x): [Cancel r] Int) of
-        None -> 0
-        Some v -> v
-      d = id-int (consume-box b)
-  in a + c + d
-
-main: [IO r] Int
-main = linear-and-app (MkBox 5) 10
-";
+        let src = crate::cinch_corpus::source("src_check_decls", "auto_thunking_app_ann_and_linear_rollback");
         check_d03_m12c(src).unwrap();
 
         // Linear `%1` must not be dropped or double-used after failed speculative `App`/thunk fallback.
-        let bad_double_use = "\
-data Box a
-  | MkBox a
-
-consume-box: Box Int %1 -> Int
-consume-box b = case b of
-  MkBox n -> n
-
-take-int: Int -> Int
-take-int x = x
-
-bad: Box Int %1 -> Int
-bad b = take-int (consume-box b) + consume-box b
-";
+        let bad_double_use = crate::cinch_corpus::source("src_check_decls", "auto_thunking_app_ann_and_linear_rollback_2");
         assert!(check_d03_m12c(bad_double_use).is_err(), "linear `%1` double use after fallback must fail");
     }
 
     #[test]
     fn diverges_transitive_opacity_forward_decl_and_iface_assertions() {
         // Wrapper around uncancellable `#[diverges]` is opaque to `spec`, `refined`, `Vec` index, `timeout`, and JPL.
-        let base_defs = "\
-export spin, wrap, Vec, VNil
-data Vec (n: Nat) a
-  | VNil: Vec 0 a
-
-#[diverges]
-spin: Nat -> Nat
-spin n = spin n
-
-wrap: Nat -> Nat
-wrap n = spin n
-";
-        let in_spec = format!("{base_defs}\nspec bad-s: Nat\nbad-s = wrap 0\nmain: Int\nmain = 0\n");
+        let base_defs = crate::cinch_corpus::source("src_check_decls", "diverges_transitive_opacity_forward_decl_and_iface_assertions");
+        let in_spec = crate::cinch_corpus::fill(
+            crate::cinch_corpus::source("src_check_decls", "diverges_transitive_opacity_forward_decl_and_iface_assertions_2"),
+            &[("base_defs", base_defs)],
+        );
         assert!(check_d03_m12c(&in_spec).is_err(), "unmarked wrapper over `#[diverges]` must be opaque to `spec`");
 
-        let in_type_idx = format!("{base_defs}\nbad-idx: Vec (wrap 0) Int\nbad-idx = VNil\nmain: Int\nmain = 0\n");
+        let in_type_idx = crate::cinch_corpus::fill(
+            crate::cinch_corpus::source("src_check_decls", "diverges_transitive_opacity_forward_decl_and_iface_assertions_3"),
+            &[("base_defs", base_defs)],
+        );
         assert!(check_d03_m12c(&in_type_idx).is_err(), "wrapper over `#[diverges]` must be opaque in type index");
 
-        let in_timeout = format!("{base_defs}\nmain: [IO r] Int\nmain = case timeout 10 (wrap 0) of\n  None -> 0\n  Some _ -> 1\n");
+        let in_timeout = crate::cinch_corpus::fill(
+            crate::cinch_corpus::source("src_check_decls", "diverges_transitive_opacity_forward_decl_and_iface_assertions_4"),
+            &[("base_defs", base_defs)],
+        );
         assert!(check_d03_m12c(&in_timeout).is_err(), "wrapper over uncancellable `#[diverges]` must fail `timeout`");
 
         // Forward-declared `spec` before `#[diverges]` equation must fail post-body opacity sweep.
-        let fwd_spec = "\
-spin: Nat -> Nat
-
-spec bad-fwd: Nat
-bad-fwd = spin 0
-
-#[diverges]
-spin n = spin n
-
-main: Int
-main = 0
-";
+        let fwd_spec = crate::cinch_corpus::source("src_check_decls", "diverges_transitive_opacity_forward_decl_and_iface_assertions_2");
         assert!(check_d03_m12c(fwd_spec).is_err(), "forward `#[diverges]` must fail opacity in earlier `spec`");
 
         // `diverges=uncancellable` assertion persisted on both `spin` and `wrap` and imported via `import_iface_assertions`.
-        let exported = format!("{base_defs}\nmain: Int\nmain = 0\n");
+        let exported = crate::cinch_corpus::fill(
+            crate::cinch_corpus::source("src_check_decls", "diverges_transitive_opacity_forward_decl_and_iface_assertions_5"),
+            &[("base_defs", base_defs)],
+        );
         let (_, ifaces) = check_d03_m12c(&exported).unwrap();
         let iface = ifaces.iter().find(|i| i.module == "Main").unwrap();
         assert!(
@@ -62045,16 +60602,7 @@ main = 0
         assert!(fresh_checker.is_opaque_diverging_id("Main.wrap"));
 
         // `Share a` rejects non-shareable owned values (`Int -> Int` / `Bytes`) in `run-blocking-or-abandon`.
-        let bad_share = "\
-data NotShare
-  | MkNS (Int -> Int)
-
-raw-ns: NotShare -> [Blocking] NotShare
-raw-ns x = x
-
-bad: Runtime r => NotShare -> [Async r, Cancel r] Option NotShare
-bad x = run-blocking-or-abandon (raw-ns x)
-";
+        let bad_share = crate::cinch_corpus::source("src_check_decls", "diverges_transitive_opacity_forward_decl_and_iface_assertions_3");
         let err_share = check_d03_m12c(bad_share).unwrap_err().message;
         assert!(err_share.contains("Share"), "{err_share}");
     }
@@ -62062,54 +60610,19 @@ bad x = run-blocking-or-abandon (raw-ns x)
     #[test]
     fn decreases_mutual_scc_shadowing_and_ast_coverage() {
         // Symmetric mutual `#[decreases]` passes.
-        let sym_ok = "\
-#[decreases(n)]
-even-n: Int -> Bool
-
-#[decreases(n)]
-odd-n: Int -> Bool
-
-even-n n = if n > 0 then odd-n (n - 1) else True
-odd-n n = if n > 0 then even-n (n - 1) else False
-
-main: Int
-main = 0
-";
+        let sym_ok = crate::cinch_corpus::source("src_check_decls", "decreases_mutual_scc_shadowing_and_ast_coverage");
         check_d03_m12c(sym_ok).unwrap();
 
         // Mixed mutual SCC (`even-n` has `#[decreases]`, `odd-n` does not) is rejected.
-        let mixed_bad = "\
-#[decreases(n)]
-even-n: Int -> Bool
-even-n n = if n > 0 then odd-n (n - 1) else True
-
-odd-n: Int -> Bool
-odd-n n = even-n n
-
-main: Int
-main = 0
-";
+        let mixed_bad = crate::cinch_corpus::source("src_check_decls", "decreases_mutual_scc_shadowing_and_ast_coverage_2");
         assert!(check_d03_m12c(mixed_bad).is_err(), "mixed `#[decreases]` mutual SCC must fail");
 
         // Shadowing `let n = 0` must not reuse outer `n` hypotheses.
-        let shadow_bad = "\
-#[decreases(n)]
-loop-shadow: Nat -> Int
-loop-shadow n =
-  let n = 100
-  in loop-shadow n
-";
+        let shadow_bad = crate::cinch_corpus::source("src_check_decls", "decreases_mutual_scc_shadowing_and_ast_coverage_3");
         assert!(check_d03_m12c(shadow_bad).is_err(), "shadowed `n` must not pass `#[decreases(n)]`");
 
         // Unchecked recursion hidden inside a record literal field must be caught.
-        let hidden_rec = "\
-data Wrap a
-  | MkWrap { val: a }
-
-#[decreases(n)]
-bad-rec: Nat -> Wrap Int
-bad-rec n = MkWrap { val = case bad-rec n of MkWrap { val = x } -> x }
-";
+        let hidden_rec = crate::cinch_corpus::source("src_check_decls", "decreases_mutual_scc_shadowing_and_ast_coverage_4");
         assert!(check_d03_m12c(hidden_rec).is_err(), "recursive call hidden inside record field must fail");
     }
 
@@ -62162,51 +60675,27 @@ world app {
     #[test]
     fn host_boundaries_foreign_region_test_row_and_entry_main() {
         // `foreign export ccall` mentioning region `r` is rejected.
-        let bad_export_region = "\
-exp: (Unit -> [IO r] Int) -> Int
-exp _ = 0
-
-foreign export ccall \"bad_exp\" exp: (Unit -> [IO r] Int) -> Int
-
-main: Int
-main = 0
-";
+        let bad_export_region = crate::cinch_corpus::source("src_check_decls", "host_boundaries_foreign_region_test_row_and_entry_main");
         let err_reg = check_d03_m12c(bad_export_region).unwrap_err().message;
         assert!(err_reg.contains("region"), "{err_reg}");
 
         // `#[test]` with non-host effect `[Throw Int]` or open row tail is rejected.
-        let bad_test_row = "\
-effect Throw a
-  throw: a -> [Throw a] Int
-
-#[test]
-my-bad-test: [Throw Int] Int
-my-bad-test = throw 1
-
-main: Int
-main = 0
-";
+        let bad_test_row = crate::cinch_corpus::source("src_check_decls", "host_boundaries_foreign_region_test_row_and_entry_main_2");
         let err_test = check_d03_m12c(bad_test_row).unwrap_err().message;
         assert!(err_test.contains("test") || err_test.contains("non-host"), "{err_test}");
 
         // Non-entry module `Helper.main: [IO r] Int` does NOT receive host `Runtime r`.
         let non_entry_main = check_d03_m12c_units(
             &[
-                ("Helper", "export main\nuse-rt: Runtime r => [IO r] Int\nuse-rt = 1\nmain: [IO r] Int\nmain = force use-rt\n"),
-                ("Main", "import Helper\nmain: Int\nmain = 0\n"),
+                ("Helper", crate::cinch_corpus::source("src_check_decls", "host_boundaries_foreign_region_test_row_and_entry_main_3")),
+                ("Main", crate::cinch_corpus::source("src_check_decls", "host_boundaries_foreign_region_test_row_and_entry_main_4")),
             ],
             "Main",
         );
         assert!(non_entry_main.is_err(), "non-entry `Helper.main` must not receive implicit host `Runtime r`");
 
         // `Main.main: [IO r] Int` does NOT silently receive `[Blocking]` without `run-blocking`.
-        let bad_main_blocking = "\
-raw-block: Int -> [Blocking] Int
-raw-block x = x
-
-main: [IO r] Int
-main = raw-block 1
-";
+        let bad_main_blocking = crate::cinch_corpus::source("src_check_decls", "host_boundaries_foreign_region_test_row_and_entry_main_5");
         assert!(
             check_d03_m12c(bad_main_blocking).is_err(),
             "`main: [IO r] Int` must not silently widen `[Blocking]`"
@@ -62217,15 +60706,7 @@ main = raw-block 1
     fn speculate_check_thunk_var_and_app_no_double_thunk() {
         // 1. `let t2 = (42: [] Int) in take-one t2` must pass through without `%aff` error
         //    and with only ONE `PrimOp::Delay` (for `(42: [] Int)` itself), zero wrapper `Delay(\() -> Force(...))`.
-        let pure_var_src = "\
-take-one: [] Int -> Int
-take-one a = force a
-
-main: Int
-main =
-  let t2 = (42: [] Int)
-  in take-one t2
-";
+        let pure_var_src = crate::cinch_corpus::source("src_check_decls", "speculate_check_thunk_var_and_app_no_double_thunk");
         let (prog1, _) = check_d03_m12c(pure_var_src).unwrap();
         #[crate::grows_stack]
         fn count_delays(c: &crate::core::Core) -> usize {
@@ -62250,16 +60731,7 @@ main =
         assert_eq!(delays1, 1, "expected exactly 1 Delay for `(42: [] Int)`, got {delays1}");
 
         // 2. `take-one (wrap-thunk 42)` (`App` returning `[] ([] Int)` -> `[] Int`) must NOT double-thunk.
-        let app_thunk_src = "\
-wrap-thunk: Int -> [] ([] Int)
-wrap-thunk x = x
-
-take-one: [] Int -> Int
-take-one a = force a
-
-main: Int
-main = take-one (wrap-thunk 42)
-";
+        let app_thunk_src = crate::cinch_corpus::source("src_check_decls", "speculate_check_thunk_var_and_app_no_double_thunk_2");
         let (prog2, _) = check_d03_m12c(app_thunk_src).unwrap();
         let delays2: usize = prog2
             .fns
@@ -62270,25 +60742,7 @@ main = take-one (wrap-thunk 42)
         assert_eq!(delays2, 1, "expected exactly 1 Delay inside `wrap-thunk`, got {delays2}");
 
         // 3. `[Get] Int` thunk var pass-through with `%aff` default multiplicity.
-        let eff_var_src = "\
-#[direct]
-effect Get
-  get: Unit -> [Get] Int
-
-take-get: [Get] Int -> [Get] Int
-take-get a = force a
-
-id-get: [Get] Int -> [] ([Get] Int)
-id-get t2 = t2
-
-run-get: [Get] Int -> [Get] Int
-run-get t2 = take-get (id-get t2)
-
-main: Int
-main = handle (run-get (get ())) with Get
-  return x -> x
-  get _ resume k -> k 42
-";
+        let eff_var_src = crate::cinch_corpus::source("src_check_decls", "speculate_check_thunk_var_and_app_no_double_thunk_3");
         let (prog3, _) = check_d03_m12c(eff_var_src).unwrap();
         let id_get_fn = prog3
             .fns
@@ -62304,52 +60758,19 @@ main = handle (run-get (get ())) with Get
 
     #[test]
     fn diverges_proof_eq_operator_opacity_without_forall() {
-        let spin_eq_proof = "\
-#[diverges]
-spin: Int -> Int
-spin n = spin n
-
-proof bad-pf: (spin 0 == spin 0)
-bad-pf = refl
-
-main: Int
-main = 0
-";
+        let spin_eq_proof = crate::cinch_corpus::source("src_check_decls", "diverges_proof_eq_operator_opacity_without_forall");
         assert!(
             check_d03_m12c(spin_eq_proof).is_err(),
             "`proof bad-pf: (spin 0 == spin 0)` without `forall` must be rejected"
         );
 
-        let wrap_eq_proof = "\
-#[diverges]
-spin: Int -> Int
-spin n = spin n
-
-wrap: Int -> Int
-wrap n = spin n
-
-proof bad-pf2: (wrap 0 == wrap 0)
-bad-pf2 = refl
-
-main: Int
-main = 0
-";
+        let wrap_eq_proof = crate::cinch_corpus::source("src_check_decls", "diverges_proof_eq_operator_opacity_without_forall_2");
         assert!(
             check_d03_m12c(wrap_eq_proof).is_err(),
             "`proof bad-pf2: (wrap 0 == wrap 0)` without `forall` must be rejected"
         );
 
-        let spin_and_proof = "\
-#[diverges]
-spin: Int -> Int
-spin n = spin n
-
-proof bad-pf3: ((spin 0 == spin 0) && True)
-bad-pf3 = ?_
-
-main: Int
-main = 0
-";
+        let spin_and_proof = crate::cinch_corpus::source("src_check_decls", "diverges_proof_eq_operator_opacity_without_forall_3");
         assert!(
             check_d03_m12c(spin_and_proof).is_err(),
             "`proof` combining `==` and `&&` on `#[diverges]` must be rejected"
@@ -62359,96 +60780,35 @@ main = 0
     #[test]
     fn decreases_where_clauses_shadowing_and_map() {
         // Non-decreasing `where` helper calling `f n` must fail.
-        let bad_where = "\
-#[decreases(n)]
-f: Nat -> Int
-f n = if nat-zero n then 0 else g 1
-  where
-    g: Int -> Int
-    g k = f n
-
-main: Int
-main = 0
-";
+        let bad_where = crate::cinch_corpus::source("src_check_decls", "decreases_where_clauses_shadowing_and_map");
         assert!(
             check_d03_m12c(bad_where).is_err(),
             "`#[decreases(n)]` must inspect `eq.locals` (`where`) and reject `g k = f n`"
         );
 
         // Shadowing `let n = 100` + `f (n - 1)` must fail (inner `n` cannot prove `n - 1 < outer n`).
-        let bad_shadow_dec = "\
-#[decreases(n)]
-loop-shadow2: Nat -> Int
-loop-shadow2 n =
-  let n = 100
-  in loop-shadow2 (n - 1)
-
-main: Int
-main = 0
-";
+        let bad_shadow_dec = crate::cinch_corpus::source("src_check_decls", "decreases_where_clauses_shadowing_and_map_2");
         assert!(
             check_d03_m12c(bad_shadow_dec).is_err(),
             "shadowed `let n = 100` must not prove `n - 1 < outer n`"
         );
 
         // `where` helper shadowing `n` (`g n = if n > 0 then f (n - 1) else 0`) must fail.
-        let bad_where_shadow = "\
-#[decreases(n)]
-loop-where-shadow: Nat -> Int
-loop-where-shadow n = g 100
-  where
-    g: Nat -> Int
-    g n = if n > 0 then loop-where-shadow (n - 1) else 0
-
-main: Int
-main = 0
-";
+        let bad_where_shadow = crate::cinch_corpus::source("src_check_decls", "decreases_where_clauses_shadowing_and_map_3");
         assert!(
             check_d03_m12c(bad_where_shadow).is_err(),
             "`where` helper shadowing `n` must not prove decrease of outer `n`"
         );
 
         // Valid decreasing `where` helper (`g k = if n > 0 then f (n - 1) else 0`) passes.
-        let ok_where = "\
-#[decreases(n)]
-f: Int -> Int
-f n = if n <= 0 then 0 else g 1
-  where
-    g: Int -> Int
-    g k = if n > 0 then f (n - 1) else 0
-
-main: Int
-main = f 5
-";
+        let ok_where = crate::cinch_corpus::source("src_check_decls", "decreases_where_clauses_shadowing_and_map_4");
         check_d03_m12c(ok_where).unwrap();
 
         // `Term::Map` under `#[decreases(n)]`: non-decreasing recursive call inside map entry must fail.
         let base_fix = crate::parser::FixityTable::new();
-        let core_src = "\
-export List, Nil, Cons
-data List a
-  | Nil
-  | Cons a (List a)
-";
-        let prelude_src = "\
-import data/core (List, Nil, Cons)
-export List, Nil, Cons, from-map
-from-map: forall k v. List (k, v) -> List (k, v)
-from-map xs = xs
-";
-        let map_main_src = "\
-#[decreases(n)]
-bad-map: Nat -> List (Int, Int)
-bad-map n = { 1 => match-val n }
-  where
-    match-val: Nat -> Int
-    match-val m = case bad-map m of
-      Nil -> 0
-      Cons _ _ -> 1
-
-main: Int
-main = 0
-";
+        let core_src = crate::cinch_corpus::source("src_check_decls", "decreases_where_clauses_shadowing_and_map_5");
+        let prelude_src = crate::cinch_corpus::source("src_check_decls", "decreases_where_clauses_shadowing_and_map_6");
+        let map_main_src = crate::cinch_corpus::source("src_check_decls", "decreases_where_clauses_shadowing_and_map_7");
         let core_toks = crate::layout::layout(crate::lexer::lex(core_src).unwrap()).unwrap();
         let core_parsed = crate::parser::parse_modules_with_root(&core_toks, "data/core", &base_fix, &HashMap::new()).unwrap();
         let pre_toks = crate::layout::layout(crate::lexer::lex(prelude_src).unwrap()).unwrap();
@@ -62467,65 +60827,26 @@ main = 0
 
     #[test]
     fn test_attr_pointfree_arrow_effect_validation() {
-        let bad_pf_throw = "\
-effect Throw a
-  throw: forall b. a -> [Throw a] b
-
-#[test]
-test-pf: Unit -> [Throw Int] Unit
-test-pf = \\_ -> throw 1
-
-main: Int
-main = 0
-";
+        let bad_pf_throw = crate::cinch_corpus::source("src_check_decls", "test_attr_pointfree_arrow_effect_validation");
         let err = check_d03_m12c(bad_pf_throw).unwrap_err().message;
         assert!(
             err.contains("test") || err.contains("non-host") || err.contains("Throw"),
             "{err}"
         );
 
-        let bad_pf_open = "\
-#[test]
-test-pf-open: Unit -> [IO r, ..e] Unit
-test-pf-open = \\_ -> ()
-
-main: Int
-main = 0
-";
+        let bad_pf_open = crate::cinch_corpus::source("src_check_decls", "test_attr_pointfree_arrow_effect_validation_2");
         assert!(
             check_d03_m12c(bad_pf_open).is_err(),
             "pointfree `#[test]` with open effect row must be rejected"
         );
 
-        let ok_pf_io = "\
-#[test]
-test-pf-ok: Unit -> [IO r] Unit
-test-pf-ok = \\_ -> ()
-
-main: Int
-main = 0
-";
+        let ok_pf_io = crate::cinch_corpus::source("src_check_decls", "test_attr_pointfree_arrow_effect_validation_3");
         check_d03_m12c(ok_pf_io).unwrap();
     }
 
     #[test]
     fn direct_handler_aborting_k_arg_rejected() {
-        let src = "\
-#[direct]
-effect Ask
-  ask: Unit -> [Ask] Int
-
-effect Throw a
-  throw: forall b. a -> [Throw a] b
-
-bad: [Throw Int] Int
-bad = handle ask () with Ask
-  return x -> x
-  ask _ resume k -> k (throw 1)
-
-main: Int
-main = 0
-";
+        let src = crate::cinch_corpus::source("src_check_decls", "direct_handler_aborting_k_arg_rejected");
         let err = check_d03_m12c(src).unwrap_err().message;
         assert!(
             err.contains("direct") || err.contains("tail-resumptive"),
@@ -62599,63 +60920,8 @@ mod draft_03_m1_2d_tests {
         entry: &str,
     ) -> Result<(Program, Vec<crate::interface::Iface>)> {
         let base_fix = crate::parser::FixityTable::new();
-        let core_src = "\
-export Option, None, Some, Result, Ok, Err, List, Nil, Cons, Ordering, LT, EQ, GT
-data Option a
-  | None
-  | Some a
-data Result e a
-  | Err e
-  | Ok a
-data List a
-  | Nil
-  | Cons a (List a)
-data Ordering
-  | LT
-  | EQ
-  | GT
-";
-        let prelude_src = "\
-import data/core (Option, None, Some, Result, Ok, Err, List, Nil, Cons, Ordering, LT, EQ, GT)
-export (+), (-), (*), nat-sub, nat-zero, (==), (/=), (>), (>=), (<), (<=), (&&), (||), not, map, Option, None, Some, Result, Ok, Err, List, Nil, Cons, Ordering, LT, EQ, GT
-infixl 6 +, -
-infixl 7 *
-infix 4 ==, /=, >, >=, <, <=
-infixr 3 &&
-infixr 2 ||
-(+): Int -> Int -> Int
-(+) x _ = x
-(-): Int -> Int -> Int
-(-) x _ = x
-nat-sub: Nat -> Nat -> Nat
-nat-sub x _ = x
-nat-zero: Nat -> Bool
-nat-zero _ = True
-(*): Int -> Int -> Int
-(*) x _ = x
-(==): Int -> Int -> Bool
-(==) _ _ = True
-(/=): Int -> Int -> Bool
-(/=) _ _ = False
-(>): Int -> Int -> Bool
-(>) _ _ = True
-(>=): Int -> Int -> Bool
-(>=) _ _ = True
-(<): Int -> Int -> Bool
-(<) _ _ = True
-(<=): Int -> Int -> Bool
-(<=) _ _ = True
-(&&): Bool -> Bool -> Bool
-(&&) _ _ = True
-(||): Bool -> Bool -> Bool
-(||) _ _ = True
-not: Bool -> Bool
-not b = if b then False else True
-map: (a -> b) -> List a -> List b
-map f xs = case xs of
-  Nil -> Nil
-  Cons h t -> Cons (f h) (map f t)
-";
+        let core_src = crate::cinch_corpus::source("src_check_decls", "check_d03_m12d_units");
+        let prelude_src = crate::cinch_corpus::source("src_check_decls", "check_d03_m12d_units_2");
         let core_toks = crate::layout::layout(crate::lexer::lex(core_src)?)?;
         let core_parsed = crate::parser::parse_modules_with_root(
             &core_toks,
@@ -62735,31 +61001,7 @@ map f xs = case xs of
 
     #[test]
     fn unified_data_codata_explicit_record_ctors_and_interface_roundtrip() {
-        let src = "\
-export Span, MkSpan, Marker, Empty, Counter, NonZero, MkNonZero, make-span, span-len, step-counter
-data Span = MkSpan { start: Int, end: Int }
-data Marker = {}
-data Empty
-codata Counter = { count: Int, next: Int -> Counter }
-data NonZero = MkNonZero { val: Int, nz: (val > 0) }
-
-make-span: Int -> Int -> Span
-make-span a b = MkSpan { start = a, end = b }
-
-span-len: Span -> Int
-span-len s =
-  let MkSpan { start, end } = s
-  in end - start + s.start - s.start
-
-mk-marker: Unit -> Marker
-mk-marker _ = Marker {}
-
-step-counter: Counter -> Int -> Int
-step-counter c k = (c.next k).count
-
-main: Int
-main = span-len (MkSpan { start = 2, end = 10 })
-";
+        let src = crate::cinch_corpus::source("src_check_decls", "unified_data_codata_explicit_record_ctors_and_interface_roundtrip");
         let (prog, ifaces) = check_d03_m12d(src).unwrap();
         assert!(prog.fns.iter().any(|f| f.id.0 == "Main.make-span"));
         let iface = ifaces.iter().find(|i| i.module == "Main").unwrap();
@@ -62768,95 +61010,37 @@ main = span-len (MkSpan { start = 2, end = 10 })
         crate::interface::Iface::from_document(&doc).unwrap();
 
         // Using type name instead of explicit constructor `MkSpan` must fail cleanly.
-        let bad_ctor = "\
-data Span = MkSpan { start: Int, end: Int }
-main: Int
-main =
-  let s = Span { start = 2, end = 10 }
-  in s.start
-";
+        let bad_ctor = crate::cinch_corpus::source("src_check_decls", "unified_data_codata_explicit_record_ctors_and_interface_roundtrip_2");
         let err = check_d03_m12d(bad_ctor).unwrap_err().message;
         assert!(err.contains("MkSpan"), "{err}");
     }
 
     #[test]
     fn pat_record_punning_rest_let_coverage_and_errors() {
-        let ok_src = "\
-data Addr = Addr { city: Int, zip: Int }
-data User = MkUser { name: Int, addr: Addr }
-
-get-city: User -> Int
-get-city u =
-  let MkUser { addr = Addr { city, .. }, .. } = u
-  in city
-
-match-user: User -> Int
-match-user u = case u of
-  MkUser { name = 0, .. } -> 0
-  MkUser { name, .. } -> name
-
-main: Int
-main = get-city (MkUser { name = 1, addr = Addr { city = 7, zip = 99 } })
-";
+        let ok_src = crate::cinch_corpus::source("src_check_decls", "pat_record_punning_rest_let_coverage_and_errors");
         check_d03_m12d(ok_src).unwrap();
 
         // Duplicate binder in punned record pattern must fail.
-        let dup_src = "\
-data Span = MkSpan { start: Int, end: Int }
-bad: Span -> Int
-bad (MkSpan { start, start }) = start
-main: Int
-main = 0
-";
+        let dup_src = crate::cinch_corpus::source("src_check_decls", "pat_record_punning_rest_let_coverage_and_errors_2");
         let err = check_d03_m12d(dup_src).unwrap_err().message;
         assert!(err.contains("duplicate") || err.contains("Duplicate"), "{err}");
 
         // Non-exhaustive mixed constructor/record pattern match must fail.
-        let non_exh = "\
-data Shape
-  | Pt { x: Int, y: Int }
-  | NilShape
-bad: Shape -> Int
-bad s = case s of
-  Pt { x, .. } -> x
-main: Int
-main = 0
-";
+        let non_exh = crate::cinch_corpus::source("src_check_decls", "pat_record_punning_rest_let_coverage_and_errors_3");
         assert!(check_d03_m12d(non_exh).is_err(), "missing constructor NilShape must fail coverage");
     }
 
     #[test]
     fn refinement_braced_syntax_flattening_and_admissibility() {
-        let ok_src = "\
-type Pos = { x: Int | x > 0 }
-type SmallPos = { y: Pos | y < 100 }
-
-take-pos: { n: Int | n > 0 } -> SmallPos -> Int
-take-pos a b = a + b
-
-main: Int
-main = take-pos 3 4
-";
+        let ok_src = crate::cinch_corpus::source("src_check_decls", "refinement_braced_syntax_flattening_and_admissibility");
         check_d03_m12d(ok_src).unwrap();
 
         // Non-bool refinement predicate must be rejected.
-        let bad_nonbool = "\
-bad: { x: Int | x + 1 } -> Int
-bad x = x
-main: Int
-main = 0
-";
+        let bad_nonbool = crate::cinch_corpus::source("src_check_decls", "refinement_braced_syntax_flattening_and_admissibility_2");
         assert!(check_d03_m12d(bad_nonbool).is_err(), "Int predicate in refinement must fail");
 
         // Effectful/throw predicate must fail admissibility.
-        let bad_impure = "\
-effect Fail
-  fail-op: Unit -> [Fail] Bool
-bad: { x: Int | fail-op () } -> Int
-bad x = x
-main: Int
-main = 0
-";
+        let bad_impure = crate::cinch_corpus::source("src_check_decls", "refinement_braced_syntax_flattening_and_admissibility_3");
         assert!(check_d03_m12d(bad_impure).is_err(), "effectful predicate must fail refinement admissibility");
     }
 
@@ -62865,35 +61049,11 @@ main = 0
         let units = [
             (
                 "Defs",
-                "\
-export UserId, Pair, MaybeOpt, Wrap, mk-wrap
-type UserId = Int
-type Pair a b = (a, b)
-type MaybeOpt (a: Type): Type = Option a
-type Wrap (f: Type -> Type) a = f a
-
-mk-wrap: a -> Wrap Option a
-mk-wrap x = Some x
-",
+                crate::cinch_corpus::source("src_check_decls", "type_aliases_kind_cycles_topological_and_interface_roundtrip"),
             ),
             (
                 "Main",
-                "\
-import Defs (UserId, Pair, MaybeOpt, Wrap, mk-wrap)
-export get-id
-type LocalPair a = Pair UserId a
-
-get-id: LocalPair Bool -> UserId
-get-id (id, _) = id
-
-use-opt: MaybeOpt Int -> Int
-use-opt o = case o of
-  None -> 0
-  Some x -> x
-
-main: Int
-main = get-id (42, True) + use-opt (mk-wrap 1)
-",
+                crate::cinch_corpus::source("src_check_decls", "type_aliases_kind_cycles_topological_and_interface_roundtrip_2"),
             ),
         ];
         let (_prog, ifaces) = check_d03_m12d_units(&units, "Main").unwrap();
@@ -62909,68 +61069,27 @@ main = get-id (42, True) + use-opt (mk-wrap 1)
         assert!(round.exports.extra.contains_key("type_aliases"));
 
         // Direct cycle must fail.
-        let direct_cycle = "\
-type Loop = Loop
-main: Int
-main = 0
-";
+        let direct_cycle = crate::cinch_corpus::source("src_check_decls", "type_aliases_kind_cycles_topological_and_interface_roundtrip_3");
         let err_dir = check_d03_m12d(direct_cycle).unwrap_err().message;
         assert!(err_dir.contains("cycle") || err_dir.contains("Cycle") || err_dir.contains("cyclic") || err_dir.contains("recursive"), "{err_dir}");
 
         // Mutual cycle must fail.
-        let mutual_cycle = "\
-type A a = B a
-type B a = A a
-main: Int
-main = 0
-";
+        let mutual_cycle = crate::cinch_corpus::source("src_check_decls", "type_aliases_kind_cycles_topological_and_interface_roundtrip_4");
         let err_mut = check_d03_m12d(mutual_cycle).unwrap_err().message;
         assert!(err_mut.contains("cycle") || err_mut.contains("Cycle") || err_mut.contains("cyclic") || err_mut.contains("recursive"), "{err_mut}");
 
         // Kind mismatch on alias RHS must fail.
-        let bad_kind = "\
-type Bad: Int = Bool
-main: Int
-main = 0
-";
+        let bad_kind = crate::cinch_corpus::source("src_check_decls", "type_aliases_kind_cycles_topological_and_interface_roundtrip_5");
         assert!(check_d03_m12d(bad_kind).is_err(), "alias with mismatched `: Kind` must fail");
 
         // Wrong arity in alias application must fail.
-        let bad_arity = "\
-type Pair a b = (a, b)
-f: Pair Int -> Int
-f x = 0
-main: Int
-main = 0
-";
+        let bad_arity = crate::cinch_corpus::source("src_check_decls", "type_aliases_kind_cycles_topological_and_interface_roundtrip_6");
         assert!(check_d03_m12d(bad_arity).is_err(), "unsaturated type alias application must fail");
     }
 
     #[test]
     fn deep_record_updates_prefix_grouping_poly_and_guards() {
-        let ok_src = "\
-data Addr = Addr { city: Int, zip: Int }
-data User = User { name: Int, addr: Addr }
-data Order = Order { id: Int, user: User }
-data Team = Team { tid: Int, members: List User }
-data Box a = MkBox { tag: Int, val: a }
-
-update-order: Order -> Order
-update-order o = Order { ..o, user.addr.city = 99, user.addr.zip = 123 }
-
-zero-members: Team -> Team
-zero-members t = Team { ..t, members.[].name = 0 }
-
-retype-box: Box Int -> Box Bool
-retype-box b = MkBox { ..b, val = True }
-
-main: Int
-main =
-  let o = Order { id = 1, user = User { name = 2, addr = Addr { city = 3, zip = 4 } } }
-      o2 = update-order o
-      b2 = retype-box (MkBox { tag = 1, val = 10 })
-  in o2.user.addr.city
-";
+        let ok_src = crate::cinch_corpus::source("src_check_decls", "deep_record_updates_prefix_grouping_poly_and_guards");
         let (prog, _) = check_d03_m12d(ok_src).unwrap();
         let upd_fn = prog.fns.iter().find(|f| f.id.0 == "Main.update-order").unwrap();
         // Multi-segment shared prefix grouping: `o` unpacked once + `user` unpacked once + `addr` unpacked once = 3 Cases (NOT 6!).
@@ -62978,26 +61097,14 @@ main =
         assert_eq!(cases, 3, "expected 3 grouped Case unpacks for 2 shared deep paths, got {cases}");
 
         // Type-changing on shared parameter must fail.
-        let bad_shared_poly = "\
-data SamePair a = SamePair { fst: a, snd: a }
-bad: SamePair Int -> SamePair Bool
-bad p = SamePair { ..p, fst = True }
-main: Int
-main = 0
-";
+        let bad_shared_poly = crate::cinch_corpus::source("src_check_decls", "deep_record_updates_prefix_grouping_poly_and_guards_2");
         assert!(
             check_d03_m12d(bad_shared_poly).is_err(),
             "type-changing update on shared type param `a` must fail"
         );
 
         // Dependent/proof field update must fail.
-        let bad_dep = "\
-data Guarded = MkGuarded { n: Int, pf: (n > 0) }
-bad: Guarded -> Guarded
-bad g = MkGuarded { ..g, n = 0 }
-main: Int
-main = 0
-";
+        let bad_dep = crate::cinch_corpus::source("src_check_decls", "deep_record_updates_prefix_grouping_poly_and_guards_3");
         assert!(
             check_d03_m12d(bad_dep).is_err(),
             "record update on field referenced by dependent/proof field must fail"
@@ -63006,136 +61113,40 @@ main = 0
 
     #[test]
     fn optic_lattice_forms_combinators_rc_and_diagnostics() {
-        let ok_src = "\
-data Addr = Addr { city: Int, zip: Int }
-data User = User { name: Int, addr: Addr }
-data Box a = MkBox { tag: Int, val: a }
-codata Stream = { head: Int, tail: Int -> Stream }
-data CustomBag a
-  | Bag a a
-
-instance Each (CustomBag a) (CustomBag b) Int a b
-  each-fold f acc b = case b of
-    Bag x y -> f 0 x (f 1 y acc)
-  each-over f b = case b of
-    Bag x y -> Bag (f 0 x) (f 1 y)
-
-instance Ix (CustomBag a) Int a
-  ix-preview i b = case b of
-    Bag x y -> if i == 0 then Some x else Some y
-  ix-over i f b = case b of
-    Bag x y -> if i == 0 then Bag (f x) y else Bag x (f y)
-
-read-city: User -> Int
-read-city u = get (.addr >>> .city) u
-
-first-class-optic: User -> Int
-first-class-optic u =
-  let l = .addr >>> .city
-  in get l u
-
-read-names: List User -> List Int
-read-names us = map .name us
-
-poly-set-box: Box Int -> Box Bool
-poly-set-box b = set .val True b
-
-poly-over-some: Option Int -> Option Bool
-poly-over-some o = over .Some (\\_ -> True) o
-
-use-custom-bag: CustomBag Int -> List (Int, Int)
-use-custom-bag b = ito-list (.[] ) b
-
-use-ix-list: List Int -> List Int
-use-ix-list xs = set (.[0]) 99 xs
-
-use-codata-get: Stream -> Int
-use-codata-get s = get .head s
-
-use-ops: List User -> List Int
-use-ops us = to-list (.[] >>> filtered (\\u -> u.name > 0) >>> .addr >>> .city) us
-
-main: Int
-main = read-city (User { name = 1, addr = Addr { city = 7, zip = 8 } })
-";
+        let ok_src = crate::cinch_corpus::source("src_check_decls", "optic_lattice_forms_combinators_rc_and_diagnostics");
         let (prog, _) = check_d03_m12d(ok_src).unwrap();
         // Verify zero-closure direct fusion on `read-city` (`get (.addr >>> .city) u` produces 0 `Core::Lam` allocations!).
         let read_city = prog.fns.iter().find(|f| f.id.0 == "Main.read-city").unwrap();
         assert_eq!(count_lams(&read_city.body), 0, "saturated `get (.addr >>> .city)` should fuse with 0 closures");
 
         // `get` on Prism must fail with helpful lattice diagnostic mentioning Prism/preview.
-        let bad_get_prism = "\
-bad: Option Int -> Int
-bad o = get .Some o
-main: Int
-main = 0
-";
+        let bad_get_prism = crate::cinch_corpus::source("src_check_decls", "optic_lattice_forms_combinators_rc_and_diagnostics_2");
         let err_gp = check_d03_m12d(bad_get_prism).unwrap_err().message;
         assert!(err_gp.contains("Prism") || err_gp.contains("preview"), "{err_gp}");
 
         // `set` on codata Getter must fail (read-only).
-        let bad_codata_set = "\
-codata Stream = { head: Int, tail: Int -> Stream }
-bad: Stream -> Stream
-bad s = set .head 1 s
-main: Int
-main = 0
-";
+        let bad_codata_set = crate::cinch_corpus::source("src_check_decls", "optic_lattice_forms_combinators_rc_and_diagnostics_3");
         let err_cs = check_d03_m12d(bad_codata_set).unwrap_err().message;
         assert!(err_cs.contains("Getter") || err_cs.contains("read-only") || err_cs.contains("codata"), "{err_cs}");
 
         // `set` on field referenced by dependent/proof field must fail as Getter.
-        let bad_dep_set = "\
-data Guarded = MkGuarded { n: Int, pf: (n > 0) }
-bad: Guarded -> Guarded
-bad g = set .n 1 g
-main: Int
-main = 0
-";
+        let bad_dep_set = crate::cinch_corpus::source("src_check_decls", "optic_lattice_forms_combinators_rc_and_diagnostics_4");
         assert!(check_d03_m12d(bad_dep_set).is_err(), "setting dependent-referenced field via optic must fail");
 
         // Strictly type-preserving `.[k]` must reject type-changing `over`.
-        let bad_ix_typechange = "\
-bad: List Int -> List Bool
-bad xs = over (.[0]) (\\_ -> True) xs
-main: Int
-main = 0
-";
+        let bad_ix_typechange = crate::cinch_corpus::source("src_check_decls", "optic_lattice_forms_combinators_rc_and_diagnostics_5");
         assert!(check_d03_m12d(bad_ix_typechange).is_err(), "`over (.[0])` must be strictly type-preserving");
 
         // Misspelled field suggests `did you mean`.
-        let typo = "\
-data User = User { name: Int }
-bad: User -> Int
-bad u = get .naem u
-main: Int
-main = 0
-";
+        let typo = crate::cinch_corpus::source("src_check_decls", "optic_lattice_forms_combinators_rc_and_diagnostics_6");
         let err_typo = check_d03_m12d(typo).unwrap_err().message;
         assert!(err_typo.contains("name") || err_typo.contains("did you mean"), "{err_typo}");
 
         // `%1` resource capture inside `.[]` traversal must be rejected; inside `.val` Lens must pass.
-        let good_lin_lens = "\
-data Box a = MkBox { val: a }
-use-lin: Box Int %1 -> Int
-use-lin b =
-  let k = 10
-      b2 = over .val (\\x -> x + k) b
-  in get .val b2
-main: Int
-main = 0
-";
+        let good_lin_lens = crate::cinch_corpus::source("src_check_decls", "optic_lattice_forms_combinators_rc_and_diagnostics_7");
         check_d03_m12d(good_lin_lens).unwrap();
 
-        let bad_lin_trav = "\
-data Box a = MkBox { val: a }
-consume: Box Int %1 -> Int
-consume (MkBox { val = x }) = x
-bad: Box Int %1 -> List Int -> List Int
-bad tok xs = over (.[] ) (\\x -> x + consume tok) xs
-main: Int
-main = 0
-";
+        let bad_lin_trav = crate::cinch_corpus::source("src_check_decls", "optic_lattice_forms_combinators_rc_and_diagnostics_8");
         assert!(
             check_d03_m12d(bad_lin_trav).is_err(),
             "capturing `%1` linear binder inside multi-shot `.[]` traversal must fail"
@@ -63145,7 +61156,7 @@ main = 0
     #[test]
     fn analysis_incomplete_optic_dot_completions() {
         let base = crate::parser::FixityTable::new();
-        let psrc = "export (+)\ninfixl 6 +\n(+): Int -> Int -> Int\n(+) x _ = x\n";
+        let psrc = crate::cinch_corpus::source("src_check_decls", "analysis_incomplete_optic_dot_completions");
         let ptoks = crate::layout::layout(crate::lexer::lex(psrc).unwrap()).unwrap();
         let pparsed = crate::parser::parse_modules_with_root(&ptoks, "prelude", &base, &HashMap::new()).unwrap();
         let mut a = crate::analysis::Analysis::new(".");
@@ -63157,7 +61168,7 @@ main = 0
         });
         a.set_document(
             "Main.cinch",
-            "data User = User { name: Int, age: Int }\n\nmain: Int\nmain = 0\n",
+            crate::cinch_corpus::source("src_check_decls", "analysis_incomplete_optic_dot_completions_2"),
         );
         a.update();
         let items = a.completions_matching("Main.cinch", ".");
@@ -63176,72 +61187,7 @@ main = 0
 
     #[test]
     fn flat_try_plain_do_local_do_handle_and_decreases() {
-        let src = "\
-export plain-pure, plain-step, try-res, try-opt, local-res, custom-do, use-handle, dec-try
-effect Ask
-  ask: Unit -> [Ask] Int
-
-signature CustomSeq f
-  pure: forall a. a -> f a
-  bind: forall a b. f a -> (a -> f b) -> f b
-
-data Wrap a
-  | MkWrap a
-
-instance CustomSeq Wrap
-  pure x = MkWrap x
-  bind w k = case w of
-    MkWrap x -> k x
-
-plain-pure: Int -> Int
-plain-pure x = do
-  a <- x + 1
-  let b = a + x
-  pure (b + 1)
-
-plain-step: Int -> [Ask] Int
-plain-step x = do
-  a <- ask ()
-  let b = a + x
-  pure (b + 1)
-
-try-res: Result Int Int -> Result Int Int
-try-res r = do
-  x <-? r
-  y <-? Ok (x + 1)
-  Ok (y + 2)
-
-try-opt: Option Int -> Option Int
-try-opt o = do
-  x <-? o
-  Some (x + 10)
-
-local-res: Result Int Int -> Result Int Int
-local-res r = do (ResultSequencing)
-  x <- r
-  y <- Ok (x + 1)
-  pure (x + y)
-
-custom-do: Wrap Int -> Wrap Int
-custom-do w = do (CustomSeq)
-  x <- w
-  pure (x + 5)
-
-use-handle: Int -> Int
-use-handle n = handle (plain-step n) with Ask
-  ask _ resume k -> k 40
-
-#[decreases(n)]
-dec-try: Int -> Option Int
-dec-try n =
-  if n <= 0 then Some 0
-  else do
-    prev <-? dec-try (n - 1)
-    Some (prev + n)
-
-main: Int
-main = use-handle 1
-";
+        let src = crate::cinch_corpus::source("src_check_decls", "flat_try_plain_do_local_do_handle_and_decreases");
         let (prog, ifaces) = check_d03_m12d(src).unwrap();
         let iface = ifaces.iter().find(|i| i.module == "Main").unwrap();
 
@@ -63268,227 +61214,39 @@ main = use-handle 1
 
     #[test]
     fn r2_regression_optic_aliases_deep_ix_update_compose_and_poly_is() {
-        let src = "\
-data Addr = Addr { city: Int, zip: Int }
-data User = User { name: Int, addr: Addr }
-data Order = Order { id: Int, user: User }
-data Team = Team { tid: Int, members: List User }
-data Box a = MkBox { tag: Int, val: a }
-
-foreign import ccall \"cinch.runtime.intFromNat\" nat-to-int: Nat -> Int
-
-instance Ix (List a) Nat a
-  ix-preview _ xs = case xs of
-    Nil -> None
-    Cons h _ -> Some h
-  ix-over _ f xs = case xs of
-    Nil -> Nil
-    Cons h t -> Cons (f h) t
-
--- 1. 2-arg monomorphic optic aliases & 4-arg type-changing aliases
-city-lens: Lens Order Int
-city-lens = .user >>> .addr >>> .city
-
-apply-lens: Lens User Int -> User -> Int
-apply-lens l u = get l u
-
-id-iso: Iso Int Int
-id-iso = .[] >>> .[] -- wait: use simple User -> User? No, use .addr
-use-aliases: Lens User Addr -> Prism (Option Int) Int -> Affine (List Int) Int -> Traversal (List Int) Int -> Setter (Box Int) Int -> PLens (Box Int) (Box Bool) Int Bool -> PPrism (Option Int) (Option Bool) Int Bool -> PTraversal (List Int) (List Bool) Int Bool -> PSetter (Box Int) (Box Bool) Int Bool -> Int
-use-aliases _ _ _ _ _ _ _ _ _ = 0
-
--- 2. Deep record update with `.[k]`
-upd-member-ix: Team -> Team
-upd-member-ix t = Team { ..t, members.[0].name = 42 }
-
--- 3. Contextual / let-bound `>>>`, `optic >>> (\\x -> ...)`, `map (.a >>> .b)`
-ctx-compose: User -> Int
-ctx-compose u =
-  let l = .addr >>> .city
-  in apply-lens l u + apply-lens (.addr >>> .city) u
-
-map-compose: List User -> List Int
-map-compose us = map (.addr >>> .city) us
-
-loud-cities: List User -> List Int
-loud-cities us = to-list (.[] >>> .addr >>> .city >>> (\\x -> x + 2)) us
-
--- 4. Polymorphic `Is k Target => Optic' k s a` (exact and subkind transitivity)
-apply-optic: forall k s a. Is k K_Getter => Optic' k s a -> s -> a
-apply-optic o s = get o s
-
-apply-lens-as-getter: forall k s a. Is k K_Lens => Optic' k s a -> s -> a
-apply-lens-as-getter o s = get o s
-
-over-poly: forall k s a. Is k K_Setter => Optic' k s a -> (a -> a) -> s -> s
-over-poly o f s = over o f s
-
-set-poly: forall k s a. Is k K_Setter => Optic' k s a -> a -> s -> s
-set-poly o x s = set o x s
-
-preview-poly: forall k s a. Is k K_Affine => Optic' k s a -> s -> Option a
-preview-poly o s = preview o s
-
-to-list-poly: forall k s a. Is k K_Fold => Optic' k s a -> s -> List a
-to-list-poly o s = to-list o s
-
-iget-poly: forall k i s a. Is k K_Getter => IxOptic k (Cons i Nil) s s a a -> s -> (i, a)
-iget-poly o s = iget o s
-
-ipreview-poly: forall k i s a. Is k K_Affine => IxOptic k (Cons i Nil) s s a a -> s -> Option (i, a)
-ipreview-poly o s = ipreview o s
-
-ito-list-poly: forall k i s a. Is k K_Fold => IxOptic k (Cons i Nil) s s a a -> s -> List (i, a)
-ito-list-poly o s = ito-list o s
-
-iset-poly: forall k i s a. Is k K_Setter => IxOptic k (Cons i Nil) s s a a -> a -> s -> s
-iset-poly o x s = iset o x s
-
-iover-poly: forall k i s a. Is k K_Setter => IxOptic k (Cons i Nil) s s a a -> (i -> a -> a) -> s -> s
-iover-poly o f s = iover o f s
-
-use-ix-aliases: IxGetter Int User Int -> IxAffine Int User Int -> IxTraversal Int (List Int) Int -> IxFold Int (List Int) Int -> IxSetter Int (Box Int) (Box Bool) Int Bool -> Int
-use-ix-aliases _ _ _ _ _ = 0
-
--- 5. `reindexed` with literal optic
-reix-scores: Team -> List (Int, Int)
-reix-scores t = ito-list (reindexed nat-to-int .members.[].name) t
-
--- 6. Nullary constructors in `review`/`over` & 2-arg `pure` in plain `do`
-nullary-optics: Option Int -> Option Unit
-nullary-optics o =
-  let _ = review .None ()
-      _ = over .None (\\_ -> ()) o
-  in Some ()
-
-plain-do-pure2: Int -> Int
-plain-do-pure2 x = do
-  let y = x + 1
-  pure (\\z -> z + y) 20
-
--- 7. Explicit `@` type args on optic combinators
-explicit-get-lens: User -> Int
-explicit-get-lens u = get @K_Lens .name u
-
-main: Int
-main =
-  let u = User { name = 1, addr = Addr { city = 10, zip = 2 } }
-      o = Order { id = 0, user = u }
-  in get city-lens o + ctx-compose u + apply-optic .name u + apply-lens-as-getter .name u + explicit-get-lens u + plain-do-pure2 1
-";
-        let fixed = src.replace("id-iso: Iso Int Int\nid-iso = .[] >>> .[] -- wait: use simple User -> User? No, use .addr\n", "");
+        let src = crate::cinch_corpus::source("src_check_decls", "r2_regression_optic_aliases_deep_ix_update_compose_and_poly_is");
+        let fixed = src.replace(crate::cinch_corpus::source("src_check_decls", "r2_regression_optic_aliases_deep_ix_update_compose_and_poly_is_2"), "");
         check_d03_m12d(&fixed).unwrap();
 
         // Check `Iso` 2-arg alias directly
-        let iso_ok = "\
-data Wrap = Wrap { inner: Int }
-check-iso: Iso Wrap Int -> Wrap -> Int
-check-iso i w = get i w
-main: Int
-main = 0
-";
+        let iso_ok = crate::cinch_corpus::source("src_check_decls", "r2_regression_optic_aliases_deep_ix_update_compose_and_poly_is_3");
         check_d03_m12d(iso_ok).unwrap();
 
         // Explicit `@K_Setter` on `get` must be rejected!
-        let bad_at_get = "\
-data User = User { name: Int }
-bad: User -> Int
-bad u = get @K_Setter .name u
-main: Int
-main = 0
-";
+        let bad_at_get = crate::cinch_corpus::source("src_check_decls", "r2_regression_optic_aliases_deep_ix_update_compose_and_poly_is_4");
         assert!(
             check_d03_m12d(bad_at_get).is_err(),
             "`get @K_Setter .name u` must be rejected"
         );
 
         // `iover (no-ix .[])` must be rejected cleanly!
-        let bad_noix_iover = "\
-bad: List Int -> List Int
-bad xs = iover (no-ix (.[] )) (\\_ x -> x + 1) xs
-main: Int
-main = 0
-";
+        let bad_noix_iover = crate::cinch_corpus::source("src_check_decls", "r2_regression_optic_aliases_deep_ix_update_compose_and_poly_is_5");
         let err_noix = check_d03_m12d(bad_noix_iover).unwrap_err().message;
         assert!(err_noix.contains("no index"), "{err_noix}");
 
         // `for_each_subterm` / `walk` visits `OpticSeg::Ix` inside `Term::Record` (local eager cycle / ref check)
-        let rec_ix_upd = "\
-data Box = Box { items: List Int }
-upd: List Int -> Nat -> Box -> Box
-upd _ i b = Box { ..b, items.[i] = 7 }
-main: Int
-main = 0
-";
+        let rec_ix_upd = crate::cinch_corpus::source("src_check_decls", "r2_regression_optic_aliases_deep_ix_update_compose_and_poly_is_6");
         check_d03_m12d(rec_ix_upd).unwrap();
     }
 
     #[test]
     fn r2_regression_resume_underscore_parse_handle_and_abort_k() {
         // 1. `resume _` in indented `handle ... with Eff`, braced `handle ... with Eff`, without `return`, and `handler ...`
-        let ok_src = "\
-effect Throw a
-  throw: forall b. a -> [Throw a] b
-
-effect Emit
-  emit: Int -> [Emit] Unit
-
-effect Abort
-  abort: forall a. Int -> [Abort] a
-
-h-indented: Int -> Result Int Int
-h-indented x = handle (if x == 0 then throw 7 else x) with Throw Int
-  return v -> Ok v
-  throw err resume _ -> Err err
-
-h-braced: Int -> Result Int Int
-h-braced x = handle (if x == 0 then throw 7 else x) with Throw Int { return v -> Ok v ; throw err resume _ -> Err err }
-
-h-no-ret: Int -> Int
-h-no-ret x = handle (if x == 0 then throw 7 else x) with Throw Int
-  throw err resume _ -> err
-
-h-old-handler: Int -> Int
-h-old-handler x = handle (throw x) with handler Throw Int
-  return v -> v
-  throw err resume _ -> err
-
-work: Int -> [Emit, Abort] Int
-work x =
-  let _ = emit 12
-  in abort x
-
-with-emit: Int -> [Abort] Int
-with-emit x = handle (work x) with Emit
-  return v -> v
-  emit n resume k -> n + k ()
-
-with-emit-noret: Int -> [Abort] Int
-with-emit-noret x = handle (work x) with Emit
-  emit n resume k -> n + k ()
-
-main: Int
-main =
-  let r = handle (with-emit 30 + with-emit-noret 30) with Abort
-            return v -> v
-            abort e resume _ -> e
-  in r + h-no-ret 0 + h-old-handler 1
-";
+        let ok_src = crate::cinch_corpus::source("src_check_decls", "r2_regression_resume_underscore_parse_handle_and_abort_k");
         check_d03_m12d(ok_src).unwrap();
 
         // 2. Committed `handle ... with Eff` clause syntax error must NOT backtrack to misleading LBrace/Return error
-        let bad_clause = "\
-effect Throw a
-  throw: forall b. a -> [Throw a] b
-
-bad: Int -> Int
-bad x = handle (throw x) with Throw Int
-  return v -> v
-  throw err resume -> err
-
-main: Int
-main = 0
-";
+        let bad_clause = crate::cinch_corpus::source("src_check_decls", "r2_regression_resume_underscore_parse_handle_and_abort_k_2");
         let err = check_d03_m12d(bad_clause).unwrap_err().message;
         assert!(
             !err.contains("expected `;` or `}` in the file top-level block") && !err.contains("found LBrace"),
@@ -63499,115 +61257,40 @@ main = 0
     #[test]
     fn r3_regression_compose_effects_mults_meta_targets_and_spans() {
         // 1. Negative: `(\x -> x + ask) >>> (\y -> y + 1)` inside pure `Int -> Int` MUST fail
-        let bad_fn_fn_eff = "\
-effect Ask
-  ask: Unit -> [Ask] Int
-
-bad: Int -> Int
-bad n =
-  let f = (\\x -> x + ask ()) >>> (\\y -> y + 1)
-  in f n
-
-main: Int
-main = 0
-";
+        let bad_fn_fn_eff = crate::cinch_corpus::source("src_check_decls", "r3_regression_compose_effects_mults_meta_targets_and_spans");
         assert!(
             check_d03_m12d(bad_fn_fn_eff).is_err(),
             "effectful `(Fun, Fun)` >>> inside pure `Int -> Int` must fail"
         );
 
         // 2. Negative: `let comp = (>>>)` with `(Fun, Fun)` effectful lambda inside pure `Int -> Int` MUST fail
-        let bad_comp_fn_fn_eff = "\
-effect Ask
-  ask: Unit -> [Ask] Int
-
-bad: Int -> Int
-bad n =
-  let comp = (>>>)
-      f = comp (\\x -> x + ask ()) (\\y -> y + 1)
-  in f n
-
-main: Int
-main = 0
-";
+        let bad_comp_fn_fn_eff = crate::cinch_corpus::source("src_check_decls", "r3_regression_compose_effects_mults_meta_targets_and_spans_2");
         assert!(
             check_d03_m12d(bad_comp_fn_fn_eff).is_err(),
             "effectful `comp = (>>>)` `(Fun, Fun)` inside pure `Int -> Int` must fail"
         );
 
         // 3. Negative: `let comp = (>>>) in get (comp .name (\x -> x + ask ())) u` inside pure `User -> Int` MUST fail
-        let bad_comp_optic_eff = "\
-effect Ask
-  ask: Unit -> [Ask] Int
-
-data User = User { name: Int }
-
-bad: User -> Int
-bad u =
-  let comp = (>>>)
-  in get (comp .name (\\x -> x + ask ())) u
-
-main: Int
-main = 0
-";
+        let bad_comp_optic_eff = crate::cinch_corpus::source("src_check_decls", "r3_regression_compose_effects_mults_meta_targets_and_spans_3");
         assert!(
             check_d03_m12d(bad_comp_optic_eff).is_err(),
             "effectful `comp .name (\\x -> x + ask ())` must fail"
         );
 
         // 4. Negative: `%1` linear function / capture through `comp = (>>>)` and `(>>>)` MUST fail
-        let bad_comp_lin_optic = "\
-data User = User { name: Int }
-
-use-lin: Int %1 -> Int
-use-lin x = x + 1
-
-bad: User -> Int
-bad u =
-  let comp = (>>>)
-  in get (comp .name use-lin) u
-
-main: Int
-main = 0
-";
+        let bad_comp_lin_optic = crate::cinch_corpus::source("src_check_decls", "r3_regression_compose_effects_mults_meta_targets_and_spans_4");
         assert!(
             check_d03_m12d(bad_comp_lin_optic).is_err(),
             "`comp .name use-lin` with `%1` parameter must fail"
         );
 
-        let bad_fn_lin_direct = "\
-use-lin: Int %1 -> Int
-use-lin x = x + 1
-
-bad: Int -> Int
-bad n =
-  let f = (\\x -> x + 1) >>> use-lin
-  in f n
-
-main: Int
-main = 0
-";
+        let bad_fn_lin_direct = crate::cinch_corpus::source("src_check_decls", "r3_regression_compose_effects_mults_meta_targets_and_spans_5");
         assert!(
             check_d03_m12d(bad_fn_lin_direct).is_err(),
             "`(\\x -> x + 1) >>> use-lin` with `%1` parameter must fail"
         );
 
-        let bad_comp_lin_capture = "\
-data Box = MkBox { val: Int }
-data User = User { name: Int }
-
-consume: Box %1 -> Int
-consume b = case b of
-  MkBox v -> v
-
-bad: Box %1 -> User -> Int
-bad b u =
-  let comp = (>>>)
-  in get (comp .name (\\x -> x + consume b)) u
-
-main: Int
-main = 0
-";
+        let bad_comp_lin_capture = crate::cinch_corpus::source("src_check_decls", "r3_regression_compose_effects_mults_meta_targets_and_spans_6");
         assert!(
             check_d03_m12d(bad_comp_lin_capture).is_err(),
             "capturing `%1` binder inside `comp .name (\\x -> ...)` must fail"
@@ -63615,44 +61298,11 @@ main = 0
 
         // 5. Positive: `(a -> [e] b) >>> (b -> [e] c) = a -> [e] c` works when `[Ask]` is in signature,
         //    and `let comp = (>>>) in get (comp .name (\x -> x + 1)) u` works in pure `User -> Int`.
-        let ok_eff_compose = "\
-effect Ask
-  ask: Unit -> [Ask] Int
-
-data User = User { name: Int }
-
-good-direct: Int -> [Ask] Int
-good-direct n =
-  let f = (\\x -> x + ask ()) >>> (\\y -> y + 1)
-  in f n
-
-good-comp: Int -> [Ask] Int
-good-comp n =
-  let comp = (>>>)
-      f = comp (\\x -> x + ask ()) (\\y -> y + 1)
-  in f n
-
-good-optic-comp: User -> Int
-good-optic-comp u =
-  let comp = (>>>)
-  in get (comp .name (\\x -> x + 1)) u
-
-main: Int
-main = 0
-";
+        let ok_eff_compose = crate::cinch_corpus::source("src_check_decls", "r3_regression_compose_effects_mults_meta_targets_and_spans_7");
         check_d03_m12d(ok_eff_compose).unwrap();
 
         // 6. Span hygiene: deferred `reindexed (\x -> x + 1) .members.[].score` must NOT report line 0, col 0
-        let bad_reix_span = "\
-data Member = Member { score: Int }
-data Team = Team { members: List Member }
-
-bad: Team -> List (Int, Int)
-bad t = ito-list (reindexed (\\x -> x + 1) .members.[].score) t
-
-main: Int
-main = 0
-";
+        let bad_reix_span = crate::cinch_corpus::source("src_check_decls", "r3_regression_compose_effects_mults_meta_targets_and_spans_8");
         let reix_err = check_d03_m12d(bad_reix_span).unwrap_err();
         let err_span = reix_err.span.expect("expected non-empty error span");
         assert!(
@@ -63663,58 +61313,7 @@ main = 0
         );
 
         // 7. Positive: saturated literal optic combinators on `Ty::Meta` targets from non-literal optic updates
-        let ok_meta_targets = "\
-data Addr = Addr { city: Int }
-data User = User { name: Int, addr: Addr }
-data Member = Member { score: Int }
-data Group = Group { members: List Member }
-data Box a = Box { score: a }
-
-foreign import ccall \"cinch.runtime.intFromNat\" nat-to-int: Nat -> Int
-
-instance Ix (List a) Nat a
-  ix-preview _ xs = case xs of
-    Nil -> None
-    Cons h _ -> Some h
-  ix-over _ f xs = case xs of
-    Nil -> Nil
-    Cons h t -> Cons (f h) t
-
-p3-reindexed: Group -> Int
-p3-reindexed g =
-  let g2 = iover (reindexed nat-to-int .members.[].score) (\\i s -> i + s + 2) g
-  in case preview .members.[0].score g2 of
-    None -> 0
-    Some x -> x
-
-f3-mapped: List (Box Int) -> List Int
-f3-mapped bs =
-  let bs2 = set (mapped >>> .score) 42 bs
-  in to-list .[].score bs2
-
-a2-let-compose: User -> Int
-a2-let-compose u =
-  let l = .addr >>> .city
-      u2 = set l 42 u
-  in get .addr.city u2
-
-a1-let-noix: User -> Int
-a1-let-noix u =
-  let u2 = set (no-ix .name) 42 u
-  in get .name u2
-
-a4-direct-noix: User -> Int
-a4-direct-noix u = get .name (set (no-ix .name) 42 u)
-
-f1-over-noix: User -> Int
-f1-over-noix u =
-  let u2 = over (no-ix .name) (\\x -> x + 1) u
-      u3 = set .name 10 u2
-  in get .name u3
-
-main: Int
-main = 0
-";
+        let ok_meta_targets = crate::cinch_corpus::source("src_check_decls", "r3_regression_compose_effects_mults_meta_targets_and_spans_9");
         check_d03_m12d(ok_meta_targets).unwrap();
     }
 
@@ -63722,35 +61321,7 @@ main = 0
     fn r4_regression_out_row_meta_ix_pending_and_trailing_args() {
         // 1. Negative (`p11b_getter`): direct `optic/Out` must NOT match open `RowTail::Meta`
         // against `EffRow::pure()`, even if `g` later unifies with `Int -> [Ask] Int`.
-        let bad_p11b_getter = "\
-effect Ask
-  ask: Unit -> [Ask] Int
-
-data User = User { name: Int }
-data Proxy a | Proxy
-
-add-ask: Int -> [Ask] Int
-add-ask x = x + ask ()
-
-pair-same: forall a. a -> a -> Int
-pair-same _ _ = 0
-
-mk-out: forall f. f -> Proxy (optic/Out (Lens User Int) f)
-mk-out _ = Proxy
-
-expect-getter: Proxy (Getter User Int) -> Int
-expect-getter _ = 0
-
-bad: Int
-bad =
-  let g = \\x -> x + 1
-      _ = expect-getter (mk-out g)
-      _ = pair-same g add-ask
-  in 0
-
-main: Int
-main = 0
-";
+        let bad_p11b_getter = crate::cinch_corpus::source("src_check_decls", "r4_regression_out_row_meta_ix_pending_and_trailing_args");
         let err_p11b_getter = check_d03_m12d(bad_p11b_getter).unwrap_err();
         assert!(
             err_p11b_getter.message.contains("type mismatch")
@@ -63759,25 +61330,7 @@ main = 0
             err_p11b_getter.message
         );
 
-        let bad_p11b_open_meta = "\
-data User = User { name: Int }
-data Proxy a | Proxy
-
-mk-out: forall f. f -> Proxy (optic/Out (Lens User Int) f)
-mk-out _ = Proxy
-
-expect-getter: Proxy (Getter User Int) -> Int
-expect-getter _ = 0
-
-bad: Int
-bad =
-  let g = \\x -> x + 1
-      _ = expect-getter (mk-out g)
-  in 0
-
-main: Int
-main = 0
-";
+        let bad_p11b_open_meta = crate::cinch_corpus::source("src_check_decls", "r4_regression_out_row_meta_ix_pending_and_trailing_args_2");
         let err_p11b_open = check_d03_m12d(bad_p11b_open_meta).unwrap_err();
         assert!(
             err_p11b_open.message.contains("type mismatch")
@@ -63788,40 +61341,7 @@ main = 0
 
         // 2. Negative (`p11c_out_rule3_join_meta`): `optic/Out` Rule 3 must NOT join
         // `[Ask]` and open `[..?r]` without unifying `?r`, letting `g` unify with `[Throw Int]`.
-        let bad_p11c_join_meta = "\
-effect Ask
-  ask: Unit -> [Ask] Int
-
-effect Throw e
-  throw: e -> [Throw e] a
-
-data Proxy a | Proxy
-
-add-ask: Int -> [Ask] Int
-add-ask x = x + ask ()
-
-add-throw: Int -> [Throw Int] Int
-add-throw x = throw x
-
-pair-same: forall a. a -> a -> Int
-pair-same _ _ = 0
-
-mk-out2: forall f g. f -> g -> Proxy (optic/Out f g)
-mk-out2 _ _ = Proxy
-
-expect-ask-fn: Proxy (Int -> [Ask] Int) -> Int
-expect-ask-fn _ = 0
-
-bad: Int
-bad =
-  let g = \\y -> y + 1
-      _ = expect-ask-fn (mk-out2 add-ask g)
-      _ = pair-same g add-throw
-  in 0
-
-main: Int
-main = 0
-";
+        let bad_p11c_join_meta = crate::cinch_corpus::source("src_check_decls", "r4_regression_out_row_meta_ix_pending_and_trailing_args_3");
         let err_p11c_join = check_d03_m12d(bad_p11c_join_meta).unwrap_err();
         assert!(
             err_p11c_join.message.contains("type mismatch")
@@ -63832,71 +61352,7 @@ main = 0
 
         // 3. Positive: `comp user-name (\x -> x + 2)`, `to-list (.members.[] >>> .addr.city >>> (\x -> x + 2))`,
         //    first-class `.[0]`, `.[expr]`, `p13_meta_dyn_ix`, and trailing args on `Ty::Meta` target.
-        let ok_r4 = "\
-data Addr = Addr { city: Int }
-data User = User { name: Int, addr: Addr }
-data Member = Member { score: Int, addr: Addr }
-data Group = Group { members: List Member }
-data Box a = Box { score: a }
-data FnBox = FnBox { f: Int -> Int }
-
-foreign import ccall \"cinch.runtime.intFromNat\" nat-to-int: Nat -> Int
-
-instance Ix (List a) Nat a
-  ix-preview _ xs = case xs of
-    Nil -> None
-    Cons h _ -> Some h
-  ix-over _ f xs = case xs of
-    Nil -> Nil
-    Cons h t -> Cons (f h) t
-
-user-name: Lens User Int
-user-name = .name
-
-zero-nat: Unit -> Nat
-zero-nat _ = 0
-
-ok-comp-user-name: User -> Int
-ok-comp-user-name u =
-  let comp = (>>>)
-  in get (comp user-name (\\x -> x + 2)) u
-
-ok-tolist-chain: Group -> List Int
-ok-tolist-chain g = to-list (.members.[] >>> .addr.city >>> (\\x -> x + 2)) g
-
-ok-firstclass-ix: Group -> Int
-ok-firstclass-ix g =
-  let l = .members.[0].score
-      g2 = set l 10 g
-  in case preview .members.[0].score g2 of
-    None -> 0
-    Some x -> x
-
-ok-meta-ix-all: Group -> List (Box Int) -> Nat -> Int
-ok-meta-ix-all g bs k =
-  let g2 = iover (reindexed nat-to-int .members.[].score) (\\i s -> i + s + 2) g
-      g3 = set .members.[k].score 42 g2
-      g4 = set (no-ix .members.[0].score) 42 g
-      bs2 = set (mapped >>> .score) 42 bs
-      a = case preview .members.[0].score g3 of
-        None -> 0
-        Some x -> x
-      b = case preview .[0].score bs2 of
-        None -> 0
-        Some x -> x
-      c = case preview .members.[zero-nat ()].score g4 of
-        None -> 0
-        Some x -> x
-  in a + b + c
-
-ok-tail-args: FnBox -> Int
-ok-tail-args b =
-  let b2 = set (no-ix .f) (\\x -> x + 1) b
-  in get .f b2 41
-
-main: Int
-main = 0
-";
+        let ok_r4 = crate::cinch_corpus::source("src_check_decls", "r4_regression_out_row_meta_ix_pending_and_trailing_args_4");
         check_d03_m12d(ok_r4).unwrap();
     }
 
@@ -63905,54 +61361,19 @@ main = 0
         let cases = [
             (
                 "direct_pure_fn_compose",
-                "\
-main: Int
-main = ((\\x -> x + 1) >>> (\\y -> y + 2)) 39
-",
+                crate::cinch_corpus::source("src_check_decls", "r5_regression_pure_builtin_method_native_wire_and_interfaces"),
             ),
             (
                 "let_bound_compose_pure",
-                "\
-main: Int
-main =
-  let comp = (>>>)
-      f = comp (\\x -> x + 1) (\\y -> y + 2)
-  in f 39
-",
+                crate::cinch_corpus::source("src_check_decls", "r5_regression_pure_builtin_method_native_wire_and_interfaces_2"),
             ),
             (
                 "pure_ix_preview",
-                "\
-instance Ix (List a) Nat a
-  ix-preview _ xs = case xs of
-    Nil -> None
-    Cons h _ -> Some h
-  ix-over _ f xs = case xs of
-    Nil -> Nil
-    Cons h t -> Cons (f h) t
-
-main: Int
-main =
-  let f = ix-preview (0: Nat)
-  in case f (Cons 42 Nil) of
-    None -> 0
-    Some x -> x
-",
+                crate::cinch_corpus::source("src_check_decls", "r5_regression_pure_builtin_method_native_wire_and_interfaces_3"),
             ),
             (
                 "pure_each_fold",
-                "\
-instance Each (List a) (List b) Nat a b
-  each-fold f acc xs = case xs of
-    Nil -> acc
-    Cons h _ -> f 0 h acc
-  each-over f xs = case xs of
-    Nil -> Nil
-    Cons h t -> Cons (f 0 h) (each-over f t)
-
-main: Int
-main = each-fold (\\_ x acc -> x + acc) 0 (Cons 42 Nil)
-",
+                crate::cinch_corpus::source("src_check_decls", "r5_regression_pure_builtin_method_native_wire_and_interfaces_4"),
             ),
         ];
         for (name, src) in cases {
@@ -63976,26 +61397,7 @@ main = each-fold (\\_ x acc -> x + acc) 0 (Cons 42 Nil)
         scx: StagingCx,
     ) -> Result<(Program, StageReport, Vec<Diagnostic>)> {
         let base_fix = crate::parser::FixityTable::new();
-        let prelude_src = "\
-export (+), (==), (>), (>=), (<), (<=), (|>)
-infixl 6 +
-infix 4 ==, >, >=, <, <=
-infixr 0 |>
-(|>): a -> (a -> b) -> b
-(|>) x f = f x
-(+): Int -> Int -> Int
-(+) x _ = x
-(==): Int -> Int -> Bool
-(==) _ _ = True
-(>): Int -> Int -> Bool
-(>) _ _ = True
-(>=): Int -> Int -> Bool
-(>=) _ _ = True
-(<): Int -> Int -> Bool
-(<) _ _ = True
-(<=): Int -> Int -> Bool
-(<=) _ _ = True
-";
+        let prelude_src = crate::cinch_corpus::source("src_check_decls", "check_d03_meta");
         let prelude_toks = crate::layout::layout(crate::lexer::lex(prelude_src)?)?;
         let prelude_parsed = crate::parser::parse_modules_with_root(
             &prelude_toks,
@@ -64035,20 +61437,7 @@ infixr 0 |>
 
     #[test]
     fn m1_3a_step1_tables_attrs_validation_and_typo_suggestion() {
-        let ok_src = "\
-meta attr route (path: String) on fn
-meta rule collect-routes = do
-  r <- attr/route
-  insert (UserRoutes { sym = r.target })
-meta table UserRoutes = { sym: Symbol }
-
-#[route \"/users\"]
-get-users: Int -> Int
-get-users x = x
-
-main: Int
-main = get-users 7
-";
+        let ok_src = crate::cinch_corpus::source("src_check_decls", "m1_3a_step1_tables_attrs_validation_and_typo_suggestion");
         let mut scx = StagingCx::default();
         scx.entry_modules = vec!["Main".into()];
         let (_prog, report, _diags) = check_d03_meta(&[("Main", ok_src)], scx).expect("valid route attr should pass");
@@ -64063,35 +61452,15 @@ main = get-users 7
             report.meta_tables.keys().collect::<Vec<_>>()
         );
 
-        let wrong_site = "\
-meta attr route (path: String) on fn
-#[route \"/bad\"]
-data Bad | MkBad
-main: Int
-main = 0
-";
+        let wrong_site = crate::cinch_corpus::source("src_check_decls", "m1_3a_step1_tables_attrs_validation_and_typo_suggestion_2");
         let err_site = check_d03_meta(&[("Main", wrong_site)], StagingCx::default()).map(|_| ()).unwrap_err().message;
         assert!(err_site.contains("`#[route(...)]` attaches to a function"), "unexpected: {err_site}");
 
-        let wrong_payload = "\
-meta attr route (path: Int) on fn
-#[route \"not-an-int\"]
-f: Int
-f = 1
-main: Int
-main = f
-";
+        let wrong_payload = crate::cinch_corpus::source("src_check_decls", "m1_3a_step1_tables_attrs_validation_and_typo_suggestion_3");
         let err_payload = check_d03_meta(&[("Main", wrong_payload)], StagingCx::default()).map(|_| ()).unwrap_err().message;
         assert!(err_payload.contains("integer") || err_payload.contains("Int"), "unexpected: {err_payload}");
 
-        let typo = "\
-meta attr route (path: String) on fn
-#[roote \"/typo\"]
-f: Int
-f = 1
-main: Int
-main = f
-";
+        let typo = crate::cinch_corpus::source("src_check_decls", "m1_3a_step1_tables_attrs_validation_and_typo_suggestion_4");
         let err_typo = check_d03_meta(&[("Main", typo)], StagingCx::default()).map(|_| ()).unwrap_err().message;
         assert!(err_typo.contains("did you mean `#[route]`"), "unexpected: {err_typo}");
     }
@@ -64099,9 +61468,9 @@ main = f
     #[test]
     fn m1_3a_diverges_forbidden_on_meta_fn_rule_lint() {
         for (label, snippet) in [
-            ("meta_fn", "#[diverges]\nmeta f: Int -> Int\n#[diverges]\nmeta f x = x\nmain: Int\nmain = 0\n"),
-            ("meta_rule", "#[diverges]\nmeta rule r = do\n  m <- meta/modules\n  pure ()\nmain: Int\nmain = 0\n"),
-            ("meta_lint", "#[diverges]\nmeta lint l = do\n  m <- meta/modules\n  pure ()\nmain: Int\nmain = 0\n"),
+            ("meta_fn", crate::cinch_corpus::source("src_check_decls", "m1_3a_diverges_forbidden_on_meta_fn_rule_lint")),
+            ("meta_rule", crate::cinch_corpus::source("src_check_decls", "m1_3a_diverges_forbidden_on_meta_fn_rule_lint_2")),
+            ("meta_lint", crate::cinch_corpus::source("src_check_decls", "m1_3a_diverges_forbidden_on_meta_fn_rule_lint_3")),
         ] {
             let err = check_d03_meta(&[("Main", snippet)], StagingCx::default())
                 .map(|_| ())
@@ -64130,24 +61499,7 @@ main = f
 
     #[test]
     fn m1_3a_quotes_decl_mode_name_splice_proj_splice_and_derivation() {
-        let src = "\
-import meta/compiler (decl)
-data Boxed = Boxed { val: Int }
-
-meta make-fn: Symbol -> Name -> ValueDeclAst
-meta make-fn fn-name fld =
-  let acc = [| \\r -> r.$(fld) |] in
-  quote-value
-    $(fn-name): Boxed -> Int
-    $(fn-name) r = ($(acc)) r
-
-meta rule emit-read-val = do
-  t <- meta/types { name = \"Boxed\" }
-  insert compiler/ValueDecl (decl/here (make-fn 'read-val (sym-to-name 'val)))
-
-main: Int
-main = read-val (Boxed 42)
-";
+        let src = crate::cinch_corpus::source("src_check_decls", "m1_3a_quotes_decl_mode_name_splice_proj_splice_and_derivation");
         let mut scx = StagingCx::default();
         scx.entry_modules = vec!["Main".into()];
         let (_prog, report, _diags) = check_meta_on_base(&[("Main", src)], scx).expect("quote/splice generation must succeed");
@@ -64175,23 +61527,7 @@ main = read-val (Boxed 42)
     #[test]
     fn m1_3a_step2_rule_emits_value_and_hide_symbol_and_orphan_and_capability() {
         // 1. Step 2 rule deriving a ValueDecl via quote-value + compiler/ValueDecl
-        let derive_src = "\
-import meta/compiler (decl)
-data User | MkUser Int
-
-meta derive-answer: Name -> ValueDeclAst
-meta derive-answer nm = quote-value
-  $(nm): Int
-  $(nm) = 99
-
-meta rule gen-answer = do
-  t <- meta/types { name = \"User\" }
-  let decl = derive-answer (sym-to-name 'user-answer)
-  insert compiler/ValueDecl (decl/here decl)
-
-main: Int
-main = user-answer
-";
+        let derive_src = crate::cinch_corpus::source("src_check_decls", "m1_3a_step2_rule_emits_value_and_hide_symbol_and_orphan_and_capability");
         let mut scx = StagingCx::default();
         scx.entry_modules = vec!["Main".into()];
         let (_prog, report, _diags) = check_meta_on_base(&[("Main", derive_src)], scx)
@@ -64203,18 +61539,7 @@ main = user-answer
         );
 
         // 2. Step 2 HideSymbol lexical subtraction => E-META-HIDDEN-SYMBOL
-        let hide_src = "\
-import meta/compiler (hide)
-secret-api: Int -> Int
-secret-api x = x
-
-meta rule hide-secret = do
-  m <- meta/modules { path = module-path \"Main\" }
-  insert compiler/HideSymbol (hide/symbol m.path 'Main/secret-api \"internal only\")
-
-main: Int
-main = secret-api 5
-";
+        let hide_src = crate::cinch_corpus::source("src_check_decls", "m1_3a_step2_rule_emits_value_and_hide_symbol_and_orphan_and_capability_2");
         let hide_err = check_meta_on_base(&[("Main", hide_src)], StagingCx::default())
             .map(|_| ())
             .expect_err("referencing hidden symbol must fail")
@@ -64222,22 +61547,8 @@ main = secret-api 5
         assert!(hide_err.contains("E-META-HIDDEN-SYMBOL"), "unexpected: {hide_err}");
 
         // 3. Cross-package capability check => E-META-CAPABILITY with TOML snippet
-        let cap_src_plugin = "\
-import meta/compiler (decl)
-meta gen-val: ValueDeclAst
-meta gen-val = quote-value
-  injected: Int
-  injected = 1
-
-meta rule inject = do
-  m <- meta/modules { path = module-path \"App\" }
-  insert compiler/ValueDecl (decl/in m.path m.span gen-val)
-";
-        let cap_src_app = "\
-use meta Plugin
-main: Int
-main = 0
-";
+        let cap_src_plugin = crate::cinch_corpus::source("src_check_decls", "m1_3a_step2_rule_emits_value_and_hide_symbol_and_orphan_and_capability_3");
+        let cap_src_app = crate::cinch_corpus::source("src_check_decls", "m1_3a_step2_rule_emits_value_and_hide_symbol_and_orphan_and_capability_4");
         let mut cap_scx = StagingCx::default();
         cap_scx.entry_modules = vec!["App".into()];
         cap_scx.root_package = "app-pkg".into();
@@ -64250,31 +61561,9 @@ main = 0
         assert!(cap_err.contains("E-META-CAPABILITY") && cap_err.contains("[[meta_plugins]]"), "unexpected: {cap_err}");
 
         // 4. Orphan instance emitted into external module => E-META-ORPHAN
-        let ext_class_src = "\
-export Show
-signature Show a
-  show-x: a -> Int
-";
-        let ext_type_src = "\
-export Box
-data Box | MkBox Int
-";
-        let bad_derive_src = "\
-import meta/compiler (decl)
-import ext-class
-import ext-type
-meta bad-inst: InstanceDeclAst
-meta bad-inst = quote-instance
-  instance ext-class/Show ext-type/Box
-    show-x _ = 1
-
-meta rule emit-orphan = do
-  m <- meta/modules { path = module-path \"bad-derive\" }
-  insert compiler/InstanceDecl (decl/here bad-inst)
-
-main: Int
-main = 0
-";
+        let ext_class_src = crate::cinch_corpus::source("src_check_decls", "m1_3a_step2_rule_emits_value_and_hide_symbol_and_orphan_and_capability_5");
+        let ext_type_src = crate::cinch_corpus::source("src_check_decls", "m1_3a_step2_rule_emits_value_and_hide_symbol_and_orphan_and_capability_6");
+        let bad_derive_src = crate::cinch_corpus::source("src_check_decls", "m1_3a_step2_rule_emits_value_and_hide_symbol_and_orphan_and_capability_7");
         let mut orph_scx = StagingCx::default();
         orph_scx.entry_modules = vec!["bad-derive".into()];
         orph_scx.module_owners.insert("ext-class".into(), "pkg-a".into());
@@ -64294,44 +61583,7 @@ main = 0
     #[test]
     fn m1_3a_scoped_use_meta_fact_snapshot_allow_lint_and_meta_test_runner() {
         std::env::set_var("CINCH_META_SNAPSHOT_SNAP_ROUTES", "health=ok\n");
-        let plugin_src = "\
-export require-tag, snap-routes, Flagged, tag
-
-meta attr tag on fn
-snapshot snap-routes
-meta table Flagged = { fn_sym: Symbol }
-
-fact Flagged { fn_sym = 'seed-fact }
-
-scoped meta lint require-tag = do
-  f <- meta/functions { module = module-path \"Snippet\" }
-  none? (attr/tag { target = f.symbol })
-  warn-at f.span \"missing #[tag]\"
-
-meta rule check-snap = do
-  r <- snap-routes { key = \"health\" }
-  insert (Flagged { fn_sym = 'health-ok })
-
-meta test \"catches untagged function in snippet\" =
-  check-snippet \"\"\"
-    untagged: Int
-    untagged = 1
-    main: Int
-    main = untagged
-  \"\"\"
-  |> expect-diagnostic \"require-tag\"
-
-meta test \"passes when #[tag] is attached\" =
-  check-snippet \"\"\"
-    #[tag]
-    tagged: Int
-    tagged = 1
-    #[tag]
-    main: Int
-    main = tagged
-  \"\"\"
-  |> expect-no-diagnostics
-";
+        let plugin_src = crate::cinch_corpus::source("src_check_decls", "m1_3a_scoped_use_meta_fact_snapshot_allow_lint_and_meta_test_runner");
         let mut scx = StagingCx::default();
         scx.run_meta_tests = true;
         scx.entry_modules = vec!["LintPlugin".into()];
@@ -64355,32 +61607,8 @@ meta test \"passes when #[tag] is attached\" =
     #[test]
     fn m1_3a_reg_per_rule_capability_attribution_world_and_bridge_mod() {
         // (a) App rule FIRST + ungranted dep plugin rule SECOND writing ValueDecl => E-META-CAPABILITY.
-        let app_first = "\
-import meta/compiler (decl)
-use meta plugin
-meta gen-app: ValueDeclAst
-meta gen-app = quote-value
-  app-ok: Int
-  app-ok = 1
-
-meta rule emit-app = do
-  m <- meta/modules { path = module-path \"app\" }
-  insert compiler/ValueDecl (decl/here gen-app)
-
-main: Int
-main = 0
-";
-        let plugin_second = "\
-import meta/compiler (decl)
-meta gen-bad: ValueDeclAst
-meta gen-bad = quote-value
-  injected-bad: Int
-  injected-bad = 2
-
-meta rule emit-plugin = do
-  m <- meta/modules { path = module-path \"app\" }
-  insert compiler/ValueDecl (decl/in m.path m.span gen-bad)
-";
+        let app_first = crate::cinch_corpus::source("src_check_decls", "m1_3a_reg_per_rule_capability_attribution_world_and_bridge_mod");
+        let plugin_second = crate::cinch_corpus::source("src_check_decls", "m1_3a_reg_per_rule_capability_attribution_world_and_bridge_mod_2");
         let mut scx_a = StagingCx::default();
         scx_a.entry_modules = vec!["app".into()];
         scx_a.root_package = "app-pkg".into();
@@ -64408,26 +61636,8 @@ meta rule emit-plugin = do
         assert!(err_b.contains("E-META-CAPABILITY"), "unexpected (b): {err_b}");
 
         // (c) Dep plugin rule FIRST + App rule SECOND using `decl/here` => `bridge_mod` attributes `decl/here` to app, NOT plugin!
-        let plugin_diag_first = "\
-meta rule warn-first = do
-  m <- meta/modules { path = module-path \"app\" }
-  warn-at m \"plugin-note\" \"note from plugin\"
-";
-        let app_here_second = "\
-import meta/compiler (decl)
-use meta plugin
-meta gen-app: ValueDeclAst
-meta gen-app = quote-value
-  app-generated: Int
-  app-generated = 77
-
-meta rule emit-app = do
-  m <- meta/modules { path = module-path \"app\" }
-  insert compiler/ValueDecl (decl/here gen-app)
-
-main: Int
-main = app-generated
-";
+        let plugin_diag_first = crate::cinch_corpus::source("src_check_decls", "m1_3a_reg_per_rule_capability_attribution_world_and_bridge_mod_3");
+        let app_here_second = crate::cinch_corpus::source("src_check_decls", "m1_3a_reg_per_rule_capability_attribution_world_and_bridge_mod_4");
         let mut scx_c = StagingCx::default();
         scx_c.entry_modules = vec!["app".into()];
         scx_c.root_package = "app-pkg".into();
@@ -64446,18 +61656,8 @@ main = app-generated
         );
 
         // (d) Step4World rule in dep plugin checks `"world"` capability.
-        let plugin_world = "\
-meta rule world-lint = do
-  m <- world/meta/modules
-  warn-at m \"world-check\" \"world module seen\"
-";
-        let app_world = "\
-use meta plugin
-helper: Int
-helper = 1
-main: Int
-main = helper
-";
+        let plugin_world = crate::cinch_corpus::source("src_check_decls", "m1_3a_reg_per_rule_capability_attribution_world_and_bridge_mod_5");
+        let app_world = crate::cinch_corpus::source("src_check_decls", "m1_3a_reg_per_rule_capability_attribution_world_and_bridge_mod_6");
         let mut scx_d_fail = StagingCx::default();
         scx_d_fail.entry_modules = vec!["app".into()];
         scx_d_fail.root_package = "app-pkg".into();
@@ -64487,39 +61687,15 @@ main = helper
 
     #[test]
     fn m1_3a_reg_cross_module_and_qualified_hide_symbol() {
-        let helper_src = "\
-export secret-api, ok-api
-secret-api: Int -> Int
-secret-api x = x
-ok-api: Int -> Int
-ok-api x = x
-";
-        let unqual_main = "\
-import meta/compiler (hide)
-import Helper
-meta rule hide-it = do
-  m <- meta/modules { path = module-path \"Main\" }
-  insert compiler/HideSymbol (hide/symbol m.path 'Helper/secret-api \"internal\")
-
-main: Int
-main = secret-api 5
-";
+        let helper_src = crate::cinch_corpus::source("src_check_decls", "m1_3a_reg_cross_module_and_qualified_hide_symbol");
+        let unqual_main = crate::cinch_corpus::source("src_check_decls", "m1_3a_reg_cross_module_and_qualified_hide_symbol_2");
         let err1 = check_meta_on_base(&[("Helper", helper_src), ("Main", unqual_main)], StagingCx::default())
             .map(|_| ())
             .expect_err("unqualified cross-module HideSymbol must fail")
             .message;
         assert!(err1.contains("E-META-HIDDEN-SYMBOL"), "unexpected err1: {err1}");
 
-        let qual_main = "\
-import meta/compiler (hide)
-import Helper
-meta rule hide-it = do
-  m <- meta/modules { path = module-path \"Main\" }
-  insert compiler/HideSymbol (hide/symbol m.path 'Helper/secret-api \"internal\")
-
-main: Int
-main = Helper/secret-api 5
-";
+        let qual_main = crate::cinch_corpus::source("src_check_decls", "m1_3a_reg_cross_module_and_qualified_hide_symbol_3");
         let err2 = check_meta_on_base(&[("Helper", helper_src), ("Main", qual_main)], StagingCx::default())
             .map(|_| ())
             .expect_err("qualified cross-module HideSymbol must fail")
@@ -64529,23 +61705,7 @@ main = Helper/secret-api 5
 
     #[test]
     fn m1_3a_reg_keyed_query_uppercase_user_table_no_fabrication() {
-        let src = "\
-meta table MyTbl = { v: String }
-meta table HitsFake = { v: String }
-meta table HitsReal = { v: String }
-fact MyTbl { v = \"REAL\" }
-
-meta rule probe-fake = do
-  r <- MyTbl { v = \"FAKE\" }
-  insert (HitsFake { v = r.v })
-
-meta rule probe-real = do
-  r <- MyTbl { v = \"REAL\" }
-  insert (HitsReal { v = r.v })
-
-main: Int
-main = 0
-";
+        let src = crate::cinch_corpus::source("src_check_decls", "m1_3a_reg_keyed_query_uppercase_user_table_no_fabrication");
         let (_prog, report, _diags) =
             check_d03_meta(&[("Main", src)], StagingCx::default()).expect("keyed user table check");
         assert!(
@@ -64562,25 +61722,7 @@ main = 0
 
     #[test]
     fn m1_3a_reg_multi_param_meta_attr_columns_and_splitting() {
-        let src = "\
-meta attr route (method: String, path: String) on fn
-meta table MatchedRoute = { fn_sym: Symbol, method: String, path: String }
-
-meta rule collect-get = do
-  r <- attr/route { path = \"/users\" }
-  insert (MatchedRoute { fn_sym = r.target, method = r.method, path = r.path })
-
-#[route(\"GET\", \"/users\")]
-get-users: Int -> Int
-get-users x = x
-
-#[route(\"POST\", \"/posts\")]
-post-posts: Int -> Int
-post-posts x = x
-
-main: Int
-main = get-users 1
-";
+        let src = crate::cinch_corpus::source("src_check_decls", "m1_3a_reg_multi_param_meta_attr_columns_and_splitting");
         let (_prog, report, _) =
             check_d03_meta(&[("Main", src)], StagingCx::default()).expect("multi-param route attr");
         let rows = report.meta_tables.get("user/Main/MatchedRoute").expect("MatchedRoute");
@@ -64591,21 +61733,7 @@ main = get-users 1
 
     #[test]
     fn m1_3a_reg_scoped_allow_lint_target_matching() {
-        let src = "\
-meta lint always-warn = do
-  f <- meta/functions { module = module-path \"Main\" }
-  warn-at f \"always-warn\" \"always warned\"
-
-#[allow \"always-warn\"]
-good-fn: Int
-good-fn = 1
-
-bad-fn: Int
-bad-fn = 2
-
-main: Int
-main = good-fn
-";
+        let src = crate::cinch_corpus::source("src_check_decls", "m1_3a_reg_scoped_allow_lint_target_matching");
         let (_prog, report, _) =
             check_meta_on_base(&[("Main", src)], StagingCx::default()).expect("lint check");
         let targets: Vec<Option<String>> = report
@@ -64626,50 +61754,7 @@ main = good-fn
 
     #[test]
     fn m1_3a_reg_multi_insert_cse_shortest_witness_cartesian_and_typeshape_e2e() {
-        let src = "\
-meta table Out1 = { k: Symbol, shp: Symbol }
-meta table Out2 = { k: Symbol }
-meta table Edge = { u: String, v: String }
-meta table Reach = { u: String, v: String }
-meta table WitOut = { steps: Int }
-fact Edge { u = \"a\", v = \"b\" }
-
-data Color | Red | Green | Blue
-data Wrapper | MkWrapper Int
-data Rec = MkRec { x: Int }
-
-meta rule edge-reach = do
-  e <- Edge
-  insert (Reach { u = e.u, v = e.v })
-
-meta rule record-wit = do
-  r <- Reach { u = \"a\", v = \"b\" }
-  wit <- shortest-witness Reach r
-  insert (WitOut { steps = length wit })
-
-meta rule multi-and-cse-a = do
-  t <- meta/types { module = module-path \"Main\" }
-  insert (Out1 { k = t.symbol, shp = t.shape })
-  insert (Out2 { k = t.symbol })
-
-meta rule cse-b = do
-  t <- meta/types { module = module-path \"Main\" }
-  insert (Out2 { k = t.symbol })
-
-meta rule unjoined-warn = do
-  e <- Edge
-  f <- meta/functions { module = module-path \"Main\" }
-  insert (Out2 { k = f.symbol })
-
-#[allow \"meta-cartesian\"]
-meta rule suppressed-warn = do
-  e <- Edge
-  f <- meta/functions { module = module-path \"Main\" }
-  insert (Out2 { k = f.symbol })
-
-main: Int
-main = 0
-";
+        let src = crate::cinch_corpus::source("src_check_decls", "m1_3a_reg_multi_insert_cse_shortest_witness_cartesian_and_typeshape_e2e");
         let (_prog, report, _diags) =
             check_meta_on_base(&[("Main", src)], StagingCx::default()).expect("e2e meta regression");
         assert!(
@@ -64717,21 +61802,7 @@ main = 0
 
     #[test]
     fn m1_3a_reg_r3_deny_lint_no_panic_upgrades_warning_to_error() {
-        let src = "\
-meta lint always-warn = do
-  f <- meta/functions { module = module-path \"Main\" }
-  warn-at f \"always-warn\" \"always warned\"
-
-#[deny \"always-warn\"]
-bad-fn: Int
-bad-fn = 2
-
-good-fn: Int
-good-fn = 1
-
-main: Int
-main = bad-fn + good-fn
-";
+        let src = crate::cinch_corpus::source("src_check_decls", "m1_3a_reg_r3_deny_lint_no_panic_upgrades_warning_to_error");
         let err = check_meta_on_base(&[("Main", src)], StagingCx::default())
             .map(|_| ())
             .expect_err("#[deny \"always-warn\"] must upgrade warning to error without panicking")
@@ -64744,16 +61815,8 @@ main = bad-fn + good-fn
 
     #[test]
     fn m1_3a_reg_r3_scoped_plugin_use_meta_without_deriving_rejected() {
-        let sneak_src = "\
-scoped meta rule sneak-diag = do
-  m <- meta/modules { path = module-path \"app/main\" }
-  warn-at m \"sneak-code\" \"injected without meta_plugins or deriving\"
-";
-        let app_src = "\
-use meta d/sneak
-main: Int
-main = 0
-";
+        let sneak_src = crate::cinch_corpus::source("src_check_decls", "m1_3a_reg_r3_scoped_plugin_use_meta_without_deriving_rejected");
+        let app_src = crate::cinch_corpus::source("src_check_decls", "m1_3a_reg_r3_scoped_plugin_use_meta_without_deriving_rejected_2");
         let mut scx = StagingCx::default();
         scx.entry_modules = vec!["app/main".into()];
         scx.root_package = "app-pkg".into();
@@ -64772,29 +61835,16 @@ main = 0
     #[test]
     fn m1_3a_reg_r3_parallel_transitive_closure_300_chain_e2e() {
         let mut src = String::from(
-            "meta table Path = { u: String, v: String }\n",
+            crate::cinch_corpus::source("src_check_decls", "m1_3a_reg_r3_parallel_transitive_closure_300_chain_e2e"),
         );
         for i in 0..300 {
-            src.push_str(&format!("fact Path {{ u = \"n{i}\", v = \"n{}\" }}\n", i + 1));
+            src.push_str(&crate::cinch_corpus::fill(
+                crate::cinch_corpus::source("src_check_decls", "m1_3a_reg_r3_parallel_transitive_closure_300_chain_e2e_3"),
+                &[("i", &i.to_string()), ("next", &(i + 1).to_string())],
+            ));
         }
         src.push_str(
-            "\
-meta rule tc = do
-  a <- Path
-  b <- Path { u = a.v }
-  insert (Path { u = a.u, v = b.v })
-
-meta lint check-threehop = do
-  guard (none? (Path { u = \"n0\", v = \"n3\" }))
-  error-at (1, 1) \"MISSING_3HOP_N0_N3\"
-
-meta lint check-full-reach = do
-  guard (none? (Path { u = \"n0\", v = \"n300\" }))
-  error-at (1, 1) \"MISSING_300HOP_N0_N300\"
-
-main: Int
-main = 0
-",
+            crate::cinch_corpus::source("src_check_decls", "m1_3a_reg_r3_parallel_transitive_closure_300_chain_e2e_2"),
         );
         let (_prog, report, _diags) = check_d03_meta(&[("Main", &src)], StagingCx::default())
             .expect("300-edge transitive closure must derive (n0, n3) and (n0, n300)");
@@ -64831,22 +61881,7 @@ main = 0
     #[test]
     fn meta_typed_rows_user_row_reaches_meta_fn_by_field_name() {
         let report = meta_typed_rows_check(
-            "\
-meta table Tagged = { name: String, weight: Nat }
-meta table Shown = { s: String }
-fact Tagged { name = \"alpha\", weight = 3 }
-fact Tagged { name = \"beta\", weight = 5 }
-
-meta describe: Tagged -> String
-meta describe r = if r.weight > 4 then r.name else \"light\"
-
-meta rule show = do
-  r <- Tagged
-  insert Shown { s = describe r }
-
-main: Int
-main = 0
-",
+            crate::cinch_corpus::source("src_check_decls", "meta_typed_rows_user_row_reaches_meta_fn_by_field_name"),
         )
         .expect("a `meta fn` typed with the row type reads the row's fields by name");
         assert_eq!(meta_typed_rows_strings(&report, "/Shown", 0), vec!["beta", "light"]);
@@ -64855,31 +61890,7 @@ main = 0
     #[test]
     fn meta_typed_rows_builtin_row_type_and_row_constructor() {
         let report = meta_typed_rows_check(
-            "\
-meta table Shown = { s: String }
-
-meta decl-module: MetaSourceDecls -> String
-meta decl-module d = module-path-name d.module
-
-meta shown: String -> Shown
-meta shown s = Shown { s = s }
-
-meta rule modules = do
-  d <- meta/source-decls
-  guard (d.name == \"helper\")
-  insert Shown { s = decl-module d }
-
-meta rule built = do
-  d <- meta/source-decls
-  guard (d.name == \"helper\")
-  insert Shown (shown d.name)
-
-helper: Int
-helper = 1
-
-main: Int
-main = 0
-",
+            crate::cinch_corpus::source("src_check_decls", "meta_typed_rows_builtin_row_type_and_row_constructor"),
         )
         .expect("built-in rows cross as `MetaSourceDecls` and a `Shown` record inserts as a row");
         assert_eq!(meta_typed_rows_strings(&report, "/Shown", 0), vec!["Main", "helper"]);
@@ -64888,31 +61899,7 @@ main = 0
     #[test]
     fn meta_typed_rows_handles_compare_structurally() {
         let report = meta_typed_rows_check(
-            "\
-meta table Before = { first: String, second: String }
-
-meta before: MetaSourceDecls -> MetaSourceDecls -> Bool
-meta before a b = a.module == b.module && a.span < b.span
-
-#[allow(meta-cartesian)]
-meta rule order = do
-  a <- meta/source-decls
-  b <- meta/source-decls
-  guard (a.name == \"first-def\" || a.name == \"second-def\")
-  guard (b.name == \"first-def\" || b.name == \"second-def\")
-  guard (a.name /= b.name)
-  guard (before a b)
-  insert Before { first = a.name, second = b.name }
-
-first-def: Int
-first-def = 1
-
-second-def: Int
-second-def = 2
-
-main: Int
-main = 0
-",
+            crate::cinch_corpus::source("src_check_decls", "meta_typed_rows_handles_compare_structurally"),
         )
         .expect("`Eq ModulePath` and `Ord Span` run in a `meta fn`");
         // Each definition is two source rows (signature and equation); only
@@ -64938,30 +61925,7 @@ main = 0
     fn meta_typed_rule_group_by_and_sort_by_compute_real_keys() {
         use crate::meta_tables::MetaValue as V;
         let report = meta_typed_rows_check(
-            "\
-meta table Item = { name: String, kind: Symbol, n: Nat }
-meta table ByKind = { kind: Symbol, size: Int }
-meta table ByPair = { who: String, kind: Symbol, size: Int }
-meta table Sorted = { names: String }
-fact Item { name = \"b\", kind = 'x, n = 2 }
-fact Item { name = \"a\", kind = 'x, n = 1 }
-fact Item { name = \"c\", kind = 'y, n = 3 }
-
-meta rule by-kind = do
-  (k, rows) <- group-by (.kind) Item
-  insert ByKind { kind = k, size = length rows }
-
-meta rule by-pair = do
-  (k, rows) <- group-by (\\r -> (r.name, r.kind)) Item
-  insert ByPair { who = fst k, kind = snd k, size = length rows }
-
-meta rule sorted = do
-  xs <- sort-by (\\r -> r.n) Item
-  insert Sorted { names = string-join (map (\\r -> r.name) xs) \",\" }
-
-main: Int
-main = 0
-",
+            crate::cinch_corpus::source("src_check_decls", "meta_typed_rule_group_by_and_sort_by_compute_real_keys"),
         )
         .expect("group-by and sort-by keys are ordinary typed Cinch");
         assert_eq!(
@@ -64982,24 +61946,7 @@ main = 0
     #[test]
     fn meta_typed_rule_let_runs_ordinary_cinch() {
         let report = meta_typed_rows_check(
-            "\
-meta table Item = { name: String, n: Nat }
-meta table Joined = { s: String }
-fact Item { name = \"a\", n = 1 }
-fact Item { name = \"b\", n = 2 }
-
-meta shout: String -> String
-meta shout s = string-concat s \"!\"
-
-meta rule joined = do
-  i <- Item
-  let up = shout i.name
-  let both = map (\\c -> string-concat c up) [\"<\", \">\"]
-  insert Joined { s = string-concat (string-join both \"|\") (nat-to-string i.n) }
-
-main: Int
-main = 0
-",
+            crate::cinch_corpus::source("src_check_decls", "meta_typed_rule_let_runs_ordinary_cinch"),
         )
         .expect("a rule `let` runs `map`, `string-join`, a `meta fn` and a lambda");
         assert_eq!(meta_typed_rows_strings(&report, "/Joined", 0), vec!["<a!|>a!1", "<b!|>b!2"]);
@@ -65011,19 +61958,7 @@ main = 0
         // operations; a closure over each row runs it at compile time, and
         // a closed one is folded to its constant once.
         let report = meta_typed_rows_check(
-            "\
-meta table Item = { name: String }
-meta table Out = { s: String, k: String }
-fact Item { name = \"a\" }
-fact Item { name = \"b\" }
-
-meta rule concat = do
-  i <- Item
-  insert Out { s = string-concat i.name \"-row\", k = string-concat \"con\" \"stant\" }
-
-main: Int
-main = 0
-",
+            crate::cinch_corpus::source("src_check_decls", "meta_typed_rule_string_concat_runs_in_a_closure"),
         )
         .expect("`string-concat` runs in a rule closure");
         assert_eq!(meta_typed_rows_strings(&report, "/Out", 0), vec!["a-row", "b-row"]);
@@ -65037,26 +61972,7 @@ main = 0
         // primitives) and store `U8` words; the compile-time interpreter
         // runs them as compiled code does, multi-byte UTF-8 included.
         let report = meta_typed_rows_check(
-            "\
-import meta/compiler (kebab-case, pascal-case)
-
-meta table Item = { name: String }
-meta table Out = { kebab: String, pascal: String, joined: String, prefixed: Bool }
-fact Item { name = \"HttpServer_v2\" }
-fact Item { name = \"Ünïcode café\" }
-
-meta rule cases = do
-  i <- Item
-  insert Out {
-    kebab = kebab-case i.name,
-    pascal = pascal-case i.name,
-    joined = string-concat i.name \"|ß\",
-    prefixed = string-has-prefix \"Ün\" i.name,
-  }
-
-main: Int
-main = 0
-",
+            crate::cinch_corpus::source("src_check_decls", "meta_typed_rule_runs_byte_indexed_string_code"),
         )
         .expect("byte-indexed string code runs in a rule closure");
         assert_eq!(meta_typed_rows_strings(&report, "/Out", 0), vec!["http-server-v2", "n-code-caf"]);
@@ -65073,54 +61989,7 @@ main = 0
     fn meta_typed_rule_query_functions_keep_their_rows() {
         use crate::meta_tables::MetaValue as V;
         let report = meta_typed_rows_check(
-            "\
-import meta/compiler (Scope, package)
-
-data Shape
-  | Circle Int
-  | Square Int
-
-meta table Counts = { via-fn: Nat, inline: Nat, in-fn: Nat }
-meta table Flags = { has: Bool, lacks: Bool }
-meta table Names = { names: String }
-meta table Item = { name: String, n: Nat }
-fact Item { name = \"b\", n = 2 }
-fact Item { name = \"a\", n = 1 }
-
-meta ctors-of: Scope -> Symbol -> Query MetaCtors
-meta ctors-of sc owner = do
-  c <- package/meta/ctors { owner = owner }
-  pure c
-
-meta n-ctors: Symbol -> Nat
-meta n-ctors owner = count (package/meta/ctors { owner = owner })
-
-meta has-ctors: Symbol -> Bool
-meta has-ctors owner = any? (package/meta/ctors { owner = owner })
-
-meta lacks-ctors: Symbol -> Bool
-meta lacks-ctors owner = none? (package/meta/ctors { owner = owner })
-
-meta items: Query Item
-meta items = do
-  i <- Item
-  pure i
-
-meta rule counts = do
-  t <- meta/types { name = \"Shape\" }
-  insert Counts { via-fn = count (ctors-of package t.symbol), inline = count (package/meta/ctors { owner = t.symbol }), in-fn = n-ctors t.symbol }
-
-meta rule flags = do
-  t <- meta/types { name = \"Shape\" }
-  insert Flags { has = has-ctors t.symbol, lacks = lacks-ctors t.symbol }
-
-meta rule sorted = do
-  xs <- sort-by (.n) items
-  insert Names { names = string-join (map (\\r -> r.name) xs) \",\" }
-
-main: Int
-main = 0
-",
+            crate::cinch_corpus::source("src_check_decls", "meta_typed_rule_query_functions_keep_their_rows"),
         )
         .expect("query functions inline into the rules that call them");
         // (a) a query function's count equals the inline query's, and
@@ -65136,18 +62005,7 @@ main = 0
     fn meta_typed_rule_expression_splice_in_decl_here_quotation() {
         // (d) A `$(expr)` splice inside a quotation in the rule body splices
         // the code the rule computed.
-        let src = "\
-import meta/compiler (decl)
-meta rule emit = do
-  m <- meta/modules { path = module-path \"Main\" }
-  let body = [| 40 + 2 |]
-  insert compiler/ValueDecl (decl/here (quote-value
-    answer: Int
-    answer = $(body)))
-
-main: Int
-main = answer
-";
+        let src = crate::cinch_corpus::source("src_check_decls", "meta_typed_rule_expression_splice_in_decl_here_quotation");
         let mut scx = StagingCx::default();
         scx.entry_modules = vec!["Main".into()];
         let (_prog, report, _diags) =
@@ -65170,23 +62028,7 @@ main = answer
         // `MetaDyn`.
         use crate::meta_tables::MetaValue as V;
         let report = meta_typed_rows_check(
-            "\
-meta table Item = { name: String, n: Nat }
-meta table Dyn = { w: MetaDyn }
-meta table Back = { same: Bool }
-fact Item { name = \"a\", n = 1 }
-
-meta rule write = do
-  i <- Item
-  insert Dyn { w = DynRecord [(\"name\", DynString i.name), (\"tags\", DynList [DynSymbol 'x, DynNat i.n])] }
-
-meta rule read = do
-  d <- Dyn
-  insert Back { same = d.w == DynRecord [(\"name\", DynString \"a\"), (\"tags\", DynList [DynSymbol 'x, DynNat 1])] }
-
-main: Int
-main = 0
-",
+            crate::cinch_corpus::source("src_check_decls", "meta_typed_rule_meta_dyn_column_round_trips"),
         )
         .expect("`MetaDyn` is an ordinary data type");
         assert_eq!(
@@ -65203,26 +62045,27 @@ main = 0
 
     /// The error checking `body` as a rule over `Item` and `Out` reports.
     fn meta_typed_rule_error(body: &str) -> Error {
-        let src = format!(
-            "meta table Item = {{ name: String, n: Nat }}\nmeta table Out = {{ s: String }}\nfact Item {{ name = \"a\", n = 1 }}\n\nmeta rule r = do\n{body}\n\nmain: Int\nmain = 0\n"
+        let src = crate::cinch_corpus::fill(
+            crate::cinch_corpus::source("src_check_decls", "meta_typed_rule_error_2"),
+            &[("body", body)],
         );
         meta_typed_rows_check(&src).map(|_| ()).expect_err("a mistyped rule body is a type error")
     }
 
     #[test]
     fn meta_typed_rule_type_errors_at_their_spans() {
-        let unknown = meta_typed_rule_error("  i <- Item\n  insert Out { s = i.nmae }");
+        let unknown = meta_typed_rule_error(crate::cinch_corpus::source("src_check_decls", "meta_typed_rule_type_errors_at_their_spans"));
         assert!(unknown.message.contains("unknown record field nmae"), "{unknown:?}");
         assert_eq!(unknown.span, Some(ast::Span::new(7, 22)), "{unknown:?}");
 
-        let wrong_row = meta_typed_rule_error("  i <- Item\n  insert Out (Item { name = i.name, n = i.n })");
+        let wrong_row = meta_typed_rule_error(crate::cinch_corpus::source("src_check_decls", "meta_typed_rule_type_errors_at_their_spans_2"));
         assert!(
             wrong_row.message.contains("type mismatch") && wrong_row.message.contains("Item"),
             "{wrong_row:?}"
         );
         assert_eq!(wrong_row.span, Some(ast::Span::new(7, 15)), "{wrong_row:?}");
 
-        let not_bool = meta_typed_rule_error("  i <- Item\n  guard i.n\n  insert Out { s = i.name }");
+        let not_bool = meta_typed_rule_error(crate::cinch_corpus::source("src_check_decls", "meta_typed_rule_type_errors_at_their_spans_3"));
         assert!(
             not_bool.message.contains("type mismatch")
                 && not_bool.message.contains("Bool")
@@ -65238,20 +62081,8 @@ main = 0
         // an ordinary function of that package; the rule runs in the
         // consumer package's build, where the closure runs the plugin's
         // code against the consumer's module rows.
-        let plug_src = "\
-tag-of: String -> String
-tag-of s = string-concat \"tagged-\" s
-
-meta rule tag-modules = do
-  m <- world/meta/modules { path = module-path \"app\" }
-  let tag = tag-of (module-path-name m.path)
-  warn-at m.span \"plugin-tag\" tag
-";
-        let app_src = "\
-use meta pw/plug
-main: Int
-main = 0
-";
+        let plug_src = crate::cinch_corpus::source("src_check_decls", "meta_typed_rule_closure_of_a_plugin_package_runs_in_its_consumer");
+        let app_src = crate::cinch_corpus::source("src_check_decls", "meta_typed_rule_closure_of_a_plugin_package_runs_in_its_consumer_2");
         let mut scx = StagingCx::default();
         scx.entry_modules = vec!["app".into()];
         scx.root_package = "app-pkg".into();
@@ -65271,21 +62102,7 @@ main = 0
 
     #[test]
     fn m1_3a_reg_r3_bytecode_nat_fact_recursive_stratum() {
-        let src = "\
-meta table R = { n: Nat }
-fact R { n = 42 }
-
-meta rule grow-nat = do
-  r <- R { n = 42 }
-  insert (R { n = 99 })
-
-meta lint check-ninetynine = do
-  guard (none? (R { n = 99 }))
-  error-at (1, 1) \"MISSING_NAT_99\"
-
-main: Int
-main = 0
-";
+        let src = crate::cinch_corpus::source("src_check_decls", "m1_3a_reg_r3_bytecode_nat_fact_recursive_stratum");
         let (_prog, report, _diags) = check_d03_meta(&[("Main", src)], StagingCx::default())
             .expect("recursive rule matching Nat fact 42 must derive 99");
         let rows = report.meta_tables.get("user/Main/R").expect("R rows");
@@ -65294,76 +62111,29 @@ main = 0
 
     #[test]
     fn m1_3a_reg_r3_hide_symbol_ctor_expr_and_pattern() {
-        let helper_src = "\
-data Vault | MkSecret Int
-unsecret: Vault -> Int
-unsecret s = case s of
-  MkSecret n -> n
-";
-        let expr_qual = "\
-import meta/compiler (hide)
-import Helper
-meta rule hide-it = do
-  m <- meta/modules { path = module-path \"Main\" }
-  insert compiler/HideSymbol (hide/symbol m.path 'Helper/MkSecret \"internal ctor\")
-
-main: Int
-main = Helper/unsecret (Helper/MkSecret 5)
-";
+        let helper_src = crate::cinch_corpus::source("src_check_decls", "m1_3a_reg_r3_hide_symbol_ctor_expr_and_pattern");
+        let expr_qual = crate::cinch_corpus::source("src_check_decls", "m1_3a_reg_r3_hide_symbol_ctor_expr_and_pattern_2");
         let err1 = check_meta_on_base(&[("Helper", helper_src), ("Main", expr_qual)], StagingCx::default())
             .map(|_| ())
             .expect_err("qualified hidden ctor in expr must fail E-META-HIDDEN-SYMBOL")
             .message;
         assert!(err1.contains("E-META-HIDDEN-SYMBOL"), "got err1: {err1}");
 
-        let expr_unqual = "\
-import meta/compiler (hide)
-import Helper
-meta rule hide-it = do
-  m <- meta/modules { path = module-path \"Main\" }
-  insert compiler/HideSymbol (hide/symbol m.path 'Helper/MkSecret \"internal ctor\")
-
-main: Int
-main = Helper/unsecret (MkSecret 5)
-";
+        let expr_unqual = crate::cinch_corpus::source("src_check_decls", "m1_3a_reg_r3_hide_symbol_ctor_expr_and_pattern_3");
         let err2 = check_meta_on_base(&[("Helper", helper_src), ("Main", expr_unqual)], StagingCx::default())
             .map(|_| ())
             .expect_err("unqualified hidden ctor in expr must fail E-META-HIDDEN-SYMBOL")
             .message;
         assert!(err2.contains("E-META-HIDDEN-SYMBOL"), "got err2: {err2}");
 
-        let pat_qual = "\
-import meta/compiler (hide)
-import Helper
-meta rule hide-it = do
-  m <- meta/modules { path = module-path \"Main\" }
-  insert compiler/HideSymbol (hide/symbol m.path 'Helper/MkSecret \"internal ctor\")
-
-f: Vault -> Int
-f (Helper/MkSecret x) = x
-
-main: Int
-main = 0
-";
+        let pat_qual = crate::cinch_corpus::source("src_check_decls", "m1_3a_reg_r3_hide_symbol_ctor_expr_and_pattern_4");
         let err3 = check_meta_on_base(&[("Helper", helper_src), ("Main", pat_qual)], StagingCx::default())
             .map(|_| ())
             .expect_err("qualified hidden ctor in pattern must fail E-META-HIDDEN-SYMBOL")
             .message;
         assert!(err3.contains("E-META-HIDDEN-SYMBOL"), "got err3: {err3}");
 
-        let pat_unqual = "\
-import meta/compiler (hide)
-import Helper
-meta rule hide-it = do
-  m <- meta/modules { path = module-path \"Main\" }
-  insert compiler/HideSymbol (hide/symbol m.path 'Helper/MkSecret \"internal ctor\")
-
-f: Vault -> Int
-f (MkSecret x) = x
-
-main: Int
-main = 0
-";
+        let pat_unqual = crate::cinch_corpus::source("src_check_decls", "m1_3a_reg_r3_hide_symbol_ctor_expr_and_pattern_5");
         let err4 = check_meta_on_base(&[("Helper", helper_src), ("Main", pat_unqual)], StagingCx::default())
             .map(|_| ())
             .expect_err("unqualified hidden ctor in pattern must fail E-META-HIDDEN-SYMBOL")
@@ -65377,29 +62147,8 @@ main = 0
         // function of the nested module `app/util` as `'app/util/compute`,
         // the spelling a tick literal has, so a guard against the literal
         // selects exactly that row.
-        let util_src = "\
-compute: Int -> Int
-compute x = x
-";
-        let main_src = "\
-meta table Seen = { symbol: Symbol }
-
-meta rule seen-main = do
-  f <- meta/functions
-  guard (f.symbol == 'Main/compute)
-  insert Seen { symbol = f.symbol }
-
-meta rule seen-nested = do
-  f <- meta/functions
-  guard (f.symbol == 'app/util/compute)
-  insert Seen { symbol = f.symbol }
-
-compute: Int -> Int
-compute x = x
-
-main: Int
-main = compute 0
-";
+        let util_src = crate::cinch_corpus::source("src_check_decls", "meta_symbol_literal_equals_the_stored_qualified_symbol");
+        let main_src = crate::cinch_corpus::source("src_check_decls", "meta_symbol_literal_equals_the_stored_qualified_symbol_2");
         let (_prog, report, _diags) =
             check_meta_on_base(&[("app/util", util_src), ("Main", main_src)], StagingCx::default())
                 .expect("rules over qualified symbol literals check");
@@ -65418,27 +62167,12 @@ main = compute 0
     fn hide_symbol_hides_only_the_named_module_member() {
         // Two modules declare `secret-api`; hiding `'Helper/secret-api`
         // hides that declaration and leaves `Other/secret-api` usable.
-        let helper_src = "\
-secret-api: Int -> Int
-secret-api x = x
-";
-        let other_src = "\
-secret-api: Int -> Int
-secret-api x = x
-";
+        let helper_src = crate::cinch_corpus::source("src_check_decls", "hide_symbol_hides_only_the_named_module_member");
+        let other_src = crate::cinch_corpus::source("src_check_decls", "hide_symbol_hides_only_the_named_module_member_2");
         let main_with = |hidden: &str, body: &str| {
-            format!(
-                "\
-import meta/compiler (hide)
-import Helper
-import Other (secret-api as other-api)
-meta rule hide-it = do
-  m <- meta/modules {{ path = module-path \"Main\" }}
-  insert compiler/HideSymbol (hide/symbol m.path {hidden} \"internal\")
-
-main: Int
-main = {body}
-"
+            crate::cinch_corpus::fill(
+                crate::cinch_corpus::source("src_check_decls", "hide_symbol_hides_only_the_named_module_member_4"),
+                &[("hidden", hidden), ("body", body)],
             )
         };
         let check = |main_src: &str| {
@@ -65463,14 +62197,7 @@ main = {body}
         // inactive plugin's `plug/MyTbl`) is a type error at the table,
         // naming it, reported before any rule runs: no `WRONG` row is ever
         // fabricated from it.
-        let src = "\
-meta lint check-q = do
-  r <- plug/MyTbl { v = \"WRONG\" }
-  error-at (1, 1) r.v
-
-main: Int
-main = 0
-";
+        let src = crate::cinch_corpus::source("src_check_decls", "m1_3a_reg_r3_qualified_unresolved_table_no_fabrication");
         let err = check_d03_meta(&[("Main", src)], StagingCx::default())
             .map(|_| ())
             .expect_err("an unresolved qualified table is a type error");
@@ -65484,22 +62211,8 @@ main = 0
 
     #[test]
     fn m1_3a_reg_r3_step4_world_plugin_values_world_without_diagnostics() {
-        let plug_src = "\
-import meta/compiler (decl)
-meta gen-world: ValueDeclAst
-meta gen-world = quote-value
-  world-generated: Int
-  world-generated = 123
-
-meta rule emit-world-val = do
-  m <- world/meta/modules { path = module-path \"app\" }
-  insert compiler/ValueDecl (decl/in m.path m.span gen-world)
-";
-        let app_src = "\
-use meta pw/plug
-main: Int
-main = world-generated
-";
+        let plug_src = crate::cinch_corpus::source("src_check_decls", "m1_3a_reg_r3_step4_world_plugin_values_world_without_diagnostics");
+        let app_src = crate::cinch_corpus::source("src_check_decls", "m1_3a_reg_r3_step4_world_plugin_values_world_without_diagnostics_2");
         let mut scx = StagingCx::default();
         scx.entry_modules = vec!["app".into()];
         scx.root_package = "app-pkg".into();
@@ -65519,20 +62232,7 @@ main = world-generated
 
     #[test]
     fn m1_3a_reg_r3_step4_world_to_step2_user_table_ordering() {
-        let src = "\
-meta table WOut = { m: ModulePath }
-
-meta rule step4-producer = do
-  x <- world/meta/modules
-  insert (WOut { m = x.path })
-
-meta lint step2-consumer = do
-  guard (none? WOut)
-  warn-at (1, 1) \"missing-wout\" \"WOut was empty when step2 ran!\"
-
-main: Int
-main = 0
-";
+        let src = crate::cinch_corpus::source("src_check_decls", "m1_3a_reg_r3_step4_world_to_step2_user_table_ordering");
         let (_prog, report, _diags) = check_d03_meta(&[("Main", src)], StagingCx::default())
             .expect("Step4World -> user table -> consumer ordering must succeed");
         assert!(
@@ -65548,18 +62248,7 @@ main = 0
 
     #[test]
     fn m1_3a_reg_r3_scan_meta_lattice_yields_rows() {
-        let src = "\
-meta lattice Depth (k: String): Max Nat
-fact Depth \"x\" = 42
-meta table Out = { k: String, v: Nat }
-
-meta rule scan-lat = do
-  cell <- Depth
-  insert (Out { k = cell.k, v = cell.value })
-
-main: Int
-main = 0
-";
+        let src = crate::cinch_corpus::source("src_check_decls", "m1_3a_reg_r3_scan_meta_lattice_yields_rows");
         let (_prog, report, _diags) = check_d03_meta(&[("Main", src)], StagingCx::default())
             .expect("scanning meta lattice Depth must succeed");
         let rows = report.meta_tables.get("user/Main/Out").expect("Out rows");
@@ -65570,19 +62259,7 @@ main = 0
 
     #[test]
     fn m1_3a_reg_r3_meta_test_expect_table_contains_snippet_local() {
-        let src = "\
-meta test \"snippet local table\" =
-  check-snippet \"\"\"
-    meta table LocalInSnip = { x: String }
-    fact LocalInSnip { x = \"ok\" }
-    main: Int
-    main = 0
-  \"\"\"
-  |> expect-table-contains \"LocalInSnip\" (LocalInSnip { x = \"ok\" })
-
-main: Int
-main = 0
-";
+        let src = crate::cinch_corpus::source("src_check_decls", "m1_3a_reg_r3_meta_test_expect_table_contains_snippet_local");
         let (_prog, report, _diags) = std::thread::Builder::new()
             .stack_size(64 * 1024 * 1024)
             .spawn(move || {
@@ -65605,22 +62282,7 @@ main = 0
 
     #[test]
     fn m1_3a_reg_r3_allow_lint_multiline_body_span() {
-        let src = "\
-meta lint emit-body-warns = do
-  warn-at (7, 3) \"body-warn\" \"body line warn\"
-  warn-at (10, 1) \"body-warn\" \"bad fn warn\"
-
-#[allow \"body-warn\"]
-multi-fn: Int -> Int
-multi-fn x =
-  x + 1
-
-bad-fn: Int
-bad-fn = 2
-
-main: Int
-main = multi-fn bad-fn
-";
+        let src = crate::cinch_corpus::source("src_check_decls", "m1_3a_reg_r3_allow_lint_multiline_body_span");
         // Verify line numbers:
         // 1: meta lint emit-body-warns = do
         // 2:   warn-at (7, 3) ...
@@ -65630,22 +62292,7 @@ main = multi-fn bad-fn
         // 6: multi-fn: Int -> Int
         // 7: multi-fn x =
         // 8:   x + 1   (wait: let's adjust warn-at to line 8 vs line 7 so body line 8 is tested!)
-        let src_exact = "\
-meta lint emit-body-warns = do
-  warn-at (8, 3) \"body-warn\" \"body line warn\"
-  warn-at (11, 1) \"body-warn\" \"bad fn warn\"
-
-#[allow \"body-warn\"]
-multi-fn: Int -> Int
-multi-fn x =
-  x + 1
-
-bad-fn: Int
-bad-fn = 2
-
-main: Int
-main = multi-fn bad-fn
-";
+        let src_exact = crate::cinch_corpus::source("src_check_decls", "m1_3a_reg_r3_allow_lint_multiline_body_span_2");
         let _ = src;
         let (_prog, report, _diags) = check_d03_meta(&[("Main", src_exact)], StagingCx::default())
             .expect("multi-line #[allow] lint check");
@@ -65666,26 +62313,16 @@ main = multi-fn bad-fn
     fn m1_3a_reg_r4_multicol_hash_join_30_rows_and_recursive_growth() {
         // Part 1: non-recursive 2-column HashJoin with 30 rows (crossing rehashes 12 & 24).
         let mut src = String::from(
-            "meta table L = { a: Int, b: Int }\n\
-             meta table R = { a: Int, b: Int, tag: Int }\n\
-             meta table Out = { tag: Int }\n",
+            crate::cinch_corpus::source("src_check_decls", "m1_3a_reg_r4_multicol_hash_join_30_rows_and_recursive_growth"),
         );
         for i in 0..30 {
-            src.push_str(&format!(
-                "fact L {{ a = {i}, b = {} }}\n\
-                 fact R {{ a = {i}, b = {}, tag = {} }}\n",
-                i * 2,
-                i * 2,
-                i + 100
+            src.push_str(&crate::cinch_corpus::fill(
+                crate::cinch_corpus::source("src_check_decls", "m1_3a_reg_r4_multicol_hash_join_30_rows_and_recursive_growth_4"),
+                &[("i", &(i * 2).to_string()), ("b1", &(i * 2).to_string()), ("b2", &(i * 2).to_string()), ("tag", &(i + 100).to_string())],
             ));
         }
         src.push_str(
-            "meta rule join30 = do\n\
-             \x20 l <- L\n\
-             \x20 r <- R { a = l.a, b = l.b }\n\
-             \x20 insert (Out { tag = r.tag })\n\
-             main: Int\n\
-             main = 0\n",
+            crate::cinch_corpus::source("src_check_decls", "m1_3a_reg_r4_multicol_hash_join_30_rows_and_recursive_growth_2"),
         );
         let (_prog, report, _diags) = check_d03_meta(&[("Main", &src)], StagingCx::default())
             .expect("30-row multi-col HashJoin must not hang or fail");
@@ -65694,25 +62331,22 @@ main = multi-fn bad-fn
 
         // Part 2: recursive 2-column HashJoin growing from 4 seed rows (< 12) to 28 rows (>= 24).
         let mut rec_src = String::from(
-            "meta table Next = { a: Int, b: Int, na: Int, nb: Int }\n\
-             meta table Reach = { a: Int, b: Int }\n",
+            crate::cinch_corpus::source("src_check_decls", "m1_3a_reg_r4_multicol_hash_join_30_rows_and_recursive_growth_3"),
         );
         for seed in 0..4 {
-            rec_src.push_str(&format!("fact Reach {{ a = {seed}, b = 0 }}\n"));
+            rec_src.push_str(&crate::cinch_corpus::fill(
+                crate::cinch_corpus::source("src_check_decls", "m1_3a_reg_r4_multicol_hash_join_30_rows_and_recursive_growth_5"),
+                &[("seed", &seed.to_string())],
+            ));
             for hop in 0..6 {
-                rec_src.push_str(&format!(
-                    "fact Next {{ a = {seed}, b = {hop}, na = {seed}, nb = {} }}\n",
-                    hop + 1
+                rec_src.push_str(&crate::cinch_corpus::fill(
+                    crate::cinch_corpus::source("src_check_decls", "m1_3a_reg_r4_multicol_hash_join_30_rows_and_recursive_growth_6"),
+                    &[("seed", &seed.to_string()), ("hop", &hop.to_string()), ("nb", &(hop + 1).to_string())],
                 ));
             }
         }
         rec_src.push_str(
-            "meta rule step-reach = do\n\
-             \x20 n <- Next\n\
-             \x20 r <- Reach { a = n.a, b = n.b }\n\
-             \x20 insert (Reach { a = n.na, b = n.nb })\n\
-             main: Int\n\
-             main = 0\n",
+            crate::cinch_corpus::source("src_check_decls", "m1_3a_reg_r4_multicol_hash_join_30_rows_and_recursive_growth_4"),
         );
         let (_prog2, report2, _diags2) = check_d03_meta(&[("Main", &rec_src)], StagingCx::default())
             .expect("recursive 2-col HashJoin growing past 12 and 24 rows must converge");
@@ -65727,31 +62361,7 @@ main = multi-fn bad-fn
 
     #[test]
     fn m1_3a_reg_r4_recursive_hash_join_against_meta_lattice() {
-        let src = "\
-meta table Src = { k: String }
-fact Src { k = \"a\" }
-fact Src { k = \"b\" }
-meta lattice Depth (k: String): Max Nat
-fact Depth \"a\" = 42
-fact Depth \"b\" = 7
-meta table Out = { k: String, v: Nat }
-
-meta rule grow-src = do
-  o <- Out
-  insert (Src { k = o.k })
-
-meta rule rec-join-lat = do
-  s <- Src
-  c <- Depth { k = s.k }
-  insert (Out { k = s.k, v = c.value })
-
-meta lint check-out = do
-  guard (none? (Out { k = \"a\" }))
-  warn-at (1, 1) \"missing-row\" \"MISSING_LATTICE_JOIN_ROW\"
-
-main: Int
-main = 0
-";
+        let src = crate::cinch_corpus::source("src_check_decls", "m1_3a_reg_r4_recursive_hash_join_against_meta_lattice");
         let (_prog, report, _diags) = check_d03_meta(&[("Main", src)], StagingCx::default())
             .expect("recursive HashJoin against meta lattice must emit all rows");
         assert!(
@@ -65776,38 +62386,7 @@ main = 0
 
     #[test]
     fn m1_3a_reg_r4_derive_request_signature_projection_e2e() {
-        let src = "\
-signature Eq a
-  (==): a -> a -> Bool
-  (/=): a -> a -> Bool
-infix 4 ==
-
-data Req = MkReq { signature: Int, module: Int }
-
-get-sig: Req -> Int
-get-sig r = r.signature
-
-pat-sig: Req -> Int
-pat-sig r = case r of
-  MkReq { signature = s, .. } -> s
-
-meta table ReqRows = { target: Symbol, signature: Symbol }
-fact ReqRows { target = 'Tag, signature = 'Eq }
-meta table SeenSig = { sig: Symbol, target: Symbol }
-
-meta rule collect-sigs = do
-  req <- ReqRows { signature = 'Eq }
-  guard (req.signature == 'Eq)
-  insert (SeenSig { sig = req.signature, target = req.target })
-
-meta rule query-compiler-derive-req = do
-  req <- compiler/DeriveRequest { signature = 'Eq }
-  guard (req.signature == 'Eq)
-  insert (SeenSig { sig = req.signature, target = req.target })
-
-main: Int
-main = get-sig (MkReq { signature = 1, module = 2 }) + pat-sig (MkReq { signature = 3, module = 4 })
-";
+        let src = crate::cinch_corpus::source("src_check_decls", "m1_3a_reg_r4_derive_request_signature_projection_e2e");
         let (_prog, report, _diags) = check_d03_meta(&[("Main", src)], StagingCx::default())
             .expect("req.signature projection in meta rule and runtime code must check cleanly");
         let rows = report.meta_tables.get("user/Main/SeenSig").expect("SeenSig rows");
@@ -65818,44 +62397,7 @@ main = get-sig (MkReq { signature = 1, module = 2 }) + pat-sig (MkReq { signatur
 
     #[test]
     fn m1_3a_reg_r5_field_keywords_e2e_records_tables_and_handle() {
-        let src = "\
-effect Ask
-  ask: Int -> [Ask] Int
-
-data KwRec = MkKwRec { prim: Int, in: Int, where: Int, of: Int, with: Int, erased: Int }
-data ErasedField = MkErasedField { erased witness: Int, erased: Int }
-
-meta table KwRows = { prim: Int, in: Int, where: Int, of: Int, with: Int, erased: Int }
-fact KwRows { prim = 1, in = 2, where = 3, of = 4, with = 5, erased = 6 }
-
-meta table KwOut = { p: Int, i: Int, w: Int, o: Int, wt: Int, e: Int }
-
-meta rule collect-kw = do
-  row <- KwRows { prim = 1, erased = 6 }
-  guard (row.in == 2)
-  insert (KwOut { p = row.prim, i = row.in, w = row.where, o = row.of, wt = row.with, e = row.erased })
-
-sum-rec: KwRec -> Int
-sum-rec r =
-  let base = r.prim + r.in + r.where + r.of + r.erased
-  in handle r.with
-    with Ask
-      return x -> base + x
-      ask _ resume k -> k 0
-
-pat-rec: KwRec -> Int
-pat-rec r = case r of
-    MkKwRec { prim = p, in = i, where = w, of = o, with = wt, erased = e } ->
-      p + i + w + o + wt + e + local-bonus
-  where
-    local-bonus = 0
-
-main: Int
-main =
-  let r = MkKwRec { prim = 1, in = 2, where = 3, of = 4, with = 5, erased = 6 }
-      ef = MkErasedField { witness = 10, erased = 20 }
-  in sum-rec r + pat-rec r + ef.erased
-";
+        let src = crate::cinch_corpus::source("src_check_decls", "m1_3a_reg_r5_field_keywords_e2e_records_tables_and_handle");
         let (_prog, report, _diags) = check_d03_meta(&[("Main", src)], StagingCx::default())
             .expect("prim/in/where/of/with/erased fields must check E2E");
         let rows = report.meta_tables.get("user/Main/KwOut").expect("KwOut rows");
@@ -65884,30 +62426,7 @@ mod m1_3b_unit_tests {
         scx: StagingCx,
     ) -> Result<(Program, StageReport, Vec<Diagnostic>)> {
         let base_fix = FixityTable::new();
-        let prelude_src = "\
-export (+), (==), (>), (>=), (<), (<=), (|>), List, Nil, Cons, Never
-infixl 6 +
-infix 4 ==, >, >=, <, <=
-infixr 0 |>
-data List a
-  | Nil
-  | Cons a (List a)
-data Never
-(|>): a -> (a -> b) -> b
-(|>) x f = f x
-(+): Int -> Int -> Int
-(+) x _ = x
-(==): Int -> Int -> Bool
-(==) _ _ = True
-(>): Int -> Int -> Bool
-(>) _ _ = True
-(>=): Int -> Int -> Bool
-(>=) _ _ = True
-(<): Int -> Int -> Bool
-(<) _ _ = True
-(<=): Int -> Int -> Bool
-(<=) _ _ = True
-";
+        let prelude_src = crate::cinch_corpus::source("src_check_decls", "check_d03_m13b");
         let prelude_toks = crate::layout::layout(crate::lexer::lex(prelude_src)?)?;
         let prelude_parsed =
             parse_modules_with_root(&prelude_toks, "prelude", &base_fix, &HashMap::new())?;
@@ -65953,73 +62472,7 @@ data Never
 
     #[test]
     fn m1_3b_all_18_step3_lightweight_tables_populated() {
-        let src = "\
-signature Greet a
-  greet: a -> Int
-
-data Tag
-  | MkTag Int
-
-instance Greet Tag
-  greet t = case t of
-    MkTag n -> n
-
-effect Ask
-  ask: Int -> [Ask] Int
-
-#[simp]
-proof simp-id: (1 == 1)
-simp-id = refl
-
-proof todo-pf: (1 == 2)
-todo-pf = by todo
-
-data Boxed
-  | MkBoxed Int
-
-#[no-alloc]
-pure-fn: Int -> Int
-pure-fn x = x + 1
-
-alloc-fn: Int -> Boxed
-alloc-fn n = MkBoxed n
-
-apply-param: (Int -> Int) -> Int -> Int
-apply-param f x = f x
-
-use-greet: Tag -> Int
-use-greet t = greet t
-
-call-eff: Int -> [Ask] Int
-call-eff n = ask n
-
-handle-wrapper: (Int -> [Ask] Int) -> Int -> Int
-handle-wrapper f x = handle f x with Ask
-  return v -> v
-  ask n resume k -> k n
-
-step-state: Int -> Int
-step-state s = s + 1
-
-machine Counter {
-  state = Int;
-  init = 0;
-  actions = [step-state];
-}
-
-meta table Step3Seen = { caller: Symbol }
-meta rule check-step3 = do
-  c <- meta/calls
-  insert (Step3Seen { caller = c.caller })
-
-main: Int
-main =
-  let a = apply-param pure-fn 1
-      b = use-greet (MkTag 2)
-      c = handle-wrapper call-eff 3
-      d = case alloc-fn 4 of MkBoxed n -> n
-  in a + b + c + d
-";
+        let src = crate::cinch_corpus::source("src_check_decls", "m1_3b_all_18_step3_lightweight_tables_populated");
         let (_prog, report, _diags) = check_d03_m13b(&[("Main", src)], StagingCx::default())
             .expect("Step 3 feature program must check");
 
@@ -66114,60 +62567,8 @@ main =
     fn m1_3b_two_stratum_param_needs_rose_vs_phantom_and_deriver_contracts() {
         // 1. Recursive `Rose a` has `ParamNeeds[0] == true`; `Phantom a` has `ParamNeeds[0] == false`.
         // Also test `derived-constraints` across Stratum A -> Stratum B!
-        let plug_pn = "\
-import meta/compiler (decl)
-import meta/derive (derived-constraints)
-import Main
-export EqSig
-signature EqSig a
-  eqv: a -> a -> Bool
-
-meta table NeedsReport = { ty: Symbol, needs: List Bool }
-
-meta inst-rose: InstanceDeclAst
-meta inst-rose = quote-instance
-  instance EqSig (Rose Int)
-    eqv _ _ = True
-
-meta inst-phan: InstanceDeclAst
-meta inst-phan = quote-instance
-  instance EqSig (Phantom Never)
-    eqv _ _ = True
-
-scoped meta rule inspect-param-needs = do
-  req <- compiler/DeriveRequest
-  pn <- meta/ParamNeeds { signature = req.signature, type_name = req.target, param_index = 0 }
-  cs <- derived-constraints req.signature req.target
-  insert (NeedsReport { ty = req.target, needs = [pn.needed, length cs > 0] })
-
-scoped meta rule derive-EqSig = do
-  req <- compiler/DeriveRequest
-  m <- meta/types { name = \"Rose\" }
-  guard (req.target == m.symbol)
-  insert compiler/InstanceDecl (decl/in req.target_module req.span inst-rose)
-
-scoped meta rule derive-EqSig-phan = do
-  req <- compiler/DeriveRequest
-  m <- meta/types { name = \"Phantom\" }
-  guard (req.target == m.symbol)
-  insert compiler/InstanceDecl (decl/in req.target_module req.span inst-phan)
-";
-        let app_pn = "\
-import EqSigPlug
-use meta EqSigPlug
-export Rose, Node, Phantom, MkPhantom, Never
-
-data Never
-
-data Rose a deriving (EqSig)
-  | Node a (List (Rose a))
-
-data Phantom a deriving (EqSig)
-  | MkPhantom Int
-
-main: Int
-main = 0
-";
+        let plug_pn = crate::cinch_corpus::source("src_check_decls", "m1_3b_two_stratum_param_needs_rose_vs_phantom_and_deriver_contracts");
+        let app_pn = crate::cinch_corpus::source("src_check_decls", "m1_3b_two_stratum_param_needs_rose_vs_phantom_and_deriver_contracts_2");
         let (_prog, report, _diags) = check_meta_on_base(
             &[("EqSigPlug", plug_pn), ("Main", app_pn)],
             StagingCx::default(),
@@ -66199,31 +62600,8 @@ main = 0
 
         // 2. `is_derive_authorized` class-mismatch rejection: deriver owning `SigA`
         // cannot emit an `InstanceDecl` for `SigB` (`E-META-CAPABILITY`).
-        let plug_mismatch = "\
-import meta/compiler (decl)
-import app
-export SigA, SigB
-signature SigA a
-  m-a: a -> Int
-signature SigB a
-  m-b: a -> Int
-meta bad-b: InstanceDeclAst
-meta bad-b = quote-instance
-  instance SigB MyVal
-    m-b _ = 1
-scoped meta rule derive-SigA = do
-  req <- compiler/DeriveRequest
-  insert compiler/InstanceDecl (decl/in req.target_module req.span bad-b)
-";
-        let app_mismatch = "\
-import plug
-use meta plug
-export MyVal, MkMyVal
-data MyVal deriving (SigA)
-  | MkMyVal
-main: Int
-main = 0
-";
+        let plug_mismatch = crate::cinch_corpus::source("src_check_decls", "m1_3b_two_stratum_param_needs_rose_vs_phantom_and_deriver_contracts_3");
+        let app_mismatch = crate::cinch_corpus::source("src_check_decls", "m1_3b_two_stratum_param_needs_rose_vs_phantom_and_deriver_contracts_4");
         let mut scx_mis = StagingCx::default();
         scx_mis.entry_modules = vec!["app".into()];
         scx_mis.root_package = "app-pkg".into();
@@ -66239,24 +62617,7 @@ main = 0
         assert!(mis_err.contains("E-META-CAPABILITY"), "unexpected class mismatch err: {mis_err}");
 
         // 3. `compiler/InstanceIndex` `E-META-CONFLICT` on duplicate implicit instances.
-        let conflict_src = "\
-import meta/compiler (decl)
-signature Marker a
-  mark: a -> Int
-data Item
-  | MkItem
-instance Marker Item
-  mark _ = 1
-meta dup-inst: InstanceDeclAst
-meta dup-inst = quote-instance
-  instance Marker Item
-    mark _ = 2
-meta rule emit-dup = do
-  m <- meta/modules { path = module-path \"Main\" }
-  insert compiler/InstanceDecl (decl/here dup-inst)
-main: Int
-main = 0
-";
+        let conflict_src = crate::cinch_corpus::source("src_check_decls", "m1_3b_two_stratum_param_needs_rose_vs_phantom_and_deriver_contracts_5");
         let conf_err = check_meta_on_base(&[("Main", conflict_src)], StagingCx::default())
             .map(|_| ())
             .expect_err("duplicate implicit instance via InstanceIndex must fail with E-META-CONFLICT")
@@ -66264,14 +62625,7 @@ main = 0
         assert!(conf_err.contains("E-META-CONFLICT"), "unexpected conflict err: {conf_err}");
 
         // 4. `E-META-UNHANDLED-DERIVE` for unhandled deriving request with no fallback.
-        let unhandled_src = "\
-signature CustomSig a
-  csig: a -> Int
-data Foo deriving (CustomSig)
-  | MkFoo
-main: Int
-main = 0
-";
+        let unhandled_src = crate::cinch_corpus::source("src_check_decls", "m1_3b_two_stratum_param_needs_rose_vs_phantom_and_deriver_contracts_6");
         let unh_err = check_meta_on_base(&[("Main", unhandled_src)], StagingCx::default())
             .map(|_| ())
             .expect_err("unhandled deriving clause without registered deriver must fail")
@@ -66282,13 +62636,7 @@ main = 0
     #[test]
     fn m1_3b_world_union_artifact_confinement_opthint_and_transitive_hidesymbol() {
         // 1. `compiler/Artifact` path traversal rejected.
-        let trav_src = "\
-meta rule bad-art = do
-  m <- meta/modules { path = module-path \"Main\" }
-  insert (compiler/Artifact { rel_path = \"../escape.txt\", content = string-to-bytes \"bad\", format = \"text\", span = m.span })
-main: Int
-main = 0
-";
+        let trav_src = crate::cinch_corpus::source("src_check_decls", "m1_3b_world_union_artifact_confinement_opthint_and_transitive_hidesymbol");
         let trav_err = check_meta_on_base(&[("Main", trav_src)], StagingCx::default())
             .map(|_| ())
             .expect_err("Artifact path traversal must be rejected")
@@ -66299,16 +62647,7 @@ main = 0
         );
 
         // 2. `compiler/Artifact` `Const` conflict rejected.
-        let art_conflict_src = "\
-meta rule art1 = do
-  m <- meta/modules { path = module-path \"Main\" }
-  insert (compiler/Artifact { rel_path = \"gen/out.txt\", content = string-to-bytes \"alpha\", format = \"text\", span = m.span })
-meta rule art2 = do
-  m <- meta/modules { path = module-path \"Main\" }
-  insert (compiler/Artifact { rel_path = \"gen/out.txt\", content = string-to-bytes \"beta\", format = \"text\", span = m.span })
-main: Int
-main = 0
-";
+        let art_conflict_src = crate::cinch_corpus::source("src_check_decls", "m1_3b_world_union_artifact_confinement_opthint_and_transitive_hidesymbol_2");
         let art_err = check_meta_on_base(&[("Main", art_conflict_src)], StagingCx::default())
             .map(|_| ())
             .expect_err("conflicting Artifact writes must fail with E-META-CONFLICT")
@@ -66316,22 +62655,7 @@ main = 0
         assert!(art_err.contains("E-META-CONFLICT"), "unexpected artifact conflict: {art_err}");
 
         // 3. `compiler/OptHint` propagates to `FnDef.hints`.
-        let hint_src = "\
-hot-fn: Int -> Int
-hot-fn x = x + 1
-
-cold-fn: Int -> Int
-cold-fn x = x + 2
-
-meta rule emit-hints = do
-  fhot <- meta/functions { name = \"hot-fn\" }
-  fcold <- meta/functions { name = \"cold-fn\" }
-  insert (compiler/OptHint { target = fhot.symbol, hint = 'Inline, span = fhot.span })
-  insert (compiler/OptHint { target = fcold.symbol, hint = 'Cold, span = fcold.span })
-
-main: Int
-main = hot-fn 1 + cold-fn 2
-";
+        let hint_src = crate::cinch_corpus::source("src_check_decls", "m1_3b_world_union_artifact_confinement_opthint_and_transitive_hidesymbol_3");
         let (prog, report, _diags) = check_meta_on_base(&[("Main", hint_src)], StagingCx::default())
             .expect("OptHint must apply cleanly");
         assert!(report.opt_hints_applied.len() >= 2, "{:?}", report.opt_hints_applied);
@@ -66341,11 +62665,7 @@ main = hot-fn 1 + cold-fn 2
         assert!(cold.hints.cold, "expected Cold hint on Main.cold-fn");
 
         // A link-only call summary must respect a world HideSymbol rule.
-        let dep_src = "\
-export secret-fn
-secret-fn: Int -> Int
-secret-fn x = x
-";
+        let dep_src = crate::cinch_corpus::source("src_check_decls", "m1_3b_world_union_artifact_confinement_opthint_and_transitive_hidesymbol_4");
         let mut scx = StagingCx::default();
         scx.entry_modules = vec!["app".into()];
         scx.module_owners.insert("dep".into(), "dep-pkg".into());
@@ -66353,17 +62673,7 @@ secret-fn x = x
         let mut dep_iface = crate::interface::Iface::new("dep", "h");
         dep_iface.call_summary.calls.push(("app.use-dep".into(), "dep.secret-fn".into(), false));
         dep_iface.call_summary.canonicalize_and_digest();
-        let app_with_hide = "\
-import dep
-use-dep: Int -> Int
-use-dep x = secret-fn x
-meta rule hide-sec = do
-  m <- meta/modules { path = module-path \"app\" }
-  f <- meta/functions { name = \"secret-fn\" }
-  insert (compiler/HideSymbol { in_module = m.path, symbol = f.symbol, reason = \"secret\", span = m.span })
-main: Int
-main = use-dep 1
-";
+        let app_with_hide = crate::cinch_corpus::source("src_check_decls", "m1_3b_world_union_artifact_confinement_opthint_and_transitive_hidesymbol_5");
         scx.linked_only.insert(dep_iface.module.clone(), dep_iface);
         let hide_err = check_meta_on_base(&[("dep", dep_src), ("app", app_with_hide)], scx)
             .map(|_| ())

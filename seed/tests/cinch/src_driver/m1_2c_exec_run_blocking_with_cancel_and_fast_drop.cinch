@@ -1,0 +1,18 @@
+foreign import ccall "test_reset_cancel" c-reset: Unit -> [IO r] Unit
+foreign import ccall "test_trigger_cancel" c-trigger: Unit -> [IO r] Unit
+foreign import ccall "test_wait_until_cancelled" c-wait: Unit -> [Blocking] I64
+foreign import ccall "test_fast_ok" c-fast: I64 -> [Blocking] I64
+foreign import ccall "test_hook_calls" c-calls: Unit -> [IO r] I64
+
+main: [IO r] Int
+main =
+  let _ = c-reset ()
+      cancelled = case timeout 15 (run-blocking-with-cancel (c-trigger ()) (c-wait ())) of
+        None -> 20
+        Some _ -> 0
+      calls-after-cancel = c-calls ()
+      fast = run-blocking-with-cancel (c-trigger ()) (c-fast 20)
+      calls-after-fast = c-calls ()
+  in case (cancelled, calls-after-cancel, fast, calls-after-fast) of
+    (20, 1, 20, 1) -> 42
+    _ -> 1

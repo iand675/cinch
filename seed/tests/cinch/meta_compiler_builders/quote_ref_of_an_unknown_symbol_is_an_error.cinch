@@ -1,0 +1,10 @@
+import Leaf
+import meta/compiler (decl)
+
+meta rule emit = do
+  insert compiler/ValueDecl (decl/here (quote-value
+    answer: Int
+    answer = $(quoteRef 'Leaf/eight)))
+
+main: Int
+main = answer + seven

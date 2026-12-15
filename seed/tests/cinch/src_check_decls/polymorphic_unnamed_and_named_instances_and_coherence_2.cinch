@@ -1,0 +1,4 @@
+module (b-eq: lib/Eq (lib/Box Int))
+import lib (Box, MkBox, eq)
+check-box: Box Int -> Box Int -> Bool
+check-box x y = eq x y

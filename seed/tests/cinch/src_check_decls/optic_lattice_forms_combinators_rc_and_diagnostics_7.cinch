@@ -1,0 +1,8 @@
+data Box a = MkBox { val: a }
+use-lin: Box Int %1 -> Int
+use-lin b =
+  let k = 10
+      b2 = over .val (\x -> x + k) b
+  in get .val b2
+main: Int
+main = 0

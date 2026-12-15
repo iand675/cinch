@@ -1,0 +1,11 @@
+import meta/compiler (hide)
+import Helper
+meta rule hide-it = do
+  m <- meta/modules { path = module-path "Main" }
+  insert compiler/HideSymbol (hide/symbol m.path 'Helper/MkSecret "internal ctor")
+
+f: Vault -> Int
+f (Helper/MkSecret x) = x
+
+main: Int
+main = 0

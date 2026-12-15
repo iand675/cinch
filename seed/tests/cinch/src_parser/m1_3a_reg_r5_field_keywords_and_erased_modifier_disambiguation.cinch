@@ -1,0 +1,23 @@
+data R = MkR { prim: Int, in: Int, where: Int, of: Int, with: Int, erased: Int }
+data Er = MkEr { erased witness: Int, erased erased: Int }
+meta table T = { prim: Int, in: Int, where: Int, of: Int, with: Int, erased: Int }
+fact T { prim = 1, in = 2, where = 3, of = 4, with = 5, erased = 6 }
+mk: R
+mk = MkR { prim = 1, in = 2, where = 3, of = 4, with = 5, erased = 6 }
+proj-prim r = r.prim
+proj-in r = r.in
+proj-where r = r.where
+proj-of r = r.of
+proj-with r = r.with
+proj-erased r = r.erased
+pat-all (MkR { prim = a, in = b, where = c, of = d, with = e, erased = f }) = a
+pat-pun (MkR { prim, in, where, of, with, erased }) = 1
+in-handle r = handle r.with
+  with State Int
+    return x -> x
+real-blocks x = case let y = x in y of
+    0 -> z
+    n -> n
+  where z = 1
+prim prim-fn: Int
+  llvm { ret i64 0 }

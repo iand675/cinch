@@ -1,0 +1,4 @@
+bad: forall r. Io r => Int -> [IO r] Int
+bad x = x
+main: Int
+main = 0

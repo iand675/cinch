@@ -1,0 +1,2 @@
+main: [IO r] Int
+main = with-background (let _ = apply-hof (ret-picker (\_ b -> b)) (\() -> spin ()) in ()) 0

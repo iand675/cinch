@@ -1,0 +1,27 @@
+import meta/compiler (decl)
+
+data Payload = { item: List Int, count: Int }
+
+meta box-type: TypeExpr -> TypeExpr -> TypeDeclAst
+meta box-type a b = quote-type
+  data Holder
+    | Holder $(a) ($(a), $(b))
+
+meta first-of: TypeExpr -> ValueDeclAst
+meta first-of item = quote-value
+  first: $(item) -> Int
+  first xs = case xs of
+    Cons x _ -> x
+    Nil -> 0
+
+meta rule emit-type = do
+  m <- meta/modules { path = module-path "Main" }
+  insert compiler/TypeDecl (decl/here (box-type (quote-type { List Int }) (quote-type { Int })))
+
+meta rule emit-value = do
+  item <- meta/fields { name = "item" }
+  insert compiler/ValueDecl (decl/here (first-of item.field_type))
+
+main: Int
+main = case Holder [20] ([1], 22) of
+  Holder xs (_, right) -> first xs + right

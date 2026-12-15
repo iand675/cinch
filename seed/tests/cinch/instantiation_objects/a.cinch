@@ -1,0 +1,6 @@
+export a-total
+
+import text/util
+
+a-total: Int -> Int
+a-total n = total (Square n)

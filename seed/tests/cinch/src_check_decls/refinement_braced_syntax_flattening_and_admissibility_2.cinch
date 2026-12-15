@@ -1,0 +1,4 @@
+bad: { x: Int | x + 1 } -> Int
+bad x = x
+main: Int
+main = 0

@@ -1,0 +1,5 @@
+meta rule bad-art = do
+  m <- meta/modules { path = module-path "Main" }
+  insert (compiler/Artifact { rel_path = "../escape.txt", content = string-to-bytes "bad", format = "text", span = m.span })
+main: Int
+main = 0

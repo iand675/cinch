@@ -33,35 +33,24 @@ fn check_entry(dir: &Path, entry: &str) -> Result<(), String> {
 /// The shared vocabulary: a user-declared `signature` and two explicit
 /// dictionaries of it (non-implicit: selected by name at instantiation,
 /// never by default resolution).
-const API: &str = "signature Stepper\n\
-    \x20 step: Int -> Int\n\
-    named instance StepUp: Stepper\n\
-    \x20 step x = x + 1\n\
-    named instance StepDown: Stepper\n\
-    \x20 step x = x - 1\n\
-    ";
+fn api_src() -> &'static str {
+    common::cinch_corpus::source("params", "api")
+}
 
-const TALLY: &str = "module (S: Stepper)\n\
-    import Api\n\
-    bump: Int -> Int\n\
-    bump x = step x\n\
-    ";
+fn tally_src() -> &'static str {
+    common::cinch_corpus::source("params", "tally")
+}
 
 #[test]
 fn two_instantiations_observe_different_dictionaries() {
     // `Tally` takes its stepping dictionary as a module argument; the two
     // units observe different dictionaries and compute differently.
     let dir = write_project(&[
-        ("Api.cinch", API),
-        ("Tally.cinch", TALLY),
+        ("Api.cinch", api_src()),
+        ("Tally.cinch", tally_src()),
         (
             "Main.cinch",
-            "import Api\n\
-             import Tally (StepUp) as Up\n\
-             import Tally (api/StepDown) as Down\n\
-             main: Int\n\
-             main = if Up/bump 1 == 2 && Down/bump 1 == 0 then 0 else 1\n\
-             ",
+            common::cinch_corpus::source("params", "two_instantiations_observe_different_dictionaries"),
         ),
     ]);
     let code = run_entry(&dir, "Main.cinch").expect("two instantiations run");
@@ -77,36 +66,15 @@ fn signature_passed_as_a_parameter_sequences_through_it() {
     let dir = write_project(&[
         (
             "Lib.cinch",
-            "data ConfigError\n\
-             \x20 | Bad: ConfigError\n\
-             fetch: Int -> Result ConfigError Int\n\
-             fetch n = if n > 0 then Ok n else Err Bad\n\
-             parse: Int -> Result ConfigError Int\n\
-             parse n = Ok (n + 1)\n\
-             fromOk: Result ConfigError Int -> Int\n\
-             fromOk r = case r of\n\
-             \x20 Ok v -> v + 100\n\
-             \x20 Err _ -> 0\n\
-             ",
+            common::cinch_corpus::source("params", "signature_passed_as_a_parameter_sequences_through_it"),
         ),
         (
             "ImportConfig.cinch",
-            "module (Seq: ResultSequencing ConfigError)\n\
-             import Lib\n\
-             load: Int -> Result ConfigError Int\n\
-             load n = do\n\
-             \x20 v <- fetch n\n\
-             \x20 w <- parse v\n\
-             \x20 pure w\n\
-             ",
+            common::cinch_corpus::source("params", "signature_passed_as_a_parameter_sequences_through_it_2"),
         ),
         (
             "Main.cinch",
-            "import Lib\n\
-             import ImportConfig (SeqResult) as IC\n\
-             main: Int\n\
-             main = if fromOk (IC/load 2) == 103 && fromOk (IC/load 0) == 0 then 0 else 1\n\
-             ",
+            common::cinch_corpus::source("params", "signature_passed_as_a_parameter_sequences_through_it_3"),
         ),
     ]);
     let code = run_entry(&dir, "Main.cinch").expect("sequencing parameter run");
@@ -120,25 +88,15 @@ fn value_parameter_is_an_ordinary_binding() {
     let dir = write_project(&[
         (
             "Lib.cinch",
-            "base: Int\n\
-             base = 41\n\
-             ",
+            common::cinch_corpus::source("params", "value_parameter_is_an_ordinary_binding"),
         ),
         (
             "AddK.cinch",
-            "module (k: Int)\n\
-             bump: Int -> Int\n\
-             bump x = x + k\n\
-             ",
+            common::cinch_corpus::source("params", "value_parameter_is_an_ordinary_binding_2"),
         ),
         (
             "Main.cinch",
-            "import Lib\n\
-             import AddK (base) as ByName\n\
-             import AddK (1) as ByLit\n\
-             main: Int\n\
-             main = if ByName/bump 1 == 42 && ByLit/bump 1 == 2 then 0 else 1\n\
-             ",
+            common::cinch_corpus::source("params", "value_parameter_is_an_ordinary_binding_3"),
         ),
     ]);
     let code = run_entry(&dir, "Main.cinch").expect("value parameter run");
@@ -149,14 +107,11 @@ fn value_parameter_is_an_ordinary_binding() {
 fn wrong_typed_instantiation_is_rejected() {
     // A dictionary of the wrong signature.
     let dir = write_project(&[
-        ("Api.cinch", API),
-        ("Tally.cinch", TALLY),
+        ("Api.cinch", api_src()),
+        ("Tally.cinch", tally_src()),
         (
             "Main.cinch",
-            "import Tally (SeqDirect) as X\n\
-             main: Int\n\
-             main = 0\n\
-             ",
+            common::cinch_corpus::source("params", "wrong_typed_instantiation_is_rejected"),
         ),
     ]);
     let err = check_entry(&dir, "Main.cinch").expect_err("wrong signature");
@@ -164,14 +119,11 @@ fn wrong_typed_instantiation_is_rejected() {
 
     // A literal where the parameter is a dictionary.
     let dir = write_project(&[
-        ("Api.cinch", API),
-        ("Tally.cinch", TALLY),
+        ("Api.cinch", api_src()),
+        ("Tally.cinch", tally_src()),
         (
             "Main.cinch",
-            "import Tally (42) as X\n\
-             main: Int\n\
-             main = 0\n\
-             ",
+            common::cinch_corpus::source("params", "wrong_typed_instantiation_is_rejected_2"),
         ),
     ]);
     let err = check_entry(&dir, "Main.cinch").expect_err("literal dictionary");
@@ -179,7 +131,7 @@ fn wrong_typed_instantiation_is_rejected() {
 
     // An instance named where a value is wanted.
     let dir = write_project(&[
-        ("Api.cinch", API),
+        ("Api.cinch", api_src()),
         (
             "AddK.cinch",
             "module (k: Int)\n\
@@ -189,11 +141,7 @@ fn wrong_typed_instantiation_is_rejected() {
         ),
         (
             "Main.cinch",
-            "import Api\n\
-             import AddK (StepUp) as X\n\
-             main: Int\n\
-             main = 0\n\
-             ",
+            common::cinch_corpus::source("params", "wrong_typed_instantiation_is_rejected_3"),
         ),
     ]);
     let err = check_entry(&dir, "Main.cinch").expect_err("dictionary value");
@@ -201,14 +149,11 @@ fn wrong_typed_instantiation_is_rejected() {
 
     // The wrong number of arguments.
     let dir = write_project(&[
-        ("Api.cinch", API),
-        ("Tally.cinch", TALLY),
+        ("Api.cinch", api_src()),
+        ("Tally.cinch", tally_src()),
         (
             "Main.cinch",
-            "import Tally (StepUp, StepDown) as X\n\
-             main: Int\n\
-             main = 0\n\
-             ",
+            common::cinch_corpus::source("params", "wrong_typed_instantiation_is_rejected_4"),
         ),
     ]);
     let err = check_entry(&dir, "Main.cinch").expect_err("arity");
@@ -216,14 +161,11 @@ fn wrong_typed_instantiation_is_rejected() {
 
     // An unknown dictionary name.
     let dir = write_project(&[
-        ("Api.cinch", API),
-        ("Tally.cinch", TALLY),
+        ("Api.cinch", api_src()),
+        ("Tally.cinch", tally_src()),
         (
             "Main.cinch",
-            "import Tally (NoSuchInstance) as X\n\
-             main: Int\n\
-             main = 0\n\
-             ",
+            common::cinch_corpus::source("params", "wrong_typed_instantiation_is_rejected_5"),
         ),
     ]);
     let err = check_entry(&dir, "Main.cinch").expect_err("unknown instance");
@@ -236,16 +178,11 @@ fn parameter_identity_is_recorded_and_instantiation_is_representation() {
     // signatures (contract projection), `Main.cinchif` records the units
     // with distinct computed identities (representation).
     let with_units = write_project(&[
-        ("Api.cinch", API),
-        ("Tally.cinch", TALLY),
+        ("Api.cinch", api_src()),
+        ("Tally.cinch", tally_src()),
         (
             "Main.cinch",
-            "import Api\n\
-             import Tally (StepUp) as Up\n\
-             import Tally (StepDown) as Down\n\
-             main: Int\n\
-             main = 0\n\
-             ",
+            common::cinch_corpus::source("params", "parameter_identity_is_recorded_and_instantiation_is_representation"),
         ),
     ]);
     check_entry(&with_units, "Main.cinch").expect("check with units");
@@ -270,15 +207,11 @@ fn parameter_identity_is_recorded_and_instantiation_is_representation() {
     // Without instantiations: the parameterized module's contract hash is
     // unchanged (instantiation is representation, not contract).
     let without_units = write_project(&[
-        ("Api.cinch", API),
-        ("Tally.cinch", TALLY),
+        ("Api.cinch", api_src()),
+        ("Tally.cinch", tally_src()),
         (
             "Main.cinch",
-            "import Api\n\
-             import Tally\n\
-             main: Int\n\
-             main = 0\n\
-             ",
+            common::cinch_corpus::source("params", "parameter_identity_is_recorded_and_instantiation_is_representation_2"),
         ),
     ]);
     check_entry(&without_units, "Main.cinch").expect("check without units");
@@ -295,15 +228,11 @@ fn parameter_identity_is_recorded_and_instantiation_is_representation() {
     // Keep the exported body identical too: checked total bodies are
     // contract inputs. Only the unused instantiation units differ here.
     let one_unit = write_project(&[
-        ("Api.cinch", API),
-        ("Tally.cinch", TALLY),
+        ("Api.cinch", api_src()),
+        ("Tally.cinch", tally_src()),
         (
             "Main.cinch",
-            "import Api\n\
-             import Tally (StepUp) as Up\n\
-             main: Int\n\
-             main = 0\n\
-             ",
+            common::cinch_corpus::source("params", "parameter_identity_is_recorded_and_instantiation_is_representation_3"),
         ),
     ]);
     check_entry(&one_unit, "Main.cinch").expect("check one unit");
@@ -324,15 +253,11 @@ fn direct_use_of_a_parameterized_module_is_rejected() {
     // A parameterized module's functions are reached through an
     // instantiation unit, never directly.
     let dir = write_project(&[
-        ("Api.cinch", API),
-        ("Tally.cinch", TALLY),
+        ("Api.cinch", api_src()),
+        ("Tally.cinch", tally_src()),
         (
             "Main.cinch",
-            "import Api\n\
-             import Tally\n\
-             main: Int\n\
-             main = tally/bump 1\n\
-             ",
+            common::cinch_corpus::source("params", "direct_use_of_a_parameterized_module_is_rejected"),
         ),
     ]);
     let err = check_entry(&dir, "Main.cinch").expect_err("direct use");
@@ -345,28 +270,12 @@ fn instances_from_two_instantiations_do_not_merge() {
     // copy per instantiation; two copies of one class are ambiguous at
     // default resolution and the program is rejected (coherence intact,
     // nothing silently merges them).
-    let api = "signature Tag\n\
-        \x20 tag: Int -> Int\n\
-        named instance TagA: Tag\n\
-        \x20 tag x = 1\n\
-        named instance TagB: Tag\n\
-        \x20 tag x = 2\n\
-        ";
-    let pub_mod = "module Pub (S :: Tag) where\n\
-        \x20 import Api\n\
-        \x20 implicit instance LocalTag :: Tag where\n\
-        \x20   tag x = 3\n";
     let dir = write_project(&[
-        ("Api.cinch", api),
-        ("Pub.cinch", pub_mod),
+        ("Api.cinch", common::cinch_corpus::source("params", "instances_from_two_instantiations_do_not_merge")),
+        ("Pub.cinch", common::cinch_corpus::source("params", "instances_from_two_instantiations_do_not_merge_2")),
         (
             "Main.cinch",
-            "import Api\n\
-             import Pub (TagA) as A\n\
-             import Pub (TagB) as B\n\
-             main: Int\n\
-             main = if tag 0 == 3 then 0 else 1\n\
-             ",
+            common::cinch_corpus::source("params", "instances_from_two_instantiations_do_not_merge_3"),
         ),
     ]);
     let err = check_entry(&dir, "Main.cinch").expect_err("two published instances");
@@ -375,15 +284,11 @@ fn instances_from_two_instantiations_do_not_merge() {
     // One instantiation publishes one instance: coherent, and the use
     // site resolves through it.
     let dir = write_project(&[
-        ("Api.cinch", api),
-        ("Pub.cinch", pub_mod),
+        ("Api.cinch", common::cinch_corpus::source("params", "instances_from_two_instantiations_do_not_merge")),
+        ("Pub.cinch", common::cinch_corpus::source("params", "instances_from_two_instantiations_do_not_merge_2")),
         (
             "Main.cinch",
-            "import Api\n\
-             import Pub (TagA) as A\n\
-             main: Int\n\
-             main = if tag 0 == 3 then 0 else 1\n\
-             ",
+            common::cinch_corpus::source("params", "instances_from_two_instantiations_do_not_merge_4"),
         ),
     ]);
     let code = run_entry(&dir, "Main.cinch").expect("one published instance");

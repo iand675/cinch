@@ -1,0 +1,50 @@
+data Box a
+  | Empty
+  | MkBox a
+
+signature Mapper f
+  map: (a -> b) -> f a -> f b
+
+instance Mapper Box
+  map f b = case b of
+    Empty -> Empty
+    MkBox x -> MkBox (f x)
+
+effect Ask a
+  ask: Unit -> [Ask a] a
+
+id: a -> a
+id x = x
+
+pick: forall {a} b. a -> b -> (a, b)
+pick x y = (x, y)
+
+higher: Bool -> (forall a. a -> a -> a)
+higher _ = \x y -> x
+
+unbox: Box Int -> Int
+unbox b = case b of
+  Empty -> 0
+  MkBox n -> n
+
+is-just: Box Bool -> Bool
+is-just b = case b of
+  Empty -> False
+  MkBox fl -> fl
+
+use-all: Int
+use-all =
+  let loc = \x -> x
+  in let a = id @Int 1
+  in let b = id @{ a = Int -> Bool } (\x -> x == 0)
+  in let c = id @_ 2
+  in let d = loc @Int 3
+  in let e = unbox (MkBox @Int 4)
+  in let f = is-just (map @Box @Int @Bool (\x -> x > 0) (MkBox 5))
+  in let (g1, g2) = pick @Bool 10 True
+  in let (h1, h2) = pick @{ a = Int, b = Bool } 10 True
+  in let k = (higher True) @Int 6 7
+  in if b 0 then (if f then (if g2 then (if h2 then a + c + d + e + g1 + h1 + k else 0) else 0) else 0) else 0
+
+main: Int
+main = use-all

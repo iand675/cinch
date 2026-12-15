@@ -666,7 +666,10 @@ fn core_emit_writes_the_golden_file() {
 fn checked_sources_helper_is_reachable() {
     // `check_sources_ifaces` is the single-module entry the corpus harness
     // does not use; keep it exercised so the two entry points cannot drift.
-    let (_, ifaces) = check_sources_ifaces("main: Int\nmain = 0\n", "one.cinch")
-        .expect("check");
+    let (_, ifaces) = check_sources_ifaces(
+        common::cinch_corpus::source("core_output", "checked_sources_helper_is_reachable"),
+        "one.cinch",
+    )
+    .expect("check");
     assert!(ifaces.iter().any(|iface| iface.module == "Main"));
 }

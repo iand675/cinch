@@ -38,42 +38,13 @@ fn expect_err(name: &str, src: &str, fragments: &[&str]) {
     }
 }
 
-/// A two-state machine (`S0 -> S1 -> S2`) whose `step` walks forward and
-/// stops at `S2`.
-const WALK: &str = "\
-module Main
-  data Step | S0 | S1 | S2
-  data Counter = { val: Step }
-
-  step: Counter -> Option Counter
-  step s = case s.val of
-    S0 -> Some (Counter { val = S1 })
-    S1 -> Some (Counter { val = S2 })
-    S2 -> None
-
-  machine CounterM
-    state = Counter
-    init = Counter { val = S0 }
-    max_states = 16
-    actions = [step]
-";
-
 // ------------------------------------------------------------- `#[invariant]`
 
 #[test]
 fn invariant_holds_over_every_reachable_state() {
     expect_ok(
         "invariant passes",
-        &format!(
-            "{WALK}
-  #[invariant(CounterM)]
-  reachable: Counter -> Bool
-  reachable _ = True
-
-  main: Int
-  main = 0
-"
-        ),
+        common::cinch_corpus::source("temporal_attrs", "invariant_holds_over_every_reachable_state"),
     );
 }
 
@@ -81,19 +52,7 @@ fn invariant_holds_over_every_reachable_state() {
 fn invariant_violation_names_the_state() {
     expect_err(
         "invariant fails",
-        &format!(
-            "{WALK}
-  #[invariant(CounterM)]
-  alwaysS0: Counter -> Bool
-  alwaysS0 s = case s.val of
-    S0 -> True
-    S1 -> False
-    S2 -> False
-
-  main: Int
-  main = 0
-"
-        ),
+        common::cinch_corpus::source("temporal_attrs", "invariant_violation_names_the_state"),
         &["temporal safety violation", "alwaysS0", "falsified at State"],
     );
 }
@@ -106,17 +65,7 @@ fn deadlock_free_holds_when_every_state_steps() {
     // enabled action and `deadlock_free (True)` holds.
     expect_ok(
         "deadlock-free passes",
-        &format!(
-            "{WALK}
-  #[deadlock-free(CounterM)]
-  live: Counter -> Bool
-  live _ = True
-
-  main: Int
-  main = 0
-"
-        )
-        .replace("S2 -> None", "S2 -> Some (Counter { val = S2 })"),
+        common::cinch_corpus::source("temporal_attrs", "deadlock_free_holds_when_every_state_steps"),
     );
 }
 
@@ -125,17 +74,7 @@ fn deadlock_free_violation_names_the_deadlock() {
     // `S2` has no enabled action, so `deadlock_free (True)` is false there.
     expect_err(
         "deadlock-free fails",
-        &format!(
-            "{WALK}
-  #[deadlock-free(CounterM)]
-  live: Counter -> Bool
-  live _ = True
-
-  main: Int
-  main = 0
-"
-        )
-        .replace("max_states = 16", "max_states = 16"),
+        common::cinch_corpus::source("temporal_attrs", "deadlock_free_violation_names_the_deadlock"),
         &["deadlock", "live"],
     );
 }
@@ -147,64 +86,14 @@ fn leads_to_fails_without_fairness_and_passes_with_it() {
     // A two-state cycle `PA <-> PB`. Without `fair` the machine may loop in
     // `PB` forever (`toB` re-enters it), so `PB ~> PA` fails. Declaring `toA`
     // fair makes that loop impossible, so the same contract holds.
-    let cycle = "\
-module Main
-  data P | PA | PB
-  data S = { p: P }
-
-  toB: S -> S
-  toB _ = S { p = PB }
-
-  toA: S -> S
-  toA _ = S { p = PA }
-
-  machine CycM
-    state = S
-    init = S { p = PA }
-    max_states = 8
-    actions = [toB, toA]
-";
     expect_err(
         "leads-to without fairness",
-        &format!(
-            "{cycle}
-  #[liveness(CycM, to = (\\s -> is-pa s))]
-  fromB: S -> Bool
-  fromB s = case s.p of
-    PA -> False
-    PB -> True
-
-  is-pa: S -> Bool
-  is-pa s = case s.p of
-    PA -> True
-    PB -> False
-
-  main: Int
-  main = 0
-"
-        ),
+        common::cinch_corpus::source("temporal_attrs", "leads_to_fails_without_fairness_and_passes_with_it"),
         &["temporal liveness violation", "fromB"],
     );
     expect_ok(
         "leads-to with fairness",
-        &format!(
-            "{}
-  #[liveness(CycM, to = (\\s -> is-pa s))]
-  fromB: S -> Bool
-  fromB s = case s.p of
-    PA -> False
-    PB -> True
-
-  is-pa: S -> Bool
-  is-pa s = case s.p of
-    PA -> True
-    PB -> False
-
-  main: Int
-  main = 0
-",
-            cycle.replace("actions = [toB, toA]", "actions = [toB, toA]\n    fair = [toA]")
-        ),
+        common::cinch_corpus::source("temporal_attrs", "leads_to_fails_without_fairness_and_passes_with_it_2"),
     );
 }
 
@@ -214,16 +103,7 @@ fn vacuous_assume_is_rejected_not_passed() {
     // nothing and must be refused.
     expect_err(
         "vacuous assume",
-        &format!(
-            "{WALK}
-  #[liveness(CounterM, to = (\\s -> True), assume = (\\s -> False))]
-  unreachable: Counter -> Bool
-  unreachable _ = True
-
-  main: Int
-  main = 0
-"
-        ),
+        common::cinch_corpus::source("temporal_attrs", "vacuous_assume_is_rejected_not_passed"),
         &["vacuous temporal contract", "0 reachable states"],
     );
 }
@@ -235,19 +115,7 @@ fn stable_holds_when_the_fact_never_stops_holding() {
     // `step` never leaves `S2`, so once `atS2` holds it holds forever.
     expect_ok(
         "stable passes",
-        &format!(
-            "{WALK}
-  #[stable(CounterM)]
-  atS2: Counter -> Bool
-  atS2 s = case s.val of
-    S2 -> True
-    _ -> False
-
-  main: Int
-  main = 0
-"
-        )
-        .replace("S2 -> None", "S2 -> Some (Counter { val = S2 })"),
+        common::cinch_corpus::source("temporal_attrs", "stable_holds_when_the_fact_never_stops_holding"),
     );
 }
 
@@ -257,58 +125,12 @@ fn stable_violation_names_the_recurrence() {
     // fact does not survive a step.
     expect_err(
         "stable fails",
-        &format!(
-            "{WALK}
-  #[stable(CounterM)]
-  atS1: Counter -> Bool
-  atS1 s = case s.val of
-    S1 -> True
-    _ -> False
-
-  main: Int
-  main = 0
-"
-        ),
+        common::cinch_corpus::source("temporal_attrs", "stable_violation_names_the_recurrence"),
         &["temporal stability violation", "atS1"],
     );
 }
 
 // -------------------------------------------------------------- `#[refines]`
-
-/// A concrete machine that takes one silent step (`view` is constant) beside
-/// an abstract machine that must advance.
-const STUTTER: &str = "\
-module Main
-  data P | PA | PB
-  data Conc = { p: P, rank: Nat }
-  data Abs = { p: P }
-
-  view: Conc -> Abs
-  view s = Abs { p = s.p }
-
-  rank: Conc -> Nat
-  rank s = s.rank
-
-  silent: Conc -> Option Conc
-  silent s = case s.rank of
-    0 -> None
-    _ -> Some (Conc { p = s.p, rank = 0 })
-
-  absAdvance: Abs -> Abs
-  absAdvance _ = Abs { p = PB }
-
-  machine ConcM
-    state = Conc
-    init = Conc { p = PA, rank = 1 }
-    max_states = 8
-    actions = [silent]
-
-  machine AbsM
-    state = Abs
-    init = Abs { p = PA }
-    max_states = 8
-    actions = [absAdvance]
-";
 
 #[test]
 fn refines_stutter_without_decreasing_measure_is_rejected() {
@@ -317,20 +139,7 @@ fn refines_stutter_without_decreasing_measure_is_rejected() {
     // the silent loop is unbounded.
     expect_err(
         "refines measure",
-        &format!(
-            "{STUTTER}
-  #[refines(AbsM)]
-  #[measure(constantRank)]
-  viewFn: Conc -> Abs
-  viewFn s = view s
-
-  constantRank: Conc -> Nat
-  constantRank _ = 7
-
-  main: Int
-  main = 0
-"
-        ),
+        common::cinch_corpus::source("temporal_attrs", "refines_stutter_without_decreasing_measure_is_rejected"),
         &["refinement liveness violation", "did not decrease"],
     );
 }
@@ -339,17 +148,7 @@ fn refines_stutter_without_decreasing_measure_is_rejected() {
 fn refines_stutter_with_decreasing_measure_is_accepted() {
     expect_ok(
         "refines measure passes",
-        &format!(
-            "{STUTTER}
-  #[refines(AbsM)]
-  #[measure(rank)]
-  viewFn: Conc -> Abs
-  viewFn s = view s
-
-  main: Int
-  main = 0
-"
-        ),
+        common::cinch_corpus::source("temporal_attrs", "refines_stutter_with_decreasing_measure_is_accepted"),
     );
 }
 
@@ -359,16 +158,7 @@ fn refines_stutter_with_decreasing_measure_is_accepted() {
 fn unknown_attribute_argument_is_an_error_naming_it() {
     expect_err(
         "unknown liveness clause",
-        &format!(
-            "{WALK}
-  #[liveness(CounterM, eventually = (\\s -> True))]
-  oops: Counter -> Bool
-  oops _ = True
-
-  main: Int
-  main = 0
-"
-        ),
+        common::cinch_corpus::source("temporal_attrs", "unknown_attribute_argument_is_an_error_naming_it"),
         &["does not understand the clause `eventually`"],
     );
 }
@@ -377,33 +167,12 @@ fn unknown_attribute_argument_is_an_error_naming_it() {
 fn measure_without_refines_is_an_error() {
     expect_err(
         "measure alone",
-        &format!(
-            "{WALK}
-  #[measure(rank)]
-  dangling: Counter -> Nat
-  dangling _ = 0
-
-  main: Int
-  main = 0
-"
-        ),
+        common::cinch_corpus::source("temporal_attrs", "measure_without_refines_is_an_error"),
         &["has no `#[refines(A)]`"],
     );
 }
 
 // --------------------------------------------------------- `#[recurrence]`
-
-/// The structurally recursive loop whose state recurs every cycle (the
-/// retired `contract recurrence ... recur (P)` shape, in attribute form).
-const WALK_MUT: &str = "\
-module Main
-  walk: forall region. Mut region Nat -> List Nat -> Nat
-  walk m xs = case xs of
-    Nil -> copyOut m
-    Cons x rest ->
-      let u = refSet m 3 in
-      walk m rest
-";
 
 #[test]
 fn recurrence_on_a_definition_holds_over_structural_recursion() {
@@ -411,16 +180,7 @@ fn recurrence_on_a_definition_holds_over_structural_recursion() {
     // the value the predicate admits, so the state recurs.
     expect_ok(
         "recurrence definition passes",
-        &format!(
-            "{WALK_MUT}
-  #[recurrence(walk)]
-  marker: forall region. Mut region Nat -> List Nat -> Bool
-  marker m xs = copyOut m < 5
-
-  main: Int
-  main = 0
-"
-        ),
+        common::cinch_corpus::source("temporal_attrs", "recurrence_on_a_definition_holds_over_structural_recursion"),
     );
 }
 
@@ -430,17 +190,7 @@ fn recurrence_on_a_definition_fails_when_a_cycle_does_not_re_establish() {
     // `copyOut m < 5` between one call and the next.
     expect_err(
         "recurrence definition unwitnessed",
-        &format!(
-            "{WALK_MUT}
-  #[recurrence(walk)]
-  marker: forall region. Mut region Nat -> List Nat -> Bool
-  marker m xs = copyOut m < 5
-
-  main: Int
-  main = 0
-"
-        )
-        .replace("      let u = refSet m 3 in\n      walk m rest", "      walk m rest"),
+        common::cinch_corpus::source("temporal_attrs", "recurrence_on_a_definition_fails_when_a_cycle_does_not_re_establish"),
         &["temporal recurrence", "not witnessed at the recursive call", "no step of the cycle re-establishes"],
     );
 }
@@ -451,17 +201,7 @@ fn recurrence_on_a_definition_fails_when_the_written_value_violates_it() {
     // but leaves the predicate false, so the cycle does not re-establish it.
     expect_err(
         "recurrence definition mutated guard",
-        &format!(
-            "{WALK_MUT}
-  #[recurrence(walk)]
-  marker: forall region. Mut region Nat -> List Nat -> Bool
-  marker m xs = copyOut m < 5
-
-  main: Int
-  main = 0
-"
-        )
-        .replace("refSet m 3", "refSet m 9"),
+        common::cinch_corpus::source("temporal_attrs", "recurrence_on_a_definition_fails_when_the_written_value_violates_it"),
         &["temporal recurrence", "not witnessed at the recursive call"],
     );
 }
@@ -536,16 +276,7 @@ fn recurrence_on_a_machine_refuses_a_vacuous_claim() {
 fn recurrence_rejects_a_leads_to_clause() {
     expect_err(
         "recurrence with to",
-        &format!(
-            "{WALK_MUT}
-  #[recurrence(CounterM, to = (\\s -> True))]
-  oops: forall region. Mut region Nat -> List Nat -> Bool
-  oops m xs = copyOut m < 5
-
-  main: Int
-  main = 0
-"
-        ),
+        common::cinch_corpus::source("temporal_attrs", "recurrence_rejects_a_leads_to_clause"),
         &["takes no `to` clause"],
     );
 }
@@ -554,52 +285,12 @@ fn recurrence_rejects_a_leads_to_clause() {
 fn recurrence_naming_nothing_is_an_error() {
     expect_err(
         "recurrence unknown target",
-        &format!(
-            "{WALK_MUT}
-  #[recurrence(nothinghere)]
-  marker: forall region. Mut region Nat -> List Nat -> Bool
-  marker m xs = copyOut m < 5
-
-  main: Int
-  main = 0
-"
-        ),
+        common::cinch_corpus::source("temporal_attrs", "recurrence_naming_nothing_is_an_error"),
         &["E-RECURRENCE-NOT-FOUND", "nothinghere"],
     );
 }
 
 // ------------------------------------------------- machine name resolution
-
-/// Two modules each declare a machine named `Walk` whose single action stops
-/// at a different state: `a` stops at `2`, `b` stops at `1`.
-const TWO_WALKS: &str = "\
-module a
-  data St = { n: Nat }
-
-  step: St -> Option St
-  step s = if s.n < 2 then Some (St { n = s.n + 1 }) else None
-
-  machine Walk
-    state = St
-    init = St { n = 0 }
-    max_states = 8
-    actions = [step]
-
-  #[invariant(Walk)]
-  below3: St -> Bool
-  below3 s = s.n < 3
-module b
-  data St = { n: Nat }
-
-  step: St -> Option St
-  step s = if s.n < 1 then Some (St { n = s.n + 1 }) else None
-
-  machine Walk
-    state = St
-    init = St { n = 0 }
-    max_states = 8
-    actions = [step]
-";
 
 #[test]
 fn a_bare_machine_name_resolves_to_the_attributes_own_module_first() {
@@ -608,16 +299,7 @@ fn a_bare_machine_name_resolves_to_the_attributes_own_module_first() {
     // only `b` satisfies passes there.
     expect_ok(
         "own-module machine",
-        &format!(
-            "{TWO_WALKS}
-  #[invariant(Walk)]
-  below2: St -> Bool
-  below2 s = s.n < 2
-module main
-  main: Int
-  main = 0
-"
-        ),
+        common::cinch_corpus::source("temporal_attrs", "a_bare_machine_name_resolves_to_the_attributes_own_module_first"),
     );
 }
 
@@ -627,10 +309,7 @@ fn a_bare_machine_name_checks_the_own_modules_machine_not_a_namesake() {
     // though `b`'s `Walk` would satisfy it.
     expect_err(
         "own-module machine is the one checked",
-        &format!(
-            "{}module main\n  main: Int\n  main = 0\n",
-            TWO_WALKS.replace("below3 s = s.n < 3", "below3 s = s.n < 2")
-        ),
+        common::cinch_corpus::source("temporal_attrs", "a_bare_machine_name_checks_the_own_modules_machine_not_a_namesake"),
         &["temporal safety violation", "below3"],
     );
 }
@@ -639,17 +318,7 @@ fn a_bare_machine_name_checks_the_own_modules_machine_not_a_namesake() {
 fn a_bare_machine_name_declared_elsewhere_twice_is_ambiguous() {
     expect_err(
         "ambiguous foreign machine",
-        &format!(
-            "{TWO_WALKS}module main
-  import a
-  #[invariant(Walk)]
-  anything: a/St -> Bool
-  anything _ = True
-
-  main: Int
-  main = 0
-"
-        ),
+        common::cinch_corpus::source("temporal_attrs", "a_bare_machine_name_declared_elsewhere_twice_is_ambiguous"),
         &["E-MACHINE-AMBIGUOUS", "Walk"],
     );
 }
@@ -658,16 +327,6 @@ fn a_bare_machine_name_declared_elsewhere_twice_is_ambiguous() {
 fn a_qualified_machine_name_reaches_another_modules_machine() {
     expect_ok(
         "qualified foreign machine",
-        &format!(
-            "{TWO_WALKS}module main
-  import b
-  #[invariant(b/Walk)]
-  small: b/St -> Bool
-  small s = s.n < 2
-
-  main: Int
-  main = 0
-"
-        ),
+        common::cinch_corpus::source("temporal_attrs", "a_qualified_machine_name_reaches_another_modules_machine"),
     );
 }

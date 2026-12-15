@@ -1,0 +1,27 @@
+signature FastSig a
+  slow-sig: a -> a
+  fast-sig: a -> a
+  law sig-opt: forall (x: a). slow-sig x == fast-sig x
+
+proof sig-refl: (x: Int) -> x == x
+sig-refl _ = refl
+
+meta rule forged = do
+  l <- meta/lemmas { symbol = 'Main/sig-refl }
+  p <- option-to-list l.lhs
+  t <- option-to-list l.rhs
+  insert (compiler/RewriteRule {
+    name = 'forged,
+    lemma = intern "<signature-law:Main.FastSig.sig-opt>",
+    lhs = p,
+    rhs = t,
+    side_conditions = [],
+    direction = 'Forward,
+    cost_delta = -1,
+    target = None,
+    consumers = 'OptimizerOnly,
+    span = l.span
+  })
+
+main: Int
+main = 0

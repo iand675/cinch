@@ -1,0 +1,7 @@
+main: Int
+main =
+  let s = nat-to-string 7 in
+  let t = nat-to-string 7 in
+  let u = nat-to-string 8 in
+  if s == t then (if s /= u then 0 else 2) else 1
+-- expect: run 0

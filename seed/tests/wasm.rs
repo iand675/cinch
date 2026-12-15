@@ -106,14 +106,7 @@ fn a_source_beside_a_wit_file_checks_against_its_vocabulary() {
     std::fs::write(dir.join("codec.wit"), CODEC_WIT).expect("write codec.wit");
     std::fs::write(
         dir.join("main.cinch"),
-        "classify: BoundaryError -> Int\n\
-         classify e = case e of\n  \
-           ForeignError Malformed -> 1\n  \
-           ForeignError TooLarge -> 2\n  \
-           ContractViolation -> 3\n\
-         \n\
-         main: Int\n\
-         main = classify ContractViolation - 3\n",
+        common::cinch_corpus::source("wasm", "the_wit_vocabulary_joins_the_prelude"),
     )
     .expect("write main.cinch");
     let checked = common::check(&dir, "main.cinch");
@@ -370,35 +363,9 @@ fn the_packaged_variants_round_trip_through_the_variant_machinery() {
     let hash_word = |h: &str| i64::from_str_radix(&h[..15], 16).expect("hash word");
     let spec_w = hash_word(&dist.variants[0].ir_hash);
     let base_w = hash_word(&dist.variants[1].ir_hash);
-    let evo = format!(
-        "\n\
-         foreign import ccall \"cinch_evo_module_new\" evoNew: I64 -> [Global, IO] I64\n\
-         foreign import ccall \"cinch_evo_version_new\" evoVer: I64 -> I64 -> I64 -> [Global, IO] I64\n\
-         foreign import ccall \"cinch_evo_feature_avail\" evoFeat: I64 -> I64 -> [Global, IO] I64\n\
-         foreign import ccall \"cinch_evo_variant_install\" evoVInst: I64 -> I64 -> I64 -> I64 -> [Global, IO] I64\n\
-         foreign import ccall \"cinch_evo_variant_check_guard\" evoVGuard: I64 -> I64 -> [Global, IO] I64\n\
-         foreign import ccall \"cinch_evo_variant_enter\" evoVEnt: I64 -> [Global, IO] I64\n\
-         foreign import ccall \"cinch_evo_variant_retire\" evoVRet: I64 -> [Global, IO] I64\n\
-         foreign import ccall \"cinch_evo_variant_retired\" evoVRetd: I64 -> [Global, IO] I64\n\
-         foreign import ccall \"cinch_evo_variant_resident\" evoVRes: I64 -> [Global, IO] I64\n\
-         foreign import ccall \"cinch_evo_frame_version\" evoFVer: I64 -> [Global, IO] I64\n\
-         \n\
-         main: [Global, IO] Int\n\
-         main =\n\
-         \x20 let m = evoNew 0 in\n\
-         \x20 let vb = evoVer m {base_w} 0 in\n\
-         \x20 let vs = evoVer m {spec_w} 0 in\n\
-         \x20 let av = evoFeat 7 1 in\n\
-         \x20 let v = evoVInst m vb vs 7 in\n\
-         \x20 let g = evoVGuard v 7 in\n\
-         \x20 let bad = evoVGuard v 8 in\n\
-         \x20 let f = evoVEnt v in\n\
-         \x20 let fv = evoFVer f in\n\
-         \x20 let rr = evoVRet v in\n\
-         \x20 let retd = evoVRetd v in\n\
-         \x20 let res = evoVRes v in\n\
-         \x20 if g == 0 then (if bad < 0 then (if fv == vs then (if retd == 1 then (if res == 1 then 0 else 1) else 2) else 3) else 4) else 5\n\
-         "
+    let evo = common::cinch_corpus::fill(
+        common::cinch_corpus::source("wasm", "the_variant_round_trip_compiles_and_runs"),
+        &[("base_w", &(base_w).to_string()), ("spec_w", &(spec_w).to_string())],
     );
     let code = run_source(&evo)
         .expect("the variant round trip compiles and runs");

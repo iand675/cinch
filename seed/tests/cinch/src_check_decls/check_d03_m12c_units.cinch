@@ -1,0 +1,7 @@
+export Option, None, Some, Result, Ok, Err
+data Option a
+  | None
+  | Some a
+data Result e a
+  | Err e
+  | Ok a

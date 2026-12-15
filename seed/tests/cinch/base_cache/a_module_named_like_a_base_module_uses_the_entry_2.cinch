@@ -1,0 +1,6 @@
+import text/show (Show, show)
+
+export loud
+
+loud: Int -> String
+loud n = show (n + 1)

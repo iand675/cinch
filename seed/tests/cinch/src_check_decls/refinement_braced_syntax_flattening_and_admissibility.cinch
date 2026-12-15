@@ -1,0 +1,8 @@
+type Pos = { x: Int | x > 0 }
+type SmallPos = { y: Pos | y < 100 }
+
+take-pos: { n: Int | n > 0 } -> SmallPos -> Int
+take-pos a b = a + b
+
+main: Int
+main = take-pos 3 4

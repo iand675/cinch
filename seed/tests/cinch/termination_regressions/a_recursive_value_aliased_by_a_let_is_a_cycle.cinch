@@ -1,0 +1,10 @@
+vb: Nat -> Int
+vb n = vb n
+
+use: Nat -> Int
+use n =
+  let g = vb in
+  g n
+
+main: Int
+main = use 0

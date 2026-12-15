@@ -1,0 +1,12 @@
+#![profile "jpl"]
+export main
+raw-block: Int -> [Blocking] Int
+raw-block x = x
+
+main: [IO r] Int
+main = case run-blocking-or-abandon (raw-block 1) of
+  None -> 0
+  Some x ->
+    let _ = decide (x > 0)
+    in let _ = decide (x < 100)
+    in x

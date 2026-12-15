@@ -1,0 +1,8 @@
+import data/reflect (ModulePath)
+
+meta table Item = { snapshot_module: ModulePath, name: String }
+
+snapshot items into Item = "[{\"name\": \"a\", \"snapshot_module\": \"elsewhere\"}, {\"name\": \"b\"}]"
+
+main: Int
+main = 0

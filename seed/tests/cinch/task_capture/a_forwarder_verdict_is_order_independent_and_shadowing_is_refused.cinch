@@ -1,0 +1,5 @@
+#[diverges]
+work: forall r. Bytes %1 -> [Async r, IO r, Cancel r] Nat
+work x = fwd (consume x)
+main: Int
+main = 0

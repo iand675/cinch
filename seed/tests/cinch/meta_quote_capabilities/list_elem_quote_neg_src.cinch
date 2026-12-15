@@ -1,0 +1,16 @@
+import meta/compiler (decl)
+import data/list
+
+meta args-for: List ExprAst
+meta args-for = [quote-value { 1 }, quote-value { True }]
+
+meta rule emit = do
+  insert compiler/ValueDecl (decl/here (quote-value
+    pair: Int
+    pair = tuple-add $(#args args-for)))
+
+tuple-add: Int -> Int -> Int
+tuple-add a b = a + b
+
+main: Int
+main = pair

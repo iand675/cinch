@@ -21,31 +21,18 @@ use common::source_frontend::{check_sources, emit_ir, run_source};
 /// `attr` is the hint as written, placed on the function declaration it
 /// annotates; an empty string is the unhinted program.
 fn tail(attr: &str) -> String {
-    format!(
-        "{attr}\n\
-sum: Nat -> Nat -> Nat\n\
-sum acc n = if n == 0 then acc else sum (acc + n) (n - 1)\n\
-\n\
-main: Int\n\
-main = case sum 0 100 of\n\
-\x20 total -> if total == 5050 then 0 else 1\n\
-"
+    common::cinch_corpus::fill(
+        common::cinch_corpus::source("unroll_hint", "tail"),
+        &[("attr", attr)],
     )
 }
 
 /// A definition with no self tail call: its body has no back edge, so the
 /// hint has nowhere to attach.
 fn straight(attr: &str) -> String {
-    format!(
-        "#[noinline]\n\
-{attr}\n\
-double: Nat -> Nat\n\
-double x = x + x\n\
-\n\
-main: Int\n\
-main = case double 21 of\n\
-\x20 total -> if total == 42 then 0 else 1\n\
-"
+    common::cinch_corpus::fill(
+        common::cinch_corpus::source("unroll_hint", "straight"),
+        &[("attr", attr)],
     )
 }
 
@@ -196,14 +183,7 @@ fn a_non_hint_argument_is_refused_naming_the_accepted_forms() {
     // duplicate.
     expect_err(
         "unroll-duplicate-across-declarations",
-        "#[unroll(2)]\n\
-sum: Nat -> Nat -> Nat\n\
-#[unroll(disable)]\n\
-sum acc n = if n == 0 then acc else sum (acc + n) (n - 1)\n\
-\n\
-main: Int\n\
-main = 0\n\
-",
+        common::cinch_corpus::source("unroll_hint", "the_hint_never_changes_the_result_2"),
         &["carries two unroll hints", "one hint family"],
     );
 }

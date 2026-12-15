@@ -1,0 +1,9 @@
+import eqsig
+export Box, MkBox, Rose, Node
+data Ptr a | MkPtr a
+instance EqSig (Ptr a)
+  eq-sig _ _ = True
+data Box a deriving (EqSig) | MkBox (Ptr a)
+data Rose a deriving (EqSig) | Node a (List (Rose a))
+main: Int
+main = 0

@@ -1,0 +1,5 @@
+f = 1 + 2 * 3
+infixl 6 +
+infixl 7 *
+(+) x y = x
+(*) x y = x

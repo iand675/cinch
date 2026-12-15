@@ -1,0 +1,9 @@
+module data/bytes
+  infixl 6 <+>
+  (<+>) a b = a
+  module word
+    infixr 7 <*>
+    (<*>) a b = b
+    child-val = (1 <+> 2) <*> 3
+    module le
+      grand-val = (1 <+> 2) <*> 3

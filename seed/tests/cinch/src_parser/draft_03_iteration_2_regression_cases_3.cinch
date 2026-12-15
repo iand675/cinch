@@ -1,0 +1,3 @@
+infixl 4 ==
+(==) a b = True
+eq-expr = [| a.$(f.name) == b.$(f.name) |]

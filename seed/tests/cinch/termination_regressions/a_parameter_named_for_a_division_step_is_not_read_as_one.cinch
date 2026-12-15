@@ -1,0 +1,5 @@
+halve: U64 -> (U64 -> U64 -> U64) -> U64
+halve k div-u64 = if gt-u64 k 0 then halve (div-u64 k 2) div-u64 else 0
+
+main: Int
+main = 0

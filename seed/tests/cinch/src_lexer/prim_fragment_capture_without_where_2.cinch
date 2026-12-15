@@ -1,0 +1,1 @@
+unsafe prim sub: I64 -> I64 { llvm { %r = sub i64 %0, %1 } }

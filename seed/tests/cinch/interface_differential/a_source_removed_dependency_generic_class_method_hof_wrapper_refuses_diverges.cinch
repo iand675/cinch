@@ -1,0 +1,10 @@
+export Runner, run-item, apply-hof, generic-wrapper
+
+signature Runner a
+  run-item: a -> (Unit -> Unit) -> Int
+
+apply-hof: forall a b. (a -> b) -> a -> b
+apply-hof k x = k x
+
+generic-wrapper: forall a. Runner a => a -> (Unit -> Unit) -> Int
+generic-wrapper c f = apply-hof (run-item c) f

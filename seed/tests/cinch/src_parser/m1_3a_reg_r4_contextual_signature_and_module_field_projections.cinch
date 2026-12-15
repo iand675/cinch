@@ -1,0 +1,11 @@
+data Req = MkReq { signature: String, module: String }
+get-sig: Req -> String
+get-sig req = req.signature
+get-mod: Req -> String
+get-mod req = req.module
+pat-sig: Req -> String
+pat-sig (MkReq { signature = s, .. }) = s
+meta rule check-req = do
+  req <- compiler/DeriveRequest { signature = 'Eq }
+  guard ((==) req.signature 'Eq)
+  pure req.signature

@@ -1,0 +1,6 @@
+{{STATES}}bad: StateV1 %1 -> StateV1
+bad s = s
+instance Upgrade StateV1 StateV2
+  migrate = bad
+main: Int
+main = 0

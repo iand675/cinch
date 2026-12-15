@@ -1,0 +1,6 @@
+module main
+import text/util
+extend Event | Another Int
+
+main: Int
+main = observe (make-click 32) + observe Close + observe (Another 0)

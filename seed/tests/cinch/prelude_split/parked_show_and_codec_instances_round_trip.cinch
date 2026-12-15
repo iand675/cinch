@@ -1,0 +1,28 @@
+import text/show
+import text/codec
+
+eq-opt: forall a. (ea: Eq a) => Option a -> Option a -> Bool
+eq-opt x y = case x of
+  None -> case y of
+    None -> True
+    Some _ -> False
+  Some p -> case y of
+    None -> False
+    Some q -> p == q
+
+char-show: Bool
+char-show = case u32-to-char 65 of
+  None -> True
+  Some c -> show c == char-string c
+
+main: Int
+main =
+  if show (42: Nat) == nat-to-string 42 then
+    (if show ((0 - 7): Int) == int-to-string (0 - 7) then
+      (if char-show then
+        (if eq-opt (decode (encode (255: I64))) (Some (255: I64)) then
+          (if eq-opt (decode (encode True)) (Some True) then 0 else 5)
+        else 4)
+      else 3)
+    else 2)
+  else 1

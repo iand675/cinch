@@ -1,0 +1,36 @@
+export Div, div-m, wrap-bg, wrap-opaque, run-bg, Runner, run-m, Runner_Bool
+
+signature Div a
+  div-m: a -> Unit
+
+data OkT | Ok0: OkT
+data OkT2 | Ok2: OkT2
+
+instance Div_Ok: Div OkT
+  div-m _ = ()
+
+instance Div_Ok2: Div OkT2
+  div-m _ = ()
+
+data BoxT | Box0: BoxT
+
+named instance Div_BoxA: Div BoxT
+  div-m _ = ()
+
+named instance Div_BoxB: Div BoxT
+  div-m _ = ()
+
+wrap-bg: (Div a, Runtime r) => a %1 -> [IO r, Async r, Cancel r] Int
+wrap-bg x = withScope (\s -> let h = spawn s (\() -> (Ok (let _ = div-m x in ()): Result Int Unit)) in case joinAllOrCancel s h of Ok _ -> 0; Err _ -> 0)
+
+wrap-opaque: Runtime r => Bool -> [Async r, Cancel r] Int
+wrap-opaque b = with-background (let d = if b then Div_BoxA else Div_BoxB in with (dict = d) in let _ = div-m Box0 in ()) 0
+
+run-bg: forall (r: Region) (e: Row). (Runtime r, Concurrent e) => (Unit -> [..e] Unit) -> [Async r, Cancel r, ..e] Int
+run-bg g = with-background (g ()) 0
+
+signature Runner a
+  run-m: a -> (Unit -> Unit) -> Int
+
+instance Runner_Bool: Runner Bool
+  run-m _ g = let _ = g () in 0

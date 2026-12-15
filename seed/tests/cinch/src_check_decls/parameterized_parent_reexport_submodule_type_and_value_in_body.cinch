@@ -1,0 +1,9 @@
+module (p: Int)
+export module word
+
+module word
+  export ChildBox, MkChild, word-fn
+  data ChildBox a
+    | MkChild a
+  word-fn: Int -> Int
+  word-fn x = x + p

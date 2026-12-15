@@ -1,0 +1,40 @@
+export Pretty, pretty, pretty-twice, Shape, Circle, Square, Colour, Red, Blue, area, Loud, total, loudest, pick, pick3
+
+data Shape
+  | Circle Int
+  | Square Int
+
+data Colour
+  | Red
+  | Blue
+  deriving (Eq)
+
+signature Pretty a
+  pretty: a -> Int
+  pretty-twice: a -> Int
+  pretty-twice x = case pretty x of
+    0 -> 0
+    n -> n + pretty x
+
+instance Pretty Shape
+  pretty s = area s
+
+instance Loud: Pretty Int
+  pretty n = n * 10
+
+area: Shape -> Int
+area s = case s of
+  Circle r -> r * r * 3
+  Square w -> w * w
+
+total: forall a. (p: Pretty a) => a -> Int
+total x = pretty-twice x + 1
+
+loudest: Int -> Int
+loudest n = total n
+
+pick: forall b. (ne: Nonempty b) => b -> b
+pick x = x
+
+pick3: forall a b c. a -> b -> c -> a
+pick3 x y z = x

@@ -1,0 +1,16 @@
+export ParentBox, MkParent, module word
+
+data ParentBox a
+  | MkParent a
+
+module word
+  export ChildBox, MkChild, ChildOpaque, ChildCo, ChildSig, c-method, wrap-both
+  data ChildBox a
+    | MkChild a
+  opaque type ChildOpaque: Type
+  codata ChildCo a =
+    { co-head: a }
+  signature ChildSig a
+    c-method: a -> a
+  wrap-both: forall a. a -> ParentBox (ChildBox a)
+  wrap-both x = MkParent (MkChild x)
