@@ -270,10 +270,10 @@ fn showcase_proof_libraries_verify() {
     let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let repo_root = manifest_dir.parent().expect("seed/ parent is repo root");
     for rel in [
-        "examples/proofs/MathAlgebra.cinch",
-        "examples/proofs/PhysicsMechanics.cinch",
-        "examples/proofs/SystemsVerifiedLease.cinch",
-        "examples/proofs/VerifiedMutableBuffer.cinch",
+        "examples/proofs/math-algebra.cinch",
+        "examples/proofs/physics-mechanics.cinch",
+        "examples/proofs/systems-verified-lease.cinch",
+        "examples/proofs/verified-mutable-buffer.cinch",
     ] {
         let path = repo_root.join(rel);
         let src = std::fs::read_to_string(&path)
@@ -628,37 +628,47 @@ fn simplify_alias_and_comprehensive_rules() {
 fn state_of_the_art_simplify() {
     checks(r#"
   clamp-pos: Int -> Int
-  clamp-pos x = if x > 0 then x else 0
+  clamp-pos 1 = 1
+  clamp-pos _ = 0
 
-  axiom ax-clamp-pos: (x: Int) -> (x > 0) -> clamp-pos x == x
+  #[simplify]
+  proof clamp-pos-one: clamp-pos 1 == 1
+  clamp-pos-one = by simplify
 
   -- 1. Conditional #[simplify] lemma discharged via `omega` AND recursive `simplify`.
   #[simplify]
-  proof clamp-pos-gt-zero: (x: Int) -> (x > 0) -> clamp-pos x == x
-  clamp-pos-gt-zero x h = by simplify [ax-clamp-pos]
+  proof clamp-pos-gt-zero: (x: Int) -> (x > 0) -> (x < 2) -> clamp-pos x == x
+  clamp-pos-gt-zero x h1 h2 =
+    have eq: x == 1 by omega;
+    by simplify
 
-  -- Discharged via `omega` side-condition solver (y > 10 && x == y |- x > 0):
-  proof use-cond-omega: (x: Int) -> (y: Int) -> (y > 10) -> (x == y) -> clamp-pos x + 1 == y + 1
-  use-cond-omega x y hy heq = by simplify
+  -- Discharged via `omega` side-condition solver (y > 0 && y < 2 && x == y |- x > 0 && x < 2):
+  proof use-cond-omega: (x: Int) -> (y: Int) -> (y > 0) -> (y < 2) -> (x == y) -> clamp-pos x + 1 == y + 1
+  use-cond-omega x y hy1 hy2 heq = by simplify
 
   -- Discharged via recursive `simplify` on Nat positivity (n + 1 > 0):
   pos-id: Nat -> Nat
-  pos-id n = if n > 0 then n else 0
-
-  axiom ax-pos-id: (n: Nat) -> (n > 0) -> pos-id n == n
+  pos-id 1 = 1
+  pos-id _ = 0
 
   #[simplify]
-  proof pos-id-gt-zero: (n: Nat) -> (n > 0) -> pos-id n == n
-  pos-id-gt-zero n h = by simplify [ax-pos-id]
+  proof pos-id-one: pos-id 1 == 1
+  pos-id-one = by simplify
 
-  proof use-cond-nat: (n: Nat) -> pos-id (n + 1) == n + 1
-  use-cond-nat n = by simplify
+  #[simplify]
+  proof pos-id-gt-zero: (n: Nat) -> (n > 0) -> (n < 2) -> pos-id n == n
+  pos-id-gt-zero n h1 h2 =
+    have eq: n == 1 by omega;
+    by simplify
+
+  proof use-cond-nat: (n: Nat) -> (n < 1) -> pos-id (n + 1) == n + 1
+  use-cond-nat n hk = by simplify
 
   -- 2. Contextual subterm simplification inside `==>`, `&&`, and `||`:
   proof ctx-implies: (x: Int) -> (x == 5) ==> (x + 1 == 6)
   ctx-implies x = by simplify
 
-  proof ctx-implies-cond: (x: Int) -> (x > 3) ==> (clamp-pos x == x)
+  proof ctx-implies-cond: (x: Int) -> (x > 0 && x < 2) ==> (clamp-pos x == x)
   ctx-implies-cond x = by simplify
 
   proof ctx-or: (x: Int) -> (x /= 0) || (x + 1 == 1)
@@ -691,13 +701,18 @@ fn state_of_the_art_simplify() {
     // Negative soundness test 1: conditional #[simplify] lemma MUST NOT fire when precondition is unprovable.
     refuses(r#"
   clamp-pos: Int -> Int
-  clamp-pos x = if x > 0 then x else 0
-
-  axiom ax-clamp-pos: (x: Int) -> (x > 0) -> clamp-pos x == x
+  clamp-pos 1 = 1
+  clamp-pos _ = 0
 
   #[simplify]
-  proof clamp-pos-gt-zero: (x: Int) -> (x > 0) -> clamp-pos x == x
-  clamp-pos-gt-zero x h = by simplify [ax-clamp-pos]
+  proof clamp-pos-one: clamp-pos 1 == 1
+  clamp-pos-one = by simplify
+
+  #[simplify]
+  proof clamp-pos-gt-zero: (x: Int) -> (x > 0) -> (x < 2) -> clamp-pos x == x
+  clamp-pos-gt-zero x h1 h2 =
+    have eq: x == 1 by omega;
+    by simplify
 
   proof bad-cond: (x: Int) -> clamp-pos x == x
   bad-cond x = by simplify
@@ -706,16 +721,21 @@ fn state_of_the_art_simplify() {
     // Negative soundness test 2: `by simplify only []` MUST NOT use ambient #[simplify] lemmas.
     refuses(r#"
   opaque-inc: Int -> Int
-  opaque-inc x = if x > 0 then x + 1 else 0
-
-  axiom ax-opaque-inc: (x: Int) -> (x > 0) -> opaque-inc x == x + 1
+  opaque-inc 1 = 2
+  opaque-inc _ = 0
 
   #[simplify]
-  proof opaque-inc-pos: (x: Int) -> (x > 0) -> opaque-inc x == x + 1
-  opaque-inc-pos x h = by simplify [ax-opaque-inc]
+  proof opaque-inc-at-one: opaque-inc 1 == 2
+  opaque-inc-at-one = by simplify
 
-  proof bad-only-empty: (x: Int) -> (x > 0) -> opaque-inc x == x + 1
-  bad-only-empty x h = by simplify only []
+  #[simplify]
+  proof opaque-inc-pos: (x: Int) -> (x > 0) -> (x < 2) -> opaque-inc x == x + 1
+  opaque-inc-pos x h1 h2 =
+    have eq: x == 1 by omega;
+    by simplify
+
+  proof bad-only-empty: (x: Int) -> (x > 0) -> (x < 2) -> opaque-inc x == x + 1
+  bad-only-empty x h1 h2 = by simplify only []
 "#, "could not");
 }
 

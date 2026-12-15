@@ -61581,6 +61581,39 @@ bad x = run-blocking-or-abandon (raw-ns x)
 ";
         let err_share = check_d03_m12c(bad_share).unwrap_err().message;
         assert!(err_share.contains("Share"), "{err_share}");
+
+        // `run-blocking-or-abandon` also rejects non-`Share` captures inside `let` aliases and nested closures,
+        // and rejects `Ref` / `Mut` borrows (an abandoned worker may outlive any region), while admitting `Share`.
+        let bad_let_alias = "\
+raw-len: Bytes -> [Blocking] Nat
+raw-len b = bytes-len b
+
+bad: Runtime r => Bytes -> [Async r, Cancel r] Option Nat
+bad b = let thunk = \\_ -> raw-len b in run-blocking-or-abandon (thunk ())
+";
+        assert!(check_d03_m12c(bad_let_alias).is_err(), "non-Share let-aliased closure must fail");
+
+        let bad_ref = "\
+raw-ref: forall g. Ref g Nat -> [Blocking] Nat
+raw-ref r = copyOut r
+
+bad: forall r g. Runtime r => Ref g Nat -> [Async r, Cancel r] Option Nat
+bad rx = run-blocking-or-abandon (raw-ref rx)
+";
+        let err_ref = check_d03_m12c(bad_ref).unwrap_err().message;
+        assert!(
+            err_ref.contains("Ref") || err_ref.contains("Share") || err_ref.contains("borrow"),
+            "{err_ref}"
+        );
+
+        let ok_share = "\
+raw-add: Int -> [Blocking] Int
+raw-add n = n + 2
+
+good: Runtime r => Int -> [Async r, Cancel r] Option Int
+good n = let m = n + 2 in run-blocking-or-abandon (raw-add m)
+";
+        check_d03_m12c(ok_share).unwrap();
     }
 
     #[test]

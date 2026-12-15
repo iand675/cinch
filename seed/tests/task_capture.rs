@@ -954,3 +954,157 @@ module main
         .expect("run cinch");
     assert_ne!(refused.status.code(), Some(0), "a `Bytes` capture must still refuse");
 }
+
+#[test]
+fn share_given_is_admitted_and_copy_given_is_rejected_for_task_capture() {
+    checks(
+        "share-given-task-capture",
+        r#"
+work: forall r a. (Runtime r, Share a) => a -> [Async r, IO r, Cancel r] Result Int a
+work x = withScope $ \s -> do
+  h <- spawn s (Ok x)
+  joinAllOrCancel s h
+main: Int
+main = 0
+"#,
+    );
+    refused(
+        "copy-given-task-capture-rejected",
+        r#"
+work: forall r a. (Runtime r, Copy a) => a -> [Async r, IO r, Cancel r] Result Int a
+work x = withScope $ \s -> do
+  h <- spawn s (Ok x)
+  joinAllOrCancel s h
+main: Int
+main = 0
+"#,
+        SHARE,
+    );
+}
+
+#[test]
+fn affine_and_timeout_oneshot_capture_rules() {
+    checks(
+        "affine-spawn-transfer",
+        r#"
+work: forall r. Runtime r => (Bytes) %aff -> [Async r, IO r, Cancel r] Result Int Nat
+work b = withScope $ \s -> do
+  h <- spawn s (Ok (bytes-len b))
+  joinAllOrCancel s h
+main: Int
+main = 0
+"#,
+    );
+    checks(
+        "linear-timeout-oneshot",
+        r#"
+work: forall r. Runtime r => (Bytes) %1 -> [Async r, IO r, Cancel r] Option Nat
+work b = timeout 100 (bytes-len b)
+main: Int
+main = 0
+"#,
+    );
+    checks(
+        "affine-timeout-oneshot",
+        r#"
+work: forall r. Runtime r => (Bytes) %aff -> [Async r, IO r, Cancel r] Option Nat
+work b = timeout 100 (bytes-len b)
+main: Int
+main = 0
+"#,
+    );
+    refused(
+        "linear-in-affine-forwarder-rejected",
+        r#"
+aff-fwd: forall e. Concurrent e => ([..e] Nat) %aff -> [..e] Nat
+aff-fwd act = 0
+work: forall r. Runtime r => (Bytes) %1 -> [Async r, IO r, Cancel r] Nat
+work b = aff-fwd (bytes-len b)
+main: Int
+main = 0
+"#,
+        "",
+    );
+}
+
+#[test]
+fn mut_borrow_inside_composite_types_is_rejected() {
+    refused(
+        "mut-inside-option-rejected",
+        r#"
+work: forall r g. Runtime r => Option (Mut g Nat) -> [Async r, IO r, Cancel r] Result Int Bool
+work m = withScope $ \s -> do
+  let check _ = case m of Some _ -> True; None -> False
+  h <- spawn s (Ok (check ()))
+  joinAllOrCancel s h
+main: Int
+main = 0
+"#,
+        "Mut",
+    );
+    refused(
+        "mut-inside-tuple-rejected",
+        r#"
+work: forall r g. Runtime r => (Mut g Nat, Nat) -> [Async r, IO r, Cancel r] Result Int Nat
+work p = withScope $ \s -> do
+  h <- spawn s (Ok (snd p))
+  joinAllOrCancel s h
+main: Int
+main = 0
+"#,
+        "Mut",
+    );
+}
+
+#[test]
+fn row_parameterized_adt_captures_are_checked() {
+    refused(
+        "row-param-adt-nonshareable-rejected",
+        r#"
+data Box a
+  | MkBox a
+
+work: forall r. Runtime r => Bytes -> [Async r, IO r, Cancel r] Result Int Nat
+work b = case MkBox (\_ -> Ok (bytes-len b)) of
+  MkBox f -> withScope $ \s -> do
+    h <- spawn s (f ())
+    joinAllOrCancel s h
+main: Int
+main = 0
+"#,
+        SHARE,
+    );
+    checks(
+        "row-param-adt-shareable-accepted",
+        r#"
+data Box a
+  | MkBox a
+
+work: forall r. Runtime r => Nat -> [Async r, IO r, Cancel r] Result Int Nat
+work n = case MkBox (\_ -> Ok (n + 1)) of
+  MkBox f -> withScope $ \s -> do
+    h <- spawn s (f ())
+    joinAllOrCancel s h
+main: Int
+main = 0
+"#,
+    );
+}
+
+#[test]
+fn recursive_cycle_concurrent_forwarder_does_not_grant_oneshot_transfer() {
+    refused(
+        "recursive-cycle-forwarder-rejected",
+        r#"
+#[diverges]
+cyc-fwd: forall e. Concurrent e => Nat -> ([..e] Nat) %1 -> [..e] Nat
+cyc-fwd n act = if n == 0 then act else cyc-fwd (n - 1) act
+
+work: forall r. Runtime r => (Bytes) %1 -> [Async r, IO r, Cancel r] Nat
+work b = cyc-fwd 2 (bytes-len b)
+main: Int
+main = 0
+"#,
+        "",
+    );
+}

@@ -623,12 +623,16 @@ try-parse-prop-data toks src = case toks of
         POk params rest2 -> case rest2 of
           colon : ktok : more | is-colon-t (lt-token colon) -> (case lt-token ktok of
             TCon "Prop" ->
-              let rest3 = case expect-word-t more "where" of POk _ after -> after; PBad -> more in
-              case parse-fields rest3 src of
-                POk fields rest4 ->
-                  let sp = sp-of t in
-                  POk [DProp sp (name <> "PropMarker") [] (TName sp "True"), DData sp name params fields] rest4
-                PBad -> PBad
+              let sp = sp-of t in
+              let prop-marker = DProp sp (name <> "PropMarker") [] (TName sp "True") in
+              (case parse-data-decl sp rest src of
+                POk d tail -> POk [d, prop-marker] tail
+                PBad ->
+                  let rest3 = case expect-word-t more "where" of POk _ after -> after; PBad -> more in
+                  case parse-fields rest3 src of
+                    POk fields rest4 ->
+                      POk [DData sp name params fields, prop-marker] rest4
+                    PBad -> PBad)
             other -> PBad)
           other -> PBad
         PBad -> PBad

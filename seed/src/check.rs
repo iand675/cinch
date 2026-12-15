@@ -6823,16 +6823,31 @@ fn borrow_regions(ty: &Ty, out: &mut Vec<(String, bool)>) {
             out.push((r.clone().to_string(), true));
             borrow_regions(inner, out);
         }
-        Ty::Fun(a, _, _, b) => {
+        Ty::Fun(a, _, _, b) | Ty::Pi { dom: a, cod: b, .. } | Ty::Sigma { dom: a, cod: b, .. } => {
             borrow_regions(a, out);
             borrow_regions(b, out);
+        }
+        Ty::Handler { input, output, .. } => {
+            borrow_regions(input, out);
+            borrow_regions(output, out);
+        }
+        Ty::App(head, args) => {
+            borrow_regions(head, out);
+            for a in args {
+                borrow_regions(a, out);
+            }
         }
         Ty::Adt(_, args) | Ty::Tuple(args) => {
             for a in args {
                 borrow_regions(a, out);
             }
         }
-        Ty::Thunk { inner, .. } | Ty::Later { inner, .. } | Ty::Lazy { inner, .. } => borrow_regions(inner, out),
+        Ty::Thunk { inner, .. }
+        | Ty::Later { inner, .. }
+        | Ty::Lazy { inner, .. }
+        | Ty::Via(inner, _)
+        | Ty::Qual(_, inner) => borrow_regions(inner, out),
+        Ty::Forall(sc) => borrow_regions(&sc.ty, out),
         _ => {}
     }
 }
@@ -6847,6 +6862,13 @@ fn escape_regions(ty: &Ty, out: &mut Vec<String>) {
             out.push(r.to_string());
         }
     };
+    let note_row = |e: &EffRow, out: &mut Vec<String>| {
+        for l in &e.labels {
+            if let Some(a) = &l.arg {
+                note(a, out);
+            }
+        }
+    };
     match ty {
         Ty::Ref(r, inner) | Ty::Mut(r, inner) => {
             note(r, out);
@@ -6854,41 +6876,50 @@ fn escape_regions(ty: &Ty, out: &mut Vec<String>) {
         }
         Ty::Lazy { eff, region, inner } => {
             note(region, out);
-            for l in &eff.labels {
-                if let Some(a) = &l.arg {
-                    note(a, out);
-                }
-            }
+            note_row(eff, out);
             escape_regions(inner, out);
         }
-        Ty::Fun(a, _, e, b) => {
-            for l in &e.labels {
-                if let Some(a2) = &l.arg {
-                    note(a2, out);
-                }
-            }
+        Ty::Fun(a, _, e, b) | Ty::Pi { dom: a, eff: e, cod: b, .. } => {
+            note_row(e, out);
             escape_regions(a, out);
             escape_regions(b, out);
         }
-        Ty::Thunk { eff, inner } => {
-            for l in &eff.labels {
-                if let Some(a) = &l.arg {
-                    note(a, out);
-                }
+        Ty::Sigma { dom, cod, .. } => {
+            escape_regions(dom, out);
+            escape_regions(cod, out);
+        }
+        Ty::Handler { label, input, output, eff, .. } => {
+            if let Some(a) = &label.arg {
+                note(a, out);
             }
+            note_row(eff, out);
+            escape_regions(input, out);
+            escape_regions(output, out);
+        }
+        Ty::Thunk { eff, inner } => {
+            note_row(eff, out);
             escape_regions(inner, out);
         }
+        Ty::Row(eff) => note_row(eff, out),
         Ty::Later { clock, inner } => {
             if let Some(k) = clock {
                 note(k, out);
             }
             escape_regions(inner, out);
         }
+        Ty::App(head, args) => {
+            escape_regions(head, out);
+            for a in args {
+                escape_regions(a, out);
+            }
+        }
         Ty::Adt(_, args) | Ty::Tuple(args) => {
             for a in args {
                 escape_regions(a, out);
             }
         }
+        Ty::Via(inner, _) | Ty::Qual(_, inner) => escape_regions(inner, out),
+        Ty::Forall(sc) => escape_regions(&sc.ty, out),
         _ => {}
     }
 }
@@ -11860,6 +11891,15 @@ impl Checker {
                     Some(parts) => parts.clone(),
                     None => match self.pattern_parents.get(&origin) {
                         Some(&parent) => vec![parent],
+                        None if c.scope == "__abandoned__" => {
+                            return Err(Error::at(
+                                c.span,
+                                crate::diagnostic!(
+                                    "`run-blocking-or-abandon` requires every captured value to satisfy `Share`, got `{}`",
+                                    t
+                                ),
+                            ));
+                        }
                         None if closures => {
                             return Err(Error::at(
                                 c.span,
@@ -11927,6 +11967,15 @@ impl Checker {
         }
         let mut borrows = Vec::new();
         borrow_regions(t, &mut borrows);
+        if c.scope == "__abandoned__" && !borrows.is_empty() {
+            return Err(Error::at(
+                c.span,
+                crate::diagnostic!(
+                    "`run-blocking-or-abandon` cannot capture borrowed value `{}` (`Ref`/`Mut` cannot outlive cancellation)",
+                    t
+                ),
+            ));
+        }
         if borrows.iter().any(|(_, is_mut)| *is_mut) {
             return Err(Error::at(
                 c.span,
@@ -12306,22 +12355,25 @@ impl Checker {
             }
             Ty::Region(_) => true,
             // Copy evidence for an unknown type can describe a shallow
-            // reference copy. Task sharing needs the checked structure.
+            // reference copy. Task sharing needs either `Share` evidence or the checked structure.
             Ty::Param(p) => {
-                transferring || usage == StructuralUsage::Copy
-                    && scope.iter().any(|(_, c)| {
-                        c.class == "Copy"
+                transferring
+                    || scope.iter().any(|(_, c)| {
+                        ((usage == StructuralUsage::Copy && c.class == "Copy")
+                            || (usage == StructuralUsage::Share && c.class == "Share"))
                             && c.args.iter().any(|a| matches!(a, Ty::Param(q) if q == p))
                     })
             }
-            // A higher-kinded application is duplicable only under an
-            // explicit `Copy` constraint on the applied type itself; a
+            // A higher-kinded application is duplicable/shareable only under an
+            // explicit `Copy`/`Share` constraint on the applied type itself; a
             // bare type former is never a value's type.
             Ty::App(..) | Ty::Former(_) => {
-                transferring || usage == StructuralUsage::Copy
-                    && scope
-                        .iter()
-                        .any(|(_, c)| c.class == "Copy" && c.args.iter().any(|a| a == ty))
+                transferring
+                    || scope.iter().any(|(_, c)| {
+                        ((usage == StructuralUsage::Copy && c.class == "Copy")
+                            || (usage == StructuralUsage::Share && c.class == "Share"))
+                            && c.args.iter().any(|a| a == ty)
+                    })
             }
             Ty::Tuple(items) => items
                 .iter()
