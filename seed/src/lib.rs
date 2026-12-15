@@ -5,6 +5,10 @@
 //!
 //! Scope of this bootstrap slice is documented in `seed/README.md`.
 
+#[cfg(test)]
+#[allow(dead_code)]
+#[path = "../tests/common/cinch_corpus.rs"]
+pub(crate) mod cinch_corpus;
 pub mod ad;
 pub mod analysis;
 pub mod base_artifact;

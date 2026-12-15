@@ -17,6 +17,7 @@ use cinch::driver::{driver, DriverOptions, Mode};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+pub mod cinch_corpus;
 pub mod cpk;
 pub mod external_frontend;
 pub mod source_frontend;
