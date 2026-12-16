@@ -30,6 +30,7 @@ compiler/programs/build/
 # Slice scratch dirs (probe scripts and fixtures)
 .wasm-probe/
 /seed/tests/core/build/
+/seed/tests/fixtures/*/build/
 
 # Hotpatch, watch, graphics packages, and game playground build/vendor/capture outputs
 examples/watch/build/

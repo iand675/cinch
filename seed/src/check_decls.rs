@@ -11606,7 +11606,32 @@ impl Checker {
         // again so a back edge through a method, direct or propagated, is
         // judged with both halves in the graph.
         self.runtime_refs_dirty = true;
-        self.check_runtime_cycles()
+        self.check_runtime_cycles()?;
+        if !self.imported_modules.contains(module) {
+            self.finalize_module_byte_free_units(module);
+        }
+        Ok(())
+    }
+
+    fn finalize_module_byte_free_units(&mut self, module: &str) {
+        let prefix = format!("{module}.");
+        loop {
+            let mut newly: Vec<(GlobalId, usize)> = Vec::new();
+            for (gid, (params, body)) in &self.erasure_bodies {
+                if gid.0.starts_with(&prefix)
+                    && !self.byte_free_units.contains_key(gid)
+                    && self.unit_is_byte_free(gid, params.len(), body, false, Some(module), None)
+                {
+                    newly.push((gid.clone(), params.len()));
+                }
+            }
+            if newly.is_empty() {
+                break;
+            }
+            for (gid, arity) in newly {
+                self.byte_free_units.insert(gid, arity);
+            }
+        }
     }
 
     // Constructor layouts are derived from headers, not dependency code.

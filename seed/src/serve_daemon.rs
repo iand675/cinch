@@ -63,7 +63,7 @@ pub fn default_socket_path() -> PathBuf {
             return PathBuf::from(p);
         }
     }
-    if let Some(root) = crate::base_cache::shared_cache_root() {
+    if let Some(root) = crate::base_artifact::shared_cache_root() {
         return root.join("cinch-serve.sock");
     }
     std::env::temp_dir().join("cinch-serve.sock")
