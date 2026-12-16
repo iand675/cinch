@@ -1,0 +1,6 @@
+  data Box
+    | Box: Int -> Box
+  constant: forall a b. a -> b -> a
+  constant x = \y -> x
+  main: Int
+  main = case constant (Box 18446744073709551616) False of Box x -> if x == 18446744073709551616 then 229 else 1

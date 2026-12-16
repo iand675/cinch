@@ -1,0 +1,9 @@
+export Empty, Box, Wrap, main
+data Empty a
+data Box a
+  | Hide: a -> Box a
+  | Keep: Box a
+data Wrap (f: Type -> Type) a
+  | Wrap: f a -> Wrap f a
+main: Int
+main = 0

@@ -1,0 +1,4 @@
+data Box
+    | Box: Int -> Box
+  answer: Int
+  answer = let read = \box -> case box of Box n -> n in read (Box 7)

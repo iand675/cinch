@@ -1,0 +1,3 @@
+data Handle (r: Region)
+  bad: Handle Nat -> Nat
+  bad value = 0

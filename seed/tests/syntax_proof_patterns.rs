@@ -120,8 +120,8 @@ fn an_erased_field_cannot_retarget_the_goal_to_an_introduced_subject() {
 #[test]
 fn ordinary_matches_preserve_captured_erased_field_subjects() {
     let source = captured_field_proof_src().replace(
-        "isZero: (value: Certified) -> Eq (measure value) 0\n  isZero value = case value of Certified index witness -> hide!((witness), index)",
-        "type Zero = { value: Nat | Eq value 0 }\n  extract: Certified -> Zero\n  extract (Certified index witness) = Zero index (hide!((witness), index))",
+        common::cinch_corpus::source("syntax_proof_patterns", "ordinary_matches_preserve_captured_erased_field_subjects"),
+        common::cinch_corpus::source("syntax_proof_patterns", "ordinary_matches_preserve_captured_erased_field_subjects_2"),
     );
     assert_ne!(source, captured_field_proof_src());
     assert_eq!(run_source(&source).unwrap(), 42);

@@ -1,0 +1,4 @@
+build: (b: Bool) -> Flag b
+  build actual = Flagged
+  forward: (b: Bool) -> Flag b
+  forward renamed = build renamed

@@ -1,0 +1,2 @@
+  main: Int
+  main = let xs = arrayreplicate 2 (20: Int) in case arrayset xs 1 42 of None -> 1; Some changed -> case (arrayget xs 1, arrayget changed 1) of (Some old, Some new) -> if old == 20 then new else 2; _ -> 3

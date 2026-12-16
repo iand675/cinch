@@ -1,0 +1,2 @@
+make: forall r. ( [IO r] Nat) -> [IO r] List Nat
+  make f = [f]

@@ -1,0 +1,5 @@
+#[diverges]
+pick: Bool -> Bytes -> Bytes -> Bytes
+  pick flag b c = if flag then b else c
+  size: (extent (pick flag b c) > 0) => (flag: Bool) -> (b: Bytes) -> (c: Bytes) -> Nat
+  size flag b c = 0

@@ -1,0 +1,2 @@
+bad: Cells.MVar Nat -> Nat
+  bad value = Cells.mvar-read value

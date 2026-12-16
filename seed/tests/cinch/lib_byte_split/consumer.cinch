@@ -1,0 +1,6 @@
+
+  -- | Observe complete independent split group {{_n_index}}.
+  group{{_n_index}}: Unit -> Bool
+  group{{_n_index}} unit = all [
+{{_p0}}
+    ]

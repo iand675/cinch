@@ -1,0 +1,2 @@
+bad: (a: Type) -> a -> a
+  bad value x = x

@@ -1,0 +1,5 @@
+f: String -> Int
+f s = case s of
+  String b -> 1
+main: Int
+main = 0

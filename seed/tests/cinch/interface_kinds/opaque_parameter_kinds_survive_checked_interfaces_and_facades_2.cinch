@@ -1,0 +1,2 @@
+bad: Mark Nat -> Nat
+  bad x = 0

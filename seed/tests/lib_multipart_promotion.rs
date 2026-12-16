@@ -135,7 +135,7 @@ fn promo_observation_source(source: &str, changes: &[serde_json::Value]) -> Stri
         };
         observed.push_str(&common::cinch_corpus::fill(
             common::cinch_corpus::source("lib_multipart_promotion", "private_carrier_witness_template"),
-            &[("witness", witness), ("parameters", parameters), ("target", &target)],
+            &[("witness", &witness), ("parameters", parameters), ("target", &target)],
         ));
     }
     observed
@@ -355,8 +355,8 @@ fn selected_compiler_executes_isolated_multipart_factories_with_region_metadata(
     let mut consumer = std::fs::read_to_string(repository.join("tooling/data/multipart-consumer.cinchpart"))
         .unwrap()
         .replacen(
-            "  import data/bytes\n",
-            "  import data/bytes\n  import data/mutable/var\n",
+            common::cinch_corpus::source("lib_multipart_promotion", "selected_compiler_executes_isolated_multipart_factories_with_region_metadata"),
+            common::cinch_corpus::source("lib_multipart_promotion", "selected_compiler_executes_isolated_multipart_factories_with_region_metadata_2"),
             1,
         );
     for part in [
@@ -372,7 +372,7 @@ fn selected_compiler_executes_isolated_multipart_factories_with_region_metadata(
     let (trace, output_hash, size) = promo_expected_sink();
     consumer.push_str(&common::cinch_corpus::fill(
         common::cinch_corpus::source("lib_multipart_promotion", "live_factories_main_template"),
-        &[("trace", trace), ("output_hash", output_hash), ("size", size)],
+        &[("trace", &trace.to_string()), ("output_hash", &output_hash.to_string()), ("size", &size.to_string())],
     ));
 
     let mut overrides = BTreeMap::new();
@@ -440,11 +440,7 @@ fn selected_compiler_executes_isolated_multipart_factories_with_region_metadata(
             std::fs::write(observation.join("effect/multipart.cinch"), &observed_effect).unwrap();
             std::fs::write(
                 observation.join("Main.cinch"),
-                "-- | Inspect a source-checked carrier observation copy without execution.\n\
-                 import effect/multipart\n\
-                 main: Int\n\
-                 main = 0\n\
-                 ",
+                common::cinch_corpus::source("lib_multipart_promotion", "selected_compiler_executes_isolated_multipart_factories_with_region_metadata_3"),
             )
             .unwrap();
             corpus_runner::run_cmd(
@@ -500,10 +496,7 @@ fn selected_compiler_executes_isolated_multipart_factories_with_region_metadata(
             let check_path = observation.join("Main.cinch");
             std::fs::write(
                 &check_path,
-                format!(
-                    "{}\n  import effect/multipart\n  main: Int\n  main = 0\n",
-                    obs_modules.join("\n")
-                ),
+                common::cinch_corpus::fill(&common::cinch_corpus::source("lib_multipart_promotion", "selected_compiler_executes_isolated_multipart_factories_with_region_metadata_4"), &[("_p0", &(obs_modules.join("\n")).to_string())]),
             )
             .unwrap();
             let checked_out = observation.join("checked");

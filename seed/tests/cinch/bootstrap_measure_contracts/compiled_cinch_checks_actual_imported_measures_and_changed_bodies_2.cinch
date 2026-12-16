@@ -1,0 +1,4 @@
+fake: Nat -> Nat
+  fake n = 1
+  bad: Nat -> { out: Nat | out > 4 }
+  bad n = fake n

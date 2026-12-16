@@ -1,0 +1,4 @@
+
+  -- | Check the actual foreign SIMD/scalar object and all public observations.
+  main: [IO r, Mut r] Int
+  main = if eq-i32 (raw-kernels 0) 0 then {{_n_verdict}} else 250

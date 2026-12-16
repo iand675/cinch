@@ -1,0 +1,3 @@
+module Main
+  big-list: List Int
+  big-list = [

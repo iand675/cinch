@@ -1,0 +1,8 @@
+effect Event
+  poke: Int -> [Event] Int
+effect Other
+  outside: [Other] Int
+main: Int
+main = handle poke 1 with (handler Event
+  return x -> x
+  poke n resume k -> outside)

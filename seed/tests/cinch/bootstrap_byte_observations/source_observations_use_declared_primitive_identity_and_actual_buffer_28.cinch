@@ -1,0 +1,4 @@
+reader: Bytes -> Nat
+  reader b = reader b
+  bad: (b: Bytes) -> { out: Nat | out == reader b }
+  bad b = 0

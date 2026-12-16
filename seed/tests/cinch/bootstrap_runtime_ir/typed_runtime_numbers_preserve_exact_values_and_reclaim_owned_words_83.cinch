@@ -1,0 +1,8 @@
+  data Tree
+    | Leaf: Int -> Tree
+    | Node: Tree -> Tree -> Tree
+  total: Tree -> Int
+  total (Leaf n) = n
+  total (Node left right) = total left + total right
+  main: Int
+  main = if total (Node (Leaf 18446744073709551616) (Leaf 9223372036854775808)) == 27670116110564327424 then 97 else 1

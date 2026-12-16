@@ -1,0 +1,36 @@
+
+{{_n_EQ_LIST_NAT}}{{_n_EQ_ENTRIES}}{{_n_ENTRY_KEYS}}
+  sample: Map Nat Nat
+  sample = map-from-pairs (Cons (2, 20) (Cons (1, 10) (Cons (3, 30) Nil)))
+
+  pruned: Map Nat Nat
+  pruned = map-from-pairs (Cons (1, 10) (Cons (3, 30) Nil))
+
+  check1: Int
+  check1 = if map-size sample == 3 then 0 else 1
+
+  check2: Int
+  check2 = if eq-list-nat (map-keys sample) (Cons 1 (Cons 2 (Cons 3 Nil))) then 0 else 2
+
+  check3: Int
+  check3 = if eq-list-nat (map-values sample) (Cons 10 (Cons 20 (Cons 30 Nil))) then 0 else 4
+
+  check4: Int
+  check4 = if eq-list-nat (entry-keys (map-to-list sample)) (Cons 1 (Cons 2 (Cons 3 Nil))) then 0 else 8
+
+  check5: Int
+  check5 = case map-lookup 2 (map-delete 2 sample) of
+    None -> 0
+    Some _ -> 16
+
+  check6: Int
+  check6 = if eq-entries (map-to-list (map-delete 2 sample)) (map-to-list pruned) then 0 else 32
+
+  check7: Int
+  check7 = if eq-entries (map-to-list (map-delete 9 sample)) (map-to-list sample) then 0 else 64
+
+  check8: Int
+  check8 = if map-is-empty (map-empty: Map Nat Nat) && map-is-empty sample == False && map-size (map-empty: Map Nat Nat) == 0 then 0 else 128
+
+  main: Int
+  main = check1 + check2 + check3 + check4 + check5 + check6 + check7 + check8

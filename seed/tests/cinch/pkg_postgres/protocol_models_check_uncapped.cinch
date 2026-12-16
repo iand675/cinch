@@ -1,0 +1,4 @@
+import postgres/spec
+
+main: Int
+main = 0

@@ -1,0 +1,6 @@
+
+  -- | Run exact run-endpoint group {{_n_number}}.
+  group{{_n_number}}: Unit -> Bool
+  group{{_n_number}} unit = all [
+{{_p0}}
+    ]

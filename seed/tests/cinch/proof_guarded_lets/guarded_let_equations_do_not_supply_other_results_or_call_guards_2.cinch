@@ -1,0 +1,2 @@
+bad: (sub: Sub Nat) => (total: Nat) -> (extra: Nat) -> { r: Nat | r + extra == total }
+  bad total extra = let result = total - extra in result

@@ -1,0 +1,6 @@
+{{_n_defs}}
+  bad: List Nat -> List Nat -> Nat
+  bad xs ys = if NotNull xs then first ys else 0
+
+  main: Int
+  main = 0

@@ -12,7 +12,7 @@ use cinch::prim_verify::translate_val::{build_core_assertion_obligation_with_con
 use cinch::prim_verify::{Policy, VerificationStatus, VerifierEngine};
 use cinch::source_carriers::CheckedSourceProgram;
 
-const CONTROL_MODULE: &str = "import data/bool\nimport data/bytes\nimport prim/machine\nimport data/nat\nimport prim/atomic\n";
+fn control_module_src() -> &'static str { common::cinch_corpus::source("native_core_loop", "control_module") }
 fn loop_src() -> &'static str {
     common::cinch_corpus::source("native_core_loop", "loop")
 }
@@ -27,7 +27,7 @@ fn proof_thread(run: impl FnOnce() + Send) {
 fn checked_with_edits(extra: &str, overrides: &[(&str, String)]) -> cinch::Result<CheckedSourceProgram> {
     let prelude = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("prelude");
     let path = prelude.join("NativeLoopControl.cinch");
-    let mut edits = BTreeMap::from([(path.display().to_string(), format!("{CONTROL_MODULE}\n{extra}"))]);
+    let mut edits = BTreeMap::from([(path.display().to_string(), format!("{CONTROL_MODULE}\n{extra}", CONTROL_MODULE = control_module_src()))]);
     for (relative, text) in overrides { edits.insert(prelude.join(relative).display().to_string(), text.clone()); }
     cinch::driver::check_project_sources_profile_with_source(&path, &edits, &TargetProfile::native())
 }

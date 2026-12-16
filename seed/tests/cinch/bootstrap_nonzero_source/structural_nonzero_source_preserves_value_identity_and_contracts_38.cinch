@@ -1,0 +1,2 @@
+type First = { x: Second | x > 0 }
+  type Second = { x: First | x > 0 }

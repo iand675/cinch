@@ -15,7 +15,7 @@ fn run_batch(rows: &[String]) {
         ("data/bytes/build.cinch", include_str!("../prelude/data/bytes/build.cinch")),
         ("data/bytes/word.cinch", include_str!("../prelude/data/bytes/word.cinch")),
         ("text/hex.cinch", include_str!("../prelude/text/hex.cinch")),
-        ("Main.cinch", &format!("{HELPERS}\n  -- | Every row in this batch.\n  main: Int\n  main = first [{}] 0\n", rows.join(",\n    "), HELPERS = helpers_src())),
+        ("Main.cinch", &common::cinch_corpus::fill(&common::cinch_corpus::source("lib_bzip2", "run_batch"), &[("_n_HELPERS", &(helpers_src()).to_string()), ("_p0", &(rows.join(",\n    ")).to_string())])),
     ]);
     assert_eq!(common::run(&dir, "Main.cinch"), 200, "the exit status is the first failing row index in the batch; 200 means every row passed");
     common::cleanup(&dir);
@@ -76,7 +76,7 @@ fn bzip2_kernels_compile_for_arm_wasm_and_big_endian_targets() {
         ] {
             std::fs::write(project.join(format!("{name}.cinch")), text).unwrap();
         }
-        std::fs::write(project.join("Main.cinch"), "import text/bzip2\nimport data/bytes/build\n-- | Reach the kernels.\nmain: Int\nmain = case bzip2-decompress (bytes-from-u8s [66, 90, 104, 57, 23, 114, 69, 56, 80, 144, 0, 0, 0, 0]) of\n  Ok out -> if bytes-len out == 0 then 0 else 1\n  Err e -> 2\n").unwrap();
+        std::fs::write(project.join("Main.cinch"), common::cinch_corpus::source("lib_bzip2", "bzip2_kernels_compile_for_arm_wasm_and_big_endian_targets")).unwrap();
         let ir_path = project.join("program.ll");
         let entry = project.join("Main.cinch");
         let ir = std::thread::Builder::new()

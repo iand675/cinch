@@ -1,0 +1,1 @@
+foreign import ccall "_ZN6direct3addExx" add: I64 -> I64 -> [Foreign Cxx, IO] I64

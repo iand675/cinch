@@ -1,0 +1,4 @@
+{{_n_HELPERS}}
+  -- | Every scenario in order.
+  main: [IO r] Int
+  main = checks [{{_p0}}] 0

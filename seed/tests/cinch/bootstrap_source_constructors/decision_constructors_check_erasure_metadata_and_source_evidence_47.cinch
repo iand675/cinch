@@ -1,0 +1,4 @@
+data Box = {
+    value: Int,
+    value: Bool,
+}

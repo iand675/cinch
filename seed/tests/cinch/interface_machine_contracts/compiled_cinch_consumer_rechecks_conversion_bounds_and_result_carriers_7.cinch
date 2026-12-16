@@ -1,0 +1,2 @@
+bad: (n: I64) -> { out: I64 | out == n + 1 }
+  bad n = wrapping-increment n

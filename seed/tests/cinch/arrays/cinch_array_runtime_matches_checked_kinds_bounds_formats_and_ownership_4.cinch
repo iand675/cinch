@@ -1,0 +1,2 @@
+  main: Int
+  main = let xs = arrayreplicate 3 (42: Int) in if arraylength xs == 3 && missing (arrayget xs 99999999999999999999999999) && missing (arrayget xs 3) then int-result (arrayget xs 2) else 4

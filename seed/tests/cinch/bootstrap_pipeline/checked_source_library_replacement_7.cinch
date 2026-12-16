@@ -1,0 +1,2 @@
+sentinel: List Int -> Option Int
+sentinel xs = case xs of Nil -> None; Cons x rest -> Some x

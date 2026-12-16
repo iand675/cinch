@@ -1,0 +1,5 @@
+import A
+import C
+
+main: Int
+main = x

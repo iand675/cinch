@@ -18,7 +18,7 @@ fn run_batch(rows: &[String]) {
         ("data/bytes/build.cinch", include_str!("../prelude/data/bytes/build.cinch")),
         ("data/bytes/word.cinch", include_str!("../prelude/data/bytes/word.cinch")),
         ("text/hex.cinch", include_str!("../prelude/text/hex.cinch")),
-        ("Main.cinch", &format!("{HELPERS}\n  -- | Every row in this batch.\n  main: Int\n  main = first [{}] 0\n", rows.join(",\n    "), HELPERS = helpers_src())),
+        ("Main.cinch", &common::cinch_corpus::fill(&common::cinch_corpus::source("lib_mlkem", "run_batch"), &[("_n_HELPERS", &(helpers_src()).to_string()), ("_p0", &(rows.join(",\n    ")).to_string())])),
     ]);
     assert_eq!(common::run(&dir, "Main.cinch"), 200, "the exit status is the first failing row index in the batch; 200 means every row passed");
     common::cleanup(&dir);
@@ -71,7 +71,7 @@ fn mlkem_kernels_compile_for_arm_wasm_and_big_endian_targets() {
         ] {
             std::fs::write(project.join(format!("{name}.cinch")), text).unwrap();
         }
-        std::fs::write(project.join("Main.cinch"), "import crypto/ml-kem\n-- | Reach the kernels.\nmain: Int\nmain = case mlkem-decapsulation-key MlKem768 (bytes-new 64) of\n  Ok dk -> (case mlkem-encapsulation-key MlKem768 (mlkem-encapsulation-key-bytes (mlkem-encapsulation-key-of dk)) of Ok ek -> (case mlkem-encapsulate-with ek (bytes-new 32) of Ok r -> 0; Err e -> 1); Err e -> 3)\n  Err e -> 2\n").unwrap();
+        std::fs::write(project.join("Main.cinch"), common::cinch_corpus::source("lib_mlkem", "mlkem_kernels_compile_for_arm_wasm_and_big_endian_targets")).unwrap();
         let ir_path = project.join("program.ll");
         let entry = project.join("Main.cinch");
         let ir = std::thread::Builder::new()

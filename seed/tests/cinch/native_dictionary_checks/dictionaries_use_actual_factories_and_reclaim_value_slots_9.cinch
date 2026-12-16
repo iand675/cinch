@@ -1,0 +1,10 @@
+signature Echo a
+  echo: a -> a
+signature Use a
+  use: (extra: Echo Int) => a -> Int
+instance EchoInt: Echo Int
+  echo x = x + 1
+instance UseInt: Use Int
+  use x = echo x
+main: Int
+main = if use 18446744073709551616 == 18446744073709551617 then 139 else 1

@@ -1,0 +1,3 @@
+data Plain (a: Type)
+  data Bad (r: Region)
+    | BadValue: Plain r -> Bad r

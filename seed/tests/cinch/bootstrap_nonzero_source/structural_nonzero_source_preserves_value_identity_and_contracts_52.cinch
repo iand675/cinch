@@ -1,0 +1,2 @@
+bad: Nat
+  bad = let ignored = (0: { n: Nat | NonZero n }) in 1

@@ -1,0 +1,3 @@
+-- comment
+main: Int
+main = 77

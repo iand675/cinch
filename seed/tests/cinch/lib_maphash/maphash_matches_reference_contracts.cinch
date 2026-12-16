@@ -1,0 +1,6 @@
+{{_n_CONTRACT_HELPERS}}
+  -- | Run all contract checks; 200 means every row passed.
+  main: Int
+  main = first [
+    {{_p0}}
+  ] 0

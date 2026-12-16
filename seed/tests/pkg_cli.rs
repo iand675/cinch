@@ -137,7 +137,7 @@ fn db_src() -> &'static str {
 
 /// `main` imports `commands`, which imports the two handler modules; `main`
 /// itself imports neither.
-const COMMANDS: &str = "import commands/math\nimport commands/db\n\nexport ready\n\nready: Bool\nready = True\n";
+fn commands_src() -> &'static str { common::cinch_corpus::source("pkg_cli", "commands") }
 
 fn main_src() -> &'static str {
     common::cinch_corpus::source("pkg_cli", "main")
@@ -151,7 +151,7 @@ fn consumer(tag: &str, manifest: &str, math: &str, db: &str) -> PathBuf {
     std::fs::create_dir_all(dir.join("commands")).unwrap();
     std::fs::write(dir.join("package.toml"), manifest).unwrap();
     std::fs::write(dir.join("main.cinch"), main_src()).unwrap();
-    std::fs::write(dir.join("commands.cinch"), COMMANDS).unwrap();
+    std::fs::write(dir.join("commands.cinch"), commands_src()).unwrap();
     std::fs::write(dir.join("commands/math.cinch"), math).unwrap();
     std::fs::write(dir.join("commands/db.cinch"), db).unwrap();
     dir
@@ -202,7 +202,7 @@ fn a_consumer_without_the_meta_plugin_grant_is_refused() {
 
 #[test]
 fn a_handler_its_module_does_not_export_is_refused() {
-    let math = math_src().replace("export Operands, add", "export Operands");
+    let math = math_src().replace(common::cinch_corpus::source("pkg_cli", "a_handler_its_module_does_not_export_is_refused"), common::cinch_corpus::source("pkg_cli", "a_handler_its_module_does_not_export_is_refused_2"));
     let err = consumer_error("private", &format!("{CONSUMER_MANIFEST}{GRANT}", CONSUMER_MANIFEST = consumer_manifest_src(), GRANT = grant_src()), &math, db_src());
     assert!(
         err.contains("'commands/math/add") && err.contains("not exported from `commands/math`"),
@@ -212,7 +212,7 @@ fn a_handler_its_module_does_not_export_is_refused() {
 
 #[test]
 fn two_handlers_with_one_name_are_an_error() {
-    let db = db_src().replace("#[command(\"db migrate\",", "#[command(\"add\",");
+    let db = db_src().replace(common::cinch_corpus::source("pkg_cli", "two_handlers_with_one_name_are_an_error"), common::cinch_corpus::source("pkg_cli", "two_handlers_with_one_name_are_an_error_2"));
     let err = consumer_error("duplicate", &format!("{CONSUMER_MANIFEST}{GRANT}", CONSUMER_MANIFEST = consumer_manifest_src(), GRANT = grant_src()), math_src(), &db);
     assert!(err.contains("E-CLI-DUPLICATE-COMMAND") && err.contains("command 'add'"), "{err}");
 }

@@ -1,0 +1,2 @@
+negative: { n: Int | NonZero n }
+  negative = -1

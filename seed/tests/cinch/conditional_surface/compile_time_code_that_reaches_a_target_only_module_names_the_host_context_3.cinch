@@ -1,0 +1,4 @@
+export target-flavour
+
+target-flavour: Int
+target-flavour = 4

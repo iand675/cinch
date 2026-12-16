@@ -122,14 +122,7 @@ fn consume(source: &str, root: &str, attach_runtime: bool,
 #[test]
 fn actual_production_partial_closure_keeps_residual_source_arrow() {
     std::thread::Builder::new().stack_size(64 * 1024 * 1024).spawn(|| {
-        let source = concat!(
-            "\n",
-            "  choose: Bool -> Unit -> U32\n",
-            "  choose first _ = if first then 7 else 9\n",
-            "  claim: Bool -> U32\n",
-            "  claim first = let next = choose first in let value = next () in\n",
-            "    if first then if eq-u32 value 7 then 1 else 0 else if eq-u32 value 9 then 1 else 0\n",
-        );
+        let source = common::cinch_corpus::source("native_production_assertion", "actual_production_partial_closure_keeps_residual_source_arrow");
         let mut actual = consume(source, "Main.claim", true, None);
         let obligation = actual.result.take().unwrap().unwrap();
         let cinch::prim_verify::sem::ObligationKind::Refinement { description } = &obligation.kind else {
@@ -152,11 +145,7 @@ fn actual_production_partial_closure_keeps_residual_source_arrow() {
 #[test]
 fn actual_production_scalar_and_missing_or_unsupported_domains() {
     std::thread::Builder::new().stack_size(64 * 1024 * 1024).spawn(|| {
-        let scalar = concat!(
-            "\n",
-            "  claim: U8 -> U32\n  claim value = if eq-u8 value value then 1 else 0\n",
-            "  make: Bool -> Unit -> U32\n  make flag = \\_ -> if flag then 1 else 0\n",
-        );
+        let scalar = common::cinch_corpus::source("native_production_assertion", "actual_production_scalar_and_missing_or_unsupported_domains");
         let mut actual = consume(scalar, "Main.claim", true, None);
         let obligation = actual.result.take().unwrap().unwrap();
         let status = VerifierEngine::default_engine(Policy::jpl_strict()).verify(&obligation).status;
@@ -164,13 +153,7 @@ fn actual_production_scalar_and_missing_or_unsupported_domains() {
         assert!(actual.rejected_untyped_workers > 0,
             "the real closure-producing fixture must retain an untyped generated worker");
 
-        let record = concat!(
-            "#[repr(C, value)]\ndata ActualPair = {\n}\n",
-            "    first: U32\n    second: U8\n",
-            "  claim-record: U32 -> U8 -> U32\n  claim-record left right =\n",
-            "    let pair = ActualPair left right in\n",
-            "    if eq-u32 pair.first left then if eq-u8 pair.second right then 1 else 0 else 0\n",
-        );
+        let record = common::cinch_corpus::source("native_production_assertion", "actual_production_scalar_and_missing_or_unsupported_domains_2");
         let mut fields = consume(record, "Main.claim-record", true, actual.artifact.clone());
         assert!(fields.checked_record_constructor);
         let obligation = fields.result.take().unwrap().unwrap();
@@ -181,9 +164,7 @@ fn actual_production_scalar_and_missing_or_unsupported_domains() {
         let error = missing.result.take().unwrap().unwrap_err();
         assert!(error.contains("selected runtime"), "{error}");
 
-        let mut mutable = consume(concat!(
-            "claim: Bytes -> U32\nclaim input = 1\n",
-        ), "Main.claim", true, actual.artifact);
+        let mut mutable = consume(common::cinch_corpus::source("native_production_assertion", "actual_production_scalar_and_missing_or_unsupported_domains_3"), "Main.claim", true, actual.artifact);
         let error = mutable.result.take().unwrap().unwrap_err();
         assert!(error.contains("domain") || error.contains("producer"), "{error}");
     }).unwrap().join().unwrap();

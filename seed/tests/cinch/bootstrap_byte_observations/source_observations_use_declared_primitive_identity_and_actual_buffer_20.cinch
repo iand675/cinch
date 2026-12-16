@@ -1,0 +1,2 @@
+same: (b: Bytes) -> { out: Nat | out == extent b }
+  same b = let size = extent b in size

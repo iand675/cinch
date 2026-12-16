@@ -1,0 +1,5 @@
+import data/core
+missing: forall a. Option a -> Bool
+missing option = case option of None -> True; Some _ -> False
+int-result: Option Int -> Int
+int-result option = case option of None -> -1; Some n -> n

@@ -1,0 +1,54 @@
+
+{{_n_EQ_LIST_NAT}}{{_n_EQ_ENTRIES}}
+  sample: Map Nat Nat
+  sample = map-from-pairs (Cons (2, 20) (Cons (1, 10) (Cons (3, 30) Nil)))
+
+  extra: Map Nat Nat
+  extra = map-from-pairs (Cons (2, 200) (Cons (4, 400) Nil))
+
+  u: Map Nat Nat
+  u = map-union extra sample
+
+  uw: Map Nat Nat
+  uw = map-union-with (\a b -> a + b) extra sample
+
+  mapped: Map Nat Nat
+  mapped = map-map (\v -> v + 1) sample
+
+  filtered: Map Nat Nat
+  filtered = map-filter (\k v -> k /= 2) sample
+
+  dropped: Map Nat Nat
+  dropped = map-filter (\k v -> False) sample
+
+  lookup-is: Nat -> Nat -> Map Nat Nat -> Bool
+  lookup-is k v m = case map-lookup k m of
+    None -> False
+    Some w -> w == v
+
+  check1: Int
+  check1 = if lookup-is 2 200 u then 0 else 1
+
+  check2: Int
+  check2 = if map-size u == 4 && lookup-is 4 400 u && lookup-is 1 10 u then 0 else 2
+
+  check3: Int
+  check3 = if lookup-is 2 220 uw then 0 else 4
+
+  check4: Int
+  check4 = if lookup-is 1 10 uw && map-size uw == 4 then 0 else 8
+
+  check5: Int
+  check5 = if eq-list-nat (map-keys mapped) (Cons 1 (Cons 2 (Cons 3 Nil))) && eq-list-nat (map-values mapped) (Cons 11 (Cons 21 (Cons 31 Nil))) then 0 else 16
+
+  check6: Int
+  check6 = if eq-list-nat (map-keys filtered) (Cons 1 (Cons 3 Nil)) && map-size filtered == 2 && map-is-empty dropped then 0 else 32
+
+  check7: Int
+  check7 = if eq-entries (map-fold (\k v acc -> Cons (k, v) acc) (Nil: List (Nat, Nat)) sample) (map-to-list sample) then 0 else 64
+
+  check8: Int
+  check8 = if map-fold (\k v acc -> k + acc) 0 (map-empty: Map Nat Nat) == 0 then 0 else 128
+
+  main: Int
+  main = check1 + check2 + check3 + check4 + check5 + check6 + check7 + check8

@@ -1,0 +1,2 @@
+next: (b: Bytes) -> { out: Nat | out == extent b + 1 }
+  next b = extent b + 1

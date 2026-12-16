@@ -1,0 +1,23 @@
+  encode-ok: Bool
+  encode-ok =
+    enc-is Nil ""
+    && enc-is (Cons 102 Nil) "Zg=="
+    && enc-is (Cons 102 (Cons 111 Nil)) "Zm8="
+    && enc-is (Cons 102 (Cons 111 (Cons 111 Nil))) "Zm9v"
+    && enc-is (Cons 102 (Cons 111 (Cons 111 (Cons 98 Nil)))) "Zm9vYg=="
+    && enc-is (Cons 102 (Cons 111 (Cons 111 (Cons 98 (Cons 97 Nil))))) "Zm9vYmE="
+    && enc-is (Cons 102 (Cons 111 (Cons 111 (Cons 98 (Cons 97 (Cons 114 Nil)))))) "Zm9vYmFy"
+  decode-ok: Bool
+  decode-ok =
+    dec-ok "" Nil
+    && dec-ok "Zg==" (Cons 102 Nil)
+    && dec-ok "Zm8=" (Cons 102 (Cons 111 Nil))
+    && dec-ok "Zm9v" (Cons 102 (Cons 111 (Cons 111 Nil)))
+    && dec-ok "Zm9vYg==" (Cons 102 (Cons 111 (Cons 111 (Cons 98 Nil))))
+    && dec-ok "Zm9vYmE=" (Cons 102 (Cons 111 (Cons 111 (Cons 98 (Cons 97 Nil)))))
+    && dec-ok "Zm9vYmFy" (Cons 102 (Cons 111 (Cons 111 (Cons 98 (Cons 97 (Cons 114 Nil))))))
+  main: Int
+  main =
+    let c1 = if encode-ok then 0 else 1 in
+    let c2 = if decode-ok then 0 else 2 in
+    c1 + c2

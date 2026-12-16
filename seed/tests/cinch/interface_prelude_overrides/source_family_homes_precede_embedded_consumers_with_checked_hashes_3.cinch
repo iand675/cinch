@@ -1,0 +1,4 @@
+import category/functor
+import category/applicative
+main: Int
+main = 0

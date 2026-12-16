@@ -1,0 +1,4 @@
+effect State a
+    put: a -> [State a] Unit
+  call: Int -> [State Int] Unit
+  call n = put n

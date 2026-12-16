@@ -1,0 +1,7 @@
+import data/bytes
+foreign import ccall "cinch.runtime.{{_n_symbol}}" raw: {{_n_signature}}
+stage result: Int
+stage result = case {{_n_call}} of
+  _ -> 0
+generate do
+  emit (quoteDecls where { answer: Int; answer = $(quoteInt result) })

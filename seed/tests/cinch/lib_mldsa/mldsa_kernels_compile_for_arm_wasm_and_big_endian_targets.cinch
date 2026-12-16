@@ -1,0 +1,8 @@
+import crypto/ml-dsa
+-- | Reach keygen, sign, and verify kernels.
+main: Int
+main = case mldsa-key-from-seed MlDsa44 (bytes-new 32) of
+  Err e -> 1
+  Ok sk -> case mldsa-sign-deterministic sk (bytes-new 4) (bytes-new 0) of
+    Err e -> 2
+    Ok sig -> if mldsa-verify (mldsa-public-key-of sk) (bytes-new 4) (bytes-new 0) sig then 0 else 3

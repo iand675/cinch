@@ -1,0 +1,9 @@
+data Mode
+    | Clock: Mode
+    | Calendar: Mode
+  data Tagged (m: Mode)
+    | Tag: Int -> Tagged m
+  make: (m: Mode) -> Tagged m
+  make m = Tag 42
+  clock: Tagged Clock
+  clock = make Clock

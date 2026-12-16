@@ -1,0 +1,2 @@
+effect Signal
+    signal: [Signal] Unit -> Unit

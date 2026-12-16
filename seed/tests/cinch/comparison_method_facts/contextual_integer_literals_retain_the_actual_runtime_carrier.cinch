@@ -1,0 +1,4 @@
+keep: (n: Int) -> { out: Int | out == n }
+keep n = if 100 + 1 == n then 101 else n
+main: Int
+main = if unrefine (keep 100) == 100 then 0 else 42

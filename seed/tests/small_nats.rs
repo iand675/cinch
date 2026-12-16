@@ -78,7 +78,7 @@ fn division_by_an_immediate_takes_a_decided_divisor() {
         ("nat-rem", "let d = 3 + z in case decide (NonZero d) of\n      Yes w -> nat-rem (10 + z) (NonZero d w) == 1\n      No _ -> False"),
         ("zero-refused", "case decide (NonZero z) of\n      Yes w -> False\n      No _ -> True"),
     ] {
-        let checks = format!("  checks: Nat -> List Bool\n  checks z = [ {expr} ]\n");
+        let checks = common::cinch_corpus::fill(&common::cinch_corpus::source("small_nats", "division_by_an_immediate_takes_a_decided_divisor"), &[("_n_expr", &(expr).to_string())]);
         assert_eq!(run(name, &program(&checks)), 0, "{name}");
     }
 }
@@ -92,7 +92,7 @@ fn nat_subtraction_on_immediates_takes_its_evidence_from_a_test() {
         ("nat-sub-in-order", "if 4 <= 7 + z then (7 + z) - 4 == 3 else False"),
         ("nat-sub-reversed", "if 4 <= 3 + z then False else (case checked-sub (3 + z) 4 of None -> True; Some _ -> False)"),
     ] {
-        let checks = format!("  checks: Nat -> List Bool\n  checks z = [ {expr} ]\n");
+        let checks = common::cinch_corpus::fill(&common::cinch_corpus::source("small_nats", "nat_subtraction_on_immediates_takes_its_evidence_from_a_test"), &[("_n_expr", &(expr).to_string())]);
         assert_eq!(run(name, &program(&checks)), 0, "{name}");
     }
 }
@@ -102,11 +102,11 @@ fn nat_from_a_possibly_negative_i64_is_refused_and_the_checked_form_answers() {
     // `nat-from-i64` states `0 <= x`: an argument that may be negative is
     // a compile error (the runtime's negative check is a compiler-bug
     // trap), and `checked-nat-from-i64` answers `None` for it.
-    let refused = "  checks: Nat -> List Bool\n  checks z = [ nat-from-i64 (wrapping-sub-i64 (i64-of (nat-to-int z)) 1) == 0 ]\n";
+    let refused = common::cinch_corpus::source("small_nats", "nat_from_a_possibly_negative_i64_is_refused_and_the_checked_form_answers");
     match check_sources(&program(refused), "<test>") {
         Ok(_) => panic!("a possibly negative argument must be refused"),
         Err(e) => assert!(e.to_string().contains("the obligation `0 <= "), "{e}"),
     }
-    let checks = "  none-nat: Option Nat -> Bool\n  none-nat o = case o of\n    None -> True\n    Some _ -> False\n\n  checks: Nat -> List Bool\n  checks z = [ none-nat (checked-nat-from-i64 (wrapping-sub-i64 (i64-of (nat-to-int z)) 1)) ]\n";
+    let checks = common::cinch_corpus::source("small_nats", "nat_from_a_possibly_negative_i64_is_refused_and_the_checked_form_answers_2");
     assert_eq!(run("checked-nat-from-neg-i64", &program(checks)), 0, "checked-nat-from-neg-i64");
 }

@@ -128,7 +128,7 @@ fn quantifier_mismatch_is_refused() {
 #[test]
 fn a_monomorphic_function_is_not_polymorphic() {
     refused_any("rank-n-mono", include_str!("fixtures/rank_n/bad_mono.cinch"),
-        &["type mismatch: expected I64, got a", "type mismatch: expected a, found I64"]);
+        &[common::cinch_corpus::source("rank_n", "a_monomorphic_function_is_not_polymorphic"), common::cinch_corpus::source("rank_n", "a_monomorphic_function_is_not_polymorphic_2")]);
 }
 
 #[test]

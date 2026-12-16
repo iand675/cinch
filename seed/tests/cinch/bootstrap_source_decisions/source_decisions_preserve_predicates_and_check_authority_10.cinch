@@ -1,0 +1,2 @@
+choose: (n: Nat) -> Dec (NonZero n)
+  choose n = decide (NonZero n)

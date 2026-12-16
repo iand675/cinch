@@ -1,0 +1,4 @@
+  first: (Int, Int) -> Int
+  first (x, y) = x
+  main: Int
+  main = if first (18446744073709551616, 9223372036854775808) == 18446744073709551616 then 67 else 1

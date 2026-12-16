@@ -1,0 +1,3 @@
+instance EchoInt: Echo Int
+    echo: Bool -> Bool
+    echo x = x

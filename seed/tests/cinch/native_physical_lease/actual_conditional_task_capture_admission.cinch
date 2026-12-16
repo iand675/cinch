@@ -1,0 +1,5 @@
+#[diverges]
+work: forall r. Bool -> Bytes -> [Async r, Cancel r] Result LoadError Nat
+work flag bytes = {{_n_binding}}withScope $ \scope -> do
+  task <- spawn scope {{_n_callback}}
+  joinAllOrCancel scope task

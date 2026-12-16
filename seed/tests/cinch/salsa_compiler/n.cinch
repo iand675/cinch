@@ -1,0 +1,9 @@
+export host-triple, host-os, host-arch, host-libc
+host-triple: String
+host-triple = "x86_64-unknown-linux-gnu"
+host-os: String
+host-os = "linux"
+host-arch: String
+host-arch = "x86_64"
+host-libc: String
+host-libc = "glibc"

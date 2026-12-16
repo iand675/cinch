@@ -1,0 +1,2 @@
+bad: forall (p: Prop). p -> Int
+  bad h = h

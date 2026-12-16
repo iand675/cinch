@@ -1,0 +1,4 @@
+instance TickInt: Tick Int
+    tick n x = x
+  answer: Int
+  answer = tick 1 7

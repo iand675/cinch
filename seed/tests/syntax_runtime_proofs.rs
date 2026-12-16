@@ -44,9 +44,9 @@ fn proof_lets_cannot_retarget_evidence_to_another_runtime_value() {
 #[test]
 fn erased_proof_lets_refuse_effects_even_when_the_caller_permits_them() {
     let source = surrounded("pulse 0")
-        .replace("  stage family :: Declarations", "  foreign import ccall \"cinch_proof_effect\" pulse: I64 -> [Foreign Probe] I64\n  stage family: Declarations")
+        .replace("  stage family :: Declarations", common::cinch_corpus::source("syntax_runtime_proofs", "erased_proof_lets_refuse_effects_even_when_the_caller_permits_them"))
         .replace("Nat -> Nat -> Option Refined", "Nat -> Nat -> [Foreign Probe] Option Refined")
-        .replace("  main: Int\n", "  main: [Foreign Probe] Int\n")
+        .replace(common::cinch_corpus::source("syntax_runtime_proofs", "erased_proof_lets_refuse_effects_even_when_the_caller_permits_them_2"), common::cinch_corpus::source("syntax_runtime_proofs", "erased_proof_lets_refuse_effects_even_when_the_caller_permits_them_3"))
         .replace("  main =", "  main unit =");
     refuses(&source, "an erased proof let must be pure");
 }
@@ -99,7 +99,7 @@ fn proof_admission_rejects_computational_bottom_and_stage_only_evidence() {
 fn erased_runtime_bindings_need_checked_total_bodies_including_forward_references() {
     let looping = surrounded("loop True").replace("  stage family :: Declarations", common::cinch_corpus::source("syntax_runtime_proofs", "erased_runtime_bindings_need_checked_total_bodies_including_forward_references"));
     refuses(&looping, "must terminate");
-    let total = surrounded("total True").replace("  main: Int", common::cinch_corpus::source("syntax_runtime_proofs", "erased_runtime_bindings_need_checked_total_bodies_including_forward_references_2"));
+    let total = surrounded("total True").replace(common::cinch_corpus::source("syntax_runtime_proofs", "erased_runtime_bindings_need_checked_total_bodies_including_forward_references_3"), common::cinch_corpus::source("syntax_runtime_proofs", "erased_runtime_bindings_need_checked_total_bodies_including_forward_references_2"));
     run(&total);
 }
 
@@ -110,10 +110,10 @@ fn erased_destructuring_cannot_extract_evidence_from_a_looping_container() {
 
 #[test]
 fn erased_bindings_check_generic_data_and_actual_callback_bodies() {
-    let data = surrounded("identity (Payload True)").replace("  main: Int", common::cinch_corpus::source("syntax_runtime_proofs", "erased_bindings_check_generic_data_and_actual_callback_bodies"));
+    let data = surrounded("identity (Payload True)").replace(common::cinch_corpus::source("syntax_runtime_proofs", "erased_bindings_check_generic_data_and_actual_callback_bodies_4"), common::cinch_corpus::source("syntax_runtime_proofs", "erased_bindings_check_generic_data_and_actual_callback_bodies"));
     run(&data);
-    let callback = surrounded("apply (\\flag -> flag) True").replace("  main: Int", common::cinch_corpus::source("syntax_runtime_proofs", "erased_bindings_check_generic_data_and_actual_callback_bodies_2"));
+    let callback = surrounded("apply (\\flag -> flag) True").replace(common::cinch_corpus::source("syntax_runtime_proofs", "erased_bindings_check_generic_data_and_actual_callback_bodies_5"), common::cinch_corpus::source("syntax_runtime_proofs", "erased_bindings_check_generic_data_and_actual_callback_bodies_2"));
     run(&callback);
-    let looping = surrounded("apply (\\flag -> loop flag) True").replace("  main: Int", common::cinch_corpus::source("syntax_runtime_proofs", "erased_bindings_check_generic_data_and_actual_callback_bodies_3"));
+    let looping = surrounded("apply (\\flag -> loop flag) True").replace(common::cinch_corpus::source("syntax_runtime_proofs", "erased_bindings_check_generic_data_and_actual_callback_bodies_6"), common::cinch_corpus::source("syntax_runtime_proofs", "erased_bindings_check_generic_data_and_actual_callback_bodies_3"));
     refuses(&looping, "must terminate");
 }

@@ -1,0 +1,4 @@
+bad: Int -> Int -> Bool
+bad x = \y -> x + y
+main: Int
+main = 0

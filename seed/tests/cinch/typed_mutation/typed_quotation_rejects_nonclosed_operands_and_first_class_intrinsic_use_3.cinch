@@ -1,0 +1,2 @@
+quote-function: Int -> CoreExpr
+quote-function = core-value

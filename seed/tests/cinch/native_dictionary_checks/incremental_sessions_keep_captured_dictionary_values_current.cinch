@@ -1,0 +1,14 @@
+data Box
+  | Box: Int -> Box
+signature Shared a
+  duplicate: a
+  stored: a
+  observe: Unit -> a
+  escape-value: Unit -> Unit -> a
+named instance SharedBox: Shared Box
+  duplicate = stored
+  stored = Box 18446744073709551616
+  observe u = stored
+  escape-value u = \v -> observe v
+pair: (Box, Box, Unit -> Box)
+pair = with (chosen = SharedBox) in (duplicate, stored, escape-value ())

@@ -1,0 +1,7 @@
+data Person = {
+  age: Int,
+}
+salary: Person -> Int
+salary p = p.salary
+main: Int
+main = 0

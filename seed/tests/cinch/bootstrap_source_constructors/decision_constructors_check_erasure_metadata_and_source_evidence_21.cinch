@@ -1,0 +1,5 @@
+data Signal (channels: Nat)
+    | Mono: Int -> Signal 1
+    | Other: Int -> Signal 1
+  observe: Signal 1 -> Int
+  observe signal = case signal of Mono x -> x

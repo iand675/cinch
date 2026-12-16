@@ -1,0 +1,2 @@
+bad: forall r. IoCell r Nat -> Array Nat
+  bad cell = case cell of StoredCell storage -> storage

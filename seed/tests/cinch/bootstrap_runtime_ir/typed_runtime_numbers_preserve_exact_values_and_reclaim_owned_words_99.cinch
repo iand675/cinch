@@ -1,0 +1,6 @@
+  data Wrap a
+    | Wrap: a -> Wrap a
+  unwrap: forall a. Wrap a -> a
+  unwrap (Wrap value) = value
+  main: Int
+  main = if unwrap (Wrap True) && unwrap (Wrap 18446744073709551616) == 18446744073709551616 then 181 else 1

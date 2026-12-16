@@ -1,0 +1,2 @@
+bad: forall (n: Nat). Nat
+  bad = missing

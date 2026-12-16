@@ -7,7 +7,7 @@ use cinch::interface::{Iface, SCHEMA_VERSION};
 fn interfaces_publish_preconditions_and_named_refinement_definitions() {
     let dir = common::project("interface_refinements", &[
         ("Contract.cinch", common::cinch_corpus::source("interface_refinements", "interfaces_publish_preconditions_and_named_refinement_definitions")),
-        ("Main.cinch", "import Contract\nmain: Int\nmain = 0\n"),
+        ("Main.cinch", common::cinch_corpus::source("interface_refinements", "interfaces_publish_preconditions_and_named_refinement_definitions_2")),
     ]);
     common::build(&dir, "Main.cinch", "program").expect("build contract project");
     let iface = common::project_interface(&dir, "Main.cinch", "Contract");
@@ -42,8 +42,8 @@ fn interfaces_publish_preconditions_and_named_refinement_definitions() {
 fn logical_literal_proof_contracts_round_trip_without_becoming_boolean_values() {
     let dir = common::project("logical_literal_contracts", &[
         ("Evidence.cinch", common::cinch_corpus::source("interface_refinements", "logical_literal_proof_contracts_round_trip_without_becoming_boolean_values")),
-        ("Facade.cinch", "import evidence (wrap as evidence, reject as refute)\nexport evidence, refute\n"),
-        ("Main.cinch", "import Facade\nmain: Int\nmain = case decide False of Yes _ -> 1; No h -> case refute h of No _ -> 0; Yes _ -> 2\n"),
+        ("Facade.cinch", common::cinch_corpus::source("interface_refinements", "logical_literal_proof_contracts_round_trip_without_becoming_boolean_values_2")),
+        ("Main.cinch", common::cinch_corpus::source("interface_refinements", "logical_literal_proof_contracts_round_trip_without_becoming_boolean_values_3")),
     ]);
     common::check(&dir, "Main.cinch").expect("emit logical literal proof contracts");
     let read = |name| common::project_interface(&dir, "Main.cinch", name);
@@ -96,7 +96,7 @@ fn portable_proof_arrows_keep_kinds_effects_erasure_and_type_owners() {
         }
         if name != "effectful" {
             let body = if name == "generic" { "Yes h" } else if name == "refute" { "No h" } else { "0" };
-            let readback = format!("probe: {}\nprobe h = {body}\nmain: Int\nmain = 0\n", resolved.scheme);
+            let readback = common::cinch_corpus::fill(&common::cinch_corpus::source("interface_refinements", "portable_proof_arrows_keep_kinds_effects_erasure_and_type_owners_2"), &[("_p0", &(resolved.scheme).to_string()), ("_n_body", &(body).to_string())]);
             cinch::driver::check_sources(&readback, "proof-contract-readback.cinch")
                 .unwrap_or_else(|error| panic!("unreadable {name}: {}: {error:?}", resolved.scheme));
             if selected {
@@ -128,9 +128,9 @@ fn portable_proof_arrows_keep_kinds_effects_erasure_and_type_owners() {
 #[test]
 fn literal_preconditions_keep_checked_truth_and_facade_contract_identity() {
     let dir = common::project("literal_precondition_contracts", &[
-        ("Conditions.cinch", "export always, never\nalways: (True) => Int\nalways = 7\nnever: (False) => Int\nnever = 7\n"),
-        ("Facade.cinch", "import Conditions (always as answer, never as blocked)\nexport answer, blocked\n"),
-        ("Main.cinch", "import Facade\nmain: Int\nmain = answer\n"),
+        ("Conditions.cinch", common::cinch_corpus::source("interface_refinements", "literal_preconditions_keep_checked_truth_and_facade_contract_identity_3")),
+        ("Facade.cinch", common::cinch_corpus::source("interface_refinements", "literal_preconditions_keep_checked_truth_and_facade_contract_identity_4")),
+        ("Main.cinch", common::cinch_corpus::source("interface_refinements", "literal_preconditions_keep_checked_truth_and_facade_contract_identity")),
     ]);
     let exe = common::build(&dir, "Main.cinch", "literal-precondition-program").expect("build literal context project");
     let result = std::process::Command::new(exe).current_dir(&dir).output().unwrap();
@@ -148,7 +148,7 @@ fn literal_preconditions_keep_checked_truth_and_facade_contract_identity() {
         changed.exports.values.iter_mut().find(|v| v.name==name).unwrap().resolved.as_mut().unwrap().scheme.push_str(" changed");
         assert_ne!(provider.iface_hash(), changed.iface_hash());
     }
-    std::fs::write(dir.join("Main.cinch"), "import Facade\nmain: Int\nmain = blocked\n").unwrap();
+    std::fs::write(dir.join("Main.cinch"), common::cinch_corpus::source("interface_refinements", "literal_preconditions_keep_checked_truth_and_facade_contract_identity_2")).unwrap();
     assert!(common::check(&dir, "Main.cinch").is_err(), "an imported False precondition must not disappear");
     common::cleanup(&dir);
 }

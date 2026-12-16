@@ -1,0 +1,4 @@
+{{_n_IO_HELPERS}}
+  -- | Run every Effect.Test.Io check.
+  main: [IO r] Int
+  main = {{_n_runner}}

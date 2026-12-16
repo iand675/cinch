@@ -1,0 +1,6 @@
+data User = {
+    age: Nat,
+    name: String,
+  user: User,
+  user = User { name = "Ada", age = 36 },
+}

@@ -1,0 +1,2 @@
+bad: Option (NonZero Nat)
+  bad = case decide (NonZero (1: Nat)) of Yes w -> Some (NonZero 0 w); No other -> None

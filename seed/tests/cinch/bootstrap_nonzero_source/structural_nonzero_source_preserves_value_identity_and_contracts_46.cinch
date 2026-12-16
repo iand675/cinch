@@ -1,0 +1,3 @@
+import Facade (Nz)
+  forget: Nz Nat -> Nat
+  forget n = unrefine n

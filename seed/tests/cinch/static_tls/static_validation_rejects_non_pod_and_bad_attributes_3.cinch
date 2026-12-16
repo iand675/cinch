@@ -1,0 +1,5 @@
+#[static_mut]
+#[thread_local]
+static x: U64
+main: Int
+main = 0

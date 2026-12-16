@@ -1,0 +1,9 @@
+{{_n_FS_HELPERS}}
+  -- | Fixture filesystem matching Go reference specs.
+  build-fixture: MapFs
+  build-fixture = map-fs-from-list {{_n_files_list}}
+
+  -- | Run every Effect.Test.Fs check.
+  main: [IO r] Int
+  main = let fixture = build-fixture in
+    {{_n_runner}}

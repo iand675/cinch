@@ -1,0 +1,4 @@
+  data At (n: Nat)
+    | Mark: At n
+  make: (n: Nat) -> At n
+  make actual = Mark

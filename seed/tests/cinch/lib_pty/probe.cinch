@@ -1,0 +1,9 @@
+
+  import data/bytes
+  import data/nat
+  import data/result
+  import effect/pty
+
+{{_n_decl}}
+  main: Int
+  main = 0

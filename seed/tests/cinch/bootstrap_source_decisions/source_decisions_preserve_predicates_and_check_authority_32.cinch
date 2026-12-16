@@ -1,0 +1,2 @@
+choose: Int -> Int
+  choose n = case decide (NonZero n) of Yes h -> h; No h -> 0

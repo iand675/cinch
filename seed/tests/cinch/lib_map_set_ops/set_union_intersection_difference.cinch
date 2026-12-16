@@ -1,0 +1,41 @@
+
+  import data/set
+{{_n_EQ_LIST_NAT}}
+  a: Set Nat
+  a = set-from-list (Cons 1 (Cons 2 (Cons 3 Nil)))
+
+  b: Set Nat
+  b = set-from-list (Cons 3 (Cons 4 Nil))
+
+  p: Set Nat
+  p = set-from-list (Cons 1 (Cons 2 Nil))
+
+  q: Set Nat
+  q = set-from-list (Cons 5 (Cons 6 Nil))
+
+  check1: Int
+  check1 = if eq-list-nat (set-to-list (set-union a b)) (Cons 1 (Cons 2 (Cons 3 (Cons 4 Nil)))) then 0 else 1
+
+  check2: Int
+  check2 = if eq-list-nat (set-to-list (set-union p q)) (Cons 1 (Cons 2 (Cons 5 (Cons 6 Nil)))) then 0 else 2
+
+  check3: Int
+  check3 = if eq-list-nat (set-to-list (set-union (set-empty: Set Nat) b)) (Cons 3 (Cons 4 Nil)) && eq-list-nat (set-to-list (set-union a (set-empty: Set Nat))) (Cons 1 (Cons 2 (Cons 3 Nil))) then 0 else 4
+
+  check4: Int
+  check4 = if eq-list-nat (set-to-list (set-intersection a b)) (Cons 3 Nil) then 0 else 8
+
+  check5: Int
+  check5 = if set-is-empty (set-intersection p q) && set-is-empty (set-intersection a (set-empty: Set Nat)) && set-is-empty (set-intersection (set-empty: Set Nat) a) then 0 else 16
+
+  check6: Int
+  check6 = if eq-list-nat (set-to-list (set-difference a b)) (set-to-list p) && eq-list-nat (set-to-list (set-difference b a)) (Cons 4 Nil) then 0 else 32
+
+  check7: Int
+  check7 = if eq-list-nat (set-to-list (set-difference a (set-empty: Set Nat))) (Cons 1 (Cons 2 (Cons 3 Nil))) && eq-list-nat (set-to-list (set-difference (set-empty: Set Nat) a)) (Nil: List Nat) then 0 else 64
+
+  check8: Int
+  check8 = if set-is-empty (set-union (set-empty: Set Nat) (set-empty: Set Nat)) && set-subset (set-difference a b) a && set-subset (set-intersection a b) b then 0 else 128
+
+  main: Int
+  main = check1 + check2 + check3 + check4 + check5 + check6 + check7 + check8

@@ -1,6 +1,8 @@
 //! Pure-Rust corpus runner helpers shared by stdlib CLI regression tests.
 #![allow(dead_code)]
 
+#[path = "cinch_corpus.rs"]
+mod cinch_corpus;
 #[path = "cpk.rs"]
 pub mod cpk;
 
@@ -113,7 +115,7 @@ pub fn initialize_rust_runtime(compiler: &Path, runtime: &Path, work: &Path) -> 
     let source = work.join("RuntimeInit.cinch");
     fs::write(
         &source,
-        "-- | Initialize the current Rust compiler's normal host runtime build.\nmodule Main where\n  -- | Return successfully without depending on any fixture.\n  main :: Int\n  main = 0\n",
+        cinch_corpus::source("common_corpus_runner", "initialize_rust_runtime"),
     )
     .expect("write RuntimeInit.cinch");
     let executable = work.join("runtime-initializer");

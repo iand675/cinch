@@ -492,7 +492,7 @@ mod tests {
         let program = tmp.path().join("program");
         std::fs::create_dir(&program).expect("program dir");
         let main = program.join("Main.cinch");
-        std::fs::write(&main, "main: Int\nmain = 0\n").expect("program");
+        std::fs::write(&main, crate::cinch_corpus::source("src_base_artifact", "artifact_interfaces_are_the_in_process_base_check")).expect("program");
         let options = DriverOptions { no_query_cache: true, ..DriverOptions::default() };
         crate::driver::driver_with_profile_opts(
             Mode::EmitIr,

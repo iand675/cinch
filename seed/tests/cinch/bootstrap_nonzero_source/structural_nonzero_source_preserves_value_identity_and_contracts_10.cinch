@@ -1,0 +1,4 @@
+need: (NonZero n) => (n: Nat) -> Nat
+  need n = n
+  bad: Nat -> Nat -> Nat
+  bad n m = if n /= 0 then need m else 0

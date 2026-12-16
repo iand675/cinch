@@ -1,0 +1,6 @@
+
+{{_n_I64_DEFS}}
+{{_n_body}}
+
+  main: Int
+  main = {{_n_main}}

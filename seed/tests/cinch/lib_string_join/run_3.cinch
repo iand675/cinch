@@ -1,0 +1,6 @@
+
+  -- | Observe independent immutable join batch {{_n_i}}.
+  checks{{_n_i}}: Unit -> Bool
+  checks{{_n_i}} unit = all [
+{{_p0}}
+    ]

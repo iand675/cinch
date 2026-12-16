@@ -1,0 +1,2 @@
+bad: Int -> Int -> Option (NonZero Int)
+  bad n m = case decide (NonZero n) of Yes good -> (case decide (NonZero m) of Yes wrong -> Some (NonZero n wrong); No other -> None); No other -> None

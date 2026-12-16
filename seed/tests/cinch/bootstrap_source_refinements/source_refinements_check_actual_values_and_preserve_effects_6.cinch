@@ -1,0 +1,3 @@
+opaque type Handle: Type
+  bad: Handle -> Nat
+  bad h = case h of {}

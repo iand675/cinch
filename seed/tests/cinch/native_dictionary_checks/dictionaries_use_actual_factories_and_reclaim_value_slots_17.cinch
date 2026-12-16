@@ -1,0 +1,19 @@
+data Box a
+  | Box: a -> Box a
+signature Source a
+  source: a
+signature Value a
+  value: a
+instance SourceInt: Source Int
+  source = 340282366920938463463374607431768211456
+instance SourceBox: Source (Box Int)
+  source = Box 18446744073709551616
+instance CopyValue a: (input: Source a) => Value a
+  value = source
+intValue: Int
+intValue = value
+boxValue: Box Int
+boxValue = value
+main: Int
+main = case boxValue of
+  Box x -> if x == 18446744073709551616 && intValue == 340282366920938463463374607431768211456 then 181 else 1

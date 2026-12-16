@@ -1,0 +1,2 @@
+bad: forall (r: Region). Carrier r Nat -> (forall (r: Type). r -> r) -> Unit
+  bad carrier callback = ()

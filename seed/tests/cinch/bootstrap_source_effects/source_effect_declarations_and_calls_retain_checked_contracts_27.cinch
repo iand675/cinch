@@ -1,0 +1,6 @@
+effect Signal
+    signal: [Signal] Unit
+  keep: ( [Signal] Unit) -> ( [Signal] Unit)
+  keep f = f
+  value: [Signal] Unit
+  value = keep signal

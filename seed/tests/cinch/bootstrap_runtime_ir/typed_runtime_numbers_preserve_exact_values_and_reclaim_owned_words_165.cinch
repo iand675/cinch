@@ -1,0 +1,5 @@
+  data Tag
+{{_p0}}  main: Int
+  main = case C64 of
+    C64 -> 139
+    _ -> 1

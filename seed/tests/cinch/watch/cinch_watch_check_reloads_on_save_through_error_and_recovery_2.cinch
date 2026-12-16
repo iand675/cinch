@@ -1,0 +1,4 @@
+val: Int
+val = "not an int"
+main: Int
+main = val

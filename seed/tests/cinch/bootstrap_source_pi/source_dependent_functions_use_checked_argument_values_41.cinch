@@ -1,0 +1,2 @@
+  data Dep a (x: a)
+    | Pack: Dep a x

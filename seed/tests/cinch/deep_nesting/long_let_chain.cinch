@@ -1,0 +1,4 @@
+main: Int
+main =
+  let x0 = 0 in
+{{_n_body}}  x{{_n_levels}} - {{_p0}}

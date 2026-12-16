@@ -1,0 +1,2 @@
+safe: forall (s: Region) a. Qualified.Handle s a -> [Mut s] a
+  safe value = Qualified.invoke value

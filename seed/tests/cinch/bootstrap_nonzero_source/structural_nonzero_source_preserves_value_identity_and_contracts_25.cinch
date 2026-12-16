@@ -1,0 +1,3 @@
+type Window (lo: Int) (hi: Int) a = { x: a | lo <= x && x <= hi }
+  bad: Window 10 0 Nat
+  bad = 1

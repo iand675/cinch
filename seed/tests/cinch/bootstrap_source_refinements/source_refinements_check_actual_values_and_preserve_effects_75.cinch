@@ -1,0 +1,4 @@
+zeroGlobal: Nat
+  zeroGlobal = 0
+  bad: { zeroGlobal: Nat | zeroGlobal > 0 }
+  bad = 1

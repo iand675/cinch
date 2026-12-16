@@ -18,7 +18,7 @@ fn consumer(checks: &[String], width: usize) -> String {
     let mut source = HELPERS.to_owned();
     let mut names = Vec::new();
     for (i, batch) in checks.chunks(width).enumerate() {
-        source.push_str(&format!("\n  -- | Observe independent byte-search fixture batch {i}.\n  checks{i}: Unit -> Bool\n  checks{i} unit = all [\n"));
+        source.push_str(&common::cinch_corpus::fill(&common::cinch_corpus::source("lib_byte_search", "consumer"), &[("_n_i", &(i).to_string())]));
         source.push_str(
             &batch
                 .iter()
@@ -33,7 +33,7 @@ fn consumer(checks: &[String], width: usize) -> String {
     for (i, name) in names.iter().enumerate().rev() {
         dispatch = format!("if batch == \"{i}\" then {name} else {dispatch}");
     }
-    source.push_str(&format!("\n  -- | Select one bounded poison-quarantine batch.\n  selected: String -> Bool\n  selected batch = {dispatch}\n  -- | Observe one public query batch.\n  main: [IO r] Int\n  main = case process-args () of\n    Ok (Cons batch Nil) -> if selected batch then 0 else 1\n    other -> 2\n"));
+    source.push_str(&common::cinch_corpus::fill(&common::cinch_corpus::source("lib_byte_search", "consumer_2"), &[("_n_dispatch", &(dispatch).to_string())]));
 
     source
 }

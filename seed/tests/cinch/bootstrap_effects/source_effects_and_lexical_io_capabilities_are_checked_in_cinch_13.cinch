@@ -1,0 +1,2 @@
+bad: Unit -> Unit
+  bad x = let escaped = \bytes -> ioWrite bytes in ()

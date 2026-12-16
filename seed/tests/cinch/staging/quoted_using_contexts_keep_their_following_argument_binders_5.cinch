@@ -1,0 +1,1 @@
+good: (True) => Nat; good = 42

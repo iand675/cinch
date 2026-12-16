@@ -1,0 +1,7 @@
+{{_p0}}
+{{_p1}}
+  -- | Execute one complete independent fixture group under a single runtime identity.
+  main: [IO r] Int
+  main = if all [
+      {{_n_body}}
+    ] then 0 else 1

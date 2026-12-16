@@ -25,9 +25,7 @@ fn check_syntax_tree_in(
 ) -> cinch::Result<cinch::core::Program> {
     let prelude = cinch::driver::parse_prelude(&[])?;
     let parsed = cinch::driver::parse_source(
-        &format!(
-            "  x: Int\n  x = 100\n{declarations}  main: Int\n  main = 0\n"
-        ),
+        &common::cinch_corpus::fill(&common::cinch_corpus::source("syntax_objects", "check_syntax_tree_in"), &[("_n_declarations", &(declarations).to_string())]),
         "scoped-syntax.cinch",
         &prelude.base,
         &prelude.exported_fixities,
@@ -181,7 +179,7 @@ fn scoped_syntax_template_preparation_remaps_owned_binders_and_preserves_free_ha
 #[test]
 fn scoped_syntax_parsed_linear_captures_keep_usage_obligations() {
     let root = SyntaxScope::new("Main");
-    let declarations = "  data Token\n    | Token: Int -> Token\n";
+    let declarations = common::cinch_corpus::source("syntax_objects", "scoped_syntax_parsed_linear_captures_keep_usage_obligations");
     let good =
         "((\\token -> case token of { Token value -> value }) :: Token %1 -> Int) (Token 42)";
     let ordinary = check_syntax_tree_in(CapturedTerm::new(parse(good), root.clone()), declarations);
@@ -272,7 +270,7 @@ fn scoped_type_indices_keep_their_value_binding_after_shadowing() {
     let span = ast::Span::new(9, 3);
     let (outer_scope, outer) = root.bind_value("x", span);
     let (inner_scope, inner) = outer_scope.bind_value("x", span);
-    let declarations = "  data Tagged (n: Nat)\n    | Tag: Int -> Tagged n\n  read: (n: Nat) -> Tagged n -> Int\n  read n tag = case tag of { Tag value -> value }\n";
+    let declarations = common::cinch_corpus::source("syntax_objects", "scoped_type_indices_keep_their_value_binding_after_shadowing");
     let annotated = scoped_parse("(Tag 42 :: Tagged x)", &outer_scope);
     for (scope, accepted) in [(&outer_scope, true), (&inner_scope, false)] {
         let call = CapturedTerm::new(
@@ -337,7 +335,7 @@ fn scoped_type_indices_check_kinds_and_expired_handles() {
     let root = SyntaxScope::new("Main");
     let span = ast::Span::new(9, 3);
     let (scope, binder) = root.bind_value("x", span);
-    let declarations = "  data Tagged (n: Nat)\n    | Tag: Int -> Tagged n\n  consume: forall (n: Nat). Tagged n -> Int\n  consume tag = 42\n";
+    let declarations = common::cinch_corpus::source("syntax_objects", "scoped_type_indices_check_kinds_and_expired_handles");
     let expression = scoped_parse("consume (Tag 42 :: Tagged x)", &scope);
     let wrong_kind = check_syntax_tree_in(
         binder.let_in(syntax_int(40), expression.clone()),
@@ -371,7 +369,7 @@ fn scoped_type_indices_require_the_declared_refined_kind() {
     let root = SyntaxScope::new("Main");
     let (scope, binder) = root.bind_value("x", ast::Span::new(9, 3));
     for kind in ["Fin 5", "InRange 0 5 Nat"] {
-        let declarations = format!("  data Bounded (n: {kind})\n    | Bound: Int -> Bounded n\n  consume: forall (n: {kind}). Bounded n -> Int\n  consume tag = 42\n");
+        let declarations = common::cinch_corpus::fill(&common::cinch_corpus::source("syntax_objects", "scoped_type_indices_require_the_declared_refined_kind"), &[("_n_kind", &(kind).to_string())]);
         let body = scoped_parse("consume (Bound 42 :: Bounded x)", &scope);
         let result = check_syntax_tree_in(
             binder.let_in(scoped_parse("(40 :: Nat)", &root), body.clone()),
@@ -454,7 +452,7 @@ fn native_token_capture_keeps_imported_member_and_module_aliases() {
         42
     );
     let qualified = source
-        .replace("import Facade (exposed as chosen)", "import Facade as F")
+        .replace(common::cinch_corpus::source("syntax_objects", "native_token_capture_keeps_imported_member_and_module_aliases_2"), common::cinch_corpus::source("syntax_objects", "native_token_capture_keeps_imported_member_and_module_aliases_3"))
         .replace("inner!(chosen)", "inner!(F.exposed)");
     assert_eq!(
         run_source(&qualified).unwrap(),
@@ -618,8 +616,8 @@ fn native_captured_index_function_values_retain_their_binding_when_applied() {
         .to_string();
     assert!(error.contains("index mismatch"), "{error}");
     let effectful = source.replace(
-        "use: (f: Nat -> Nat)",
-        "#[diverges]\nuse: (f: Nat -> Nat)",
+        common::cinch_corpus::source("syntax_objects", "native_captured_index_function_values_retain_their_binding_when_applied_2"),
+        common::cinch_corpus::source("syntax_objects", "native_captured_index_function_values_retain_their_binding_when_applied_3"),
     );
     let error = check_sources(&effectful, "effectful-captured-index-function.cinch")
         .err()
@@ -669,7 +667,7 @@ fn native_captured_index_polymorphic_function_keeps_argument_carriers() {
     let nested = source
         .replace(
             "  measure:",
-            "  identity: forall a. a -> a\n  identity value = value\n  measure:",
+            common::cinch_corpus::source("syntax_objects", "native_captured_index_polymorphic_function_keeps_argument_carriers_3"),
         )
         .replace("measure payload", "measure (identity payload)");
     assert_eq!(
@@ -686,7 +684,7 @@ fn native_captured_index_polymorphic_function_keeps_argument_carriers() {
     );
     let independent = source
         .replace(
-            "  main: Int",
+            common::cinch_corpus::source("syntax_objects", "native_captured_index_polymorphic_function_keeps_argument_carriers_4"),
             common::cinch_corpus::source("syntax_objects", "native_captured_index_polymorphic_function_keeps_argument_carriers_2"),
         )
         .replace(
@@ -962,7 +960,7 @@ fn native_syntax_apply_preserves_latent_effects_and_requires_handlers() {
         .expect("syntax construction must not hide a performed effect")
         .to_string();
     assert!(
-        error.contains("pure") || error.contains("effect rows do not match"),
+        error.contains("pure") || error.contains(common::cinch_corpus::source("syntax_objects", "native_syntax_apply_preserves_latent_effects_and_requires_handlers_2")),
         "{error}"
     );
     let erased_carrier = source.replace("Code ( [Answer] Int)", "Code (Unit -> Int)");
@@ -970,7 +968,7 @@ fn native_syntax_apply_preserves_latent_effects_and_requires_handlers() {
         .err()
         .expect("a surrounding handler does not make a falsely pure Code carrier valid")
         .to_string();
-    assert!(error.contains("pure") || error.contains("effect rows do not match"), "{error}");
+    assert!(error.contains("pure") || error.contains(common::cinch_corpus::source("syntax_objects", "native_syntax_apply_preserves_latent_effects_and_requires_handlers_3")), "{error}");
 }
 
 #[test]
@@ -1324,7 +1322,7 @@ fn helper_member_and_module_aliases_resolve_where_the_template_is_defined() {
         42
     );
     let qualified = source
-        .replace("import Helpers (helper as renamed)", "import Helpers as H")
+        .replace(common::cinch_corpus::source("syntax_objects", "helper_member_and_module_aliases_resolve_where_the_template_is_defined_2"), common::cinch_corpus::source("syntax_objects", "helper_member_and_module_aliases_resolve_where_the_template_is_defined_3"))
         .replace("$(arg) + renamed", "$(arg) + H.helper");
     assert_eq!(
         run_source(&qualified).unwrap(),
@@ -1372,7 +1370,7 @@ fn checked_quotations_retain_type_directed_constructor_identity() {
     );
     // Checking this quote as a List must not let later emission choose the
     // same-spelled Vec constructor instead.
-    let changed = source.replace("empty: Code (Vec 0 Int)", "empty: Code (List Int)");
+    let changed = source.replace(common::cinch_corpus::source("syntax_objects", "checked_quotations_retain_type_directed_constructor_identity_2"), common::cinch_corpus::source("syntax_objects", "checked_quotations_retain_type_directed_constructor_identity_3"));
     let error = check_sources(&changed, "constructor-identity.cinch")
         .unwrap_err()
         .to_string();

@@ -1,0 +1,4 @@
+discard: forall a. a -> Int
+discard x = 0
+main: Int
+main = discard [1, 2]

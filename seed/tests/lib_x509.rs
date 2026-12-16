@@ -43,10 +43,7 @@ const DEPS: &[(&str, &str)] = &[
 /// Compile and run one batch of test rows; exit code 200 means all rows passed,
 /// otherwise the 0-based index of the first failing row.
 fn run_batch(tag: &str, extra_defs: &str, rows: &[String]) {
-    let main_src = format!(
-        "{HELPERS}\n{extra_defs}\n  -- | Evaluate every test row in this batch.\n  main: Int\n  main = first [\n    {}\n  ] 0\n",
-        rows.join(",\n    ")
-    , HELPERS = helpers_src());
+    let main_src = common::cinch_corpus::fill(&common::cinch_corpus::source("lib_x509", "run_batch"), &[("_n_HELPERS", &(helpers_src()).to_string()), ("_n_extra_defs", &(extra_defs).to_string()), ("_p0", &(rows.join(",\n    ")).to_string())]);
     let mut files: Vec<(&str, &str)> = DEPS.to_vec();
     files.push(("Main.cinch", &main_src));
     let dir = common::project(tag, &files);

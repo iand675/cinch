@@ -1,0 +1,3 @@
+import data/string
+main: Int
+main = if "λ" == "λ" && "λ" /= "🙂" then 199 else 1

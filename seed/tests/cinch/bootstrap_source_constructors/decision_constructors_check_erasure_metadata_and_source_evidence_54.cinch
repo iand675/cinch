@@ -1,0 +1,6 @@
+data Leaf
+    | End: Leaf
+  data Pair
+    | Pair: Leaf -> Leaf -> Pair
+  read: Pair -> Int
+  read (Pair End End) = 0

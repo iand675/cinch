@@ -1,0 +1,2 @@
+f: I8 -> I8
+f x = wrapping-add-i8 x 0

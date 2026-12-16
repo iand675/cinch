@@ -1,0 +1,9 @@
+module Main
+  #[test_only]
+  helper: Bool
+  helper = True
+  #[cfg(test)]
+  other: Bool
+  other = True
+  main: Int
+  main = 0

@@ -1,0 +1,5 @@
+module Main
+  #[test]
+  {{_n_attribute}}
+  serial-case: Unit -> Bool
+  serial-case () = True

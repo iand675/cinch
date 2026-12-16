@@ -1,0 +1,4 @@
+(<) x y = helper x y
+
+  helper: Nat -> Nat -> Bool
+  helper a b = let c = nat-cmp a b in lt-i64 c 0

@@ -1,0 +1,2 @@
+choose: Bool -> { r: Nat | r > 0 }
+  choose flag = case flag of True -> 1; False -> 2

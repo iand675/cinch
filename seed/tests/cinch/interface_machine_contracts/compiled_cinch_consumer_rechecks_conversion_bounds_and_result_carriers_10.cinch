@@ -1,0 +1,6 @@
+-- | Recheck a character contract through a coherent defining interface set.
+  import Facade (codepoint, scalar-bound)
+{{_n_documented}}
+  -- | Observe that the complete source and its retained Core evidence check.
+  main: Int
+  main = 0

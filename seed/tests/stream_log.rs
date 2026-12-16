@@ -257,7 +257,7 @@ fn stream_log_manifest_abi_layout_docs_and_no_alloc() {
     let dir_std = fresh_dir("stdlib-direct");
     std::fs::write(
         dir_std.join("Main.cinch"),
-        "import stream/log/partition\nimport stream/log/broker\nmain: Int\nmain = if eq-u16 (broker-owner-core 7 4) 3 then 0 else 1\n",
+        common::cinch_corpus::source("stream_log", "layout_of"),
     )
     .expect("write Main.cinch");
     let code = common::drive_with_profile(

@@ -1,0 +1,8 @@
+  roundtrip-checks: Bool
+  roundtrip-checks =
+    to-lower-ascii (to-upper-ascii 'b') == 'b'
+    && to-lower-ascii (to-upper-ascii 'Q') == 'q'
+    && to-upper-ascii (to-lower-ascii 'm') == 'M'
+    && to-upper-ascii (to-lower-ascii 'X') == 'X'
+  main: Int
+  main = if roundtrip-checks then 0 else 1

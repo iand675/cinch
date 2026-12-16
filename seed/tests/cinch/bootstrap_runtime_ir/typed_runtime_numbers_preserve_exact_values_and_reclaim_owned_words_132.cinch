@@ -1,0 +1,7 @@
+  import RuntimeClasses
+  named instance EchoInt: Echo Int
+    echo x = x + 1
+  run: (e: Echo Int) => Int -> Int
+  run x = echo x + echo x
+  main: Int
+  main = with (e = EchoInt) in if run 18446744073709551616 == 36893488147419103234 then 151 else 1

@@ -1,0 +1,4 @@
+  add: Int -> Int -> Int
+  add x y = x + y
+  main: Int
+  main = let f = add 18446744073709551616 in if f 2 == 18446744073709551618 then 207 else 1

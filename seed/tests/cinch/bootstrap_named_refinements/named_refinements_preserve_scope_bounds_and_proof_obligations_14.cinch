@@ -1,0 +1,6 @@
+data Sequence a
+    | SNil: Sequence a
+    | SCons: a -> Sequence a -> Sequence a
+  type Positive = { x: Int | x > 0 }
+  plain: Positive -> Sequence Int
+  plain value = let values = SCons value SNil in values

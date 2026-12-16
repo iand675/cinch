@@ -1,0 +1,2 @@
+signature Choice a
+  right-item: a -> a

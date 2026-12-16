@@ -1,0 +1,2 @@
+f: I64 -> I64
+f x = i32-to-i64 (wrapping-i64-to-i32 x)

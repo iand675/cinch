@@ -1,0 +1,7 @@
+import host/only
+
+stage flavour: Int
+stage flavour = host-flavour
+
+main: Int
+main = 0

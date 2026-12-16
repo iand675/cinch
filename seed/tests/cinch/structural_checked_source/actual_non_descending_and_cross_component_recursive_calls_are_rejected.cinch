@@ -1,0 +1,2 @@
+loop: forall a. (List a, List a) -> (List a, List a)
+loop parts = case parts of (left, right) -> case left of [] -> ([], right); first : rest -> {{_n_body}}

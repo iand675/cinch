@@ -1,0 +1,2 @@
+f: I32 -> U64
+f x = wrapping-i32-to-u64 x

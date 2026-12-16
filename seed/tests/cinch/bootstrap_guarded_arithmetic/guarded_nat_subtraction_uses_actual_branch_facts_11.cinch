@@ -1,0 +1,2 @@
+difference: Nat -> Nat
+  difference n = if n == 5 then n - 5 else 0

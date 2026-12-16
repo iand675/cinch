@@ -1,0 +1,5 @@
+signature Bad a
+  bad: a -> a
+  bad x = (1: a)
+main: Int
+main = 0

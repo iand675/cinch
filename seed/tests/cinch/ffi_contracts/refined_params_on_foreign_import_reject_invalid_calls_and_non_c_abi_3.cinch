@@ -1,0 +1,3 @@
+
+#[diverges]
+foreign import ccall "fix_bad_nat" c-bad: NonZero Nat -> [Foreign Fix] I64

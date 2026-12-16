@@ -1,0 +1,6 @@
+effect Event
+  poke: Int -> [Event] Int
+main: Int
+main = handle poke 1 with (handler Event
+  return x -> x
+  poke n resume k -> k n)

@@ -1,0 +1,5 @@
+import A (extent)
+same: (b: Bytes) -> { out: Nat | out == extent b }
+same b = extent b
+main: Int
+main = 0

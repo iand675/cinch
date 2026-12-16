@@ -1,0 +1,6 @@
+bump: Nat -> Nat
+bump n = n + 1
+proof equation: Eq (bump 100) 101
+equation = refl
+main: Int
+main = 0

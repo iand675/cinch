@@ -1,0 +1,4 @@
+wrong: Unit -> Int
+wrong = False
+main: Int
+main = 0

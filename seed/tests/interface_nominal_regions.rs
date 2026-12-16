@@ -71,10 +71,10 @@ fn nominal_region_kind_notes_stay_with_their_lexical_binders() {
     }
     common::cleanup(&dir);
     for body in [
-        "bad: forall (r: Region). Carrier r Nat -> (forall (r: Type). r -> r) -> Unit\n  bad carrier callback = ()",
-        "bad: forall (r: Type). r -> (forall (r: Region). Carrier r Nat -> Carrier r Nat) -> Unit\n  bad value callback = ()",
+        common::cinch_corpus::source("interface_nominal_regions", "nominal_region_kind_notes_stay_with_their_lexical_binders_2"),
+        common::cinch_corpus::source("interface_nominal_regions", "nominal_region_kind_notes_stay_with_their_lexical_binders_3"),
     ] {
-        let input = format!("-- | An inner binder may not shadow an enclosing telescope.\n-- | Retain a defining Region slot for the refusal.\ndata Carrier (r: Region) a\n-- | Refuse the existing nested-shadow boundary.\n{body}\n");
+        let input = common::cinch_corpus::fill(&common::cinch_corpus::source("interface_nominal_regions", "nominal_region_kind_notes_stay_with_their_lexical_binders_4"), &[("_n_body", &(body).to_string())]);
         let dir = common::project("nominal_region_shadow_refusal", &[("Main.cinch", &input)]);
         let error = common::check(&dir, "Main.cinch").expect_err("nested forall shadowing remains refused");
         assert!(error.contains("shadows a type variable already in scope"), "{error}");
@@ -86,15 +86,15 @@ fn nominal_region_kind_notes_stay_with_their_lexical_binders() {
 #[test]
 fn explicit_nominal_region_parameters_refuse_type_index_and_owner_confusion() {
     for (name, declaration) in [
-        ("region as a field type", "data Bad (r: Region)\n    | BadValue: r -> Bad r"),
-        ("Type as a mutation identity", "data Bad (r: Type)\n    | BadValue: ( [Mut r] Unit) -> Bad r"),
-        ("concrete type as a region", "data Handle (r: Region)\n  bad: Handle Nat -> Nat\n  bad value = 0"),
-        ("explicit Type as a region", "data Handle (r: Region)\n  bad: forall (a: Type). Handle a -> Nat\n  bad value = 0"),
-        ("checked role cannot also be a value type", "data Handle (r: Region)\n  bad: forall r. Handle r -> r -> r\n  bad handle value = value"),
-        ("region as an explicit Type argument", "data Plain (a: Type)\n  data Bad (r: Region)\n    | BadValue: Plain r -> Bad r"),
-        ("region as an index", "data Count (n: Nat)\n  data Bad (r: Region)\n    | BadValue: Count r -> Bad r"),
-        ("region as a higher kind", "data Higher (f: Type -> Type)\n  data Bad (r: Region)\n    | BadValue: Higher r -> Bad r"),
-        ("duplicate role binder", "data Bad (r: Region) (r: Type)"),
+        ("region as a field type", common::cinch_corpus::source("interface_nominal_regions", "explicit_nominal_region_parameters_refuse_type_index_and_owner_confusion")),
+        ("Type as a mutation identity", common::cinch_corpus::source("interface_nominal_regions", "explicit_nominal_region_parameters_refuse_type_index_and_owner_confusion_2")),
+        ("concrete type as a region", common::cinch_corpus::source("interface_nominal_regions", "explicit_nominal_region_parameters_refuse_type_index_and_owner_confusion_3")),
+        ("explicit Type as a region", common::cinch_corpus::source("interface_nominal_regions", "explicit_nominal_region_parameters_refuse_type_index_and_owner_confusion_4")),
+        ("checked role cannot also be a value type", common::cinch_corpus::source("interface_nominal_regions", "explicit_nominal_region_parameters_refuse_type_index_and_owner_confusion_5")),
+        ("region as an explicit Type argument", common::cinch_corpus::source("interface_nominal_regions", "explicit_nominal_region_parameters_refuse_type_index_and_owner_confusion_6")),
+        ("region as an index", common::cinch_corpus::source("interface_nominal_regions", "explicit_nominal_region_parameters_refuse_type_index_and_owner_confusion_7")),
+        ("region as a higher kind", common::cinch_corpus::source("interface_nominal_regions", "explicit_nominal_region_parameters_refuse_type_index_and_owner_confusion_8")),
+        ("duplicate role binder", common::cinch_corpus::source("interface_nominal_regions", "explicit_nominal_region_parameters_refuse_type_index_and_owner_confusion_9")),
     ] {
         let documented = declaration.lines().map(|line| {
             let line = line.strip_prefix("  ").unwrap_or(line);
@@ -152,16 +152,16 @@ fn compiled_native_checker_reads_source_absent_nominal_region_roles() {
     std::fs::remove_file(source.join("Producer.cinch")).unwrap();
     assert!(!consumer.join("RegionOwner.cinch").exists());
     for (name, body, status) in [
-        ("closed mutation through alias", "safe: forall (s: Region) a. Handle s a -> [Mut s] a\n  safe value = invoke value", 0),
-        ("qualified reexport retains owner", "safe: forall (s: Region) a. Qualified.Handle s a -> [Mut s] a\n  safe value = Qualified.invoke value", 0),
-        ("pure alias retains role", "safe: forall (s: Region) a. Handle s a -> Handle s a\n  safe value = value", 0),
-        ("abstract explicit role", "safe: forall (s: Region) a. Mark s a -> Mark s a\n  safe value = keep-mark value", 0),
-        ("different identities", "bad: forall (s: Region) (t: Region) a. Handle s a -> [Mut t] a\n  bad value = invoke value", 4),
-        ("ordinary type is not a region", "bad: Handle Nat Nat -> Nat\n  bad value = 0", 4),
-        ("legacy Type header remains authoritative", "bad: forall (s: Region). Legacy s -> [Mut s] Unit\n  bad value = legacy-use value", 4),
+        ("closed mutation through alias", common::cinch_corpus::source("interface_nominal_regions", "compiled_native_checker_reads_source_absent_nominal_region_roles"), 0),
+        ("qualified reexport retains owner", common::cinch_corpus::source("interface_nominal_regions", "compiled_native_checker_reads_source_absent_nominal_region_roles_2"), 0),
+        ("pure alias retains role", common::cinch_corpus::source("interface_nominal_regions", "compiled_native_checker_reads_source_absent_nominal_region_roles_3"), 0),
+        ("abstract explicit role", common::cinch_corpus::source("interface_nominal_regions", "compiled_native_checker_reads_source_absent_nominal_region_roles_4"), 0),
+        ("different identities", common::cinch_corpus::source("interface_nominal_regions", "compiled_native_checker_reads_source_absent_nominal_region_roles_5"), 4),
+        ("ordinary type is not a region", common::cinch_corpus::source("interface_nominal_regions", "compiled_native_checker_reads_source_absent_nominal_region_roles_6"), 4),
+        ("legacy Type header remains authoritative", common::cinch_corpus::source("interface_nominal_regions", "compiled_native_checker_reads_source_absent_nominal_region_roles_7"), 4),
     ] {
-        let import = if body.contains("Qualified.") { "import RegionFacade as Qualified" } else { "import RegionFacade" };
-        let source = format!("-- | Recheck the defining nominal role after source deletion.\n{import}\n-- | Exercise one source-absent role boundary.\n{body}\n-- | Keep checking separate from runtime mutation.\nmain: Int\nmain = 0\n");
+        let import = if body.contains("Qualified.") { common::cinch_corpus::source("interface_nominal_regions", "compiled_native_checker_reads_source_absent_nominal_region_roles_10") } else { common::cinch_corpus::source("interface_nominal_regions", "compiled_native_checker_reads_source_absent_nominal_region_roles_11") };
+        let source = common::cinch_corpus::fill(&common::cinch_corpus::source("interface_nominal_regions", "compiled_native_checker_reads_source_absent_nominal_region_roles_8"), &[("_n_import", &(import).to_string()), ("_n_body", &(body).to_string())]);
         std::fs::write(consumer.join("source.cinch"), source).unwrap();
         let output = std::process::Command::new(&executable).current_dir(&consumer).output().unwrap();
         let report = common::read_output(&consumer, "imported-report.txt");
@@ -174,7 +174,7 @@ fn compiled_native_checker_reads_source_absent_nominal_region_roles() {
     owner.exports.types.iter_mut().find(|row| row.name == "Carrier").unwrap().parameters[0].kind = "Type".into();
     rehash(&mut changed);
     manifest(&consumer, &changed);
-    std::fs::write(consumer.join("source.cinch"), "-- | A mismatched header must be rejected.\nimport RegionFacade\n-- | Retain the claimed identity without executing it.\nsafe: forall (s: Region) a. Handle s a -> Handle s a\nsafe value = value\n").unwrap();
+    std::fs::write(consumer.join("source.cinch"), common::cinch_corpus::source("interface_nominal_regions", "compiled_native_checker_reads_source_absent_nominal_region_roles_9")).unwrap();
     let output = std::process::Command::new(&executable).current_dir(&consumer).output().unwrap();
     assert_eq!(output.status.code(), Some(4), "the defining public Type role must refuse a Region argument during elaboration");
     let report = common::read_output(&consumer, "imported-report.txt");

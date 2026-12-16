@@ -1,0 +1,4 @@
+  pick: Int -> Int -> Int
+  pick _ x = x
+  main: Int
+  main = if pick 18446744073709551616 9223372036854775808 == 9223372036854775808 then 61 else 1

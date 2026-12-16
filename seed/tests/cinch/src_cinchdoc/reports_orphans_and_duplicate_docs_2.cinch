@@ -1,0 +1,4 @@
+-- | first
+-- | second
+value: Int
+module Demo

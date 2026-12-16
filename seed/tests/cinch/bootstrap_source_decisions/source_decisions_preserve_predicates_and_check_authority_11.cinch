@@ -1,0 +1,2 @@
+choose: (n: U8) -> Dec (n < 255)
+  choose n = decide (n < 255)

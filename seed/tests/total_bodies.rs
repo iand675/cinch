@@ -38,7 +38,7 @@ fn body_graph_rechecks_scope_sorts_calls_and_total_dependencies() {
 
 #[test]
 fn native_width_has_actual_closed_method_and_primitive_bodies() {
-    let source = "width: Nat -> Nat\nwidth cp = if cp < 128 then 1 else if cp < 2048 then 2 else if cp < 65536 then 3 else 4\nforward: Nat -> Nat\nforward value = width value\nsize: Bytes -> Nat\nsize bytes = bytes-len bytes\nmain: Int\nmain = 0\n";
+    let source = common::cinch_corpus::source("total_bodies", "native_width_has_actual_closed_method_and_primitive_bodies");
     let program = cinch::driver::check_sources(source, "total-bodies.cinch").expect("check ordinary source bodies");
     let graph = &program.total_bodies;
     let width = graph.get("Main.width").unwrap_or_else(|| panic!("missing width; extracted {:?}", graph.definitions().map(|d| d.identity.as_str()).collect::<Vec<_>>()));
@@ -126,7 +126,7 @@ fn changed_ordering_cannot_reuse_the_embedded_string_proofs() {
             *family.modules.iter_mut().find(|module| module.name.text == "Data.Bytes").unwrap() =
                 parsed.modules.into_iter().next().unwrap();
         }
-        let user = cinch::driver::parse_source("main: Int\nmain = 0\n", "changed-standard-ordering.cinch", &family.base, &family.exported_fixities).unwrap();
+        let user = cinch::driver::parse_source(common::cinch_corpus::source("total_bodies", "changed_ordering_cannot_reuse_the_embedded_string_proofs"), "changed-standard-ordering.cinch", &family.base, &family.exported_fixities).unwrap();
         let mut context = cinch::driver::StagingCx::default();
         context.fixities = family.fixities;
         context.fixities.extend(user.fixities);
@@ -167,9 +167,9 @@ fn total_artifact_round_trip_rejects_unrecognized_semantics() {
 fn a_caller_retypes_changed_body_contracts_and_loses_cyclic_authority() {
     let dir = std::env::temp_dir().join(format!("cinch_total_incremental_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let a = "width: Nat -> Nat\nwidth n = 1\n";
+    let a = common::cinch_corpus::source("total_bodies", "a_caller_retypes_changed_body_contracts_and_loses_cyclic_authority");
     std::fs::write(dir.join("A.cinch"), a).unwrap();
-    std::fs::write(dir.join("Main.cinch"), "import A\nforward: Nat -> Nat\nforward n = width n\nmain: Int\nmain = 0\n").unwrap();
+    std::fs::write(dir.join("Main.cinch"), common::cinch_corpus::source("total_bodies", "a_caller_retypes_changed_body_contracts_and_loses_cyclic_authority_2")).unwrap();
     let (mut session, _) = cinch::driver::incremental::Session::open(&dir.join("Main.cinch")).unwrap();
     let before = session.total_bodies().unwrap().content("Main.forward").expect("cold caller body");
     let stable = session.rebuild().unwrap();

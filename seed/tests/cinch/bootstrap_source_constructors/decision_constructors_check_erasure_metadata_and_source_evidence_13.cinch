@@ -1,0 +1,5 @@
+data User = {
+    age: Nat,
+  bad: forall a. a -> Nat,
+  bad value = value.age,
+}

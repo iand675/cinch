@@ -1,0 +1,4 @@
+need: ({{_n_predicate}} x) => (x: {{_n_carrier}}) -> {{_n_carrier}}
+need x = x
+main: Int
+main = let value = need {{_n_argument}} in 0

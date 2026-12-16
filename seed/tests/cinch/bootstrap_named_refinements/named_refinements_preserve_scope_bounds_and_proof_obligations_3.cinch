@@ -1,0 +1,5 @@
+type NZ = { x: Int | NonZero x }
+  identity: forall a. a -> a
+  identity value = value
+  bad: Int -> NZ
+  bad value = identity value

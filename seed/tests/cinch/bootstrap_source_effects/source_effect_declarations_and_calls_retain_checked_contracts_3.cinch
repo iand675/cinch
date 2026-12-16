@@ -1,0 +1,6 @@
+effect Marker
+    marker: [Marker] Unit
+  value: Int
+  value = do
+    x <- 41
+    x + 1

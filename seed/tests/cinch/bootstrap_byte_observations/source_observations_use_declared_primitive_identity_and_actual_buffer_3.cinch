@@ -1,0 +1,4 @@
+bad: { out: Nat | out > 0 }
+  bad = 0
+  later: Bool -> Bool
+  later b = case b of True -> True; False -> False

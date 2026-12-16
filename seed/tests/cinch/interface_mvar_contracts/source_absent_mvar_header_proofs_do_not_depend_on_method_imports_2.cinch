@@ -1,0 +1,2 @@
+forge: MVarCell Nat -> Cells.MVar Nat
+  forge cell = Cells.MkMVar cell

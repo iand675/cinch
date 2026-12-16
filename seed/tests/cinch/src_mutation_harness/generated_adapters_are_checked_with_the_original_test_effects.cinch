@@ -1,0 +1,27 @@
+module main
+  import effect/test
+  import data/string
+  import data/result
+  main: Int
+  main = 9
+  #[test]
+  boolean: Unit -> Bool
+  boolean () = True
+  #[test]
+  integer: Int
+  integer = 0
+  #[test]
+  unit: Unit -> Unit
+  unit () = ()
+  #[test]
+  result: Unit -> Result String Int
+  result () = Err "needle"
+  #[test]
+  check: Unit -> Check
+  check () = Fail "label" "needle"
+  #[test]
+  checks: Unit -> List Check
+  checks () = [Pass "first", Fail "second" "needle"]
+  #[test]
+  output: Unit -> [IO r] Bool
+  output () = case ioWrite (string-to-bytes "hello") of _ -> True

@@ -1,0 +1,5 @@
+lo: Nat
+  lo = 999
+  type Window (lo: Int) (hi: Int) a = { x: a | lo <= x && x <= hi }
+  one: Window 0 10 Nat
+  one = 1

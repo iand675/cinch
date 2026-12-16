@@ -1,0 +1,8 @@
+export Use, use
+size: Nat -> Nat
+size n = n
+signature Use a
+  use: a -> a
+instance Use_Nat: Use Nat
+  use: (size x > 0) => (x: Nat) -> Nat
+  use x = x

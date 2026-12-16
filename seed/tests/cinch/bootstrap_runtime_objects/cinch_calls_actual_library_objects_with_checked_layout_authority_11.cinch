@@ -1,0 +1,3 @@
+import data/string (string-length)
+main: Int
+main = if string-length "hi λ🙂" == 5 then 245 else 1

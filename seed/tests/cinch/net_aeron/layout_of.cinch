@@ -1,0 +1,4 @@
+import net/aeron/protocol
+import net/aeron/transport
+main: Int
+main = if eq-u32 (aeron-align32 33) 64 then 0 else 1

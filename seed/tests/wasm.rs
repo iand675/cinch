@@ -69,7 +69,7 @@ fn codec_wit_binding_matches_the_canonical_table() {
     // The surface scheme of the raw binding.
     assert_eq!(
         b.scheme,
-        "decode: forall region. Ref region Bytes -> U32 ->{Foreign Component, Diverge} Result DecodeError Bytes"
+        common::cinch_corpus::source("wasm", "codec_wit_binding_matches_the_canonical_table")
     );
 }
 
@@ -81,11 +81,11 @@ fn boundary_error_vocabulary_has_the_documented_shape() {
     let ad = codec_adapter();
     assert_eq!(ad.boundary_error_payload, "DecodeError");
     let v = &ad.vocab;
-    assert!(v.contains("data DecodeError"), "{v}");
+    assert!(v.contains(common::cinch_corpus::source("wasm", "boundary_error_vocabulary_has_the_documented_shape")), "{v}");
     assert!(v.contains("| Malformed: DecodeError"), "{v}");
     assert!(v.contains("| TooLarge: DecodeError"), "{v}");
     assert!(
-        v.contains("data BoundaryError"),
+        v.contains(common::cinch_corpus::source("wasm", "boundary_error_vocabulary_has_the_documented_shape_2")),
         "{v}"
     );
     assert!(v.contains("| ForeignError: DecodeError -> BoundaryError"), "{v}");
@@ -137,7 +137,7 @@ interface feeder {
     assert_eq!(feed.result.spelling(), "WasiStream U8");
     // The degraded observation type: each observation is a foreign
     // computation, and the vocabulary never names the codata `Stream`.
-    assert!(ad.vocab.contains("data WasiStream a"), "{}", ad.vocab);
+    assert!(ad.vocab.contains(common::cinch_corpus::source("wasm", "wasi_stream_is_an_asynchronous_source_not_a_productive_stream")), "{}", ad.vocab);
     assert!(ad.vocab.contains("| StreamFailed: StreamError"), "{}", ad.vocab);
     assert!(!ad.vocab.contains("codata"), "{}", ad.vocab);
     assert_eq!(feed.scheme, "feed: [Foreign Component] WasiStream U8");
@@ -148,14 +148,7 @@ interface feeder {
 /// 32, and a wasm32 artifact carries the Wasm triple.
 #[test]
 fn usize_width_and_emission_key_on_the_target() {
-    let wide = |v: &str| format!(
-        "\n\
-         wide: Usize\n\
-         wide = {v}\n\
-         main: Int\n\
-         main = if wide == wide then 0 else 1\n\
-         "
-    );
+    let wide = |v: &str| common::cinch_corpus::fill(&common::cinch_corpus::source("wasm", "usize_width_and_emission_key_on_the_target"), &[("_n_v", &(v).to_string())]);
     assert!(
         check_sources(&wide("4294967296"), "<test>").is_ok(),
         "the literal fits the host's 64-bit Usize"

@@ -1,0 +1,15 @@
+-- | Positive controls for effectful cell use.
+import effect/buffered/internal/cell
+import data/nat
+-- | Allocate with the required region effect.
+good-new: forall r. Nat -> [IO r] IoCell r Nat
+good-new value = cell-new value
+-- | Read with the required region effect.
+good-read: forall r. IoCell r Nat -> [IO r] Nat
+good-read cell = cell-read cell
+-- | Write with the required region effect.
+good-write: forall r. IoCell r Nat -> [IO r] Unit
+good-write cell = cell-write cell 0
+-- | Typecheck-only sentinel.
+main: Int
+main = 0

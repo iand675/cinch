@@ -28,7 +28,7 @@ fn run_batch(rows: &[String]) {
         ("text/hex.cinch", include_str!("../prelude/text/hex.cinch")),
         ("text/sha3.cinch", include_str!("../prelude/text/sha3.cinch")),
         ("text/sha512.cinch", include_str!("../prelude/text/sha512.cinch")),
-        ("Main.cinch", &format!("{HELPERS}\n  -- | Every row in this batch.\n  main: Int\n  main = first [{}] 0\n", rows.join(",\n    "), HELPERS = helpers_src())),
+        ("Main.cinch", &common::cinch_corpus::fill(&common::cinch_corpus::source("lib_hpke", "run_batch"), &[("_n_HELPERS", &(helpers_src()).to_string()), ("_p0", &(rows.join(",\n    ")).to_string())])),
     ]);
     assert_eq!(common::run(&dir, "Main.cinch"), 200, "the exit status is the first failing row index in the batch; 200 means every row passed");
     common::cleanup(&dir);

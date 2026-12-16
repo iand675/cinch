@@ -1,0 +1,4 @@
+
+  -- | Run the complete historical association trace from an explicit empty context.
+  main: Int
+  main = if fixture-aa mime-registry-empty then 0 else 1

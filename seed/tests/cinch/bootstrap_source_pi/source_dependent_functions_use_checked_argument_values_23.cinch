@@ -1,0 +1,2 @@
+bad: (n: Nat) -> At n
+  bad n = let n = (2: Nat) in make n

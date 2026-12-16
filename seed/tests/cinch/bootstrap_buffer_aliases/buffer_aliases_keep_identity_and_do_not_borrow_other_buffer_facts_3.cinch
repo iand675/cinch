@@ -1,0 +1,3 @@
+type NonEmpty = { b: Bytes | extent b > 0 }
+  size: NonEmpty -> { out: Nat | out > 0 }
+  size b = let alias = b in extent alias

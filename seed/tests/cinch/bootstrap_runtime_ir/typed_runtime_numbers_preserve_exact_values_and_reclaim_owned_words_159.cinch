@@ -1,0 +1,2 @@
+main: I64 -> Int
+main value = 0

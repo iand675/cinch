@@ -1,0 +1,6 @@
+export Difference, subtract
+signature Difference a
+  subtract: a -> a -> a
+instance Difference_Nat: Difference Nat
+  subtract: (y <= x) => (x: Nat) -> (y: Nat) -> Nat
+  subtract x y = x

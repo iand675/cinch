@@ -1,0 +1,9 @@
+-- | Source-known private fields preserve the shared handle's actual payload rule.
+import MVarOwner
+-- | Sharing a handle always requires its stored type to be shareable.
+#[diverges]
+work: forall r. MVar {{_n_payload}} -> [Async r, Cancel r, MVar] Result LoadError (Nat, Nat)
+work cell = withScope $ \scope -> do
+  first <- spawn scope (\() -> Ok ({{_n_observe}}))
+  second <- spawn scope (\() -> Ok ({{_n_observe}}))
+  joinAllOrCancel scope first second

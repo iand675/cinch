@@ -1,0 +1,2 @@
+bad: (limit: U8) -> { out: U8 | out >= limit }
+bad limit = 256

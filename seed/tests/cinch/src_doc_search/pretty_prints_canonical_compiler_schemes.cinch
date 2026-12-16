@@ -1,0 +1,1 @@
+either: forall (e: Type) (a: Type) (b: Type). ((e -> b) -> ((a -> b) -> ((data/core.Result e a) -> b)))

@@ -1,0 +1,3 @@
+type NonZero a = { n: Nat | n > 5 }
+  one: { n: Nat | NonZero n }
+  one = 1

@@ -1,0 +1,5 @@
+import Facade
+import data/core (List, Cons, Nil)
+{{_n_body}}
+main: Int
+main = 0

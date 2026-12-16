@@ -1,0 +1,2 @@
+probe: Nat
+  probe = need 2

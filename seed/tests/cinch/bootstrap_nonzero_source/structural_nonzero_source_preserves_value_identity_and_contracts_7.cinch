@@ -1,0 +1,4 @@
+need: (NonZero n) => (n: Nat) -> Nat
+  need n = n
+  answer: Nat
+  answer = need 1

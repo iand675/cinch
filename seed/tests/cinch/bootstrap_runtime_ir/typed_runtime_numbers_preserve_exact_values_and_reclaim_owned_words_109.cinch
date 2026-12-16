@@ -1,0 +1,6 @@
+  data Pair a
+    | Pair: a -> a -> Pair a
+  makePair: Int -> Int -> Pair Int
+  makePair x = Pair x
+  main: Int
+  main = let huge = 18446744073709551616 in case makePair huge huge of Pair x y -> if x == y then 211 else 1

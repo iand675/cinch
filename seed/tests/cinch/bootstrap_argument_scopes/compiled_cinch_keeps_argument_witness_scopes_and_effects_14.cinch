@@ -1,0 +1,2 @@
+probe: Nat -> Bytes -> Nat
+  probe remaining bytes = let count = bytes-len bytes in let width = count + 1 in if width <= remaining then remaining - width else 0

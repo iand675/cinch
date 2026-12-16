@@ -1,0 +1,3 @@
+signature Restore a
+  restore: a -> a
+  law identity: (x: a) -> Eq (restore x) x

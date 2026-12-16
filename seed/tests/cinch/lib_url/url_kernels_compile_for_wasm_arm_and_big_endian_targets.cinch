@@ -1,0 +1,22 @@
+-- | Reachable public URL codec and scanning paths for foreign targets.
+import text/url/codec
+import text/url/scan
+import data/bytes
+import data/nat
+import data/result
+
+-- | Exercise public 16-byte SIMD URL escaping, unescaping and scanning paths across targets.
+main: Int
+main =
+  let input = bytes-new 32 in
+  let n = bytes-len input in
+  let escaped = url-escape UrlQueryComponent input in
+  let a = url-find-byte input 0 n 47 in
+  let b = url-last-byte input 0 n 47 in
+  let c = url-find-control input 0 n in
+  let d = url-count-byte input 0 n 47 in
+  let e = url-scheme-colon input in
+  let f = url-find-invalid-user input 0 n in
+  case url-unescape UrlQueryComponent escaped of
+    Ok decoded -> if bytes-len decoded == n && a + b + c + d + e + f >= 0 && url-escaped-length UrlPath input >= n then 0 else 1
+    Err err -> 1

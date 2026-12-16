@@ -1,0 +1,2 @@
+bad: I64 -> I64 -> Nat
+  bad n m = if n >= 0 then widen m else 0

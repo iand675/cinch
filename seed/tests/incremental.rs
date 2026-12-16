@@ -238,14 +238,14 @@ fn warm_rebuild_touches_nothing_and_reports_kept() {
 fn repeated_bad_edit_is_refused_and_a_corrected_edit_rebuilds() {
     let dir = write_project(&[(
         "Main.cinch",
-        "main: Int\nmain = 0\n",
+        common::cinch_corpus::source("incremental", "repeated_bad_edit_is_refused_and_a_corrected_edit_rebuilds"),
     )]);
     let (mut session, _) = open(&dir);
     let file = key(&dir, "Main.cinch");
-    session.set_source(&file, "main: Int\nmain = False\n");
+    session.set_source(&file, common::cinch_corpus::source("incremental", "repeated_bad_edit_is_refused_and_a_corrected_edit_rebuilds_2"));
     assert!(session.rebuild_edits().is_err());
     assert!(session.rebuild_edits().is_err());
-    session.set_source(&file, "main: Int\nmain = 1\n");
+    session.set_source(&file, common::cinch_corpus::source("incremental", "repeated_bad_edit_is_refused_and_a_corrected_edit_rebuilds_3"));
     let rebuilt = session.rebuild_edits().expect("corrected edit");
     assert!(rebuilt.chain_ok && rebuilt.link.verified, "{rebuilt:?}");
     assert!(!rebuilt.rechecked.is_empty(), "{rebuilt:?}");
@@ -254,9 +254,9 @@ fn repeated_bad_edit_is_refused_and_a_corrected_edit_rebuilds() {
 
 #[test]
 fn adding_and_removing_an_import_refreshes_the_session_graph() {
-    let original = "main: Int\nmain = 0\n";
-    let edited = "import Extra\nmain: Int\nmain = answer\n";
-    let extra = "answer: Int\nanswer = 7\n";
+    let original = common::cinch_corpus::source("incremental", "adding_and_removing_an_import_refreshes_the_session_graph");
+    let edited = common::cinch_corpus::source("incremental", "adding_and_removing_an_import_refreshes_the_session_graph_2");
+    let extra = common::cinch_corpus::source("incremental", "adding_and_removing_an_import_refreshes_the_session_graph_3");
     let dir = write_project(&[("Main.cinch", original)]);
     let (mut session, _) = open(&dir);
     let extra_id = item_id(ItemKind::Module, "Extra", "");
@@ -291,7 +291,7 @@ fn adding_and_removing_an_import_refreshes_the_session_graph() {
 
 #[test]
 fn staging_rechecks_a_body_it_executed_in_another_module() {
-    let base = "pick: Int -> Bool\npick n = n == 1\n";
+    let base = common::cinch_corpus::source("incremental", "staging_rechecks_a_body_it_executed_in_another_module_2");
     let main = common::cinch_corpus::source("incremental", "staging_rechecks_a_body_it_executed_in_another_module");
     let dir = write_project(&[("Base.cinch", base), ("Main.cinch", main)]);
     let (mut session, _) = open(&dir);
@@ -309,7 +309,7 @@ fn staging_rechecks_a_body_it_executed_in_another_module() {
 #[test]
 fn a_family_projection_copy_is_rebuilt_with_its_template() {
     let base = common::cinch_corpus::source("incremental", "a_family_projection_copy_is_rebuilt_with_its_template");
-    let main = "import Base\nrow: Row Int\nrow = Row 42 17\nmain: Int\nmain = project row\n";
+    let main = common::cinch_corpus::source("incremental", "a_family_projection_copy_is_rebuilt_with_its_template_2");
     let dir = write_project(&[("Base.cinch", base), ("Main.cinch", main)]);
     let (mut session, _) = open(&dir);
     let before = session.ir_artifact().unwrap().to_owned();
@@ -440,7 +440,7 @@ fn signature_change_rechecks_the_dependents_closure() {
     let dir = probe_project();
     let (mut session, _cold) = open(&dir);
     session.set_source(&key(&dir, "Lib.cinch"), lib_sig_edit_src());
-    let report = session.rebuild_edits().expect("signature rebuild");
+    let report = session.rebuild_edits().expect(common::cinch_corpus::source("incremental", "signature_change_rechecks_the_dependents_closure"));
     let expected = set(&[
         "v:Lib.standalone".to_string(),
         "m:Lib.".to_string(),

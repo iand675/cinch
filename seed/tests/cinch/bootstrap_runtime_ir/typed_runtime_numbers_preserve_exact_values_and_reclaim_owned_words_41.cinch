@@ -1,0 +1,5 @@
+  take: Bool -> (h: True) -> Int
+  take True h = 42
+  take False h = 1
+  main: Int
+  main = case decide True of Yes h -> take True h; No _ -> 1

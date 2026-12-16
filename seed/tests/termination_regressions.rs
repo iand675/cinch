@@ -1371,7 +1371,7 @@ fn a_partial_application_of_a_top_level_lambda_value_is_refused() {
     rejects(
         "top-lambda-partial-application",
         common::cinch_corpus::source("termination_regressions", "a_partial_application_of_a_top_level_lambda_value_is_refused"),
-        "type mismatch",
+        common::cinch_corpus::source("termination_regressions", "a_partial_application_of_a_top_level_lambda_value_is_refused_2"),
     );
 }
 

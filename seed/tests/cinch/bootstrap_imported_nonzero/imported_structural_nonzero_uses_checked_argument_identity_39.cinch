@@ -1,0 +1,2 @@
+answer: Nat
+  answer = let partial = both 1 in partial 2

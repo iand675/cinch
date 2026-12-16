@@ -1,0 +1,2 @@
+bad: { n: Nat | n > 10 }
+  bad = one

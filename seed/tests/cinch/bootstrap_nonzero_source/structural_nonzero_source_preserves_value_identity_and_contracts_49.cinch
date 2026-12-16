@@ -1,0 +1,2 @@
+one: { n: Nat | NonZero n }
+  one = 1

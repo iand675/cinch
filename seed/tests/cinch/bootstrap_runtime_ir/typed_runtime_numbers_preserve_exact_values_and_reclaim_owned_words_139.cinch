@@ -1,0 +1,6 @@
+  signature LocalEcho a
+    echo-local: a -> a
+  instance EchoInt: LocalEcho Int
+    echo-local x = x + 1
+  main: Int
+  main = if echo-local 18446744073709551616 == 18446744073709551617 then 203 else 1

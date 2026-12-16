@@ -1,0 +1,4 @@
+named instance Explicit: Echo Int
+    echo x = x
+  answer: Int
+  answer = with (chosen = Explicit) in echo 1

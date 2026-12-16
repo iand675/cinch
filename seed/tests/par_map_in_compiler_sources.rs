@@ -52,14 +52,14 @@ fn with_probe(sources: Vec<(String, String)>) -> Vec<(String, String)> {
             }
             // `Cinch.Manifest` is a leaf of the ladder's data flow, so a
             // probe here cannot perturb another module's checking.
-            let src = src.replacen("  import data/bool\n", "  import data/array\n  import data/bool\n", 1);
+            let src = src.replacen(common::cinch_corpus::source("par_map_in_compiler_sources", "with_probe"), common::cinch_corpus::source("par_map_in_compiler_sources", "with_probe_2"), 1);
             let src = src.replacen(
                 "  export manifest-field, manifest-items\n",
                 &format!("{PROBE}\n  export manifest-field, manifest-items, probe\n", PROBE = probe_src()),
                 1,
             );
             assert!(src.contains("probe rows"), "the probe did not land in Cinch.Manifest");
-            assert!(src.contains("import data/array"), "the Data.Array import did not land");
+            assert!(src.contains(common::cinch_corpus::source("par_map_in_compiler_sources", "with_probe_3")), "the Data.Array import did not land");
             (name, src)
         })
         .collect()

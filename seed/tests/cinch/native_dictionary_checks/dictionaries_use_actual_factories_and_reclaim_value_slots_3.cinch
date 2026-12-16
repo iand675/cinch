@@ -1,0 +1,6 @@
+signature Value a
+  value: a
+instance Big: Value Int
+  value = 340282366920938463463374607431768211456
+main: Int
+main = if value == 340282366920938463463374607431768211456 then 107 else 1

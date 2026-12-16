@@ -1,0 +1,2 @@
+answer: List (InRange 1 4 Nat)
+  answer = [2]

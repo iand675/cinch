@@ -14,7 +14,7 @@ fn run_batch(rows: &[String]) {
         ("crypto/constant-time.cinch", include_str!("../prelude/crypto/constant-time.cinch")),
         ("data/bytes/word.cinch", include_str!("../prelude/data/bytes/word.cinch")),
         ("text/hex.cinch", include_str!("../prelude/text/hex.cinch")),
-        ("Main.cinch", &format!("{HELPERS}\n  -- | Every row in this batch.\n  main: Int\n  main = first [{}] 0\n", rows.join(",\n    "), HELPERS = helpers_src())),
+        ("Main.cinch", &common::cinch_corpus::fill(&common::cinch_corpus::source("lib_chacha", "run_batch"), &[("_n_HELPERS", &(helpers_src()).to_string()), ("_p0", &(rows.join(",\n    ")).to_string())])),
     ]);
     assert_eq!(common::run(&dir, "Main.cinch"), 200, "the exit status is the first failing row index in the batch; 200 means every row passed");
     common::cleanup(&dir);
@@ -77,7 +77,7 @@ fn chacha_kernels_compile_for_arm_wasm_and_big_endian_targets() {
         ] {
             std::fs::write(project.join(format!("{name}.cinch")), text).unwrap();
         }
-        std::fs::write(project.join("Main.cinch"), "import crypto/chacha20-poly1305\n-- | Reach the kernels.\nmain: Int\nmain = case xchacha20poly1305-seal (bytes-new 32) (bytes-new 24) (bytes-new 70) (bytes-new 3) of\n  Ok sealed -> (case xchacha20poly1305-open (bytes-new 32) (bytes-new 24) sealed (bytes-new 3) of Ok p -> (if bytes-len p == 70 then 0 else 3); Err e -> 1)\n  Err e -> 2\n").unwrap();
+        std::fs::write(project.join("Main.cinch"), common::cinch_corpus::source("lib_chacha", "chacha_kernels_compile_for_arm_wasm_and_big_endian_targets")).unwrap();
         let ir_path = project.join("program.ll");
         let entry = project.join("Main.cinch");
         let ir = std::thread::Builder::new()

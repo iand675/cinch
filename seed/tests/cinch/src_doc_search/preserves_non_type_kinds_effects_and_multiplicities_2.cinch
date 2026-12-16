@@ -1,0 +1,1 @@
+timeout: forall (r: Region) a. (io: Io r) => Duration -> (Unit -> [Cancel r, IO r] a) %1 -> [Async r, Cancel r, Diverge, IO r] Timeout a

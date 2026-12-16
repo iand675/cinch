@@ -1,0 +1,2 @@
+bad: (limit: Nat) -> Int
+bad limit = let ignored = (0: { out: Nat | out < limit }) in 0

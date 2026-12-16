@@ -227,6 +227,6 @@ fn an_effectful_case_body_is_refused() {
     expect_err(
         "effectful-body",
         common::cinch_corpus::source("lib_test_runner", "an_effectful_case_body_is_refused"),
-        "effect rows do not match",
+        common::cinch_corpus::source("lib_test_runner", "an_effectful_case_body_is_refused_2"),
     );
 }

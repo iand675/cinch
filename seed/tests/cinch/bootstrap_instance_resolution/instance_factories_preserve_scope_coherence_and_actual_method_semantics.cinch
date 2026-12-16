@@ -1,0 +1,7 @@
+export nat-greater, machine-greater, nat-addition
+nat-greater: Nat -> Nat -> Bool
+nat-greater a b = a > b
+machine-greater: I64 -> I64 -> Bool
+machine-greater a b = a > b
+nat-addition: Nat -> Nat -> Nat
+nat-addition a b = a + b

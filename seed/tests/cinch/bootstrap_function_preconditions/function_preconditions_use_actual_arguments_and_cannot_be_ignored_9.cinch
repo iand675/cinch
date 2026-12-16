@@ -1,0 +1,4 @@
+pred: (n > 0) => (n: Nat) -> Nat
+  pred actual = actual - 1
+  bad: Nat -> Nat -> Nat
+  bad n m = if m > 0 then pred n else 0

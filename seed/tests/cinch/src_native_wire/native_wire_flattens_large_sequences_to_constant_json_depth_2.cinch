@@ -1,0 +1,4 @@
+]
+
+  big-case: Int -> Int
+  big-case x = case x of

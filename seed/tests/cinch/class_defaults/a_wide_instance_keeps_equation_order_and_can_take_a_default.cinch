@@ -1,0 +1,2 @@
+  main: Int
+  main = if method9 True == 1 && method9 False == 2 && method8 True == 8 then 0 else 9

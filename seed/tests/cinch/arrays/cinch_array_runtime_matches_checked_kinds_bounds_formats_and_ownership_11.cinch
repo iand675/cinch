@@ -1,0 +1,2 @@
+  main: Int
+  main = case tensorreshape (arrayfromlist (Cons 2 (Cons 3 Nil))) (arrayreplicate 6 (42: Int)) of None -> 1; Some t -> if arraylength (tensorshape t) == 2 && arraylength (tensordata t) == 6 then int-result (tensorget t (arrayfromlist (Cons 1 (Cons 2 Nil)))) else 3

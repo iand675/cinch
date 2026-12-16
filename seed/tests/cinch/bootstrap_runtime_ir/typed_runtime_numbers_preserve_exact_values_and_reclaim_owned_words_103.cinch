@@ -1,0 +1,4 @@
+  apply: (Int -> Int) -> Int -> Int
+  apply f x = f x
+  main: Int
+  main = if apply (\x -> x + 1) 18446744073709551616 == 18446744073709551617 then 199 else 1

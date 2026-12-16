@@ -1,0 +1,5 @@
+  classify: Int -> Int
+  classify 0 = 2
+  classify n = 3
+  main: Int
+  main = if classify 0 == 2 && classify 340282366920938463463374607431768211456 == 3 then 109 else 1

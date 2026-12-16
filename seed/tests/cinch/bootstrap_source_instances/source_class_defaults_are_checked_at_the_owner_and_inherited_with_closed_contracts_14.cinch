@@ -1,0 +1,11 @@
+module defaults
+  signature Value a
+    value: a
+    duplicate: a
+    duplicate = value
+module main
+  import defaults
+  instance ValueInt: Value Int
+    value = 7
+  main: Int
+  main = duplicate

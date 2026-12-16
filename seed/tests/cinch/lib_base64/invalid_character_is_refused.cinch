@@ -1,0 +1,11 @@
+  bad-char-ok: Bool
+  bad-char-ok =
+    err-tag (base64-decode "A!BC") == 1
+    && err-tag (base64-decode "AB!D") == 1
+    && err-tag (base64-decode "AAA ") == 1
+    && err-tag (base64-decode "AA-D") == 1
+    && err-tag (base64-decode "A_BC") == 1
+    && err-tag (base64-decode "AA\nD") == 1
+    && err-tag (base64-decode "Zm9v") == 0
+  main: Int
+  main = if bad-char-ok then 0 else 1

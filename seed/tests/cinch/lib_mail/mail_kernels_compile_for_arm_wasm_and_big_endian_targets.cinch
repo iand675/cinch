@@ -1,0 +1,6 @@
+import text/mail
+-- | Reach the kernels.
+main: Int
+main = case mail-parse-address "\"A long quoted display name\" <a.very.long.local.part@example.com>" of
+  Ok a -> 0
+  Err e -> 1

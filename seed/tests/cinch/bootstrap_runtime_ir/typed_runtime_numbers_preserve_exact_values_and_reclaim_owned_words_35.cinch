@@ -1,0 +1,6 @@
+  identity: forall (f: Type -> Type) a. f a -> f a
+  identity x = x
+  data Wrap a
+    | Wrap: a -> Wrap a
+  main: Int
+  main = case identity (Wrap 1) of Wrap n -> n

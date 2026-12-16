@@ -394,7 +394,7 @@ mod tests {
 
     #[test]
     fn real_tests_replace_main_as_cases_without_changing_source_bodies() {
-        let source = parsed("module Main\n  main: Unit -> Int\n  main () = 1\n  #[test]\n  passing: Unit -> Bool\n  passing () = True\n");
+        let source = parsed(crate::cinch_corpus::source("src_mutation_harness", "real_tests_replace_main_as_cases_without_changing_source_bodies"));
         let harness = prepare(&source, |_, test| {
             assert_eq!(test, "passing");
             Ok(Scheme::mono(Ty::fun(Ty::Unit, Ty::Bool)))
@@ -409,7 +409,7 @@ mod tests {
 
     #[test]
     fn main_is_only_a_fallback_and_test_only_declarations_are_helpers() {
-        let source = parsed("module Main\n  #[test_only]\n  helper: Bool\n  helper = True\n  #[cfg(test)]\n  other: Bool\n  other = True\n  main: Int\n  main = 0\n");
+        let source = parsed(crate::cinch_corpus::source("src_mutation_harness", "main_is_only_a_fallback_and_test_only_declarations_are_helpers"));
         let harness = prepare(&source, |_, test| {
             assert_eq!(test, "main");
             Ok(Scheme::mono(Ty::Int))
@@ -419,7 +419,7 @@ mod tests {
 
     #[test]
     fn preserves_expected_failure_ignore_and_timeout_metadata() {
-        let source = parsed("module Main\n  #[test(ignore, timeout = 23)]\n  #[should_fail(\"needle, with comma\")]\n  expected: Unit -> Bool\n  expected () = False\n");
+        let source = parsed(crate::cinch_corpus::source("src_mutation_harness", "preserves_expected_failure_ignore_and_timeout_metadata"));
         let harness = prepare(&source, |_, _| Ok(Scheme::mono(Ty::fun(Ty::Unit, Ty::Bool)))).unwrap();
         let case = &harness.cases[0];
         assert!(case.ignored);
@@ -428,8 +428,8 @@ mod tests {
         assert_eq!(case.timeout_ms, Some(23));
         assert!(!case.serial);
 
-        for attribute in ["#[serial]", "#[test(serial)]"] {
-            let source = parsed(&format!("module Main\n  #[test]\n  {attribute}\n  serial-case: Unit -> Bool\n  serial-case () = True\n"));
+        for attribute in [crate::cinch_corpus::source("src_mutation_harness", "preserves_expected_failure_ignore_and_timeout_metadata_2"), crate::cinch_corpus::source("src_mutation_harness", "preserves_expected_failure_ignore_and_timeout_metadata_3")] {
+            let source = parsed(&crate::cinch_corpus::fill(&crate::cinch_corpus::source("src_mutation_harness", "preserves_expected_failure_ignore_and_timeout_metadata_4"), &[("_n_attribute", &(attribute).to_string())]));
             let harness = prepare(&source, |_, _| Ok(Scheme::mono(Ty::fun(Ty::Unit, Ty::Bool)))).unwrap();
             assert!(harness.cases[0].serial);
         }
@@ -448,7 +448,7 @@ mod tests {
     fn generated_adapters_are_checked_with_the_original_test_effects() {
         let (prelude, prelude_mods) = prelude_with_effect_test();
         let source = crate::driver::parse_source(
-            "module main\n  import effect/test\n  import data/string\n  import data/result\n  main: Int\n  main = 9\n  #[test]\n  boolean: Unit -> Bool\n  boolean () = True\n  #[test]\n  integer: Int\n  integer = 0\n  #[test]\n  unit: Unit -> Unit\n  unit () = ()\n  #[test]\n  result: Unit -> Result String Int\n  result () = Err \"needle\"\n  #[test]\n  check: Unit -> Check\n  check () = Fail \"label\" \"needle\"\n  #[test]\n  checks: Unit -> List Check\n  checks () = [Pass \"first\", Fail \"second\" \"needle\"]\n  #[test]\n  output: Unit -> [IO r] Bool\n  output () = case ioWrite (string-to-bytes \"hello\") of _ -> True\n",
+            crate::cinch_corpus::source("src_mutation_harness", "generated_adapters_are_checked_with_the_original_test_effects"),
             "<mutation-harness-test>", &prelude.base, &HashMap::new(),
         ).unwrap().modules;
         let harness = prepare(&source, |_, test| {
@@ -525,7 +525,7 @@ mod tests {
 
     #[test]
     fn unsupported_results_are_errors_even_for_ignored_tests() {
-        let source = parsed("module Main\n  #[test]\n  #[ignore]\n  unsupported: Unit -> Nat\n  unsupported () = 0\n");
+        let source = parsed(crate::cinch_corpus::source("src_mutation_harness", "unsupported_results_are_errors_even_for_ignored_tests"));
         let error = prepare(&source, |_, _| Ok(Scheme::mono(Ty::fun(Ty::Unit, Ty::Nat)))).err().unwrap();
         assert!(error.message.contains("must return"));
     }

@@ -19,25 +19,25 @@ fn test_worker() -> std::thread::Builder {
 fn dictionaries_use_actual_factories_and_reclaim_value_slots() {
     test_worker().spawn(|| {
         let cases = [
-            ("selected-dictionary", "signature Choose a\n  choose: a -> Int\nnamed instance First: Choose Int\n  choose x = x + 1\nnamed instance Second: Choose Int\n  choose x = x + 2\nrun: (chosen: Choose Int) => Int -> Int\nrun x = choose x\nmain: Int\nmain = if (with (d = First) in run 18446744073709551616) == 18446744073709551617 && (with (d = Second) in run 18446744073709551616) == 18446744073709551618 then 101 else 1\n", 101),
-            ("dictionary-slot-order", "signature Ops a\n  z-first: a -> a\n  a-last: a -> a\ninstance OpsInt: Ops Int\n  a-last x = x + 2\n  z-first x = x + 1\nmain: Int\nmain = if z-first 18446744073709551616 == 18446744073709551617 && a-last 18446744073709551616 == 18446744073709551618 then 103 else 1\n", 103),
-            ("dictionary-value", "signature Value a\n  value: a\ninstance Big: Value Int\n  value = 340282366920938463463374607431768211456\nmain: Int\nmain = if value == 340282366920938463463374607431768211456 then 107 else 1\n", 107),
-            ("dictionary-object-value", "data Box\n  | Box: Int -> Box\nsignature Value a\n  value: a\ninstance Big: Value Box\n  value = Box 18446744073709551616\nmain: Int\nmain = case (value: Box) of Box x -> if x == 18446744073709551616 then 109 else 1\n", 109),
-            ("dictionary-factory-context", "data Box a\n  | Box: a -> Box a\nsignature Echo a\n  echo: a -> a\ninstance EchoInt: Echo Int\n  echo x = x + 1\ninstance EchoBox a: (element: Echo a) => Echo (Box a)\n  echo xs = case xs of Box x -> Box (echo x)\nmain: Int\nmain = case echo (Box 18446744073709551616) of Box x -> if x == 18446744073709551617 then 113 else 1\n", 113),
-            ("dictionary-self-method", "signature Ops a\n  first: a -> a\n  second: a -> a\ninstance OpsInt: Ops Int\n  first x = second x\n  second x = x + 1\nmain: Int\nmain = if first 18446744073709551616 == 18446744073709551617 then 127 else 1\n", 127),
-            ("dictionary-self-escaping", "signature Ops a\n  first: a -> a\n  second: a -> a -> a\ninstance OpsInt: Ops Int\n  first x = x + 1\n  second x = \\y -> first (x + y)\nmain: Int\nmain = let f = second 18446744073709551616 in if f 2 == 18446744073709551619 && f 3 == 18446744073709551620 then 131 else 1\n", 131),
-            ("dictionary-evidence-capture", "signature Echo a\n  echo: a -> a\ninstance EchoInt: Echo Int\n  echo x = x + 1\nmaker: (e: Echo Int) => Int -> Int -> Int\nmaker x = \\y -> echo (x + y)\nmain: Int\nmain = let f = maker 18446744073709551616 in if f 2 == 18446744073709551619 && f 3 == 18446744073709551620 then 137 else 1\n", 137),
-            ("dictionary-extra-evidence", "signature Echo a\n  echo: a -> a\nsignature Use a\n  use: (extra: Echo Int) => a -> Int\ninstance EchoInt: Echo Int\n  echo x = x + 1\ninstance UseInt: Use Int\n  use x = echo x\nmain: Int\nmain = if use 18446744073709551616 == 18446744073709551617 then 139 else 1\n", 139),
-            ("dictionary-raw-value", "signature Value a\n  value: a\ninstance Flag: Value Bool\n  value = True\nmain: Int\nmain = if value then 149 else 1\n", 149),
-            ("dictionary-shared-evidence", "signature Echo a\n  echo: a -> a\nnamed instance EchoInt: Echo Int\n  echo x = x + 1\nrun: (e: Echo Int) => Int -> Int\nrun x = echo x + echo x\nmain: Int\nmain = with (e = EchoInt) in if run 18446744073709551616 == 36893488147419103234 then 151 else 1\n", 151),
-            ("erased-region-identity", "identity: forall r a. Io r -> a -> a\nidentity token x = x\nmain: Int\nmain = if identity (newIO ()) 18446744073709551616 == 18446744073709551616 then 157 else 1\n", 157),
-            ("io-unit-entry", "main: [IO r] Int\nmain = 163\n", 163),
-            ("io-cancellation", "main: [IO r, Cancel r] Int\nmain = case ioSleep 0 of\n  _ -> if pollCancel () then 1 else 167\n", 167),
-            ("io-evidence-capture", "make: forall r. Nat -> [IO r, Cancel r] Int\nmake n = \\u -> case ioSleep n of _ -> if pollCancel () then 1 else 173\nmain: [IO r, Cancel r] Int\nmain = let f = make 0 in f ()\n", 173),
-            ("io-observable-bytes", "foreign import ccall \"cinch.runtime.bytesNew\" allocate: Nat -> Bytes\nmain: [IO r] Int\nmain = let buffer = allocate 2 in case ioWrite buffer of\n  _ -> case ioWrite buffer of _ -> 179\n", 179),
-            ("generic-value-maps", "data Box a\n  | Box: a -> Box a\nsignature Source a\n  source: a\nsignature Value a\n  value: a\ninstance SourceInt: Source Int\n  source = 340282366920938463463374607431768211456\ninstance SourceBox: Source (Box Int)\n  source = Box 18446744073709551616\ninstance CopyValue a: (input: Source a) => Value a\n  value = source\nintValue: Int\nintValue = value\nboxValue: Box Int\nboxValue = value\nmain: Int\nmain = case boxValue of\n  Box x -> if x == 18446744073709551616 && intValue == 340282366920938463463374607431768211456 then 181 else 1\n", 181),
-            ("generic-self-values", "data Box\n  | Box: Int -> Box\nsignature Source a\n  source: a\nsignature Shared a\n  duplicate: a\n  stored: a\n  observe: Unit -> a\ninstance SourceInt: Source Int\n  source = 340282366920938463463374607431768211456\ninstance SourceBool: Source Bool\n  source = True\ninstance SourceBox: Source Box\n  source = Box 18446744073709551616\ninstance Generic a: (input: Source a) => Shared a\n  duplicate = stored\n  stored = source\n  observe unit = duplicate\nintPair: (Int, Int)\nintPair = with (e = Generic) in (duplicate, observe ())\nboolPair: (Bool, Bool)\nboolPair = with (e = Generic) in (duplicate, stored)\nboxPair: (Box, Box)\nboxPair = with (e = Generic) in (stored, observe ())\nmain: Int\nmain = case (intPair, boolPair, boxPair) of\n  ((x, y), (flag, other), (Box a, Box b)) -> if x == y && flag && other && a == b then 199 else 1\n", 199),
-            ("self-method-own-representations", "signature Poly a\n  clone: forall b. (copy: Copy b) => b -> (b, b)\n  run: a -> (a, a)\ninstance PolyInt: Poly Int\n  clone x = (x, x)\n  run x = clone x\nmain: Int\nmain = case run 340282366920938463463374607431768211456 of (x, y) -> if x == y then 211 else 1\n", 211),
+            ("selected-dictionary", common::cinch_corpus::source("native_dictionary_checks", "dictionaries_use_actual_factories_and_reclaim_value_slots"), 101),
+            ("dictionary-slot-order", common::cinch_corpus::source("native_dictionary_checks", "dictionaries_use_actual_factories_and_reclaim_value_slots_2"), 103),
+            ("dictionary-value", common::cinch_corpus::source("native_dictionary_checks", "dictionaries_use_actual_factories_and_reclaim_value_slots_3"), 107),
+            ("dictionary-object-value", common::cinch_corpus::source("native_dictionary_checks", "dictionaries_use_actual_factories_and_reclaim_value_slots_4"), 109),
+            ("dictionary-factory-context", common::cinch_corpus::source("native_dictionary_checks", "dictionaries_use_actual_factories_and_reclaim_value_slots_5"), 113),
+            ("dictionary-self-method", common::cinch_corpus::source("native_dictionary_checks", "dictionaries_use_actual_factories_and_reclaim_value_slots_6"), 127),
+            ("dictionary-self-escaping", common::cinch_corpus::source("native_dictionary_checks", "dictionaries_use_actual_factories_and_reclaim_value_slots_7"), 131),
+            ("dictionary-evidence-capture", common::cinch_corpus::source("native_dictionary_checks", "dictionaries_use_actual_factories_and_reclaim_value_slots_8"), 137),
+            ("dictionary-extra-evidence", common::cinch_corpus::source("native_dictionary_checks", "dictionaries_use_actual_factories_and_reclaim_value_slots_9"), 139),
+            ("dictionary-raw-value", common::cinch_corpus::source("native_dictionary_checks", "dictionaries_use_actual_factories_and_reclaim_value_slots_10"), 149),
+            ("dictionary-shared-evidence", common::cinch_corpus::source("native_dictionary_checks", "dictionaries_use_actual_factories_and_reclaim_value_slots_11"), 151),
+            ("erased-region-identity", common::cinch_corpus::source("native_dictionary_checks", "dictionaries_use_actual_factories_and_reclaim_value_slots_12"), 157),
+            ("io-unit-entry", common::cinch_corpus::source("native_dictionary_checks", "dictionaries_use_actual_factories_and_reclaim_value_slots_13"), 163),
+            ("io-cancellation", common::cinch_corpus::source("native_dictionary_checks", "dictionaries_use_actual_factories_and_reclaim_value_slots_14"), 167),
+            ("io-evidence-capture", common::cinch_corpus::source("native_dictionary_checks", "dictionaries_use_actual_factories_and_reclaim_value_slots_15"), 173),
+            ("io-observable-bytes", common::cinch_corpus::source("native_dictionary_checks", "dictionaries_use_actual_factories_and_reclaim_value_slots_16"), 179),
+            ("generic-value-maps", common::cinch_corpus::source("native_dictionary_checks", "dictionaries_use_actual_factories_and_reclaim_value_slots_17"), 181),
+            ("generic-self-values", common::cinch_corpus::source("native_dictionary_checks", "dictionaries_use_actual_factories_and_reclaim_value_slots_18"), 199),
+            ("self-method-own-representations", common::cinch_corpus::source("native_dictionary_checks", "dictionaries_use_actual_factories_and_reclaim_value_slots_19"), 211),
         ];
         for (index, (name, source, expected)) in cases.iter().enumerate() {
             let dir = std::env::temp_dir().join(format!("cinch_native_dictionary_{}_{}", std::process::id(), index));
@@ -58,9 +58,9 @@ fn dictionaries_use_actual_factories_and_reclaim_value_slots() {
         }
         let dir = std::env::temp_dir().join(format!("cinch_native_dictionary_scope_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("A.cinch"), "export Echo, echo, Explicit\nsignature Echo a\n  echo: a -> a\nnamed instance Explicit: Echo Int\n  echo x = x + 1\n").unwrap();
+        std::fs::write(dir.join("A.cinch"), common::cinch_corpus::source("native_dictionary_checks", "dictionaries_use_actual_factories_and_reclaim_value_slots_20")).unwrap();
         let input = dir.join("Main.cinch");
-        let scoped = "import A (Echo, echo, Explicit as Selected)\nmain: Int\nmain = with (e = Selected) in if echo 18446744073709551616 == 18446744073709551617 then 191 else 1\n";
+        let scoped = common::cinch_corpus::source("native_dictionary_checks", "dictionaries_use_actual_factories_and_reclaim_value_slots_21");
         std::fs::write(&input, scoped).unwrap();
         let output = dir.join("artifact");
         let profile = TargetProfile { reclaim: true, rc_debug: true, ..TargetProfile::native() };
@@ -73,9 +73,9 @@ fn dictionaries_use_actual_factories_and_reclaim_value_slots() {
             assert!(common::drive_with_profile(Mode::Check, StageMode::Refresh, &dir, "Main.cinch", None, &profile).is_err(), "original instance spelling escaped import rename: {unavailable}");
         }
         let invalid = [
-            "main: Int\nmain = with (fake = 1) in 0\n",
-            "signature Value a\n  value: a\nnamed instance Flag: Value Bool\n  value = True\nmain: Int\nmain = with (e = Flag) in value + 1\n",
-            "signature Value a\n  value: a\nnamed instance Flag: Value Int\n  value = 1\nmain: Int\nmain = value\n",
+            common::cinch_corpus::source("native_dictionary_checks", "dictionaries_use_actual_factories_and_reclaim_value_slots_22"),
+            common::cinch_corpus::source("native_dictionary_checks", "dictionaries_use_actual_factories_and_reclaim_value_slots_23"),
+            common::cinch_corpus::source("native_dictionary_checks", "dictionaries_use_actual_factories_and_reclaim_value_slots_24"),
         ];
         for (index, source) in invalid.iter().enumerate() {
             let dir = std::env::temp_dir().join(format!("cinch_native_dictionary_invalid_{}_{}", std::process::id(), index));
@@ -92,7 +92,7 @@ fn self_values_initialize_once_and_survive_escaping_methods() {
         let dir = std::env::temp_dir().join(format!("cinch_native_dictionary_values_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let source = dir.join("Main.cinch");
-        std::fs::write(&source, "data Box\n  | Box: Int -> Box\nsignature Shared a\n  duplicate: a\n  stored: a\n  observe: Unit -> a\n  escape-value: Unit -> Unit -> a\nnamed instance SharedBox: Shared Box\n  duplicate = stored\n  stored = Box 18446744073709551616\n  observe u = stored\n  escape-value u = \\v -> observe v\npair: (Box, Box, Unit -> Box)\npair = with (chosen = SharedBox) in (duplicate, stored, escape-value ())\nmain: Int\nmain = case pair of\n  (Box x, Box y, f) -> case f () of Box z -> if x == y && y == z then 197 else 1\n").unwrap();
+        std::fs::write(&source, common::cinch_corpus::source("native_dictionary_checks", "self_values_initialize_once_and_survive_escaping_methods")).unwrap();
         let profile = TargetProfile { reclaim: true, rc_debug: true, ..TargetProfile::native() };
         let artifact = dir.join("program");
         common::build_executable_with_profile(&dir, "Main.cinch", &artifact, &profile).expect("build shared strict values");
@@ -146,9 +146,9 @@ fn incremental_sessions_keep_captured_dictionary_values_current() {
     test_worker().spawn(|| {
         let dir = std::env::temp_dir().join(format!("cinch_dictionary_values_incremental_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let library = "data Box\n  | Box: Int -> Box\nsignature Shared a\n  duplicate: a\n  stored: a\n  observe: Unit -> a\n  escape-value: Unit -> Unit -> a\nnamed instance SharedBox: Shared Box\n  duplicate = stored\n  stored = Box 18446744073709551616\n  observe u = stored\n  escape-value u = \\v -> observe v\npair: (Box, Box, Unit -> Box)\npair = with (chosen = SharedBox) in (duplicate, stored, escape-value ())\n";
+        let library = common::cinch_corpus::source("native_dictionary_checks", "incremental_sessions_keep_captured_dictionary_values_current");
         std::fs::write(dir.join("A.cinch"), library).unwrap();
-        std::fs::write(dir.join("Main.cinch"), "import A\nmain: Int\nmain = case pair of\n  (Box x, Box y, f) -> case f () of\n    Box z -> if x == y && y == z then (if x == 18446744073709551616 then 197 else 199) else 1\n").unwrap();
+        std::fs::write(dir.join("Main.cinch"), common::cinch_corpus::source("native_dictionary_checks", "incremental_sessions_keep_captured_dictionary_values_current_2")).unwrap();
         // Session emits IR without linking. Use the public build path to
         // prepare the matching runtime even when this test runs on its own.
         driver_with_profile(Mode::Build, StageMode::Refresh, &dir.join("Main.cinch"), Some(&dir.join("reference")), &TargetProfile::native()).expect("prepare dictionary runtime");

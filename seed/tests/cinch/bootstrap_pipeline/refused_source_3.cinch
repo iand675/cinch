@@ -1,0 +1,4 @@
+identity: Int -> Int
+identity x = x
+main: Int
+main = let f = identity in f 3

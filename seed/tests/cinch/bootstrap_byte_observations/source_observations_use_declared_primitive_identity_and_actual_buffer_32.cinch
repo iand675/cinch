@@ -1,0 +1,4 @@
+pick: Bool -> Bytes -> Bytes -> Bytes
+  pick flag b c = if flag then b else c
+  size: (extent (pick flag b c) > 0) => (flag: Bool) -> (b: Bytes) -> (c: Bytes) -> { out: Nat | out > 0 }
+  size flag b c = extent (pick flag b c)

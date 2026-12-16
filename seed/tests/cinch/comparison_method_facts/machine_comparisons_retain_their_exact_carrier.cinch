@@ -1,0 +1,4 @@
+keep: (n: U8) -> { out: U8 | out == n }
+keep n = if n < 0 then 0 else n
+main: Int
+main = 0

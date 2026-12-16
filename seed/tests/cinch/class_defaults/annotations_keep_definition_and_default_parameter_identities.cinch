@@ -1,0 +1,4 @@
+signature Identity a
+  seed: a -> a
+  identity: a -> a
+  identity x = (x: a)

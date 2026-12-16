@@ -1,0 +1,8 @@
+  data Seq a
+    | End: Seq a
+    | Link: a -> Seq a -> Seq a
+  size: forall a. Seq a -> Int
+  size End = 0
+  size (Link value rest) = 1 + size rest
+  main: Int
+  main = if size (Link (18446744073709551616: Int) (Link 340282366920938463463374607431768211456 End)) == 2 && size (Link True End) == 1 then 191 else 1

@@ -1,0 +1,2 @@
+import A (bounded as one, widen as wide, positive as pos)
+export one, wide, pos

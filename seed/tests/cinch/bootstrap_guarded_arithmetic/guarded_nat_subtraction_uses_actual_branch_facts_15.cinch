@@ -1,0 +1,2 @@
+bad: Nat -> Nat
+  bad n = if n > 0 then 0 else n - 1

@@ -1,0 +1,4 @@
+(<) x y = helper x y
+
+  helper: Nat -> Nat -> Bool
+  helper a b = helper a b

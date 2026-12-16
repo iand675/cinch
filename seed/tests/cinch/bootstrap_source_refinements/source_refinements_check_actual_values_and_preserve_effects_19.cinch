@@ -1,0 +1,5 @@
+#[diverges]
+below: (d: { n: Nat | n > 0 }) -> { out: Nat | out < d }
+  below d = 0
+  bad: Nat
+  bad = below 3

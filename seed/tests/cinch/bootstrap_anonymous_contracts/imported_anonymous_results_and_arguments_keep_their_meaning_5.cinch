@@ -1,0 +1,2 @@
+probe: { r: Nat | r == 9 }
+  probe = identity 9

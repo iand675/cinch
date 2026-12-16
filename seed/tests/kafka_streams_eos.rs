@@ -9,15 +9,15 @@ use serde_json::Value;
 
 const KERNEL: &str = include_str!("../../packages/kafka-client/kafka/streams/kernel.cinch");
 const SPEC: &str = include_str!("../../packages/kafka-client/kafka/streams/spec.cinch");
-const MODEL_MAIN: &str = "import data/int\nimport kafka/streams/spec\nmain: Int\nmain = 0\n";
+fn model_main_src() -> &'static str { common::cinch_corpus::source("kafka_streams_eos", "model_main") }
 
-const STALLED_MAIN: &str = "import data/core\nimport data/int\nimport data/result\nimport data/option\nimport data/string\nimport test-streams-eos\n\n#[diverges]\nmain: forall (r: Region). [Async r, IO r, Mut r, Cancel r, MVar] Int\nmain = case test-owned-default-mode False () of\n    Err why -> let _ = ioWrite (string-to-bytes (string-concat why \"\\n\")) in 1\n    Ok _ ->\n      let _ = ioWrite (string-to-bytes \"[eos-stalled-close-complete]\\n\") in\n      case ioRead 1 of None -> 1; Some _ -> 0\n";
+fn stalled_main_src() -> &'static str { common::cinch_corpus::source("kafka_streams_eos", "stalled_main") }
 
 #[test]
 fn native_eos_source_checks_real_deadline_views_and_default_owner() {
     let dir = common::kafka_broker::project("kafka_eos_sourcecheck", &[
         ("test-streams-eos.cinch", include_str!("../../packages/kafka-client/tests/test-streams-eos.cinch")),
-        ("TestEosStalled.cinch", STALLED_MAIN),
+        ("TestEosStalled.cinch", stalled_main_src()),
     ]).unwrap();
     let result = common::drive_with_profile(Mode::Check, StageMode::Refresh, &dir,
         "TestEosStalled.cinch", None, &TargetProfile::native());
@@ -28,7 +28,7 @@ fn native_eos_source_checks_real_deadline_views_and_default_owner() {
 #[test]
 fn native_eos_runtime_checks_prepared_service_and_same_state_deadline_views() {
     let dir = common::kafka_broker::project("kafka_eos_runtime_sourcecheck", &[
-        ("Main.cinch", "import data/int\nimport kafka\nmain: Int\nmain = 0\n"),
+        ("Main.cinch", common::cinch_corpus::source("kafka_streams_eos", "native_eos_runtime_checks_prepared_service_and_same_state_deadline_views")),
     ]).unwrap();
     let result = common::drive_with_profile(Mode::Check, StageMode::Refresh, &dir,
         "Main.cinch", None, &TargetProfile::native());
@@ -41,7 +41,7 @@ fn native_eos_cancellation_closes_partial_endtxn_before_client_exit_and_restores
     use std::time::Duration;
     let dir = common::kafka_broker::project("kafka_eos_partial_cancel", &[
         ("test-streams-eos.cinch", include_str!("../../packages/kafka-client/tests/test-streams-eos.cinch")),
-        ("TestEosStalled.cinch", STALLED_MAIN),
+        ("TestEosStalled.cinch", stalled_main_src()),
     ]).unwrap();
     let result = (|| -> Result<(), String> {
         let server = common::kafka_broker::build(&dir, "mock-broker.cinch", "mock-broker")?;
@@ -76,7 +76,7 @@ fn native_eos_cancellation_closes_partial_endtxn_before_client_exit_and_restores
 fn native_eos_connected_sources_commit_and_restore_all_source_partitions() {
     let dir = common::kafka_broker::project("kafka_eos_connected", &[
         ("test-streams-eos.cinch", include_str!("../../packages/kafka-client/tests/test-streams-eos.cinch")),
-        ("Connected.cinch", "import data/core\nimport data/int\nimport data/result\nimport data/string\nimport test-streams-eos\n#[diverges]\nmain: forall (r: Region). [Async r, IO r, Mut r, Cancel r, MVar] Int\nmain = case test-connected-source-tasks () of\n    Err why -> let _ = ioWrite (string-to-bytes why) in 1\n    Ok _ -> 0\n"),
+        ("Connected.cinch", common::cinch_corpus::source("kafka_streams_eos", "native_eos_connected_sources_commit_and_restore_all_source_partitions")),
     ]).unwrap();
     let result = (|| -> Result<(), String> {
         let server = common::kafka_broker::build(&dir, "mock-broker.cinch", "mock-broker")?;
@@ -99,7 +99,7 @@ fn native_eos_background_heartbeat_drives_commit_before_actual_rejoin() {
     use std::time::{Duration, Instant};
     let dir = common::kafka_broker::project("kafka_eos_background", &[
         ("test-streams-eos.cinch", include_str!("../../packages/kafka-client/tests/test-streams-eos.cinch")),
-        ("Background.cinch", "import data/core\nimport data/int\nimport data/result\nimport data/string\nimport test-streams-eos\n#[diverges]\nmain: forall (r: Region). [Async r, IO r, Mut r, Cancel r, MVar] Int\nmain = case test-background-rejoin () of\n    Err why -> let _ = ioWrite (string-to-bytes why) in 1\n    Ok _ -> 0\n"),
+        ("Background.cinch", common::cinch_corpus::source("kafka_streams_eos", "native_eos_background_heartbeat_drives_commit_before_actual_rejoin")),
     ]).unwrap();
     let result = (|| -> Result<(), String> {
         let server = common::kafka_broker::build(&dir, "mock-broker.cinch", "mock-broker")?;
@@ -198,7 +198,7 @@ fn model_project(label: &str, kernel: &str) -> std::path::PathBuf {
     common::project(label, &[
         ("kafka/streams/kernel.cinch", kernel),
         ("kafka/streams/spec.cinch", SPEC),
-        ("Main.cinch", MODEL_MAIN),
+        ("Main.cinch", model_main_src()),
     ])
 }
 
@@ -286,7 +286,7 @@ fn task_assignment_model_is_exhaustive_and_sensitive_to_actual_claim_projection(
         // The formal spec is a package module the runtime fixture leaves out,
         // so it goes back in at its package path next to the assignor it checks.
         let dir = common::kafka_broker::project(label, &[
-            ("Main.cinch", "import data/int\nimport kafka/streams/assignor-spec\nmain: Int\nmain = 0\n"),
+            ("Main.cinch", common::cinch_corpus::source("kafka_streams_eos", "task_assignment_model_is_exhaustive_and_sensitive_to_actual_claim_projection")),
         ]).unwrap();
         std::fs::write(dir.join("kafka/streams/assignor-spec.cinch"),
             include_str!("../../packages/kafka-client/kafka/streams/assignor-spec.cinch")).unwrap();
@@ -318,7 +318,7 @@ fn task_assignment_model_is_exhaustive_and_sensitive_to_actual_claim_projection(
 #[test]
 fn native_eos_protocol_timeout_fencing_and_unknown_member_responses_are_not_eof() {
     use std::time::{Duration, Instant};
-    let source = "import data/core\nimport data/int\nimport data/result\nimport data/string\nimport test-streams-eos\n\nfailed: forall (r: Region). String -> [IO r] Int\nfailed why = let _ = ioWrite (string-to-bytes (string-concat why \"\\n\")) in 1\n\n#[diverges]\nmain: forall (r: Region). [Async r, IO r, Mut r, Cancel r, MVar] Int\nmain = case test-unknown-member-rejoin () of\n    Err why -> failed why\n    Ok _ ->\n      let _ = ioWrite (string-to-bytes \"[eos-protocol] unknown-member\\n\") in\n      case test-failure-stage \"eos-protocol-timeout\" 0 0 of\n        Err why -> failed why\n        Ok _ ->\n          let _ = ioWrite (string-to-bytes \"[eos-protocol] timeout7\\n\") in\n          case test-fencing () of\n            Err why -> failed why\n            Ok _ -> let _ = ioWrite (string-to-bytes \"[eos-protocol] fenced90\\n\") in 0\n";
+    let source = common::cinch_corpus::source("kafka_streams_eos", "native_eos_protocol_timeout_fencing_and_unknown_member_responses_are_not_eof");
     let dir = common::kafka_broker::project("kafka_eos_protocol_faults", &[
         ("test-streams-eos.cinch", include_str!("../../packages/kafka-client/tests/test-streams-eos.cinch")),
         ("ProtocolFaults.cinch", source),

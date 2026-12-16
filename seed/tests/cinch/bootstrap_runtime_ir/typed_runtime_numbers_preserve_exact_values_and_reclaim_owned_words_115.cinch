@@ -1,0 +1,11 @@
+  data Seq a
+    | End: Seq a
+    | Link: a -> Seq a -> Seq a
+  mapSeq: forall a b. (a -> b) -> Seq a -> Seq b
+  mapSeq f End = End
+  mapSeq f (Link x rest) = Link (f x) (mapSeq f rest)
+  total: Seq Int -> Int
+  total End = 0
+  total (Link x rest) = x + total rest
+  main: Int
+  main = if total (mapSeq (\x -> x + 18446744073709551616) (Link (2: Int) (Link 3 End))) == 36893488147419103237 then 221 else 1

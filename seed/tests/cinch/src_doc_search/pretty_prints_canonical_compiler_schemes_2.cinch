@@ -1,0 +1,1 @@
+either: forall e a b. (e -> b) -> (a -> b) -> Result e a -> b

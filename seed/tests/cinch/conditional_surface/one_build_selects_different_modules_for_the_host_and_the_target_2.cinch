@@ -1,0 +1,8 @@
+import frame/host
+import frame/cross
+
+when os {{_n_os}} main: Int
+when os {{_n_os}} main = frame-name
+
+when os {{_n_other}} main: Int
+when os {{_n_other}} main = frame-name

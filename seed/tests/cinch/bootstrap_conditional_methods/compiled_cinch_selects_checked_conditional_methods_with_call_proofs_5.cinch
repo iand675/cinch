@@ -1,0 +1,2 @@
+generic: (sub: Sub Nat) => Nat -> Nat
+  generic n = n - 1

@@ -1,0 +1,6 @@
+-- header comment
+
+-- inline comment
+main: Int
+main = 42
+

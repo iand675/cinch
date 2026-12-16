@@ -1,0 +1,4 @@
+positive: Nat -> Bool
+  positive n = True
+  bad: Nat -> Nat
+  bad n = if positive n then n - 1 else 0

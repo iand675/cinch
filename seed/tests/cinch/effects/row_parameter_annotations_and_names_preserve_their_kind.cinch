@@ -1,0 +1,4 @@
+callback: {{_n_scheme}}
+callback f = f
+main: Int
+main = 0

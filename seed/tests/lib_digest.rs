@@ -17,7 +17,7 @@ fn helpers_src() -> &'static str {
 /// The `Main` module: the standard imports around the shared helpers and the test body.
 fn main_module(body: &str) -> String {
     let mut src = String::from(
-        "\nimport text/digest\nimport data/bool\nimport data/bytes\nimport data/char\nimport data/list\nimport data/machine\nimport data/nat\nimport data/string\n",
+        common::cinch_corpus::source("lib_digest", "main_module"),
     );
     src.push_str(helpers_src());
     src.push('\n');
@@ -56,20 +56,6 @@ fn expect_ok(name: &str, body: &str) {
 fn digest_vectors_shapes_and_hmac() {
     expect_ok(
         "vectors",
-        "  main: Int\n\
-         \x20 main =\n\
-         \x20   let abc = string-to-bytes \"abc\" in\n\
-         \x20   let empty = string-to-bytes \"\" in\n\
-         \x20   let c1 = if digest-hex DigestSha256 abc == \"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\" then 0 else 1 in\n\
-         \x20   let c2 = if digest-hex DigestSha512 abc == \"ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f\" then 0 else 2 in\n\
-         \x20   let c3 = if digest-hex DigestSha1 abc == \"a9993e364706816aba3e25717850c26c9cd0d89d\" then 0 else 4 in\n\
-         \x20   let c4 = if digest-hex DigestMd5 abc == \"900150983cd24fb0d6963f7d28e17f72\" then 0 else 8 in\n\
-         \x20   let c5 = if (digest-hex DigestSha256 empty == \"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\") && (digest-hex DigestSha512 empty == \"cf83e1357eefb8bdf1542850d66d8007d620e4050b5715dc83f4a921d36ce9ce47d0d13c5d85f2b0ff8318d2877eec2f63b931bd47417a81a538327af927da3e\") then 0 else 16 in\n\
-         \x20   let h = digest-hex DigestSha512 abc in\n\
-         \x20   let c6 = if (wrapping-i64-to-u64 (string-byte-length-i64 h) == wrapping-mul-u64 2 (digest-length DigestSha512)) && hex-ok h && (digest-name DigestSha512 == \"sha512\") then 0 else 32 in\n\
-         \x20   let c7 = if (not (bytes-equal (digest-bytes DigestSha256 abc) (digest-bytes DigestSha1 abc))) && bytes-equal (digest-string DigestMd5 \"abc\") (digest-bytes DigestMd5 abc) then 0 else 64 in\n\
-         \x20   let c8 = if hmac-sha256-hex (string-to-bytes \"Jefe\") (string-to-bytes \"what do ya want for nothing?\") == \"5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843\" then 0 else 128 in\n\
-         \x20   c1 + c2 + c3 + c4 + c5 + c6 + c7 + c8\n\
-         ",
+        common::cinch_corpus::source("lib_digest", "digest_vectors_shapes_and_hmac"),
     );
 }

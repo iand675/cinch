@@ -1,0 +1,2 @@
+main: Int
+main = if True && (int-div 4 2 == 2) then (if False || (int-div 6 3 == 2) then 0 else 1) else 2

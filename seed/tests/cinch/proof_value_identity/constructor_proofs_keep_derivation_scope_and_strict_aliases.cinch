@@ -1,0 +1,2 @@
+bad: Int -> Option (NonZero Int)
+  bad n = case decide (NonZero n) of Yes w -> let n = (0: Int) in Some (NonZero n w); No other -> None

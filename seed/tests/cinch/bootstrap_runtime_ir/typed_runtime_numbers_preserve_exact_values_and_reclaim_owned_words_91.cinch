@@ -1,0 +1,6 @@
+  keep: (n: Nat) -> { out: Nat | out == n }
+  keep n = n
+  computed: Nat -> Nat -> Nat -> Nat
+  computed a b c = a + b + c
+  main: Int
+  main = if keep (computed 18446744073709551616 50 60) == 18446744073709551726 then 149 else 1

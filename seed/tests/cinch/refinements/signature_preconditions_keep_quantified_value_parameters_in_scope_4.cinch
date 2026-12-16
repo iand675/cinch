@@ -1,0 +1,2 @@
+probe: forall (limit: Nat). (x <= limit) => (x: Nat) -> { out: Nat | out <= limit }
+  probe x = x

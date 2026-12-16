@@ -1,0 +1,4 @@
+probe: forall {q0} {q1}. Scope q0 q1 -> Scope q0 q1
+probe x = x
+main: Int
+main = 0

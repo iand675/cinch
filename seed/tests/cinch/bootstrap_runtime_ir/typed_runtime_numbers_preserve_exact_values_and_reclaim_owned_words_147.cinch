@@ -1,0 +1,14 @@
+  data Box a
+    | Box: a -> Box a
+  signature LocalEcho a
+    echo-local: a -> a
+  instance IntEcho: LocalEcho Int
+    echo-local x = x + 1
+  signature LocalPoly a
+    capture: forall b. a -> b -> Unit -> b
+    run: a -> Int -> Int
+  instance PolyBox a: (element: LocalEcho a) => LocalPoly (Box a)
+    capture box value = \unit -> case box of Box x -> case echo-local x of _ -> value
+    run box n = let f = capture box n in f ()
+  main: Int
+  main = if run (Box 18446744073709551616) 340282366920938463463374607431768211456 == 340282366920938463463374607431768211456 then 219 else 1

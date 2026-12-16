@@ -1,0 +1,5 @@
+import A
+forward: Nat -> Nat
+forward n = width n
+main: Int
+main = 0

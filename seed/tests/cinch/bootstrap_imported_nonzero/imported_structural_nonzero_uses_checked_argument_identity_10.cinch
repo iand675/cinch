@@ -1,0 +1,2 @@
+bad: Int -> Int
+  bad n = need-int n

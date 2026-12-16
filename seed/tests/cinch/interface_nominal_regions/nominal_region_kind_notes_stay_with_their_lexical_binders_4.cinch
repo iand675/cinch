@@ -1,0 +1,5 @@
+-- | An inner binder may not shadow an enclosing telescope.
+-- | Retain a defining Region slot for the refusal.
+data Carrier (r: Region) a
+-- | Refuse the existing nested-shadow boundary.
+{{_n_body}}

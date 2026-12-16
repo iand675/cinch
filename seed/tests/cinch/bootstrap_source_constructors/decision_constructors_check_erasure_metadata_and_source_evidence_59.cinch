@@ -1,0 +1,4 @@
+data Exists
+    | Pack: forall a. a -> Exists
+  make: Int -> Exists
+  make x = Pack x

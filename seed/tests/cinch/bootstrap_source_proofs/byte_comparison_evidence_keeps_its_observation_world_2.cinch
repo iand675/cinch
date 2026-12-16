@@ -1,0 +1,3 @@
+{{_n_prefix}}  {{_n_body}}
+  main: Int
+  main = 0

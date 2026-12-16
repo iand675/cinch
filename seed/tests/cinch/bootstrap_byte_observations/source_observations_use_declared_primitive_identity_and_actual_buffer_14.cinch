@@ -1,0 +1,7 @@
+data OptionalBuffer
+    | Full: Bytes -> OptionalBuffer
+    | Empty: OptionalBuffer
+  pick: OptionalBuffer -> Bytes
+  pick object = case object of Full buf -> buf
+  size: (extent (pick object) > 0) => (object: OptionalBuffer) -> Nat
+  size object = 0

@@ -33,8 +33,8 @@ fn source_instances_build_checked_dictionaries_from_defining_class_interfaces() 
     use cinch::interface::Iface;
     let producer = common::project("source_instance_classes", &[
         ("A.cinch", common::cinch_corpus::source("bootstrap_source_instances", "source_instances_build_checked_dictionaries_from_defining_class_interfaces")),
-        ("Facade.cinch", "import A (Echo, echo, PairOps as Pair, z-first, a-last, Mapper, make-one, Tick, tick, Value, value)\nexport Echo, echo, Pair, z-first, a-last, Mapper, make-one, Tick, tick, Value, value\n"),
-        ("Main.cinch", "import Facade\nmain: Int\nmain = 0\n"),
+        ("Facade.cinch", common::cinch_corpus::source("bootstrap_source_instances", "source_instances_build_checked_dictionaries_from_defining_class_interfaces_27")),
+        ("Main.cinch", common::cinch_corpus::source("bootstrap_source_instances", "source_instances_build_checked_dictionaries_from_defining_class_interfaces_2")),
     ]);
     common::check_library_fixture_native(&producer, "Main.cinch").expect("produce actual defining class contracts");
     let dir = common::project("source_instance_consumer", &[
@@ -59,40 +59,40 @@ fn source_instances_build_checked_dictionaries_from_defining_class_interfaces() 
     rows.sort(); std::fs::write(dir.join("interfaces.json"), format!("{{\"schema\":1,\"interfaces\":[{}]}}", rows.join(","))).unwrap();
     let exe = common::build(&dir, "Main.cinch", "source-instances").expect("build actual Cinch source dictionary elaborator");
     for (name, body, wanted) in [
-        ("imported class without source instance", "probe: (given: Echo Int) => Int -> Int\n  probe x = echo x", 0),
-        ("renamed imported class with method context", "probe: (pair: Pair Int, extra: Echo Bool) => Bool -> Int -> Int\n  probe b x = a-last b (z-first x)", 0),
-        ("inferred higher kind imported class", "probe: forall f. (given: Mapper f) => Int -> f Int\n  probe x = make-one x", 0),
-        ("inferred constructor only from dictionary", "probe: forall f. (given: Mapper f) => Int -> Int\n  probe x = x", 0),
-        ("inferred binary constructor", "signature PairCtor (f: Type -> Type -> Type)\n    pair: forall a b. a -> b -> f a b\n  probe: forall f. (given: PairCtor f) => Int -> Bool -> f Int Bool\n  probe x y = pair x y", 0),
-        ("explicit proper kind is authoritative", "probe: forall (f: Type). (given: Mapper f) => Int -> f Int\n  probe x = make-one x", 4),
-        ("inconsistent inferred constructor arity", "probe: forall f. f Int -> f Int Bool -> f Int\n  probe x y = x", 4),
-        ("dictionary kind contradicts application", "probe: forall f. (given: Mapper f) => f Int Bool -> f Int Bool\n  probe x = x", 4),
-        ("higher kind imported class without instance", "probe: forall (f: Type -> Type). (given: Mapper f) => Int -> f Int\n  probe x = make-one x", 0),
-        ("monomorphic dictionary and method call", "instance EchoInt: Echo Int\n    echo x = x\n  answer: Int\n  answer = echo 1", 0),
-        ("nested preconditions retain an instance", "instance EchoInt: Echo Int\n    echo x = x\n  keep: (True) => Int -> Int\n  keep n = n\n  answer: Int\n  answer = keep (keep (echo (keep (keep 42))))", 0),
-        ("nested preconditions reject a missing instance", "keep: (True) => Int -> Int\n  keep n = n\n  answer: Int\n  answer = keep (keep (echo (keep (keep 42))))", 4),
-        ("machine carrier specialization", "instance EchoI64: Echo I64\n    echo x = x\n  answer: I64\n  answer = echo (-1: I64)", 0),
-        ("plain instance explicit value", "named instance Explicit: Echo Int\n    echo x = x\n  answer: Int\n  answer = with (chosen = Explicit) in echo 1", 0),
-        ("ordinary value cannot supply a dictionary", "instance EchoInt: Echo Int\n    echo x = x\n  answer: Int\n  answer = with (chosen = 1) in echo 1", 4),
-        ("plain instance excluded from search", "named instance Explicit: Echo Int\n    echo x = x\n  answer: Int\n  answer = echo 1", 4),
+        ("imported class without source instance", common::cinch_corpus::source("bootstrap_source_instances", "source_instances_build_checked_dictionaries_from_defining_class_interfaces_3"), 0),
+        ("renamed imported class with method context", common::cinch_corpus::source("bootstrap_source_instances", "source_instances_build_checked_dictionaries_from_defining_class_interfaces_28"), 0),
+        ("inferred higher kind imported class", common::cinch_corpus::source("bootstrap_source_instances", "source_instances_build_checked_dictionaries_from_defining_class_interfaces_4"), 0),
+        ("inferred constructor only from dictionary", common::cinch_corpus::source("bootstrap_source_instances", "source_instances_build_checked_dictionaries_from_defining_class_interfaces_5"), 0),
+        ("inferred binary constructor", common::cinch_corpus::source("bootstrap_source_instances", "source_instances_build_checked_dictionaries_from_defining_class_interfaces_6"), 0),
+        ("explicit proper kind is authoritative", common::cinch_corpus::source("bootstrap_source_instances", "source_instances_build_checked_dictionaries_from_defining_class_interfaces_7"), 4),
+        ("inconsistent inferred constructor arity", common::cinch_corpus::source("bootstrap_source_instances", "source_instances_build_checked_dictionaries_from_defining_class_interfaces_8"), 4),
+        ("dictionary kind contradicts application", common::cinch_corpus::source("bootstrap_source_instances", "source_instances_build_checked_dictionaries_from_defining_class_interfaces_9"), 4),
+        ("higher kind imported class without instance", common::cinch_corpus::source("bootstrap_source_instances", "source_instances_build_checked_dictionaries_from_defining_class_interfaces_10"), 0),
+        ("monomorphic dictionary and method call", common::cinch_corpus::source("bootstrap_source_instances", "source_instances_build_checked_dictionaries_from_defining_class_interfaces_11"), 0),
+        ("nested preconditions retain an instance", common::cinch_corpus::source("bootstrap_source_instances", "source_instances_build_checked_dictionaries_from_defining_class_interfaces_12"), 0),
+        ("nested preconditions reject a missing instance", common::cinch_corpus::source("bootstrap_source_instances", "source_instances_build_checked_dictionaries_from_defining_class_interfaces_13"), 4),
+        ("machine carrier specialization", common::cinch_corpus::source("bootstrap_source_instances", "source_instances_build_checked_dictionaries_from_defining_class_interfaces_14"), 0),
+        ("plain instance explicit value", common::cinch_corpus::source("bootstrap_source_instances", "source_instances_build_checked_dictionaries_from_defining_class_interfaces_15"), 0),
+        ("ordinary value cannot supply a dictionary", common::cinch_corpus::source("bootstrap_source_instances", "source_instances_build_checked_dictionaries_from_defining_class_interfaces_16"), 4),
+        ("plain instance excluded from search", common::cinch_corpus::source("bootstrap_source_instances", "source_instances_build_checked_dictionaries_from_defining_class_interfaces_17"), 4),
         ("slots follow declaration order", "instance PairInt: Pair Int where\\n    a-last ignored x = x\\n    z-first x = x", 0),
-        ("method local quantifier and context", "instance PairInt: Pair Int\n    z-first x = x\n    a-last ignored x = x\n  use: (given: Echo Bool) => Bool -> Int\n  use b = a-last b 1", 0),
-        ("method annotation alpha rename", "instance PairInt: Pair Int\n    z-first x = x\n    a-last: forall t. (extra: Echo t) => t -> Int -> Int\n    a-last ignored x = x", 0),
-        ("higher kind class parameter", "instance ListMaker: Mapper List\n    make-one x = Cons x Nil\n  answer: List Int\n  answer = make-one 1", 0),
+        ("method local quantifier and context", common::cinch_corpus::source("bootstrap_source_instances", "source_instances_build_checked_dictionaries_from_defining_class_interfaces_18"), 0),
+        ("method annotation alpha rename", common::cinch_corpus::source("bootstrap_source_instances", "source_instances_build_checked_dictionaries_from_defining_class_interfaces_19"), 0),
+        ("higher kind class parameter", common::cinch_corpus::source("bootstrap_source_instances", "source_instances_build_checked_dictionaries_from_defining_class_interfaces_20"), 0),
         ("factory context captured by field", "instance EchoList a: (element: Echo a) => Echo (List a)\n    echo xs = case xs of\n      Nil -> Nil\n      Cons x rest -> Cons (echo x) rest", 0),
-        ("generic factory selected with context", "instance EchoInt: Echo Int\n    echo x = x\n  instance EchoList a: (element: Echo a) => Echo (List a)\n    echo xs = xs\n  answer: List Int\n  answer = echo (Cons 1 Nil)", 0),
-        ("dependent method argument", "instance TickInt: Tick Int\n    tick n x = x\n  answer: Int\n  answer = tick 1 7", 0),
-        ("value method", "instance ValueInt: Value Int\n    value = 7\n  answer: Int\n  answer = value", 0),
+        ("generic factory selected with context", common::cinch_corpus::source("bootstrap_source_instances", "source_instances_build_checked_dictionaries_from_defining_class_interfaces_21"), 0),
+        ("dependent method argument", common::cinch_corpus::source("bootstrap_source_instances", "source_instances_build_checked_dictionaries_from_defining_class_interfaces_22"), 0),
+        ("value method", common::cinch_corpus::source("bootstrap_source_instances", "source_instances_build_checked_dictionaries_from_defining_class_interfaces_23"), 0),
         ("missing method", "instance PairInt: Pair Int where\\n    z-first x = x", 4),
         ("extra method", "instance EchoInt: Echo Int where\\n    echo x = x\\n    extra x = x", 4),
         ("wrong method body", "instance EchoInt: Echo Int where\\n    echo x = True", 4),
         ("wrong generic method body", "instance EchoList a: Echo (List a) where\\n    echo xs = Cons True Nil", 4),
-        ("wrong annotation", "instance EchoInt: Echo Int\n    echo: Bool -> Bool\n    echo x = x", 4),
+        ("wrong annotation", common::cinch_corpus::source("bootstrap_source_instances", "source_instances_build_checked_dictionaries_from_defining_class_interfaces_24"), 4),
         ("overlapping implicit instances", "instance First: Echo Int where\\n    echo x = x\\n  implicit instance Second: Echo Int where\\n    echo x = x", 4),
         ("nonclass target", "instance Bad: Int where\\n    echo x = x", 4),
         ("dictionary cannot also be defined", "instance EchoInt: Echo Int where\\n    echo x = x\\n  EchoInt = 0", 4),
     ] {
-        let source = format!("import Facade\nimport data/core (List, Cons, Nil)\n{body}\nmain: Int\nmain = 0\n");
+        let source = common::cinch_corpus::fill(&common::cinch_corpus::source("bootstrap_source_instances", "source_instances_build_checked_dictionaries_from_defining_class_interfaces_25"), &[("_n_body", &(body).to_string())]);
         std::fs::write(dir.join("source.cinch"), &source).unwrap();
         let result = std::process::Command::new(&exe).current_dir(&dir).output().unwrap();
         let report = common::read_output(&dir, "source-instance-report.txt");
@@ -102,7 +102,7 @@ fn source_instances_build_checked_dictionaries_from_defining_class_interfaces() 
         }
         println!("source dictionary case passed: {name}");
     }
-    let actual_json = "module text/json\n  import text/codec (JsonCodec)\n  import data/json (Json)\n  import data/result (Ok)\n  instance JsonCodec_Json: JsonCodec Json\n    encode-json j = j\n    decode-json j = Ok j\nmodule main\n  main: Int\n  main = 0\n";
+    let actual_json = common::cinch_corpus::source("bootstrap_source_instances", "source_instances_build_checked_dictionaries_from_defining_class_interfaces_26");
     std::fs::write(dir.join("source.cinch"), actual_json).unwrap();
     let result = std::process::Command::new(&exe).current_dir(&dir).output().unwrap();
     assert_eq!(result.status.code(), Some(0), "actual Text.Json source instance; project {}\n{}\n{}", dir.display(), common::read_output(&dir, "source-instance-report.txt"), String::from_utf8_lossy(&result.stderr));
@@ -123,16 +123,16 @@ fn source_class_defaults_are_checked_at_the_owner_and_inherited_with_closed_cont
     ]);
     std::fs::write(dir.join("interfaces.json"), "{\"schema\":1,\"interfaces\":[]}").unwrap();
     let exe = common::build(&dir, "Main.cinch", "class-default-checker").expect("build actual Cinch class-default checker/writer");
-    let owner = "export Describe, size, twice\nhelper: Int -> Int\nhelper n = n + n\nsignature Describe a\n  size: a -> Int\n  twice: a -> Int\n  twice x = helper (size x)\n";
-    let inherited = "import defaults\ninstance DescribeInt: Describe Int\n  size x = x\nanswer: Int\nanswer = twice 21\nmain: Int\nmain = 0\n";
+    let owner = common::cinch_corpus::source("bootstrap_source_instances", "source_class_defaults_are_checked_at_the_owner_and_inherited_with_closed_contracts_6");
+    let inherited = common::cinch_corpus::source("bootstrap_source_instances", "source_class_defaults_are_checked_at_the_owner_and_inherited_with_closed_contracts_7");
     let overridden = inherited.replace("    size x = x\n", "    size x = x\n    twice x = 7\n");
-    let unused = "import defaults\nmain: Int\nmain = 0\n";
+    let unused = common::cinch_corpus::source("bootstrap_source_instances", "source_class_defaults_are_checked_at_the_owner_and_inherited_with_closed_contracts_8");
     let mut default_id = None;
     for (name, source, wanted) in [
         ("inherited default", format!("{owner}{inherited}"), 0),
         ("explicit override", format!("{owner}{overridden}"), 0),
         ("unused valid default", format!("{owner}{unused}"), 0),
-        ("owner private helper wins over caller helper", format!("{owner}{}", inherited.replace("  answer:", "  helper: Bool -> Bool\n  helper x = x\n  answer:")), 0),
+        ("owner private helper wins over caller helper", format!("{owner}{}", inherited.replace("  answer:", common::cinch_corpus::source("bootstrap_source_instances", "source_class_defaults_are_checked_at_the_owner_and_inherited_with_closed_contracts_9"))), 0),
         ("changed default", format!("{}{inherited}", owner.replace("helper (size x)", "helper (size x) + 0")), 0),
         ("comment and span changes preserve default", format!("\n-- shifted source\n{}{inherited}", owner.replace("    twice x =", "    -- default implementation\n    twice x =")), 0),
         ("unused bad default", format!("{}{unused}", owner.replace("helper (size x)", "helper x")), 4),
@@ -141,10 +141,10 @@ fn source_class_defaults_are_checked_at_the_owner_and_inherited_with_closed_cont
         ("missing nondefault method", format!("{owner}{}", inherited.replace("    size x = x\n", "    twice x = 7\n")), 4),
         ("bad override", format!("{owner}{}", overridden.replace("    twice x = 7", "    twice x = True")), 4),
         ("default helper stays private", format!("{owner}{}", inherited.replace("  answer = twice 21", "  answer = helper 21")), 4),
-        ("class parameter annotation in inherited default", "module defaults\n  signature Identity a\n    seed: a -> a\n    identity: a -> a\n    identity x = (x: a)\nmodule main\n  import defaults\n  instance IdentityInt: Identity Int\n    seed x = x\n  main: Int\n  main = identity 42\n".into(), 0),
-        ("method local parameter annotation in inherited default", "module defaults\n  signature Pick a\n    seed: a -> a\n    pick: forall b. b -> a -> b\n    pick x ignored = (x: b)\nmodule main\n  import defaults\n  instance PickInt: Pick Int\n    seed x = x\n  main: Int\n  main = pick 42 0\n".into(), 0),
-        ("term and type names stay separate in inherited annotations", "module defaults\n  signature Identity a\n    seed: a -> a\n    identity: a -> a\n    identity a = (a: a)\nmodule main\n  import defaults\n  instance IdentityInt: Identity Int\n    seed x = x\n  main: Int\n  main = identity 42\n".into(), 0),
-        ("nullary default field", "module defaults\n  signature Value a\n    value: a\n    duplicate: a\n    duplicate = value\nmodule main\n  import defaults\n  instance ValueInt: Value Int\n    value = 7\n  main: Int\n  main = duplicate\n".into(), 0),
+        (common::cinch_corpus::source("bootstrap_source_instances", "source_class_defaults_are_checked_at_the_owner_and_inherited_with_closed_contracts_10"), common::cinch_corpus::source("bootstrap_source_instances", "source_class_defaults_are_checked_at_the_owner_and_inherited_with_closed_contracts_11").into(), 0),
+        ("method local parameter annotation in inherited default", common::cinch_corpus::source("bootstrap_source_instances", "source_class_defaults_are_checked_at_the_owner_and_inherited_with_closed_contracts_12").into(), 0),
+        ("term and type names stay separate in inherited annotations", common::cinch_corpus::source("bootstrap_source_instances", "source_class_defaults_are_checked_at_the_owner_and_inherited_with_closed_contracts_13").into(), 0),
+        ("nullary default field", common::cinch_corpus::source("bootstrap_source_instances", "source_class_defaults_are_checked_at_the_owner_and_inherited_with_closed_contracts_14").into(), 0),
     ] {
         let native = cinch::driver::check_sources_ifaces(&source, "class-default-oracle.cinch");
         assert_eq!(native.is_ok(), wanted == 0, "Native oracle {name}: {native:?}\n{source}");
@@ -180,8 +180,8 @@ fn source_class_defaults_are_checked_at_the_owner_and_inherited_with_closed_cont
         println!("source class default case passed: {name}");
     }
 
-    let producer = "export Restore, seed, restored\nsignature Restore a\n  seed: a -> a\n  restored: a -> a\n  restored x = seed x\n";
-    let consumer = "import Restore (Restore, restored)\ninstance RestoreInt: Restore Int\n  seed x = x\nmain: Int\nmain = restored 42\n";
+    let producer = common::cinch_corpus::source("bootstrap_source_instances", "source_class_defaults_are_checked_at_the_owner_and_inherited_with_closed_contracts_16");
+    let consumer = common::cinch_corpus::source("bootstrap_source_instances", "source_class_defaults_are_checked_at_the_owner_and_inherited_with_closed_contracts_17");
     let run = |source: &str| {
         std::fs::write(dir.join("source.cinch"), source).unwrap();
         std::process::Command::new(&exe).current_dir(&dir).output().unwrap()
@@ -208,7 +208,7 @@ fn source_class_defaults_are_checked_at_the_owner_and_inherited_with_closed_cont
     write_manifest(&[&restore]);
     assert_eq!(run(consumer).status.code(), Some(0), "inherit from the interface alone: {}", common::read_output(&dir, "class-default-report.txt"));
 
-    let native_source = format!("{producer}\n  import Restore\n  main: Int\n  main = 0\n");
+    let native_source = common::cinch_corpus::fill(&common::cinch_corpus::source("bootstrap_source_instances", "source_class_defaults_are_checked_at_the_owner_and_inherited_with_closed_contracts_18"), &[("_n_producer", &(producer).to_string())]);
     let native = cinch::driver::check_sources_ifaces(&native_source, "native-default-owner.cinch").unwrap().1;
     cinch::interface::verify_chain(&native).expect("Native owner and prelude dependency chain");
     let native_restore = native.iter().find(|iface| iface.module == "Restore").unwrap();
@@ -239,14 +239,14 @@ fn source_class_defaults_are_checked_at_the_owner_and_inherited_with_closed_cont
     std::fs::write(&interface, fingerprint_only).unwrap();
     assert_eq!(run(consumer).status.code(), Some(90), "the Cinch loader must reject the same malformed contract");
 
-    let packet_owner = "module Packets\n  data Packet a\n    | Wrap: a -> Packet a\nmodule PacketOps\n  import Packets\n  signature Collect a\n    collect: a -> a\n    unpacked: Packet a -> a\n    unpacked (Wrap x) = collect x\n";
+    let packet_owner = common::cinch_corpus::source("bootstrap_source_instances", "source_class_defaults_are_checked_at_the_owner_and_inherited_with_closed_contracts_19");
     write_manifest(&[]);
     assert_eq!(run(packet_owner).status.code(), Some(0), "produce the default and nominal contracts: {}", common::read_output(&dir, "class-default-report.txt"));
     let dependencies: Vec<_> = common::read_output(&dir, "class-default-interfaces.jsonl")
         .lines().map(|line| Iface::from_json(line).unwrap()).collect();
     cinch::interface::verify_chain(&dependencies).expect("checked owner and nominal dependency");
     write_manifest(&dependencies.iter().collect::<Vec<_>>());
-    let packet_consumer = "import PacketOps (Collect)\ninstance CollectInt: Collect Int\n  collect x = x\nmain: Int\nmain = 0\n";
+    let packet_consumer = common::cinch_corpus::source("bootstrap_source_instances", "source_class_defaults_are_checked_at_the_owner_and_inherited_with_closed_contracts_20");
     assert_eq!(run(packet_consumer).status.code(), Some(0), "retain the inherited nominal contract: {}", common::read_output(&dir, "class-default-report.txt"));
     let generated = common::read_output(&dir, "class-default-interfaces.jsonl");
     let main = generated.lines().map(|line| Iface::from_json(line).unwrap())
@@ -264,7 +264,7 @@ fn source_class_defaults_are_checked_at_the_owner_and_inherited_with_closed_cont
     assert_eq!(run(law_owner).status.code(), Some(0), "{}", common::read_output(&dir, "class-default-report.txt"));
     let cinch_owner = common::read_output(&dir, "class-default-interfaces.jsonl").lines()
         .map(|line| Iface::from_json(line).unwrap()).find(|iface| iface.module == "LawOwner").unwrap();
-    let law_source = format!("{law_owner}\n  import LawOwner\n  main: Int\n  main = 0\n");
+    let law_source = common::cinch_corpus::fill(&common::cinch_corpus::source("bootstrap_source_instances", "source_class_defaults_are_checked_at_the_owner_and_inherited_with_closed_contracts_21"), &[("_n_law_owner", &(law_owner).to_string())]);
     let rust_interfaces = cinch::driver::check_sources_ifaces(&law_source, "law-owner.cinch").unwrap().1;
     cinch::interface::verify_chain(&rust_interfaces).unwrap();
     let rust_owner = rust_interfaces.iter().find(|iface| iface.module == "LawOwner").unwrap();

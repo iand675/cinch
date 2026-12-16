@@ -1,0 +1,7 @@
+  -- | An indexed family accepts mathematical naturals.
+  data Indexed (n: Nat)
+    -- | The only test index is zero.
+    | Item: Indexed 0
+  -- | A runtime identity cannot supply a natural index.
+  bad: forall (r: Region). Indexed r -> Int
+  bad value = 0

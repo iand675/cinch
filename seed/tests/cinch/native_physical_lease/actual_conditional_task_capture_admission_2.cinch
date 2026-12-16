@@ -1,0 +1,5 @@
+#[diverges]
+work: forall r. Bytes -> [Async r, Cancel r] Result LoadError Nat
+work bytes = let callback = if bytes-len bytes == 0 then (\() -> Ok 7) else (\() -> Ok 9) in withScope $ \scope -> do
+  task <- spawn scope callback
+  joinAllOrCancel scope task

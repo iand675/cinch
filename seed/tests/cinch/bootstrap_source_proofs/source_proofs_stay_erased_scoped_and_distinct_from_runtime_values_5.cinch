@@ -1,0 +1,2 @@
+forward: forall (p: Prop). (h: p) -> Int
+  forward evidence = take evidence

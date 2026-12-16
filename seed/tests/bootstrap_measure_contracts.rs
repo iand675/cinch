@@ -92,20 +92,20 @@ fn compiled_cinch_checks_actual_imported_measures_and_changed_bodies() {
     for changed in [false, true] {
         write_interfaces(&dir, if changed { "changed" } else { "original" }, &fixture(changed));
         let cases = [
-            ("private measure", "answer: Nat\n  answer = cap 7", if changed { 4 } else { 0 }),
-            ("ordinary retained call", "answer: Nat\n  answer = previous (measure 7)", 0),
-            ("same actual argument", "safe: Nat -> Nat -> Nat\n  safe n m = if measure n <= 2 then same-argument n m else 0", 0),
-            ("wrong actual argument", "bad: Nat -> Nat -> Nat\n  bad n m = if measure m <= 2 then same-argument n m else 0", 4),
-            ("checked local body retains its true precondition", "fake: Nat -> Nat\n  fake n = 1\n  bad: (fake n <= 4) => (n: Nat) -> Nat\n  bad n = n", 0),
-            ("local body cannot establish a false result", "fake: Nat -> Nat\n  fake n = 1\n  bad: Nat -> { out: Nat | out > 4 }\n  bad n = fake n", 4),
-            ("local body keeps its actual argument", "fake: Nat -> Nat\n  fake n = n\n  bad: (n: Nat) -> (m: Nat) -> { out: Nat | out == fake n }\n  bad n m = fake m", 4),
-            ("recursive helper supplies no numeric authority", "fake: Nat -> Nat\n  fake n = fake n\n  bad: Nat -> { out: Nat | out > 4 }\n  bad n = fake n", 4),
-            ("private source name remains private", "bad: Nat\n  bad = A.hidden 7", 4),
-            ("real encoding header", "safe: Bytes -> Nat -> Nat\n  safe buffer cp = if bytes-len buffer >= 4 then utf8-encode-into buffer 0 cp else 0", 0),
+            ("private measure", common::cinch_corpus::source("bootstrap_measure_contracts", "compiled_cinch_checks_actual_imported_measures_and_changed_bodies_7"), if changed { 4 } else { 0 }),
+            ("ordinary retained call", common::cinch_corpus::source("bootstrap_measure_contracts", "compiled_cinch_checks_actual_imported_measures_and_changed_bodies_8"), 0),
+            ("same actual argument", common::cinch_corpus::source("bootstrap_measure_contracts", "compiled_cinch_checks_actual_imported_measures_and_changed_bodies_9"), 0),
+            ("wrong actual argument", common::cinch_corpus::source("bootstrap_measure_contracts", "compiled_cinch_checks_actual_imported_measures_and_changed_bodies_10"), 4),
+            ("checked local body retains its true precondition", common::cinch_corpus::source("bootstrap_measure_contracts", "compiled_cinch_checks_actual_imported_measures_and_changed_bodies"), 0),
+            ("local body cannot establish a false result", common::cinch_corpus::source("bootstrap_measure_contracts", "compiled_cinch_checks_actual_imported_measures_and_changed_bodies_2"), 4),
+            ("local body keeps its actual argument", common::cinch_corpus::source("bootstrap_measure_contracts", "compiled_cinch_checks_actual_imported_measures_and_changed_bodies_3"), 4),
+            ("recursive helper supplies no numeric authority", common::cinch_corpus::source("bootstrap_measure_contracts", "compiled_cinch_checks_actual_imported_measures_and_changed_bodies_4"), 4),
+            ("private source name remains private", common::cinch_corpus::source("bootstrap_measure_contracts", "compiled_cinch_checks_actual_imported_measures_and_changed_bodies_11"), 4),
+            ("real encoding header", common::cinch_corpus::source("bootstrap_measure_contracts", "compiled_cinch_checks_actual_imported_measures_and_changed_bodies_12"), 0),
         ];
         for (name, body, wanted) in cases {
             if changed && name == "wrong actual argument" { continue; }
-            let input = format!("import Facade (measure, cap, same-argument, previous)\nimport data/bytes (bytes-len)\nimport data/string (utf8-encode-into)\n{body}\nmain: Int\nmain = 0\n");
+            let input = common::cinch_corpus::fill(&common::cinch_corpus::source("bootstrap_measure_contracts", "compiled_cinch_checks_actual_imported_measures_and_changed_bodies_5"), &[("_n_body", &(body).to_string())]);
             std::fs::write(dir.join("source.cinch"), &input).unwrap();
             let output = std::process::Command::new(&exe).current_dir(&dir).output().unwrap();
             let report = common::read_output(&dir, "imported-report.txt");
@@ -117,7 +117,7 @@ fn compiled_cinch_checks_actual_imported_measures_and_changed_bodies() {
         alter_width_contract(&mut interfaces, wrong_scheme);
         for iface in &interfaces { Iface::from_json(&iface.to_json()).expect("individually structurally valid adversarial payload"); }
         write_interfaces(&dir, tag, &interfaces);
-        std::fs::write(dir.join("source.cinch"), "import Facade (measure, cap, previous)\nanswer: Nat\nanswer = previous (measure (cap 7))\nmain: Int\nmain = 0\n").unwrap();
+        std::fs::write(dir.join("source.cinch"), common::cinch_corpus::source("bootstrap_measure_contracts", "compiled_cinch_checks_actual_imported_measures_and_changed_bodies_6")).unwrap();
         let output = std::process::Command::new(&exe).current_dir(&dir).output().unwrap();
         assert_eq!(output.status.code(), Some(wanted), "{tag}: {}", common::read_output(&dir, "imported-report.txt"));
     }

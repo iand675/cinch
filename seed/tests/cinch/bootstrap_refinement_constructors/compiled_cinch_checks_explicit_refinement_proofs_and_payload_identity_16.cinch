@@ -1,0 +1,2 @@
+bad: forall r. ( [IO r] Int) -> Unit -> Option (NonZero Int)
+  bad f u = let n = f u in case decide (NonZero n) of Yes w -> Some (NonZero n w); No other -> None

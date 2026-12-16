@@ -1,0 +1,2 @@
+first: Bytes -> Nat
+  first bytes = let size = bytes-len bytes in if size > 0 then bytes-get bytes 0 else 0

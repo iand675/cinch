@@ -1,0 +1,2 @@
+bad: Bytes -> Bytes -> Bytes
+  bad b c = if measure b > 0 then (let b = c in require-buffer b) else c

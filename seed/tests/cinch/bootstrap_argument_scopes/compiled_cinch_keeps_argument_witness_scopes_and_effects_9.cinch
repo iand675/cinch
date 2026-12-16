@@ -1,0 +1,5 @@
+import data/nat (nat-rem, nat-div)
+  need: (n < 16) => (n: Nat) -> Nat
+  need n = n
+  probe: forall r. ( [IO r] (Nat -> Nat)) -> Unit -> Nat
+  probe provider u = provider u (nat-rem 7 16)

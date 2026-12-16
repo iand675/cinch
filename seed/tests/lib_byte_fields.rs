@@ -98,7 +98,7 @@ fn consumer(checks: &[String], width: usize) -> String {
     let mut text = HELPERS.to_owned();
     let mut dispatch = "False".to_owned();
     for (number, group) in checks.chunks(width).enumerate().rev() {
-        text.push_str(&format!("\n  -- | Check complete field/effect group {number}.\n  group{number}: forall (r: Region). [Mut r] Bool\n  group{number} unit =\n"));
+        text.push_str(&common::cinch_corpus::fill(&common::cinch_corpus::source("lib_byte_fields", "consumer"), &[("_n_number", &(number).to_string())]));
         for (index, check) in group.iter().enumerate() {
             text.push_str(&format!("    let check{index} = {check} in\n"));
         }
@@ -111,7 +111,7 @@ fn consumer(checks: &[String], width: usize) -> String {
         ));
         dispatch = format!("if index == \"{number}\" then group{number} () else {dispatch}");
     }
-    text.push_str(&format!("\n  -- | Run one bounded complete field observation.\n  main: [IO r, Mut s] Int\n  main = case process-args () of\n    Ok (Cons index (Cons size Nil)) -> if index == \"deep\" then (let accepted = deep-case (decimal size) in if accepted then 0 else 1) else 2\n    Ok (Cons index Nil) -> let accepted = {dispatch} in if accepted then 0 else 1\n    other -> 2\n"));
+    text.push_str(&common::cinch_corpus::fill(&common::cinch_corpus::source("lib_byte_fields", "consumer_2"), &[("_n_dispatch", &(dispatch).to_string())]));
     text
 }
 
@@ -311,7 +311,7 @@ fn fields_preserve_combined_callback_rows_and_reject_effect_erasure() {
         } else {
             let diagnostics = result.expect_err("predicate effects must not disappear");
             assert!(
-                diagnostics.contains("effect rows do not match"),
+                diagnostics.contains(common::cinch_corpus::source("lib_byte_fields", "fields_preserve_combined_callback_rows_and_reject_effect_erasure")),
                 "{diagnostics}"
             );
         }

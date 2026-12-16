@@ -1,0 +1,4 @@
+keep: (n: Nat) -> { out: Nat | out == n }
+  keep n = n
+  use: (Nat -> Nat) -> Nat -> Nat
+  use compute n = keep (compute n)

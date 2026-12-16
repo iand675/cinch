@@ -1,0 +1,12 @@
+  urlsafe-ok: Bool
+  urlsafe-ok =
+    base64-encode (bytes-from-list (Cons 251 (Cons 240 Nil))) == "+/A="
+    && base64-encode (bytes-from-list (Cons 255 (Cons 255 (Cons 255 Nil)))) == "////"
+    && base64-url-encode (bytes-from-list (Cons 251 (Cons 240 Nil))) == "-_A="
+    && base64-url-encode (bytes-from-list (Cons 255 (Cons 255 (Cons 255 Nil)))) == "____"
+    && url-dec-ok "-_A=" (Cons 251 (Cons 240 Nil))
+    && url-dec-ok "____" (Cons 255 (Cons 255 (Cons 255 Nil)))
+    && url-dec-ok "+/A=" (Cons 251 (Cons 240 Nil))
+    && err-tag (base64-url-decode "Zm9v") == 0
+  main: Int
+  main = if urlsafe-ok then 0 else 1

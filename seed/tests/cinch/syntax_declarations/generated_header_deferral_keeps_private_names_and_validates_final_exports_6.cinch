@@ -1,0 +1,2 @@
+  inspect: Wire.Envelope -> Int
+  inspect row = row.payload

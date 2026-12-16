@@ -1,0 +1,5 @@
+#[diverges]
+keep: Nat -> Nat
+  keep x = x
+  bad: Nat
+  bad = keep 7

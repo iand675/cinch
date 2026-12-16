@@ -1,0 +1,4 @@
+import Facade (at, copy-size, make-positive, read-positive)
+{{_n_body}}
+main: Int
+main = 0

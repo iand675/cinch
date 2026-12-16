@@ -1,0 +1,4 @@
+bad: (Int, Int) -> Int
+bad = \(x, x) -> x
+main: Int
+main = 0

@@ -1,0 +1,2 @@
+choose: Bool -> Dec True
+  choose condition = decide condition

@@ -1,0 +1,2 @@
+  proof attached-r{{_n_rounds}}-{{_n_field}} :: {{_n_binders}}Eq ({{_n_function}} {{_n_args}}) ({{_n_reference}})
+  attached-r{{_n_rounds}}-{{_n_field}} {{_n_args}} = by bv_decide

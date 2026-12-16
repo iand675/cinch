@@ -1,0 +1,4 @@
+import Facade
+import Untrusted
+main: Int
+main = 0

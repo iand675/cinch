@@ -1,0 +1,2 @@
+isZero: (value: Certified) -> Eq (measure value) 0
+  isZero value = case value of Certified index witness -> hide!((witness), index)

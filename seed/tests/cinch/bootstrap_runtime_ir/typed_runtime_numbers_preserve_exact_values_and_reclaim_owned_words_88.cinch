@@ -1,0 +1,8 @@
+  data Box
+    | Box: Int -> Box
+  get: Box -> Int
+  get (Box n) = case n of
+    value | value < 0 -> 0
+    value -> value
+  main: Int
+  main = if get (Box (-18446744073709551616)) == 0 && get (Box 18446744073709551616) == 18446744073709551616 then 113 else 1

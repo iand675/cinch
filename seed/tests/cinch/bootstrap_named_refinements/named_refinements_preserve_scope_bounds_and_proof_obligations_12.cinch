@@ -1,0 +1,6 @@
+data Sequence a
+    | SNil: Sequence a
+    | SCons: a -> Sequence a -> Sequence a
+  type NZ = { x: Int | NonZero x }
+  bad: Int -> Sequence NZ
+  bad value = let values = SCons value SNil in values

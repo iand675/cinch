@@ -1,0 +1,2 @@
+choose: (n: Nat) -> Dec (n >= 1 && n - n == 0)
+  choose n = let alias = n in decide (alias >= 1 && alias - alias == 0)

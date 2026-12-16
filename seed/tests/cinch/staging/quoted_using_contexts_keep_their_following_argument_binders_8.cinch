@@ -1,0 +1,1 @@
+good: forall r. (io: Io r, n > 0) => (n: Nat) -> True -> [IO r] Int; good value h = 0

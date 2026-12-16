@@ -1,0 +1,3 @@
+type Positive = { x: Nat | x > 0 }
+  one: Positive
+  one = 1

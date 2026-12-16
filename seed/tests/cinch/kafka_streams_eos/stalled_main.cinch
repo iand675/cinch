@@ -1,0 +1,14 @@
+import data/core
+import data/int
+import data/result
+import data/option
+import data/string
+import test-streams-eos
+
+#[diverges]
+main: forall (r: Region). [Async r, IO r, Mut r, Cancel r, MVar] Int
+main = case test-owned-default-mode False () of
+    Err why -> let _ = ioWrite (string-to-bytes (string-concat why "\n")) in 1
+    Ok _ ->
+      let _ = ioWrite (string-to-bytes "[eos-stalled-close-complete]\n") in
+      case ioRead 1 of None -> 1; Some _ -> 0

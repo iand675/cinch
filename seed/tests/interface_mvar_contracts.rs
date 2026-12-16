@@ -73,7 +73,7 @@ fn producer() -> (ProjectEvidence, Vec<Iface>) {
         if line.trim_start().starts_with("-- |") {
             comment = line;
         }
-        if line.trim_start().starts_with("foreign import ccall") {
+        if line.trim_start().starts_with(common::cinch_corpus::source("interface_mvar_contracts", "producer")) {
             let tail = line
                 .split_once("\" ")
                 .expect("canonical intrinsic spelling")
@@ -87,8 +87,7 @@ fn producer() -> (ProjectEvidence, Vec<Iface>) {
         }
     }
     assert_eq!(declarations.len(), 14);
-    let kernel = format!("-- | Export the genuine kernel contracts for source-absent authority checks.\n  import data/option\n  export {}\n{}",
-        names.join(", "), declarations.concat());
+    let kernel = common::cinch_corpus::fill(&common::cinch_corpus::source("interface_mvar_contracts", "producer_2"), &[("_p0", &(names.join(", ")).to_string()), ("_p1", &(declarations.concat()).to_string())]);
     let source = format!(
         "{owner}\n\n{kernel}\n\n{}",
         include_str!("fixtures/mvar-interface-contracts.cinch")
@@ -276,7 +275,7 @@ fn private_usage_fields_keep_reserved_kernel_and_scalar_identity() {
         ("U128", "", "U128"),
         ("Char", "", "Char"),
     ] {
-        let source = format!("-- | A source declaration cannot acquire a compiler-owned field identity.\n-- | This mutable payload must never be classified as a kernel cell or raw scalar.\ndata {head} {parameters}\n  -- | Refuse the declaration before any private field proof can be exported.\n  | Counterfeit: Bytes -> {result}\n-- | No intrinsic or task executes in a source-identity refusal.\nmain: Int\nmain = 0\n");
+        let source = common::cinch_corpus::fill(&common::cinch_corpus::source("interface_mvar_contracts", "private_usage_fields_keep_reserved_kernel_and_scalar_identity"), &[("_n_head", &(head).to_string()), ("_n_parameters", &(parameters).to_string()), ("_n_result", &(result).to_string())]);
         let directory = ProjectEvidence(common::project(
             "usage_reserved_identity",
             &[("Main.cinch", &source)],
@@ -404,7 +403,7 @@ fn consumer(
     imports: &str,
     declaration: &str,
 ) -> (i32, String) {
-    let source = format!("-- | Consume only checked interfaces after the producer source is removed.\n{imports}\n-- | Exercise one exact effect, owner or capability boundary.\n{declaration}\n-- | Interface testing executes no synchronization operation.\nmain: Int\nmain = 0\n");
+    let source = common::cinch_corpus::fill(&common::cinch_corpus::source("interface_mvar_contracts", "consumer"), &[("_n_imports", &(imports).to_string()), ("_n_declaration", &(declaration).to_string())]);
     let evidence = attempt(directory, "source-absent");
     std::fs::write(evidence.join("consumer.source"), &source).unwrap();
     std::fs::copy(
@@ -530,30 +529,30 @@ fn source_absent_mvar_operations_keep_complete_effects() {
         } else {
             ""
         };
-        let declaration = format!("probe: {prefix}{domain} -> [{effects}] {result}\n  probe value = Cells.{name} {application}");
+        let declaration = common::cinch_corpus::fill(&common::cinch_corpus::source("interface_mvar_contracts", "source_absent_mvar_operations_keep_complete_effects"), &[("_n_prefix", &(prefix).to_string()), ("_n_domain", &(domain).to_string()), ("_n_effects", &(effects).to_string()), ("_n_result", &(result).to_string()), ("_n_name", &(name).to_string()), ("_n_application", &(application).to_string())]);
         let (status, report) = consumer(
             &directory,
             &executable,
-            "import MVarFacade as Cells",
+            common::cinch_corpus::source("interface_mvar_contracts", "source_absent_mvar_operations_keep_complete_effects_7"),
             &declaration,
         );
         assert_eq!(status, 0, "{name}: {report}");
     }
     for declaration in [
-        "bad: Cells.MVar Nat -> Nat\n  bad value = Cells.mvar-read value",
-        "#[diverges]\nbad: forall (r: Region) (s: Region). Cells.MVar Nat -> [MVar, Cancel s] Option Nat\n  bad value = Cells.mvar-read-or-cancel value",
-        "#[diverges]\nbad: Cells.MVar Nat -> [MVar, Cancel r] Option Nat\n  bad value = Cells.mvar-read-or-cancel value",
-        "#[diverges]\nbad: forall (r: Type). Cells.MVar Nat -> [MVar, Cancel r] Option Nat\n  bad value = Cells.mvar-read-or-cancel value",
-        "data MVar a\n    -- | A local constructor cannot manufacture the imported nominal identity.\n    | Fake: a -> MVar a\n  -- | Same spelling is not defining-owner authority.\n  #[diverges]\n  bad: MVar Nat -> [MVar] Nat\n  bad value = Cells.mvar-take value",
+        common::cinch_corpus::source("interface_mvar_contracts", "source_absent_mvar_operations_keep_complete_effects_2"),
+        common::cinch_corpus::source("interface_mvar_contracts", "source_absent_mvar_operations_keep_complete_effects_3"),
+        common::cinch_corpus::source("interface_mvar_contracts", "source_absent_mvar_operations_keep_complete_effects_4"),
+        common::cinch_corpus::source("interface_mvar_contracts", "source_absent_mvar_operations_keep_complete_effects_5"),
+        common::cinch_corpus::source("interface_mvar_contracts", "source_absent_mvar_operations_keep_complete_effects_6"),
     ] {
-        let (status, report) = consumer(&directory, &executable, "import MVarFacade as Cells", declaration);
+        let (status, report) = consumer(&directory, &executable, common::cinch_corpus::source("interface_mvar_contracts", "source_absent_mvar_operations_keep_complete_effects_8"), declaration);
         assert_eq!(status, 4, "wrong effect/role/owner/capability: {report}");
     }
     let (status, report) = consumer(
         &directory,
         &executable,
-        "import UserMVar",
-        "bad: [MVar] Unit\n  bad = signal",
+        common::cinch_corpus::source("interface_mvar_contracts", "source_absent_mvar_operations_keep_complete_effects_9"),
+        common::cinch_corpus::source("interface_mvar_contracts", "source_absent_mvar_operations_keep_complete_effects_10"),
     );
     assert_eq!(
         status, 4,
@@ -649,11 +648,11 @@ fn source_absent_mvar_intrinsics_reject_contradictory_authority() {
         rehash(&mut changed);
         manifest(&directory, &changed);
         let probe = if fault == "missing-blocking-effect" {
-            "#[diverges]\nprobe: MVarCell Nat -> [MVar] Nat\n  probe value = cell-take value"
+            common::cinch_corpus::source("interface_mvar_contracts", "source_absent_mvar_intrinsics_reject_contradictory_authority")
         } else {
-            "probe: Nat -> [MVar] MVarCell Nat\n  probe value = cell-new value"
+            common::cinch_corpus::source("interface_mvar_contracts", "source_absent_mvar_intrinsics_reject_contradictory_authority_2")
         };
-        let (status, report) = consumer(&directory, &executable, "import KernelMVar", probe);
+        let (status, report) = consumer(&directory, &executable, common::cinch_corpus::source("interface_mvar_contracts", "source_absent_mvar_intrinsics_reject_contradictory_authority_3"), probe);
         assert!(
             status == 4 || status == 90,
             "{fault}: malformed authority was admitted: {status}: {report}"
@@ -701,11 +700,11 @@ fn source_absent_mvar_handles_do_not_invent_payload_sharing() {
         } else {
             format!("{read} cell")
         };
-        let declaration = format!("#[diverges]\nwork: forall r. {carrier} {payload} -> [Async r, Cancel r, MVar] Result LoadError (Nat, Nat)\n  work cell = withScope $ \\scope -> do\n    first <- spawn scope (\\() -> Ok ({observe}))\n    second <- spawn scope (\\() -> Ok ({observe}))\n    joinAllOrCancel scope first second");
+        let declaration = common::cinch_corpus::fill(&common::cinch_corpus::source("interface_mvar_contracts", "source_absent_mvar_handles_do_not_invent_payload_sharing"), &[("_n_carrier", &(carrier).to_string()), ("_n_payload", &(payload).to_string()), ("_n_observe", &(observe).to_string())]);
         let (status, report) = consumer(
             &directory,
             &executable,
-            "import KernelMVar\n  import MVarFacade as Cells",
+            common::cinch_corpus::source("interface_mvar_contracts", "source_absent_mvar_handles_do_not_invent_payload_sharing_3"),
             &declaration,
         );
         sharing_outcomes.push((format!("{carrier} {payload}"), expected, status, report));
@@ -730,11 +729,11 @@ fn source_absent_mvar_handles_do_not_invent_payload_sharing() {
         ),
         ("owned Bytes", "Bytes", "bytes-len cell == 0", 0),
     ] {
-        let declaration = format!("#[diverges]\nwork: forall (r: Region). {domain} %1 -> [Async r, Cancel r, MVar] Result LoadError Bool\n  work cell = withScope $ \\scope -> do\n    task <- spawn scope (\\() -> Ok ({observation}))\n    joinAllOrCancel scope task");
+        let declaration = common::cinch_corpus::fill(&common::cinch_corpus::source("interface_mvar_contracts", "source_absent_mvar_handles_do_not_invent_payload_sharing_2"), &[("_n_domain", &(domain).to_string()), ("_n_observation", &(observation).to_string())]);
         let (status, report) = consumer(
             &directory,
             &executable,
-            "import KernelMVar\n  import MVarFacade as Cells",
+            common::cinch_corpus::source("interface_mvar_contracts", "source_absent_mvar_handles_do_not_invent_payload_sharing_4"),
             &declaration,
         );
         transfer_outcomes.push((label, required, status, report));
@@ -773,11 +772,11 @@ fn source_absent_mvar_header_proofs_do_not_depend_on_method_imports() {
     for owner in ["MVarOwner", "MVarFacade"] {
         for (payload, required) in [("Nat", 0), ("Bytes", 4)] {
             for usage in ["->", "%1 ->"] {
-                let declarations = format!("-- | Observe a strict handle without importing any cell operation.\n  observe: forall a. a -> Nat\n  observe value = 1\n  -- | The exact nominal header must suffice for both shared and one-shot task captures.\n  work: forall (r: Region). Cell {payload} {usage}{{Async r, Cancel r, Diverge}} Result LoadError Nat\n  work cell = withScope $ \\scope -> do\n    task <- spawn scope (\\() -> Ok (observe cell))\n    joinAllOrCancel scope task");
+                let declarations = common::cinch_corpus::fill(&common::cinch_corpus::source("interface_mvar_contracts", "source_absent_mvar_header_proofs_do_not_depend_on_method_imports"), &[("_n_payload", &(payload).to_string()), ("_n_usage", &(usage).to_string())]);
                 let (status, report) = consumer(
                     &directory,
                     &executable,
-                    &format!("import {owner} (MVar as Cell)"),
+                    &common::cinch_corpus::fill(&common::cinch_corpus::source("interface_mvar_contracts", "source_absent_mvar_header_proofs_do_not_depend_on_method_imports_5"), &[("_n_owner", &(owner).to_string())]),
                     &declarations,
                 );
                 outcomes.push((
@@ -793,8 +792,8 @@ fn source_absent_mvar_header_proofs_do_not_depend_on_method_imports() {
     let (status, report) = consumer(
         &directory,
         &executable,
-        "import MVarFacade as Cells",
-        "forge: MVarCell Nat -> Cells.MVar Nat\n  forge cell = Cells.MkMVar cell",
+        common::cinch_corpus::source("interface_mvar_contracts", "source_absent_mvar_header_proofs_do_not_depend_on_method_imports_6"),
+        common::cinch_corpus::source("interface_mvar_contracts", "source_absent_mvar_header_proofs_do_not_depend_on_method_imports_2"),
     );
     assert_ne!(
         status, 0,
@@ -803,14 +802,14 @@ fn source_absent_mvar_header_proofs_do_not_depend_on_method_imports() {
     for (label, required, status, report) in outcomes {
         assert_eq!(status, required, "header-only {label}: {report}");
     }
-    let (status, report) = consumer(&directory, &executable, "import HiddenUsage (Handle)",
-        "-- | Check every private alternative, including the one not storing the apparent Nat payload.\n  observe: forall a. a -> Nat\n  observe value = 1\n  #[diverges]\n  work: forall (r: Region). Handle Nat -> [Async r, Cancel r] Result LoadError Nat\n  work value = withScope $ \\scope -> do\n    task <- spawn scope (\\() -> Ok (observe value))\n    joinAllOrCancel scope task");
+    let (status, report) = consumer(&directory, &executable, common::cinch_corpus::source("interface_mvar_contracts", "source_absent_mvar_header_proofs_do_not_depend_on_method_imports_7"),
+        common::cinch_corpus::source("interface_mvar_contracts", "source_absent_mvar_header_proofs_do_not_depend_on_method_imports_3"));
     assert_eq!(
         status, 4,
         "a private Bytes alternative must participate in the complete proof: {report}"
     );
-    let (status, report) = consumer(&directory, &executable, "import HiddenUsage (RegionHandle)",
-        "-- | Reconstruct exact header roles and private borrow-field scope without creating a source constructor.\n  keep: forall (r: Region) a. RegionHandle r a -> RegionHandle r a\n  keep value = value");
+    let (status, report) = consumer(&directory, &executable, common::cinch_corpus::source("interface_mvar_contracts", "source_absent_mvar_header_proofs_do_not_depend_on_method_imports_8"),
+        common::cinch_corpus::source("interface_mvar_contracts", "source_absent_mvar_header_proofs_do_not_depend_on_method_imports_4"));
     assert_eq!(
         status, 0,
         "explicit Region field proof must retain its owner and bound carrier roles: {report}"
@@ -864,7 +863,7 @@ fn source_absent_private_usage_proofs_reject_unsupported_carriers_and_results() 
     let (source, interfaces) = producer();
     let (directory, executable) = native_checker();
     std::fs::remove_file(source.join("Producer.cinch")).unwrap();
-    let declaration = "-- | The actual importer must validate the proof before any task can use it.\n  observe: forall a. a -> Nat\n  observe value = 1\n  #[diverges]\n  work: forall (r: Region). Cell Nat -> [Async r, Cancel r] Result LoadError Nat\n  work cell = withScope $ \\scope -> do\n    task <- spawn scope (\\() -> Ok (observe cell))\n    joinAllOrCancel scope task";
+    let declaration = common::cinch_corpus::source("interface_mvar_contracts", "source_absent_private_usage_proofs_reject_unsupported_carriers_and_results");
     let mut outcomes = Vec::new();
     for fault in [
         "callback",
@@ -888,7 +887,7 @@ fn source_absent_private_usage_proofs_reject_unsupported_carriers_and_results() 
         let (status, report) = consumer(
             &directory,
             &executable,
-            "import MVarFacade (MVar as Cell)",
+            common::cinch_corpus::source("interface_mvar_contracts", "source_absent_private_usage_proofs_reject_unsupported_carriers_and_results_2"),
             declaration,
         );
         outcomes.push((fault, status, report));
@@ -947,8 +946,8 @@ fn source_absent_private_usage_headers_reject_contradictory_defining_authority()
         }
         rehash(&mut changed);
         manifest(&directory, &changed);
-        let (status, report) = consumer(&directory, &executable, "import MVarFacade (MVar as Cell)",
-            "-- | Header admission must fail even without executing or importing a cell operation.\n  identity: Cell Nat -> Cell Nat\n  identity value = value");
+        let (status, report) = consumer(&directory, &executable, common::cinch_corpus::source("interface_mvar_contracts", "source_absent_private_usage_headers_reject_contradictory_defining_authority_2"),
+            common::cinch_corpus::source("interface_mvar_contracts", "source_absent_private_usage_headers_reject_contradictory_defining_authority"));
         outcomes.push((fault, status, report));
     }
     for (fault, status, report) in outcomes {
@@ -971,7 +970,7 @@ fn source_known_mvar_sharing_uses_real_private_fields() {
         } else {
             "mvar-read cell"
         };
-        let source = format!("-- | Source-known private fields preserve the shared handle's actual payload rule.\nimport MVarOwner\n-- | Sharing a handle always requires its stored type to be shareable.\n#[diverges]\nwork: forall r. MVar {payload} -> [Async r, Cancel r, MVar] Result LoadError (Nat, Nat)\nwork cell = withScope $ \\scope -> do\n  first <- spawn scope (\\() -> Ok ({observe}))\n  second <- spawn scope (\\() -> Ok ({observe}))\n  joinAllOrCancel scope first second\n");
+        let source = common::cinch_corpus::fill(&common::cinch_corpus::source("interface_mvar_contracts", "source_known_mvar_sharing_uses_real_private_fields"), &[("_n_payload", &(payload).to_string()), ("_n_observe", &(observe).to_string())]);
         let evidence = attempt(&directory, payload);
         std::fs::write(evidence.join("Use.source"), &source).unwrap();
         std::fs::write(directory.join("Use.cinch"), source).unwrap();
@@ -1132,7 +1131,7 @@ fn qualified_ordinary_mvar_handlers_keep_their_defining_owner() {
         ),
         (
             "hidden-effect",
-            source.replace("export MVar, left-signal", "export left-signal"),
+            source.replace(common::cinch_corpus::source("interface_mvar_contracts", "qualified_ordinary_mvar_handlers_keep_their_defining_owner_2"), common::cinch_corpus::source("interface_mvar_contracts", "qualified_ordinary_mvar_handlers_keep_their_defining_owner_3")),
             false,
         ),
     ] {
@@ -1166,12 +1165,12 @@ fn source_absent_unresolved_mvar_rows_do_not_invent_portable_authority() {
         (
             "legacy-explicit",
             "( [MVar] Unit)",
-            "probe: [MVar] Unit\n  probe = signal",
+            common::cinch_corpus::source("interface_mvar_contracts", "source_absent_unresolved_mvar_rows_do_not_invent_portable_authority_3"),
         ),
         (
             "latent-callback",
             "(( [MVar] Unit) -> Unit)",
-            "probe: ( [MVar] Unit) -> Unit\n  probe step = signal step",
+            common::cinch_corpus::source("interface_mvar_contracts", "source_absent_unresolved_mvar_rows_do_not_invent_portable_authority"),
         ),
     ] {
         let mut changed = interfaces.clone();
@@ -1191,7 +1190,7 @@ fn source_absent_unresolved_mvar_rows_do_not_invent_portable_authority() {
         signal.scheme = spelling.to_string();
         rehash(&mut changed);
         manifest(&directory, &changed);
-        let (status, report) = consumer(&directory, &executable, "import UserMVar", declaration);
+        let (status, report) = consumer(&directory, &executable, common::cinch_corpus::source("interface_mvar_contracts", "source_absent_unresolved_mvar_rows_do_not_invent_portable_authority_4"), declaration);
         observations.push((label, 4, status, report));
     }
     let mut legacy = interfaces;
@@ -1211,8 +1210,8 @@ fn source_absent_unresolved_mvar_rows_do_not_invent_portable_authority() {
     let (status, report) = consumer(
         &directory,
         &executable,
-        "import MVarRows",
-        "probe: Unit -> Unit\n  probe value = pure-unit value",
+        common::cinch_corpus::source("interface_mvar_contracts", "source_absent_unresolved_mvar_rows_do_not_invent_portable_authority_5"),
+        common::cinch_corpus::source("interface_mvar_contracts", "source_absent_unresolved_mvar_rows_do_not_invent_portable_authority_2"),
     );
     observations.push(("legacy-pure", 0, status, report));
     for (label, expected, status, report) in observations {
@@ -1267,9 +1266,9 @@ fn source_absent_legacy_private_fields_remain_conservative() {
             for payload in ["Nat", "Bytes"] {
                 for usage in ["->", "%1 ->"] {
                     let required = if has_proof && payload == "Nat" { 0 } else { 4 };
-                    let declarations = format!("-- | Observe a strict handle without importing methods or its private constructor.\n  observe: forall a. a -> Nat\n  observe value = 1\n  -- | A linear handle does not imply exclusive access to the cell's stored buffer.\n  work: forall (r: Region). Cell {payload} {usage}{{Async r, Cancel r, Diverge}} Result LoadError Nat\n  work cell = withScope $ \\scope -> do\n    task <- spawn scope (\\() -> Ok (observe cell))\n    joinAllOrCancel scope task");
+                    let declarations = common::cinch_corpus::fill(&common::cinch_corpus::source("interface_mvar_contracts", "source_absent_legacy_private_fields_remain_conservative"), &[("_n_payload", &(payload).to_string()), ("_n_usage", &(usage).to_string())]);
                     let (status, report) = consumer(&directory, &executable,
-                        &format!("import {owner} (MVar as Cell)"), &declarations);
+                        &common::cinch_corpus::fill(&common::cinch_corpus::source("interface_mvar_contracts", "source_absent_legacy_private_fields_remain_conservative_4"), &[("_n_owner", &(owner).to_string())]), &declarations);
                     outcomes.push((format!("{label}/header/{owner}/{payload}/{usage}"), required, status, report));
                 }
             }
@@ -1277,13 +1276,13 @@ fn source_absent_legacy_private_fields_remain_conservative() {
         // A result-only nominal mention must recover abstract CoreData rather than reach the unknown-type fallback.
         for payload in ["Nat", "Bytes"] {
             let required = if has_proof && payload == "Nat" { 0 } else { 4 };
-            let declarations = format!("-- | Keep the public wrapper type out of the client's source scope.\n  observe: forall a. a -> Nat\n  observe value = 1\n  -- | Derive the handle from a checked imported result and still enforce its actual stored payload.\n  #[diverges]\n  work: forall (r: Region). {payload} %1 -> [Async r, Cancel r, MVar] Result LoadError Nat\n  work input = do\n    cell <- allocate input\n    withScope $ \\scope -> do\n      task <- spawn scope (\\() -> Ok (observe cell))\n      joinAllOrCancel scope task");
+            let declarations = common::cinch_corpus::fill(&common::cinch_corpus::source("interface_mvar_contracts", "source_absent_legacy_private_fields_remain_conservative_2"), &[("_n_payload", &(payload).to_string())]);
             let (status, report) = consumer(&directory, &executable,
-                "import MVarFacade (mvar-new as allocate)", &declarations);
+                common::cinch_corpus::source("interface_mvar_contracts", "source_absent_legacy_private_fields_remain_conservative_5"), &declarations);
             outcomes.push((format!("{label}/result-only/{payload}"), required, status, report));
         }
         let (status, report) = consumer(&directory, &executable, "",
-            "-- | Ordinary owned Bytes transfer remains distinct from moving one alias to a shared cell.\n  #[diverges]\n  work: forall (r: Region). Bytes %1 -> [Async r, Cancel r] Result LoadError Nat\n  work value = withScope $ \\scope -> do\n    task <- spawn scope (\\() -> Ok (bytes-len value))\n    joinAllOrCancel scope task");
+            common::cinch_corpus::source("interface_mvar_contracts", "source_absent_legacy_private_fields_remain_conservative_3"));
         outcomes.push((format!("{label}/owned-Bytes"), 0, status, report));
     }
     // Preserve every independent import and verdict before asserting either availability or refusal.

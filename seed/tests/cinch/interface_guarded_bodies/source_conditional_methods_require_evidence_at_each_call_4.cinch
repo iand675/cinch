@@ -1,0 +1,4 @@
+{{_n_declarations}}  f: forall a. (d: Operation a) => a -> a -> a
+  f x y = apply-op x y
+  main: Int
+  main = if f (5: Nat) 2 == 3 then 0 else 1

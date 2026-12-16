@@ -1,0 +1,4 @@
+identity: forall a. a -> a
+  identity x = x
+  answer: List Nat
+  answer = [identity 1]

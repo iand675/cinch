@@ -1,0 +1,16 @@
+-- | Reachable public hexadecimal encode, decode and dump paths for foreign targets.
+import text/hex
+import data/bytes
+import data/machine
+import data/nat
+import data/option
+
+-- | Exercise public 128-bit SIMD encoding, decoding and dumping paths across targets.
+main: Int
+main =
+  let input = bytes-new 32 in
+  let encoded = hex-encode-bytes input in
+  let dumped = hex-dump-bytes 0 input in
+  case hex-decode-prefix encoded of
+    (decoded, None) -> if bytes-len decoded == 32 && bytes-len dumped > 0 then 0 else 1
+    (decoded, Some err) -> 1

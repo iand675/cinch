@@ -1,0 +1,2 @@
+bad: Int
+  bad = (0: { r: Int | r > 0 })

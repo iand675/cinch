@@ -1,0 +1,4 @@
+data Token
+  | AToken: Token
+make: Token
+make = AToken

@@ -1,0 +1,4 @@
+import Facade (measure, bounded-measure)
+{{_n_body}}
+main: Int
+main = 0

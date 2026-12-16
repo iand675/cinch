@@ -1,0 +1,3 @@
+{{_n_defs}}
+  probe: forall r. Mut r Nat -> Nat
+  probe m = if copyOut m >= 5 then (let u = refSet m 9 in 0) else small (copyOut m)

@@ -1,0 +1,4 @@
+data Box a
+    | Box: a -> Box a
+  read: Box Int -> Int -> Int
+  read box increment = (\(Box value) next -> value + next) box increment

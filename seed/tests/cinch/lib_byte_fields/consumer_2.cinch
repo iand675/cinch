@@ -1,0 +1,7 @@
+
+  -- | Run one bounded complete field observation.
+  main: [IO r, Mut s] Int
+  main = case process-args () of
+    Ok (Cons index (Cons size Nil)) -> if index == "deep" then (let accepted = deep-case (decimal size) in if accepted then 0 else 1) else 2
+    Ok (Cons index Nil) -> let accepted = {{_n_dispatch}} in if accepted then 0 else 1
+    other -> 2

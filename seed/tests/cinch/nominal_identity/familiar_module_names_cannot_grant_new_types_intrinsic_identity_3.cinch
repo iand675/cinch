@@ -1,0 +1,4 @@
+import category/functor (keepToken)
+import category/applicative (makeToken)
+main: Int
+main = keepToken makeToken

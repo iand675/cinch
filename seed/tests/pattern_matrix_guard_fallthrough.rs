@@ -28,7 +28,7 @@ fn boolean_matrix(arity: usize) -> String {
         let pats: Vec<_> = (0..arity).map(|i| if i == first { "True" } else { "_" }).collect();
         source.push_str(&format!("    ({}) | gate -> {first}\n", pats.join(", ")));
     }
-    source.push_str(&format!("    _ -> {arity}\n  main: Int\n  main = 0\n"));
+    source.push_str(&common::cinch_corpus::fill(&common::cinch_corpus::source("pattern_matrix_guard_fallthrough", "boolean_matrix"), &[("_n_arity", &(arity).to_string())]));
     source
 }
 
@@ -54,17 +54,17 @@ fn first_row_guards_keep_priority_and_where_scope_before_fallthrough() {
 
 #[test]
 fn guard_only_coverage_and_first_row_alias_escape_are_rejected() {
-    let uncovered = "choose: Bool -> Int -> Bool -> Int\nchoose True n _ | n > 0 = n\nchoose _ 0 True = 0\n";
+    let uncovered = common::cinch_corpus::source("pattern_matrix_guard_fallthrough", "guard_only_coverage_and_first_row_alias_escape_are_rejected");
     let error = check_sources(uncovered, "<guard-coverage>").expect_err("guards do not cover the residual matrix");
     assert!(error.contains("non-exhaustive"), "{error}");
-    let escaping = "choose: Bool -> Int -> Bool -> Int\nchoose True secret _ | secret > 0 = secret\nchoose _ 0 True = secret\nchoose _ n _ = n\n";
+    let escaping = common::cinch_corpus::source("pattern_matrix_guard_fallthrough", "guard_only_coverage_and_first_row_alias_escape_are_rejected_2");
     let error = check_sources(escaping, "<guard-alias>").expect_err("a failed row does not export its pattern aliases");
     assert!(error.contains("secret"), "{error}");
 }
 
 #[test]
 fn guard_refinement_is_available_only_on_its_success_path() {
-    let prefix = "previous: (n > 0) => (n: Nat) -> Nat\nprevious n = n - 1\nchoose: Bool -> Nat -> Bool -> Nat\nchoose True n _ | n > 0 = previous n\n";
+    let prefix = common::cinch_corpus::source("pattern_matrix_guard_fallthrough", "guard_refinement_is_available_only_on_its_success_path");
     let valid = format!("{prefix}  choose _ 0 True = 0\n  choose _ n _ = n\n");
     check_sources(&valid, "<guard-refinement>").expect("the true guard establishes its row's precondition");
     let invalid = format!("{prefix}  choose _ n True = previous n\n  choose _ n _ = n\n");
@@ -74,9 +74,9 @@ fn guard_refinement_is_available_only_on_its_success_path() {
 
 #[test]
 fn guard_fallthrough_preserves_linear_parameter_usage() {
-    let valid = "keep: Bool -> Nat %1 -> Bool -> Nat\nkeep flag value gate = case (flag, gate) of\n  (True, _) | gate -> value\n  (_, True) -> value\n  (_, False) -> value\n";
+    let valid = common::cinch_corpus::source("pattern_matrix_guard_fallthrough", "guard_fallthrough_preserves_linear_parameter_usage");
     check_sources(valid, "<guard-owned>").expect("exclusive guard paths may each return the linear parameter once");
-    let invalid = "duplicate: Bool -> Nat %1 -> Bool -> Nat\nduplicate flag value gate = case (flag, gate) of\n  (True, _) | gate -> value + value\n  (_, True) -> value\n  (_, False) -> value\n";
+    let invalid = common::cinch_corpus::source("pattern_matrix_guard_fallthrough", "guard_fallthrough_preserves_linear_parameter_usage_2");
     let error = check_sources(invalid, "<guard-owned-duplication>").expect_err("the successful guard path cannot use a linear parameter twice");
     assert!(error.contains("multiplicity %1") && error.contains("1 to 2 time"), "{error}");
 }

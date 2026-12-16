@@ -1,0 +1,6 @@
+import A (make)
+import B
+wrong: b/Token
+wrong = make
+main: Int
+main = 0

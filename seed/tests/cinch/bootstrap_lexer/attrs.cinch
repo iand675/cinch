@@ -1,0 +1,15 @@
+#[inline]
+f: Nat -> Nat
+#[weight(3)]
+g: Nat -> Nat
+#[repr(C)]
+h: Nat -> Nat
+#[flag=true]
+i: Nat -> Nat
+#[trim=on ]
+j: Nat -> Nat
+f = 1
+g = 2
+h = 3
+i = 4
+j = 5

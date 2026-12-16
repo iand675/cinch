@@ -1,0 +1,7 @@
+{{_n_HELPERS}}
+{{_n_extra_defs}}
+  -- | Evaluate every test row in this batch.
+  main: Int
+  main = first [
+    {{_p0}}
+  ] 0

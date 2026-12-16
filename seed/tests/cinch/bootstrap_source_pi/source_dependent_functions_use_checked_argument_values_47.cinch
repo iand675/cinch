@@ -1,0 +1,2 @@
+bad: forall (p: Prop). Nat
+  bad = p

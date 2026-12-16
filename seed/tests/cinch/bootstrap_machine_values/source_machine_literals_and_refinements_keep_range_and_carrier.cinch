@@ -1,0 +1,4 @@
+value: {{_n_carrier}}
+value = {{_n_literal}}
+main: Int
+main = 0

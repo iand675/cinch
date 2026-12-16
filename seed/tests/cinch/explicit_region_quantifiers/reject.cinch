@@ -1,0 +1,6 @@
+-- | Refuse conflicting region uses.
+  import Actions
+{{_n_declarations}}
+  -- | A valid entrypoint keeps the refusal local to the conflicting declaration.
+  main: Int
+  main = 0

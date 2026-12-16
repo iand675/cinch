@@ -1,0 +1,6 @@
+data Action
+  | Action: (Int -> Int) -> Action
+run: Action -> Int -> Int
+run (Action f) x = f x
+main: Int
+main = if run (Action (\x -> x + 18446744073709551616)) 7 == 18446744073709551623 then 225 else 1

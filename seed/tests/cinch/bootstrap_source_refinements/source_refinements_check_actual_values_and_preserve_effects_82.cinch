@@ -1,0 +1,4 @@
+bad: { r: Nat | r > 0 }
+  bad = 0
+  safe: Nat
+  safe = 1

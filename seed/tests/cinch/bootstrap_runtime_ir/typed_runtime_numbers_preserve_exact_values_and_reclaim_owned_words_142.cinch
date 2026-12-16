@@ -1,0 +1,11 @@
+  data Box a
+    | Box: a -> Box a
+  signature LocalEcho a
+    echo-local: a -> a
+  instance IntEcho: LocalEcho Int
+    echo-local x = x + 1
+  instance BoxEcho a: (element: LocalEcho a) => LocalEcho (Box a)
+    echo-local xs = case xs of Box x -> Box (echo-local x)
+  main: Int
+  main = case echo-local (Box 18446744073709551616) of
+    Box n -> if n == 18446744073709551617 then 209 else 1

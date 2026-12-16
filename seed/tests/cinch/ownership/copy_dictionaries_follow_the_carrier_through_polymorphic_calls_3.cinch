@@ -1,0 +1,1 @@
+bad: forall a. a -> (a, a)

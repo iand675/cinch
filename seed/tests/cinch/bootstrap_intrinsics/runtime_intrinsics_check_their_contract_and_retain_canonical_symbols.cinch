@@ -1,0 +1,3 @@
+foreign import ccall "{{_n_symbol}}" native: {{_n_scheme}}
+  probe: {{_n_scheme}}
+  {{_n_body}}

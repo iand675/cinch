@@ -1,0 +1,8 @@
+  signature LocalPoly a
+    clone: forall b. b -> b
+    run: a -> a
+  instance PolyInt: LocalPoly Int
+    clone x = x
+    run x = clone x
+  main: Int
+  main = if run 18446744073709551616 == 18446744073709551616 then 215 else 1

@@ -1,0 +1,2 @@
+bad: Int
+  bad = need-int 0

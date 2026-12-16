@@ -1,4 +1,5 @@
 //! Exercise the complete foreign-export path from Cinch to a real C++ host.
+mod common;
 use cinch::cxx::{self, Bindings};
 use std::{path::Path, process::Command};
 
@@ -182,7 +183,7 @@ fn export_metadata_rejects_unsafe_or_ambiguous_shapes_before_output() {
 fn shared_build_rejects_main_and_linker_options_as_native_objects() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("Main.cinch");
-    std::fs::write(&path, "main: Int\nmain = 0\n").unwrap();
+    std::fs::write(&path, common::cinch_corpus::source("cxx_exports", "shared_build_rejects_main_and_linker_options_as_native_objects")).unwrap();
     let opts = cinch::driver::DriverOptions {
         shared: true,
         ..Default::default()
@@ -381,7 +382,7 @@ fn godot_scripts_check_values_ownership_and_source_metadata_without_an_sdk() {
     .unwrap();
     // Native Variant owners are linear too: copying gives a new owner; dropping is mandatory.
     let (api, _) = cxx::generate(&spec).unwrap();
-    let bad = format!("{api}\nmain: [Foreign Cxx, IO] I64\nmain = let v = gdVariantInt 42 in gdVariantAsInt v\n");
+    let bad = common::cinch_corpus::fill(&common::cinch_corpus::source("cxx_exports", "godot_scripts_check_values_ownership_and_source_metadata_without_an_sdk"), &[("_n_api", &(api).to_string())]);
     assert!(cinch::driver::check_sources(&bad, "<godot ownership>").is_err());
     spec.godot = None;
     assert!(cxx::generate(&spec)

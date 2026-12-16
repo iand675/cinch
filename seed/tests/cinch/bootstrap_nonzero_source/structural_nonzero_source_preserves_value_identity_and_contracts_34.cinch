@@ -1,0 +1,1 @@
+type Bad a = { x: a | x > other }

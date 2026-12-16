@@ -114,25 +114,25 @@ fn static_refusals_for_linear_abort_and_nontail_cross_call() {
     refused_any(
         "affine-live-across-multishot-refused",
         common::cinch_corpus::source("cross_call_effects", "static_refusals_for_linear_abort_and_nontail_cross_call_5"),
-        &["#[multishot]", "at most once"],
+        &[common::cinch_corpus::source("cross_call_effects", "static_refusals_for_linear_abort_and_nontail_cross_call_10"), "at most once"],
     );
 
     refused_any(
         "mut-borrow-live-across-multishot-refused",
         common::cinch_corpus::source("cross_call_effects", "static_refusals_for_linear_abort_and_nontail_cross_call_6"),
-        &["#[multishot]", "Mut"],
+        &[common::cinch_corpus::source("cross_call_effects", "static_refusals_for_linear_abort_and_nontail_cross_call_11"), "Mut"],
     );
 
     refused_any(
         "multishot-escaping-with-scope-refused",
         common::cinch_corpus::source("cross_call_effects", "static_refusals_for_linear_abort_and_nontail_cross_call_7"),
-        &["withScope", "#[multishot]"],
+        &["withScope", common::cinch_corpus::source("cross_call_effects", "static_refusals_for_linear_abort_and_nontail_cross_call_12")],
     );
 
     refused_any(
         "multishot-inside-memo-group-refused",
         common::cinch_corpus::source("cross_call_effects", "static_refusals_for_linear_abort_and_nontail_cross_call_8"),
-        &["memo", "#[multishot]"],
+        &["memo", common::cinch_corpus::source("cross_call_effects", "static_refusals_for_linear_abort_and_nontail_cross_call_13")],
     );
 
     refused_any(

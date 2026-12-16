@@ -1,0 +1,5 @@
+  #[diverges]
+  loop: Int
+  loop u = loop u
+  main: Int
+  main = let f = ((\evidence -> loop ()): (evidence: True) -> [Diverge] Int) in 42

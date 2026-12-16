@@ -1,0 +1,2 @@
+data Bad (r: Type)
+    | BadValue: ( [Mut r] Unit) -> Bad r

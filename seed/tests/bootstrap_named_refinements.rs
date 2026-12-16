@@ -24,50 +24,50 @@ fn named_refinements_preserve_scope_bounds_and_proof_obligations() {
     let exe = common::build_executable(&dir, "Main.cinch", "named-refinements").expect("build the named refinement checker");
     std::fs::write(dir.join("interfaces.json"), "{\"schema\":1,\"interfaces\":[]}").unwrap();
     let cases = [
-        ("generic structural direct result keeps NonZero", "type NZ = { x: Int | NonZero x }\n  identity: forall a. a -> a\n  identity value = value\n  copy: NZ -> NZ\n  copy value = identity value", 0, ""),
-        ("generic structural nested direct result keeps NonZero", "type NZ = { x: Int | NonZero x }\n  identity: forall a. a -> a\n  identity value = value\n  copy: NZ -> NZ\n  copy value = identity (identity value)", 0, ""),
-        ("generic structural direct result cannot forge NonZero", "type NZ = { x: Int | NonZero x }\n  identity: forall a. a -> a\n  identity value = value\n  bad: Int -> NZ\n  bad value = identity value", 4, ""),
-        ("generic structural extracted result keeps NonZero", "data Cell a\n    | Cell: a -> Cell a\n  type NZ = { x: Int | NonZero x }\n  get: forall a. Cell a -> a\n  get cell = case cell of Cell value -> value\n  copy: Cell NZ -> NZ\n  copy cell = get cell", 0, ""),
-        ("generic structural direct result keeps mixed predicate", "type NZRange = { x: Int | NonZero x && x < 10 }\n  identity: forall a. a -> a\n  identity value = value\n  copy: NZRange -> NZRange\n  copy value = identity value", 0, ""),
-        ("generic numeric direct result still projects to Int", "type Positive = { x: Int | x > 0 }\n  identity: forall a. a -> a\n  identity value = value\n  copy: Positive -> Int\n  copy value = identity value", 0, ""),
-        ("generic structural list keeps NonZero", "data Sequence a\n    | SNil: Sequence a\n    | SCons: a -> Sequence a -> Sequence a\n  type NZ = { x: Int | NonZero x }\n  singleton: NZ -> Sequence NZ\n  singleton value = let values = SCons value SNil in values", 0, ""),
-        ("generic structural identity keeps NonZero", "data Sequence a\n    | SNil: Sequence a\n    | SCons: a -> Sequence a -> Sequence a\n  type NZ = { x: Int | NonZero x }\n  identity: forall a. a -> a\n  identity value = value\n  copy: NZ -> NZ\n  copy value = let result = identity value in result", 0, ""),
-        ("generic structural list needs explicit projection", "data Sequence a\n    | SNil: Sequence a\n    | SCons: a -> Sequence a -> Sequence a\n  type NZ = { x: Int | NonZero x }\n  bad: NZ -> Sequence Int\n  bad value = SCons value SNil", 4, ""),
-        ("generic structural list accepts explicit projection", "data Sequence a\n    | SNil: Sequence a\n    | SCons: a -> Sequence a -> Sequence a\n  type NZ = { x: Int | NonZero x }\n  plain: NZ -> Sequence Int\n  plain value = SCons (unrefine value) SNil", 0, ""),
-        ("generic structural result needs explicit projection", "data Sequence a\n    | SNil: Sequence a\n    | SCons: a -> Sequence a -> Sequence a\n  type NZ = { x: Int | NonZero x }\n  bad: NZ -> Int\n  bad value = value", 4, ""),
-        ("generic structural list cannot forge NonZero", "data Sequence a\n    | SNil: Sequence a\n    | SCons: a -> Sequence a -> Sequence a\n  type NZ = { x: Int | NonZero x }\n  bad: Int -> Sequence NZ\n  bad value = let values = SCons value SNil in values", 4, ""),
-        ("generic structural identity cannot forge NonZero", "data Sequence a\n    | SNil: Sequence a\n    | SCons: a -> Sequence a -> Sequence a\n  type NZ = { x: Int | NonZero x }\n  identity: forall a. a -> a\n  identity value = value\n  bad: Int -> NZ\n  bad value = let copy = identity value in copy", 4, ""),
-        ("generic numeric range still widens an inferred list", "data Sequence a\n    | SNil: Sequence a\n    | SCons: a -> Sequence a -> Sequence a\n  type Positive = { x: Int | x > 0 }\n  plain: Positive -> Sequence Int\n  plain value = let values = SCons value SNil in values", 0, ""),
-        ("generic numeric range still widens an open identity", "data Sequence a\n    | SNil: Sequence a\n    | SCons: a -> Sequence a -> Sequence a\n  type Positive = { x: Int | x > 0 }\n  identity: forall a. a -> a\n  identity value = value\n  plain: Positive -> Int\n  plain value = let copy = identity value in copy", 0, ""),
-        ("generic numeric inferred list cannot claim its former range", "data Sequence a\n    | SNil: Sequence a\n    | SCons: a -> Sequence a -> Sequence a\n  type Positive = { x: Int | x > 0 }\n  bad: Positive -> Sequence Positive\n  bad value = let values = SCons value SNil in values", 4, ""),
-        ("generic mixed structural predicate keeps its point", "data Sequence a\n    | SNil: Sequence a\n    | SCons: a -> Sequence a -> Sequence a\n  type NZRange = { x: Int | NonZero x && x < 10 }\n  singleton: NZRange -> Sequence NZRange\n  singleton value = let values = SCons value SNil in values", 0, ""),
-        ("zero parameter alias", "type Positive = { x: Nat | x > 0 }\n  one: Positive\n  one = 1", 0, ""),
-        ("alias rejects zero", "type Positive = { x: Nat | x > 0 }\n  bad: Positive\n  bad = 0", 4, "refinement predicate is not established"),
-        ("generic range over Nat", "type Window (lo: Int) (hi: Int) a = { x: a | lo <= x && x <= hi }\n  one: Window 0 10 Nat\n  one = 1", 0, ""),
-        ("generic range over Int", "type Window (lo: Int) (hi: Int) a = { x: a | lo <= x && x <= hi }\n  one: Window (-10) 0 Int\n  one = -1", 0, ""),
-        ("invalid interval", "type Window (lo: Int) (hi: Int) a = { x: a | lo <= x && x <= hi }\n  bad: Window 10 0 Nat\n  bad = 1", 4, "refinement predicate is not established"),
-        ("out of bounds", "type Window (lo: Int) (hi: Int) a = { x: a | lo <= x && x <= hi }\n  bad: Window 0 10 Nat\n  bad = 11", 4, "refinement predicate is not established"),
-        ("numeric alias projection", "type Positive = { x: Nat | x > 0 }\n  plain: Positive -> Nat\n  plain x = x", 0, ""),
-        ("alias weakening", "type Window (lo: Int) (hi: Int) a = { x: a | lo <= x && x <= hi }\n  widen: Window 2 8 Nat -> Window 0 10 Nat\n  widen n = n", 0, ""),
-        ("alias cannot strengthen", "type Window (lo: Int) (hi: Int) a = { x: a | lo <= x && x <= hi }\n  narrow: Window 0 10 Nat -> Window 2 8 Nat\n  narrow n = n", 4, "does not flow to the target"),
-        ("bounds use actual source identities", "type Window (lo: Int) (hi: Int) a = { x: a | lo <= x && x <= hi }\n  within: (lo <= n, n <= hi) => (lo: Int) -> (hi: Int) -> (n: Nat) -> Window lo hi Nat\n  within lo hi n = n", 0, ""),
-        ("another variable cannot supply membership", "type Positive = { x: Nat | x > 0 }\n  bad: Nat -> Nat -> Positive\n  bad n m = if n > 0 then m else 1", 4, "refinement predicate is not established"),
-        ("duplicate binder", "type Bad a = { a: Nat | a > 0 }", 4, "duplicate refinement binder"),
-        ("duplicate parameter", "type Bad a a = { x: Nat | x > 0 }", 4, "duplicate quantified parameter"),
-        ("unbound predicate variable", "type Bad = { x: Nat | x > other }", 4, "named refinement predicate needs checked scope"),
-        ("unused alias still checks scope", "type Bad a = { x: a | x > other }", 4, "named refinement predicate needs checked scope"),
-        ("binder must occur", "type Bad = { x: Nat | True }", 4, "predicate must mention its binder"),
-        ("unknown operator remains opaque", "type Bad = { x: Nat | x / 1 > 0 }", 4, "named refinement predicate needs checked scope"),
-        ("unsaturated alias refused", "type Window (lo: Int) (hi: Int) a = { x: a | lo <= x && x <= hi }\n  bad: Window\n  bad = 0", 4, "unsaturated refinement alias"),
-        ("recursive alias refused", "type Loop = { x: Loop | x > 0 }", 4, "recursive refinement alias expansion"),
-        ("mutual alias cycle refused", "type First = { x: Second | x > 0 }\n  type Second = { x: First | x > 0 }", 4, "recursive refinement alias expansion"),
-        ("float comparison is opaque", "type Bad = { x: F64 | x > 0 }", 4, "proof predicate needs checked mathematical carriers"),
-        ("ignored invalid alias ascription stays strict", "type Positive = { x: Nat | x > 0 }\n  bad: Int\n  bad = let ignored = (0: Positive) in 0", 4, "refinement predicate is not established"),
-        ("generic range checks actual carrier", "type Window (lo: Int) (hi: Int) a = { x: a | lo <= x && x <= hi }\n  bad: Window 0 10 Bool\n  bad = True", 4, "proof predicate needs checked mathematical carriers"),
-        ("template parameters do not capture globals", "lo: Nat\n  lo = 999\n  type Window (lo: Int) (hi: Int) a = { x: a | lo <= x && x <= hi }\n  one: Window 0 10 Nat\n  one = 1", 0, ""),
+        ("generic structural direct result keeps NonZero", common::cinch_corpus::source("bootstrap_named_refinements", "named_refinements_preserve_scope_bounds_and_proof_obligations"), 0, ""),
+        ("generic structural nested direct result keeps NonZero", common::cinch_corpus::source("bootstrap_named_refinements", "named_refinements_preserve_scope_bounds_and_proof_obligations_2"), 0, ""),
+        ("generic structural direct result cannot forge NonZero", common::cinch_corpus::source("bootstrap_named_refinements", "named_refinements_preserve_scope_bounds_and_proof_obligations_3"), 4, ""),
+        ("generic structural extracted result keeps NonZero", common::cinch_corpus::source("bootstrap_named_refinements", "named_refinements_preserve_scope_bounds_and_proof_obligations_4"), 0, ""),
+        ("generic structural direct result keeps mixed predicate", common::cinch_corpus::source("bootstrap_named_refinements", "named_refinements_preserve_scope_bounds_and_proof_obligations_5"), 0, ""),
+        ("generic numeric direct result still projects to Int", common::cinch_corpus::source("bootstrap_named_refinements", "named_refinements_preserve_scope_bounds_and_proof_obligations_6"), 0, ""),
+        ("generic structural list keeps NonZero", common::cinch_corpus::source("bootstrap_named_refinements", "named_refinements_preserve_scope_bounds_and_proof_obligations_7"), 0, ""),
+        ("generic structural identity keeps NonZero", common::cinch_corpus::source("bootstrap_named_refinements", "named_refinements_preserve_scope_bounds_and_proof_obligations_8"), 0, ""),
+        ("generic structural list needs explicit projection", common::cinch_corpus::source("bootstrap_named_refinements", "named_refinements_preserve_scope_bounds_and_proof_obligations_9"), 4, ""),
+        ("generic structural list accepts explicit projection", common::cinch_corpus::source("bootstrap_named_refinements", "named_refinements_preserve_scope_bounds_and_proof_obligations_10"), 0, ""),
+        ("generic structural result needs explicit projection", common::cinch_corpus::source("bootstrap_named_refinements", "named_refinements_preserve_scope_bounds_and_proof_obligations_11"), 4, ""),
+        ("generic structural list cannot forge NonZero", common::cinch_corpus::source("bootstrap_named_refinements", "named_refinements_preserve_scope_bounds_and_proof_obligations_12"), 4, ""),
+        ("generic structural identity cannot forge NonZero", common::cinch_corpus::source("bootstrap_named_refinements", "named_refinements_preserve_scope_bounds_and_proof_obligations_13"), 4, ""),
+        ("generic numeric range still widens an inferred list", common::cinch_corpus::source("bootstrap_named_refinements", "named_refinements_preserve_scope_bounds_and_proof_obligations_14"), 0, ""),
+        ("generic numeric range still widens an open identity", common::cinch_corpus::source("bootstrap_named_refinements", "named_refinements_preserve_scope_bounds_and_proof_obligations_15"), 0, ""),
+        ("generic numeric inferred list cannot claim its former range", common::cinch_corpus::source("bootstrap_named_refinements", "named_refinements_preserve_scope_bounds_and_proof_obligations_16"), 4, ""),
+        ("generic mixed structural predicate keeps its point", common::cinch_corpus::source("bootstrap_named_refinements", "named_refinements_preserve_scope_bounds_and_proof_obligations_17"), 0, ""),
+        ("zero parameter alias", common::cinch_corpus::source("bootstrap_named_refinements", "named_refinements_preserve_scope_bounds_and_proof_obligations_18"), 0, ""),
+        ("alias rejects zero", common::cinch_corpus::source("bootstrap_named_refinements", "named_refinements_preserve_scope_bounds_and_proof_obligations_19"), 4, "refinement predicate is not established"),
+        ("generic range over Nat", common::cinch_corpus::source("bootstrap_named_refinements", "named_refinements_preserve_scope_bounds_and_proof_obligations_20"), 0, ""),
+        ("generic range over Int", common::cinch_corpus::source("bootstrap_named_refinements", "named_refinements_preserve_scope_bounds_and_proof_obligations_21"), 0, ""),
+        ("invalid interval", common::cinch_corpus::source("bootstrap_named_refinements", "named_refinements_preserve_scope_bounds_and_proof_obligations_22"), 4, "refinement predicate is not established"),
+        ("out of bounds", common::cinch_corpus::source("bootstrap_named_refinements", "named_refinements_preserve_scope_bounds_and_proof_obligations_23"), 4, "refinement predicate is not established"),
+        ("numeric alias projection", common::cinch_corpus::source("bootstrap_named_refinements", "named_refinements_preserve_scope_bounds_and_proof_obligations_24"), 0, ""),
+        ("alias weakening", common::cinch_corpus::source("bootstrap_named_refinements", "named_refinements_preserve_scope_bounds_and_proof_obligations_25"), 0, ""),
+        ("alias cannot strengthen", common::cinch_corpus::source("bootstrap_named_refinements", "named_refinements_preserve_scope_bounds_and_proof_obligations_26"), 4, "does not flow to the target"),
+        ("bounds use actual source identities", common::cinch_corpus::source("bootstrap_named_refinements", "named_refinements_preserve_scope_bounds_and_proof_obligations_45"), 0, ""),
+        ("another variable cannot supply membership", common::cinch_corpus::source("bootstrap_named_refinements", "named_refinements_preserve_scope_bounds_and_proof_obligations_27"), 4, "refinement predicate is not established"),
+        ("duplicate binder", common::cinch_corpus::source("bootstrap_named_refinements", "named_refinements_preserve_scope_bounds_and_proof_obligations_28"), 4, "duplicate refinement binder"),
+        ("duplicate parameter", common::cinch_corpus::source("bootstrap_named_refinements", "named_refinements_preserve_scope_bounds_and_proof_obligations_29"), 4, "duplicate quantified parameter"),
+        ("unbound predicate variable", common::cinch_corpus::source("bootstrap_named_refinements", "named_refinements_preserve_scope_bounds_and_proof_obligations_30"), 4, "named refinement predicate needs checked scope"),
+        ("unused alias still checks scope", common::cinch_corpus::source("bootstrap_named_refinements", "named_refinements_preserve_scope_bounds_and_proof_obligations_31"), 4, "named refinement predicate needs checked scope"),
+        ("binder must occur", common::cinch_corpus::source("bootstrap_named_refinements", "named_refinements_preserve_scope_bounds_and_proof_obligations_32"), 4, "predicate must mention its binder"),
+        ("unknown operator remains opaque", common::cinch_corpus::source("bootstrap_named_refinements", "named_refinements_preserve_scope_bounds_and_proof_obligations_33"), 4, "named refinement predicate needs checked scope"),
+        ("unsaturated alias refused", common::cinch_corpus::source("bootstrap_named_refinements", "named_refinements_preserve_scope_bounds_and_proof_obligations_46"), 4, "unsaturated refinement alias"),
+        ("recursive alias refused", common::cinch_corpus::source("bootstrap_named_refinements", "named_refinements_preserve_scope_bounds_and_proof_obligations_34"), 4, "recursive refinement alias expansion"),
+        ("mutual alias cycle refused", common::cinch_corpus::source("bootstrap_named_refinements", "named_refinements_preserve_scope_bounds_and_proof_obligations_35"), 4, "recursive refinement alias expansion"),
+        ("float comparison is opaque", common::cinch_corpus::source("bootstrap_named_refinements", "named_refinements_preserve_scope_bounds_and_proof_obligations_36"), 4, "proof predicate needs checked mathematical carriers"),
+        ("ignored invalid alias ascription stays strict", common::cinch_corpus::source("bootstrap_named_refinements", "named_refinements_preserve_scope_bounds_and_proof_obligations_37"), 4, "refinement predicate is not established"),
+        ("generic range checks actual carrier", common::cinch_corpus::source("bootstrap_named_refinements", "named_refinements_preserve_scope_bounds_and_proof_obligations_38"), 4, "proof predicate needs checked mathematical carriers"),
+        ("template parameters do not capture globals", common::cinch_corpus::source("bootstrap_named_refinements", "named_refinements_preserve_scope_bounds_and_proof_obligations_39"), 0, ""),
     ];
     for (name, body, wanted, diagnostic) in cases {
-        let source = format!("{body}\nmain: Int\nmain = 0\n");
+        let source = common::cinch_corpus::fill(&common::cinch_corpus::source("bootstrap_named_refinements", "named_refinements_preserve_scope_bounds_and_proof_obligations_40"), &[("_n_body", &(body).to_string())]);
         if name.starts_with("generic ") {
             let oracle = cinch::driver::check_sources(&source, "generic-refinement-oracle.cinch");
             assert_eq!(oracle.is_ok(), wanted == 0, "Native generic refinement oracle: {name}\n{oracle:?}");
@@ -82,9 +82,9 @@ fn named_refinements_preserve_scope_bounds_and_proof_obligations() {
     // The same executable now consumes actual native-produced contracts,
     // including a facade whose public name differs from the definition.
     let producer = common::project("named_refinement_producer", &[
-        ("Bounds.cinch", "export Positive, Window\ntype Positive = { x: Nat | x > 0 }\ntype Window (lo: Int) (hi: Int) a = { x: a | lo <= x && x <= hi }\n"),
-        ("Facade.cinch", "import Bounds (Positive as Pos, Window)\nexport Pos, Window\n"),
-        ("Main.cinch", "import Facade\nmain: Int\nmain = 0\n"),
+        ("Bounds.cinch", common::cinch_corpus::source("bootstrap_named_refinements", "named_refinements_preserve_scope_bounds_and_proof_obligations_41")),
+        ("Facade.cinch", common::cinch_corpus::source("bootstrap_named_refinements", "named_refinements_preserve_scope_bounds_and_proof_obligations_47")),
+        ("Main.cinch", common::cinch_corpus::source("bootstrap_named_refinements", "named_refinements_preserve_scope_bounds_and_proof_obligations_42")),
     ]);
     common::check_library_fixture_native(&producer, "Main.cinch").expect("emit checked defining refinement contracts");
     let mut rows = Vec::new();
@@ -100,14 +100,14 @@ fn named_refinements_preserve_scope_bounds_and_proof_obligations() {
     rows.sort();
     std::fs::write(dir.join("interfaces.json"), format!("{{\"schema\":1,\"interfaces\":[{}]}}", rows.join(","))).unwrap();
     for (name, body, wanted) in [
-        ("facade alias keeps defining predicate", "import Facade (Pos)\n  one: Pos\n  one = 1", 0),
-        ("facade alias refuses zero", "import Facade (Pos)\n  bad: Pos\n  bad = 0", 4),
-        ("qualified facade alias", "import Facade as B\n  one: B/Pos\n  one = 1", 0),
-        ("imported generic range", "import Facade (Window)\n  one: Window 0 10 Nat\n  one = 1", 0),
-        ("imported range refuses bad value", "import Facade (Window)\n  bad: Window 0 10 Nat\n  bad = 11", 4),
-        ("imported range weakens with evidence", "import Facade (Window)\n  widen: Window 2 8 Nat -> Window 0 10 Nat\n  widen n = n", 0),
+        ("facade alias keeps defining predicate", common::cinch_corpus::source("bootstrap_named_refinements", "named_refinements_preserve_scope_bounds_and_proof_obligations_48"), 0),
+        ("facade alias refuses zero", common::cinch_corpus::source("bootstrap_named_refinements", "named_refinements_preserve_scope_bounds_and_proof_obligations_49"), 4),
+        ("qualified facade alias", common::cinch_corpus::source("bootstrap_named_refinements", "named_refinements_preserve_scope_bounds_and_proof_obligations_50"), 0),
+        ("imported generic range", common::cinch_corpus::source("bootstrap_named_refinements", "named_refinements_preserve_scope_bounds_and_proof_obligations_51"), 0),
+        ("imported range refuses bad value", common::cinch_corpus::source("bootstrap_named_refinements", "named_refinements_preserve_scope_bounds_and_proof_obligations_52"), 4),
+        ("imported range weakens with evidence", common::cinch_corpus::source("bootstrap_named_refinements", "named_refinements_preserve_scope_bounds_and_proof_obligations_43"), 0),
     ] {
-        let source = format!("{body}\nmain: Int\nmain = 0\n");
+        let source = common::cinch_corpus::fill(&common::cinch_corpus::source("bootstrap_named_refinements", "named_refinements_preserve_scope_bounds_and_proof_obligations_44"), &[("_n_body", &(body).to_string())]);
         std::fs::write(dir.join("source.cinch"), &source).unwrap();
         let output = std::process::Command::new(&exe).current_dir(&dir).output().unwrap();
         let report = common::read_output(&dir, "refinement-report.txt");

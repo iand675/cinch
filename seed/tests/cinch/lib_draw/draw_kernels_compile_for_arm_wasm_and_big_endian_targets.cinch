@@ -1,0 +1,5 @@
+import image/draw
+import image/raster
+-- | Reach the kernels.
+main: Int
+main = let d = raster-new Rgba8 8 2 in if bytes-len (raster-pixels (draw (draw d (draw-rect 0 0 8 2) d (0, 0) DrawOver) (draw-rect 0 0 8 2) d (0, 0) DrawSrc)) == 64 then 0 else 1

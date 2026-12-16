@@ -1,0 +1,2 @@
+huge: Nat -> (Nat, Nat)
+huge input = ({{_n_digits}}, input)

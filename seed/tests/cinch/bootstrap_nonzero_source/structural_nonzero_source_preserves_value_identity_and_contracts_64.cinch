@@ -1,0 +1,3 @@
+import Facade (Window)
+  one: Window 0 10 Nat
+  one = 1

@@ -1,0 +1,4 @@
+require-same: (x == y) => (x: Nat) -> (y: Nat) -> Nat
+  require-same x y = x
+  use: forall r. ( [IO r] { p: Nat | p <= 1 }) -> [IO r] Nat
+  use next = let value = next in require-same value value

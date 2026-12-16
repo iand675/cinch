@@ -1,0 +1,3 @@
+import data/bytes
+accept-end: (j <= bytes-len b) => (b: Bytes) -> (j: Nat) -> Bytes
+accept-end b j = b

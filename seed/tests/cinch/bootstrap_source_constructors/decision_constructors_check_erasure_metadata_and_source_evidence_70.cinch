@@ -1,0 +1,2 @@
+reject: forall (p: Prop). (h: Not p) -> Dec p
+  reject h = No h

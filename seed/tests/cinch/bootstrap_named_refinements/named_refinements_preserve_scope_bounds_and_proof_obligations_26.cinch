@@ -1,0 +1,3 @@
+type Window (lo: Int) (hi: Int) a = { x: a | lo <= x && x <= hi }
+  narrow: Window 0 10 Nat -> Window 2 8 Nat
+  narrow n = n

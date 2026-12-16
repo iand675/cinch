@@ -1,0 +1,4 @@
+main: Int
+main = case 'λ' of
+  'λ' -> 249
+  _ -> 1

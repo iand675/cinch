@@ -15,7 +15,7 @@ fn reject(mut interface: Iface, change: impl FnOnce(&mut cinch::interface::Insta
 }
 #[test]
 fn standard_numeric_methods_export_their_own_exact_closed_roots() {
-    let interfaces = interfaces("main: Int\nmain = 0\n");
+    let interfaces = interfaces(common::cinch_corpus::source("interface_method_bodies", "standard_numeric_methods_export_their_own_exact_closed_roots"));
     for identity in ["Data.Nat.Ord_Nat.<", "Data.Nat.Ord_Nat.<=", "Data.Nat.Ord_Nat.>", "Data.Nat.Ord_Nat.>=", "Data.Nat.Add_Nat.+"] {
         let matching = interfaces.iter().flat_map(|interface| &interface.exports.instances)
             .flat_map(|instance| &instance.method_bodies).filter(|body| body.implementation == identity).collect::<Vec<_>>();
@@ -51,7 +51,7 @@ fn keyed_ordering_evidence_is_exported_from_the_actual_body() {
 
 #[test]
 fn standard_monoid_default_transports_the_checked_owner_clauses() {
-    let interfaces = interfaces("import algebra/monoid\nmain: Int\nmain = 0\n");
+    let interfaces = interfaces(common::cinch_corpus::source("interface_method_bodies", "standard_monoid_default_transports_the_checked_owner_clauses"));
     let monoid = interfaces.iter().find(|interface| interface.module == "Algebra.Monoid").unwrap();
     let class = monoid.exports.signatures.iter()
         .find(|class| class.identity == "Algebra.Monoid.Monoid").unwrap();
@@ -96,7 +96,7 @@ fn private_calls_and_slots_remain_associated_without_leaking_source_names() {
     assert!(class.methods.iter().find(|method| method.name == "hidden").unwrap().exports.is_empty());
     assert!(class.methods.iter().find(|method| method.name == "observe").unwrap().exports.contains(&"observe".to_string()));
     verify_chain(&interfaces).unwrap();
-    assert!(common::source_frontend::check_sources(&format!("{OWNER}\n  import Owner\n  bad: Nat\n  bad = owner/private-helper 1\n  main: Int\n  main = 0\n", OWNER = owner_src()), "private-method.cinch").is_err());
+    assert!(common::source_frontend::check_sources(&common::cinch_corpus::fill(&common::cinch_corpus::source("interface_method_bodies", "private_calls_and_slots_remain_associated_without_leaking_source_names"), &[("_n_OWNER", &(owner_src()).to_string())]), "private-method.cinch").is_err());
     let changed = self::interfaces(&owner_src().replace("nat-add n 1", "nat-add n 2"));
     assert_ne!(original.iface_hash(), owner(&changed).iface_hash());
 }
@@ -152,7 +152,7 @@ fn conflicting_method_dependencies_are_refused_even_when_each_graph_checks() {
 #[test]
 fn a_nested_module_cannot_lend_its_actual_method_to_another_dictionary() {
     let mut interfaces = interfaces(owner_src());
-    let nested = self::interfaces("marker: Nat\nmarker = 0\n").into_iter().find(|interface| interface.module == "Owner.Sub").unwrap();
+    let nested = self::interfaces(common::cinch_corpus::source("interface_method_bodies", "a_nested_module_cannot_lend_its_actual_method_to_another_dictionary")).into_iter().find(|interface| interface.module == "Owner.Sub").unwrap();
     let nested_hash = nested.iface_hash(); interfaces.push(nested);
     let original = interfaces.iter().find(|interface| interface.module == "Owner").unwrap().clone();
     for replace_dictionary in [false, true] {

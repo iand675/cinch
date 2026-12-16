@@ -1,0 +1,2 @@
+call: forall e. ( [..e] Unit) -> [..e] Unit
+  call f = f ()

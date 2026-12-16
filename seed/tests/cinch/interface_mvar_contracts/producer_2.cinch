@@ -1,0 +1,4 @@
+-- | Export the genuine kernel contracts for source-absent authority checks.
+  import data/option
+  export {{_p0}}
+{{_p1}}

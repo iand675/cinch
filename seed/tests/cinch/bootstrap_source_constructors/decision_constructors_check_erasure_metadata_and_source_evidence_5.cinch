@@ -1,0 +1,5 @@
+data Choice
+    | First: Int -> Choice
+    | Second: Int -> Choice
+  answer: Int
+  answer = let read = \choice -> case choice of First n -> n in read (First 7)

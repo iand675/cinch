@@ -1,0 +1,6 @@
+-- | Ordinary owned Bytes transfer remains distinct from moving one alias to a shared cell.
+  #[diverges]
+  work: forall (r: Region). Bytes %1 -> [Async r, Cancel r] Result LoadError Nat
+  work value = withScope $ \scope -> do
+    task <- spawn scope (\() -> Ok (bytes-len value))
+    joinAllOrCancel scope task

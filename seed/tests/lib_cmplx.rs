@@ -58,10 +58,7 @@ fn cmplx_matches_reference() {
             ("text/hex.cinch", include_str!("../prelude/text/hex.cinch")),
             (
                 "Main.cinch",
-                &format!(
-                    "{HELPERS}\n  -- | Every row.\n  main: Int\n  main = first [{}] 0\n",
-                    rows.join(",\n    ")
-                , HELPERS = helpers_src()),
+                &common::cinch_corpus::fill(&common::cinch_corpus::source("lib_cmplx", "cmplx_matches_reference"), &[("_n_HELPERS", &(helpers_src()).to_string()), ("_p0", &(rows.join(",\n    ")).to_string())]),
             ),
         ],
     );

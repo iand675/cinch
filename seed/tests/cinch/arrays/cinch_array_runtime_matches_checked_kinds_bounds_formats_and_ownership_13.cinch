@@ -1,0 +1,2 @@
+  main: Int
+  main = case tensorreshape (arrayfromlist (Cons 2 (Cons 3 Nil))) (arrayreplicate 6 (42: Int)) of None -> 1; Some t -> if missing (tensorget t (arrayfromlist (Cons 0 (Cons 3 Nil)))) && missing (tensorget t (arrayfromlist (Cons 1 Nil))) then 42 else 2

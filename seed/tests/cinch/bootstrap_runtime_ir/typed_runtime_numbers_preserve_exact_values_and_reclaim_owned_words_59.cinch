@@ -1,0 +1,4 @@
+  make: Unit -> Bool -> Int
+  make unit = do { n <- 18446744073709551616; let { identity x = x; alias = identity }; \flag -> if alias flag && alias n == n then 197 else 1 }
+  main: Int
+  main = make () True

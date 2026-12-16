@@ -1,0 +1,4 @@
+bytes-len: Bytes -> Nat
+  bytes-len b = 1
+  bad: (b: Bytes) -> { out: Nat | out == extent b }
+  bad b = bytes-len b

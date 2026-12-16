@@ -1,0 +1,5 @@
+import data/string
+export as-text
+type Plain = { s: String | Ascii s }
+as-text: Plain -> String
+as-text s = unrefine s

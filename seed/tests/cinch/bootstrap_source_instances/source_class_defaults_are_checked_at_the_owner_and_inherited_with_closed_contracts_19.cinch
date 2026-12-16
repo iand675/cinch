@@ -1,0 +1,9 @@
+module Packets
+  data Packet a
+    | Wrap: a -> Packet a
+module PacketOps
+  import Packets
+  signature Collect a
+    collect: a -> a
+    unpacked: Packet a -> a
+    unpacked (Wrap x) = collect x

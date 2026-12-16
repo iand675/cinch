@@ -1,0 +1,11 @@
+  bad-len-ok: Bool
+  bad-len-ok =
+    err-tag (base64-decode "A") == 2
+    && err-tag (base64-decode "AA") == 2
+    && err-tag (base64-decode "AAA") == 2
+    && err-tag (base64-decode "AAAAA") == 2
+    && err-tag (base64-decode "AAAAAAA") == 2
+    && err-tag (base64-decode "Zg===") == 2
+    && err-tag (base64-decode "Zm9v") == 0
+  main: Int
+  main = if bad-len-ok then 0 else 1

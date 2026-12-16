@@ -1,0 +1,5 @@
+import algebra/arithmetic (NonZero, Div, Rem, (/), (%))
+import data/nat (nat-rem)
+{{_n_body}}
+main: Int
+main = 0

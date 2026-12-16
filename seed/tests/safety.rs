@@ -612,7 +612,7 @@ fn deny_warnings_scopes_warn_hash_error_to_the_definition() {
 fn contract_facts_hash_assertions_and_must_use_both_ways() {
     let plain = common::cinch_corpus::source("safety", "contract_facts_hash_assertions_and_must_use_both_ways");
     let asserted = plain.replace(
-        "  loop: Int -> Int -> Int",
+        common::cinch_corpus::source("safety", "contract_facts_hash_assertions_and_must_use_both_ways_2"),
         "  #[recursion(\"tail\")]\n  loop: Int -> Int -> Int",
     );
     let iface_of = |src: &str| -> Iface {

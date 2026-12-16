@@ -1,0 +1,6 @@
+identity: forall a. a -> a
+  identity x = x
+  data Mark (n: Nat)
+    | Mark: Mark n
+  make: (b: { out: Bytes | extent out >= 0 }) -> Mark (extent (identity b))
+  make b = Mark

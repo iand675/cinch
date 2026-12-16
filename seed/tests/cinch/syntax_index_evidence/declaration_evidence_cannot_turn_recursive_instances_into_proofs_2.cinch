@@ -1,0 +1,5 @@
+  signature Recursive a
+    readRecursive: a -> Nat
+  instance Loop a: (again: Recursive a) => Recursive a
+    readRecursive value = let unit = ignore value in 40
+  data Tagged

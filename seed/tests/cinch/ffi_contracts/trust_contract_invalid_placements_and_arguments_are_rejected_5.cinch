@@ -1,0 +1,4 @@
+
+#[trust-contract]
+#[diverges]
+foreign import ccall "fix_nat" c-nat: I64 -> [Foreign Fix] NonZero Nat

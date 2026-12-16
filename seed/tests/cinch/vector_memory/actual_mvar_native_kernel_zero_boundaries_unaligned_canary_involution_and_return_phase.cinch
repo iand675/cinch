@@ -1,0 +1,10 @@
+
+  run: forall r. [IO r, IO, MVar] Int
+  run =
+    let allocation = test-dma-alloc 4096 4096 in
+    let p = wrapping-u64-to-i64 allocation in
+    let ok = {{_n_calls}} in
+    let _ = test-dma-free allocation 4096 in
+    if ok then 0 else 1
+  main: [IO r, IO, MVar] Int
+  main _ = run

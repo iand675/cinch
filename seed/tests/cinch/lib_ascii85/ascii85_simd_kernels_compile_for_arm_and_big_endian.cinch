@@ -1,0 +1,18 @@
+-- | Reachable public ASCII85 encode, decode and buffer paths for foreign targets.
+import text/ascii85
+import data/bytes
+import data/nat
+import data/option
+import data/result
+
+-- | Exercise public ASCII85 encoding, 128-bit SIMD control skipping and overlap decoding across targets.
+main: Int
+main =
+  let input = bytes-new 32 in
+  let encoded = ascii85-encode-bytes input in
+  let scratch = bytes-new 64 in
+  case ascii85-decode-bytes encoded of
+    Err err -> 1
+    Ok decoded -> case ascii85-decode-into scratch 0 encoded True of
+      Ok (written, used, None) -> if bytes-len decoded == 32 && written == 32 && used == bytes-len encoded then 0 else 1
+      other -> 1

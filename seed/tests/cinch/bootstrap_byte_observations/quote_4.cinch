@@ -1,0 +1,2 @@
+same: (b: Bytes) -> { out: Nat | out == bounded-measure b }
+  same b = bounded-measure b

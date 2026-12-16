@@ -1,0 +1,6 @@
+signature Value a
+  value: a
+named instance Flag: Value Bool
+  value = True
+main: Int
+main = with (e = Flag) in value + 1

@@ -1,0 +1,22 @@
+-- | Reachable public Base64 fixed and custom codec paths for foreign targets.
+import text/base64/encoding
+import data/bytes
+import data/nat
+import data/option
+import data/result
+
+-- | Exercise public 128-bit SIMD fixed encoding/decoding and custom table paths across targets.
+main: Int
+main =
+  let input = bytes-new 48 in
+  let encoded = base64-encode-bytes base64-standard-encoding input in
+  let custom = (
+    case base64-encoding (base64-encoding-alphabet base64-url-encoding) of
+      Ok enc ->
+        case base64-decode-prefix enc (base64-encode-bytes enc input) of
+          (out, None) -> bytes-len out
+          (out, Some err) -> 0
+      Err err -> 0) in
+  case base64-decode-prefix base64-standard-encoding encoded of
+    (decoded, None) -> if bytes-len decoded == 48 && custom > 0 then 0 else 1
+    (decoded, Some err) -> 1

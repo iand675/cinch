@@ -1,0 +1,2 @@
+  probe: Int
+  probe = invert (0 - 1)

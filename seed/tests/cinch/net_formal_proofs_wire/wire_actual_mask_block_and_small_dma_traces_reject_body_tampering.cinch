@@ -1,0 +1,6 @@
+
+  wire-mask-block-claim :: U32 -> U32 -> U128 -> Bool
+  wire-mask-block-claim word key blk =
+    if eq-u32 (bit-xor-u32 (bit-xor-u32 word key) key) word then
+      eq-u128 (simd-u8x16-xor (simd-u8x16-xor blk (simd-u32x4-splat key)) (simd-u32x4-splat key)) blk
+    else False

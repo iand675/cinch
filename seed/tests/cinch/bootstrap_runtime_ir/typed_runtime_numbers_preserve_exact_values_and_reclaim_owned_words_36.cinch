@@ -1,0 +1,4 @@
+  take: forall (p: Prop). (h: p) -> Int
+  take h = 42
+  main: Int
+  main = case decide True of Yes h -> take h; No _ -> 1

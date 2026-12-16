@@ -1,0 +1,8 @@
+  #[diverges]
+  loop: Int
+  loop u = loop u
+  #[diverges]
+  take: (h: True) -> Int
+  take h = loop ()
+  main: Int
+  main = let f = take in 42

@@ -1,0 +1,5 @@
+
+  step{{_p0}}: Int
+  step{{_p1}} = 0
+  main: Int
+  main = step0

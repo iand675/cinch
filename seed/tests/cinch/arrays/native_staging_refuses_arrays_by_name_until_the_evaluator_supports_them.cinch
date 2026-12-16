@@ -1,0 +1,9 @@
+import data/array
+stage size: Nat
+stage size = array-length (array-replicate 2 (1: Int))
+generate do
+  emit (quoteDecls
+    result: Nat
+    result = $(quoteNat size))
+main: Int
+main = if result == 2 then 0 else 1

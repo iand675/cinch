@@ -1,0 +1,8 @@
+module Main
+  import data/machine
+  import effect/concurrent (LoadError)
+  import effect/sequencing (DirectSequencing)
+  work: forall r. DirectSequencing => Unit -> [Async r, IO r, Cancel r] Result LoadError U32
+  work _ = withScope $ \scope -> do
+    task <- spawn scope (\() -> Ok 7)
+    joinAllOrCancel scope task

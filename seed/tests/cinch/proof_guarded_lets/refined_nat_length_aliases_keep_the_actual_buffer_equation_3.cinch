@@ -1,0 +1,12 @@
+splice: Bytes -> Nat -> Nat -> Bytes -> Bytes
+  splice hay lo hi repl =
+    let size = bytes-len hay in
+    if lo <= hi && hi <= size then
+      let suffix = size - hi in
+      let width = bytes-len repl in
+      let out = bytes-new (suffix + lo + width) in
+      let u = copy-bytes-into out hay 0 0 lo in
+      let v = copy-bytes-into out repl lo 0 width in
+      let w = copy-bytes-into out hay (lo + width) hi suffix in
+      out
+    else hay

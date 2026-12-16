@@ -1,0 +1,2 @@
+safe: forall (s: Region) a. Handle s a -> Handle s a
+  safe value = value

@@ -1,0 +1,3 @@
+  -- | An identity kind cannot supply a value domain.
+  bad: forall (r: Region). r -> r
+  bad value = value

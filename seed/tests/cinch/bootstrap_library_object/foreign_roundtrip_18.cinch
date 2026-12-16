@@ -1,0 +1,3 @@
+  import Facade
+{{_n_eq}}  main: [Foreign Boundary, IO] Int
+  main unit = if eq (inspect (acquire ())) 42 then 0 else 1

@@ -1,0 +1,2 @@
+make: Int -> Option (NonZero Int)
+  make n = case decide (NonZero n) of Yes w -> let n = n in Some (NonZero n w); No other -> None

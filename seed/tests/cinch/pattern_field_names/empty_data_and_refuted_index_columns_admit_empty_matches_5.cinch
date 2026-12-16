@@ -1,0 +1,3 @@
+opaque type Handle: Type
+  bad: Handle -> Int
+  bad value = case value of {}

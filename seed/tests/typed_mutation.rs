@@ -100,7 +100,7 @@ fn carrier_law_assumption_fixture(tag: &str, witness: &str, declarations: &str) 
     let original = "    (<>) a b = case a of Low -> b; High -> High";
     assert_eq!(carrier_declarations_src().matches(original).count(), 1);
     let body = format!("    (<>) a b = case MkLawMark ({witness}) of\n      MkLawMark _ -> case a of Low -> b; High -> High");
-    let source = format!("{}\n  data LawMark\n    | MkLawMark: Eq Low High -> LawMark\n{declarations}\n  main: Unit -> Int\n  main _ = 0\n", carrier_declarations_src().replace(original, &body));
+    let source = common::cinch_corpus::fill(&common::cinch_corpus::source("typed_mutation", "carrier_law_assumption_fixture"), &[("_p0", &(carrier_declarations_src().replace(original, &body)).to_string()), ("_n_declarations", &(declarations).to_string())]);
     Fixture::new(tag, &source)
 }
 
@@ -126,7 +126,7 @@ fn named_proof_todo_is_not_finite_carrier_law_evidence() {
 
 #[test]
 fn unrelated_proof_todo_does_not_suppress_finite_carrier_law() {
-    let source = format!("{CARRIER_DECLARATIONS}\n  proof unrelated: Eq Low High\n  unrelated = by todo \"not used by the selected dictionary\"\n  main: Unit -> Int\n  main _ = 0\n", CARRIER_DECLARATIONS = carrier_declarations_src());
+    let source = common::cinch_corpus::fill(&common::cinch_corpus::source("typed_mutation", "unrelated_proof_todo_does_not_suppress_finite_carrier_law"), &[("_n_CARRIER_DECLARATIONS", &(carrier_declarations_src()).to_string())]);
     let fixture = Fixture::new("typed-law-unrelated-todo", &source);
     let output = fixture.mutate(&["--fn", "CarrierLaws.certified", "--mutators", "CarrierLaws/law-sensitive-swap"]);
     assert!(output.status.success(), "{}", output_text(&output));
@@ -246,10 +246,10 @@ fn typed_quotation_retains_checked_expression_without_executing_it() {
 #[test]
 fn typed_quotation_rejects_nonclosed_operands_and_first_class_intrinsic_use() {
     for (tag, declaration) in [
-        ("nonclosed", "quote-local: Int -> CoreExpr\nquote-local value = core-value value"),
-        ("partial", "quote-function: Int -> CoreExpr\nquote-function = core-value"),
+        ("nonclosed", common::cinch_corpus::source("typed_mutation", "typed_quotation_rejects_nonclosed_operands_and_first_class_intrinsic_use")),
+        ("partial", common::cinch_corpus::source("typed_mutation", "typed_quotation_rejects_nonclosed_operands_and_first_class_intrinsic_use_3")),
     ] {
-        let source = format!("import effect/test/mutate\n{declaration}\nmain: Unit -> Int\nmain _ = 0\n");
+        let source = common::cinch_corpus::fill(&common::cinch_corpus::source("typed_mutation", "typed_quotation_rejects_nonclosed_operands_and_first_class_intrinsic_use_2"), &[("_n_declaration", &(declaration).to_string())]);
         let fixture = Fixture::new(&format!("typed-quote-{tag}"), &source);
         let error = fixture.check().expect_err("unsupported quotation must not become a runtime external or fabricated identity");
         assert!(error.contains("core-value") || error.to_lowercase().contains("closed"), "{tag}: {error}");
@@ -310,10 +310,10 @@ fn a_law_helper_requiring_commutativity_is_not_universal_evidence() {
 #[test]
 fn reflection_authority_is_not_a_foreign_marker_or_public_symbol_constructor() {
     for (tag, declaration) in [
-        ("foreign-marker", "foreign import ccall \"cinch.compiler.core-value\" quote: forall a. a -> CoreExpr\nforged: CoreExpr\nforged = quote (0: Int)"),
+        ("foreign-marker", common::cinch_corpus::source("typed_mutation", "reflection_authority_is_not_a_foreign_marker_or_public_symbol_constructor")),
         ("private-symbol", "forged: CoreSymbol\nforged = MkCoreSymbol \"Data.Machine.wrapping-add-u8\""),
     ] {
-        let source = format!("import effect/test/mutate\n{declaration}\nmain: Unit -> Int\nmain _ = 0\n");
+        let source = common::cinch_corpus::fill(&common::cinch_corpus::source("typed_mutation", "reflection_authority_is_not_a_foreign_marker_or_public_symbol_constructor_2"), &[("_n_declaration", &(declaration).to_string())]);
         let fixture = Fixture::new(&format!("typed-authority-{tag}"), &source);
         let error = fixture.check().expect_err("defining authority must come from the checked canonical module, never marker strings or inaccessible constructors");
         assert!(error.contains("quote") || error.contains("foreign") || error.contains("intrinsic") || error.contains("MkCoreSymbol"), "{tag}: {error}");

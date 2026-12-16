@@ -53,7 +53,7 @@ fn run(algorithm: &Algorithm, body: &str) {
         .replace("DIGEST_SIZE", &algorithm.size.to_string()).replace("CHECKPOINT_SIZE", &algorithm.checkpoint.to_string());
     std::fs::write(
         directory.path().join("Main.cinch"),
-        format!("{helpers}\n-- | Observe the complete runtime fixture result.\nmain: [IO r] Int\nmain = if ({body}) then 0 else 1\n"),
+        common::cinch_corpus::fill(&common::cinch_corpus::source("lib_sha1_md5", "run"), &[("_n_helpers", &(helpers).to_string()), ("_n_body", &(body).to_string())]),
     )
     .unwrap();
     let exe = directory.path().join("consumer");
@@ -165,10 +165,7 @@ fn sha1_and_md5_kernels_compile_for_wasm_arm_and_big_endian_targets() {
             }
             std::fs::write(
                 project.join("Main.cinch"),
-                format!(
-                    "import text/{}\n-- | Reach the kernels.\nmain: Int\nmain = if bytes-len ({}-sum (bytes-new 64)) == {} then 0 else 1\n",
-                    algorithm.stem, algorithm.stem, algorithm.size,
-                ),
+                common::cinch_corpus::fill(&common::cinch_corpus::source("lib_sha1_md5", "sha1_and_md5_kernels_compile_for_wasm_arm_and_big_endian_targets"), &[("_p0", &(algorithm.stem).to_string()), ("_p1", &(algorithm.stem).to_string()), ("_p2", &(algorithm.size).to_string())]),
             )
             .unwrap();
             let ir_path = project.join("program.ll");

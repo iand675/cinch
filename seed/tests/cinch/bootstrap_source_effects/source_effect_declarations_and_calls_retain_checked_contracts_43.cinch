@@ -1,0 +1,4 @@
+data Token
+    | Token: Token
+  effect Signal
+    | signal: [Token] Unit

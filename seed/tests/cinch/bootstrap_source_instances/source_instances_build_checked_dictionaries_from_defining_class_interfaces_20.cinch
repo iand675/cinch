@@ -1,0 +1,4 @@
+instance ListMaker: Mapper List
+    make-one x = Cons x Nil
+  answer: List Int
+  answer = make-one 1

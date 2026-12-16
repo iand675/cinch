@@ -19,7 +19,7 @@ fn run(body: &str) {
     }
     std::fs::write(
         directory.path().join("Main.cinch"),
-        format!("{HELPERS}\n  -- | Observe the complete runtime fixture result.\n  main: Int\n  main = if ({body}) then 0 else 1\n", HELPERS = helpers_src()),
+        common::cinch_corpus::fill(&common::cinch_corpus::source("lib_aes", "run"), &[("_n_HELPERS", &(helpers_src()).to_string()), ("_n_body", &(body).to_string())]),
     )
     .unwrap();
     let exe = directory.path().join("consumer");
@@ -131,7 +131,7 @@ fn aes_and_cipher_declarations_have_canonical_documentation() {
 #[test]
 fn aes_kernels_compile_for_x86_arm_wasm_and_big_endian_targets() {
     let directory = tempfile::tempdir().unwrap();
-    let mut source = String::from("import crypto/aes\nimport crypto/cipher\nimport data/wide\n-- | Reach every kernel.\nmain: Int\nmain = case aes-key (bytes-new 32) of\n  Ok key -> let c = aes-cipher key in case gcm-seal (gcm c) (bytes-new 12) (bytes-new 40) (bytes-new 3) of\n    Ok sealed -> if bytes-len sealed == 56 && eq-u128 (aes-decrypt-word key (aes-encrypt-word key 7)) 7 then 0 else 1\n    Err e -> 2\n  Err e -> 3\n");
+    let mut source = String::from(common::cinch_corpus::source("lib_aes", "aes_kernels_compile_for_x86_arm_wasm_and_big_endian_targets"));
     source.push('\n');
     for (triple, arch, endian, features) in [
         ("x86_64-unknown-linux-gnu", "x86_64", "little", vec![]),

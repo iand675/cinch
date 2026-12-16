@@ -29,7 +29,7 @@ fn run_observed(body: &str, extra: &str, allocation_budget: Option<u64>) {
     ] {
         std::fs::write(directory.path().join(format!("{name}.cinch")), source).unwrap();
     }
-    std::fs::write(directory.path().join("Main.cinch"), format!("{HELPERS}\n{extra}\n  -- | Observe the complete runtime fixture result.\n  main: Int\n  main = if ({body}) then 0 else 1\n", HELPERS = helpers_src())).unwrap();
+    std::fs::write(directory.path().join("Main.cinch"), common::cinch_corpus::fill(&common::cinch_corpus::source("lib_ascii85_buffers", "run_observed"), &[("_n_HELPERS", &(helpers_src()).to_string()), ("_n_extra", &(extra).to_string()), ("_n_body", &(body).to_string())])).unwrap();
     let exe = directory.path().join("consumer");
     let profile = cinch::core::TargetProfile {
         reclaim: true,

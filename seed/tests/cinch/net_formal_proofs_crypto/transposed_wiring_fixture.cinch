@@ -1,0 +1,2 @@
+  proof wiring-r{{_n_index}} :: {{_n_binders}}Eq (wired-r{{_n_index}} {{_n_args}}) (vector-qr-{{_n_field}} {{_n_inputs}})
+  wiring-r{{_n_index}} {{_n_args}} = by bv_decide

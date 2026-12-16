@@ -1,0 +1,4 @@
+{{_p0}}
+  -- | Verify one complete independently recorded mutation trace.
+  main: [Mut r] Int
+  main = if trace-case {{_p1}} {{_n_steps}} then 0 else 1

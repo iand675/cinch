@@ -1,0 +1,2 @@
+answer: List (Nat, Bool)
+  answer = [(1, True)]

@@ -1,0 +1,4 @@
+bad: Nat -> Nat
+  bad n = case n of
+    value | value > 0 -> (0: Nat)
+    other -> other - 1

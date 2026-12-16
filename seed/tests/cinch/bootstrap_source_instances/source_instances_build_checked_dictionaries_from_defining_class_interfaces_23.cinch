@@ -1,0 +1,4 @@
+instance ValueInt: Value Int
+    value = 7
+  answer: Int
+  answer = value

@@ -1,0 +1,6 @@
+{{_n_declaration}}
+{{_n_equation}} =
+{{_n_initializer}}
+  in {{_n_body}}
+main: Int
+main = 0

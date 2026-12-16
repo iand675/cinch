@@ -1,0 +1,5 @@
+import Library (Guarded, guarded)
+main: Int
+main = case guarded (7: Nat) (2: Nat) of
+  5 -> 225
+  _ -> 1

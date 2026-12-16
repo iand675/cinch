@@ -1,0 +1,8 @@
+import base
+import top
+apply: (Chain -> Int) -> Chain -> Int
+apply f xs = f xs
+main: Int
+main =
+  let xs = Link 1 (Link 2 (Link 3 End)) in
+  if answer xs + total xs + apply total xs == 22 then 0 else 1

@@ -1,0 +1,4 @@
+import native/math
+
+main: [Foreign Cxx, IO] Int
+main = if add 40 2 == 42 then 0 else 1

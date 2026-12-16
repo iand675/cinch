@@ -1,0 +1,2 @@
+extract: forall (p: Prop). Dec p -> Int
+  extract value = case value of Yes h -> 1

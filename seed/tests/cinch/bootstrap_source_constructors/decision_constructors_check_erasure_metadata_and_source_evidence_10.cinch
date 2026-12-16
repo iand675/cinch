@@ -1,0 +1,9 @@
+data User = {
+    age: Nat,
+  apply: forall a b. (a -> b) -> a -> b,
+  apply f value = f value,
+  user: User,
+  user = User { age = 36 },
+  age: Nat,
+  age = apply (\value -> value.age) user,
+}

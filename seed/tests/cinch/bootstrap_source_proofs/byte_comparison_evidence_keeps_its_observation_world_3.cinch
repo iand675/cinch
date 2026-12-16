@@ -1,0 +1,2 @@
+good: (a: Bytes) -> (b: Bytes) -> (h: Eq (bytes-compare a b) 0) -> Int
+  good a b h = keep a b h

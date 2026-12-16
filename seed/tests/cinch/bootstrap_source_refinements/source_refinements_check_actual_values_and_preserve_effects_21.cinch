@@ -1,0 +1,4 @@
+under: (limit: Nat) -> { out: Nat | limit >= out }
+  under limit = 0
+  bad: { r: Nat | r < 4 }
+  bad = under 4

@@ -1,0 +1,3 @@
+opaque type Handle a: Type
+  keep: forall a. Handle a -> Handle a
+  keep x = x

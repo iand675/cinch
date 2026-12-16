@@ -1,0 +1,4 @@
+import text/sha512
+-- | Reach the kernels.
+main: Int
+main = if bytes-len (sha512-sum (bytes-new 128)) == 64 then 0 else 1

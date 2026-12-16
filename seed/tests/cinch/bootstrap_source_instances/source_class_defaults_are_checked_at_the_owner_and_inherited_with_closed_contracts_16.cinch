@@ -1,0 +1,5 @@
+export Restore, seed, restored
+signature Restore a
+  seed: a -> a
+  restored: a -> a
+  restored x = seed x

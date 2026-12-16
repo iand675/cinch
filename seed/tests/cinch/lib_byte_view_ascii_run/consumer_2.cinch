@@ -1,0 +1,6 @@
+
+  -- | Select one independent bounded run observation.
+  main: [IO r] Int
+  main = case process-args () of
+    Ok (Cons index Nil) -> let accepted = {{_n_dispatch}} in if accepted then 0 else 1
+    other -> 2

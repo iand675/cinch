@@ -1,0 +1,18 @@
+-- | Reachable public slash-path scanning and glob paths for foreign targets.
+import text/path
+import data/bytes
+import data/nat
+import data/option
+import data/result
+import data/string
+
+-- | Exercise public 16-byte SIMD forward, backward and metacharacter scans across targets.
+main: Int
+main =
+  let raw = case string-from-bytes (bytes-new 32) of Some s -> s; None -> "/a/b/c.txt" in
+  let cleaned = path-clean raw in
+  let base = path-base cleaned in
+  let ext = path-ext base in
+  case path-match "*.txt" ext of
+    Ok matched -> if matched || bytes-len (string-to-bytes cleaned) == 32 then 0 else 1
+    Err err -> 1

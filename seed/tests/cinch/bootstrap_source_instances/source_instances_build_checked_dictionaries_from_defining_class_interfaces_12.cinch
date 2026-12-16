@@ -1,0 +1,6 @@
+instance EchoInt: Echo Int
+    echo x = x
+  keep: (True) => Int -> Int
+  keep n = n
+  answer: Int
+  answer = keep (keep (echo (keep (keep 42))))

@@ -1,0 +1,4 @@
+export host-flavour
+
+host-flavour: Int
+host-flavour = 3

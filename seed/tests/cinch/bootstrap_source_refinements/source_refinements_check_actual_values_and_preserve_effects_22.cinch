@@ -1,0 +1,4 @@
+under: (limit: Nat) -> { out: Nat | limit >= out }
+  under limit = 0
+  bad: (a: Nat) -> (b: Nat) -> { out: Nat | out <= a }
+  bad a b = under b

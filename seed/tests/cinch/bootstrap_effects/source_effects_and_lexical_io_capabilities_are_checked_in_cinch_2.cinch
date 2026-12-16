@@ -1,0 +1,2 @@
+capture: forall r. ( [IO r] Unit) -> ( [IO r] Unit)
+  capture f = \x -> f x

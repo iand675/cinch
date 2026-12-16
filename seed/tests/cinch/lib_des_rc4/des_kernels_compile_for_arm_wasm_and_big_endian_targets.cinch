@@ -1,0 +1,6 @@
+import crypto/des
+-- | Reach the kernels.
+main: Int
+main = case des-cipher (bytes-new 8) of
+  Ok c -> (case des-encrypt-block c (bytes-new 8) of Ok b -> 0; Err e -> 1)
+  Err e -> 2

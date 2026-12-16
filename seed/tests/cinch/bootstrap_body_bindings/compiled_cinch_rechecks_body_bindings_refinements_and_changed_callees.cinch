@@ -1,0 +1,5 @@
+import algebra/arithmetic (InRange)
+width: Nat -> InRange {{_n_low}} {{_n_high}} Nat
+width cp = if cp < 128 then {{_n_low}} else {{_n_high}}
+main: Int
+main = 0

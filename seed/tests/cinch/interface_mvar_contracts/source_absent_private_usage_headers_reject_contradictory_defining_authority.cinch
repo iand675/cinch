@@ -1,0 +1,3 @@
+-- | Header admission must fail even without executing or importing a cell operation.
+  identity: Cell Nat -> Cell Nat
+  identity value = value

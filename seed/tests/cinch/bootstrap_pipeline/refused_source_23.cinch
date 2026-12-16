@@ -1,0 +1,2 @@
+main: Int
+main = let ignored = (0: { r: Int | r > 0 }) in 0

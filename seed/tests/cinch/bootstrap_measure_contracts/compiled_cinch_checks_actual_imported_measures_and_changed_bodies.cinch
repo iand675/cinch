@@ -1,0 +1,4 @@
+fake: Nat -> Nat
+  fake n = 1
+  bad: (fake n <= 4) => (n: Nat) -> Nat
+  bad n = n

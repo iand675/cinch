@@ -1,0 +1,4 @@
+type ByteRange (lo: Int) (hi: Int) a = { out: a | lo <= out && out <= hi }
+  foreign import ccall "cinch.runtime.bytesGet" raw-get: Bytes -> Nat -> ByteRange 0 255 Nat
+  read: Bytes -> Nat
+  read b = raw-get b 0

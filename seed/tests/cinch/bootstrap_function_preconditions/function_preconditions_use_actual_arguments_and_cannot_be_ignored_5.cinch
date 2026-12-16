@@ -1,0 +1,4 @@
+zero-or-positive: (n == 0 || n > 0) => (n: Nat) -> Nat
+  zero-or-positive actual = actual
+  answer: Nat
+  answer = zero-or-positive 3

@@ -1,0 +1,5 @@
+data Signal (n: Nat)
+    | Mono: Int -> Signal 1
+    | Stereo: Int -> Int -> Signal 2
+  absurd: Signal 0 -> Int
+  absurd value = case value of {}

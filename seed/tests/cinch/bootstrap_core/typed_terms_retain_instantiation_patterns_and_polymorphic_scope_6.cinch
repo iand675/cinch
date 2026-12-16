@@ -1,0 +1,4 @@
+bad: (Int, Bool) -> (Int, Bool)
+bad (x, flag) as whole = whole
+main: Int
+main = 0

@@ -1,0 +1,8 @@
+-- | Refuse incomplete or mismatched mutation contracts.
+import data/mutable/var
+-- | This declaration must not conceal or rename a region.
+bad: {{_n_signature}}
+bad {{_n_parameters}} = {{_n_body}}
+-- | Keep the invalid declaration in an otherwise pure consumer.
+main: Int
+main = 0

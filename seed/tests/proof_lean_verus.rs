@@ -14,14 +14,14 @@ mod common;
 use common::source_frontend::check_sources;
 
 fn checks(body: &str) {
-    let src = format!("{body}\n  main: Int\n  main = 0\n");
+    let src = common::cinch_corpus::fill(&common::cinch_corpus::source("proof_lean_verus", "checks"), &[("_n_body", &(body).to_string())]);
     if let Err(e) = check_sources(&src, "<proof-lean-verus-test>") {
         panic!("expected acceptance:\n{e}");
     }
 }
 
 fn refuses(body: &str, needle: &str) {
-    let src = format!("{body}\n  main: Int\n  main = 0\n");
+    let src = common::cinch_corpus::fill(&common::cinch_corpus::source("proof_lean_verus", "refuses"), &[("_n_body", &(body).to_string())]);
     let err = match check_sources(&src, "<proof-lean-verus-test>") {
         Ok(_) => panic!("expected rejection containing {needle:?}"),
         Err(e) => e.to_string(),

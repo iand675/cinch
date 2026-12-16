@@ -1,0 +1,8 @@
+signature Ops a
+  first: a -> a
+  second: a -> a
+instance OpsInt: Ops Int
+  first x = second x
+  second x = x + 1
+main: Int
+main = if first 18446744073709551616 == 18446744073709551617 then 127 else 1

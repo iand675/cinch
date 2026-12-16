@@ -1,0 +1,2 @@
+remainder: Nat -> Nat -> Nat
+  remainder n d = case decide (NonZero d) of Yes w -> nat-rem n (NonZero d w); No other -> 0

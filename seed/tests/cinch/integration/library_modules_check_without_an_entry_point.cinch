@@ -1,0 +1,2 @@
+bump: Nat -> Nat
+bump n = n + 1

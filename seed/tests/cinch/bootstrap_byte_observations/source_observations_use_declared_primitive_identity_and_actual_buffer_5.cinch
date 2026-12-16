@@ -1,0 +1,3 @@
+data Mark (n: Nat)
+    | Mark: Mark n
+  bad: (f: Nat -> Nat) -> (n: Nat) -> Mark (extent (f n))

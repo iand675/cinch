@@ -1,0 +1,1 @@
+foreign import ccall "cinch.runtime.textSha256" native: forall r. Bytes -> [IO r] Bytes

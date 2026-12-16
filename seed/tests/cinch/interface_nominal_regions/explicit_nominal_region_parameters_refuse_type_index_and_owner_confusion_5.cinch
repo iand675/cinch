@@ -1,0 +1,3 @@
+data Handle (r: Region)
+  bad: forall r. Handle r -> r -> r
+  bad handle value = value

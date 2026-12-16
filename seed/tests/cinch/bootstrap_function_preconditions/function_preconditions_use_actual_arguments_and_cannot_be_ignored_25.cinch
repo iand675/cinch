@@ -1,0 +1,2 @@
+safe: Bool -> Nat -> Nat -> Nat
+  safe flag n m = if n >= m && flag then n - m else 0

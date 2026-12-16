@@ -1,0 +1,2 @@
+local-val: Int
+local-val = 5

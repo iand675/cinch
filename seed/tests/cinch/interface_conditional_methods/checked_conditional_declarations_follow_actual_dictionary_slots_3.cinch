@@ -1,0 +1,2 @@
+bad: Nat -> Nat
+bad n = n - 1

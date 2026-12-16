@@ -1,0 +1,4 @@
+s: String
+s = "a\qb"
+main: Int
+main = 0

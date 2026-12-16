@@ -1,0 +1,12 @@
+module main
+  import effect/test/mutate
+  export main, plugin
+  data Hidden
+    | Hidden Bool
+  helper: Hidden -> Bool
+  helper value = case value of Hidden answer -> answer
+  #[mutator]
+  plugin: MutateCtx -> CoreExpr -> List Mutant
+  plugin _ expression = if helper (Hidden True) then [mutant "preserve" expression] else []
+  main: Int
+  main = 0

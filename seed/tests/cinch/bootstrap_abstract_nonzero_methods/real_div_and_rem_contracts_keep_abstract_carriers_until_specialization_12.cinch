@@ -1,0 +1,2 @@
+ok: NonZero F64 -> Nat
+  ok d = 0

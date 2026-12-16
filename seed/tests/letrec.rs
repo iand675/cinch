@@ -191,18 +191,16 @@ fn guarded_lambda_cycle_is_accepted() {
 fn recursive_value_cannot_escape_its_region() {
     let initializer = r"  letrec r: (Nat, Unit -> Nat); r = (41, \w -> case r of (n, f) -> n + 1)";
     for (name, declaration, equation, body) in [
-        ("return-knot", "keep: Unit -> (Nat, Unit -> Nat)", "keep u", "r"),
-        ("return-knot-closure", "keep: Unit -> Unit -> Nat", "keep u", "case r of (n, f) -> f"),
+        ("return-knot", common::cinch_corpus::source("letrec", "recursive_value_cannot_escape_its_region"), "keep u", "r"),
+        ("return-knot-closure", common::cinch_corpus::source("letrec", "recursive_value_cannot_escape_its_region_2"), "keep u", "case r of (n, f) -> f"),
         (
             "store-knot-closure",
-            "store: forall g. Mut g (Unit -> Nat) -> Unit",
+            common::cinch_corpus::source("letrec", "recursive_value_cannot_escape_its_region_3"),
             "store destination",
             "case r of (n, f) -> refSet destination f",
         ),
     ] {
-        let source = format!(
-            "{declaration}\n{equation} =\n{initializer}\n  in {body}\nmain: Int\nmain = 0\n",
-        );
+        let source = common::cinch_corpus::fill(&common::cinch_corpus::source("letrec", "recursive_value_cannot_escape_its_region_4"), &[("_n_declaration", &(declaration).to_string()), ("_n_equation", &(equation).to_string()), ("_n_initializer", &(initializer).to_string()), ("_n_body", &(body).to_string())]);
         expect_err(name, &source, "region escape: a value retains recursive binding `r`");
     }
 }

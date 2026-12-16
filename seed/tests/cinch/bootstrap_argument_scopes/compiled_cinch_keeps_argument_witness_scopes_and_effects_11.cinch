@@ -1,0 +1,2 @@
+probe: Bytes -> Bytes -> Nat -> Unit
+  probe out x remaining = if remaining <= bytes-len out then let count = bytes-len x in if count + 1 <= remaining then let start = remaining - (count + 1) in if start + count <= bytes-len out && 0 + count <= bytes-len x then if 1 <= remaining then let last = remaining - 1 in if last < bytes-len out then let written = bytes-copy-range out x start 0 count in let newline = bytes-set out last 10 in () else () else () else () else () else ()

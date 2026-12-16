@@ -1,0 +1,3 @@
+#[diverges]
+probe: MVarCell Nat -> [MVar] Nat
+  probe value = cell-take value

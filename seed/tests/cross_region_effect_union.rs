@@ -21,7 +21,7 @@ fn independently_typed_mutations_check_and_execute() {
 
 /// Check a real mutable operation against an intentionally insufficient contract.
 fn reject(signature: &str, parameters: &str, body: &str) {
-    let source = format!("-- | Refuse incomplete or mismatched mutation contracts.\nimport data/mutable/var\n-- | This declaration must not conceal or rename a region.\nbad: {signature}\nbad {parameters} = {body}\n-- | Keep the invalid declaration in an otherwise pure consumer.\nmain: Int\nmain = 0\n");
+    let source = common::cinch_corpus::fill(&common::cinch_corpus::source("cross_region_effect_union", "reject"), &[("_n_signature", &(signature).to_string()), ("_n_parameters", &(parameters).to_string()), ("_n_body", &(body).to_string())]);
     let dir = project(&source);
     let error = common::check(&dir, "Main.cinch").expect_err("mutation identity must remain enforced");
     assert!(error.contains("Main.cinch"), "a dependency failed before the intended refusal: {error}");

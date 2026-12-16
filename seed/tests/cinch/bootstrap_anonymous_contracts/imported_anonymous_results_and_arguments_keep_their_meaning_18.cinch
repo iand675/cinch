@@ -1,0 +1,2 @@
+bad: Nat
+  bad = by-positive 0

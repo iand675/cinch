@@ -1,0 +1,6 @@
+{{_p0}}
+  data LawMark
+    | MkLawMark: Eq Low High -> LawMark
+{{_n_declarations}}
+  main: Unit -> Int
+  main _ = 0

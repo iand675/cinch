@@ -1,0 +1,6 @@
+data Box = {
+    value: Int,
+    label: String,
+  bad: Box,
+  bad = Box { value = 42 },
+}

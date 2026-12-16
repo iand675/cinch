@@ -1,0 +1,4 @@
+data Exists
+    | Pack: forall a. a -> Exists
+  bad: Exists -> Bool
+  bad value = case value of Pack x -> x

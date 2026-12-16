@@ -1,0 +1,11 @@
+import base
+#[inline(never)]
+use-lss: Int -> Bool -> Int
+use-lss x b =
+  let g = \y -> y * 2 + x in
+  let a = (pass-fn g) 10 in
+  let c = (choose-op b) 41 in
+  let m = (make-adder x) 30 in
+  a + c + m
+main: Int
+main = if use-lss 5 True == 102 && use-lss 5 False == 100 then 0 else 1

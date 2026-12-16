@@ -1,0 +1,2 @@
+probe: Nat -> [MVar] MVarCell Nat
+  probe value = cell-new value

@@ -22,7 +22,7 @@ fn compiled_cinch_keeps_argument_witness_scopes_and_effects() {
         ("Main.cinch", include_str!("../../compiler/programs/Run.GuardedCalls.cinch")),
     ]);
 
-    let (_, interfaces) = cinch::driver::check_sources_ifaces("main: Int\nmain = 0\n", "guarded-call-base.cinch").unwrap();
+    let (_, interfaces) = cinch::driver::check_sources_ifaces(common::cinch_corpus::source("bootstrap_argument_scopes", "compiled_cinch_keeps_argument_witness_scopes_and_effects"), "guarded-call-base.cinch").unwrap();
     let mut rows = Vec::new();
     let folder = dir.join("interfaces"); std::fs::create_dir_all(&folder).unwrap();
     for iface in interfaces.iter().filter(|i| i.module != "Main") {
@@ -33,24 +33,24 @@ fn compiled_cinch_keeps_argument_witness_scopes_and_effects() {
     rows.sort();
     std::fs::write(dir.join("interfaces.json"), format!("{{\"schema\":1,\"interfaces\":[{}]}}", rows.join(","))).unwrap();
     let cases = vec![
-        ("builder write retains an exact branch bound among related facts", "probe: Bytes -> Bytes -> Nat -> Unit\n  probe out x remaining = if remaining <= bytes-len out then let count = bytes-len x in if count + 1 <= remaining then let start = remaining - (count + 1) in if start + count <= bytes-len out && 0 + count <= bytes-len x then if 1 <= remaining then let last = remaining - 1 in if last < bytes-len out then let written = bytes-copy-range out x start 0 count in let newline = bytes-set out last 10 in () else () else () else () else () else ()", true),
-        ("byte write still rejects the end index", "probe: Bytes -> Nat -> Unit\n  probe out index = if index <= bytes-len out then let written = bytes-set out index 10 in () else ()", false),
-        ("bounded byte length in nested guarded subtraction", "probe: Nat -> Bytes -> Nat\n  probe remaining bytes = let count = bytes-len bytes in if count + 1 <= remaining then remaining - (count + 1) else 0", true),
-        ("bounded byte length with explicit sum binding", "probe: Nat -> Bytes -> Nat\n  probe remaining bytes = let count = bytes-len bytes in let width = count + 1 in if width <= remaining then remaining - width else 0", true),
-        ("bounded byte length in direct guarded subtraction", "probe: Nat -> Bytes -> Nat\n  probe remaining bytes = let count = bytes-len bytes in if count <= remaining then remaining - count else 0", true),
-        ("bounded byte length does not prove reversed subtraction", "probe: Nat -> Bytes -> Nat\n  probe remaining bytes = let count = bytes-len bytes in if count + 1 <= remaining then count - (remaining + 1) else 0", false),
-        ("sum does not retain byte length upper bound", "need: InRange 0 9223372036854775807 Nat -> Nat\n  need n = n\n  probe: Bytes -> Nat\n  probe bytes = let count = bytes-len bytes in need (count + 1)", false),
-        ("nested remainder witnesses", "import data/nat (nat-rem, nat-div)\n  need: (n < 16) => (n: Nat) -> Nat\n  need n = n\n  probe: Nat -> Nat\n  probe n = need (nat-rem n 16)", true),
-        ("explicit remainder binding", "import data/nat (nat-rem, nat-div)\n  need: (n < 16) => (n: Nat) -> Nat\n  need n = n\n  probe: Nat -> Nat\n  probe n = let remainder = nat-rem n 16 in need remainder", true),
-        ("wrong remainder bound", "import data/nat (nat-rem, nat-div)\n  need: (n < 16) => (n: Nat) -> Nat\n  need n = n\n  probe: Nat -> Nat\n  probe n = need (nat-rem n 32)", false),
-        ("zero remainder divisor", "import data/nat (nat-rem, nat-div)\n  need: (n < 16) => (n: Nat) -> Nat\n  need n = n\n  probe: Nat -> Nat\n  probe n = need (nat-rem n 0)", false),
-        ("shadowed source name", "import data/nat (nat-rem, nat-div)\n  need: (n < 16) => (n: Nat) -> Nat\n  need n = n\n  probe: Nat -> Nat\n  probe n = let remainder = nat-rem n 16 in let n = 32 in need remainder", true),
-        ("effectful function prefix", "import data/nat (nat-rem, nat-div)\n  need: (n < 16) => (n: Nat) -> Nat\n  need n = n\n  probe: forall r. ( [IO r] (Nat -> Nat)) -> [IO r] Nat\n  probe provider = provider (nat-rem 7 16)", true),
-        ("cannot erase function effects", "import data/nat (nat-rem, nat-div)\n  need: (n < 16) => (n: Nat) -> Nat\n  need n = n\n  probe: forall r. ( [IO r] (Nat -> Nat)) -> Unit -> Nat\n  probe provider u = provider u (nat-rem 7 16)", false),
+        ("builder write retains an exact branch bound among related facts", common::cinch_corpus::source("bootstrap_argument_scopes", "compiled_cinch_keeps_argument_witness_scopes_and_effects_11"), true),
+        ("byte write still rejects the end index", common::cinch_corpus::source("bootstrap_argument_scopes", "compiled_cinch_keeps_argument_witness_scopes_and_effects_12"), false),
+        ("bounded byte length in nested guarded subtraction", common::cinch_corpus::source("bootstrap_argument_scopes", "compiled_cinch_keeps_argument_witness_scopes_and_effects_13"), true),
+        ("bounded byte length with explicit sum binding", common::cinch_corpus::source("bootstrap_argument_scopes", "compiled_cinch_keeps_argument_witness_scopes_and_effects_14"), true),
+        ("bounded byte length in direct guarded subtraction", common::cinch_corpus::source("bootstrap_argument_scopes", "compiled_cinch_keeps_argument_witness_scopes_and_effects_15"), true),
+        ("bounded byte length does not prove reversed subtraction", common::cinch_corpus::source("bootstrap_argument_scopes", "compiled_cinch_keeps_argument_witness_scopes_and_effects_16"), false),
+        ("sum does not retain byte length upper bound", common::cinch_corpus::source("bootstrap_argument_scopes", "compiled_cinch_keeps_argument_witness_scopes_and_effects_2"), false),
+        ("nested remainder witnesses", common::cinch_corpus::source("bootstrap_argument_scopes", "compiled_cinch_keeps_argument_witness_scopes_and_effects_3"), true),
+        ("explicit remainder binding", common::cinch_corpus::source("bootstrap_argument_scopes", "compiled_cinch_keeps_argument_witness_scopes_and_effects_4"), true),
+        ("wrong remainder bound", common::cinch_corpus::source("bootstrap_argument_scopes", "compiled_cinch_keeps_argument_witness_scopes_and_effects_5"), false),
+        ("zero remainder divisor", common::cinch_corpus::source("bootstrap_argument_scopes", "compiled_cinch_keeps_argument_witness_scopes_and_effects_6"), false),
+        ("shadowed source name", common::cinch_corpus::source("bootstrap_argument_scopes", "compiled_cinch_keeps_argument_witness_scopes_and_effects_7"), true),
+        ("effectful function prefix", common::cinch_corpus::source("bootstrap_argument_scopes", "compiled_cinch_keeps_argument_witness_scopes_and_effects_8"), true),
+        ("cannot erase function effects", common::cinch_corpus::source("bootstrap_argument_scopes", "compiled_cinch_keeps_argument_witness_scopes_and_effects_9"), false),
     ];
     let mut requests = Vec::new();
     for (name, body, accepted) in cases {
-        let source = format!("{body}\nmain: Int\nmain = 0\n");
+        let source = common::cinch_corpus::fill(&common::cinch_corpus::source("bootstrap_argument_scopes", "compiled_cinch_keeps_argument_witness_scopes_and_effects_10"), &[("_n_body", &(body).to_string())]);
         let actual = cinch::driver::check_sources(&source, "native-argument-scope-oracle.cinch");
         assert_eq!(actual.is_ok(), accepted, "Native reference {name}: {actual:?}");
         requests.push(format!("{{\"name\":{},\"source\":{},\"element\":\"\",\"wanted\":{}}}", quote(name), quote(&source), if accepted { 0 } else { 4 }));

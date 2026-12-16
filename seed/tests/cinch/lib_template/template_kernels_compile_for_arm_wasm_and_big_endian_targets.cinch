@@ -1,0 +1,6 @@
+import text/template
+-- | Reach the kernels.
+main: Int
+main = case template-parse (template-new "t") "a long run of text before the action {{html .}}" of
+  Ok t -> (case template-execute t (TvString "<b>") of Ok out -> 0; Err e -> 1)
+  Err e -> 2

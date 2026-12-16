@@ -93,7 +93,7 @@ fn manifest_records_declared_assumptions_and_specialize_sites() {
         "manifest must record cited Represent laws in assumptions.declared:\n{manifest}"
     );
     assert!(
-        manifest.contains("represent:Main.Bits.Data.List.length"),
+        manifest.contains(common::cinch_corpus::source("represent", "manifest_records_declared_assumptions_and_specialize_sites_2")),
         "manifest must record fired Represent specialize sites:\n{manifest}"
     );
 }
@@ -162,7 +162,7 @@ fn cross_module_represent_implicit_and_named() {
 fn ir_verifies_packed_lowering_and_lazy_proxy_gating() {
     let tier12_src = common::cinch_corpus::fill(&common::cinch_corpus::source("represent", "ir_verifies_packed_lowering_and_lazy_proxy_gating"), &[("BITLIST_DEFS", &(bitlist_defs_src()).to_string())]);
     let plain_ir = common::source_frontend::emit_ir(
-        "main: Int\nmain = length (Cons True (Cons False Nil))\n",
+        common::cinch_corpus::source("represent", "ir_verifies_packed_lowering_and_lazy_proxy_gating_3"),
     )
     .expect("emit_ir plain");
     assert!(

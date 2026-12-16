@@ -1,0 +1,2 @@
+plain: { r: Nat | r > 0 } -> Nat
+  plain n = n

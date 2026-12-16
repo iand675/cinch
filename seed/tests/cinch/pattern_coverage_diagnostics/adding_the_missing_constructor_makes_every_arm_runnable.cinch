@@ -1,0 +1,3 @@
+{{_n_NESTED}}    Wrap Fork -> 2
+  main: Int
+  main = classify (Wrap Leaf) + classify (Wrap Fork) * 2 + classify Stop * 4

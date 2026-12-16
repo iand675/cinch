@@ -202,7 +202,7 @@ fn net_aeron_manifest_abi_layout_and_no_alloc() {
     let dir_std = fresh_dir("stdlib-direct");
     std::fs::write(
         dir_std.join("Main.cinch"),
-        "import net/aeron/protocol\nimport net/aeron/transport\nmain: Int\nmain = if eq-u32 (aeron-align32 33) 64 then 0 else 1\n",
+        common::cinch_corpus::source("net_aeron", "layout_of"),
     )
     .expect("write Main.cinch");
     let code = common::drive_with_profile(

@@ -1,0 +1,8 @@
+  data Tree
+    | Leaf: Int -> Tree
+    | Node: Tree -> Tree -> Tree
+  total: Tree -> Int
+  total (Leaf n) = n
+  total (Node left right) = total left + total right
+  main: Int
+  main = let leaf = Leaf 18446744073709551616 in let tree = Node leaf leaf in if total tree == 36893488147419103232 then 103 else 1

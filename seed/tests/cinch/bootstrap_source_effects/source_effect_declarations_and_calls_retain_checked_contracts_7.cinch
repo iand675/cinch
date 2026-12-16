@@ -1,0 +1,4 @@
+effect Marker
+    marker: [Marker] Unit
+  value: Int
+  value = do { let { identity x = x }; if identity True then identity 42 else 0 }

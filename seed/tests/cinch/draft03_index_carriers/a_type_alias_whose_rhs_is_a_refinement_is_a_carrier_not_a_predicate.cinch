@@ -1,0 +1,4 @@
+type NonZero a = { n: a | 0 /= n }
+
+nat-div: Nat -> NonZero Nat -> Nat
+nat-div n d = n

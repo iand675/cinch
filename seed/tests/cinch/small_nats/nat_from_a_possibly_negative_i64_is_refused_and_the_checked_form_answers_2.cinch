@@ -1,0 +1,7 @@
+  none-nat: Option Nat -> Bool
+  none-nat o = case o of
+    None -> True
+    Some _ -> False
+
+  checks: Nat -> List Bool
+  checks z = [ none-nat (checked-nat-from-i64 (wrapping-sub-i64 (i64-of (nat-to-int z)) 1)) ]

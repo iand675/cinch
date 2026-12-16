@@ -1,0 +1,4 @@
+{{_p0}}module Main where
+  import defaults
+  main: Int
+  main = 0

@@ -1,0 +1,4 @@
+{{_n_HELPERS}}
+  -- | Every row in this batch.
+  main: Int
+  main = first [{{_p0}}] 0

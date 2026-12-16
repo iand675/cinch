@@ -1,0 +1,2 @@
+bad: (n: Nat) -> At (n + 0)
+  bad value = make value

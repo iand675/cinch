@@ -1,0 +1,4 @@
+import algebra/arithmetic
+import data/nat
+main: Int
+main = 0

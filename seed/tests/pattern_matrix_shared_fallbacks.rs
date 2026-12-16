@@ -144,7 +144,7 @@ fn boolean_matrix(arity: usize) -> String {
             .map(|column| if column == row { "True" } else { "_" }).collect();
         source.push_str(&format!("    ({}) | gate -> {row}\n", patterns.join(", ")));
     }
-    source.push_str(&format!("    _ -> {arity}\nmain: Int\nmain = 0\n"));
+    source.push_str(&common::cinch_corpus::fill(&common::cinch_corpus::source("pattern_matrix_shared_fallbacks", "boolean_matrix"), &[("_n_arity", &(arity).to_string())]));
     source
 }
 
@@ -181,7 +181,7 @@ fn owned_capture_program() -> String {
     source.push_str("    ");
     source.push_str(&triples.iter().map(|gates| format!("agrees payload {gates} a b c"))
         .collect::<Vec<_>>().join(" && "));
-    source.push_str("\nmain: Int\nmain = if ");
+    source.push_str(common::cinch_corpus::source("pattern_matrix_shared_fallbacks", "owned_capture_program_2"));
     source.push_str(&triples.iter().map(|flags| format!("check-flags {flags}"))
         .collect::<Vec<_>>().join(" && "));
     source.push_str(" then 0 else 1\n");
@@ -237,7 +237,7 @@ fn effectful_suffix_preserves_old_scrutinee_but_invalidates_mutable_evidence() {
 
 #[test]
 fn suffix_column_elimination_still_rejects_duplicate_source_binders() {
-    let source = "choose: Bool -> Bool -> Bool -> Int\nchoose gate a b = case (a, b) of\n  (True, _) | gate -> 1\n  (alias, alias) -> 2\n";
+    let source = common::cinch_corpus::source("pattern_matrix_shared_fallbacks", "suffix_column_elimination_still_rejects_duplicate_source_binders");
     let error = check_sources(source, "<shared-suffix-duplicate-binder>")
         .expect_err("factoring the first column must not hide a duplicate binder");
     assert!(error.contains("alias") && error.contains("bound twice"), "{error}");
@@ -246,10 +246,7 @@ fn suffix_column_elimination_still_rejects_duplicate_source_binders() {
 fn constructor_pair_matrix(constructors: usize) -> String {
     let variants: Vec<_> = (0..constructors)
         .map(|index| format!("  | Variant{index}: Bool -> Bool -> Shape")).collect();
-    let mut source = format!(
-        "data Shape\n{}\nchoose: Shape -> Shape -> Int\nchoose left right = case (left, right) of\n",
-        variants.join("\n"),
-    );
+    let mut source = common::cinch_corpus::fill(&common::cinch_corpus::source("pattern_matrix_shared_fallbacks", "constructor_pair_matrix"), &[("_p0", &(variants.join("\n")).to_string())]);
     for row in 0..constructors {
         source.push_str(&format!("  (Variant{row} _ _, Variant{row} _ _) -> {row}\n"));
     }
@@ -260,7 +257,7 @@ fn constructor_pair_matrix(constructors: usize) -> String {
             if left == right { left } else { constructors },
         ))
     }).collect();
-    source.push_str(&format!("main: Int\nmain = if {} then 0 else 1\n", checks.join(" && ")));
+    source.push_str(&common::cinch_corpus::fill(&common::cinch_corpus::source("pattern_matrix_shared_fallbacks", "constructor_pair_matrix_2"), &[("_p0", &(checks.join(" && ")).to_string())]));
     source
 }
 
@@ -280,7 +277,7 @@ fn unguarded_constructor_pairs_share_the_real_irrefutable_suffix() {
 
 #[test]
 fn unguarded_prefix_cannot_hide_a_later_explicit_invalid_pattern() {
-    let source = "choose: Bool -> Bool -> Int\nchoose left right = case (left, right) of\n  (True, _) -> 0\n  (_, UnknownMatrixConstructor) -> 1\n  _ -> 2\n";
+    let source = common::cinch_corpus::source("pattern_matrix_shared_fallbacks", "unguarded_prefix_cannot_hide_a_later_explicit_invalid_pattern");
     let error = check_sources(source, "<unguarded-suffix-pattern-validation>")
         .expect_err("sharing a suffix must preserve actual constructor validation");
     assert!(error.contains("UnknownMatrixConstructor"), "{error}");

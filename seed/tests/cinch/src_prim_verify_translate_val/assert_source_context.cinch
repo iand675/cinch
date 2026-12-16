@@ -1,0 +1,18 @@
+module Main
+  one: Bool -> U32
+  one flag = 1
+  forward: Bool -> U32
+  forward flag = one flag
+  wrong: Bool -> U32
+  wrong flag = 0
+  wrongResult: Bool -> U64
+  wrongResult flag = 1
+  bytesClaim: Bytes -> U32
+  bytesClaim buffer = 1
+  data Impostor
+    | IZero: Impostor
+    | ISucc: Impostor -> Impostor
+  impostorClaim: Impostor -> U32
+  impostorClaim buffer = 1
+  mixed: I64 -> I64 %0 -> U32 -> U32
+  mixed first _ last = last

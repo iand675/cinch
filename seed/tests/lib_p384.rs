@@ -20,7 +20,7 @@ fn run_batch(rows: &[String]) {
         ("data/bytes/word.cinch", include_str!("../prelude/data/bytes/word.cinch")),
         ("text/hex.cinch", include_str!("../prelude/text/hex.cinch")),
         ("text/binary.cinch", include_str!("../prelude/text/binary.cinch")),
-        ("Main.cinch", &format!("{HELPERS}\n  -- | Every row in this batch.\n  main: Int\n  main = first [{}] 0\n", rows.join(",\n    "), HELPERS = helpers_src())),
+        ("Main.cinch", &common::cinch_corpus::fill(&common::cinch_corpus::source("lib_p384", "run_batch"), &[("_n_HELPERS", &(helpers_src()).to_string()), ("_p0", &(rows.join(",\n    ")).to_string())])),
     ]);
     assert_eq!(common::run(&dir, "Main.cinch"), 200, "the exit status is the first failing row index in the batch; 200 means every row passed");
     common::cleanup(&dir);
@@ -84,7 +84,7 @@ fn p384_kernels_compile_for_arm_wasm_and_big_endian_targets() {
         }
         std::fs::write(
             project.join("Main.cinch"),
-            "import crypto/p384\nimport crypto/ecdsa\n-- | Reach the P-384 kernels.\nmain: Int\nmain = let skb = bytes-new 48 in let w = bytes-set skb 47 7 in case p384-private-key skb of\n  Ok k -> (case ecdsa-p384-sign k (bytes-new 48) of Ok s -> (if ecdsa-p384-verify (p384-public-key-of k) (bytes-new 48) s then 0 else 3); Err e -> 1)\n  Err e -> 2\n",
+            common::cinch_corpus::source("lib_p384", "p384_kernels_compile_for_arm_wasm_and_big_endian_targets"),
         )
         .unwrap();
         let ir_path = project.join("program.ll");

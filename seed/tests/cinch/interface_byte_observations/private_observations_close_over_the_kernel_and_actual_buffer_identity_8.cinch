@@ -1,0 +1,2 @@
+bad: (b: Bytes) -> { out: Nat | out == b.bytesLen b }
+  bad b = 0

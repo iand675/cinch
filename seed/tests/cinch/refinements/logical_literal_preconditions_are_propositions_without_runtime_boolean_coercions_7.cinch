@@ -1,0 +1,2 @@
+wrap: forall r. (io: Io r, True) => True -> [IO r] Int
+  wrap h = 7

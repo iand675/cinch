@@ -1,0 +1,1 @@
+type Loop = { x: Loop | x > 0 }

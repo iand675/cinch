@@ -1,0 +1,2 @@
+read: List Int -> Int
+  read items = (\value -> case value of [] -> 0; _ -> 1) items

@@ -1,0 +1,4 @@
+  sum: Int -> Int
+  sum n = if n <= 0 then 9223372036854775808 else n + sum (n - 1)
+  main: Int
+  main = if sum 20 == 9223372036854776018 then 47 else 1

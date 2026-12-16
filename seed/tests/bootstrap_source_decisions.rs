@@ -17,45 +17,45 @@ fn source_decisions_preserve_predicates_and_check_authority() {
     ]);
     let exe = common::build_executable(&dir, "Main.cinch", "source-decisions").expect("build source constructor checker");
     let cases = [
-        ("ambiguous conjunction branch", "choose: (n: Int) -> Dec (n > 0 && True)\n  choose n = decide (n > 0 && True)", 0),
-        ("ambiguous disjunction branch", "choose: (n: Int) -> Dec (n > 0 || False)\n  choose n = decide (n > 0 || False)", 0),
-        ("total Nat subtraction", "choose: (n: Nat) -> Dec (n >= 1 && n - n == 0)\n  choose n = decide (n >= 1 && n - n == 0)", 0),
-        ("disjunction retains total Nat subtraction", "choose: (n: Nat) -> Dec (n < 1 || n - n == 0)\n  choose n = decide (n < 1 || n - n == 0)", 0),
-        ("Nat subtraction strict let", "choose: (n: Nat) -> Dec (n >= 1 && n - n == 0)\n  choose n = let alias = n in decide (alias >= 1 && alias - alias == 0)", 0),
-        ("wrong short circuit branch does not order subtraction", "choose: Nat -> Int\n  choose n = case decide (n < 1 && n - 1 > 0) of Yes _ -> 1; No _ -> 0", 4),
-        ("no proof escape from disjunction", "choose: (n: Int) -> Dec (NonZero n)\n  choose n = case decide (n > 0 || n == 0) of Yes h -> Yes h; No h -> No h", 4),
-        ("nonzero Int", "choose: (n: Int) -> Dec (NonZero n)\n  choose n = decide (NonZero n)", 0),
-        ("numeric comparison", "choose: (n: Int) -> Dec (n > 0)\n  choose n = decide (n > 0)", 0),
-        ("nonzero Nat", "choose: (n: Nat) -> Dec (NonZero n)\n  choose n = decide (NonZero n)", 0),
-        ("comparison machine byte", "choose: (n: U8) -> Dec (n < 255)\n  choose n = decide (n < 255)", 0),
-        ("strict let alias", "choose: (n: Int) -> Dec (NonZero n)\n  choose n = let alias = n in decide (NonZero alias)", 0),
-        ("positive evidence remains proposition", "choose: (n: Int) -> Dec (NonZero n)\n  choose n = case decide (NonZero n) of Yes h -> Yes h; No h -> No h", 0),
+        ("ambiguous conjunction branch", common::cinch_corpus::source("bootstrap_source_decisions", "source_decisions_preserve_predicates_and_check_authority"), 0),
+        ("ambiguous disjunction branch", common::cinch_corpus::source("bootstrap_source_decisions", "source_decisions_preserve_predicates_and_check_authority_2"), 0),
+        ("total Nat subtraction", common::cinch_corpus::source("bootstrap_source_decisions", "source_decisions_preserve_predicates_and_check_authority_3"), 0),
+        ("disjunction retains total Nat subtraction", common::cinch_corpus::source("bootstrap_source_decisions", "source_decisions_preserve_predicates_and_check_authority_4"), 0),
+        ("Nat subtraction strict let", common::cinch_corpus::source("bootstrap_source_decisions", "source_decisions_preserve_predicates_and_check_authority_5"), 0),
+        ("wrong short circuit branch does not order subtraction", common::cinch_corpus::source("bootstrap_source_decisions", "source_decisions_preserve_predicates_and_check_authority_6"), 4),
+        ("no proof escape from disjunction", common::cinch_corpus::source("bootstrap_source_decisions", "source_decisions_preserve_predicates_and_check_authority_7"), 4),
+        ("nonzero Int", common::cinch_corpus::source("bootstrap_source_decisions", "source_decisions_preserve_predicates_and_check_authority_8"), 0),
+        ("numeric comparison", common::cinch_corpus::source("bootstrap_source_decisions", "source_decisions_preserve_predicates_and_check_authority_9"), 0),
+        ("nonzero Nat", common::cinch_corpus::source("bootstrap_source_decisions", "source_decisions_preserve_predicates_and_check_authority_10"), 0),
+        ("comparison machine byte", common::cinch_corpus::source("bootstrap_source_decisions", "source_decisions_preserve_predicates_and_check_authority_11"), 0),
+        ("strict let alias", common::cinch_corpus::source("bootstrap_source_decisions", "source_decisions_preserve_predicates_and_check_authority_12"), 0),
+        ("positive evidence remains proposition", common::cinch_corpus::source("bootstrap_source_decisions", "source_decisions_preserve_predicates_and_check_authority_13"), 0),
         ("constant truth", "choose: Dec True\n  choose = decide True", 0),
         ("constant falsehood", "choose: Dec False\n  choose = decide False", 0),
-        ("logical negation", "choose: (n: Int) -> Dec (Not (n > 0))\n  choose n = decide (Not (n > 0))", 0),
-        ("conjunction", "choose: (n: Int) -> Dec (n > 0 && n < 20)\n  choose n = decide (n > 0 && n < 20)", 0),
-        ("disjunction", "choose: (n: Int) -> Dec (n < 0 || n > 20)\n  choose n = decide (n < 0 || n > 20)", 0),
-        ("mathematical arithmetic", "choose: (n: Int) -> Dec (n + 1 > 0)\n  choose n = decide (n + 1 > 0)", 0),
-        ("negative literal", "choose: (n: Int) -> Dec (n > -5)\n  choose n = decide (n > -5)", 0),
-        ("large integer", "choose: (n: Int) -> Dec (n > 340282366920938463463374607431768211507)\n  choose n = decide (n > 340282366920938463463374607431768211507)", 0),
-        ("negative evidence cannot prove positive", "choose: (n: Int) -> Dec (NonZero n)\n  choose n = case decide (NonZero n) of Yes h -> Yes h; No h -> Yes h", 4),
-        ("changed value cannot retain proof", "choose: (n: Int) -> (m: Int) -> Dec (NonZero m)\n  choose n m = decide (NonZero n)", 4),
-        ("changed comparison cannot retain proof", "choose: (n: Int) -> Dec (n < 0)\n  choose n = decide (n > 0)", 4),
-        ("runtime Bool is not predicate syntax", "choose: Bool -> Dec True\n  choose condition = decide condition", 4),
-        ("opaque Prop needs procedure", "choose: forall (p: Prop). Dec p\n  choose = decide p", 4),
-        ("proof reference is not procedure", "choose: forall (p: Prop). (h: p) -> Dec p\n  choose h = decide h", 4),
+        ("logical negation", common::cinch_corpus::source("bootstrap_source_decisions", "source_decisions_preserve_predicates_and_check_authority_14"), 0),
+        ("conjunction", common::cinch_corpus::source("bootstrap_source_decisions", "source_decisions_preserve_predicates_and_check_authority_15"), 0),
+        ("disjunction", common::cinch_corpus::source("bootstrap_source_decisions", "source_decisions_preserve_predicates_and_check_authority_16"), 0),
+        ("mathematical arithmetic", common::cinch_corpus::source("bootstrap_source_decisions", "source_decisions_preserve_predicates_and_check_authority_17"), 0),
+        ("negative literal", common::cinch_corpus::source("bootstrap_source_decisions", "source_decisions_preserve_predicates_and_check_authority_18"), 0),
+        ("large integer", common::cinch_corpus::source("bootstrap_source_decisions", "source_decisions_preserve_predicates_and_check_authority_19"), 0),
+        ("negative evidence cannot prove positive", common::cinch_corpus::source("bootstrap_source_decisions", "source_decisions_preserve_predicates_and_check_authority_20"), 4),
+        ("changed value cannot retain proof", common::cinch_corpus::source("bootstrap_source_decisions", "source_decisions_preserve_predicates_and_check_authority_43"), 4),
+        ("changed comparison cannot retain proof", common::cinch_corpus::source("bootstrap_source_decisions", "source_decisions_preserve_predicates_and_check_authority_21"), 4),
+        ("runtime Bool is not predicate syntax", common::cinch_corpus::source("bootstrap_source_decisions", "source_decisions_preserve_predicates_and_check_authority_22"), 4),
+        ("opaque Prop needs procedure", common::cinch_corpus::source("bootstrap_source_decisions", "source_decisions_preserve_predicates_and_check_authority_23"), 4),
+        ("proof reference is not procedure", common::cinch_corpus::source("bootstrap_source_decisions", "source_decisions_preserve_predicates_and_check_authority_24"), 4),
         ("first class decide is rejected", "choose = decide", 4),
-        ("arbitrary predicate function", "predicate: Int -> Bool\n  predicate n = True\n  choose: Int -> Int\n  choose n = case decide (predicate n) of Yes _ -> 1; No _ -> 0", 4),
-        ("checked pure total source helper", "identity: Int -> Int\n  identity n = n\n  choose: Int -> Int\n  choose n = case decide (identity n > 0) of Yes _ -> 1; No _ -> 0", 0),
-        ("checked two-argument Int helper", "first: Int -> Int -> Int\n  first x y = x\n  choose: Int -> Int\n  choose n = case decide (first n 0 > 0) of Yes _ -> 1; No _ -> 0", 0),
-        ("checked two-argument Nat helper", "first: Nat -> Nat -> Nat\n  first x y = x\n  choose: Nat -> Int\n  choose n = case decide (first n 0 > 0) of Yes _ -> 1; No _ -> 0", 0),
-        ("partial helper is not numeric", "first: Int -> Int -> Int\n  first x y = x\n  choose: Int -> Int\n  choose n = case decide (first n > 0) of Yes _ -> 1; No _ -> 0", 4),
-        ("machine arithmetic cannot pretend mathematical", "choose: U8 -> Int\n  choose n = case decide (n + 1 > 0) of Yes _ -> 1; No _ -> 0", 4),
-        ("Nat subtraction requires ordering", "choose: Nat -> Int\n  choose n = case decide (n - 1 > 0) of Yes _ -> 1; No _ -> 0", 4),
-        ("proof cannot be runtime result", "choose: Int -> Int\n  choose n = case decide (NonZero n) of Yes h -> h; No h -> 0", 4),
+        ("arbitrary predicate function", common::cinch_corpus::source("bootstrap_source_decisions", "source_decisions_preserve_predicates_and_check_authority_25"), 4),
+        ("checked pure total source helper", common::cinch_corpus::source("bootstrap_source_decisions", "source_decisions_preserve_predicates_and_check_authority_26"), 0),
+        ("checked two-argument Int helper", common::cinch_corpus::source("bootstrap_source_decisions", "source_decisions_preserve_predicates_and_check_authority_27"), 0),
+        ("checked two-argument Nat helper", common::cinch_corpus::source("bootstrap_source_decisions", "source_decisions_preserve_predicates_and_check_authority_28"), 0),
+        ("partial helper is not numeric", common::cinch_corpus::source("bootstrap_source_decisions", "source_decisions_preserve_predicates_and_check_authority_29"), 4),
+        ("machine arithmetic cannot pretend mathematical", common::cinch_corpus::source("bootstrap_source_decisions", "source_decisions_preserve_predicates_and_check_authority_30"), 4),
+        ("Nat subtraction requires ordering", common::cinch_corpus::source("bootstrap_source_decisions", "source_decisions_preserve_predicates_and_check_authority_31"), 4),
+        ("proof cannot be runtime result", common::cinch_corpus::source("bootstrap_source_decisions", "source_decisions_preserve_predicates_and_check_authority_32"), 4),
     ];
     for (name, body, expected) in cases {
-        let source = format!("{body}\nmain: Int\nmain = 0\n");
+        let source = common::cinch_corpus::fill(&common::cinch_corpus::source("bootstrap_source_decisions", "source_decisions_preserve_predicates_and_check_authority_33"), &[("_n_body", &(body).to_string())]);
         std::fs::write(dir.join("source.cinch"), &source).unwrap();
         let mutation = if name.starts_with("checked ") { "require-body-context" } else { "" };
         std::fs::write(dir.join("mutation.txt"), mutation).unwrap();
@@ -68,18 +68,18 @@ fn source_decisions_preserve_predicates_and_check_authority() {
         }
     }
     for (body, diagnostic) in [
-        ("choose: U8 -> Int\n  choose n = case decide (n + 1 > 0) of Yes _ -> 1; No _ -> 0", "decision arithmetic needs checked mathematical semantics"),
-        ("choose: Nat -> Int\n  choose n = case decide (n - 1 > 0) of Yes _ -> 1; No _ -> 0", "decision Nat subtraction needs checked ordering evidence"),
-        ("#[diverges]\nidentity: Int -> Int\n  identity n = n\n  choose: Int -> Int\n  choose n = case decide (identity n > 0) of Yes _ -> 1; No _ -> 0", "decision calls need checked pure total body authority"),
+        (common::cinch_corpus::source("bootstrap_source_decisions", "source_decisions_preserve_predicates_and_check_authority_34"), "decision arithmetic needs checked mathematical semantics"),
+        (common::cinch_corpus::source("bootstrap_source_decisions", "source_decisions_preserve_predicates_and_check_authority_35"), "decision Nat subtraction needs checked ordering evidence"),
+        (common::cinch_corpus::source("bootstrap_source_decisions", "source_decisions_preserve_predicates_and_check_authority_36"), "decision calls need checked pure total body authority"),
     ] {
-        std::fs::write(dir.join("source.cinch"), format!("{body}\nmain: Int\nmain = 0\n")).unwrap();
+        std::fs::write(dir.join("source.cinch"), common::cinch_corpus::fill(&common::cinch_corpus::source("bootstrap_source_decisions", "source_decisions_preserve_predicates_and_check_authority_37"), &[("_n_body", &(body).to_string())])).unwrap();
         std::fs::write(dir.join("mutation.txt"), "").unwrap();
         let output = std::process::Command::new(&exe).current_dir(&dir).output().unwrap();
         let report = common::read_output(&dir, "source-decisions-report.txt");
         assert_eq!(output.status.code(), Some(4), "expected {diagnostic}: {report}");
         assert!(report.contains(diagnostic), "expected {diagnostic}: {report}");
     }
-    std::fs::write(dir.join("source.cinch"), "choose: (n: Int) -> Dec (NonZero n)\nchoose n = decide (NonZero n)\nmain: Int\nmain = 0\n").unwrap();
+    std::fs::write(dir.join("source.cinch"), common::cinch_corpus::source("bootstrap_source_decisions", "source_decisions_preserve_predicates_and_check_authority_38")).unwrap();
     for field in ["name", "operation", "runtime_abi", "first_class", "predicate_kind", "scheme"] {
         std::fs::write(dir.join("mutation.txt"), field).unwrap();
         let output = std::process::Command::new(&exe).current_dir(&dir).output().unwrap();
@@ -87,7 +87,7 @@ fn source_decisions_preserve_predicates_and_check_authority() {
         assert_eq!(output.status.code(), Some(4), "mutated {field}; project {}\n{report}", dir.display());
         assert!(report.contains("kernel predicate contract"), "mutated {field}: {report}");
     }
-    std::fs::write(dir.join("source.cinch"), "choose: (n: Int) -> Dec (NonZero n)\nchoose n = case decide (NonZero n) of Yes h -> Yes h; No h -> No h\nmain: Int\nmain = 0\n").unwrap();
+    std::fs::write(dir.join("source.cinch"), common::cinch_corpus::source("bootstrap_source_decisions", "source_decisions_preserve_predicates_and_check_authority_39")).unwrap();
     for field in ["syntax-type", "constructor-type"] {
         std::fs::write(dir.join("mutation.txt"), field).unwrap();
         let output = std::process::Command::new(&exe).current_dir(&dir).output().unwrap();
@@ -95,8 +95,8 @@ fn source_decisions_preserve_predicates_and_check_authority() {
         assert_eq!(output.status.code(), Some(4), "cached {field}; project {}\n{report}", dir.display());
         assert!(report.contains("cached kernel type disagrees"), "cached {field}: {report}");
     }
-    for body in ["decide: Int -> Int\n  decide n = n\n  choose: Int -> Int\n  choose n = decide n", "choose: (Int -> Int) -> Int\n  choose decide = decide 0"] {
-        std::fs::write(dir.join("source.cinch"), format!("{body}\nmain: Int\nmain = 0\n")).unwrap();
+    for body in [common::cinch_corpus::source("bootstrap_source_decisions", "source_decisions_preserve_predicates_and_check_authority_40"), common::cinch_corpus::source("bootstrap_source_decisions", "source_decisions_preserve_predicates_and_check_authority_41")] {
+        std::fs::write(dir.join("source.cinch"), common::cinch_corpus::fill(&common::cinch_corpus::source("bootstrap_source_decisions", "source_decisions_preserve_predicates_and_check_authority_42"), &[("_n_body", &(body).to_string())])).unwrap();
         std::fs::write(dir.join("mutation.txt"), "ordinary").unwrap();
         let output = std::process::Command::new(&exe).current_dir(&dir).output().unwrap();
         let report = common::read_output(&dir, "source-decisions-report.txt");

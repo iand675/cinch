@@ -1,0 +1,3 @@
+effect Signal
+    #[diverges]
+    signal: Unit

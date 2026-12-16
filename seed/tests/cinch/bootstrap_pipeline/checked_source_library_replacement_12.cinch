@@ -1,0 +1,5 @@
+signature Restore a
+  restore: a -> a
+  law involution: (x: a) -> Eq (restore (restore x)) x
+instance Restore_Bool: Restore Bool
+  restore x = if x then False else True

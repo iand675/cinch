@@ -10,7 +10,7 @@ mod common;
 use common::source_frontend::check_sources;
 
 fn checks(body: &str) {
-    let src = format!("{body}\n  main: Int\n  main = 0\n");
+    let src = common::cinch_corpus::fill(&common::cinch_corpus::source("tactic_seq_simp", "checks"), &[("_n_body", &(body).to_string())]);
     if let Err(e) = check_sources(&src, "<tactic-seq-simp-test>") {
         panic!("expected acceptance:\n{e}");
     }
@@ -23,7 +23,7 @@ fn checks_raw(src: &str) {
 }
 
 fn refuses(body: &str, needle: &str) {
-    let src = format!("{body}\n  main: Int\n  main = 0\n");
+    let src = common::cinch_corpus::fill(&common::cinch_corpus::source("tactic_seq_simp", "refuses"), &[("_n_body", &(body).to_string())]);
     let err = match check_sources(&src, "<tactic-seq-simp-test>") {
         Ok(_) => panic!("expected rejection containing {needle:?}"),
         Err(e) => e.to_string(),

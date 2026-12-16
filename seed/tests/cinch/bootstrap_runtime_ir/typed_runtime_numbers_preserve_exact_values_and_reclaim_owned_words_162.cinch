@@ -1,0 +1,11 @@
+data D
+  | A: Int -> D
+  | B: D -> D -> D
+makePair: (D, D)
+makePair = let leaf = A 18446744073709551616 in let node = B leaf leaf in (node, leaf)
+data Wrap a
+  | Wrap: a -> Wrap a
+makeGeneric: (Wrap Bool, Wrap Int, Wrap D)
+makeGeneric = let leaf = A 18446744073709551616 in (Wrap True, Wrap 340282366920938463463374607431768211456, Wrap leaf)
+main: Int
+main = case (makePair, makeGeneric) of _ -> 0

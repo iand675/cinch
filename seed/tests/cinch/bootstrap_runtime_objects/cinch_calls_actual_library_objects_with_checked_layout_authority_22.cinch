@@ -1,0 +1,4 @@
+import Library (identity)
+import data/bool (not)
+main: Int
+main = if identity not False then 237 else 1

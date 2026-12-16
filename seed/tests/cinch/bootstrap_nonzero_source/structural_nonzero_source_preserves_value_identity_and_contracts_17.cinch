@@ -1,0 +1,1 @@
+type NonZeroF64 = { x: F64 | NonZero x }

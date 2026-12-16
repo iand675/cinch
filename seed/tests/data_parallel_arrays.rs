@@ -200,7 +200,7 @@ fn self_hosted_compiler_packed_execution_and_cross_module_fusion() {
     let tables = std::collections::HashMap::new();
     let prelude_source = "\n";
     let core_source = include_str!("../prelude/data/core.cinch");
-    let dummy_main = "main: Int\nmain = 0\n";
+    let dummy_main = common::cinch_corpus::source("data_parallel_arrays", "self_hosted_compiler_packed_execution_and_cross_module_fusion_2");
     let prelude = cinch::driver::parse_source(prelude_source, "Prelude.cinch", &fixities, &tables).unwrap();
     let core = cinch::driver::parse_source(core_source, "data/core.cinch", &fixities, &tables).unwrap();
     let entry = cinch::driver::parse_source(dummy_main, "Main.cinch", &fixities, &tables).unwrap();
@@ -251,7 +251,7 @@ fn self_hosted_compiler_packed_execution_and_cross_module_fusion() {
         "expected direct packed tabulate call in self-hosted LLVM IR"
     );
     assert!(
-        ir.contains("cinch-array-fusion: fused arrayZipBinopI32(MUL) -> arrayReduceI32(ADD_WRAP) into @cinch_array_dot_i32"),
+        ir.contains(common::cinch_corpus::source("data_parallel_arrays", "self_hosted_compiler_packed_execution_and_cross_module_fusion_3")),
         "expected cross-module fusion comment in self-hosted LLVM IR"
     );
     assert!(
@@ -299,7 +299,7 @@ fn all_futhark_equivalent_targets_emit_kernels_and_diagnose_gpu_blockers() {
         ("opencl-required", "OpenCL C", "__kernel void"),
         ("cuda-required", "CUDA C++", "__global__ void"),
         ("hip-required", "HIP C++", "hipBlockIdx_x"),
-        ("ispc", "ISPC", "export uniform float"),
+        ("ispc", "ISPC", common::cinch_corpus::source("data_parallel_arrays", "all_futhark_equivalent_targets_emit_kernels_and_diagnose_gpu_blockers_3")),
         ("python", "Python", "def cinch_py_"),
         ("pyopencl", "OpenCL C", "__kernel void"),
         ("wasm", "WebAssembly", "wasm-seq-coop"),
@@ -419,9 +419,9 @@ fn webgpu_wasm_backend_wgsl_codegen_diagnostics_and_bridge() {
     );
 
     let mjs = std::fs::read_to_string(&mjs_path).unwrap();
-    assert!(mjs.contains("export class CinchWebGpuHost"), "{mjs}");
-    assert!(mjs.contains("export function createCinchWebGpuImports"), "{mjs}");
-    assert!(mjs.contains("export async function loadCinchWebGpuWasm"), "{mjs}");
+    assert!(mjs.contains(common::cinch_corpus::source("data_parallel_arrays", "webgpu_wasm_backend_wgsl_codegen_diagnostics_and_bridge_2")), "{mjs}");
+    assert!(mjs.contains(common::cinch_corpus::source("data_parallel_arrays", "webgpu_wasm_backend_wgsl_codegen_diagnostics_and_bridge_3")), "{mjs}");
+    assert!(mjs.contains(common::cinch_corpus::source("data_parallel_arrays", "webgpu_wasm_backend_wgsl_codegen_diagnostics_and_bridge_4")), "{mjs}");
     assert!(mjs.contains("navigator?.gpu"), "{mjs}");
     assert!(mjs.contains("cinch_webgpu_dot_f32"), "{mjs}");
     assert!(mjs.contains("cinch_webgpu_stencil_hist_u8"), "{mjs}");

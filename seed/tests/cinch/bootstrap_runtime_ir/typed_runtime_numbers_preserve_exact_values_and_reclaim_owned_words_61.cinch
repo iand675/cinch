@@ -1,0 +1,2 @@
+  main: Int
+  main = do { let { identity x = x }; if identity True then identity 189 else 1 }

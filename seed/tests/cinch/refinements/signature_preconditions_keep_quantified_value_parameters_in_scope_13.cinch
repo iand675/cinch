@@ -1,0 +1,4 @@
+probe: forall (limit: Nat). (x: Nat) -> { out: Nat | out <= limit }
+probe limit = limit
+main: Int
+main = 0

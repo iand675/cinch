@@ -1,0 +1,2 @@
+bad: (n: Nat) -> Nat
+  bad value = value - 1

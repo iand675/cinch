@@ -1,0 +1,2 @@
+bad: Bytes -> Nat
+  bad b = read-positive (make-positive b)

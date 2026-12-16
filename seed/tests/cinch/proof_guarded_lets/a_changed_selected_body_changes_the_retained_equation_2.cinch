@@ -1,0 +1,5 @@
+import A
+offset: (extra <= total) => (total: Nat) -> (extra: Nat) -> { r: Nat | r + extra == total }
+offset total extra = let result = minus-op total extra in result
+main: Int
+main = 0

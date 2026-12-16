@@ -1,0 +1,6 @@
+  round-trip-ok: Bool
+  round-trip-ok = case base64-decode (base64-encode all-bytes) of
+    Err _ -> False
+    Ok bs -> bytes-equal bs all-bytes
+  main: Int
+  main = if round-trip-ok then 0 else 1

@@ -1,0 +1,2 @@
+safe: Bytes -> Nat
+  safe b = let n = copy-size b in if n > 0 then read-positive (make-positive b) else 0

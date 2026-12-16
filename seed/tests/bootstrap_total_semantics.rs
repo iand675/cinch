@@ -111,7 +111,7 @@ fn compiled_cinch_method_facts_require_the_actual_selected_implementation() {
     for (body, wanted) in [(method, true), ("(<) x y = False", false)] {
         let mut family = numeric_provider::family().unwrap();
         numeric_provider::replace_method(&mut family, "Data.Nat", original, method, body).unwrap();
-        let user = cinch::driver::parse_source("main: Int\nmain = 0\n", "method-provider.cinch", &family.base, &family.exported_fixities).unwrap();
+        let user = cinch::driver::parse_source(common::cinch_corpus::source("bootstrap_total_semantics", "compiled_cinch_method_facts_require_the_actual_selected_implementation"), "method-provider.cinch", &family.base, &family.exported_fixities).unwrap();
         let mut context = cinch::driver::StagingCx::default(); context.fixities = family.fixities; context.fixities.extend(user.fixities);
         let (program, interfaces, _) = cinch::check::check_program_multi(&family.modules, &user.modules, &std::collections::HashMap::new(), &context).unwrap();
         assert!(program.total_bodies.definitions().any(|definition| definition.identity == "Data.String.utf8-encode-width"), "the unrelated definition must actually exist before checking its exclusion from the method closure");

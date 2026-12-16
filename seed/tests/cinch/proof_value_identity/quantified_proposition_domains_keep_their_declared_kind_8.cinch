@@ -1,0 +1,2 @@
+bad: forall (p: Prop). (h: Not p) -> Dec p
+  bad h = Yes h

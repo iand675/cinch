@@ -1,0 +1,5 @@
+export Echo, echo, Explicit
+signature Echo a
+  echo: a -> a
+named instance Explicit: Echo Int
+  echo x = x + 1

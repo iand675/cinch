@@ -1,0 +1,2 @@
+bad: { r: Nat | r == 8 }
+  bad = identity 9

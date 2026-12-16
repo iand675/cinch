@@ -1,0 +1,26 @@
+module Main where
+  import Data.Bytes
+  import Data.Machine
+  writeRead :: U8 -> U32
+  writeRead value =
+    let out = bytes-new 1 in
+    let written = bytes-set-u8 out 0 value in
+    if eq-u8 (bytes-get-u8 out 0) value then 1 else 0
+  oldScalar :: U8 -> U8 -> U32
+  oldScalar before after =
+    let out = bytes-new 1 in
+    let first = bytes-set-u8 out 0 before in
+    let saved = bytes-get-u8 out 0 in
+    let alias = out in
+    let second = bytes-set-u8 alias 0 after in
+    if eq-u8 saved before then 1 else 0
+  staleRead :: U8 -> U8 -> U32
+  staleRead before after =
+    let out = bytes-new 1 in
+    let first = bytes-set-u8 out 0 before in
+    let alias = out in
+    let second = bytes-set-u8 alias 0 after in
+    if eq-u8 (bytes-get-u8 out 0) before then 1 else 0
+  readableIsNotWritable :: Bytes -> U32
+  readableIsNotWritable input =
+    if bytes-len input > 0 then let written = bytes-set-u8 input 0 7 in 1 else 1

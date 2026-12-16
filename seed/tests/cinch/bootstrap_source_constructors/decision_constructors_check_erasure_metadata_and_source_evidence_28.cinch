@@ -1,0 +1,5 @@
+data Box = {
+    value: Nat,
+  box: Box,
+  box = Box { value = -1 },
+}

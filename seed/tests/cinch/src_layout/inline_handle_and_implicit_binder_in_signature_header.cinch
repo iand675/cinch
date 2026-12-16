@@ -1,0 +1,2 @@
+signature Eq {a: Type}
+  eq: a -> a -> Bool

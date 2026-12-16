@@ -1,0 +1,3 @@
+module Main
+  choose: Bool -> U8 -> U8
+  choose flag byte = if flag then byte else byte

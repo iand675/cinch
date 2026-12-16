@@ -1,0 +1,3 @@
+import ClockWitness
+main: Int
+main = 0

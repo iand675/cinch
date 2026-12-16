@@ -1,0 +1,2 @@
+wrap: forall (p: Prop). p -> Dec p
+  wrap h = Yes h

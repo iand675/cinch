@@ -1,0 +1,5 @@
+type Positive = { n: Int | n > 0 }
+project: Positive -> Int
+project n = unrefine n
+main: Int
+main = 0

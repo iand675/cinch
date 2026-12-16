@@ -1,0 +1,2 @@
+main: [Foreign Cxx, IO] Int
+main = let c = newCounter 40 in let n = addCounter c 2 in let u = deleteCounter c in if n == 42 then 0 else 1

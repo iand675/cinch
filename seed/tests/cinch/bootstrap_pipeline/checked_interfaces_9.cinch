@@ -1,0 +1,4 @@
+import Facade
+infixr 6 <*>
+main: Int
+main = 0

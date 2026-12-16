@@ -1,0 +1,2 @@
+take: (h: True) -> Int
+  take h = 1

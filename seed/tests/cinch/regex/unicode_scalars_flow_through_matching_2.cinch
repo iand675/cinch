@@ -1,0 +1,12 @@
+  import text/regex
+  import text/scan
+  import data/string hiding (string-join)
+  import data/nat
+  import data/option
+  import data/list
+  import data/bytes
+
+{{_n_BYTE_HELPERS}}
+{{_n_LANGUAGE_HELPERS}}{{_n_defs}}
+  main: Int
+  main = {{_p0}}

@@ -1,0 +1,3 @@
+import prim/sys/io/linux
+main: Int
+main = 0

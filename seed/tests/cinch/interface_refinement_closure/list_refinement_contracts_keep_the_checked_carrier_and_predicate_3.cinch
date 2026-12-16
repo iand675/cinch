@@ -1,0 +1,2 @@
+import A (as-list as contents)
+export contents

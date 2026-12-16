@@ -1,0 +1,1 @@
+type NonEmpty (a: Type) = { xs: data/core.List a | NotNull xs }

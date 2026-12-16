@@ -1,0 +1,2 @@
+bad: Handle Nat Nat -> Nat
+  bad value = 0

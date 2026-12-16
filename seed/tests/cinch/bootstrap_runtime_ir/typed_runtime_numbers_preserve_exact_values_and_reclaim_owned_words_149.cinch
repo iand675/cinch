@@ -1,0 +1,5 @@
+data Box
+  | Box: Int -> Box
+main: Int
+main = case Box 1 of
+  Box -> 0

@@ -1,0 +1,3 @@
+    _ -> {{_n_arity}}
+main: Int
+main = 0

@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 const IPADDR: &str = include_str!("../prelude/data/ip-addr.cinch");
 const URI: &str = include_str!("../prelude/text/uri.cinch");
 
-const HEADER: &str = "import text/uri\nimport data/ip-addr\n\nresolve-eq: Uri -> String -> String -> Bool\nresolve-eq b r e = case uri-parse r of\n  Err _ -> False\n  Ok x -> uri-to-string (uri-resolve b x) == e\n\nparse-print-eq: String -> Bool\nparse-print-eq s = case uri-parse s of\n  Err _ -> False\n  Ok u -> uri-to-string u == s\n\nparse-error-is: String -> String -> Bool\nparse-error-is s want = case uri-parse s of\n  Err e -> render-uri-error e == want\n  Ok _ -> False\n\nscheme-eq: String -> String -> Bool\nscheme-eq s want = case uri-parse s of\n  Err _ -> False\n  Ok u -> case uri-scheme u of\n    Some x -> x == want\n    None -> False\n\nuserinfo-eq: String -> String -> Bool\nuserinfo-eq s want = case uri-parse s of\n  Err _ -> False\n  Ok u -> case uri-userinfo u of\n    Some x -> x == want\n    None -> False\n\nhost-eq: String -> String -> Bool\nhost-eq s want = case uri-parse s of\n  Err _ -> False\n  Ok u -> case uri-host u of\n    Some x -> x == want\n    None -> False\n\nport-eq: String -> Nat -> Bool\nport-eq s want = case uri-parse s of\n  Err _ -> False\n  Ok u -> case uri-port u of\n    Some p -> p == want\n    None -> False\n\npath-eq: String -> String -> Bool\npath-eq s want = case uri-parse s of\n  Err _ -> False\n  Ok u -> uri-path u == want\n\nquery-eq: String -> String -> Bool\nquery-eq s want = case uri-parse s of\n  Err _ -> False\n  Ok u -> case uri-query u of\n    Some q -> q == want\n    None -> False\n\nfragment-eq: String -> String -> Bool\nfragment-eq s want = case uri-parse s of\n  Err _ -> False\n  Ok u -> case uri-fragment u of\n    Some f -> f == want\n    None -> False\n\nnormalize-eq: String -> String -> Bool\nnormalize-eq input want = case uri-parse input of\n  Err _ -> False\n  Ok u -> uri-to-string (uri-normalize u) == want\n\nhost-ip-is: String -> String -> Bool\nhost-ip-is s want = case uri-parse s of\n  Err _ -> False\n  Ok u -> case uri-host-ip u of\n    Some a -> ip-to-string a == want\n    None -> False\n\nhost-ip-none: String -> Bool\nhost-ip-none s = case uri-parse s of\n  Err _ -> False\n  Ok u -> case uri-host-ip u of\n    Some _ -> False\n    None -> True\n\ndecode-eq: String -> String -> Bool\ndecode-eq input want = case uri-decode input of\n  Err _ -> False\n  Ok s -> s == want\n\ndecode-roundtrip: String -> Bool\ndecode-roundtrip s = case uri-decode (uri-encode s) of\n  Err _ -> False\n  Ok back -> back == s\n\ndecode-error-is: String -> String -> Bool\ndecode-error-is input want = case uri-decode input of\n  Err e -> render-uri-error e == want\n  Ok _ -> False\n\nencode-eq: String -> String -> Bool\nencode-eq input want = uri-encode input == want\n\nipv4-round-trip: String -> String -> Bool\nipv4-round-trip s want = case ipv4-parse s of\n  None -> False\n  Some a -> ipv4-to-string a == want\n\nipv4-none: String -> Bool\nipv4-none s = case ipv4-parse s of\n  None -> True\n  Some _ -> False\n\nipv4-bytes-len: String -> Nat -> Bool\nipv4-bytes-len s want = case ipv4-parse s of\n  None -> False\n  Some a -> bytes-len (ipv4-bytes a) == want\n\nipv4-byte-at: String -> Nat -> Nat -> Bool\nipv4-byte-at s i want = case ipv4-parse s of\n  None -> False\n  Some a -> let b = ipv4-bytes a in if i < bytes-len b then bytes-get b i == want else False\n\noctets-str: U64 -> U64 -> U64 -> U64 -> String -> Bool\noctets-str a b c d want = case ipv4-from-octets a b c d of\n  None -> False\n  Some v -> ipv4-to-string v == want\n\noctets-none: U64 -> U64 -> U64 -> U64 -> Bool\noctets-none a b c d = case ipv4-from-octets a b c d of\n  None -> True\n  Some _ -> False\n\nipv6-canon: String -> String -> Bool\nipv6-canon input want = case ipv6-parse input of\n  None -> False\n  Some a -> ipv6-to-string a == want\n\nipv6-none: String -> Bool\nipv6-none s = case ipv6-parse s of\n  None -> True\n  Some _ -> False\n\nipv6-same: String -> String -> Bool\nipv6-same a b = case ipv6-parse a of\n  None -> False\n  Some x -> case ipv6-parse b of\n    None -> False\n    Some y -> x == y\n\nipv6-bytes-len: String -> Nat -> Bool\nipv6-bytes-len s want = case ipv6-parse s of\n  None -> False\n  Some a -> bytes-len (ipv6-bytes a) == want\n\nipv6-byte-at: String -> Nat -> Nat -> Bool\nipv6-byte-at s i want = case ipv6-parse s of\n  None -> False\n  Some a -> let b = ipv6-bytes a in if i < bytes-len b then bytes-get b i == want else False\n\ngroups-str: List U64 -> String -> Bool\ngroups-str gs want = case ipv6-from-groups gs of\n  None -> False\n  Some v -> ipv6-to-string v == want\n\ngroups-none: List U64 -> Bool\ngroups-none gs = case ipv6-from-groups gs of\n  None -> True\n  Some _ -> False\n\nip-family-v4: String -> Bool\nip-family-v4 s = case ip-parse s of\n  None -> False\n  Some a -> case ip-family a of\n    Ipv4Family -> True\n    Ipv6Family -> False\n\nip-family-v6: String -> Bool\nip-family-v6 s = case ip-parse s of\n  None -> False\n  Some a -> case ip-family a of\n    Ipv4Family -> False\n    Ipv6Family -> True\n\nip-round-trip: String -> String -> Bool\nip-round-trip s want = case ip-parse s of\n  None -> False\n  Some a -> ip-to-string a == want\n\nip-none: String -> Bool\nip-none s = case ip-parse s of\n  None -> True\n  Some _ -> False\n\nipv4-lt: String -> String -> Bool\nipv4-lt a b = case ipv4-parse a of\n  None -> False\n  Some x -> case ipv4-parse b of\n    None -> False\n    Some y -> x < y\n\nipv6-lt: String -> String -> Bool\nipv6-lt a b = case ipv6-parse a of\n  None -> False\n  Some x -> case ipv6-parse b of\n    None -> False\n    Some y -> x < y\n\nip-eq-check: String -> String -> Bool\nip-eq-check a b = case ip-parse a of\n  None -> False\n  Some x -> case ip-parse b of\n    None -> False\n    Some y -> x == y\n";
+fn header_src() -> &'static str { common::cinch_corpus::source("lib_uri_ipaddr", "header") }
 
 fn cons_nat(ns: &[u32]) -> String {
     let mut s = String::from("Nil");
@@ -68,7 +68,7 @@ fn neg(inner: String) -> String {
 
 fn resolution_program(base: &str, pairs: &[(&str, &str)]) -> String {
     assert!(!pairs.is_empty() && pairs.len() <= 8);
-    let mut s = String::from("  checks: Uri -> Int");
+    let mut s = String::from(common::cinch_corpus::source("lib_uri_ipaddr", "resolution_program"));
     s.push_str("\n  checks b =\n");
     for (i, (r, e)) in pairs.iter().enumerate() {
         s.push_str(&format!(
@@ -79,7 +79,7 @@ fn resolution_program(base: &str, pairs: &[(&str, &str)]) -> String {
     }
     let sum: Vec<String> = (1..=pairs.len()).map(|i| format!("c{i}")).collect();
     s.push_str(&format!("    {}\n", sum.join(" + ")));
-    s.push_str("\n  main: Int\n");
+    s.push_str(common::cinch_corpus::source("lib_uri_ipaddr", "resolution_program_2"));
     s.push_str(&format!(
         "  main = case uri-parse {base:?} of\n    Err _ -> 255\n    Ok b -> checks b\n"
     ));
@@ -88,13 +88,13 @@ fn resolution_program(base: &str, pairs: &[(&str, &str)]) -> String {
 
 fn checks_program(exprs: &[String]) -> String {
     assert!(!exprs.is_empty() && exprs.len() <= 8);
-    let mut s = String::from("  checks: Int\n  checks =\n");
+    let mut s = String::from(common::cinch_corpus::source("lib_uri_ipaddr", "checks_program_2"));
     for (i, e) in exprs.iter().enumerate() {
         s.push_str(&format!("    let c{} = if {} then 0 else {} in\n", i + 1, e, 1u32 << i));
     }
     let sum: Vec<String> = (1..=exprs.len()).map(|i| format!("c{i}")).collect();
     s.push_str(&format!("    {}\n", sum.join(" + ")));
-    s.push_str("\n  main: Int\n  main = checks\n");
+    s.push_str(common::cinch_corpus::source("lib_uri_ipaddr", "checks_program"));
     s
 }
 
@@ -124,7 +124,7 @@ fn run_main(name: &str, main_src: &str) -> i32 {
 }
 
 fn expect_ok(name: &str, body: &str) {
-    let src = format!("{HEADER}\n{body}");
+    let src = format!("{}\n{body}", header_src());
     let code = run_main(name, &src);
     assert_eq!(code, 0, "{name}: check bitmask {code}");
 }

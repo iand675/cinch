@@ -1,0 +1,6 @@
+import crypto/ml-kem
+-- | Reach the kernels.
+main: Int
+main = case mlkem-decapsulation-key MlKem768 (bytes-new 64) of
+  Ok dk -> (case mlkem-encapsulation-key MlKem768 (mlkem-encapsulation-key-bytes (mlkem-encapsulation-key-of dk)) of Ok ek -> (case mlkem-encapsulate-with ek (bytes-new 32) of Ok r -> 0; Err e -> 1); Err e -> 3)
+  Err e -> 2

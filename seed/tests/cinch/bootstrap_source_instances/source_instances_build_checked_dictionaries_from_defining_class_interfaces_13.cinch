@@ -1,0 +1,4 @@
+keep: (True) => Int -> Int
+  keep n = n
+  answer: Int
+  answer = keep (keep (echo (keep (keep 42))))

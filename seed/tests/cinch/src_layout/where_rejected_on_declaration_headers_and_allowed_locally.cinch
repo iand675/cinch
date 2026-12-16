@@ -1,0 +1,2 @@
+module m where
+  f = 1

@@ -1,0 +1,5 @@
+  choose: Bool -> Int -> Int
+  choose True n = n
+  choose False n = 0
+  main: Int
+  main = if choose False 18446744073709551616 == 0 && choose True 18446744073709551616 == 18446744073709551616 then 107 else 1

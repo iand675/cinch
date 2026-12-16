@@ -1,0 +1,4 @@
+import data/machine
+{{_n_broken}}
+main: Int
+main = if {{_n_claim}} then 1 else 0

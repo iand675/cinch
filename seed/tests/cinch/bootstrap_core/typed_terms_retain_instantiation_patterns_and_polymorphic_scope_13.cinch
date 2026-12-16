@@ -1,0 +1,4 @@
+main: Int
+main = 0
+bad: forall a. a -> a
+bad x = 1

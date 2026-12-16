@@ -1,0 +1,2 @@
+nonnegative: Bytes -> { out: Nat | out >= 0 }
+  nonnegative b = extent b

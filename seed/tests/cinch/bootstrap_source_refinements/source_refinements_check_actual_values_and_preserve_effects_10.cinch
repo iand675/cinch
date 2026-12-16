@@ -1,0 +1,3 @@
+opaque type Mark (n: Nat): Type
+  keep: forall (n: Nat). Mark n -> Mark n
+  keep x = x

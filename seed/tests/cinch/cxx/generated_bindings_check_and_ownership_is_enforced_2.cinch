@@ -1,0 +1,2 @@
+main: [Foreign Cxx, IO] Unit
+main = let c = newCounter 0 in let u = deleteCounter c in deleteCounter c

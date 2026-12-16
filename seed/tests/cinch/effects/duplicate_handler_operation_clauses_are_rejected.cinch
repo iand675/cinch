@@ -1,0 +1,4 @@
+effect Poke
+  poke: [Poke] Int
+main: Int
+main = {{_n_handled}}

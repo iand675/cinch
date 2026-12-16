@@ -35,10 +35,7 @@ fn run_batches(batches: &[(&[String], &[String])]) {
         ("text/binary.cinch", include_str!("../prelude/text/binary.cinch")),
     ]);
     for (batch_idx, (rows, names)) in batches.iter().enumerate() {
-        let main_src = format!(
-            "{HELPERS}\n  -- | Every row in this batch.\n  main: Int\n  main = first [{}] 0\n",
-            rows.join(",\n    ")
-        , HELPERS = helpers_src());
+        let main_src = common::cinch_corpus::fill(&common::cinch_corpus::source("lib_html_template", "run_batches"), &[("_n_HELPERS", &(helpers_src()).to_string()), ("_p0", &(rows.join(",\n    ")).to_string())]);
         std::fs::write(dir.join("Main.cinch"), main_src).expect("write Main.cinch");
         let code = common::run(&dir, "Main.cinch");
         if code != 200 {

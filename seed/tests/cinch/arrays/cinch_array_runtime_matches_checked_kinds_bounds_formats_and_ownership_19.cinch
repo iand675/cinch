@@ -1,0 +1,2 @@
+  main: Int
+  main = case arrayget (arrayfromlist (Nil: List Int)) 0 of None -> 42; Some x -> 1

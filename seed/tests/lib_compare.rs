@@ -55,32 +55,7 @@ fn compare_scalar_source(kind: &str, rows: &[serde_json::Value]) -> String {
     } else {
         String::new()
     };
-    format!(
-        "{}\n\
-         \x20 -- | Frozen operands and independent expected comparison/precedence results.\n\
-         \x20 fixtures: List ({stored}, ({stored}, (I32, Bool)))\n\
-         \x20 fixtures = {}\n\
-         \n\
-         \x20 -- | Validate every frozen row, returning its one-based index on failure.\n\
-         \x20 check: List ({stored}, ({stored}, (I32, Bool))) -> Int -> [Global] Int\n\
-         \x20 check rows index = case rows of\n\
-         \x20   Nil -> 0\n\
-         \x20   Cons row rest -> case row of\n\
-         \x20     (x, pair) -> case pair of\n\
-         \x20       (y, expectedPair) -> case expectedPair of\n\
-         \x20         (expected, expectedLess) ->\n\
-         \x20           let a = {a_expr} in\n\
-         \x20           let b = {b_expr} in\n\
-         \x20           if eq-i32 (code (compare a b)) expected && less a b == expectedLess{extra}\n\
-         \x20           then check rest (index + 1) else index\n\
-         \n\
-         \x20 -- | Run the entire {kind} comparison corpus.\n\
-         \x20 main: [Global] Int\n\
-         \x20 main unit = check fixtures 1\n\
-         ",
-        compare_header(),
-        corpus_runner::list_of(&values),
-    )
+    common::cinch_corpus::fill(&common::cinch_corpus::source("lib_compare", "compare_scalar_source"), &[("_p0", &(compare_header()).to_string()), ("_n_stored", &(stored).to_string()), ("_p1", &(corpus_runner::list_of(&values)).to_string()), ("_n_a_expr", &(a_expr).to_string()), ("_n_b_expr", &(b_expr).to_string()), ("_n_extra", &(extra).to_string()), ("_n_kind", &(kind).to_string())])
 }
 
 fn compare_defaults_source(data: &serde_json::Value) -> String {
@@ -146,51 +121,11 @@ fn compare_defaults_source(data: &serde_json::Value) -> String {
             ));
         }
     }
-    let mut src = format!(
-        "{}\n\
-         \x20 -- | A custom record-like value with an explicit distinguished default.\n\
-         \x20 data Choice\n\
-         \x20   -- | No candidate has been supplied.\n\
-         \x20   | Blank: Choice\n\
-         \x20   -- | A present payload, including zero.\n\
-         \x20   | Value: I32 -> Choice\n\
-         \x20 -- | A custom default proves first-non-default needs no global Eq instance.\n\
-         \x20 instance Default_Choice: Default Choice\n\
-         \x20   default-value = Blank\n\
-         \x20   is-default x = case x of Blank -> True; Value _ -> False\n\
-         \x20 -- | Order absence before present values, then compare their payloads.\n\
-         \x20 instance Compare_Choice: Compare Choice\n\
-         \x20   compare x y = case x of\n\
-         \x20     Blank -> case y of Blank -> EQ; Value _ -> LT\n\
-         \x20     Value a -> case y of Blank -> GT; Value b -> compare a b\n\
-         ",
-        compare_header()
-    );
+    let mut src = common::cinch_corpus::fill(&common::cinch_corpus::source("lib_compare", "compare_defaults_source"), &[("_p0", &(compare_header()).to_string())]);
     for (i, expr) in checks.iter().enumerate() {
-        src.push_str(&format!(
-            "\n\
-             \x20 -- | Check default/selection policy case {}.\n\
-             \x20 step{i}: [Global] Int\n\
-             \x20 step{i} unit = if ({expr}) then step{} unit else {}\n\
-             ",
-            i + 1,
-            i + 1,
-            i + 1,
-        ));
+        src.push_str(&common::cinch_corpus::fill(&common::cinch_corpus::source("lib_compare", "compare_defaults_source_2"), &[("_p0", &(i + 1).to_string()), ("_n_i", &(i).to_string()), ("_n_expr", &(expr).to_string()), ("_p1", &(i + 1).to_string()), ("_p2", &(i + 1).to_string())]));
     }
-    src.push_str(&format!(
-        "\n\
-         \x20 -- | Successful termination of the policy corpus.\n\
-         \x20 step{}: [Global] Int\n\
-         \x20 step{} unit = 0\n\
-         \n\
-         \x20 -- | Run every default/selection policy assertion.\n\
-         \x20 main: [Global] Int\n\
-         \x20 main = step0\n\
-         ",
-        checks.len(),
-        checks.len(),
-    ));
+    src.push_str(&common::cinch_corpus::fill(&common::cinch_corpus::source("lib_compare", "compare_defaults_source_3"), &[("_p0", &(checks.len()).to_string()), ("_p1", &(checks.len()).to_string())]));
     src
 }
 

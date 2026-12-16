@@ -1,0 +1,7 @@
+module Main
+  signature Echo a
+    echo: a -> a
+  instance EchoNat: Echo Nat
+    echo n = n
+  run: Nat -> Nat
+  run n = echo n

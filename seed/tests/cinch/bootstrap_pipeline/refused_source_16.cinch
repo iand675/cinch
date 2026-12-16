@@ -1,0 +1,4 @@
+main: Int
+main = case decide (1 > 0) of
+  Yes evidence -> 0
+  No contrary -> 1

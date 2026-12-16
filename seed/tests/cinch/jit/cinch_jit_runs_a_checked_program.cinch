@@ -1,0 +1,5 @@
+data Pair
+  | Pair: Int -> Int -> Pair
+main: Int
+main = case Pair 20 22 of
+  Pair x y -> x + y

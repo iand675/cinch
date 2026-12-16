@@ -1,0 +1,2 @@
+main: Int
+main = if (100: Nat) + 1 == 100 then 0 else 42

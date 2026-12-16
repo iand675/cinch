@@ -1,0 +1,2 @@
+make: Nat -> Option (NonZero Nat)
+  make n = case decide (NonZero n) of Yes w -> Some (NonZero n w); No other -> None

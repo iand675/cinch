@@ -1,0 +1,4 @@
+probe: {{_p0}}
+probe h = {{_n_body}}
+main: Int
+main = 0

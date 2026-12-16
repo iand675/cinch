@@ -1,0 +1,5 @@
+data Callback = {
+    run: Int -> Int,
+  call: Callback -> Int,
+  call callback = callback.run 42,
+}

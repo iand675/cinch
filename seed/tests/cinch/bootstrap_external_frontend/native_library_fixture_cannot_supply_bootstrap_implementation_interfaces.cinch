@@ -1,0 +1,3 @@
+import cinch/forbidden
+main: Int
+main = forbidden/value

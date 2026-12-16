@@ -1,0 +1,5 @@
+infix 3 >
+  (>): Nat -> Nat -> Bool
+  (>) x y = True
+  bad: Nat -> Nat
+  bad n = if n > 0 then previous n else 0

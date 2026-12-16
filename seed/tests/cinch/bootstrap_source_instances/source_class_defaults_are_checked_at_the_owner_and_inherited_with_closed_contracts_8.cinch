@@ -1,0 +1,3 @@
+import defaults
+main: Int
+main = 0

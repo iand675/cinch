@@ -1,0 +1,8 @@
+import effect/process (process-args)
+import data/core (List, Cons, Nil, Result, Ok, Err)
+main: [IO r] Int
+main = case process-args () of
+  Ok args -> case args of
+    Cons argument rest -> if string-compare argument "argument with spaces" == 0 then 239 else 3
+    Nil -> 1
+  Err error -> 2

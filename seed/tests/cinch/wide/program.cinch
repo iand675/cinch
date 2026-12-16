@@ -1,0 +1,7 @@
+#[inline(never)]
+ident: {{_n_ty}} -> {{_n_ty}}
+ident x = x
+
+main: Int
+main = case ident ({{_n_literal}}) of
+  _ -> 0

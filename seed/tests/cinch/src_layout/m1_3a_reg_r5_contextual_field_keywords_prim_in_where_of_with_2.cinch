@@ -1,0 +1,6 @@
+prim PrimOps
+  op: Int -> Int
+g x = case let y = x in y of
+    0 -> x + z
+    n -> n
+  where z = 1

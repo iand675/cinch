@@ -1,0 +1,46 @@
+
+  import data/set
+  import data/hash-map
+{{_n_EQ_LIST_NAT}}{{_n_NAT_SET_LIST}}
+  sample: HashMap Nat Nat
+  sample = hash-map-from-pairs (Cons (1, 10) (Cons (2, 20) (Cons (3, 30) Nil)))
+
+  hlookup-is: Nat -> Nat -> HashMap Nat Nat -> Bool
+  hlookup-is k v m = case hash-map-lookup k m of
+    None -> False
+    Some w -> w == v
+
+  hlookup-absent: Nat -> HashMap Nat Nat -> Bool
+  hlookup-absent k m = case hash-map-lookup k m of
+    None -> True
+    Some _ -> False
+
+  emptied: HashMap Nat Nat
+  emptied = hash-map-delete 1 (hash-map-delete 2 (hash-map-delete 3 sample))
+
+  check1: Int
+  check1 = if hash-map-size sample == 3 && hash-map-is-empty (hash-map-empty: HashMap Nat Nat) && hash-map-is-empty sample == False then 0 else 1
+
+  check2: Int
+  check2 = if eq-list-nat (nat-set-list (hash-map-keys sample)) (Cons 1 (Cons 2 (Cons 3 Nil))) then 0 else 2
+
+  check3: Int
+  check3 = if list-length (hash-map-values sample) == 3 && eq-list-nat (nat-set-list (hash-map-values sample)) (Cons 10 (Cons 20 (Cons 30 Nil))) then 0 else 4
+
+  check4: Int
+  check4 = if list-length (hash-map-to-list sample) == 3 && hash-map-size (hash-map-from-pairs (hash-map-to-list sample)) == 3 && hlookup-is 2 20 (hash-map-from-pairs (hash-map-to-list sample)) then 0 else 8
+
+  check5: Int
+  check5 = if hlookup-absent 2 (hash-map-delete 2 sample) then 0 else 16
+
+  check6: Int
+  check6 = if hash-map-size (hash-map-delete 2 sample) == 2 && hlookup-is 1 10 (hash-map-delete 2 sample) then 0 else 32
+
+  check7: Int
+  check7 = if hash-map-size (hash-map-delete 9 sample) == 3 && hlookup-is 3 30 (hash-map-delete 9 sample) then 0 else 64
+
+  check8: Int
+  check8 = if hlookup-is 2 22 (hash-map-insert 2 22 (hash-map-delete 2 sample)) && hash-map-size emptied == 0 && hash-map-is-empty emptied then 0 else 128
+
+  main: Int
+  main = check1 + check2 + check3 + check4 + check5 + check6 + check7 + check8

@@ -203,7 +203,7 @@ fn extra_parameters_fail_containment_naming_signature_discipline() {
     expect_err(
         "extra-params",
         common::cinch_corpus::source("prim", "extra_parameters_fail_containment_naming_signature_discipline"),
-        "signature discipline",
+        common::cinch_corpus::source("prim", "extra_parameters_fail_containment_naming_signature_discipline_2"),
     );
 }
 
@@ -334,7 +334,7 @@ fn assumed_prim_identity_is_the_body_hash() {
     assert!(m.contains("prim:Main.addB#"), "{m}");
     assert!(m.contains("\"family\":\"llvm\""), "{m}");
 
-    let with_intrinsic = format!("foreign import ccall \"cinch.prim.eqI64\" equal: I64 -> I64 -> Bool\n{src}");
+    let with_intrinsic = common::cinch_corpus::fill(&common::cinch_corpus::source("prim", "assumed_prim_identity_is_the_body_hash_2"), &[("_n_src", &(src).to_string())]);
     let original = main_interface(&with_intrinsic);
     let updated = main_interface(&with_intrinsic.replace("add i32", "sub i32"));
     let assumed = |iface: &cinch::interface::Iface| {
@@ -430,9 +430,7 @@ fn containment_rejects_a_pure_row_with_stores_even_unsafe() {
 fn memory_intrinsic_containment_requires_exact_abi_and_checked_effects() {
     let fill = "call void @llvm.memset.p0.i64(ptr %p, i8 %1, i64 %2, i1 false)";
     let copy = "call void @llvm.memmove.p0.p0.i64(ptr %p, ptr %p, i64 %2, i1 false)";
-    let source = |body: &str, trust: &str, row: &str| format!(
-        "prim memory: I64 -> U8 -> U64 ->{row} I64\n  {trust}llvm {{\n    %p = inttoptr i64 %0 to ptr\n    {body}\n    ret i64 1\n  }}\nmain: Int\nmain = 0\n"
-    );
+    let source = |body: &str, trust: &str, row: &str| common::cinch_corpus::fill(&common::cinch_corpus::source("prim", "memory_intrinsic_containment_requires_exact_abi_and_checked_effects"), &[("_n_row", &(row).to_string()), ("_n_trust", &(trust).to_string()), ("_n_body", &(body).to_string())]);
     for call in [fill, copy] {
         let accepted = source(call, "unsafe ", "{MVar}");
         common::source_frontend::check_sources(&accepted, "memory-intrinsic")
@@ -935,8 +933,8 @@ fn lax_and_off_prim_verify_modes_relax_prereqs_honestly() {
         ..TargetProfile::native()
     };
     let proof_instead = compiled_in_jpl.replace(
-        "spec id-spec: U32 -> U32\nid-spec x = x",
-        "proof id-spec: (x: U32) -> x == x\nid-spec x = by simp",
+        common::cinch_corpus::source("prim", "lax_and_off_prim_verify_modes_relax_prereqs_honestly_4"),
+        common::cinch_corpus::source("prim", "lax_and_off_prim_verify_modes_relax_prereqs_honestly_5"),
     );
     expect_err_profile("proof-is-not-a-spec", &proof_instead, &lax_profile,
         "must name a `spec` function", &[]);

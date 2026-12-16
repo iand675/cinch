@@ -1,0 +1,6 @@
+-- | Verify independent packed lane offsets at every scalar boundary.
+  import data/wide
+{{_p0}}
+  -- | Require every independently computed full-width lane result.
+  main: Int
+  main = if {{_p1}} then 0 else 1

@@ -348,10 +348,7 @@ fn http_server_matches_go_reference_vectors() {
     println!("Total Go reference + protocol vectors: {}", rows.len());
     assert!(rows.len() < 200, "exit code names failing row; got {}", rows.len());
 
-    let main = format!(
-        "{VECTOR_HELPERS}\n  -- | Run all reference vector checks.\n  main: [IO r] Int\n  main = first-fail [{}] 0\n",
-        rows.join(",\n    ")
-    , VECTOR_HELPERS = vector_helpers_src());
+    let main = common::cinch_corpus::fill(&common::cinch_corpus::source("lib_http_server", "http_server_matches_go_reference_vectors"), &[("_n_VECTOR_HELPERS", &(vector_helpers_src()).to_string()), ("_p0", &(rows.join(",\n    ")).to_string())]);
 
     let dir = common::project("http_vectors", &http_modules(&main));
     let code = common::run(&dir, "Main.cinch");

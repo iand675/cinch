@@ -1,0 +1,8 @@
+-- | The actual importer must validate the proof before any task can use it.
+  observe: forall a. a -> Nat
+  observe value = 1
+  #[diverges]
+  work: forall (r: Region). Cell Nat -> [Async r, Cancel r] Result LoadError Nat
+  work cell = withScope $ \scope -> do
+    task <- spawn scope (\() -> Ok (observe cell))
+    joinAllOrCancel scope task

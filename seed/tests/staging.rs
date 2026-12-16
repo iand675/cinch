@@ -129,7 +129,7 @@ fn declaration_macro_keeps_its_own_type_and_value_scope() {
     let source = common::cinch_corpus::source("staging", "declaration_macro_keeps_its_own_type_and_value_scope");
     assert_eq!(run(source).unwrap(), 42);
     let unbound = source.replace("picked = private", "picked = impostor")
-        .replace("  amount: Int", "  impostor: Local\n  impostor = Elsewhere\n  amount: Int");
+        .replace(common::cinch_corpus::source("staging", "declaration_macro_keeps_its_own_type_and_value_scope_2"), common::cinch_corpus::source("staging", "declaration_macro_keeps_its_own_type_and_value_scope_3"));
     assert!(run_err(&unbound).contains("impostor"));
 }
 
@@ -495,18 +495,18 @@ fn schema_build_identity_records_the_tool_not_the_credential() {
 #[test]
 fn quoted_using_contexts_keep_their_following_argument_binders() {
     let cases = [
-        ("numeric telescope", "good: (n > 0) => (n: Nat) -> Nat; good value = 0", true, ""),
-        ("logical proof telescope", "good: (h: True) -> Dec True; good h = Yes h", true, ""),
-        ("false proof telescope", "good: (h: False) -> Dec False; good h = Yes h", true, ""),
-        ("literal nullary truth", "good: (True) => Nat; good = 42", true, ""),
-        ("interleaved erased argument", "good: (n > 0) => True -> (n: Nat) -> Nat; good h value = value", true, ""),
-        ("effect and numeric context", "good: forall r. (io: Io r, n > 0) => (n: Nat) -> True -> [IO r] Int; good value h = 0", true, ""),
-        (common::cinch_corpus::source("staging", "quoted_using_contexts_keep_their_following_argument_binders"), "bad: (h > 0) => (h: True) -> Nat; bad h = 0", false, "numeric index"),
-        ("function cannot be numeric", "bad: (f > 0) => (f: Unit -> Nat) -> Nat; bad f = 0", false, "numeric index"),
-        ("nested argument binder stays local", "bad: (inner > 0) => (f: (inner: Nat) -> Nat) -> Nat; bad f = 0", false, "does not resolve"),
+        ("numeric telescope", common::cinch_corpus::source("staging", "quoted_using_contexts_keep_their_following_argument_binders_2"), true, ""),
+        ("logical proof telescope", common::cinch_corpus::source("staging", "quoted_using_contexts_keep_their_following_argument_binders_3"), true, ""),
+        ("false proof telescope", common::cinch_corpus::source("staging", "quoted_using_contexts_keep_their_following_argument_binders_4"), true, ""),
+        ("literal nullary truth", common::cinch_corpus::source("staging", "quoted_using_contexts_keep_their_following_argument_binders_5"), true, ""),
+        ("interleaved erased argument", common::cinch_corpus::source("staging", "quoted_using_contexts_keep_their_following_argument_binders_6"), true, ""),
+        (common::cinch_corpus::source("staging", "quoted_using_contexts_keep_their_following_argument_binders_7"), common::cinch_corpus::source("staging", "quoted_using_contexts_keep_their_following_argument_binders_8"), true, ""),
+        (common::cinch_corpus::source("staging", "quoted_using_contexts_keep_their_following_argument_binders"), common::cinch_corpus::source("staging", "quoted_using_contexts_keep_their_following_argument_binders_9"), false, "numeric index"),
+        ("function cannot be numeric", common::cinch_corpus::source("staging", "quoted_using_contexts_keep_their_following_argument_binders_10"), false, "numeric index"),
+        ("nested argument binder stays local", common::cinch_corpus::source("staging", "quoted_using_contexts_keep_their_following_argument_binders_11"), false, "does not resolve"),
     ];
     for (name, declarations, accepted, diagnostic) in cases {
-        let source = format!("stage family: Declarations\nstage family = quoteDecls where {{ {declarations} }}\ngenerate do\n  emit family\nmain: Int\nmain = 0\n");
+        let source = common::cinch_corpus::fill(&common::cinch_corpus::source("staging", "quoted_using_contexts_keep_their_following_argument_binders_12"), &[("_n_declarations", &(declarations).to_string())]);
         match common::source_frontend::check_sources(&source, "quoted-precondition-telescope.cinch") {
             Ok(_) => assert!(accepted, "{name} unexpectedly accepted\n{source}"),
             Err(error) => {

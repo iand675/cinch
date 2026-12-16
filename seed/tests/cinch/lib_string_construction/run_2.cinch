@@ -1,0 +1,4 @@
+
+  -- | Observe independent construction fixture batch {{_n_index}}.
+  checks{{_n_index}}: Unit -> Bool
+  checks{{_n_index}} unit = all [

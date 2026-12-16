@@ -1,0 +1,8 @@
+  data Tree
+    | Leaf: Int -> Tree
+    | Node: Tree -> Tree -> Tree
+  main: Int
+  main = case Node (Leaf 340282366920938463463374607431768211457) (Leaf 9223372036854775808) of
+    Node (Leaf 340282366920938463463374607431768211456) (Leaf n) -> 1
+    Node (Leaf x) (Leaf y) -> if x > y then 101 else 2
+    _ -> 3

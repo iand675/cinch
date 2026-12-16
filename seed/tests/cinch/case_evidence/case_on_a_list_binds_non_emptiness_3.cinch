@@ -1,0 +1,8 @@
+{{_n_defs}}
+  a: List Nat -> Nat
+  a xs = case xs of
+    Nil -> first xs
+    _ -> 0
+
+  main: Int
+  main = 0

@@ -1,0 +1,7 @@
+import commands/math
+import commands/db
+
+export ready
+
+ready: Bool
+ready = True

@@ -1,0 +1,2 @@
+export Pos
+type Pos = { n: Nat | n > 0 }

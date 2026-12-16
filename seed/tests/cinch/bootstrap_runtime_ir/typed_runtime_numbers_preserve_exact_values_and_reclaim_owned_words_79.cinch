@@ -1,0 +1,4 @@
+  pick: (Bool, (Int, Nat)) -> Int
+  pick (flag, (x, y)) = if flag then x else 0
+  main: Int
+  main = if pick (True, (18446744073709551616, 340282366920938463463374607431768211456)) == 18446744073709551616 then 73 else 1

@@ -32,7 +32,7 @@ fn run(checks: Vec<String>) {
         std::fs::write(directory.path().join(format!("{name}.cinch")), source).unwrap();
     }
     let mut source = helpers_src().to_string();
-    source.push_str("\n  -- | Evaluate independent runtime fixtures and identify the first failure.\n  checks: List Bool\n  checks = [\n");
+    source.push_str(common::cinch_corpus::source("lib_hex", "run"));
     source.push_str(
         &checks
             .iter()
@@ -40,7 +40,7 @@ fn run(checks: Vec<String>) {
             .collect::<Vec<_>>()
             .join(",\n"),
     );
-    source.push_str("\n    ]\n  -- | Exit successfully only when every consumer check agrees.\n  main: Int\n  main = inspect checks 0\n");
+    source.push_str(common::cinch_corpus::source("lib_hex", "run_2"));
     std::fs::write(directory.path().join("Main.cinch"), source).unwrap();
     let exe = directory.path().join("consumer");
     let profile = cinch::core::TargetProfile {
@@ -229,7 +229,7 @@ fn hexadecimal_dump_kernels_compile_for_word_widths_and_byte_orders() {
         .unwrap();
         std::fs::write(
             project.join("Main.cinch"),
-            "-- | Reachable public hexadecimal encode, decode and dump paths for foreign targets.\nimport text/hex\nimport data/bytes\nimport data/machine\nimport data/nat\nimport data/option\n\n-- | Exercise public 128-bit SIMD encoding, decoding and dumping paths across targets.\nmain: Int\nmain =\n  let input = bytes-new 32 in\n  let encoded = hex-encode-bytes input in\n  let dumped = hex-dump-bytes 0 input in\n  case hex-decode-prefix encoded of\n    (decoded, None) -> if bytes-len decoded == 32 && bytes-len dumped > 0 then 0 else 1\n    (decoded, Some err) -> 1\n",
+            common::cinch_corpus::source("lib_hex", "hexadecimal_dump_kernels_compile_for_word_widths_and_byte_orders"),
         )
         .unwrap();
         let entry = project.join("Main.cinch");

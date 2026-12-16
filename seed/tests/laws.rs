@@ -71,7 +71,7 @@ fn mathematical_law_indices_promote_integer_literals() {
 fn checked_class_laws_travel_with_the_defining_interfaces() {
     use cinch::interface::{verify_chain, Iface};
 
-    let source = "import data/ordering\nmain: Int\nmain = 0\n";
+    let source = common::cinch_corpus::source("laws", "checked_class_laws_travel_with_the_defining_interfaces");
     let interfaces = check_source_interfaces(source, "portable-laws.cinch").unwrap();
     verify_chain(&interfaces).unwrap();
     for (module, class, names) in [
@@ -96,7 +96,7 @@ fn class_laws_state_the_equations() {
     // Compare the checked equations themselves. A signature law is not
     // permission to install an optimizer rule.
     use serde_json::{json, Value};
-    let interfaces = check_source_interfaces("import category/functor\nmain: Int\nmain = 0\n", "Main.cinch").unwrap();
+    let interfaces = check_source_interfaces(common::cinch_corpus::source("laws", "class_laws_state_the_equations"), "Main.cinch").unwrap();
     let equation = |module: &str, class: &str, law: &str| {
         let owner = interfaces.iter().find(|i| i.module == module).unwrap();
         let signature = owner.exports.signatures.iter().find(|s| s.name == class).unwrap();
@@ -169,7 +169,7 @@ fn imported_tactic_lemmas_need_checked_evidence() {
     let source = common::cinch_corpus::source("laws", "imported_tactic_lemmas_need_checked_evidence");
     check_sources(source, "Main.cinch").expect("a checked imported equality is admissible");
     for tactic in ["rw", "simp"] {
-        let claim = format!("{source}\n  proof collapse: (n: Nat) -> val n == 0\n  collapse n = by {{ {tactic} [Claim/bound]; refl }}\n");
+        let claim = common::cinch_corpus::fill(&common::cinch_corpus::source("laws", "imported_tactic_lemmas_need_checked_evidence_2"), &[("_n_source", &(source).to_string()), ("_n_tactic", &(tactic).to_string())]);
         expect_err("imported-law", &claim, "a signature law is not a checked proof");
     }
 }

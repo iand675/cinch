@@ -1,0 +1,2 @@
+bad: forall (p: Prop). Vec p Int
+  bad = VNil

@@ -47,7 +47,7 @@ const RUN: &str = include_str!("../../compiler/programs/Run.Lex.cinch");
 
 /// A synthetic source exercising every attribute form whose raw inner
 /// text the compiler's own `Attr` token reconstructs exactly.
-const ATTRS: &str = "#[inline]\nf: Nat -> Nat\n#[weight(3)]\ng: Nat -> Nat\n#[repr(C)]\nh: Nat -> Nat\n#[flag=true]\ni: Nat -> Nat\n#[trim=on ]\nj: Nat -> Nat\nf = 1\ng = 2\nh = 3\ni = 4\nj = 5\n";
+fn attrs_src() -> &'static str { common::cinch_corpus::source("bootstrap_lexer", "attrs") }
 
 /// Quoted delimiters cannot terminate the outer attribute or swallow the declaration.
 fn quoted_attrs_src() -> &'static str {
@@ -56,13 +56,13 @@ fn quoted_attrs_src() -> &'static str {
 
 /// A synthetic source exercising the tick lexeme's name forms beside the
 /// `Char` literal form.
-const TICKS: &str = "f: Nat -> Nat\nf n = n\n'a'\n'name\n''Nat\n'b\ng: Nat -> Nat\ng n = n\n";
+fn ticks_src() -> &'static str { common::cinch_corpus::source("bootstrap_lexer", "ticks") }
 
 /// A synthetic source exercising the sigil identifier rule (amendment
 /// section 8): `!` and `?` continue a name in any position and in any run,
 /// never start one, end the minus context like a letter, and a `!` tight
 /// before a token tree stays the macro invocation's bang.
-const SIGILS: &str = "print!: Int -> Int\nprint! x = x\nempty?: List Int -> Bool\nempty? xs = case xs of Nil -> True; Cons _ _ -> False\nread!?: Int -> Int\nread!? x = x\nif?: Int -> Bool\nif? n = n == 0\nbang: Int\nbang = x!\nprobe!: Int\nprobe!=3\nspaced: Bool\nspaced = 1 != 2\nmacro-call: Int\nmacro-call = id!(1)\nnamed-bang: Int\nnamed-bang = id! 2 + (!)\nsigil-dash: Int\nsigil-dash = x!-y\n";
+fn sigils_src() -> &'static str { common::cinch_corpus::source("bootstrap_lexer", "sigils") }
 
 /// Escape a spelling's `\` and newline characters as `\\` and `\n`,
 /// matching `Text.Lex.render-token` (one token per rendered line).
@@ -239,9 +239,9 @@ fn bounded_corpus(root: &Path) -> Vec<(String, String)> {
     ] {
         corpus.push(real(root, rel));
     }
-    corpus.push(("synthetic-attrs.cinch".into(), ATTRS.to_string()));
-    corpus.push(("synthetic-ticks.cinch".into(), TICKS.to_string()));
-    corpus.push(("synthetic-sigils.cinch".into(), SIGILS.to_string()));
+    corpus.push(("synthetic-attrs.cinch".into(), attrs_src().to_string()));
+    corpus.push(("synthetic-ticks.cinch".into(), ticks_src().to_string()));
+    corpus.push(("synthetic-sigils.cinch".into(), sigils_src().to_string()));
     corpus
 }
 
@@ -253,9 +253,9 @@ fn whole_corpus(root: &Path) -> Vec<(String, String)> {
     collect(&root.join("../examples/compiler"), &mut corpus);
     collect(&root.join("../examples/source"), &mut corpus);
     collect(&root.join("tests/fixtures/prim"), &mut corpus);
-    corpus.push(("synthetic-attrs.cinch".into(), ATTRS.to_string()));
-    corpus.push(("synthetic-ticks.cinch".into(), TICKS.to_string()));
-    corpus.push(("synthetic-sigils.cinch".into(), SIGILS.to_string()));
+    corpus.push(("synthetic-attrs.cinch".into(), attrs_src().to_string()));
+    corpus.push(("synthetic-ticks.cinch".into(), ticks_src().to_string()));
+    corpus.push(("synthetic-sigils.cinch".into(), sigils_src().to_string()));
     corpus.sort_by(|a, b| a.0.cmp(&b.0));
     corpus
 }
@@ -351,9 +351,9 @@ fn unterminated_assignment_attributes_return_a_lexical_error() {
     let exe = common::build_executable(&dir, "Main.cinch", "program")
         .unwrap_or_else(|e| panic!("build Run.Lex: {e}"));
     let cases = [
-        ("open-string.cinch", r#"#[tag="foo]"#),
-        ("closed-string.cinch", r#"#[tag="foo]""#),
-        ("unquoted.cinch", "#[timeout=100"),
+        ("open-string.cinch", common::cinch_corpus::source("bootstrap_lexer", "unterminated_assignment_attributes_return_a_lexical_error")),
+        ("closed-string.cinch", common::cinch_corpus::source("bootstrap_lexer", "unterminated_assignment_attributes_return_a_lexical_error_2")),
+        ("unquoted.cinch", common::cinch_corpus::source("bootstrap_lexer", "unterminated_assignment_attributes_return_a_lexical_error_3")),
     ];
     let mut listing = String::new();
     for (name, source) in cases {
@@ -409,8 +409,8 @@ fn the_whole_prelude_lexes_and_agrees_with_the_compiler() {
 #[test]
 fn the_self_hosting_forms_lex_to_carrying_tokens() {
     let dir = common::project("lexer-forms", &[("Main.cinch", RUN)]);
-    std::fs::write(dir.join("attrs.cinch"), ATTRS).unwrap();
-    std::fs::write(dir.join("ticks.cinch"), TICKS).unwrap();
+    std::fs::write(dir.join("attrs.cinch"), attrs_src()).unwrap();
+    std::fs::write(dir.join("ticks.cinch"), ticks_src()).unwrap();
     std::fs::write(dir.join("corpus.txt"), "attrs.cinch\nticks.cinch\nMain.cinch\n").unwrap();
     let exe = common::build_executable(&dir, "Main.cinch", "program")
         .unwrap_or_else(|e| panic!("build Run.Lex: {e}"));
@@ -423,13 +423,13 @@ fn the_self_hosting_forms_lex_to_carrying_tokens() {
     for want in ["attr:inline@", "attr:weight(3)@", "attr:repr(C)@", "attr:flag=true@", "attr:trim=on@"] {
         assert!(attrs.contains(want), "attrs.cinch must render `{want}`:\n{attrs}");
     }
-    for want in ["char:a@", "sym:name@", "typename:Nat@", "sym:b@"] {
+    for want in ["char:a@", "sym:name@", common::cinch_corpus::source("bootstrap_lexer", "the_self_hosting_forms_lex_to_carrying_tokens"), "sym:b@"] {
         assert!(ticks.contains(want), "ticks.cinch must render `{want}`:\n{ticks}");
     }
 
     // The carried text is the compiler's own (`Attr`'s inner text, the tick
     // names), not merely present: both streams agree token for token.
-    for (name, src) in [("attrs.cinch", ATTRS), ("ticks.cinch", TICKS)] {
+    for (name, src) in [("attrs.cinch", attrs_src()), ("ticks.cinch", ticks_src())] {
         if let Some(exp) = expected_stream(src) {
             let got = std::fs::read_to_string(dir.join(format!("{name}.lex"))).unwrap();
             assert_eq!(got.strip_suffix('\n').unwrap_or(&got), exp, "{name}: drifts from the compiler's");

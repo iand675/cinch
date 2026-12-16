@@ -1,0 +1,6 @@
+next: [{{_n_effect}}] Int
+next = 42
+use: Unit ->{{_n_caller}} Int
+use unit = next unit
+main: Int
+main = 0

@@ -1,0 +1,4 @@
+first: Int -> Int -> Int
+  first x y = x
+  choose: Int -> Int
+  choose n = case decide (first n > 0) of Yes _ -> 1; No _ -> 0

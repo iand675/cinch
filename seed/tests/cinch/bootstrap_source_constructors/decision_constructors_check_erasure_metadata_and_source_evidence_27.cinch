@@ -1,0 +1,5 @@
+data Octet = {
+    value: U8,
+  octet: Octet,
+  octet = Octet { value = 256 },
+}

@@ -1,0 +1,3 @@
+-- | Reconstruct exact header roles and private borrow-field scope without creating a source constructor.
+  keep: forall (r: Region) a. RegionHandle r a -> RegionHandle r a
+  keep value = value

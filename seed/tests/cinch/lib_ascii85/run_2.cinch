@@ -1,0 +1,3 @@
+
+  step{{_n_index}}: Int
+  step{{_n_index}} = if ({{_n_check}}) then step{{_p0}} else {{_p1}}

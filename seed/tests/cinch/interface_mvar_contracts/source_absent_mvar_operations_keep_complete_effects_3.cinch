@@ -1,0 +1,3 @@
+#[diverges]
+bad: forall (r: Region) (s: Region). Cells.MVar Nat -> [MVar, Cancel s] Option Nat
+  bad value = Cells.mvar-read-or-cancel value

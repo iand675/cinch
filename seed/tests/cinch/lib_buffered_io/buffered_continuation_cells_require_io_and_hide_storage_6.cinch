@@ -1,0 +1,8 @@
+-- | Deliberate rejection of a missing I/O effect.
+import effect/buffered/internal/cell
+import data/nat
+-- | This intentionally invalid definition omits its required I/O effect.
+{{_n_declaration}}
+-- | Typecheck-only sentinel.
+main: Int
+main = 0

@@ -182,13 +182,7 @@ fn mime_generated_cases(repo: &std::path::Path) -> std::collections::BTreeMap<St
             let name = corpus_runner::fixture_name(i);
             answer = format!("if {name} () then {answer} else {}", i + 1);
         }
-        source.push_str(&format!(
-            "\n\
-             \x20 -- | Run exact fixture observations and the actual foreign vector/copy oracle.\n\
-             \x20 main: [IO r] Int\n\
-             \x20 main = if eq-i32 (raw-kernel-check 0) 0 then {answer} else 250\n\
-             "
-        ));
+        source.push_str(&common::cinch_corpus::fill(&common::cinch_corpus::source("lib_mime", "mime_generated_cases"), &[("_n_answer", &(answer).to_string())]));
         result.insert(format!("{family}-0000"), source);
     }
 
@@ -219,13 +213,7 @@ fn mime_generated_cases(repo: &std::path::Path) -> std::collections::BTreeMap<St
         let name = corpus_runner::fixture_name(i);
         cb_ans = format!("if {name} () then {cb_ans} else {}", i + 1);
     }
-    cb_source.push_str(&format!(
-        "\n\
-         \x20 -- | Exercise every callback capability with the actual selected foreign kernel objects.\n\
-         \x20 main: [IO r] Int\n\
-         \x20 main = if eq-i32 (raw-kernel-check 0) 0 then {cb_ans} else 250\n\
-         "
-    ));
+    cb_source.push_str(&common::cinch_corpus::fill(&common::cinch_corpus::source("lib_mime", "mime_generated_cases_2"), &[("_n_cb_ans", &(cb_ans).to_string())]));
     result.insert("decoded-callbacks".into(), cb_source);
 
     // registry
@@ -276,11 +264,7 @@ fn mime_generated_cases(repo: &std::path::Path) -> std::collections::BTreeMap<St
         }
     }
     reg_source.push_str(
-        "\n\
-         \x20 -- | Run the complete historical association trace from an explicit empty context.\n\
-         \x20 main: Int\n\
-         \x20 main = if fixture-aa mime-registry-empty then 0 else 1\n\
-         ",
+        common::cinch_corpus::source("lib_mime", "mime_generated_cases_3"),
     );
     result.insert("registry".into(), reg_source);
 

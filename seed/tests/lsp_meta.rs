@@ -6,6 +6,7 @@
 //! `suggest_edit` survives an in-memory re-check, so the quick-fix case can
 //! assert that the unverifiable one is withheld rather than offered.
 
+mod common;
 use cinch::lsp::{parse_json, Json, LspServer};
 use std::path::{Path, PathBuf};
 
@@ -223,7 +224,7 @@ fn only_a_rechecking_suggest_edit_becomes_a_quick_fix() {
         .get("newText")
         .and_then(Json::as_str)
         .expect("a replacement");
-    assert!(new_text.contains("gamma: Int"), "{new_text}");
+    assert!(new_text.contains(common::cinch_corpus::source("lsp_meta", "only_a_rechecking_suggest_edit_becomes_a_quick_fix")), "{new_text}");
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -329,7 +330,7 @@ fn attribute_completion_offers_declared_names_with_typed_fields() {
     let source = std::fs::read_to_string(main_path(&root)).unwrap();
     // The cursor sits just after `#[` on the fixture's attribute line, so
     // the list is open and no name has been typed yet.
-    let line = line_of(&source, "#[key(name)]");
+    let line = line_of(&source, common::cinch_corpus::source("lsp_meta", "attribute_completion_offers_declared_names_with_typed_fields"));
     let resp = request(
         &mut server,
         6.0,
@@ -350,8 +351,8 @@ fn attribute_completion_offers_declared_names_with_typed_fields() {
         .find(|i| i.get("label").and_then(Json::as_str) == Some("route"))
         .unwrap_or_else(|| panic!("`route` not offered: {items:#?}"));
     let detail = route.get("detail").and_then(Json::as_str).unwrap_or("");
-    assert!(detail.contains("method: String"), "{detail}");
-    assert!(detail.contains("path: String"), "{detail}");
+    assert!(detail.contains(common::cinch_corpus::source("lsp_meta", "attribute_completion_offers_declared_names_with_typed_fields_2")), "{detail}");
+    assert!(detail.contains(common::cinch_corpus::source("lsp_meta", "attribute_completion_offers_declared_names_with_typed_fields_3")), "{detail}");
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -366,8 +367,8 @@ fn an_unknown_attribute_is_diagnosed_with_an_edit_distance_suggestion() {
         Json::obj(vec![("rootUri", Json::Str(format!("file://{}", root.display())))]),
     );
     let text = std::fs::read_to_string(main_path(&root)).unwrap().replace(
-        "#[key(name)]",
-        "#[rute(name)]",
+        common::cinch_corpus::source("lsp_meta", "an_unknown_attribute_is_diagnosed_with_an_edit_distance_suggestion"),
+        common::cinch_corpus::source("lsp_meta", "an_unknown_attribute_is_diagnosed_with_an_edit_distance_suggestion_2"),
     );
     let body = Json::obj(vec![
         ("jsonrpc", Json::Str("2.0".to_string())),

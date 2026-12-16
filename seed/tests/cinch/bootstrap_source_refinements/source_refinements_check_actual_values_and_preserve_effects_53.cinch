@@ -1,0 +1,2 @@
+bad: Nat -> { r: Nat | r > 0 }
+  bad n = if n > 0 then (let n = (0: Nat) in n) else 1

@@ -1,0 +1,4 @@
+choose: Bool -> Int -> Bool -> Int
+choose True secret _ | secret > 0 = secret
+choose _ 0 True = secret
+choose _ n _ = n

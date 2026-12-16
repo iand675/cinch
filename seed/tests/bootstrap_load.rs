@@ -34,10 +34,10 @@ fn strings(row: &[String]) -> String { array(row.iter().map(|s| quote(s))) }
 #[test]
 fn the_loader_checks_emitted_interfaces_and_dependency_identities() {
     let source = common::project("load_source", &[
-        ("Dep.cinch", "twice: Int -> Int\ntwice x = x + x\n"),
-        ("Lib.cinch", "import Dep\nexport answer, identity, bounded, Positive, (<+>), Mapper, reveal, secret-api, kernel-write\nkernel-write: forall r. Bytes -> [IO r] Unit\nkernel-write bytes = ioWrite bytes\nanswer: Int\nanswer = dep/twice 21\nidentity: forall a. a -> a\nidentity x = x\nbounded: (0 <= x, x < y) => (x: I64) -> (y: I64) -> I64\nbounded x y = x\ntype Positive = { x: I64 | 0 < x }\ninfixr 6 <+>\n(<+>): Int -> Int -> Int\n(<+>) a b = a - b\nsignature Mapper (f: Type -> Type)\n  map-item: forall a b. (a -> b) -> f a -> f b\nsignature Hidden a\n  reveal: a -> a\n  private-method: a -> a\nsignature Secret a\n  locked: a -> a\nsecret-api: forall a. (secret: Secret a) => a -> a\nsecret-api x = x\nnamed instance Secret_Int: Secret Int\n  locked x = x\n"),
-        ("Facade.cinch", "import Lib (secret-api as use, reveal as show-one)\nexport use, show-one\n"),
-        ("Main.cinch", "import Lib\nimport Facade\nmain: Int\nmain = answer\n"),
+        ("Dep.cinch", common::cinch_corpus::source("bootstrap_load", "the_loader_checks_emitted_interfaces_and_dependency_identities")),
+        ("Lib.cinch", common::cinch_corpus::source("bootstrap_load", "the_loader_checks_emitted_interfaces_and_dependency_identities_2")),
+        ("Facade.cinch", common::cinch_corpus::source("bootstrap_load", "the_loader_checks_emitted_interfaces_and_dependency_identities_4")),
+        ("Main.cinch", common::cinch_corpus::source("bootstrap_load", "the_loader_checks_emitted_interfaces_and_dependency_identities_3")),
     ]);
     common::check_library_fixture_native(&source, "Main.cinch").expect("compile the contract fixture");
     let dir = common::project("load", &[
@@ -334,7 +334,7 @@ fn body_owners_keep_longest_dot_boundary_prefixes_for_utf8_identities() {
     // test's owned module copy. Production exports and admission paths
     // retain their existing boundary.
     let loader = include_str!("../../compiler/cinch/load.cinch").replacen(
-        "  export ImportedValue",
+        common::cinch_corpus::source("bootstrap_load", "body_owners_keep_longest_dot_boundary_prefixes_for_utf8_identities_2"),
         "  export body-node-owner\n  export index-interfaces\n  export ImportedValue",
         1,
     );

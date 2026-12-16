@@ -1,0 +1,4 @@
+import Dep
+export one
+one: Pos
+one = 1

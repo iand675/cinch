@@ -1,0 +1,9 @@
+  data Parcel
+    | Parcel: Int -> Bool -> Parcel
+  make: Int -> Bool -> Parcel
+  make value = Parcel value
+  apply: (Bool -> Parcel) -> Bool -> Parcel
+  apply f flag = f flag
+  main: Int
+  main = case apply (make 18446744073709551616) True of
+    Parcel value flag -> if flag && value == 18446744073709551616 then 147 else 1

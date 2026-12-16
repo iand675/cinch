@@ -1,0 +1,2 @@
+  opaque type Handle: Type
+  foreign import ccall "ffi_null" nothing: [Foreign Test] MaybeNull Handle

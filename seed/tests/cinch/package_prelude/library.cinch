@@ -1,0 +1,4 @@
+export greeting
+
+greeting: Int
+greeting = 7

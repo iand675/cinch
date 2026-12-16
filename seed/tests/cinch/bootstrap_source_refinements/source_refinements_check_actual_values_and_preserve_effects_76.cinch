@@ -1,0 +1,2 @@
+one: Int
+  one = (1: { r: Int | r > 0 })

@@ -478,7 +478,7 @@ fn run_refuses_program_arguments_it_cannot_deliver() {
 /// each other.
 #[test]
 fn a_native_target_still_runs_here() {
-    let dir = project("native-still", "\nmain: Int\nmain = 3\n");
+    let dir = project("native-still", common::cinch_corpus::source("wasm_target", "a_native_target_still_runs_here"));
     let result = common::drive_opts(Mode::Run, &dir, "Main.cinch", None, &DriverOptions::default());
     let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(result.expect("the host's own target runs here"), 3);

@@ -1,0 +1,6 @@
+data Box a
+  | Box: a -> Box a
+unbox: forall a. Box a -> a
+unbox (Box x) = x
+main: Int
+main = unbox (Box 0)

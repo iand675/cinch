@@ -1,0 +1,2 @@
+write: forall r. Io r -> Bytes -> [IO r] Unit
+  write cap bytes = with (io = cap) in ioWrite bytes

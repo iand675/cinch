@@ -131,7 +131,7 @@ fn a_pure_function_cannot_touch_a_container() {
     let checked = common::check(&dir, "Main.cinch");
     common::cleanup(&dir);
     let err = checked.expect_err("a pure definition calling a container operation must be refused");
-    assert!(err.contains("effect rows do not match"), "{err}");
+    assert!(err.contains(common::cinch_corpus::source("lib_mutable", "a_pure_function_cannot_touch_a_container_2")), "{err}");
 }
 
 #[test]
@@ -142,7 +142,7 @@ fn the_trusted_core_never_leaves_its_modules() {
     for (name, source) in MODULES.iter().filter(|(n, _)| n.starts_with("Data.Mutable.")) {
         let imported: Vec<&str> = source
             .lines()
-            .filter_map(|l| l.trim().strip_prefix("foreign import ccall \"cinch.runtime.slots"))
+            .filter_map(|l| l.trim().strip_prefix(common::cinch_corpus::source("lib_mutable", "the_trusted_core_never_leaves_its_modules")))
             .filter_map(|rest| rest.split('"').nth(1))
             .filter_map(|rest| rest.split_whitespace().next())
             .collect();

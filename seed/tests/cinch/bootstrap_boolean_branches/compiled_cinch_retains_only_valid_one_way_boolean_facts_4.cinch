@@ -1,0 +1,3 @@
+import data/nat
+  probe: (Int -> Bool) -> Int -> Nat
+  probe test slot = if slot < 0 || test slot then 0 else nat-from-int slot

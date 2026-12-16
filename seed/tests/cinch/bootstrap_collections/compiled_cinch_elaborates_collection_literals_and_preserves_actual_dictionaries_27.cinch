@@ -1,0 +1,4 @@
+read: List Nat -> Nat
+  read [] = 0
+  read [x] = x
+  read (Cons first rest) = first

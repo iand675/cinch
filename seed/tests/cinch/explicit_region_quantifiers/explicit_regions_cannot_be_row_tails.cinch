@@ -1,0 +1,3 @@
+  -- | This declaration intentionally conflicts with the runtime identity kind.
+  bad: forall (r: Region). ( [..r] Int) -> Int
+  bad callback = 0

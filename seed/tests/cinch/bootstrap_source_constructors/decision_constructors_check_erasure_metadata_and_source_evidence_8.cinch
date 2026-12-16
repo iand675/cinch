@@ -1,0 +1,6 @@
+data Box
+    | Box: Int -> Box
+  data Other
+    | Other: Int -> Other
+  answer: Int
+  answer = let read = \box -> case box of Box n -> n; Other n -> n in read (Box 7)

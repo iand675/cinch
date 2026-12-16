@@ -1,0 +1,6 @@
+apply: forall a. (a -> a) -> a -> a
+  apply f x = f x
+  keep: forall a. a -> a
+  keep x = x
+  probe: Nat
+  probe = apply keep 7

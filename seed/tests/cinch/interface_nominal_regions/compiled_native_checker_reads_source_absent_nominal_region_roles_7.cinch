@@ -1,0 +1,2 @@
+bad: forall (s: Region). Legacy s -> [Mut s] Unit
+  bad value = legacy-use value

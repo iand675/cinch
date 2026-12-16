@@ -32,7 +32,7 @@ fn shape_src() -> &'static str {
 }
 
 fn program(defs: &str, main: &str) -> String {
-    format!("\n{SHAPE}\n{defs}\n  main: Int\n  main = {main}\n", SHAPE = shape_src())
+    common::cinch_corpus::fill(&common::cinch_corpus::source("guard_coverage", "program"), &[("_n_SHAPE", &(shape_src()).to_string()), ("_n_defs", &(defs).to_string()), ("_n_main", &(main).to_string())])
 }
 
 #[test]

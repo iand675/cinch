@@ -1,0 +1,2 @@
+safe: Int -> I64
+  safe n = if -9223372036854775808 <= n && n <= 9223372036854775807 then narrow-int n else 0

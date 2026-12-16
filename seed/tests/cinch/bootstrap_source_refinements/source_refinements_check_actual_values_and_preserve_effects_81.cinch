@@ -1,0 +1,2 @@
+bad: Nat -> Nat -> { r: Nat | r > 0 }
+  bad n m = if m > 0 then n else 1

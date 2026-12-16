@@ -1,0 +1,8 @@
+f: Nat -> Nat
+f n = n
+'a'
+'name
+''Nat
+'b
+g: Nat -> Nat
+g n = n

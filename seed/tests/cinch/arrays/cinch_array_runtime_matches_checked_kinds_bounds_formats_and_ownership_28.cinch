@@ -1,0 +1,1 @@
+opaque type Tensor a: Type

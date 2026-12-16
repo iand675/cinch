@@ -1,0 +1,5 @@
+module Main
+  #[test(ignore, timeout = 23)]
+  #[should_fail("needle, with comma")]
+  expected: Unit -> Bool
+  expected () = False

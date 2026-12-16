@@ -1,0 +1,2 @@
+bad: forall r. ( [IO r] Nat) -> Unit -> List Nat
+  bad f u = [f u]

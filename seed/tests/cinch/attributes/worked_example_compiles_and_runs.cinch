@@ -1,0 +1,14 @@
+
+main: Int
+main =
+  if classify 0 == 0 then
+    if fastPath True True == 1 then
+      if fastPath True False == 2 then
+        if fastPath False True == 0 then
+          if saturating 0 == 0 then
+            if saturating 5 == 5 then 0 else 6
+          else 5
+        else 4
+      else 3
+    else 2
+  else 1

@@ -1,0 +1,4 @@
+need: (NonZero n) => (n: Nat) -> Nat
+  need n = n
+  bad: Nat
+  bad = need 0

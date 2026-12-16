@@ -1,0 +1,2 @@
+  main: Int
+  main = let x = 9223372036854775808 in let y = x * x in if y - x * x == 0 then 39 else 1

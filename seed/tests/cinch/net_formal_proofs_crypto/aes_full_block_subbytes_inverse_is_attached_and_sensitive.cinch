@@ -1,0 +1,2 @@
+  proof live-witness :: Eq (aes-inv-sub-bytes-na (aes-sub-bytes-na 0)) 0 && Eq (aes-inv-sub-bytes-na (aes-sub-bytes-na 0xffffffffffffffffffffffffffffffff)) 0xffffffffffffffffffffffffffffffff
+  live-witness = by bv_decide

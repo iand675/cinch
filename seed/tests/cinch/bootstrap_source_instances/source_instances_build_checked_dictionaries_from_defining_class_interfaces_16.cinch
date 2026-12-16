@@ -1,0 +1,4 @@
+instance EchoInt: Echo Int
+    echo x = x
+  answer: Int
+  answer = with (chosen = 1) in echo 1

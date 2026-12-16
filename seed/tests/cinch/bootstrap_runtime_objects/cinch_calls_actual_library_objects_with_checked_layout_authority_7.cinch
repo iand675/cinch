@@ -1,0 +1,6 @@
+import Library (make-string)
+data Box
+  | Box: Int -> Box
+main: Int
+main = case (make-string (), Box 18446744073709551616) of
+  (text, Box number) -> if number == 18446744073709551616 then 235 else 1

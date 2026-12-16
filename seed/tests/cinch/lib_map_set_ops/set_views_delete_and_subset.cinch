@@ -1,0 +1,38 @@
+
+  import data/set
+{{_n_EQ_LIST_NAT}}
+  sample: Set Nat
+  sample = set-from-list (Cons 3 (Cons 1 (Cons 2 Nil)))
+
+  small: Set Nat
+  small = set-from-list (Cons 1 (Cons 3 Nil))
+
+  outside: Set Nat
+  outside = set-from-list (Cons 1 (Cons 4 Nil))
+
+  check1: Int
+  check1 = if set-size sample == 3 && eq-list-nat (set-to-list sample) (Cons 1 (Cons 2 (Cons 3 Nil))) then 0 else 1
+
+  check2: Int
+  check2 = if eq-list-nat (set-to-list (set-delete 2 sample)) (Cons 1 (Cons 3 Nil)) && set-member 2 (set-delete 2 sample) == False then 0 else 2
+
+  check3: Int
+  check3 = if eq-list-nat (set-to-list (set-delete 9 sample)) (Cons 1 (Cons 2 (Cons 3 Nil))) then 0 else 4
+
+  check4: Int
+  check4 = if set-is-empty (set-delete 1 (set-delete 2 (set-delete 3 sample))) then 0 else 8
+
+  check5: Int
+  check5 = if set-subset small sample then 0 else 16
+
+  check6: Int
+  check6 = if set-subset outside sample == False then 0 else 32
+
+  check7: Int
+  check7 = if set-subset (set-empty: Set Nat) sample then (if set-subset sample (set-empty: Set Nat) == False then 0 else 64) else 64
+
+  check8: Int
+  check8 = if set-is-empty (set-empty: Set Nat) && set-is-empty sample == False && set-size (set-empty: Set Nat) == 0 then 0 else 128
+
+  main: Int
+  main = check1 + check2 + check3 + check4 + check5 + check6 + check7 + check8

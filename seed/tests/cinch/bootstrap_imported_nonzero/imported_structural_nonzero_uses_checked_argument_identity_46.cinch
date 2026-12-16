@@ -1,0 +1,2 @@
+bad: Nat -> Nat -> Nat
+  bad n m = if m > 0 then previous n else 0

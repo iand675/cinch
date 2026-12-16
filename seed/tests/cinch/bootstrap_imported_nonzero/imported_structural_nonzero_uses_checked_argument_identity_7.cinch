@@ -1,0 +1,2 @@
+bad: Bytes -> Bytes
+  bad b = require-buffer b

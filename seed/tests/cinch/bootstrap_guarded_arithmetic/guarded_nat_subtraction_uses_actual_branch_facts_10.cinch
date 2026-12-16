@@ -1,0 +1,4 @@
+pred: Nat -> Nat
+  pred n = case n of
+    value | value > 0 -> value - 1
+    _ -> 0

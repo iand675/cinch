@@ -1,0 +1,3 @@
+type Positive = { x: Nat | x > 0 }
+  bad: Nat -> Nat -> Positive
+  bad n m = if n > 0 then m else 1

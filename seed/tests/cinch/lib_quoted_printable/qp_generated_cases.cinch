@@ -1,0 +1,4 @@
+
+  -- | Run this bounded fixture group and the linked independent kernel oracle.
+  main: [IO r] Int
+  main = if eq-i32 (raw-kernel-check 0) 0 then {{_n_res}} else 250

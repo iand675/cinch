@@ -1,0 +1,4 @@
+pick: Bool -> Int -> Int
+pick flag = if flag then (\x -> x + 18446744073709551616) else (\x -> x - 1)
+main: Int
+main = if pick True 2 == 18446744073709551618 && pick False 2 == 1 then 227 else 1

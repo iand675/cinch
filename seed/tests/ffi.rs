@@ -167,25 +167,19 @@ fn a_borrowed_pointer_is_spelled_for_every_supported_llvm() {
 fn effect_undeclared_foreign_is_rejected() {
     expect_err(
         "pure-foreign",
-        r#"
-foreign import ccall "fix_pure" pure: I64 -> I64
-"#,
+        common::cinch_corpus::source("ffi", "effect_undeclared_foreign_is_rejected"),
         "a foreign import must declare its effects",
     );
     // A label outside the accounted vocabulary is not an accounting.
     expect_err(
         "unaccounted-foreign",
-        r#"
-foreign import ccall "fix_pure" pure: I64 -> [MyLib] I64
-"#,
+        common::cinch_corpus::source("ffi", "effect_undeclared_foreign_is_rejected_2"),
         "an external function is not pure",
     );
     // The envelope is closed and explicit, never an open row.
     expect_err(
         "open-row-foreign",
-        r#"
-foreign import ccall "fix_pure" pure: forall e. I64 -> [..e] I64
-"#,
+        common::cinch_corpus::source("ffi", "effect_undeclared_foreign_is_rejected_3"),
         "closed and explicit",
     );
 }

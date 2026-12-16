@@ -35,7 +35,7 @@ fn run(body: &str) {
     ] {
         std::fs::write(directory.path().join(format!("{name}.cinch")), source).unwrap();
     }
-    let source=format!("{HELPERS}\n  -- | Run the complete effectful consumer under one runtime identity.\n  main: [IO r] Int\n  main = if ({body}) then 0 else 1\n", HELPERS = helpers_src());
+    let source=common::cinch_corpus::fill(&common::cinch_corpus::source("lib_hex_stream", "run"), &[("_n_HELPERS", &(helpers_src()).to_string()), ("_n_body", &(body).to_string())]);
     std::fs::write(directory.path().join("Main.cinch"), source).unwrap();
     let exe = directory.path().join("consumer");
     let profile = cinch::core::TargetProfile {

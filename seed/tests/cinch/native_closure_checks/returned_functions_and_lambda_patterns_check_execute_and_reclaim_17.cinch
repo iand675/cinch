@@ -1,0 +1,4 @@
+run: (Int, Int) -> Int
+run = \(x, y) -> x + y
+main: Int
+main = if run (18446744073709551616, 2) == 18446744073709551618 then 231 else 1

@@ -1,0 +1,4 @@
+{{_n_law_owner}}
+  import LawOwner
+  main: Int
+  main = 0

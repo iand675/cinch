@@ -1,0 +1,3 @@
+type Positive = { n: Nat | n > 0 }
+  project: Positive -> Nat
+  project n = unrefine n

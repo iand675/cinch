@@ -1,0 +1,3 @@
+data Count (n: Nat)
+  data Bad (r: Region)
+    | BadValue: Count r -> Bad r

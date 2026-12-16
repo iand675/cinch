@@ -1,0 +1,4 @@
+identity: forall a. a -> a
+identity x = x
+main: Int
+main = 0

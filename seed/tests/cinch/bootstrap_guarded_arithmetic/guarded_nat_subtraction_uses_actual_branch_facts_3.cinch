@@ -1,0 +1,2 @@
+keep: Nat -> Nat
+  keep n = n - 0

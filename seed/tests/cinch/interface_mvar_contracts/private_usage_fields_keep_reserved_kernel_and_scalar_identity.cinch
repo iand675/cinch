@@ -1,0 +1,8 @@
+-- | A source declaration cannot acquire a compiler-owned field identity.
+-- | This mutable payload must never be classified as a kernel cell or raw scalar.
+data {{_n_head}} {{_n_parameters}}
+  -- | Refuse the declaration before any private field proof can be exported.
+  | Counterfeit: Bytes -> {{_n_result}}
+-- | No intrinsic or task executes in a source-identity refusal.
+main: Int
+main = 0

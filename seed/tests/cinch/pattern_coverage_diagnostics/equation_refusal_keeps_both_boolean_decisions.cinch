@@ -1,0 +1,3 @@
+choose: Bool -> Bool -> Int
+choose True _ = 1
+choose False True = 2

@@ -1,0 +1,16 @@
+{{_p0}}
+  -- | A custom record-like value with an explicit distinguished default.
+  data Choice
+    -- | No candidate has been supplied.
+    | Blank: Choice
+    -- | A present payload, including zero.
+    | Value: I32 -> Choice
+  -- | A custom default proves first-non-default needs no global Eq instance.
+  instance Default_Choice: Default Choice
+    default-value = Blank
+    is-default x = case x of Blank -> True; Value _ -> False
+  -- | Order absence before present values, then compare their payloads.
+  instance Compare_Choice: Compare Choice
+    compare x y = case x of
+      Blank -> case y of Blank -> EQ; Value _ -> LT
+      Value a -> case y of Blank -> GT; Value b -> compare a b

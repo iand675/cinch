@@ -490,13 +490,7 @@ fn mp_generated_cases(repo: &std::path::Path) -> std::collections::BTreeMap<Stri
                 let name = corpus_runner::fixture_name(index);
                 verdict = format!("if {name} () then {verdict} else {}", index + 1);
             }
-            source.push_str(&format!(
-                "\n\
-                 \x20 -- | Check the actual foreign SIMD/scalar object and all public observations.\n\
-                 \x20 main: [IO r, Mut r] Int\n\
-                 \x20 main = if eq-i32 (raw-kernels 0) 0 then {verdict} else 250\n\
-                 "
-            ));
+            source.push_str(&common::cinch_corpus::fill(&common::cinch_corpus::source("lib_multipart", "mp_generated_cases"), &[("_n_verdict", &(verdict).to_string())]));
             cases.insert(key, source);
         }
     }

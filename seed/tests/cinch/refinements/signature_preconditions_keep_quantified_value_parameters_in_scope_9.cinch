@@ -1,0 +1,4 @@
+probe: forall (limit: Nat). (x <= missing) => (x: Nat) -> Nat
+probe x = x
+main: Int
+main = 0

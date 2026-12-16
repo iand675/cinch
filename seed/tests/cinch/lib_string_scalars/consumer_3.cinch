@@ -1,0 +1,6 @@
+
+  -- | Observe complete independent scalar batch {{_n_group}}.
+  checks{{_n_group}}: Unit -> Bool
+  checks{{_n_group}} unit = all [
+{{_p0}}
+    ]

@@ -2808,14 +2808,14 @@ mod tests {
         a.set_test_prelude(test_prelude());
         a.set_document(
             "Main.cinch",
-            "data Box a\n  | MkBox a\n\nsignature Eq a\n  eq: a -> a -> Bool\n\nnamed instance box-eq: Eq a => Eq (Box a)\n  eq _ _ = True\n\nmain: Int\nmain = 0\n",
+            crate::cinch_corpus::source("src_analysis", "scheme_of_renders_draft_03_colons_and_signature_keyword"),
         );
         a.update();
         assert!(a.diagnostics().is_empty(), "{:?}", a.diagnostics());
         let ty_s = a.scheme_of("Main", "Box", SymKind::Type).unwrap();
-        assert!(ty_s.contains("type Box a: Type") && !ty_s.contains("::"), "{ty_s}");
+        assert!(ty_s.contains(crate::cinch_corpus::source("src_analysis", "scheme_of_renders_draft_03_colons_and_signature_keyword_2")) && !ty_s.contains("::"), "{ty_s}");
         let sig_s = a.scheme_of("Main", "Eq", SymKind::Class).unwrap();
-        assert!(sig_s.starts_with("signature Eq") && !sig_s.contains("class "), "{sig_s}");
+        assert!(sig_s.starts_with(crate::cinch_corpus::source("src_analysis", "scheme_of_renders_draft_03_colons_and_signature_keyword_3")) && !sig_s.contains("class "), "{sig_s}");
         let inst_s = a.scheme_of("Main", "Main.box-eq", SymKind::Instance).unwrap();
         assert!(inst_s.starts_with("instance Main.box-eq:") && !inst_s.contains("::"), "{inst_s}");
     }

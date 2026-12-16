@@ -1,0 +1,4 @@
+
+  -- | Select one independently poisoned observation in batch {{_n_group}}.
+  selected{{_n_group}}: String -> Bool
+  selected{{_n_group}} item = {{_n_dispatch}}

@@ -132,10 +132,7 @@ fn prim_simd_ext_and_bytes_word_le128_native_execution() {
 #[test]
 fn prim_simd_ext_compiles_for_x86_aarch64_and_wasm32() {
     let dir = tempfile::tempdir().unwrap();
-    let src = format!(
-        "{}\n  import data/machine\n  import data/wide\n  import prim/simd-ext\n\n  main: Int\n  main =\n    let s = simd-u8x16-shuffle 0x0F0E0D0C0B0A09080706050403020100 0x000102030405060708090A0B0C0D0E0F in\n    let x = simd-u8x16-not (simd-u8x16-or (simd-u8x16-xor s 1) 2) in\n    let c = hw-crc32c-u64 (hw-crc32c-u32 (hw-crc32c-u8 0xFFFFFFFF 49) 0x35343332) 0x3938373635343332 in\n    if eq-u128 x 0 && eq-u32 c 0 then 1 else 0\n",
-        include_str!("../prelude/prim/simd-ext.cinch")
-    );
+    let src = common::cinch_corpus::fill(&common::cinch_corpus::source("prim_simd_ext", "prim_simd_ext_compiles_for_x86_aarch64_and_wasm32"), &[("_p0", &(include_str!("../prelude/prim/simd-ext.cinch")).to_string())]);
     for (triple, arch) in [
         ("x86_64-unknown-linux-gnu", "x86_64"),
         ("aarch64-unknown-linux-gnu", "aarch64"),

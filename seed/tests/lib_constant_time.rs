@@ -80,9 +80,7 @@ fn constant_time_scalars_buffers_aliases_and_atomic_errors_match_reference() {
 fn constant_time_ordering_rejects_out_of_domain_inputs() {
     for invalid in ["(-1)", "2147483648"] {
         let directory = tempfile::tempdir().unwrap();
-        prepare(directory.path(), &format!(
-            "-- | Reject a value outside the validated comparison domain.\nimport crypto/constant-time\n-- | An invalid input cannot inhabit this public operation's domain.\nmain: Unit -> Bool\nmain unit = constant-less-or-equal {invalid} 0\n"
-        ));
+        prepare(directory.path(), &common::cinch_corpus::fill(&common::cinch_corpus::source("lib_constant_time", "constant_time_ordering_rejects_out_of_domain_inputs"), &[("_n_invalid", &(invalid).to_string())]));
         assert!(
             common::drive_with_profile(
                 cinch::driver::Mode::Check,

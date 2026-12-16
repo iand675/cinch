@@ -97,7 +97,7 @@ fn meta_schema_lists_user_table_fields_and_key() {
     assert!(route[2].contains("path [key]: String"), "{:?}", route[2]);
     assert!(route[3].contains("handler: Symbol"), "{:?}", route[3]);
     // A lattice reports its join, and a constrained table reports the check.
-    assert!(text.contains("join: Max Nat"), "lattice join missing:\n{text}");
+    assert!(text.contains(common::cinch_corpus::source("meta_cli", "meta_schema_lists_user_table_fields_and_key")), "lattice join missing:\n{text}");
     assert!(
         text.contains("check (handler != \"\"): handler must not be empty"),
         "check constraint missing:\n{text}"

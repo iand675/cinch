@@ -1,0 +1,4 @@
+#![bogus]
+
+main: Int
+main = 0

@@ -28,9 +28,7 @@ fn expect_refused(name: &str, src: &str, needle: &str) {
 }
 
 fn program(ty: &str, literal: &str) -> String {
-    format!(
-        "#[inline(never)]\nident: {ty} -> {ty}\nident x = x\n\nmain: Int\nmain = case ident ({literal}) of\n  _ -> 0\n"
-    )
+    common::cinch_corpus::fill(&common::cinch_corpus::source("wide", "program"), &[("_n_ty", &(ty).to_string()), ("_n_literal", &(literal).to_string())])
 }
 
 fn expect_checks(ty: &str, literal: &str) {

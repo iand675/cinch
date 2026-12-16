@@ -1,0 +1,5 @@
+data Box = {
+    value: Int,
+  bad: Box,
+  bad = Box { unknown = 42 },
+}

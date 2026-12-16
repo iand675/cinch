@@ -1,0 +1,1 @@
+  check-msg: Bytes -> String -> Nat -> Int

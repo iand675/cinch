@@ -1,0 +1,7 @@
+-- | Recheck the defining nominal role after source deletion.
+{{_n_import}}
+-- | Exercise one source-absent role boundary.
+{{_n_body}}
+-- | Keep checking separate from runtime mutation.
+main: Int
+main = 0

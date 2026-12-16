@@ -1,0 +1,4 @@
+flag-result: Bool -> Int
+  flag-result value = if value then 1 else 0
+  use-flag: Bool -> Int
+  use-flag value = (let value = 0 in flag-result) value

@@ -1,0 +1,4 @@
+  finish: Unit -> Int
+  finish unit = 85
+  main: Unit -> Int
+  main = finish

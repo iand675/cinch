@@ -1,0 +1,1 @@
+type Bad = { x: F64 | x > 0 }

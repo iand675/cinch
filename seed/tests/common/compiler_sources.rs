@@ -191,7 +191,7 @@ pub fn compiler_sources(root: &Path) -> BTreeMap<String, String> {
 
     let mut files = resolve_stdlib_closure(root, files);
 
-    let header = "module Main where\n";
+    let header = crate::common::cinch_corpus::source("compiler_sources", "module_main_header");
     let main_src = files.get("Main.cinch").expect("Main.cinch");
     assert_eq!(
         main_src.matches(header).count(),

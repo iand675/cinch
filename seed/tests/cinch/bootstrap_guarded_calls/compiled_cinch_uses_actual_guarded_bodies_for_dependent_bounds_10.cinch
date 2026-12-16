@@ -1,0 +1,4 @@
+keep: (n > 0) => (n: Nat) -> Nat
+  keep n = n
+  bad: (Nat -> Nat) -> Nat -> Nat
+  bad compute n = keep (compute n)

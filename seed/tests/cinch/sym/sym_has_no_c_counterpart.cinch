@@ -1,0 +1,3 @@
+foreign import ccall "sym" useSym: Symbol -> [Fail] Int
+main: Int
+main = 0

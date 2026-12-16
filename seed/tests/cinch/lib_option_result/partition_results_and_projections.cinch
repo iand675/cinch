@@ -1,0 +1,30 @@
+  check1: Int
+  check1 = case partition-results all-ok of
+    (es, xs) -> if same-list es (Nil: List Int) then (if same-list xs (Cons 1 (Cons 2 Nil)) then 0 else 1) else 1
+
+  check2: Int
+  check2 = case partition-results all-err of
+    (es, xs) -> if same-list xs (Nil: List Int) then (if same-list es (Cons 10 (Cons 20 Nil)) then 0 else 2) else 2
+
+  check3: Int
+  check3 = case partition-results mixed of
+    (es, xs) -> if same-list es (Cons 10 Nil) then (if same-list xs (Cons 1 (Cons 2 Nil)) then 0 else 4) else 4
+
+  check4: Int
+  check4 = case partition-results (Nil: List (Result Int Int)) of
+    (es, xs) -> if same-list es (Nil: List Int) then (if same-list xs (Nil: List Int) then 0 else 8) else 8
+
+  check5: Int
+  check5 = if same-list (results mixed) (Cons 1 (Cons 2 Nil)) then 0 else 16
+
+  check6: Int
+  check6 = if same-list (errors mixed) (Cons 10 Nil) then 0 else 32
+
+  check7: Int
+  check7 = if same-list (results all-err) (Nil: List Int) then 0 else 64
+
+  check8: Int
+  check8 = if same-list (errors all-ok) (Nil: List Int) then 0 else 128
+
+  main: Int
+  main = check1 + check2 + check3 + check4 + check5 + check6 + check7 + check8

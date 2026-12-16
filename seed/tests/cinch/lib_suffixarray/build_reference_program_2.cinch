@@ -1,0 +1,11 @@
+  -- | Verify corpus {{_n_name}}.
+  {{_n_fn_name}} :: Bool
+  {{_n_fn_name}} =
+    let raw = {{_n_data_expr}} in
+    let idx = suffix-array-new raw in
+    let want-sa = {{_n_sa}} in
+    if not (check-sa idx raw want-sa) then False
+    else if not (check-roundtrip idx raw want-sa) then False
+    else if not (all-true [{{_n_lookups_body}}]) then False
+    else all-true [{{_n_regexes_body}}]
+

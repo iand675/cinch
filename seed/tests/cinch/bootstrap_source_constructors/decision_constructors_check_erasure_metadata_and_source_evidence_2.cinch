@@ -1,0 +1,6 @@
+data Box
+    | Box: Int -> Box
+  apply: forall a b. (a -> b) -> a -> b
+  apply f x = f x
+  answer: Int
+  answer = apply (\box -> case box of Box n -> n) (Box 7)

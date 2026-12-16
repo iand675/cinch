@@ -1,0 +1,2 @@
+bad: { r: Int | r > 0 }
+  bad = -1

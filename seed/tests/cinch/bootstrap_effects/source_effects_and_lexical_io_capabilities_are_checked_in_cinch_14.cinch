@@ -1,0 +1,2 @@
+bad: forall (r: Type). [IO r] Unit
+  bad = x

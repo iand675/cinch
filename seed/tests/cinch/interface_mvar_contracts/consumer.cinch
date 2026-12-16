@@ -1,0 +1,7 @@
+-- | Consume only checked interfaces after the producer source is removed.
+{{_n_imports}}
+-- | Exercise one exact effect, owner or capability boundary.
+{{_n_declaration}}
+-- | Interface testing executes no synchronization operation.
+main: Int
+main = 0

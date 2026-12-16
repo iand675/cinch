@@ -1,0 +1,5 @@
+import data/bool (not)
+apply: (Bool -> Bool) -> Bool -> Bool
+apply f b = f b
+main: Int
+main = if apply not False then 229 else 1

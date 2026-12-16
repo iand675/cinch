@@ -1,0 +1,5 @@
+  loop: Bool -> Bool
+  loop flag = loop flag
+  prefix: Bool -> Bool
+  prefix = let ignored = loop True in loop
+  type ReflexiveValue

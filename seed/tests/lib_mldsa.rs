@@ -16,7 +16,7 @@ fn run_batch(rows: &[String]) {
         ("data/bytes/build.cinch", include_str!("../prelude/data/bytes/build.cinch")),
         ("data/bytes/word.cinch", include_str!("../prelude/data/bytes/word.cinch")),
         ("text/hex.cinch", include_str!("../prelude/text/hex.cinch")),
-        ("Main.cinch", &format!("{HELPERS}\n  -- | Every row in this batch.\n  main: Int\n  main = first [{}] 0\n", rows.join(",\n    "), HELPERS = helpers_src())),
+        ("Main.cinch", &common::cinch_corpus::fill(&common::cinch_corpus::source("lib_mldsa", "run_batch"), &[("_n_HELPERS", &(helpers_src()).to_string()), ("_p0", &(rows.join(",\n    ")).to_string())])),
     ]);
     assert_eq!(common::run(&dir, "Main.cinch"), 200, "the exit status is the first failing row index in the batch; 200 means every row passed");
     common::cleanup(&dir);
@@ -69,7 +69,7 @@ fn mldsa_kernels_compile_for_arm_wasm_and_big_endian_targets() {
         }
         std::fs::write(
             project.join("Main.cinch"),
-            "import crypto/ml-dsa\n-- | Reach keygen, sign, and verify kernels.\nmain: Int\nmain = case mldsa-key-from-seed MlDsa44 (bytes-new 32) of\n  Err e -> 1\n  Ok sk -> case mldsa-sign-deterministic sk (bytes-new 4) (bytes-new 0) of\n    Err e -> 2\n    Ok sig -> if mldsa-verify (mldsa-public-key-of sk) (bytes-new 4) (bytes-new 0) sig then 0 else 3\n",
+            common::cinch_corpus::source("lib_mldsa", "mldsa_kernels_compile_for_arm_wasm_and_big_endian_targets"),
         )
         .unwrap();
         let ir_path = project.join("program.ll");

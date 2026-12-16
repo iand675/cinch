@@ -1,0 +1,5 @@
+import Facade (bound, under, identity, pos, need, below-zero, argument-only, collide, by-positive)
+import data/nat (nat-rem)
+{{_n_body}}
+main: Int
+main = 0

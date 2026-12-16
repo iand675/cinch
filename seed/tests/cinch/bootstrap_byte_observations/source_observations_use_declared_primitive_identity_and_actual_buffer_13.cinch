@@ -1,0 +1,8 @@
+data PairOfBuffers
+    | PairOfBuffers: Bytes -> Bytes -> PairOfBuffers
+  left: PairOfBuffers -> Bytes
+  left object = case object of PairOfBuffers first _ -> first
+  right: PairOfBuffers -> Bytes
+  right object = case object of PairOfBuffers _ second -> second
+  size: (extent (left object) > 0) => (object: PairOfBuffers) -> { out: Nat | out > 0 }
+  size object = extent (right object)

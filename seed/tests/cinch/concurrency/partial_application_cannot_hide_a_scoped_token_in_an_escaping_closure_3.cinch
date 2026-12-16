@@ -1,0 +1,4 @@
+{{_n_helper}}
+  #[diverges]
+  bad: forall r. [Async r, Cancel r] ({{_n_result}})
+  bad = {{_n_body}}

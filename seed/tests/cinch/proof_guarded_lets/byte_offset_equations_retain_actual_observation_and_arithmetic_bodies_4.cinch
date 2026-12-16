@@ -1,0 +1,2 @@
+copy: (extra: Nat) -> (x: Bytes) -> { out: Bytes | extra + bytes-len x <= bytes-len out } -> Unit
+  copy extra x out = let offset = bytes-len out - (extra + bytes-len x) in copy-bytes-into out x offset 0 (bytes-len x)

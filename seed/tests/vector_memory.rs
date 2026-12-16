@@ -410,7 +410,7 @@ fn actual_mvar_native_kernel_zero_boundaries_unaligned_canary_involution_and_ret
         let next = 0x12ab_34cdu32.rotate_right((phase.wrapping_add(length) & 3) * 8);
         calls = format!("if one-case p {length} {phase} {next} then ({calls}) else False");
     }
-    source.push_str(&format!("\n  run: forall r. [IO r, IO, MVar] Int\n  run =\n    let allocation = test-dma-alloc 4096 4096 in\n    let p = wrapping-u64-to-i64 allocation in\n    let ok = {calls} in\n    let _ = test-dma-free allocation 4096 in\n    if ok then 0 else 1\n  main: [IO r, IO, MVar] Int\n  main _ = run\n"));
+    source.push_str(&common::cinch_corpus::fill(&common::cinch_corpus::source("vector_memory", "actual_mvar_native_kernel_zero_boundaries_unaligned_canary_involution_and_return_phase"), &[("_n_calls", &(calls).to_string())]));
     let directory = tempfile::tempdir().unwrap();
     std::fs::write(directory.path().join("Main.cinch"), source).unwrap();
     let executable = directory.path().join("native-mask");
@@ -451,7 +451,7 @@ fn ordinary_unsafe_cycles_and_wrong_actual_abi_still_fail_even_with_verification
             ("wide-xor-mask-dma-hw", "I64", "generic cycles remain forbidden"),
             ("wrong-typed-spin", "U64", "actual checked primitive ABI"),
         ] {
-            let source = format!("prim {name}: {first_type} -> U64 -> U32 -> [MVar] U64\n  unsafe llvm {{\n    br label %spin\n  spin:\n    br label %spin\n  }}\nmain: Int\nmain = 0\n");
+            let source = common::cinch_corpus::fill(&common::cinch_corpus::source("vector_memory", "ordinary_unsafe_cycles_and_wrong_actual_abi_still_fail_even_with_verification_off"), &[("_n_name", &(name).to_string()), ("_n_first_type", &(first_type).to_string())]);
             let error = cinch::driver::check_sources_profile(&source, "uncertified-cycle.cinch", &profile)
                 .expect_err("neither unsafe, a kernel spelling nor verification-off authorizes a cycle");
             let message = error.to_string();

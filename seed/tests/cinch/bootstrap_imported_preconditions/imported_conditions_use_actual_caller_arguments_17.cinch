@@ -1,0 +1,2 @@
+import A (pred as previous, difference, Gate, keep-with)
+export previous, difference, Gate, keep-with

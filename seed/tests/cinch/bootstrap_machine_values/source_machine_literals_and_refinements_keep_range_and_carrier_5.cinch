@@ -1,0 +1,2 @@
+bad: I8 -> { out: I8 | out > -128 }
+  bad n = n

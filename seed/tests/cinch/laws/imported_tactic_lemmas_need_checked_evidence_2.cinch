@@ -1,0 +1,3 @@
+{{_n_source}}
+  proof collapse: (n: Nat) -> val n == 0
+  collapse n = by { {{_n_tactic}} [Claim/bound]; refl }

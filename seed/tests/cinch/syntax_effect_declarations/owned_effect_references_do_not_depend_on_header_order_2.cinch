@@ -1,0 +1,1 @@
+invoke: [Poke] Int; invoke unit = poke unit; effect Poke where { poke: [Poke] Int }; answer: Int;

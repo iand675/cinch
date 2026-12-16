@@ -1,0 +1,3 @@
+foreign import ccall "external_identity" external-identity: Nat -> Nat
+main: Int
+main = 0

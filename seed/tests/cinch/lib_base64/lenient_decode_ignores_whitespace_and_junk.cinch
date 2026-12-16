@@ -1,0 +1,10 @@
+  lenient-ok: Bool
+  lenient-ok =
+    lenient-is "Zm9vYmFy" foobar
+    && lenient-is "Zm9v\nYmFy\n" foobar
+    && lenient-is "Zm 9v\nYmFy" foobar
+    && lenient-is "!!Zm9vYmFy??" foobar
+    && lenient-is "Zm8=\n" (Cons 102 (Cons 111 Nil))
+    && bytes-equal (base64-decode-lenient "") (bytes-new 0)
+  main: Int
+  main = if lenient-ok then 0 else 1

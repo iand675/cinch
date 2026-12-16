@@ -1,0 +1,2 @@
+probe: forall f. (given: Mapper f) => Int -> f Int
+  probe x = make-one x

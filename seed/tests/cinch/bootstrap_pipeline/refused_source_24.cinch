@@ -1,0 +1,6 @@
+pred: (n > 0) => (n: Nat) -> Nat
+pred actual = actual - 1
+answer: Nat
+answer = pred 1
+main: Int
+main = 0

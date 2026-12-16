@@ -1,0 +1,2 @@
+pred: Nat -> Nat
+  pred n = let f = \x -> if n > 0 then (let ignored = n - 1 in x) else (0: Nat) in f (0: Nat)

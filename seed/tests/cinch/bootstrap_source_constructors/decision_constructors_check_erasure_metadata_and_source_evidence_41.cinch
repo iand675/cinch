@@ -1,0 +1,10 @@
+data Inner = {
+    value: Int,
+}
+data Outer = {
+  value: Inner,
+}
+make: Outer
+make = Outer { value = Inner { value = 42 } }
+payload: Outer -> Int
+payload (Outer { value = Inner { value = n } }) = n

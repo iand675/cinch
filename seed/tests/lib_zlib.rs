@@ -226,7 +226,7 @@ fn main_body(checks: &[String]) -> String {
         }
         sum.push_str(&format!("c{i}"));
     }
-    format!("  main: [IO r] Int\n  main = {body}    {sum}\n")
+    common::cinch_corpus::fill(&common::cinch_corpus::source("lib_zlib", "main_body"), &[("_n_body", &(body).to_string()), ("_n_sum", &(sum).to_string())])
 }
 
 // ---------------------------------------------------------------- inflate
@@ -268,20 +268,7 @@ fn failed_labels(code: i32, cases: &[Case]) -> Vec<String> {
 fn inflate_program(checks: &[(u32, String, String)]) -> String {
     let mut src = String::from(preamble_src());
     src.push_str(
-        "\n\
-         \x20 -- `bit` when inflating the stream in `bin` does not yield exactly the\n\
-         \x20 -- bytes of `want`, 0 when it does (the bit names the failed fixture).\n\
-         \x20 check-file: forall r. Int -> String -> String -> [IO r] Int\n\
-         \x20 check-file bit bin want = case read-bytes bin of\n\
-         \x20   None -> bit\n\
-         \x20   Some c -> case read-bytes want of\n\
-         \x20     None -> bit\n\
-         \x20     Some w -> case inflate c of\n\
-         \x20       Err e -> bit\n\
-         \x20       Ok got -> case bytes-same got w of\n\
-         \x20         True -> 0\n\
-         \x20         False -> bit\n\
-         ",
+        common::cinch_corpus::source("lib_zlib", "inflate_program"),
     );
     let body: Vec<String> = checks
         .iter()
@@ -706,7 +693,7 @@ fn gzip_interoperates_with_oracle_in_both_directions() {
     let member = deflate_oracle::gzip_compress(&plain);
     write_fixture(dir, "oracle.gz", &member);
 
-    let preamble = preamble_src().replace("  import text/zlib", "  import text/zlib\n  import text/gzip");
+    let preamble = preamble_src().replace(common::cinch_corpus::source("lib_zlib", "gzip_interoperates_with_oracle_in_both_directions_2"), common::cinch_corpus::source("lib_zlib", "gzip_interoperates_with_oracle_in_both_directions_3"));
     let source = common::cinch_corpus::fill(&common::cinch_corpus::source("lib_zlib", "gzip_interoperates_with_oracle_in_both_directions"), &[("preamble", &(preamble).to_string()), ("plain_path", &(path_lit(dir, "input")).to_string()), ("compressed_path", &(path_lit(dir, "oracle.gz")).to_string()), ("encoded_path", &(path_lit(dir, "cinch.gz")).to_string())]);
     assert_eq!(run_project("gzip interoperability", dir, &source), 0);
     let encoded = std::fs::read(dir.join("cinch.gz")).expect("read cinch.gz");
@@ -721,7 +708,7 @@ fn gzip_run_encoder_matches_independent_decoder_and_selects_smaller_blocks() {
     gzip_sources(dir);
     let runs: Vec<u8> = (0..=300).flat_map(|n| std::iter::repeat_n(n as u8, n)).collect();
     let varied = boundary_bytes();
-    let preamble = preamble_src().replace("  import text/zlib", "  import text/zlib\n  import text/gzip");
+    let preamble = preamble_src().replace(common::cinch_corpus::source("lib_zlib", "gzip_run_encoder_matches_independent_decoder_and_selects_smaller_blocks_2"), common::cinch_corpus::source("lib_zlib", "gzip_run_encoder_matches_independent_decoder_and_selects_smaller_blocks_3"));
     let helper = common::cinch_corpus::source("lib_zlib", "gzip_run_encoder_matches_independent_decoder_and_selects_smaller_blocks");
     let cases = [("empty", &[][..]), ("runs", runs.as_slice()), ("varied", varied.as_slice())];
     let mut checks = Vec::new();
@@ -753,7 +740,7 @@ fn deflate_compresses_and_supports_levels_and_stored() {
     write_fixture(&dir, "words.txt", &words);
     write_fixture(&dir, "rep.txt", &rep);
 
-    let preamble = preamble_src().replace("  import text/zlib", "  import text/flate\n  import text/zlib");
+    let preamble = preamble_src().replace(common::cinch_corpus::source("lib_zlib", "deflate_compresses_and_supports_levels_and_stored_2"), common::cinch_corpus::source("lib_zlib", "deflate_compresses_and_supports_levels_and_stored_3"));
     let body = common::cinch_corpus::fill(&common::cinch_corpus::source("lib_zlib", "deflate_compresses_and_supports_levels_and_stored"), &[("preamble", &(preamble).to_string()), ("words_p", &(path_lit(&dir, "words.txt")).to_string()), ("rep_p", &(path_lit(&dir, "rep.txt")).to_string()), ("out_def", &(path_lit(&dir, "words-def.z")).to_string()), ("out_best", &(path_lit(&dir, "words-best.z")).to_string()), ("out_fast", &(path_lit(&dir, "words-fast.z")).to_string()), ("out_l3", &(path_lit(&dir, "words-l3.z")).to_string()), ("out_nocomp", &(path_lit(&dir, "words-nocomp.z")).to_string()), ("out_bad", &(path_lit(&dir, "words-bad.z")).to_string()), ("out_stored", &(path_lit(&dir, "words-stored.z")).to_string()), ("out_rep", &(path_lit(&dir, "rep-def.z")).to_string()), ("out_raw", &(path_lit(&dir, "words-def.raw")).to_string()), ("out_raw_stored", &(path_lit(&dir, "words-stored.raw")).to_string())]);
 
     assert_eq!(run_project("zlib-levels", &dir, &body), 0);
@@ -815,7 +802,7 @@ fn gzip_compresses_and_supports_levels_and_stored() {
     let words = words_text();
     write_fixture(&dir, "words.txt", &words);
 
-    let preamble = preamble_src().replace("  import text/zlib", "  import text/flate\n  import text/zlib\n  import text/gzip");
+    let preamble = preamble_src().replace(common::cinch_corpus::source("lib_zlib", "gzip_compresses_and_supports_levels_and_stored_2"), common::cinch_corpus::source("lib_zlib", "gzip_compresses_and_supports_levels_and_stored_3"));
     let body = common::cinch_corpus::fill(&common::cinch_corpus::source("lib_zlib", "gzip_compresses_and_supports_levels_and_stored"), &[("preamble", &(preamble).to_string()), ("words_p", &(path_lit(&dir, "words.txt")).to_string()), ("out_def", &(path_lit(&dir, "def.gz")).to_string()), ("out_best", &(path_lit(&dir, "best.gz")).to_string()), ("out_fast", &(path_lit(&dir, "fast.gz")).to_string()), ("out_nocomp", &(path_lit(&dir, "nocomp.gz")).to_string()), ("out_stored", &(path_lit(&dir, "stored.gz")).to_string())]);
 
     assert_eq!(run_project("gzip-levels", &dir, &body), 0);

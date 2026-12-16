@@ -1,0 +1,5 @@
+import A
+main: Int
+main = case pair of
+  (Box x, Box y, f) -> case f () of
+    Box z -> if x == y && y == z then (if x == 18446744073709551616 then 197 else 199) else 1

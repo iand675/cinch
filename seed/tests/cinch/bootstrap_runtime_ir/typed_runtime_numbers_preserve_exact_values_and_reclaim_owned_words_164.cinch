@@ -1,0 +1,5 @@
+  data Tag
+{{_p0}}  main: Int
+  main = case C63 of
+    C63 -> 137
+    _ -> 1

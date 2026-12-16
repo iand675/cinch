@@ -1,0 +1,4 @@
+  duplicate: forall a. a -> (a, a)
+  duplicate x = (x, x)
+  main: Int
+  main = case duplicate 18446744073709551616 of (x, y) -> case duplicate True of (a, b) -> if a && b && x == y then 167 else 1

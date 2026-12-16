@@ -1,0 +1,4 @@
+export Positive, Window, NonZero
+type Positive = { x: Nat | x > 0 }
+type Window (lo: Int) (hi: Int) a = { x: a | lo <= x && x <= hi }
+type NonZero a = { n: a | NonZero n }

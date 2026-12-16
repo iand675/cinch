@@ -1,0 +1,8 @@
+-- | Check every private alternative, including the one not storing the apparent Nat payload.
+  observe: forall a. a -> Nat
+  observe value = 1
+  #[diverges]
+  work: forall (r: Region). Handle Nat -> [Async r, Cancel r] Result LoadError Nat
+  work value = withScope $ \scope -> do
+    task <- spawn scope (\() -> Ok (observe value))
+    joinAllOrCancel scope task

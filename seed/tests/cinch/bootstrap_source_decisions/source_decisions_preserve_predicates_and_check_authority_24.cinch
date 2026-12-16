@@ -1,0 +1,2 @@
+choose: forall (p: Prop). (h: p) -> Dec p
+  choose h = decide h

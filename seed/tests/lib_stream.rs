@@ -21,7 +21,7 @@ fn run(name: &str, body: &str) {
         include_str!("../prelude/effect/stream/offset.cinch"),
     )
     .unwrap();
-    let source = format!("  import data/machine\n  import data/nat\n  import data/option\n  import effect/stream\n  import prim/sys\n{body}\n");
+    let source = common::cinch_corpus::fill(&common::cinch_corpus::source("lib_stream", "run"), &[("_n_body", &(body).to_string())]);
     std::fs::write(directory.path().join("Main.cinch"), source).unwrap();
     let executable = directory.path().join("consumer");
     let profile = cinch::core::TargetProfile {

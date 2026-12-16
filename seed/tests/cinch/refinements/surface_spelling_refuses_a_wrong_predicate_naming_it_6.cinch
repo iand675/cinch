@@ -1,0 +1,4 @@
+type T = Int
+
+main: Int
+main = 0

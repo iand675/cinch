@@ -1,0 +1,5 @@
+type NZ = { n: I64 | NonZero n }
+  keep: I64 -> NZ -> I64
+  keep n d = n
+  probe: Bool -> I64 -> I64
+  probe guard d = {{_n_expression}}

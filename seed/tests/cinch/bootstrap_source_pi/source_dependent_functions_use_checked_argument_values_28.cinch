@@ -1,0 +1,2 @@
+forward: (n: Nat) -> At (n + 2)
+  forward value = let index = value + 2 in make index

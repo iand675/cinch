@@ -1,0 +1,2 @@
+bad: Nat
+  bad = let ignored = require-value 0 in 1

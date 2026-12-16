@@ -9,7 +9,7 @@ fn compiled_cinch_total_indices_preserve_body_authority_and_scoped_arguments() {
         ("cinch/kinds.cinch", include_str!("../../compiler/cinch/kinds.cinch")),
         ("Main.cinch", include_str!("../../compiler/programs/Run.TotalIndices.cinch")),
     ]);
-    let source = "width: Nat -> Nat\nwidth cp = if cp < 128 then 1 else 2\nmain: Int\nmain = 0\n";
+    let source = common::cinch_corpus::source("bootstrap_total_indices", "compiled_cinch_total_indices_preserve_body_authority_and_scoped_arguments");
     for (file, text) in [("bodies.json", source.to_string()), ("changed.json", source.replace("then 1 else", "then 7 else"))] {
         let checked = cinch::driver::check_sources(&text, "typed-total-source.cinch").unwrap();
         std::fs::write(dir.join(file), checked.total_bodies.closure(["Main.width"]).unwrap().to_json()).unwrap();

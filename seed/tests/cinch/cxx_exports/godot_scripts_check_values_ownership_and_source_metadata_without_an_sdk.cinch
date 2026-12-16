@@ -1,0 +1,3 @@
+{{_n_api}}
+main: [Foreign Cxx, IO] I64
+main = let v = gdVariantInt 42 in gdVariantAsInt v

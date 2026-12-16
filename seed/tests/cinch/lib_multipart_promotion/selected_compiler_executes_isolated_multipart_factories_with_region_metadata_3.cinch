@@ -1,0 +1,4 @@
+-- | Inspect a source-checked carrier observation copy without execution.
+import effect/multipart
+main: Int
+main = 0

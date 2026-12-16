@@ -1,0 +1,2 @@
+one: { r: Nat | r > 0 }
+  one = 1

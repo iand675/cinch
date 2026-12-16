@@ -6,7 +6,7 @@ use common::source_frontend::check_source_interfaces;
 use cinch::total::{Expr, Op, Sort};
 #[test]
 fn plain_primitive_values_survive_without_an_ordinary_caller() {
-    let interfaces = check_source_interfaces("main: Int\nmain = 0\n", "primitive-roots.cinch").unwrap();
+    let interfaces = check_source_interfaces(common::cinch_corpus::source("interface_primitive_bodies", "plain_primitive_values_survive_without_an_ordinary_caller"), "primitive-roots.cinch").unwrap();
     let nat = interfaces.iter().find(|interface| interface.module == "Data.Nat").unwrap();
     for (name, operation, result) in [("nat-add", Op::NatAdd, Sort::Nat), ("nat-mul", Op::NatMul, Sort::Nat), ("nat-cmp", Op::NatCmp, Sort::I64)] {
         let value = nat.exports.values.iter().find(|value| value.name == name).unwrap();

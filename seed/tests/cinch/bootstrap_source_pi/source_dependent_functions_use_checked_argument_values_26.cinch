@@ -1,0 +1,4 @@
+loop: Int -> Int
+  loop x = loop x
+  bad: AtI 0
+  bad = let index = loop 0 in make-i index

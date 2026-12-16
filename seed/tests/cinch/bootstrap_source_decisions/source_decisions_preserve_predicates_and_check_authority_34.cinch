@@ -1,0 +1,2 @@
+choose: U8 -> Int
+  choose n = case decide (n + 1 > 0) of Yes _ -> 1; No _ -> 0

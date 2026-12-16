@@ -1,0 +1,4 @@
+first: forall a. a -> a -> a
+  first x y = x
+  probe: Nat
+  probe = first 7 3

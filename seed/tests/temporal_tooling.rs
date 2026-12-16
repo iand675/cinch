@@ -135,11 +135,11 @@ fn lsp_analysis_provides_machine_hover_and_goto_def_even_when_contract_fails() {
     };
 
     // Machine definition hover on `LockSys`
-    let (mach_line, mach_col) = find_pos(sample_ok_src(), "machine LockSys where", "LockSys");
+    let (mach_line, mach_col) = find_pos(sample_ok_src(), common::cinch_corpus::source("temporal_tooling", "lsp_analysis_provides_machine_hover_and_goto_def_even_when_contract_fails"), "LockSys");
     let hover_machine = analysis
         .hover("Main.cinch", mach_line, mach_col)
         .expect("hover on machine LockSys");
-    assert!(hover_machine.contains("machine LockSys where"), "got: {hover_machine}");
+    assert!(hover_machine.contains(common::cinch_corpus::source("temporal_tooling", "lsp_analysis_provides_machine_hover_and_goto_def_even_when_contract_fails_2")), "got: {hover_machine}");
     assert!(hover_machine.contains("Explored:"), "got: {hover_machine}");
     assert!(hover_machine.contains("✓ `bounds`"), "got: {hover_machine}");
 
@@ -166,11 +166,11 @@ fn lsp_analysis_provides_machine_hover_and_goto_def_even_when_contract_fails() {
     bad_analysis.set_document("Main.cinch", sample_buggy_src());
     let bad_report = bad_analysis.update();
     assert!(!bad_report.diagnostics.is_empty(), "expected temporal violation diagnostic");
-    let (stuck_line, stuck_col) = find_pos(sample_buggy_src(), "machine Stuck where", "Stuck");
+    let (stuck_line, stuck_col) = find_pos(sample_buggy_src(), common::cinch_corpus::source("temporal_tooling", "lsp_analysis_provides_machine_hover_and_goto_def_even_when_contract_fails_3"), "Stuck");
     let bad_hover = bad_analysis
         .hover("Main.cinch", stuck_line, stuck_col)
         .expect("hover on buggy machine Stuck");
-    assert!(bad_hover.contains("machine Stuck where"), "got: {bad_hover}");
+    assert!(bad_hover.contains(common::cinch_corpus::source("temporal_tooling", "lsp_analysis_provides_machine_hover_and_goto_def_even_when_contract_fails_4")), "got: {bad_hover}");
     assert!(bad_hover.contains("Deadlocks:"), "got: {bad_hover}");
     assert!(bad_hover.contains("✗ `capOne`"), "got: {bad_hover}");
     assert!(bad_hover.contains("✗ `noDeadlock`"), "got: {bad_hover}");

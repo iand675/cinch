@@ -48,10 +48,10 @@ fn par_workers_has_a_pure_source_contract_and_matched_runtime_entries() {
 #[test]
 fn par_workers_refuses_wrong_arity_carrier_and_first_class_uses() {
     for (label, body, expected) in [
-        ("oversaturated", "bad: Unit\n  bad = parWorkers 1 2", "parWorkers takes exactly one participant count"),
-        ("wrong carrier", "bad: Unit\n  bad = parWorkers True", "Nat"),
-        ("first-class alias", "bad: Nat -> Unit\n  bad = parWorkers", "parWorkers must be applied directly to its participant count"),
-        ("higher-order argument", "apply: (Nat -> Unit) -> Unit\n  apply callback = callback 1\n  bad: Unit\n  bad = apply parWorkers", "parWorkers must be applied directly to its participant count"),
+        ("oversaturated", common::cinch_corpus::source("parallel", "par_workers_refuses_wrong_arity_carrier_and_first_class_uses_2"), "parWorkers takes exactly one participant count"),
+        ("wrong carrier", common::cinch_corpus::source("parallel", "par_workers_refuses_wrong_arity_carrier_and_first_class_uses_3"), "Nat"),
+        ("first-class alias", common::cinch_corpus::source("parallel", "par_workers_refuses_wrong_arity_carrier_and_first_class_uses_4"), "parWorkers must be applied directly to its participant count"),
+        ("higher-order argument", common::cinch_corpus::source("parallel", "par_workers_refuses_wrong_arity_carrier_and_first_class_uses"), "parWorkers must be applied directly to its participant count"),
     ] {
         let body = body.lines().map(|line| {
             let line = line.strip_prefix("  ").unwrap_or(line);

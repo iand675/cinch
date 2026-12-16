@@ -1,0 +1,2 @@
+import A (bounded as bound, under, identity, positive as pos, require-positive as need, below-zero, argument-only, collide, by-positive, fixed)
+export bound, under, identity, pos, need, below-zero, argument-only, collide, by-positive, fixed

@@ -195,7 +195,7 @@ fn verify_kernel_abi_structs_against_real_headers_and_linux_layouts() {
     let mut files = PRIM_SYS_IO_FILES.to_vec();
     files.push((
         "Main.cinch",
-        "import prim/sys/io/darwin\nmain: Int\nmain = 0\n",
+        common::cinch_corpus::source("prim_sys_io", "verify_kernel_abi_structs_against_real_headers_and_linux_layouts"),
     ));
     let dir = common::project("prim-sys-io-darwin-abi", &files);
     let ifaces = common::check_interfaces_profile(&dir, "Main.cinch", &darwin_profile)
@@ -281,7 +281,7 @@ fn verify_kernel_abi_structs_against_real_headers_and_linux_layouts() {
         let mut lfiles = PRIM_SYS_IO_FILES.to_vec();
         lfiles.push((
             "Main.cinch",
-            "import prim/sys/io/linux\nmain: Int\nmain = 0\n",
+            common::cinch_corpus::source("prim_sys_io", "verify_kernel_abi_structs_against_real_headers_and_linux_layouts_2"),
         ));
         let ldir = common::project(&format!("prim-sys-io-linux-abi-{triple}"), &lfiles);
         let lifaces = common::check_interfaces_profile(&ldir, "Main.cinch", &lp)

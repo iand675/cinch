@@ -1,0 +1,5 @@
+effect Parse
+    fail: forall a. Int -> [Parse] a
+    note: Int -> [Parse] Unit
+  call: [Parse] Int
+  call = fail 1

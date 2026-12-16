@@ -1,0 +1,4 @@
+bad: Bool -> I8
+  bad b = case b of
+    True -> 128
+    False -> 0

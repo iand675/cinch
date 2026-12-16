@@ -1,0 +1,13 @@
+  fold-checks: Bool
+  fold-checks =
+    to-upper-ascii 'a' == 'A'
+    && to-lower-ascii 'A' == 'a'
+    && to-upper-ascii 'z' == 'Z'
+    && to-lower-ascii 'Z' == 'z'
+    && to-upper-ascii '0' == '0'
+    && to-lower-ascii '0' == '0'
+    && to-upper-ascii '}' == '}'
+    && to-upper-ascii non-ascii-lower == non-ascii-lower
+    && to-lower-ascii non-ascii-lower == non-ascii-lower
+  main: Int
+  main = if fold-checks then 0 else 1

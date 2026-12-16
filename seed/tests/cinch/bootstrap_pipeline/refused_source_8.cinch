@@ -1,0 +1,3 @@
+foreign import ccall "cinch.runtime.textSha256" digest: Bytes -> Bytes
+main: Int
+main = 0

@@ -46,7 +46,7 @@ fn rand_matches_reference() {
         ("data/bytes/build.cinch", include_str!("../prelude/data/bytes/build.cinch")),
         ("data/bytes/word.cinch", include_str!("../prelude/data/bytes/word.cinch")),
         ("text/hex.cinch", include_str!("../prelude/text/hex.cinch")),
-        ("Main.cinch", &format!("{HELPERS}\n  -- | Every row.\n  main: Int\n  main = first [{}] 0\n", rows.join(",\n    "), HELPERS = helpers_src())),
+        ("Main.cinch", &common::cinch_corpus::fill(&common::cinch_corpus::source("lib_rand", "rand_matches_reference"), &[("_n_HELPERS", &(helpers_src()).to_string()), ("_p0", &(rows.join(",\n    ")).to_string())])),
     ]);
     assert_eq!(common::run(&dir, "Main.cinch"), 200, "the exit status is the first failing row; 200 means all passed");
     common::cleanup(&dir);
@@ -81,7 +81,7 @@ fn rand_kernels_compile_for_arm_wasm_and_big_endian_targets() {
         ] {
             std::fs::write(project.join(format!("{name}.cinch")), text).unwrap();
         }
-        std::fs::write(project.join("Main.cinch"), "import data/rand\n-- | Reach the kernels.\nmain: Int\nmain = case rand-norm-float64 (pcg-new 1 2) of\n  (x, g) -> (case rand-exp-float64 g of (y, h) -> (case rand-perm h 10 of (p, k) -> (if flt-f64 (add-f64 x y) 100 then 0 else 1)))\n").unwrap();
+        std::fs::write(project.join("Main.cinch"), common::cinch_corpus::source("lib_rand", "rand_kernels_compile_for_arm_wasm_and_big_endian_targets")).unwrap();
         let ir_path = project.join("program.ll");
         let entry = project.join("Main.cinch");
         let ir = std::thread::Builder::new()

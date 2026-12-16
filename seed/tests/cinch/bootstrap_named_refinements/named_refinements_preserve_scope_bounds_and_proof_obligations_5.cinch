@@ -1,0 +1,5 @@
+type NZRange = { x: Int | NonZero x && x < 10 }
+  identity: forall a. a -> a
+  identity value = value
+  copy: NZRange -> NZRange
+  copy value = identity value

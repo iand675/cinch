@@ -1,0 +1,7 @@
+import image/gif
+import image/raster
+-- | Reach the kernels.
+main: Int
+main = case gif-decode (bytes-new 3) of
+  Ok r -> 0
+  Err e -> 1

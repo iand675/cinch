@@ -1,0 +1,5 @@
+import Library (decimal-bytes, decimal-ok)
+foreign import ccall "cinch.runtime.textF64FromDecimal" decode: Bytes -> F64
+foreign import ccall "cinch.runtime.textF64ToDecimal" encode: F64 -> Bytes
+main: Int
+main = if decimal-ok True (encode (decode (decimal-bytes True))) then 219 else 1

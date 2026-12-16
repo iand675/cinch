@@ -1,0 +1,11 @@
+-- | Keep the public wrapper type out of the client's source scope.
+  observe: forall a. a -> Nat
+  observe value = 1
+  -- | Derive the handle from a checked imported result and still enforce its actual stored payload.
+  #[diverges]
+  work: forall (r: Region). {{_n_payload}} %1 -> [Async r, Cancel r, MVar] Result LoadError Nat
+  work input = do
+    cell <- allocate input
+    withScope $ \scope -> do
+      task <- spawn scope (\() -> Ok (observe cell))
+      joinAllOrCancel scope task

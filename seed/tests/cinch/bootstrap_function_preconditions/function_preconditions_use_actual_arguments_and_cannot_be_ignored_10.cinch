@@ -1,0 +1,4 @@
+pred: (n > 0) => (n: Nat) -> Nat
+  pred actual = actual - 1
+  bad: Nat -> Nat
+  bad n = if n > 0 then (let n = (0: Nat) in pred n) else 0

@@ -1,0 +1,8 @@
+data Inner = {
+    value: Nat,
+}
+data Outer = {
+  inner: Inner,
+}
+outer: Outer
+outer = Outer { inner = Inner { value = 42 } }

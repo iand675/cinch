@@ -368,8 +368,8 @@ fn around_on_a_verified_target_is_refused() {
 #[test]
 fn allow_wrap_permits_around_on_a_verified_target() {
     let src = verified_main_src().replace(
-        "inc: Counter -> Option Counter",
-        "#[allow-wrap]\ninc: Counter -> Option Counter",
+        common::cinch_corpus::source("m1_3d_wrap_fn", "allow_wrap_permits_around_on_a_verified_target"),
+        common::cinch_corpus::source("m1_3d_wrap_fn", "allow_wrap_permits_around_on_a_verified_target_2"),
     );
     let dir = project(
         "allow_wrap",

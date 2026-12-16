@@ -54,7 +54,7 @@ fn helpers_src() -> &'static str {
 }
 
 fn program(body: &str) -> String {
-    format!("  import text/scan\n\n{HELPERS}\n{body}\n", HELPERS = helpers_src())
+    common::cinch_corpus::fill(&common::cinch_corpus::source("lib_text_ops", "program"), &[("_n_HELPERS", &(helpers_src()).to_string()), ("_n_body", &(body).to_string())])
 }
 
 /// The `string-lines`/`string-unlines` round trip and the two direct inverses.

@@ -1,0 +1,4 @@
+helper: Int -> Int
+helper x = x + 999
+spec magic: Int
+spec magic = 42

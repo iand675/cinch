@@ -1,0 +1,2 @@
+bad: (b: Bytes) -> { out: Nat | out > extent b }
+  bad b = extent b

@@ -43,50 +43,50 @@ fn source_observations_use_declared_primitive_identity_and_actual_buffer() {
     ]);
     let exe=build_observer(&dir,"source-observations","CINCH_TEST_BYTE_SOURCE_EMITTER");
     let cases=[
-        ("byte read Int-promoted range alias","type ByteRange (lo: Int) (hi: Int) a = { out: a | lo <= out && out <= hi }\n  foreign import ccall \"cinch.runtime.bytesGet\" raw-get: Bytes -> Nat -> ByteRange 0 255 Nat\n  read: Bytes -> Nat\n  read b = raw-get b 0",0),
-        ("byte read rejects stronger bounds","foreign import ccall \"cinch.runtime.bytesGet\" raw-get: Bytes -> Nat -> { out: Nat | out <= 254 }",4),
-        ("failed refinement keeps primary obligation","bad: { out: Nat | out > 0 }\n  bad = 0\n  later: Bool -> Bool\n  later b = case b of True -> True; False -> False",4),
-        ("forall observation carrier","data Mark (n: Nat)\n    | Mark: Mark n\n  bad: forall (n: Nat). Mark (extent n)",4),
-        ("local function observation carrier","data Mark (n: Nat)\n    | Mark: Mark n\n  bad: (f: Nat -> Nat) -> (n: Nat) -> Mark (extent (f n))",4),
-        ("typed polymorphic byte helper","identity: forall a. a -> a\n  identity x = x\n  data Mark (n: Nat)\n    | Mark: Mark n\n  make: (b: { out: Bytes | extent out >= 0 }) -> Mark (extent (identity b))\n  make b = Mark",0),
-        ("nested pure identity helpers","first: forall a. a -> a\n  first x = x\n  second: Bytes -> Bytes\n  second x = x\n  data Mark (n: Nat)\n    | Mark: Mark n\n  make: (b: Bytes) -> Mark (extent (first (second b)))\n  make b = Mark",0),
-        ("ordinary byte helper has no identity authority","identity: Bytes -> Bytes\n  identity x = []\n  data Mark (n: Nat)\n    | Mark: Mark n\n  make: (b: Bytes) -> Mark (extent (identity b))\n  make b = Mark",4),
-        ("wrong typed identity helper","identity: Nat -> Nat\n  identity x = x\n  data Mark (n: Nat)\n    | Mark: Mark n\n  make: (b: Bytes) -> Mark (extent (identity b))\n  make b = Mark",4),
-        ("checked total buffer selection","pick: Bool -> Bytes -> Bytes -> Bytes\n  pick flag b c = if flag then b else c\n  size: (extent (pick flag b c) > 0) => (flag: Bool) -> (b: Bytes) -> (c: Bytes) -> { out: Nat | out > 0 }\n  size flag b c = extent (pick flag b c)",0),
-        ("buffer selection cannot exchange arguments","pick: Bool -> Bytes -> Bytes -> Bytes\n  pick flag b c = if flag then b else c\n  size: (extent (pick flag b c) > 0) => (flag: Bool) -> (b: Bytes) -> (c: Bytes) -> { out: Nat | out > 0 }\n  size flag b c = extent (pick flag c b)",4),
-        ("effectful buffer selection has no observation authority","#[diverges]\npick: Bool -> Bytes -> Bytes -> Bytes\n  pick flag b c = if flag then b else c\n  size: (extent (pick flag b c) > 0) => (flag: Bool) -> (b: Bytes) -> (c: Bytes) -> Nat\n  size flag b c = 0",4),
-        ("checked nested constructor projection","data Inner\n    | Inner: Bytes -> Nat -> Inner\n  data Outer\n    | Outer: Nat -> Inner -> Outer\n  pick: Outer -> Bytes\n  pick object = case object of\n    Outer _ inner -> case inner of\n      Inner buf _ -> buf\n  size: (extent (pick object) > 0) => (object: Outer) -> { out: Nat | out > 0 } \n  size object = extent (pick object)",0),
-        ("projection facts retain the input value","data Box\n    | Box: Bytes -> Box\n  pick: Box -> Bytes\n  pick object = case object of Box buf -> buf\n  size: (extent (pick first) > 0) => (first: Box) -> (second: Box) -> { out: Nat | out > 0 }\n  size first second = extent (pick second)",4),
-        ("projection facts retain the selected field","data PairOfBuffers\n    | PairOfBuffers: Bytes -> Bytes -> PairOfBuffers\n  left: PairOfBuffers -> Bytes\n  left object = case object of PairOfBuffers first _ -> first\n  right: PairOfBuffers -> Bytes\n  right object = case object of PairOfBuffers _ second -> second\n  size: (extent (left object) > 0) => (object: PairOfBuffers) -> { out: Nat | out > 0 }\n  size object = extent (right object)",4),
-        ("partial constructor projection has no observation authority","data OptionalBuffer\n    | Full: Bytes -> OptionalBuffer\n    | Empty: OptionalBuffer\n  pick: OptionalBuffer -> Bytes\n  pick object = case object of Full buf -> buf\n  size: (extent (pick object) > 0) => (object: OptionalBuffer) -> Nat\n  size object = 0",4),
-        ("nonnegative observation","nonnegative: Bytes -> { out: Nat | out >= 0 }\n  nonnegative b = extent b",0),
-        ("machine-sized observation","bounded: Bytes -> { out: Nat | out <= 9223372036854775807 }\n  bounded b = extent b",0),
+        ("byte read Int-promoted range alias",common::cinch_corpus::source("bootstrap_byte_observations", "source_observations_use_declared_primitive_identity_and_actual_buffer"),0),
+        ("byte read rejects stronger bounds",common::cinch_corpus::source("bootstrap_byte_observations", "source_observations_use_declared_primitive_identity_and_actual_buffer_2"),4),
+        ("failed refinement keeps primary obligation",common::cinch_corpus::source("bootstrap_byte_observations", "source_observations_use_declared_primitive_identity_and_actual_buffer_3"),4),
+        ("forall observation carrier",common::cinch_corpus::source("bootstrap_byte_observations", "source_observations_use_declared_primitive_identity_and_actual_buffer_4"),4),
+        ("local function observation carrier",common::cinch_corpus::source("bootstrap_byte_observations", "source_observations_use_declared_primitive_identity_and_actual_buffer_5"),4),
+        ("typed polymorphic byte helper",common::cinch_corpus::source("bootstrap_byte_observations", "source_observations_use_declared_primitive_identity_and_actual_buffer_6"),0),
+        ("nested pure identity helpers",common::cinch_corpus::source("bootstrap_byte_observations", "source_observations_use_declared_primitive_identity_and_actual_buffer_7"),0),
+        ("ordinary byte helper has no identity authority",common::cinch_corpus::source("bootstrap_byte_observations", "source_observations_use_declared_primitive_identity_and_actual_buffer_8"),4),
+        ("wrong typed identity helper",common::cinch_corpus::source("bootstrap_byte_observations", "source_observations_use_declared_primitive_identity_and_actual_buffer_9"),4),
+        ("checked total buffer selection",common::cinch_corpus::source("bootstrap_byte_observations", "source_observations_use_declared_primitive_identity_and_actual_buffer_32"),0),
+        ("buffer selection cannot exchange arguments",common::cinch_corpus::source("bootstrap_byte_observations", "source_observations_use_declared_primitive_identity_and_actual_buffer_33"),4),
+        ("effectful buffer selection has no observation authority",common::cinch_corpus::source("bootstrap_byte_observations", "source_observations_use_declared_primitive_identity_and_actual_buffer_10"),4),
+        ("checked nested constructor projection",common::cinch_corpus::source("bootstrap_byte_observations", "source_observations_use_declared_primitive_identity_and_actual_buffer_11"),0),
+        ("projection facts retain the input value",common::cinch_corpus::source("bootstrap_byte_observations", "source_observations_use_declared_primitive_identity_and_actual_buffer_12"),4),
+        ("projection facts retain the selected field",common::cinch_corpus::source("bootstrap_byte_observations", "source_observations_use_declared_primitive_identity_and_actual_buffer_13"),4),
+        ("partial constructor projection has no observation authority",common::cinch_corpus::source("bootstrap_byte_observations", "source_observations_use_declared_primitive_identity_and_actual_buffer_14"),4),
+        ("nonnegative observation",common::cinch_corpus::source("bootstrap_byte_observations", "source_observations_use_declared_primitive_identity_and_actual_buffer_15"),0),
+        ("machine-sized observation",common::cinch_corpus::source("bootstrap_byte_observations", "source_observations_use_declared_primitive_identity_and_actual_buffer_16"),0),
         ("refined buffer introduction","keep: (extent b > 0) => (b: Bytes) -> { out: Bytes | extent out > 0 }\n  keep b = b",0),
-        ("named buffer refinement","type NonEmpty = { b: Bytes | extent b > 0 }\n  size: NonEmpty -> { out: Nat | out > 0 }\n  size b = extent b",0),
+        ("named buffer refinement",common::cinch_corpus::source("bootstrap_byte_observations", "source_observations_use_declared_primitive_identity_and_actual_buffer_17"),0),
         ("wrong buffer refinement","bad: (extent b > 0) => (b: Bytes) -> (c: Bytes) -> { out: Bytes | extent out > 0 }\n  bad b c = c",4),
-        ("actual result identity","same: (b: Bytes) -> { out: Nat | out == extent b }\n  same b = extent b",0),
+        ("actual result identity",common::cinch_corpus::source("bootstrap_byte_observations", "source_observations_use_declared_primitive_identity_and_actual_buffer_18"),0),
         ("using actual buffer","keep: (n < extent b) => (b: Bytes) -> (n: Nat) -> { out: Nat | out < extent b }\n  keep b n = n",0),
-        ("primitive branch fact","positive: Bytes -> { out: Nat | out > 0 }\n  positive b = if extent b > 0 then extent b else 1",0),
-        ("once-bound observation","same: (b: Bytes) -> { out: Nat | out == extent b }\n  same b = let size = extent b in size",0),
-        ("arithmetic observation","next: (b: Bytes) -> { out: Nat | out == extent b + 1 }\n  next b = extent b + 1",0),
+        ("primitive branch fact",common::cinch_corpus::source("bootstrap_byte_observations", "source_observations_use_declared_primitive_identity_and_actual_buffer_19"),0),
+        ("once-bound observation",common::cinch_corpus::source("bootstrap_byte_observations", "source_observations_use_declared_primitive_identity_and_actual_buffer_20"),0),
+        ("arithmetic observation",common::cinch_corpus::source("bootstrap_byte_observations", "source_observations_use_declared_primitive_identity_and_actual_buffer_21"),0),
         ("different buffer cannot borrow fact","bad: (extent b > 0) => (b: Bytes) -> (c: Bytes) -> { out: Nat | out > 0 }\n  bad b c = extent c",4),
         // This original input returns one: its zero-returning helper makes
         // the false result branch unreachable. Actual checked body reduction
         // can prove that now. Keep it, and make name authority's negative
         // case claim an observation the ordinary function cannot establish.
-        ("ordinary certified body proves branch unreachable","bytes-len: Bytes -> Nat\n  bytes-len b = 0\n  bad: Bytes -> { out: Nat | out > 0 }\n  bad b = if bytes-len b > 0 then 0 else 1",0),
-        ("ordinary name cannot lend fact","bytes-len: Bytes -> Nat\n  bytes-len b = 1\n  bad: (b: Bytes) -> { out: Nat | out == extent b }\n  bad b = bytes-len b",4),
-        ("ordinary certified body keeps its own result","bytes-len: Bytes -> Nat\n  bytes-len b = 1\n  same: Bytes -> { out: Nat | out == 1 }\n  same b = bytes-len b",0),
-        ("wrong source index operand","bad: (n: Nat) -> { out: Nat | out == extent n }\n  bad n = n",4),
-        ("ordinary certified observation type call","reader: Bytes -> Nat\n  reader b = 0\n  bad: (b: Bytes) -> { out: Nat | out == reader b }\n  bad b = 0",0),
-        ("ordinary observation type call cannot claim another result","reader: Bytes -> Nat\n  reader b = 1\n  bad: (b: Bytes) -> { out: Nat | out == reader b }\n  bad b = 0",4),
-        ("recursive observation type call stays opaque","reader: Bytes -> Nat\n  reader b = reader b\n  bad: (b: Bytes) -> { out: Nat | out == reader b }\n  bad b = 0",4),
-        ("missing bound buffer","bad: { out: Nat | out == extent unknown }\n  bad = 0",4),
-        ("observation cannot strengthen","bad: (b: Bytes) -> { out: Nat | out > extent b }\n  bad b = extent b",4),
-        ("observation scope cannot escape","bad: Bytes -> { out: Nat | out > 0 }\n  bad b = let ignored = if extent b > 0 then extent b else 1 in extent b",4),
+        ("ordinary certified body proves branch unreachable",common::cinch_corpus::source("bootstrap_byte_observations", "source_observations_use_declared_primitive_identity_and_actual_buffer_22"),0),
+        ("ordinary name cannot lend fact",common::cinch_corpus::source("bootstrap_byte_observations", "source_observations_use_declared_primitive_identity_and_actual_buffer_23"),4),
+        ("ordinary certified body keeps its own result",common::cinch_corpus::source("bootstrap_byte_observations", "source_observations_use_declared_primitive_identity_and_actual_buffer_24"),0),
+        ("wrong source index operand",common::cinch_corpus::source("bootstrap_byte_observations", "source_observations_use_declared_primitive_identity_and_actual_buffer_25"),4),
+        ("ordinary certified observation type call",common::cinch_corpus::source("bootstrap_byte_observations", "source_observations_use_declared_primitive_identity_and_actual_buffer_26"),0),
+        ("ordinary observation type call cannot claim another result",common::cinch_corpus::source("bootstrap_byte_observations", "source_observations_use_declared_primitive_identity_and_actual_buffer_27"),4),
+        ("recursive observation type call stays opaque",common::cinch_corpus::source("bootstrap_byte_observations", "source_observations_use_declared_primitive_identity_and_actual_buffer_28"),4),
+        ("missing bound buffer",common::cinch_corpus::source("bootstrap_byte_observations", "source_observations_use_declared_primitive_identity_and_actual_buffer_34"),4),
+        ("observation cannot strengthen",common::cinch_corpus::source("bootstrap_byte_observations", "source_observations_use_declared_primitive_identity_and_actual_buffer_29"),4),
+        ("observation scope cannot escape",common::cinch_corpus::source("bootstrap_byte_observations", "source_observations_use_declared_primitive_identity_and_actual_buffer_30"),4),
     ];
     for (name,body,status) in cases {
-        let source=format!("foreign import ccall \"cinch.runtime.bytesLen\" extent: Bytes -> Nat\n{body}\nmain: Int\nmain = 0\n");
+        let source=common::cinch_corpus::fill(&common::cinch_corpus::source("bootstrap_byte_observations", "source_observations_use_declared_primitive_identity_and_actual_buffer_31"), &[("_n_body", &(body).to_string())]);
         std::fs::write(dir.join("source.cinch"),&source).unwrap();
         let result=std::process::Command::new(&exe).current_dir(&dir).output().unwrap();
         let report=common::read_output(&dir,"refinement-report.txt");
@@ -120,9 +120,9 @@ fn imported_observation_identity_survives_a_renamed_facade() {
         out.push('"');out
     }
     let producer=common::project("byte_observation_producer",&[
-        ("A.cinch","foreign import ccall \"cinch.runtime.bytesLen\" extent: Bytes -> Nat\n"),
-        ("Facade.cinch","import A (extent as measure)\nimport data/bytes (bytes-len as bounded-measure)\nexport measure, bounded-measure\n"),
-        ("Main.cinch","import Facade\nmain: Int\nmain = 0\n"),
+        ("A.cinch",common::cinch_corpus::source("bootstrap_byte_observations", "quote")),
+        ("Facade.cinch",common::cinch_corpus::source("bootstrap_byte_observations", "quote_2")),
+        ("Main.cinch",common::cinch_corpus::source("bootstrap_byte_observations", "quote_3")),
     ]);
     common::check_library_fixture_native(&producer,"Main.cinch").expect("emit real primitive/facade interfaces");
     let bytes = Iface::from_json(&std::fs::read_to_string(producer.join("build/Data.Bytes.cinchif")).unwrap()).unwrap();
@@ -149,18 +149,18 @@ fn imported_observation_identity_survives_a_renamed_facade() {
     rows.sort();std::fs::write(dir.join("interfaces.json"),format!("{{\"schema\":1,\"interfaces\":[{}]}}",rows.join(","))).unwrap();
     let exe=build_observer(&dir,"imported-byte-observations","CINCH_TEST_BYTE_IMPORT_EMITTER");
     for (name,body,status) in [
-        ("checked base refinement result","same: (b: Bytes) -> { out: Nat | out == bounded-measure b }\n  same b = bounded-measure b",0),
-        ("checked base refinement branch","positive: Bytes -> { out: Nat | out > 0 }\n  positive b = if bounded-measure b > 0 then bounded-measure b else 1",0),
-        ("once-bound checked base result","same: (b: Bytes) -> { out: Nat | out == bounded-measure b }\n  same b = let size = bounded-measure b in size",0),
-        ("renamed primitive result","same: (b: Bytes) -> { out: Nat | out == measure b }\n  same b = measure b",0),
-        ("renamed primitive branch","positive: Bytes -> { out: Nat | out > 0 }\n  positive b = if measure b > 0 then measure b else 1",0),
+        ("checked base refinement result",common::cinch_corpus::source("bootstrap_byte_observations", "quote_4"),0),
+        ("checked base refinement branch",common::cinch_corpus::source("bootstrap_byte_observations", "quote_5"),0),
+        ("once-bound checked base result",common::cinch_corpus::source("bootstrap_byte_observations", "quote_6"),0),
+        ("renamed primitive result",common::cinch_corpus::source("bootstrap_byte_observations", "quote_7"),0),
+        ("renamed primitive branch",common::cinch_corpus::source("bootstrap_byte_observations", "quote_8"),0),
         ("defining using identity","keep: (n < measure b) => (b: Bytes) -> (n: Nat) -> { out: Nat | out < measure b }\n  keep b n = n",0),
         ("different buffer","bad: (measure b > 0) => (b: Bytes) -> (c: Bytes) -> { out: Nat | out > 0 }\n  bad b c = measure c",4),
-        ("local shadow uses its own certified body","measure: Bytes -> Nat\n  measure b = 0\n  bad: (b: Bytes) -> { out: Nat | out == measure b }\n  bad b = 0",0),
-        ("local shadow cannot claim another result","measure: Bytes -> Nat\n  measure b = 1\n  bad: (b: Bytes) -> { out: Nat | out == measure b }\n  bad b = 0",4),
-        ("local shadow cannot borrow the primitive observation","measure: Bytes -> Nat\n  measure b = 0\n  bad: (b: Bytes) -> { out: Nat | out == bounded-measure b }\n  bad b = measure b",4),
+        ("local shadow uses its own certified body",common::cinch_corpus::source("bootstrap_byte_observations", "quote_9"),0),
+        ("local shadow cannot claim another result",common::cinch_corpus::source("bootstrap_byte_observations", "quote_10"),4),
+        ("local shadow cannot borrow the primitive observation",common::cinch_corpus::source("bootstrap_byte_observations", "quote_11"),4),
     ]{
-        let source=format!("import Facade (measure, bounded-measure)\n{body}\nmain: Int\nmain = 0\n");
+        let source=common::cinch_corpus::fill(&common::cinch_corpus::source("bootstrap_byte_observations", "quote_12"), &[("_n_body", &(body).to_string())]);
         std::fs::write(dir.join("source.cinch"),&source).unwrap();
         let result=std::process::Command::new(&exe).current_dir(&dir).output().unwrap();
         let report=common::read_output(&dir,"imported-report.txt");
@@ -185,7 +185,7 @@ fn imported_observation_identity_survives_a_renamed_facade() {
             }
         }
         input_rows.sort();std::fs::write(dir.join("interfaces.json"),format!("{{\"schema\":1,\"interfaces\":[{}]}}",input_rows.join(","))).unwrap();
-        std::fs::write(dir.join("source.cinch"),"import A (extent)\nsame: (b: Bytes) -> { out: Nat | out == extent b }\nsame b = extent b\nmain: Int\nmain = 0\n").unwrap();
+        std::fs::write(dir.join("source.cinch"),common::cinch_corpus::source("bootstrap_byte_observations", "quote_13")).unwrap();
         let result=std::process::Command::new(&exe).current_dir(&dir).output().unwrap();
         let report=common::read_output(&dir,"imported-report.txt");
         assert_eq!(result.status.code(),Some(4),"{label}: {report}");

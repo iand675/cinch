@@ -1,0 +1,8 @@
+import base
+#[inline(never)]
+use-box: Int -> Int
+use-box x =
+  let p = TwoVal x (x + 1) in
+  sum-box p + 1
+main: Int
+main = if use-box 20 == 42 then 0 else 1

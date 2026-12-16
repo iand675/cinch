@@ -1,0 +1,2 @@
+previous: Int -> Int
+  previous n = n - 1

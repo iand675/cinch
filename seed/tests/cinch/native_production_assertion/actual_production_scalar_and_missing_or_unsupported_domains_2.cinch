@@ -1,0 +1,9 @@
+#[repr(C, value)]
+data ActualPair = {
+}
+    first: U32
+    second: U8
+  claim-record: U32 -> U8 -> U32
+  claim-record left right =
+    let pair = ActualPair left right in
+    if eq-u32 pair.first left then if eq-u8 pair.second right then 1 else 0 else 0

@@ -1,0 +1,11 @@
+data Box a
+  | MkBox a
+
+signature Eq a
+  eq: a -> a -> Bool
+
+named instance box-eq: Eq a => Eq (Box a)
+  eq _ _ = True
+
+main: Int
+main = 0

@@ -1,0 +1,8 @@
+import data/machine
+import data/nat
+import data/bytes
+  probe: I64 -> I64
+  probe value = if 0 <= value then nat-cmp (nat-add 9223372036854775807 (nat-from-i64 value)) 9223372036854775807 else value
+  foreign export ccall \"native_decl_probe\" probe :: I64 -> I64\n  bytes-probe: I64 -> I64
+  bytes-probe value = if 0 <= value then nat-to-i64 (bytes-len (bytes-new (nat-from-i64 value))) else value
+  foreign export ccall \"native_bytes_probe\" bytes-probe :: I64 -> I64\n

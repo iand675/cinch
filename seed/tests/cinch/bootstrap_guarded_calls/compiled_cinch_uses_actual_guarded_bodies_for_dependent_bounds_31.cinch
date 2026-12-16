@@ -1,0 +1,4 @@
+generic: forall a. (sub: Sub a) => a -> a -> a
+  generic x y = x - y
+  bad: Nat -> Nat
+  bad n = if n == 0 then 0 else generic n 1

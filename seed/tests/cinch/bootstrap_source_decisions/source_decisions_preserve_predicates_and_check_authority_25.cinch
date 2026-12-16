@@ -1,0 +1,4 @@
+predicate: Int -> Bool
+  predicate n = True
+  choose: Int -> Int
+  choose n = case decide (predicate n) of Yes _ -> 1; No _ -> 0

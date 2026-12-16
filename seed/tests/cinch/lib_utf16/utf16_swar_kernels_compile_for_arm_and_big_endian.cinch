@@ -1,0 +1,17 @@
+-- | Reachable public UTF-16 encode and decode paths for foreign targets.
+import text/utf16
+import text/binary
+import data/bytes
+import data/nat
+import data/result
+
+-- | Exercise public SWAR widening, narrowing and byte-order swap paths across targets.
+main: Int
+main =
+  let raw = bytes-new 16 in
+  case utf16-decode-bytes BigEndian raw of
+    Err err -> 1
+    Ok text ->
+      let le = utf16-encode-bytes LittleEndian text in
+      let be = utf16-encode-bytes BigEndian text in
+      if bytes-len le == 16 && bytes-len be == 16 then 0 else 1

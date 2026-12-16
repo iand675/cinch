@@ -1,0 +1,2 @@
+bad: forall (p: Type). p -> Dec p
+  bad h = Yes h

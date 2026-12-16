@@ -1,0 +1,5 @@
+duplicate: Bool -> Nat %1 -> Bool -> Nat
+duplicate flag value gate = case (flag, gate) of
+  (True, _) | gate -> value + value
+  (_, True) -> value
+  (_, False) -> value

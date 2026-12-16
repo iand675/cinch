@@ -1,0 +1,9 @@
+  import text/regex
+  import text/scan
+  import data/string hiding (string-join)
+  import data/nat
+  import data/option
+
+{{_n_REFUSAL_DEFS}}
+  main: Int
+  main = {{_p0}}

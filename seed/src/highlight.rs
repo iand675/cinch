@@ -255,7 +255,7 @@ mod tests {
 
     #[test]
     fn highlights_keywords_and_constructors() {
-        let html = html("data Box\n  | Box: Int -> Box");
+        let html = html(crate::cinch_corpus::source("src_highlight", "highlights_keywords_and_constructors"));
         assert!(html.contains("<span class=\"tok-keyword\">data</span>"), "{html}");
         assert!(html.contains("<span class=\"tok-constructor\">Box</span>"), "{html}");
         assert!(html.contains("<span class=\"tok-constructor\">Int</span>"), "{html}");
@@ -265,8 +265,8 @@ mod tests {
     fn concurrent_parsers_have_independent_lookahead() {
         let samples = [
             "data Box where\n  Box :: Int -> Box",
-            "module Demo where\n  value :: Int\n  value = 12.5",
-            "-- comment\ndata Color where\n  Red :: Color\n  Blue :: Color",
+            crate::cinch_corpus::source("src_highlight", "concurrent_parsers_have_independent_lookahead"),
+            crate::cinch_corpus::source("src_highlight", "concurrent_parsers_have_independent_lookahead_2"),
             "value = let name = 1 in name-2",
         ];
         let start = std::sync::Barrier::new(samples.len());
@@ -286,7 +286,7 @@ mod tests {
 
     #[test]
     fn highlights_comments_skipped_by_the_grammar() {
-        let html = html("-- a note\nvalue :: Int\nvalue = 1");
+        let html = html(crate::cinch_corpus::source("src_highlight", "highlights_comments_skipped_by_the_grammar"));
         assert!(html.contains("<span class=\"tok-comment\">-- a note</span>"), "{html}");
         assert!(html.contains("<span class=\"tok-number\">1</span>"), "{html}");
     }

@@ -1,0 +1,6 @@
+module Main
+  main: Unit -> Int
+  main () = 1
+  #[test]
+  passing: Unit -> Bool
+  passing () = True

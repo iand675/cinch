@@ -1,0 +1,6 @@
+effect Signal
+    signal: [Signal] Int
+  run: Unit -> Int
+  run u = let h = (handler Signal
+    return x -> x
+    signal u resume k -> k 1) in handle signal u with h

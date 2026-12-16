@@ -1,0 +1,4 @@
+effect Event
+  poke: Int -> [Event] Int
+main: Int
+main = 0

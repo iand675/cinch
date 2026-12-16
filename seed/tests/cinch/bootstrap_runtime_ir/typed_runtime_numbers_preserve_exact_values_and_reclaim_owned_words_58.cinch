@@ -1,0 +1,2 @@
+  main: Int
+  main = do { n <- 340282366920938463463374607431768211456; let { keep ignored = n }; if keep True == n && keep (0: Int) == n then 195 else 1 }

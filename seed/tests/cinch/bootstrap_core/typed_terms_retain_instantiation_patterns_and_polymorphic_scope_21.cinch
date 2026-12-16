@@ -1,0 +1,6 @@
+duplicate: forall a. (copier: Copy a) => a -> (a, a)
+duplicate x = (x, x)
+cloneInt: Int -> (Int, Int)
+cloneInt x = duplicate x
+main: Int
+main = 0

@@ -1,0 +1,2 @@
+bad: forall a b. NonZero a -> NonZero b
+  bad d = d

@@ -1,0 +1,13 @@
+module A
+  export sample
+  data Person = {
+    age: Nat,
+  }
+  sample: Person
+  sample = Person { age = 36 }
+module main
+  import A (sample)
+  age: Nat
+  age = sample.age
+  main: Int
+  main = 0

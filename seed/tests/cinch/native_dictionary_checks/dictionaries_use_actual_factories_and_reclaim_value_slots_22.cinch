@@ -1,0 +1,2 @@
+main: Int
+main = with (fake = 1) in 0

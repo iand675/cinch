@@ -1,0 +1,16 @@
+module A
+  export answer, truth, (<+>)
+  answer: Int
+  answer = 42
+  truth: Bool
+  truth = True
+  infixr 6 <+>
+  (<+>): Int -> Int -> Int
+  (<+>) a b = a - b
+module Facade
+  import A (answer, truth, (<+>) as (<*>))
+  export answer, truth, (<*>)
+module main
+  import Facade
+  main: Int
+  main = if truth then answer + (10 <*> 3 <*> 2) - 51 else 1

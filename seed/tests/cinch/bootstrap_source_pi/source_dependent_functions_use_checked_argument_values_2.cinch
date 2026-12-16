@@ -1,0 +1,4 @@
+  data AtI (n: Int)
+    | MarkI: AtI n
+  make-i: (n: Int) -> AtI n
+  make-i actual = MarkI

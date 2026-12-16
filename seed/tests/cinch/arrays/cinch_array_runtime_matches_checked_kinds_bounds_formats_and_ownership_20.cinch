@@ -1,0 +1,2 @@
+  main: Int
+  main = case arrayset (arrayreplicate 1 (42: Int)) 999999999999999999999 9 of None -> 42; Some x -> 1

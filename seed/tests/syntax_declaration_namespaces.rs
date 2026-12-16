@@ -31,7 +31,7 @@ fn owned_refinement_rename_keeps_its_constructor_and_sibling_contracts() {
     let source = common::cinch_corpus::source("syntax_declaration_namespaces", "owned_refinement_rename_keeps_its_constructor_and_sibling_contracts");
     run(source);
     refuses(&source.replace("Small 3 (decide (3 < 5))", "Small 9 (decide (9 < 5))"), "disproved");
-    let wrong_witness = source.replace("three: Small;", "three: Nat -> Small;")
+    let wrong_witness = source.replace("three: Small;", common::cinch_corpus::source("syntax_declaration_namespaces", "owned_refinement_rename_keeps_its_constructor_and_sibling_contracts_2"))
         .replace("three = Small 3 (decide (3 < 5))", "three value = Small value (decide (3 < 9))")
         .replace("unrefine first ==", "unrefine (first 3) ==");
     refuses(&wrong_witness, "index mismatch");
@@ -57,14 +57,14 @@ fn refinement_group_keeps_private_definition_types_separate_from_owned_members()
     let source = common::cinch_corpus::source("syntax_declaration_namespaces", "refinement_group_keeps_private_definition_types_separate_from_owned_members");
     run(source);
     refuses(&source.replace("(sym-to-name 'Local) (sym-to-name 'Bounded)", "(sym-to-name 'Small) (sym-to-name 'Stolen)"), "not an owned member");
-    refuses(&source.replace("  export family\n", "  export family\n  decide: Bool\n  decide = False\n"), "Bool");
+    refuses(&source.replace("  export family\n", common::cinch_corpus::source("syntax_declaration_namespaces", "refinement_group_keeps_private_definition_types_separate_from_owned_members_2")), "Bool");
 }
 
 #[test]
 fn quoted_builtin_forms_keep_definition_site_selection_under_caller_decoys() {
     let source = common::cinch_corpus::source("syntax_declaration_namespaces", "quoted_builtin_forms_keep_definition_site_selection_under_caller_decoys");
     run(source);
-    refuses(&source.replace("  export protect\n", "  export protect\n  force: Bool\n  force = False\n"), "Bool");
+    refuses(&source.replace("  export protect\n", common::cinch_corpus::source("syntax_declaration_namespaces", "quoted_builtin_forms_keep_definition_site_selection_under_caller_decoys_2")), "Bool");
 }
 
 #[test]

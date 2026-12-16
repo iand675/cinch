@@ -1,0 +1,2 @@
+safe: forall (s: Region) a. Handle s a -> [Mut s] a
+  safe value = invoke value

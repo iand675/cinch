@@ -1,0 +1,9 @@
+mark: (0 < bytes-len b) => (b: Bytes) -> Bool
+mark b = case bytes-set b 0 1 of
+  _ -> True
+
+main: Int
+main =
+  let b = bytes-new 1 in
+  let r = if {{_n_cond}} then {{_n_then_v}} else {{_n_else_v}} in
+  if bytes-get b 0 == 0 then r else r + 10

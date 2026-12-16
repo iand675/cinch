@@ -1,0 +1,4 @@
+decide: Int -> Int
+  decide n = n
+  choose: Int -> Int
+  choose n = decide n

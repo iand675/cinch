@@ -1,0 +1,5 @@
+data Box = {
+    value: Int,
+  bad: Box -> Int,
+  bad (Box { unknown = n }) = n,
+}

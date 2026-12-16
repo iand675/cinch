@@ -1,0 +1,10 @@
+
+  -- | Select a bounded complete output and lifecycle observation.
+  selected: String -> Bool
+  selected index = {{_n_combined}}
+  -- | Run the selected independent split group with runtime deep-input sizes.
+  main: [IO r] Int
+  main = case process-args () of
+    Ok (Cons index (Cons size Nil)) -> if index == "deep" then (if deep-case (decimal size) then 0 else 1) else 2
+    Ok (Cons index Nil) -> if selected index then 0 else 1
+    other -> 2

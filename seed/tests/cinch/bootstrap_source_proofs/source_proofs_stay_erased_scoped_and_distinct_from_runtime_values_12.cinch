@@ -1,0 +1,3 @@
+not-p: forall (p: Prop). (h: Not p) -> Int
+  not-p h = 1
+  

@@ -1,0 +1,15 @@
+module A
+  export Person, sample
+  data Person = {
+    age: Nat,
+  }
+  sample: Person
+  sample = Person { age = 36 }
+module main
+  import A (Person as User, sample as user)
+  apply: forall a b. (a -> b) -> a -> b
+  apply f value = f value
+  age: Nat
+  age = apply (\value -> value.age) user
+  main: Int
+  main = 0

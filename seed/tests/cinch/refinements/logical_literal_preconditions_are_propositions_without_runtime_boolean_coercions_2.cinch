@@ -1,0 +1,4 @@
+never: (False) => Int
+  never = 7
+  forge: True -> Int
+  forge h = never

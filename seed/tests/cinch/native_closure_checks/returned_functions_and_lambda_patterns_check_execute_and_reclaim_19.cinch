@@ -1,0 +1,4 @@
+bad: Bool -> Int
+bad = \True -> 0
+main: Int
+main = 0

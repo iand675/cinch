@@ -1,0 +1,4 @@
+pred: (n > 0) => (n: Nat) -> Nat
+  pred actual = actual - 1
+  bad: Nat
+  bad = let ignored = pred 0 in 0

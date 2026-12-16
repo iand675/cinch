@@ -1,0 +1,2 @@
+same: (b: Bytes) -> { out: Nat | out == measure b }
+  same b = measure b

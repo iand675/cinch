@@ -22,7 +22,7 @@ fn helpers_src() -> &'static str {
 /// the test body.
 fn main_module(body: &str) -> String {
     let mut src = String::from(
-        "\nimport text/base64\nimport data/bool\nimport data/bytes\nimport data/list\nimport data/nat\nimport data/result\n",
+        common::cinch_corpus::source("lib_base64", "main_module"),
     );
     src.push_str(helpers_src());
     src.push('\n');
@@ -64,30 +64,7 @@ fn expect_ok(name: &str, body: &str) {
 fn rfc4648_vectors_both_directions() {
     expect_ok(
         "rfc-vectors",
-        "  encode-ok: Bool\n\
-         \x20 encode-ok =\n\
-         \x20   enc-is Nil \"\"\n\
-         \x20   && enc-is (Cons 102 Nil) \"Zg==\"\n\
-         \x20   && enc-is (Cons 102 (Cons 111 Nil)) \"Zm8=\"\n\
-         \x20   && enc-is (Cons 102 (Cons 111 (Cons 111 Nil))) \"Zm9v\"\n\
-         \x20   && enc-is (Cons 102 (Cons 111 (Cons 111 (Cons 98 Nil)))) \"Zm9vYg==\"\n\
-         \x20   && enc-is (Cons 102 (Cons 111 (Cons 111 (Cons 98 (Cons 97 Nil))))) \"Zm9vYmE=\"\n\
-         \x20   && enc-is (Cons 102 (Cons 111 (Cons 111 (Cons 98 (Cons 97 (Cons 114 Nil)))))) \"Zm9vYmFy\"\n\
-         \x20 decode-ok: Bool\n\
-         \x20 decode-ok =\n\
-         \x20   dec-ok \"\" Nil\n\
-         \x20   && dec-ok \"Zg==\" (Cons 102 Nil)\n\
-         \x20   && dec-ok \"Zm8=\" (Cons 102 (Cons 111 Nil))\n\
-         \x20   && dec-ok \"Zm9v\" (Cons 102 (Cons 111 (Cons 111 Nil)))\n\
-         \x20   && dec-ok \"Zm9vYg==\" (Cons 102 (Cons 111 (Cons 111 (Cons 98 Nil))))\n\
-         \x20   && dec-ok \"Zm9vYmE=\" (Cons 102 (Cons 111 (Cons 111 (Cons 98 (Cons 97 Nil)))))\n\
-         \x20   && dec-ok \"Zm9vYmFy\" (Cons 102 (Cons 111 (Cons 111 (Cons 98 (Cons 97 (Cons 114 Nil))))))\n\
-         \x20 main: Int\n\
-         \x20 main =\n\
-         \x20   let c1 = if encode-ok then 0 else 1 in\n\
-         \x20   let c2 = if decode-ok then 0 else 2 in\n\
-         \x20   c1 + c2\n\
-         ",
+        common::cinch_corpus::source("lib_base64", "rfc4648_vectors_both_directions"),
     );
 }
 
@@ -100,19 +77,7 @@ fn rfc4648_vectors_both_directions() {
 fn urlsafe_alphabet() {
     expect_ok(
         "urlsafe",
-        "  urlsafe-ok: Bool\n\
-         \x20 urlsafe-ok =\n\
-         \x20   base64-encode (bytes-from-list (Cons 251 (Cons 240 Nil))) == \"+/A=\"\n\
-         \x20   && base64-encode (bytes-from-list (Cons 255 (Cons 255 (Cons 255 Nil)))) == \"////\"\n\
-         \x20   && base64-url-encode (bytes-from-list (Cons 251 (Cons 240 Nil))) == \"-_A=\"\n\
-         \x20   && base64-url-encode (bytes-from-list (Cons 255 (Cons 255 (Cons 255 Nil)))) == \"____\"\n\
-         \x20   && url-dec-ok \"-_A=\" (Cons 251 (Cons 240 Nil))\n\
-         \x20   && url-dec-ok \"____\" (Cons 255 (Cons 255 (Cons 255 Nil)))\n\
-         \x20   && url-dec-ok \"+/A=\" (Cons 251 (Cons 240 Nil))\n\
-         \x20   && err-tag (base64-url-decode \"Zm9v\") == 0\n\
-         \x20 main: Int\n\
-         \x20 main = if urlsafe-ok then 0 else 1\n\
-         ",
+        common::cinch_corpus::source("lib_base64", "urlsafe_alphabet"),
     );
 }
 
@@ -122,13 +87,7 @@ fn urlsafe_alphabet() {
 fn round_trip_all_byte_values() {
     expect_ok(
         "round-trip",
-        "  round-trip-ok: Bool\n\
-         \x20 round-trip-ok = case base64-decode (base64-encode all-bytes) of\n\
-         \x20   Err _ -> False\n\
-         \x20   Ok bs -> bytes-equal bs all-bytes\n\
-         \x20 main: Int\n\
-         \x20 main = if round-trip-ok then 0 else 1\n\
-         ",
+        common::cinch_corpus::source("lib_base64", "round_trip_all_byte_values"),
     );
 }
 
@@ -139,18 +98,7 @@ fn round_trip_all_byte_values() {
 fn invalid_character_is_refused() {
     expect_ok(
         "invalid-character",
-        "  bad-char-ok: Bool\n\
-         \x20 bad-char-ok =\n\
-         \x20   err-tag (base64-decode \"A!BC\") == 1\n\
-         \x20   && err-tag (base64-decode \"AB!D\") == 1\n\
-         \x20   && err-tag (base64-decode \"AAA \") == 1\n\
-         \x20   && err-tag (base64-decode \"AA-D\") == 1\n\
-         \x20   && err-tag (base64-decode \"A_BC\") == 1\n\
-         \x20   && err-tag (base64-decode \"AA\\nD\") == 1\n\
-         \x20   && err-tag (base64-decode \"Zm9v\") == 0\n\
-         \x20 main: Int\n\
-         \x20 main = if bad-char-ok then 0 else 1\n\
-         ",
+        common::cinch_corpus::source("lib_base64", "invalid_character_is_refused"),
     );
 }
 
@@ -161,18 +109,7 @@ fn invalid_character_is_refused() {
 fn invalid_length_is_refused() {
     expect_ok(
         "invalid-length",
-        "  bad-len-ok: Bool\n\
-         \x20 bad-len-ok =\n\
-         \x20   err-tag (base64-decode \"A\") == 2\n\
-         \x20   && err-tag (base64-decode \"AA\") == 2\n\
-         \x20   && err-tag (base64-decode \"AAA\") == 2\n\
-         \x20   && err-tag (base64-decode \"AAAAA\") == 2\n\
-         \x20   && err-tag (base64-decode \"AAAAAAA\") == 2\n\
-         \x20   && err-tag (base64-decode \"Zg===\") == 2\n\
-         \x20   && err-tag (base64-decode \"Zm9v\") == 0\n\
-         \x20 main: Int\n\
-         \x20 main = if bad-len-ok then 0 else 1\n\
-         ",
+        common::cinch_corpus::source("lib_base64", "invalid_length_is_refused"),
     );
 }
 
@@ -183,19 +120,7 @@ fn invalid_length_is_refused() {
 fn invalid_padding_is_refused() {
     expect_ok(
         "invalid-padding",
-        "  bad-pad-ok: Bool\n\
-         \x20 bad-pad-ok =\n\
-         \x20   err-tag (base64-decode \"=AAA\") == 3\n\
-         \x20   && err-tag (base64-decode \"AA=A\") == 3\n\
-         \x20   && err-tag (base64-decode \"AB=C\") == 3\n\
-         \x20   && err-tag (base64-decode \"A===\") == 3\n\
-         \x20   && err-tag (base64-decode \"====\") == 3\n\
-         \x20   && err-tag (base64-decode \"AA==AA==\") == 3\n\
-         \x20   && err-tag (base64-decode \"AAB=\") == 0\n\
-         \x20   && err-tag (base64-decode \"AB==\") == 0\n\
-         \x20 main: Int\n\
-         \x20 main = if bad-pad-ok then 0 else 1\n\
-         ",
+        common::cinch_corpus::source("lib_base64", "invalid_padding_is_refused"),
     );
 }
 
@@ -206,16 +131,6 @@ fn invalid_padding_is_refused() {
 fn lenient_decode_ignores_whitespace_and_junk() {
     expect_ok(
         "lenient",
-        "  lenient-ok: Bool\n\
-         \x20 lenient-ok =\n\
-         \x20   lenient-is \"Zm9vYmFy\" foobar\n\
-         \x20   && lenient-is \"Zm9v\\nYmFy\\n\" foobar\n\
-         \x20   && lenient-is \"Zm 9v\\nYmFy\" foobar\n\
-         \x20   && lenient-is \"!!Zm9vYmFy??\" foobar\n\
-         \x20   && lenient-is \"Zm8=\\n\" (Cons 102 (Cons 111 Nil))\n\
-         \x20   && bytes-equal (base64-decode-lenient \"\") (bytes-new 0)\n\
-         \x20 main: Int\n\
-         \x20 main = if lenient-ok then 0 else 1\n\
-         ",
+        common::cinch_corpus::source("lib_base64", "lenient_decode_ignores_whitespace_and_junk"),
     );
 }

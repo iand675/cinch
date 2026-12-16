@@ -1,0 +1,4 @@
+bytes-len: Bytes -> Nat
+  bytes-len b = 1
+  same: Bytes -> { out: Nat | out == 1 }
+  same b = bytes-len b

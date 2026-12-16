@@ -1,0 +1,6 @@
+#[diverges]
+loop: (n > 0) => (n: Nat) -> Nat
+  loop actual = actual - 1
+  #[diverges]
+  safe: Nat -> Nat
+  safe value = if value > 0 then loop value else 0

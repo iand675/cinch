@@ -1,0 +1,2 @@
+bad: forall r s. Bytes -> [IO s] Unit
+  bad bytes = ioWrite bytes

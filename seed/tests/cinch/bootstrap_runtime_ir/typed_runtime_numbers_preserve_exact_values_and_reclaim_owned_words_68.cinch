@@ -1,0 +1,14 @@
+  foreign import ccall "cinch.prim.eqI64" equal: I64 -> I64 -> Bool
+  foreign import ccall "cinch.prim.wrappingAddI64" plus: I64 -> I64 -> I64
+  foreign import ccall "cinch.prim.wrappingSubI64" minus: I64 -> I64 -> I64
+  data Chain
+    | End: Chain
+    | Link: I64 -> Chain -> Chain
+  build: I64 -> Chain -> Chain
+  build n acc = if equal n 0 then acc else build (minus n 1) (Link n acc)
+  count: Chain -> I64 -> I64
+  count chain n = case chain of
+    End -> n
+    Link value rest -> count rest (plus n 1)
+  main: Int
+  main = if equal (count (build 40 End) 0) 40 then 243 else 1

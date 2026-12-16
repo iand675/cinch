@@ -1,0 +1,4 @@
+get: forall r. Ref r Nat %1 -> Nat
+get x = copyOut x
+main: Int
+main = if get (borrow 42) == 42 then 0 else 1

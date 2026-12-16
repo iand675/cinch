@@ -1,0 +1,11 @@
+module defaults
+  signature Pick a
+    seed: a -> a
+    pick: forall b. b -> a -> b
+    pick x ignored = (x: b)
+module main
+  import defaults
+  instance PickInt: Pick Int
+    seed x = x
+  main: Int
+  main = pick 42 0

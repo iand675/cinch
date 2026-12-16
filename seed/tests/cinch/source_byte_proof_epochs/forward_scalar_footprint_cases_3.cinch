@@ -1,0 +1,4 @@
+  other: Nat -> InRange 1 4 Nat
+  other saved = let bytes = bytes-new 1 in if bytes-get bytes 0 == 0 then 1 else 2
+
+  main: Int

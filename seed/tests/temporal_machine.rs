@@ -122,68 +122,21 @@ fn liveness_leads_to_distinguishes_unfair_weak_fair_and_strong_fair() {
     // - Strong fairness on `finish`: PASSES `leads_to` because `finish` is enabled infinitely often along any toggle cycle!
     let base = common::cinch_corpus::source("temporal_machine", "liveness_leads_to_distinguishes_unfair_weak_fair_and_strong_fair");
 
-    let unfair = format!(
-        "{base}\n\
-         \x20 machine M\n\
-         \x20   state = S\n\
-         \x20   init = S {{ ready = False, done = False }}\n\
-         \x20   actions = [toggle, finish, idle]\n\
-         \n\
-         \x20 contract liveness completes for M where\n\
-         \x20   leads_to = (\\s -> not s.done) ~> (\\s -> s.done)\n\
-         \n\
-         \x20 main: Int\n\
-         \x20 main = 0\n\
-         "
-    );
+    let unfair = common::cinch_corpus::fill(&common::cinch_corpus::source("temporal_machine", "liveness_leads_to_distinguishes_unfair_weak_fair_and_strong_fair_2"), &[("_n_base", &(base).to_string())]);
     expect_err(
         "unfair-lasso",
         &unfair,
         &["temporal liveness violation", "fair cycle", "--[toggle]-->"],
     );
 
-    let weak_only = format!(
-        "{base}\n\
-         \x20 machine M\n\
-         \x20   state = S\n\
-         \x20   init = S {{ ready = False, done = False }}\n\
-         \x20   actions = [toggle, finish, idle]\n\
-         \x20   fair = [finish]\n\
-         \n\
-         \x20 contract liveness completes for M where\n\
-         \x20   leads_to = (\\s -> not s.done) ~> (\\s -> s.done)\n\
-         \n\
-         \x20 main: Int\n\
-         \x20 main = 0\n\
-         "
-    );
+    let weak_only = common::cinch_corpus::fill(&common::cinch_corpus::source("temporal_machine", "liveness_leads_to_distinguishes_unfair_weak_fair_and_strong_fair_3"), &[("_n_base", &(base).to_string())]);
     expect_err(
         "wf-insufficient-for-intermittent-action",
         &weak_only,
         &["temporal liveness violation", "fair cycle"],
     );
 
-    let strong_ok = format!(
-        "{base}\n\
-         \x20 machine M\n\
-         \x20   state = S\n\
-         \x20   init = S {{ ready = False, done = False }}\n\
-         \x20   actions = [toggle, finish, idle]\n\
-         \x20   strong_fair = [finish]\n\
-         \n\
-         \x20 contract liveness completes for M where\n\
-         \x20   leads_to = (\\s -> not s.done) ~> (\\s -> s.done)\n\
-         \n\
-         \x20 contract liveness reachesDone for M where\n\
-         \x20   eventually = (\\s -> s.done)\n\
-         \n\
-         \x20 contract stability staysDone for M where\n\
-         \x20   stable = (\\s -> s.done)\n\
-         \n\
-         \x20 main: Int\n\
-         \x20 main = 0\n\
-         "
-    );
+    let strong_ok = common::cinch_corpus::fill(&common::cinch_corpus::source("temporal_machine", "liveness_leads_to_distinguishes_unfair_weak_fair_and_strong_fair_4"), &[("_n_base", &(base).to_string())]);
     expect_ok("sf-discharges-intermittent-leads-to", &strong_ok);
 }
 
@@ -333,27 +286,10 @@ fn assume_guarantee_environment_assumptions_and_horizontal_refinement() {
     // records the assumption in the manifest!
     let base = common::cinch_corpus::source("temporal_machine", "assume_guarantee_environment_assumptions_and_horizontal_refinement");
 
-    let unassumed = format!(
-        "{base}\n\
-         \x20 contract safety staysPowered for Worker where\n\
-         \x20   always = (\\s -> s.powered)\n\
-         \n\
-         \x20 main: Int\n\
-         \x20 main = 0\n\
-         "
-    );
+    let unassumed = common::cinch_corpus::fill(&common::cinch_corpus::source("temporal_machine", "assume_guarantee_environment_assumptions_and_horizontal_refinement_3"), &[("_n_base", &(base).to_string())]);
     expect_err("assume-guarantee-without-env", &unassumed, &["dropPower"]);
 
-    let assumed = format!(
-        "{base}\n\
-         \x20 contract safety boundedUnderPower for Worker where\n\
-         \x20   always = (\\s -> s.powered && s.jobs <= 2)\n\
-         \x20   assume = (\\s -> s.powered)\n\
-         \n\
-         \x20 main: Int\n\
-         \x20 main = 0\n\
-         "
-    );
+    let assumed = common::cinch_corpus::fill(&common::cinch_corpus::source("temporal_machine", "assume_guarantee_environment_assumptions_and_horizontal_refinement_4"), &[("_n_base", &(base).to_string())]);
     let manifest = expect_ok("assume-guarantee-with-env", &assumed);
     assert!(manifest.contains("assume ("), "expected assume row in manifest: {manifest}");
 
@@ -401,7 +337,7 @@ fn finite_typeclass_enumerates_payload_adts_and_records_and_guards_symmetry() {
     .expect_err("expected safety violation from Req _ 2")
     .to_string();
     assert!(err_bad.contains("temporal safety violation"), "got: {err_bad}");
-    assert!(err_bad.contains("changed: load: 0 -> 2") || err_bad.contains("changed: load: 1 -> 2"), "got: {err_bad}");
+    assert!(err_bad.contains(common::cinch_corpus::source("temporal_machine", "finite_typeclass_enumerates_payload_adts_and_records_and_guards_symmetry_4")) || err_bad.contains(common::cinch_corpus::source("temporal_machine", "finite_typeclass_enumerates_payload_adts_and_records_and_guards_symmetry_5")), "got: {err_bad}");
     common::cleanup(&dir_bad);
 
     // 3. Soundness guard: `symmetry = [Node]` MUST be rejected when `Finite Node` is in scope!

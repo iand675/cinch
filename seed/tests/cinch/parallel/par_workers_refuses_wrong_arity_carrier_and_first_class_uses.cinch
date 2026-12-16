@@ -1,0 +1,4 @@
+apply: (Nat -> Unit) -> Unit
+  apply callback = callback 1
+  bad: Unit
+  bad = apply parWorkers

@@ -1,0 +1,6 @@
+  data Wrap a
+    | Wrap: a -> Wrap a
+  duplicate: forall a. a -> Wrap (a, a)
+  duplicate value = Wrap (value, value)
+  main: Int
+  main = case duplicate 340282366920938463463374607431768211456 of Wrap (x, y) -> if x == y then 197 else 1

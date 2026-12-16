@@ -1,0 +1,6 @@
+  import RuntimeClasses
+  instance OpsInt: Maker Int
+    bump x = x + 1
+    make x = \y -> bump (x + y)
+  main: Int
+  main = let f = make 18446744073709551616 in if f 2 == 18446744073709551619 && f 3 == 18446744073709551620 then 131 else 1

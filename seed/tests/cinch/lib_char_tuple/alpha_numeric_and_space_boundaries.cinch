@@ -1,0 +1,22 @@
+  num-checks: Bool
+  num-checks =
+    is-ascii-alpha-numeric 'a'
+    && is-ascii-alpha-numeric 'Z'
+    && is-ascii-alpha-numeric '5'
+    && (not (is-ascii-alpha-numeric ' '))
+    && (not (is-ascii-alpha-numeric '-'))
+    && (not (is-ascii-alpha-numeric non-ascii-lower))
+  space-checks: Bool
+  space-checks =
+    is-ascii-space ' '
+    && is-ascii-space '\t'
+    && is-ascii-space '\n'
+    && is-ascii-space '\r'
+    && (not (is-ascii-space 'a'))
+    && (not (is-ascii-space '0'))
+    && (not (is-ascii-space non-ascii-nbsp))
+  main: Int
+  main =
+    let c1 = if num-checks then 0 else 1 in
+    let c2 = if space-checks then 0 else 2 in
+    c1 + c2

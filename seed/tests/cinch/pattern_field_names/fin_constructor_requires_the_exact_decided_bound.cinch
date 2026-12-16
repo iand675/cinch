@@ -1,0 +1,4 @@
+make: Option (Fin 10)
+make = case decide ({{_n_decision}}) of
+  Yes witness -> Some (Fin {{_n_index}} witness)
+  No _ -> None

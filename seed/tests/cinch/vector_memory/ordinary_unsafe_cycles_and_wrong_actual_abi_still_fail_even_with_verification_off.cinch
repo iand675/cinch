@@ -1,0 +1,8 @@
+prim {{_n_name}}: {{_n_first_type}} -> U64 -> U32 -> [MVar] U64
+  unsafe llvm {
+    br label %spin
+  spin:
+    br label %spin
+  }
+main: Int
+main = 0

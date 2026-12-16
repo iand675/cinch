@@ -1,0 +1,4 @@
+{{_n_PRIMITIVES}}
+  -- | Keep wide parameter and result units reachable in the target object.
+  main: Int
+  main = if eq-u64 (low (pack 0xFEDCBA9876543210 0x89ABCDEF01234567)) 0x89ABCDEF01234567 then 0 else 1

@@ -1,0 +1,4 @@
+{{_n_VECTOR_HELPERS}}
+  -- | Run all reference vector checks.
+  main: [IO r] Int
+  main = first-fail [{{_p0}}] 0

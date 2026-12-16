@@ -1,0 +1,2 @@
+probe: {{_n_prefix}}{{_n_domain}} -> [{{_n_effects}}] {{_n_result}}
+  probe value = Cells.{{_n_name}} {{_n_application}}

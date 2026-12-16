@@ -1,0 +1,2 @@
+shared-val: Int
+shared-val = 11

@@ -1,0 +1,4 @@
+need: (NonZero n) => (n: Nat) -> Nat
+  need n = n
+  guarded: Nat -> Nat
+  guarded n = if n /= 0 then need n else 0

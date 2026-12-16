@@ -1,0 +1,2 @@
+answer: List (List Nat)
+  answer = [[1], []]

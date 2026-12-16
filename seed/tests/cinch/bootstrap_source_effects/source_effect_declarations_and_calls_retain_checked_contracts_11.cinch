@@ -1,0 +1,4 @@
+effect Marker
+    marker: [Marker] Unit
+  value: Int
+  value = do { True <- False; 42 }

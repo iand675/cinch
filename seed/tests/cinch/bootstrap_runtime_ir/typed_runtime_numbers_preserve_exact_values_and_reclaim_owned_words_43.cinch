@@ -1,0 +1,5 @@
+  take: (n: Int) -> (h: n > 0) -> Bool -> Int
+  take n h True = 1
+  take n h False = n
+  main: Int
+  main = let large = 18446744073709551616 in case decide (large > 0) of Yes h -> if take large h False == large then 42 else 1; No _ -> 1

@@ -1,0 +1,18 @@
+pred: (n > 0) => (n: Nat) -> Nat
+pred actual = actual - 1
+signature Gate a
+  gate: a -> a
+keep-with: forall a. (witness: Gate a, n > 0) => (n: Nat) -> a -> a
+keep-with n value = value
+difference: (left >= right) => (left: Nat) -> (right: Nat) -> Nat
+difference a b = a - b
+need: (NonZero n) => (n: Nat) -> Nat
+need actual = actual
+need-int: (NonZero n) => (n: Int) -> Int
+need-int actual = actual
+both: (NonZero left, NonZero right) => (left: Nat) -> (right: Nat) -> Nat
+both a b = a
+scalar: (NonZero n) => (n: I64) -> I64
+scalar n = n
+reflected: (NonZero (bytes-len bytes)) => (bytes: Bytes) -> Bytes
+reflected bytes = bytes

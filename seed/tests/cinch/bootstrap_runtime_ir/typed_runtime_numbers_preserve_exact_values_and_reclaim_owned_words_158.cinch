@@ -1,0 +1,6 @@
+signature Missing a
+  value: a
+named instance Explicit: Missing Int
+  value = 1
+main: Int
+main = value

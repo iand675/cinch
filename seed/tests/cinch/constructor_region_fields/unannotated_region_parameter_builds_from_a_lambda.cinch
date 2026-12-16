@@ -1,0 +1,11 @@
+data Reader r
+  | Step: (Nat -> [IO r] (Nat, Reader r)) -> Reader r
+read-at: forall r. Nat -> Nat -> [IO r] (Nat, Reader r)
+read-at base n = (base + n, Step (\m -> (m, done)))
+#[diverges]
+done: forall r. Reader r
+done = Step (\n -> (n, done))
+reader: forall r. Nat -> Reader r
+reader base = Step (\n -> read-at base n)
+main: Int
+main = 0

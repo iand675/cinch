@@ -1,0 +1,3 @@
+{{_p0}}
+thrice: Int
+thrice = 3

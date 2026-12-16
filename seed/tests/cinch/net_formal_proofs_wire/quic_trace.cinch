@@ -1,0 +1,93 @@
+
+  wire-and :: Bool -> Bool -> Bool
+  wire-and a b = if a then b else False
+
+  wire-quic-observe :: I64 -> U32 -> U32 -> U64 -> U32 ->{MVar} Bool
+  wire-quic-observe base off wrote v width =
+    let p = wrapping-add-i64 base (u32-to-i64 off) in
+    let d = quic-varint-decode-raw base off (wrapping-add-u32 off wrote) in
+    let wire-ok = (
+      if eq-u32 width 1 then eq-u8 (raw-load-u8 p) (wrapping-u64-to-u8 v)
+      else if eq-u32 width 2 then
+        wire-and (eq-u8 (raw-load-u8 p) (bit-or-u8 0x40 (wrapping-u64-to-u8 (wrapping-shr-u64 v 8))))
+          (eq-u8 (raw-load-u8 (wrapping-add-i64 p 1)) (wrapping-u64-to-u8 v))
+      else if eq-u32 width 4 then
+        eq-u32 (swap-bytes-u32 (raw-load-u32 p)) (bit-or-u32 0x80000000 (wrapping-u64-to-u32 v))
+      else eq-u64 (swap-bytes-u64 (raw-load-u64 p)) (bit-or-u64 0xc000000000000000 v)) in
+    wire-and (eq-u32 wrote width)
+      (wire-and (eq-u64 d.val v)
+        (wire-and (eq-u32 d.consumed width)
+          (wire-and (eq-u8 d.ok 1)
+            (wire-and (eq-u8 d.pad0 0) (wire-and (eq-u16 d.pad1 0) wire-ok)))))
+
+  wire-quic-raw-claim :: I64 -> U32 -> U32 -> U64 ->{MVar} Bool
+  wire-quic-raw-claim base off cap v =
+    let width = quic-varint-len v in
+    let wrote = quic-varint-encode-raw base off cap v in
+    if gt-u32 off cap then eq-u32 wrote 0
+    else if eq-u32 width 0 then eq-u32 wrote 0
+    else if lt-u32 (wrapping-sub-u32 cap off) width then eq-u32 wrote 0
+    else wire-quic-observe base off wrote v width
+
+  wire-quic-fixed2b-claim :: I64 -> U32 -> U32 -> U64 ->{MVar} Bool
+  wire-quic-fixed2b-claim base off cap v =
+    let wrote = quic-varint-encode2b base off cap v in
+    if ge-u64 v 16384 then eq-u32 wrote 0
+    else if gt-u32 off cap then eq-u32 wrote 0
+    else if lt-u32 (wrapping-sub-u32 cap off) 2 then eq-u32 wrote 0
+    else wire-quic-observe base off wrote v 2
+
+  wire-quic-fixed4b-claim :: I64 -> U32 -> U32 -> U64 ->{MVar} Bool
+  wire-quic-fixed4b-claim base off cap v =
+    let wrote = quic-varint-encode4b base off cap v in
+    if ge-u64 v 1073741824 then eq-u32 wrote 0
+    else if gt-u32 off cap then eq-u32 wrote 0
+    else if lt-u32 (wrapping-sub-u32 cap off) 4 then eq-u32 wrote 0
+    else wire-quic-observe base off wrote v 4
+
+  wire-quic-fixed8b-claim :: I64 -> U32 -> U32 -> U64 ->{MVar} Bool
+  wire-quic-fixed8b-claim base off cap v =
+    let wrote = quic-varint-encode8b base off cap v in
+    if gt-u64 v 4611686018427387903 then eq-u32 wrote 0
+    else if gt-u32 off cap then eq-u32 wrote 0
+    else if lt-u32 (wrapping-sub-u32 cap off) 8 then eq-u32 wrote 0
+    else wire-quic-observe base off wrote v 8
+
+  wire-quic-footprint-claim :: I64 -> U32 -> U32 -> U64 -> U32 ->{MVar} Bool
+  wire-quic-footprint-claim base off cap v watch =
+    if ge-u32 watch cap then True
+    else
+      let p = wrapping-add-i64 base (u32-to-i64 watch) in
+      let before = raw-load-u8 p in
+      let passed = wire-quic-raw-claim base off cap v in
+      let after = raw-load-u8 p in
+      let width = quic-varint-len v in
+      let touched = (
+        if gt-u32 off cap then False
+        else if eq-u32 width 0 then False
+        else if lt-u32 (wrapping-sub-u32 cap off) width then False
+        else if lt-u32 watch off then False
+        else lt-u32 (wrapping-sub-u32 watch off) width) in
+      wire-and passed (if touched then True else eq-u8 before after)
+
+  wire-quic-is-error :: VarintDecoded -> Bool
+  wire-quic-is-error d =
+    wire-and (eq-u64 d.val 0)
+      (wire-and (eq-u32 d.consumed 0)
+        (wire-and (eq-u8 d.ok 0) (wire-and (eq-u8 d.pad0 0) (eq-u16 d.pad1 0))))
+
+  wire-quic-empty-claim :: I64 -> U32 -> U32 ->{MVar} Bool
+  wire-quic-empty-claim base off end =
+    if ge-u32 off end then wire-quic-is-error (quic-varint-decode-raw base off end)
+    else True
+
+  wire-quic-truncated-claim :: I64 -> U32 -> U32 -> U64 -> U32 -> U32 ->{MVar} Bool
+  wire-quic-truncated-claim base off cap v mode cut =
+    let wrote = (
+      if eq-u32 mode 0 then quic-varint-encode-raw base off cap v
+      else if eq-u32 mode 2 then quic-varint-encode2b base off cap v
+      else if eq-u32 mode 4 then quic-varint-encode4b base off cap v
+      else quic-varint-encode8b base off cap v) in
+    if eq-u32 wrote 0 then True
+    else if ge-u32 cut wrote then True
+    else wire-quic-is-error (quic-varint-decode-raw base off (wrapping-add-u32 off cut))

@@ -1,0 +1,6 @@
+  import RuntimeClasses
+  instance OpsInt: Ordered Int
+    a-last x = x + 2
+    z-first x = x + 1
+  main: Int
+  main = if z-first 18446744073709551616 == 18446744073709551617 && a-last 18446744073709551616 == 18446744073709551618 then 103 else 1

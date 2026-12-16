@@ -1,0 +1,4 @@
+ignore: forall a. a -> Int
+ignore x = 0
+main: Int
+main = ignore (\z -> z)

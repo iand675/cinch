@@ -1,0 +1,2 @@
+safe: (c: Char) -> { out: U32 | out == c }
+  safe c = codepoint c

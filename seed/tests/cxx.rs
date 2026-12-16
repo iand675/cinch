@@ -17,19 +17,19 @@ fn source(bindings: &Bindings, body: &str) -> String {
 
 #[test]
 fn generated_bindings_check_and_ownership_is_enforced() {
-    let valid = source(&spec(), "main: [Foreign Cxx, IO] Int\nmain = let c = newCounter 40 in let n = addCounter c 2 in let u = deleteCounter c in if n == 42 then 0 else 1\n");
+    let valid = source(&spec(), common::cinch_corpus::source("cxx", "generated_bindings_check_and_ownership_is_enforced"));
     check_sources(&valid, "<cxx>").unwrap();
-    let double = source(&spec(), "main: [Foreign Cxx, IO] Unit\nmain = let c = newCounter 0 in let u = deleteCounter c in deleteCounter c\n");
+    let double = source(&spec(), common::cinch_corpus::source("cxx", "generated_bindings_check_and_ownership_is_enforced_2"));
     assert!(
         check_sources(&double, "<cxx>").is_err(),
         "double destruction must fail"
     );
-    let stale = source(&spec(), "main: [Foreign Cxx, IO] I64\nmain = let c = newCounter 0 in let u = deleteCounter c in getCounter c\n");
+    let stale = source(&spec(), common::cinch_corpus::source("cxx", "generated_bindings_check_and_ownership_is_enforced_3"));
     assert!(
         check_sources(&stale, "<cxx>").is_err(),
         "use after destruction must fail"
     );
-    let leak = source(&spec(), "main: [Foreign Cxx, IO] I64\nmain = let c = newCounter 0 in getCounter c\n");
+    let leak = source(&spec(), common::cinch_corpus::source("cxx", "generated_bindings_check_and_ownership_is_enforced_4"));
     assert!(
         check_sources(&leak, "<cxx>").is_err(),
         "an owned object must be consumed"
@@ -85,7 +85,7 @@ fn cpp_construction_methods_and_destruction_execute_natively() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let program = source(&spec(), "main: [Foreign Cxx, IO] Int\nmain = let c = newCounter 40 in let n = addCounter c 2 in let u = deleteCounter c in let alive = liveCount in if n == 42 then (if alive == 0 then 0 else 2) else 1\n");
+    let program = source(&spec(), common::cinch_corpus::source("cxx", "cpp_construction_methods_and_destruction_execute_natively"));
     let stdlib = if cfg!(target_os = "macos") {
         "-lc++"
     } else {
@@ -154,7 +154,7 @@ fn direct_imports_call_real_cpp_symbols_without_shims() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let program = source(&bindings, "main: [Foreign Cxx, IO] Int\nmain = let h = openHandle in let n = readHandle h in let r = add n 2 in let u = closeHandle h in let alive = liveCount in if r == 42 then (if alive == 0 then 0 else 2) else 1\n");
+    let program = source(&bindings, common::cinch_corpus::source("cxx", "direct_imports_call_real_cpp_symbols_without_shims"));
     let stdlib = if cfg!(target_os = "macos") {
         "-lc++"
     } else {
@@ -170,7 +170,7 @@ fn direct_imports_call_real_cpp_symbols_without_shims() {
 fn direct_signatures_use_native_validation_and_reject_extra_declarations() {
     let mut s = direct_spec();
     s.imports[4].signature = "I64 -> [Foreign Cxx, IO] Text".into();
-    let program = source(&s, "main: Int\nmain = 0\n");
+    let program = source(&s, common::cinch_corpus::source("cxx", "direct_signatures_use_native_validation_and_reject_extra_declarations"));
     let error = check_sources(&program, "<direct>").unwrap_err();
     assert!(error.contains("Text"), "{error}");
     s.imports[4].signature =
@@ -202,14 +202,14 @@ fn direct_only_cli_emits_only_the_cinch_module() {
     );
     let module = std::fs::read_to_string(out.join("native/math.cinch")).unwrap();
     assert!(module.contains(
-        "foreign import ccall \"_ZN6direct3addExx\" add: I64 -> I64 -> [Foreign Cxx, IO] I64"
+        common::cinch_corpus::source("cxx", "direct_only_cli_emits_only_the_cinch_module")
     ));
     assert!(!out.join("native_math.cpp").exists());
     // The generated file is an ordinary module at its path: `cinch check`
     // accepts a program importing it.
     std::fs::write(
         out.join("main.cinch"),
-        "import native/math\n\nmain: [Foreign Cxx, IO] Int\nmain = if add 40 2 == 42 then 0 else 1\n",
+        common::cinch_corpus::source("cxx", "direct_only_cli_emits_only_the_cinch_module_2"),
     )
     .unwrap();
     let check = Command::new(env!("CARGO_BIN_EXE_cinch"))

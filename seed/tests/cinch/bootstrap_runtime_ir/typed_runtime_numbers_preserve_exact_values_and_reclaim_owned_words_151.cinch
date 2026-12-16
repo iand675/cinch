@@ -1,0 +1,4 @@
+missing: Int -> Int
+missing = 0
+main: Int
+main = 0

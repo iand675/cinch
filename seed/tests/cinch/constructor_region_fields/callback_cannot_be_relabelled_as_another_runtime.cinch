@@ -1,0 +1,6 @@
+{{_n_ACTION}}
+  import Action
+  bad: forall r s. Action s -> [IO r] Nat
+  bad action = apply action
+  main: Int
+  main = 0

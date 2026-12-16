@@ -1,0 +1,6 @@
+import Library (make-string)
+main: Int
+main = case make-string () of
+  "different" -> 1
+  "library-owned string" -> 253
+  _ -> 2

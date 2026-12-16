@@ -1,0 +1,2 @@
+  foreign import ccall "cinch_proof_effect" pulse: I64 -> [Foreign Probe] I64
+  stage family: Declarations

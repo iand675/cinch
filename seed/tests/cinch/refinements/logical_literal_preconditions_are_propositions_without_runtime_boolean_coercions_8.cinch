@@ -1,0 +1,2 @@
+bad: forall (flag: Bool). (flag) => Int
+  bad = 0

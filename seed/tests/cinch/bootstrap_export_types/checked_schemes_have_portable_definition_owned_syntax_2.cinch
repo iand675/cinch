@@ -1,0 +1,4 @@
+probe: forall {q0}. (d0: Io q0) => False -> [IO q0] Int
+probe h = 0
+main: Int
+main = 0

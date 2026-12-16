@@ -1,0 +1,6 @@
+identity: forall a. a -> a
+identity x = (x: a)
+bad: Int -> Int
+bad x = (x: a)
+main: Int
+main = 0

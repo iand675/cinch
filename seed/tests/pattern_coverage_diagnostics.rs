@@ -20,13 +20,13 @@ fn nested_constructor_refusal_names_the_outer_and_inner_decisions() {
 
 #[test]
 fn equation_refusal_keeps_both_boolean_decisions() {
-    let report = refusal("choose: Bool -> Bool -> Int\nchoose True _ = 1\nchoose False True = 2\n");
+    let report = refusal(common::cinch_corpus::source("pattern_coverage_diagnostics", "equation_refusal_keeps_both_boolean_decisions"));
     assert!(report.contains("False -> False"), "{report}");
 }
 
 #[test]
 fn a_guarded_constructor_row_still_leaves_the_nested_path_open() {
-    let source = format!("{NESTED}    Wrap Fork | probe value -> 2\n  probe: Outer -> Bool\n  probe value = False\n", NESTED = nested_src());
+    let source = common::cinch_corpus::fill(&common::cinch_corpus::source("pattern_coverage_diagnostics", "a_guarded_constructor_row_still_leaves_the_nested_path_open"), &[("_n_NESTED", &(nested_src()).to_string())]);
     let report = refusal(&source);
     assert!(report.contains("constructor Wrap -> constructor Fork"), "{report}");
     assert!(report.contains("unguarded row"), "{report}");
@@ -34,14 +34,12 @@ fn a_guarded_constructor_row_still_leaves_the_nested_path_open() {
 
 #[test]
 fn a_single_missing_boolean_names_the_side_to_add() {
-    let report = refusal("choose: Bool -> Int\nchoose True = 1\n");
+    let report = refusal(common::cinch_corpus::source("pattern_coverage_diagnostics", "a_single_missing_boolean_names_the_side_to_add"));
     assert!(report.contains("False is not covered"), "{report}");
 }
 
 #[test]
 fn adding_the_missing_constructor_makes_every_arm_runnable() {
-    let source = format!(
-        "{NESTED}    Wrap Fork -> 2\n  main: Int\n  main = classify (Wrap Leaf) + classify (Wrap Fork) * 2 + classify Stop * 4\n"
-    , NESTED = nested_src());
+    let source = common::cinch_corpus::fill(&common::cinch_corpus::source("pattern_coverage_diagnostics", "adding_the_missing_constructor_makes_every_arm_runnable"), &[("_n_NESTED", &(nested_src()).to_string())]);
     assert_eq!(run_source(&source).expect("patched match must compile and run"), 17);
 }

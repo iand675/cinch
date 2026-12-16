@@ -1,0 +1,4 @@
+  make: forall r. Nat -> [IO r, Cancel r] Int
+  make n = \u -> case ioSleep n of _ -> if pollCancel () then 1 else 173
+  main: [IO r, Cancel r] Int
+  main unit = let f = make 0 in f ()

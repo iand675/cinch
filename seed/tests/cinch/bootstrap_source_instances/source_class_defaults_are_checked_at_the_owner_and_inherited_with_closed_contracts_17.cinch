@@ -1,0 +1,5 @@
+import Restore (Restore, restored)
+instance RestoreInt: Restore Int
+  seed x = x
+main: Int
+main = restored 42

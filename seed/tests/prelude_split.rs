@@ -127,7 +127,7 @@ fn reexported_modules(src: &str) -> Vec<String> {
     src.lines()
         .filter_map(|line| {
             line.trim_start()
-                .strip_prefix("export module ")
+                .strip_prefix(common::cinch_corpus::source("prelude_split", "reexported_modules"))
                 .map(|m| m.trim().to_string())
         })
         .collect()
@@ -167,7 +167,7 @@ fn facade_export_names() -> BTreeSet<String> {
 
 fn prelude_iface() -> Iface {
     let ifaces =
-        check_source_interfaces("main: Int\nmain = 0\n", "<test>")
+        check_source_interfaces(common::cinch_corpus::source("prelude_split", "prelude_iface"), "<test>")
             .expect("the trivial program checks");
     ifaces
         .into_iter()
@@ -497,7 +497,7 @@ fn every_facade_surface_name_resolves_through_prelude() {
         defaults.push_str(&probe.body);
     }
     assert_eq!(default_names, BTreeSet::from(["pure".to_string(), "bind".to_string()]));
-    defaults.push_str("  main: Int\n  main = 0\n");
+    defaults.push_str(common::cinch_corpus::source("prelude_split", "every_facade_surface_name_resolves_through_prelude"));
     check_sources(&defaults, "<reordered-provider-contracts>")
         .expect("bare sequencing methods retain the direct provider when contracts are reordered");
 
@@ -507,7 +507,7 @@ fn every_facade_surface_name_resolves_through_prelude() {
         for p in ps.iter().filter(|p| p.kind == kind) {
             src.push_str(&p.body);
         }
-        src.push_str("  main: Int\n  main = 0\n");
+        src.push_str(common::cinch_corpus::source("prelude_split", "every_facade_surface_name_resolves_through_prelude_2"));
         let batch = check_sources(&src, "<test>");
         if batch.is_ok() {
             continue;
@@ -518,7 +518,7 @@ fn every_facade_surface_name_resolves_through_prelude() {
         for p in ps.iter().filter(|p| p.kind == kind) {
             let mut one = String::from("\n");
             one.push_str(&p.body);
-            one.push_str("  main: Int\n  main = 0\n");
+            one.push_str(common::cinch_corpus::source("prelude_split", "every_facade_surface_name_resolves_through_prelude_3"));
             if let Err(e) = check_sources(&one, "<test>") {
                 localized = true;
                 failures.push(format!("{} ({}) :: {}", p.name, p.kind, e));
@@ -602,9 +602,9 @@ fn curated_names_are_unreachable_through_prelude() {
     // `show` and `hash` belong to families the facade does not
     // re-export, so a bare use does not resolve.
     for (name, probe) in [
-        ("invert", "  probe: Int\n  probe = invert (0 - 1)\n"),
-        ("show", "  probe: String\n  probe = show (5: Nat)\n"),
-        ("hash", "  probe: Nat\n  probe = hash (5: Nat)\n"),
+        ("invert", common::cinch_corpus::source("prelude_split", "curated_names_are_unreachable_through_prelude_4")),
+        ("show", common::cinch_corpus::source("prelude_split", "curated_names_are_unreachable_through_prelude_5")),
+        ("hash", common::cinch_corpus::source("prelude_split", "curated_names_are_unreachable_through_prelude_6")),
     ] {
         let src = format!("{probe}  main: Int\n  main = 0\n");
         match check_sources(&src, "<test>") {

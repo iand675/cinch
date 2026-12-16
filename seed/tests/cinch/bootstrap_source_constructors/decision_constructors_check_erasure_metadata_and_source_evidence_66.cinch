@@ -1,0 +1,2 @@
+data Box a
+    | Wrong: Int -> Box

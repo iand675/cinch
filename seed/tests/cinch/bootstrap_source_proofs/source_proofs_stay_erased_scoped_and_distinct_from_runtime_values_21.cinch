@@ -1,0 +1,3 @@
+data At (n: Int)
+    | Mark: At n
+  

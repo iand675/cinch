@@ -1,0 +1,6 @@
+effect State a
+    put: a -> [State a] Unit
+  run: Int -> Unit
+  run n = handle put n with (handler State Int
+    return x -> x
+    put value resume k -> k ())

@@ -1,0 +1,7 @@
+main: Int
+main = pick 299
+
+pick: Int -> Int
+pick x =
+  if x == 0 then 0
+{{_n_middle}}  else 9

@@ -1,0 +1,3 @@
+data R = MkR { prim: Int, in: Int, where: Int, of: Int, with: Int, erased: Int }
+proj r = (r.prim, r.in, r.where, r.of, r.with, r.erased)
+mk = MkR { prim = 1, in = 2, where = 3, of = 4, with = 5, erased = 6 }

@@ -1,0 +1,6 @@
+  identity: forall a. a -> a
+  identity x = x
+  keepNat: Nat -> Nat
+  keepNat n = identity n
+  main: Int
+  main = if keepNat 340282366920938463463374607431768211456 == 340282366920938463463374607431768211456 && identity (-18446744073709551616) == -18446744073709551616 then 157 else 1

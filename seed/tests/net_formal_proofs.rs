@@ -255,7 +255,7 @@ fn verify_codegen_catches_pod_and_dma_llvm_tampering() {
     if selected.is_some() {
         // Object emission roots every concrete fixture definition, including the
         // effectful DMA kernels; it must not include a process entry.
-        let (library, _) = src.split_once("  main: Int").expect("fixture process entry");
+        let (library, _) = src.split_once(common::cinch_corpus::source("net_formal_proofs", "verify_codegen_catches_pod_and_dma_llvm_tampering_2")).expect("fixture process entry");
         std::fs::write(&entry, library).expect("write selected library fixture");
     }
     let program = selected.is_none().then(|| {
@@ -520,7 +520,7 @@ fn implementation_declaration(source: &str, name: &str) -> String {
     let lines: Vec<_> = source.lines().collect();
     let signature = format!("  {name} ::");
     let proof = format!("  proof {name} ::");
-    let record = format!("  data {name} = {{\n  }}");
+    let record = common::cinch_corpus::fill(&common::cinch_corpus::source("net_formal_proofs", "implementation_declaration"), &[("_n_name", &(name).to_string())]);
     let declaration = lines.iter().position(|line| {
         line.starts_with(&signature) || line.starts_with(&proof) || *line == record
     }).unwrap_or_else(|| panic!("missing live declaration {name}"));
@@ -564,11 +564,11 @@ fn live_crypto_and_wire_proof_declarations_reject_implementation_mutations() {
             "(u8-to-u32 label-len) 8", "(u8-to-u32 label-len) 4"),
     ];
     for &(tag, source, names, from, to) in cases {
-        let mut fixture = String::from("import data/machine\nimport data/wide\n");
+        let mut fixture = String::from(common::cinch_corpus::source("net_formal_proofs", "live_crypto_and_wire_proof_declarations_reject_implementation_mutations"));
         for name in names {
             fixture.push_str(&implementation_declaration(source, name));
         }
-        fixture.push_str("  main: Int\n  main = 0\n");
+        fixture.push_str(common::cinch_corpus::source("net_formal_proofs", "live_crypto_and_wire_proof_declarations_reject_implementation_mutations_2"));
         check_project(&format!("live-{tag}"), &fixture)
             .unwrap_or_else(|error| panic!("live {tag} proof must pass before mutation:\n{error}"));
         assert_eq!(fixture.matches(from).count(), 1, "{tag}: exact mutation site");

@@ -836,7 +836,7 @@ fn the_interface_reader_answers_a_real_artifact() {
     assert_eq!(report_field(&report, "schemes-stable"), "yes");
     for name in &exp.imports {
         assert!(
-            report.contains(&format!("import {name}\n")),
+            report.contains(&common::cinch_corpus::fill(&common::cinch_corpus::source("bootstrap_interface", "the_interface_reader_answers_a_real_artifact"), &[("_n_name", &(name).to_string())])),
             "the report names the import {name}:\n{report}"
         );
     }

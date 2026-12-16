@@ -1,0 +1,2 @@
+safe: I64 -> I64
+  safe n = mathematical-machine-predicate n

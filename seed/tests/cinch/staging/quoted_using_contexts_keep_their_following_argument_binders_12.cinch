@@ -1,0 +1,6 @@
+stage family: Declarations
+stage family = quoteDecls where { {{_n_declarations}} }
+generate do
+  emit family
+main: Int
+main = 0

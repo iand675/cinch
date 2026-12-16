@@ -1,0 +1,3 @@
+import Facade (Nz)
+  one: Nz Nat
+  one = 1

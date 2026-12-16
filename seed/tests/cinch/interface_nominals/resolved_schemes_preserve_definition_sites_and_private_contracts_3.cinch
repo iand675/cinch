@@ -1,0 +1,7 @@
+import A
+import B as Other
+import Facade (use as call)
+pair: a/Token -> Other/Token -> (a/Token, Other/Token)
+pair x y = (x, y)
+main: Int
+main = 0

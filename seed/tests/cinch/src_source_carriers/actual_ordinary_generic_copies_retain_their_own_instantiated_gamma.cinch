@@ -1,0 +1,5 @@
+module Main
+  keep: forall a. a -> a
+  keep value = value
+  run: Nat -> Int -> (Nat, Int)
+  run n i = let local value = keep value in (local n, local i)

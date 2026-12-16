@@ -1,0 +1,4 @@
+import text/{{_p0}}
+-- | Reach the kernels.
+main: Int
+main = if bytes-len ({{_p1}}-sum (bytes-new 64)) == {{_p2}} then 0 else 1

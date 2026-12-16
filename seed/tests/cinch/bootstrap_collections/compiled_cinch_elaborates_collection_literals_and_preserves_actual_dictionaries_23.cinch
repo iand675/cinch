@@ -1,0 +1,2 @@
+bad: List (InRange 1 4 Nat)
+  bad = [7]

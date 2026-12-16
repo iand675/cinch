@@ -5,7 +5,7 @@ use cinch::interface::Iface;
 
 #[test]
 fn checked_conditional_declarations_follow_actual_dictionary_slots() {
-    let interfaces = check_source_interfaces("main: Int\nmain = 0\n", "conditional-declarations.cinch").unwrap();
+    let interfaces = check_source_interfaces(common::cinch_corpus::source("interface_conditional_methods", "checked_conditional_declarations_follow_actual_dictionary_slots"), "conditional-declarations.cinch").unwrap();
     let nat = interfaces.iter().find(|iface| iface.module == "data/nat").unwrap();
     let sub = nat.exports.instances.iter().find(|instance| instance.id == "data/nat.Sub_Nat").unwrap();
     assert!(sub.resolved.is_none(), "a conditional implementation must not become an unrestricted dictionary factory");
@@ -30,10 +30,10 @@ fn checked_conditional_declarations_follow_actual_dictionary_slots() {
     contract.method_contracts[0].checked.implementation = "data/nat.Add_Nat.+".into();
     assert!(Iface::from_json(&forged.to_json()).is_err(), "actual slot association cannot be replaced by a same-carrier method");
     for (body, accepted) in [
-        ("previous: Nat -> Nat\nprevious n = if n == 0 then 0 else n - 1", true),
-        ("bad: Nat -> Nat\nbad n = n - 1", false),
+        (common::cinch_corpus::source("interface_conditional_methods", "checked_conditional_declarations_follow_actual_dictionary_slots_2"), true),
+        (common::cinch_corpus::source("interface_conditional_methods", "checked_conditional_declarations_follow_actual_dictionary_slots_3"), false),
     ] {
-        let source = format!("{body}\nmain: Int\nmain = 0\n");
+        let source = common::cinch_corpus::fill(&common::cinch_corpus::source("interface_conditional_methods", "checked_conditional_declarations_follow_actual_dictionary_slots_4"), &[("_n_body", &(body).to_string())]);
         let result = check_sources(&source, "conditional-precondition.cinch");
         assert_eq!(result.is_ok(), accepted, "{body}: {result:?}");
         if let Err(error) = result {

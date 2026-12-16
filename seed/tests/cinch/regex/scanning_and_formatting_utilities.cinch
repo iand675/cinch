@@ -1,0 +1,10 @@
+  import text/regex
+  import text/scan
+  import data/string hiding (string-join)
+  import data/nat
+  import data/option
+  import data/list
+
+{{_n_SCAN_DEFS}}
+  main: Int
+  main = {{_p0}}

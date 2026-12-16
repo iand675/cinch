@@ -1,0 +1,6 @@
+  data Box
+    | Box: Int -> Box
+  make: Unit -> Array Box
+  make unit = arrayfromlist (Cons (Box 18446744073709551616) (Cons (Box 42) Nil))
+  main: Int
+  main = case arrayget (arrayappend (make ()) (make ())) 3 of Some (Box n) -> n; None -> 1

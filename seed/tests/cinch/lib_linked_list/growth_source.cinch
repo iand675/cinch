@@ -1,0 +1,6 @@
+-- | Check actual private capacity arithmetic without allocating its synthetic boundary sizes.
+  import data/machine
+
+{{_n_opaque}}{{_n_actual}}{{_n_modeled}}  -- | Check both modeled target inputs and the actual native target against independent constants.
+  main: Int
+  main = if {{_p0}} then (if {{_p1}} then (if eq-u64 (wrapping-usize-to-u64 max-bound-usize) 4294967295 then (if {{_p2}} then 0 else 3) else (if {{_p3}} then 0 else 4)) else 2) else 1

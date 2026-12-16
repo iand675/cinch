@@ -1,0 +1,10 @@
+data Number = {
+    value: Int,
+}
+data Flag = {
+  value: Bool,
+}
+read-number: Number -> Int
+read-number value = value.value
+read-flag: Flag -> Bool
+read-flag value = value.value

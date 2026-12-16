@@ -1,0 +1,2 @@
+main: Int
+main = let outer = \x -> let local = \y -> (x, y) in local in case outer 7 True of (n, flag) -> if flag then n else 0

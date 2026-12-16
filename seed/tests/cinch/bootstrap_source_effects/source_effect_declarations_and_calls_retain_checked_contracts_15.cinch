@@ -1,0 +1,2 @@
+call: forall (e: Row). ( [..e] Unit) -> [..e] Unit
+  call f = f ()

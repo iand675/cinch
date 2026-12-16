@@ -1,0 +1,6 @@
+data Box a
+  | Box: a -> Box a
+unbox: forall a. Box a -> a
+unbox (Box x) = x
+main: Int
+main = let b = Box 1 in case unbox b of n -> if n > 0 then n else 0

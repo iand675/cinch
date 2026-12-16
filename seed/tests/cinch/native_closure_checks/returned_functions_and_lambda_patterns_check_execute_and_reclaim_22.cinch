@@ -1,0 +1,4 @@
+bad: Int -> Int
+bad x y = x
+main: Int
+main = 0

@@ -1,0 +1,4 @@
+effect State (r: Region)
+    get: [State r] Int
+  call: forall (r: Region). [State r] Int
+  call = get

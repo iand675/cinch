@@ -1,0 +1,2 @@
+bad: Bytes
+  bad = [256]

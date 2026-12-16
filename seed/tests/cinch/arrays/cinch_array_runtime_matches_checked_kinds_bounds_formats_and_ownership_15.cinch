@@ -1,0 +1,4 @@
+  row-result: Option (Bool, Int) -> Int
+  row-result value = case value of None -> 3; Some (flag, n) -> if flag && n == 18446744073709551616 then 42 else 2
+  main: Int
+  main = case columnarzip (columnarcolumn (arrayreplicate 2 True)) (columnarcolumn (arrayreplicate 2 (18446744073709551616: Int))) of None -> 1; Some t -> if columnarrows t == 2 && columnarcolumns t == 2 then row-result (columnarget t 1) else 4

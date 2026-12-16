@@ -1,0 +1,22 @@
+import algebra/arithmetic (NonZero)
+export bounded, under, identity, positive, require-positive, below-zero, argument-only, collide, by-positive, fixed
+bounded: (limit: Nat) -> { out: Nat | out <= limit } 
+bounded limit = (0: Nat)
+under: (limit: Nat) -> { out: Nat | limit >= out } 
+under limit = (0: Nat)
+identity: (x: Nat) -> { out: Nat | out == x } 
+identity x = x
+positive: { n: Nat | NonZero n }
+positive = (1: Nat)
+require-positive: { n: Nat | n > 0 } -> Nat
+require-positive n = n
+below-zero: { n: Int | n < 0 }
+below-zero = (-1: Int)
+argument-only: (limit: Nat) -> { out: Nat | limit >= 0 }
+argument-only limit = (0: Nat)
+collide: (cinch-result: Nat) -> { out: Nat | out == cinch-result } 
+collide cinch-result = cinch-result
+by-positive: (d: NonZero Nat) -> { r: Nat | r < d } 
+by-positive d = (0: Nat)
+fixed: { n: I64 | n >= 0 }
+fixed = (1: I64)

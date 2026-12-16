@@ -1,0 +1,2 @@
+safe: Char -> Char
+  safe c = scalar-bound c

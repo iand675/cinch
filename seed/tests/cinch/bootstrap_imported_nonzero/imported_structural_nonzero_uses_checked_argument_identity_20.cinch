@@ -1,0 +1,4 @@
+step: (n > 0) => (n: Int) -> Int
+  step actual = actual - 1
+  bad: Int -> Int
+  bad n = step (n - 1)

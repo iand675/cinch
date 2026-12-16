@@ -1,0 +1,3 @@
+  -- | An identity kind cannot supply a callback row.
+  bad: (forall (r: Region). ( [..r] Int) -> Int) -> Int
+  bad callback = 0

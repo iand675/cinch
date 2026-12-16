@@ -36,7 +36,7 @@ fn definition_and_expression_evaluation_persist_across_inputs() {
     let both = out(repl.eval("y + x"));
     assert!(both.contains("15"), "{both}");
     // Definitions can also state their type in one block.
-    let one = out(repl.eval("z: Int\nz = 3"));
+    let one = out(repl.eval(common::cinch_corpus::source("repl", "definition_and_expression_evaluation_persist_across_inputs")));
     assert!(one.contains("defined z"), "{one}");
     assert!(out(repl.eval("z * y")).contains("30"));
 }
@@ -66,12 +66,12 @@ fn load_and_reload_a_multi_file_project() {
     std::fs::create_dir_all(&dir).expect("temp dir");
     std::fs::write(
         dir.join("Util.cinch"),
-        "\ndouble: Int -> Int\ndouble n = n + n\n",
+        common::cinch_corpus::source("repl", "load_and_reload_a_multi_file_project"),
     )
     .expect("Util.cinch");
     std::fs::write(
         dir.join("Main.cinch"),
-        "\nimport Util\nquad: Int -> Int\nquad n = double (double n)\n",
+        common::cinch_corpus::source("repl", "load_and_reload_a_multi_file_project_2"),
     )
     .expect("Main.cinch");
     let mut repl = Repl::with_root(std::env::temp_dir());
@@ -96,7 +96,7 @@ fn load_and_reload_a_multi_file_project() {
     // A broken revision keeps the previous checked session.
     std::fs::write(
         dir.join("Util.cinch"),
-        "double: Int -> Int\ndouble n = \"broken\"\n",
+        common::cinch_corpus::source("repl", "load_and_reload_a_multi_file_project_3"),
     )
     .expect("broken Util.cinch");
     let failed = out(repl.eval(":reload"));
@@ -113,7 +113,7 @@ fn load_and_reload_a_multi_file_project() {
     // Repair the source and reload it normally.
     std::fs::write(
         dir.join("Util.cinch"),
-        "\ndouble: Int -> Int\ndouble n = n + n\n",
+        common::cinch_corpus::source("repl", "load_and_reload_a_multi_file_project_4"),
     )
     .expect("restored Util.cinch");
     let repaired = out(repl.eval(":reload"));
@@ -136,7 +136,7 @@ fn multi_line_input_continues_until_the_block_closes() {
     assert!(d.contains("defined w"), "{d}");
     assert!(out(repl.eval("w")).contains("9"));
     // A data declaration stays open until the blank line.
-    assert_eq!(repl.eval("data Color"), ReplOutcome::Incomplete);
+    assert_eq!(repl.eval(common::cinch_corpus::source("repl", "multi_line_input_continues_until_the_block_closes")), ReplOutcome::Incomplete);
     assert_eq!(repl.eval("  | Red"), ReplOutcome::Incomplete);
     let d = out(repl.eval(""));
     assert!(d.contains("defined Red"), "{d}");
@@ -165,7 +165,7 @@ fn completion_covers_session_and_prelude_names() {
     let mut repl = Repl::with_root(std::env::temp_dir());
     repl.eval("x: Int");
     repl.eval("x = 5");
-    repl.eval("xyzzy: Int");
+    repl.eval(common::cinch_corpus::source("repl", "completion_covers_session_and_prelude_names"));
     repl.eval("xyzzy = 1");
     let c = repl.complete("x");
     assert!(c.contains(&"x".to_string()), "{c:?}");
@@ -182,7 +182,7 @@ fn completion_covers_session_and_prelude_names() {
 
 #[test]
 fn plain_loop_handles_a_pipe() {
-    let mut input = Cursor::new("x: Int\nx = 5\nx\n:type x\n:quit\n");
+    let mut input = Cursor::new(common::cinch_corpus::source("repl", "plain_loop_handles_a_pipe"));
     let mut output = Vec::new();
     run_with_root(std::env::temp_dir(), &mut input, &mut output, false).unwrap();
     let text = String::from_utf8(output).unwrap();
@@ -238,12 +238,12 @@ fn loaded_project_expressions_reuse_the_checked_closure() {
     std::fs::create_dir_all(&dir).expect("temp dir");
     std::fs::write(
         dir.join("Util.cinch"),
-        "double: Int -> Int\ndouble n = n + n\n",
+        common::cinch_corpus::source("repl", "loaded_project_expressions_reuse_the_checked_closure"),
     )
     .expect("Util.cinch");
     std::fs::write(
         dir.join("Main.cinch"),
-        "import Util\nquad: Int -> Int\nquad n = double (double n)\n",
+        common::cinch_corpus::source("repl", "loaded_project_expressions_reuse_the_checked_closure_2"),
     )
     .expect("Main.cinch");
     let mut repl = Repl::with_root(&dir);
@@ -267,7 +267,7 @@ fn a_failed_load_keeps_the_previous_session() {
     std::fs::create_dir_all(&project).expect("project dir");
     std::fs::write(
         project.join("Main.cinch"),
-        "import Missing\nvalue: Int\nvalue = 1\n",
+        common::cinch_corpus::source("repl", "a_failed_load_keeps_the_previous_session"),
     )
     .expect("Main.cinch");
     let mut repl = Repl::with_compiler(&base, common::compiler_executable());
@@ -282,7 +282,7 @@ fn runtime_backed_probe_sees_a_session_definition() {
     let dir = std::env::temp_dir().join(format!("cinch-repl-runtime-session-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("temp dir");
     let mut repl = Repl::with_compiler(&dir, common::compiler_executable());
-    repl.eval("shout: forall r. String -> [IO r] Unit");
+    repl.eval(common::cinch_corpus::source("repl", "runtime_backed_probe_sees_a_session_definition"));
     repl.eval("shout s = ioWrite (string-to-bytes s)");
     let output = out(repl.eval("shout \"session runtime\\n\""));
     assert!(output.contains("session runtime"), "{output}");
@@ -296,7 +296,7 @@ fn runtime_backed_probe_sees_a_loaded_module() {
     std::fs::create_dir_all(&dir).expect("temp dir");
     std::fs::write(
         dir.join("Echo.cinch"),
-        "shout: forall r. String -> [IO r] Unit\nshout s = ioWrite (string-to-bytes s)\n",
+        common::cinch_corpus::source("repl", "runtime_backed_probe_sees_a_loaded_module"),
     )
     .expect("Echo.cinch");
     let mut repl = Repl::with_compiler(&dir, common::compiler_executable());
@@ -312,8 +312,8 @@ fn runtime_backed_probe_uses_session_imports_and_the_project_directory() {
     let dir = std::env::temp_dir().join(format!("cinch-repl-runtime-cwd-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("temp dir");
     let mut repl = Repl::with_compiler(&dir, common::compiler_executable());
-    out(repl.eval("import effect/fs"));
-    out(repl.eval("import data/path"));
+    out(repl.eval(common::cinch_corpus::source("repl", "runtime_backed_probe_uses_session_imports_and_the_project_directory")));
+    out(repl.eval(common::cinch_corpus::source("repl", "runtime_backed_probe_uses_session_imports_and_the_project_directory_2")));
     let output = out(repl.eval(
         "fs-write (path-from-string \"probe-out.txt\") (string-to-bytes \"ok\")",
     ));

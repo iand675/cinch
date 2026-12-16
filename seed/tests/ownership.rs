@@ -222,10 +222,10 @@ fn copy_dictionaries_follow_the_carrier_through_polymorphic_calls() {
         0,
     );
     for (name, declaration) in [
-        ("bytes", "bad: Bytes -> (Bytes, Bytes)"),
-        ("abstract", "bad: forall a. a -> (a, a)"),
+        ("bytes", common::cinch_corpus::source("ownership", "copy_dictionaries_follow_the_carrier_through_polymorphic_calls_2")),
+        ("abstract", common::cinch_corpus::source("ownership", "copy_dictionaries_follow_the_carrier_through_polymorphic_calls_3")),
     ] {
-        let source = format!("{duplicate}  {declaration}\n  bad x = duplicate x\n  main: Int\n  main = 0\n");
+        let source = common::cinch_corpus::fill(&common::cinch_corpus::source("ownership", "copy_dictionaries_follow_the_carrier_through_polymorphic_calls_4"), &[("_n_duplicate", &(duplicate).to_string()), ("_n_declaration", &(declaration).to_string())]);
         expect_err(name, &source, &["no Copy evidence"]);
     }
 }
@@ -260,17 +260,17 @@ fn copy_out_coheres_with_multiplicity() {
     );
     expect_err(
         "copy-out-affine-alias",
-        "steal: Nat %aff -> Nat\nsteal x = let y = x in copyOut y\nmain: Int\nmain = 0\n",
+        common::cinch_corpus::source("ownership", "copy_out_coheres_with_multiplicity_2"),
         &["multiplicity %aff", "copyOut"],
     );
     expect_err(
         "copy-out-linear-projection",
-        "data Pair = {\n  first: Nat,\n  second: Nat,\n}\nget: Pair %1 -> Nat\nget p = copyOut p.first\nmain: Int\nmain = 0\n",
+        common::cinch_corpus::source("ownership", "copy_out_coheres_with_multiplicity_3"),
         &["multiplicity %1", "copyOut"],
     );
     expect_ok(
         "copy-out-borrowed-linear-argument",
-        "get: forall r. Ref r Nat %1 -> Nat\nget x = copyOut x\nmain: Int\nmain = if get (borrow 42) == 42 then 0 else 1\n",
+        common::cinch_corpus::source("ownership", "copy_out_coheres_with_multiplicity_4"),
         0,
     );
 }
@@ -457,9 +457,7 @@ fn annotated_linear_lambda_owns_its_parameter_inside_its_body() {
         r"((\token -> case token of { Token value -> value }) :: Token %1 -> Int) (Token 42)",
         r"((\(Token value) -> value) :: Token %1 -> Int) (Token 42)",
     ] {
-        expect_ok("linear-lambda-parameter", &format!(
-            "data Token\n  | Token: Int -> Token\nmain: Int\nmain = {expression}\n"
-        ), 42);
+        expect_ok("linear-lambda-parameter", &common::cinch_corpus::fill(&common::cinch_corpus::source("ownership", "annotated_linear_lambda_owns_its_parameter_inside_its_body"), &[("_n_expression", &(expression).to_string())]), 42);
     }
 }
 
@@ -470,8 +468,6 @@ fn linear_lambda_parameter_still_cannot_be_captured_duplicated_or_dropped() {
         r"((\token -> let first = (case token of { Token value -> value }) in case token of { Token value -> first + value }) :: Token %1 -> Int) (Token 42)",
         r"((\token -> 0) :: Token %1 -> Int) (Token 42)",
     ] {
-        expect_err("linear-lambda-parameter-misuse", &format!(
-            "data Token\n  | Token: Int -> Token\nmain: Int\nmain = {expression}\n"
-        ), &["multiplicity %1"]);
+        expect_err("linear-lambda-parameter-misuse", &common::cinch_corpus::fill(&common::cinch_corpus::source("ownership", "linear_lambda_parameter_still_cannot_be_captured_duplicated_or_dropped"), &[("_n_expression", &(expression).to_string())]), &["multiplicity %1"]);
     }
 }

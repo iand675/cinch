@@ -1,0 +1,21 @@
+export Token, Mk, keep, secret-api, Box, Boxed, Partial, Open, Witness, OtherWitness, witnessed, context-api
+data Token
+  | Mk: Token
+data HiddenToken
+  | Hide: Int -> HiddenToken
+data Box a
+  | Boxed: a -> Box a
+data Partial
+  | Open: Partial
+  | Closed: Partial
+signature Witness a
+  first-method: a -> a
+  witnessed: a -> Bool
+signature OtherWitness a
+  other-witnessed: a -> Bool
+context-api: forall a. (witness: Witness a) => a -> a
+context-api x = x
+keep: Token -> Token
+keep x = x
+secret-api: HiddenToken -> HiddenToken
+secret-api x = x

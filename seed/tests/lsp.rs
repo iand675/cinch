@@ -303,7 +303,7 @@ fn open_and_change_produce_diagnostics_with_correct_spans() {
     let d = &diags[0];
     assert_eq!(d.get("severity").and_then(|s| s.as_num()), Some(1.0), "{d:?}");
     let msg = d.get("message").and_then(|m| m.as_str()).unwrap_or("");
-    assert!(msg.contains("type mismatch"), "{msg}");
+    assert!(msg.contains(common::cinch_corpus::source("lsp", "open_and_change_produce_diagnostics_with_correct_spans")), "{msg}");
     let start = d
         .get("range")
         .and_then(|r| r.get("start"))
@@ -465,7 +465,7 @@ fn semantic_tokens_are_delta_encoded() {
 fn comments_are_reported_as_semantic_tokens() {
     let (mut client, handle) = start("file:///project");
     // One line comment and a block comment that spans two lines.
-    let src = "\n-- a note\n{- block\n   second -}\nc: Int\nc = 1\n";
+    let src = common::cinch_corpus::source("lsp", "comments_are_reported_as_semantic_tokens");
     did_open(&mut client, "file:///project/C.cinch", src);
     let resp = client.request(
         "textDocument/semanticTokens/full",
@@ -990,7 +990,7 @@ fn core_hover_shows_a_unit_a_reference_and_a_local() {
     open_core(&mut server, "file:///project/main.core", CORE_SRC);
     let (line, col) = core_at(CORE_SRC, "Main.first ::");
     let value = hover_value(&hover_at(&mut server, "file:///project/main.core", line, col));
-    assert!(value.contains("type: `Int -> Int`"), "{value}");
+    assert!(value.contains(common::cinch_corpus::source("lsp", "core_hover_shows_a_unit_a_reference_and_a_local")), "{value}");
     assert!(value.contains("stage: `checked`"), "{value}");
     assert!(value.contains("tests/core/lsp.cinch:1:1"), "{value}");
     // The `(global Main.first)` reference reports the defining unit's type.
@@ -1005,7 +1005,7 @@ fn core_hover_shows_a_unit_a_reference_and_a_local() {
         line,
         col + 8,
     ));
-    assert!(value.contains("v0: Int @owned"), "{value}");
+    assert!(value.contains(common::cinch_corpus::source("lsp", "core_hover_shows_a_unit_a_reference_and_a_local_2")), "{value}");
 }
 
 #[test]
@@ -1175,7 +1175,7 @@ fn a_cinch_document_still_gets_its_analysis_diagnostics() {
             .get("message")
             .and_then(Json::as_str)
             .unwrap_or("")
-            .contains("type mismatch"),
+            .contains(common::cinch_corpus::source("lsp", "a_cinch_document_still_gets_its_analysis_diagnostics")),
         "{:?}",
         diags[0]
     );
@@ -1197,7 +1197,7 @@ fn a_missing_span_warns_and_a_bad_header_is_a_parse_error() {
         Some("core/span-missing")
     );
     // A file the reader cannot start is a parse finding, not a verifier one.
-    let notes = open_core(&mut server, "file:///project/bad.core", "core 2\nmodule Main\n");
+    let notes = open_core(&mut server, "file:///project/bad.core", common::cinch_corpus::source("lsp", "a_missing_span_warns_and_a_bad_header_is_a_parse_error"));
     let diags = published_diagnostics(&notes[0]);
     assert_eq!(diags.len(), 1, "{diags:?}");
     assert_eq!(

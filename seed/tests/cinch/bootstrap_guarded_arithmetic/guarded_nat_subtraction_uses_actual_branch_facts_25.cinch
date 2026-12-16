@@ -1,0 +1,2 @@
+answer: Nat
+  answer = if False then (0: Nat) - 1 else 0

@@ -1,0 +1,3 @@
+
+#[trust-contract]
+foreign import ccall "cinch.prim.eqBool" my-eq: Bool -> Bool -> Bool

@@ -1,0 +1,6 @@
+export Positive, one
+type Positive = { n: Nat | n > 0 }
+one: Positive
+one = 1
+main: Int
+main = 0

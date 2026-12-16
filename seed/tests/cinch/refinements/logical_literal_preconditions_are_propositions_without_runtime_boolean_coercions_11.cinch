@@ -1,0 +1,4 @@
+never: (False) => Int
+  never = 7
+  bad: Int
+  bad = never

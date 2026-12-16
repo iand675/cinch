@@ -1,0 +1,8 @@
+data Leaf
+    | End: Leaf
+    | Item: Int -> Leaf
+  data Box
+    | Box: Leaf -> Int -> Box
+  read: Box -> Int
+  read (Box End n) = n
+  read (Box (Item value) n) = value + n

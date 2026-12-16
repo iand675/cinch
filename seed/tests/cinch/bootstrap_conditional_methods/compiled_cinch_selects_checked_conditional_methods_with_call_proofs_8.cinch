@@ -1,0 +1,2 @@
+previous: forall r. ( [IO r] Nat) -> [IO r] Nat
+  previous f = let n = f in if n == 0 then 0 else n - 1

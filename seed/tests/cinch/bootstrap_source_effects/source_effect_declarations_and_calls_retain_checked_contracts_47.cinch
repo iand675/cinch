@@ -1,0 +1,3 @@
+effect FixtureMarker
+    fixture-marker: [FixtureMarker] Unit
+  {{_n_body}}

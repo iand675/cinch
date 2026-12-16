@@ -1,0 +1,4 @@
+probe: forall (limit: Type). (x <= limit) => (x: Nat) -> Nat
+probe x = x
+main: Int
+main = 0

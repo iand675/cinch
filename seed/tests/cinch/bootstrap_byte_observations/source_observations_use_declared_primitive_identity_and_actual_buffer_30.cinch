@@ -1,0 +1,2 @@
+bad: Bytes -> { out: Nat | out > 0 }
+  bad b = let ignored = if extent b > 0 then extent b else 1 in extent b

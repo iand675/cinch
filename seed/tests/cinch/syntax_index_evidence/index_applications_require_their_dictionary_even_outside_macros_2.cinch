@@ -1,0 +1,3 @@
+  data Token
+    | Token: Int -> Token
+  data Tagged

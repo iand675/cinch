@@ -1,0 +1,2 @@
+bad: (n: I64) -> { out: I64 | out > 0 }
+  bad n = n

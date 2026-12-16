@@ -1,0 +1,2 @@
+bad: (n: Nat) -> { n: Nat | NonZero n }
+  bad n = 0

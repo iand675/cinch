@@ -1674,7 +1674,7 @@ mod tests {
 
     #[test]
     fn assignment_attribute_requires_an_unquoted_closing_bracket() {
-        for src in [r#"#[tag="foo]"#, r#"#[tag="foo]""#, "#[timeout=100"] {
+        for src in [crate::cinch_corpus::source("src_lexer", "assignment_attribute_requires_an_unquoted_closing_bracket"), r#"#[tag="foo]""#, "#[timeout=100"] {
             let error = lex(src).unwrap_err();
             assert!(error.to_string().contains("unterminated attribute"), "{error}");
         }
@@ -1895,7 +1895,7 @@ mod tests {
     #[test]
     fn reserved_punctuation_longest_first() {
         assert_eq!(
-            kinds("a :: b -> c <- d <-? e => f"),
+            kinds(crate::cinch_corpus::source("src_lexer", "reserved_punctuation_longest_first")),
             vec![
                 Tok::VarId("a".into()),
                 Tok::Op("::".into()),
@@ -2014,7 +2014,7 @@ mod tests {
     #[test]
     fn tight_colon_versus_cons_operator() {
         assert_eq!(
-            kinds("x: Int (:): a x : xs (:) 0: U128"),
+            kinds(crate::cinch_corpus::source("src_lexer", "tight_colon_versus_cons_operator")),
             vec![
                 Tok::VarId("x".into()),
                 Tok::Colon,

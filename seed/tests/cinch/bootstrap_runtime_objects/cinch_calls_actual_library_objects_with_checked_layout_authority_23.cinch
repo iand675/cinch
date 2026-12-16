@@ -1,0 +1,3 @@
+import Library (make-symbol, symbol-name, same-symbol)
+main: Int
+main = if same-symbol (make-symbol "alpha") (make-symbol "alpha") && not (same-symbol (make-symbol "beta") (make-symbol "alpha")) && symbol-name (make-symbol "beta") == "beta" then 201 else 1

@@ -1,0 +1,1 @@
+type Bad (i: Nat) = (k: Nat) -> refined (k < i) Nat

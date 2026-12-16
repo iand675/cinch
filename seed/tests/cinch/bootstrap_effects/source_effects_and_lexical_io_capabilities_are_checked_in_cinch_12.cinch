@@ -1,0 +1,2 @@
+bad: forall r. Io r -> Bytes -> [IO r] Unit
+  bad cap bytes = let ignored = with (io = cap) in () in ioWrite bytes

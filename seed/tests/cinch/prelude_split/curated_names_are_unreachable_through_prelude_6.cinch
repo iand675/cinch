@@ -1,0 +1,2 @@
+  probe: Nat
+  probe = hash (5: Nat)

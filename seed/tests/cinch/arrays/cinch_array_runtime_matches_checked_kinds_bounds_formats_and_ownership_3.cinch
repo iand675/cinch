@@ -1,0 +1,2 @@
+  main: Int
+  main = case arrayget (arrayfromlist (Cons 18446744073709551616 (Cons 42 Nil))) 1 of Some x -> x; None -> 1

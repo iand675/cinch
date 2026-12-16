@@ -198,7 +198,7 @@ fn qualified_ordinary_mvar_handlers_keep_their_defining_owner() {
         ),
         (
             "hidden-effect",
-            source.replace("export MVar, left-signal", "export left-signal"),
+            source.replace(common::cinch_corpus::source("effect_identity", "qualified_ordinary_mvar_handlers_keep_their_defining_owner_2"), common::cinch_corpus::source("effect_identity", "qualified_ordinary_mvar_handlers_keep_their_defining_owner_3")),
             false,
         ),
     ] {

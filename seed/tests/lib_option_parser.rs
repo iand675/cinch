@@ -68,11 +68,11 @@ fn project_dir(name: &str) -> PathBuf {
 /// helpers and the eight checks), then a `main` summing them.
 fn main_module(extra_imports: &str, body: &str) -> String {
     let mut src =
-        String::from("\nimport data/string\nimport text/option-parser\n");
+        String::from(common::cinch_corpus::source("lib_option_parser", "main_module"));
     src.push_str(extra_imports);
     src.push_str(body);
     src.push('\n');
-    src.push_str("  main: Int\n");
+    src.push_str(common::cinch_corpus::source("lib_option_parser", "main_module_2"));
     src.push_str("  main = check1 + check2 + check3 + check4 + check5 + check6 + check7 + check8\n");
     src
 }
@@ -160,7 +160,7 @@ fn help_table_and_text_args_interoperation() {
     let extra = common::cinch_corpus::source("lib_option_parser", "help_table_and_text_args_interoperation");
     let checks = common::cinch_corpus::source("lib_option_parser", "help_table_and_text_args_interoperation_2");
     let src = main_module(
-        "\n  import text/args (ArgSpec, FlagSpec, ValueSpec, Args, OptVal, parse-args, args-options, args-values)\n",
+        common::cinch_corpus::source("lib_option_parser", "help_table_and_text_args_interoperation_3"),
         &body(extra, checks),
     );
     let code = run_main("interop", &src, true);

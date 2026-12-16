@@ -89,9 +89,7 @@ fn cancellable_network_calls_require_the_cancel_effect() {
         "net-read-until (Socket 0) 1 0",
         "net-write-until (Socket 0) (string-to-bytes \"x\") 0",
     ] {
-        let source = format!(
-            "import data/string\nimport effect/net\nmain: [IO r] Int\nmain = case {call} of\n  _ -> 0\n"
-        );
+        let source = common::cinch_corpus::fill(&common::cinch_corpus::source("net_deadline", "cancellable_network_calls_require_the_cancel_effect"), &[("_n_call", &(call).to_string())]);
         let error = common::source_frontend::check_project_source(&source)
             .expect_err("cancellable network call must not typecheck as IO-only");
         assert!(error.contains("Cancel"), "{call}: {error}");
@@ -109,9 +107,7 @@ fn bounded_network_calls_refuse_freestanding_wasm() {
         "net-read-deadline (Socket 0) 1 0",
         "net-write-deadline (Socket 0) (string-to-bytes \"x\") 0",
     ] {
-        let source = format!(
-            "import data/string\nimport effect/net\nmain: [IO r, Cancel r] Int\nmain = case {call} of\n  Ok _ -> 1\n  Err _ -> 0\n"
-        );
+        let source = common::cinch_corpus::fill(&common::cinch_corpus::source("net_deadline", "bounded_network_calls_refuse_freestanding_wasm"), &[("_n_call", &(call).to_string())]);
         let error = common::source_frontend::emit_project_source_ir_profile(&source, &profile)
             .expect_err("bounded TCP must not link absent freestanding runtime symbols");
         assert!(error.contains("bounded TCP requires a native target"), "{call}: {error}");
@@ -129,9 +125,7 @@ fn raw_network_intrinsics_cannot_run_during_staging() {
         ("netReadUntil", "I64 -> Nat -> I64 -> I64 -> Result I64 Bytes", "raw 0 1 0 1"),
         ("netWriteUntil", "I64 -> Bytes -> I64 -> I64 -> Result I64 Nat", "raw 0 (bytes-new 0) 0 1"),
     ] {
-        let source = format!(
-            "import data/bytes\nforeign import ccall \"cinch.runtime.{symbol}\" raw: {signature}\nstage result: Int\nstage result = case {call} of\n  _ -> 0\ngenerate do\n  emit (quoteDecls where {{ answer: Int; answer = $(quoteInt result) }})\n"
-        );
+        let source = common::cinch_corpus::fill(&common::cinch_corpus::source("net_deadline", "raw_network_intrinsics_cannot_run_during_staging"), &[("_n_symbol", &(symbol).to_string()), ("_n_signature", &(signature).to_string()), ("_n_call", &(call).to_string())]);
         let error = common::source_frontend::check_project_source(&source)
             .expect_err("raw network operation must never execute during staging");
         assert!(error.contains("compile time") && error.contains(symbol), "{symbol}: {error}");

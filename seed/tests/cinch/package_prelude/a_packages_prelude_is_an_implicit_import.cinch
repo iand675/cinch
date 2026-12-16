@@ -1,0 +1,7 @@
+import prelude
+export module prelude
+
+export helper
+
+helper: Int -> Int
+helper n = n + 1

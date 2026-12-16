@@ -120,7 +120,7 @@ fn worked_example_compiles_and_runs() {
     // The same program with an entry point exercising every definition.
     let src = worked_example_src().replace(
         "",
-        "\nmain: Int\nmain =\n  if classify 0 == 0 then\n    if fastPath True True == 1 then\n      if fastPath True False == 2 then\n        if fastPath False True == 0 then\n          if saturating 0 == 0 then\n            if saturating 5 == 5 then 0 else 6\n          else 5\n        else 4\n      else 3\n    else 2\n  else 1",
+        common::cinch_corpus::source("attributes", "worked_example_compiles_and_runs"),
     );
     expect_ok("worked-example", &src, 0);
     // Every hint and weight of the example reaches the emitted LLVM.
@@ -703,8 +703,8 @@ fn repr_unboxed_round_trip() {
 
 #[test]
 fn repr_unboxed_requires_one_runtime_field() {
-    expect_err("sum", "#[repr(unboxed)]\ndata T\n  | A: Int -> T\n  | B: T\n", "exactly one represented field");
-    expect_err("product", "#[repr(unboxed)]\ndata T\n  | Pair: Int -> Int -> T\n", "exactly one represented field");
+    expect_err("sum", common::cinch_corpus::source("attributes", "repr_unboxed_requires_one_runtime_field"), "exactly one represented field");
+    expect_err("product", common::cinch_corpus::source("attributes", "repr_unboxed_requires_one_runtime_field_2"), "exactly one represented field");
 }
 
 #[test]

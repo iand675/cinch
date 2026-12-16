@@ -53,8 +53,8 @@ fn consumer(checks: &[String], width: usize) -> String {
         .any(|check| check.starts_with("endpoint-case "))
     {
         source = source.replace(
-            "  import data/string\n",
-            "  import data/string\n  import text/hex\n",
+            common::cinch_corpus::source("lib_byte_view", "consumer"),
+            common::cinch_corpus::source("lib_byte_view", "consumer_2"),
         );
         source.push_str(include_str!(
             "fixtures/byte-view-endpoint-consumer.cinchpart"
@@ -62,15 +62,14 @@ fn consumer(checks: &[String], width: usize) -> String {
     }
     let mut names = Vec::new();
     for (i, batch) in checks.chunks(width).enumerate() {
-        source.push_str(&format!("\n  -- | Observe independent byte-view fixture group {i}.\n  checks{i}: Unit -> Bool\n  checks{i} unit = all [\n{}\n    ]\n",
-            batch.iter().map(|check| format!("    ({check})")).collect::<Vec<_>>().join(",\n")));
+        source.push_str(&common::cinch_corpus::fill(&common::cinch_corpus::source("lib_byte_view", "consumer_3"), &[("_n_i", &(i).to_string()), ("_p0", &(batch.iter().map(|check| format!("    ({check})")).collect::<Vec<_>>().join(",\n")).to_string())]));
         names.push(format!("checks{i} ()"));
     }
     let mut dispatch = "False".to_owned();
     for (i, name) in names.iter().enumerate().rev() {
         dispatch = format!("if batch == \"{i}\" then {name} else {dispatch}");
     }
-    source.push_str(&format!("\n  -- | Select a bounded independent ownership group.\n  selected: String -> Bool\n  selected batch = {dispatch}\n  -- | Observe complete public byte queries.\n  main: [IO r] Int\n  main = case process-args () of\n    Ok (Cons batch Nil) -> if selected batch then 0 else 1\n    other -> 2\n"));
+    source.push_str(&common::cinch_corpus::fill(&common::cinch_corpus::source("lib_byte_view", "consumer_4"), &[("_n_dispatch", &(dispatch).to_string())]));
     source
 }
 

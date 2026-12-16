@@ -1,0 +1,6 @@
+effect A
+    a: [A] Unit
+  effect B
+    b: [B] Unit
+  call: [A, B] Unit
+  call = let ignored = a in b

@@ -1,0 +1,2 @@
+bad: Bool -> Int
+  bad flag = (\True -> 0) flag

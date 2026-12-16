@@ -1,0 +1,2 @@
+#[diverges]
+use: (f: Nat -> Nat)

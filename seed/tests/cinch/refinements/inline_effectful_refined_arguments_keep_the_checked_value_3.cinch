@@ -1,0 +1,3 @@
+  slice provider b u = accept-end b (provider b u)
+  main: Int
+  main = 0

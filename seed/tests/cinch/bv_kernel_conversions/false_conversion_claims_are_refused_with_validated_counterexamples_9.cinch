@@ -1,0 +1,9 @@
+import data/machine
+
+{{_n_definition}}
+
+proof claim: {{_n_claim}}
+claim x = by bv_decide
+
+main: Int
+main = 0

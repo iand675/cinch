@@ -10,14 +10,14 @@ fn source_family_homes_precede_embedded_consumers_with_checked_hashes() {
             &[("data/core.cinch", include_str!("../prelude/data/core.cinch"))],
             "Data.Core",
             "Data.Nat",
-            "import data/core\nmain: Int\nmain = case Some (42: Int) of Some value -> value; None -> 1\n",
+            common::cinch_corpus::source("interface_prelude_overrides", "source_family_homes_precede_embedded_consumers_with_checked_hashes"),
         ),
         (
             "ordering",
             &[("data/ordering.cinch", include_str!("../prelude/data/ordering.cinch"))],
             "Data.Ordering",
             "Relation.Ord",
-            "import data/ordering\nmain: Int\nmain = case LT of LT -> 42; _ -> 1\n",
+            common::cinch_corpus::source("interface_prelude_overrides", "source_family_homes_precede_embedded_consumers_with_checked_hashes_2"),
         ),
         (
             "category",
@@ -27,7 +27,7 @@ fn source_family_homes_precede_embedded_consumers_with_checked_hashes() {
             ],
             "Category.Applicative",
             "Category.Traversable",
-            "import category/functor\nimport category/applicative\nmain: Int\nmain = 0\n",
+            common::cinch_corpus::source("interface_prelude_overrides", "source_family_homes_precede_embedded_consumers_with_checked_hashes_3"),
         ),
         (
             "algebra",
@@ -37,7 +37,7 @@ fn source_family_homes_precede_embedded_consumers_with_checked_hashes() {
             ],
             "Algebra.Monoid",
             "Category.Foldable",
-            "import algebra/semigroup\nimport algebra/monoid\nmain: Int\nmain = 0\n",
+            common::cinch_corpus::source("interface_prelude_overrides", "source_family_homes_precede_embedded_consumers_with_checked_hashes_4"),
         ),
     ];
     for &(tag, sources, provider, consumer, main) in cases {

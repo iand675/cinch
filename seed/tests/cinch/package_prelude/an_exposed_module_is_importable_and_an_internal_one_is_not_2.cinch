@@ -1,0 +1,4 @@
+import Internal
+
+main: Int
+main = secret - 8

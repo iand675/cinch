@@ -80,7 +80,7 @@ fn unhandled_operation_is_rejected_at_check_time() {
     expect_err(
         "unhidden-effect",
         common::cinch_corpus::source("effects", "unhandled_operation_is_rejected_at_check_time_2"),
-        "effect rows do not match",
+        common::cinch_corpus::source("effects", "unhandled_operation_is_rejected_at_check_time_5"),
     );
     // Tail-resumptive handlers dispatch across calls via evidence passing.
     expect_ok(
@@ -107,7 +107,7 @@ fn handler_effect_typing_shows_introduced_effects() {
     expect_err(
         "effectful-clause",
         common::cinch_corpus::source("effects", "handler_effect_typing_shows_introduced_effects"),
-        "effect rows do not match",
+        common::cinch_corpus::source("effects", "handler_effect_typing_shows_introduced_effects_3"),
     );
     // The clause's effect reaches the entry point too when nothing hides it.
     expect_err(
@@ -203,7 +203,7 @@ fn explicit_capability_supplies_apply_at_the_call() {
     expect_err(
         "explicit-supply-wrong-type",
         common::cinch_corpus::source("effects", "explicit_capability_supplies_apply_at_the_call_3"),
-        "type mismatch",
+        common::cinch_corpus::source("effects", "explicit_capability_supplies_apply_at_the_call_4"),
     );
 }
 
@@ -351,7 +351,7 @@ fn do_keeps_effect_honesty() {
     expect_err(
         "do-effect-row",
         common::cinch_corpus::source("effects", "do_keeps_effect_honesty_2"),
-        "effect rows do not match",
+        common::cinch_corpus::source("effects", "do_keeps_effect_honesty_5"),
     );
     // An honest row is accepted end to end through `do` under a handler
     // that dispatches the operation from the handled computation itself.
@@ -377,7 +377,7 @@ fn duplicate_handler_operation_clauses_are_rejected() {
         "handle poke with Poke\n  return x -> x\n  poke resume k -> k 1\n  poke resume k -> ()",
         "let { h = handler Poke\n    return x -> x\n    poke resume k -> k 1\n    poke resume k -> () } in handle poke with h",
     ] {
-        let source = format!("effect Poke\n  poke: [Poke] Int\nmain: Int\nmain = {handled}\n");
+        let source = common::cinch_corpus::fill(&common::cinch_corpus::source("effects", "duplicate_handler_operation_clauses_are_rejected"), &[("_n_handled", &(handled).to_string())]);
         expect_err("duplicate operation clause", &source, "duplicate handler clause for operation poke");
     }
 }
@@ -387,7 +387,7 @@ fn handler_operation_type_parameters_are_universal_and_scoped() {
     expect_err(
         "handler cannot specialize polymorphic result",
         common::cinch_corpus::source("effects", "handler_operation_type_parameters_are_universal_and_scoped"),
-        "type mismatch",
+        common::cinch_corpus::source("effects", "handler_operation_type_parameters_are_universal_and_scoped_4"),
     );
     expect_err(
         "handler-local type cannot escape through the answer",
@@ -409,7 +409,7 @@ fn row_parameter_annotations_and_names_preserve_their_kind() {
         "forall (e:Row). ( [..e] Unit) -> [..e] Unit",
         "forall (unused:Row). Unit -> Unit",
     ] {
-        let source = format!("callback: {scheme}\ncallback f = f\nmain: Int\nmain = 0\n");
+        let source = common::cinch_corpus::fill(&common::cinch_corpus::source("effects", "row_parameter_annotations_and_names_preserve_their_kind"), &[("_n_scheme", &(scheme).to_string())]);
         check_sources(&source, "row-kind.cinch").unwrap_or_else(|e| panic!("{scheme}: {e}"));
     }
     for scheme in [
@@ -420,7 +420,7 @@ fn row_parameter_annotations_and_names_preserve_their_kind() {
         "forall (e:Row). e -> e",
         "forall e. Runtime e -> ( [..e] Unit) -> [..e] Unit",
     ] {
-        let source = format!("callback: {scheme}\ncallback = callback\nmain: Int\nmain = 0\n");
+        let source = common::cinch_corpus::fill(&common::cinch_corpus::source("effects", "row_parameter_annotations_and_names_preserve_their_kind_2"), &[("_n_scheme", &(scheme).to_string())]);
         let error=check_sources(&source,"row-kind.cinch").expect_err(scheme).to_string();
         let expected = "incompatible kind or non-row use";
         assert!(error.contains(expected), "{scheme}: {error}");
@@ -436,5 +436,5 @@ fn operation_values_are_pure_and_preserve_handler_boundaries() {
     expect_ok("first class call dispatches under tail-resumptive evidence handler", common::cinch_corpus::source("effects", "operation_values_are_pure_and_preserve_handler_boundaries_3"), 43);
     expect_ok("operation alias call dispatches under tail-resumptive evidence handler", common::cinch_corpus::source("effects", "operation_values_are_pure_and_preserve_handler_boundaries_4"), 43);
     expect_ok("first class call under non-tail handler dispatches via evidence passing", common::cinch_corpus::source("effects", "operation_values_are_pure_and_preserve_handler_boundaries_5"), 44);
-    expect_err("operation value cannot erase effect", common::cinch_corpus::source("effects", "operation_values_are_pure_and_preserve_handler_boundaries_6"), "effect rows do not match");
+    expect_err("operation value cannot erase effect", common::cinch_corpus::source("effects", "operation_values_are_pure_and_preserve_handler_boundaries_6"), common::cinch_corpus::source("effects", "operation_values_are_pure_and_preserve_handler_boundaries_7"));
 }

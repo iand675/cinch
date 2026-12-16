@@ -1,0 +1,3 @@
+signature Foo {a}
+  (b: a)
+  op: b -> b

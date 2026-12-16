@@ -1,0 +1,5 @@
+{{_n_defs}}
+  probe: forall r. Mut r Nat -> Nat
+  probe m = case copyOut m of
+    0 -> 0
+    _ -> let u = refSet m 0 in nat-div 10 (copyOut m)

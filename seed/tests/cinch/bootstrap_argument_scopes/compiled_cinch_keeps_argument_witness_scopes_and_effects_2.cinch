@@ -1,0 +1,4 @@
+need: InRange 0 9223372036854775807 Nat -> Nat
+  need n = n
+  probe: Bytes -> Nat
+  probe bytes = let count = bytes-len bytes in need (count + 1)

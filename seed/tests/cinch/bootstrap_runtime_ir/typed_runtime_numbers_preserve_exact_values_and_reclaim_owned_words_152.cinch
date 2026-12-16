@@ -1,0 +1,7 @@
+keep: Int -> Int
+keep value = value
+mixed: Int -> Int
+mixed = keep
+mixed value = value
+main: Int
+main = 0

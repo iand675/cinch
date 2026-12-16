@@ -1,0 +1,4 @@
+under: (limit: Nat) -> { out: Nat | limit >= out }
+  under limit = 0
+  use: { r: Nat | r <= 4 }
+  use = under 4

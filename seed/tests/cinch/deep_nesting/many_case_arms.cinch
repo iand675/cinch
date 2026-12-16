@@ -1,0 +1,6 @@
+main: Int
+main = pick 998
+
+pick: Int -> Int
+pick x = case x of
+{{_n_body}}  _ -> 9

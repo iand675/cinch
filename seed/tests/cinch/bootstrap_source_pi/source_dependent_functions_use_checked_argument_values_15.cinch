@@ -1,0 +1,2 @@
+  data Flag (b: Bool)
+    | Flagged: Flag b

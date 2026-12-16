@@ -1,0 +1,4 @@
+difference: (n >= m) => (n: Nat) -> (m: Nat) -> Nat
+  difference n m = n - m
+  bad: Bool -> Nat -> Nat -> Nat
+  bad flag n m = if flag && n >= m then difference m n else 0

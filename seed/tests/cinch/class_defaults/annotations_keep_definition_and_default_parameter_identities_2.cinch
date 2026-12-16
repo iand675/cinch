@@ -1,0 +1,5 @@
+import defaults
+instance IdentityInt: Identity Int
+  seed x = x
+main: Int
+main = identity 42

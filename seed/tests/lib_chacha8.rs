@@ -24,7 +24,7 @@ fn chacha8_matches_reference() {
         ("data/bytes/build.cinch", include_str!("../prelude/data/bytes/build.cinch")),
         ("data/bytes/word.cinch", include_str!("../prelude/data/bytes/word.cinch")),
         ("text/hex.cinch", include_str!("../prelude/text/hex.cinch")),
-        ("Main.cinch", &format!("{HELPERS}\n  -- | Every row.\n  main: Int\n  main = first [{}] 0\n", rows.join(",\n    "), HELPERS = helpers_src())),
+        ("Main.cinch", &common::cinch_corpus::fill(&common::cinch_corpus::source("lib_chacha8", "chacha8_matches_reference"), &[("_n_HELPERS", &(helpers_src()).to_string()), ("_p0", &(rows.join(",\n    ")).to_string())])),
     ]);
     assert_eq!(common::run(&dir, "Main.cinch"), 200, "the exit status is the first failing row; 200 means all passed");
     common::cleanup(&dir);
@@ -56,7 +56,7 @@ fn chacha8_kernels_compile_for_arm_wasm_and_big_endian_targets() {
         ] {
             std::fs::write(project.join(format!("{name}.cinch")), text).unwrap();
         }
-        std::fs::write(project.join("Main.cinch"), "import data/chacha8\n-- | Reach the kernels.\nmain: Int\nmain = case chacha8-new (bytes-new 32) of\n  Ok g -> (case chacha8-read g 300 of (b, h) -> (if bytes-len b == 300 then 0 else 2))\n  Err e -> 1\n").unwrap();
+        std::fs::write(project.join("Main.cinch"), common::cinch_corpus::source("lib_chacha8", "chacha8_kernels_compile_for_arm_wasm_and_big_endian_targets")).unwrap();
         let ir_path = project.join("program.ll");
         let entry = project.join("Main.cinch");
         let ir = std::thread::Builder::new()

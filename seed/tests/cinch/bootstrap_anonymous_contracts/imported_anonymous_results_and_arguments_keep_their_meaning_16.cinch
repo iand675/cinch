@@ -1,0 +1,2 @@
+bad: { r: Nat | r > 10 }
+  bad = unrefine pos

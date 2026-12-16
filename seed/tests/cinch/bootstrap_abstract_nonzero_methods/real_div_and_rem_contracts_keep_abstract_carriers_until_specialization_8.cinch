@@ -1,0 +1,6 @@
+#[diverges]
+keep: Nat -> Nat
+  keep x = x
+  #[diverges]
+  use: Nat
+  use unit = keep 7

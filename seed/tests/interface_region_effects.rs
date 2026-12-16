@@ -7,7 +7,7 @@ fn resolved_contracts_keep_region_binders_and_closed_kernel_effects() {
     let dir = common::project("region_contracts", &[
         ("data/mutable/var.cinch", include_str!("../prelude/data/mutable/var.cinch")),
         ("A.cinch", common::cinch_corpus::source("interface_region_effects", "resolved_contracts_keep_region_binders_and_closed_kernel_effects")),
-        ("Main.cinch", "import A\nmain: Int\nmain = 0\n"),
+        ("Main.cinch", common::cinch_corpus::source("interface_region_effects", "resolved_contracts_keep_region_binders_and_closed_kernel_effects_2")),
     ]);
     common::check(&dir, "Main.cinch").expect("emit region/effect contracts");
     let a = common::project_interface(&dir, "Main.cinch", "A");
@@ -81,7 +81,7 @@ fn scope_and_task_contracts_preserve_kernel_and_source_type_owners() {
 fn owned_mutation_spelling_is_not_exported_as_a_kernel_effect() {
     let dir = common::project("owned_mutation_contract", &[
         ("A.cinch", common::cinch_corpus::source("interface_region_effects", "owned_mutation_spelling_is_not_exported_as_a_kernel_effect")),
-        ("Main.cinch", "-- | Check a declaration-owned effect without executing it.\nimport A\n-- | The consumer keeps the checked import reachable.\nmain: Int\nmain = 0\n"),
+        ("Main.cinch", common::cinch_corpus::source("interface_region_effects", "owned_mutation_spelling_is_not_exported_as_a_kernel_effect_2")),
     ]);
     let interfaces = common::check_interfaces(&dir, "Main.cinch").expect("owned effect source is valid");
     let interface = interfaces.iter().find(|i| i.module == "A").unwrap();
@@ -94,7 +94,7 @@ fn owned_mutation_spelling_is_not_exported_as_a_kernel_effect() {
 fn a_one_shot_callback_keeps_its_nominal_and_region_contract() {
     let dir = common::project("clock_callback_contract", &[
         ("ClockWitness.cinch", common::cinch_corpus::source("interface_region_effects", "a_one_shot_callback_keeps_its_nominal_and_region_contract")),
-        ("Main.cinch", "import ClockWitness\nmain: Int\nmain = 0\n"),
+        ("Main.cinch", common::cinch_corpus::source("interface_region_effects", "a_one_shot_callback_keeps_its_nominal_and_region_contract_2")),
     ]);
     common::check(&dir, "Main.cinch").expect("emit callback contract");
     let text = common::project_interface(&dir, "Main.cinch", "ClockWitness").to_json();

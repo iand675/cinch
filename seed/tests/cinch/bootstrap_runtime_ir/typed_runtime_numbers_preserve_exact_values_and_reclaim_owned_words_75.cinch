@@ -1,0 +1,4 @@
+  previous: Nat -> Nat
+  previous n = if n == 0 then 0 else n - 1
+  main: Int
+  main = if previous 340282366920938463463374607431768211456 == 340282366920938463463374607431768211455 then 59 else 1

@@ -34,7 +34,7 @@ fn helpers_src() -> &'static str {
 /// shared helpers and the program body.
 fn main_module(body: &str) -> String {
     let mut src = String::from(
-        "\nimport algebra/semigroup\nimport algebra/monoid\n\n",
+        common::cinch_corpus::source("lib_algebra", "main_module"),
     );
     src.push_str(helpers_src());
     src.push('\n');
@@ -338,8 +338,8 @@ fn source_signature_uses_the_object_instance_and_the_current_source_body() {
 
 #[test]
 fn changed_source_signature_cannot_use_the_old_list_dictionary() {
-    let signature = "signature Semigroup a\n  pick: a -> Bool\n";
-    let main = "import algebra/semigroup\nmain: Int\nmain = if pick (Cons (3: Nat) Nil) then 0 else 1\n";
+    let signature = common::cinch_corpus::source("lib_algebra", "changed_source_signature_cannot_use_the_old_list_dictionary");
+    let main = common::cinch_corpus::source("lib_algebra", "changed_source_signature_cannot_use_the_old_list_dictionary_2");
     let dir = common::project("algebra-incompatible-signature", &[("Semigroup.cinch", signature), ("Main.cinch", main)]);
     let result = common::drive(Mode::Build, &dir, "Main.cinch", Some(dir.join("client")));
     assert!(result.is_err(), "accepted an incompatible dictionary: {result:?}");

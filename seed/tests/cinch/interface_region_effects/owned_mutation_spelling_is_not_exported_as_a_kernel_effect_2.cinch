@@ -1,0 +1,5 @@
+-- | Check a declaration-owned effect without executing it.
+import A
+-- | The consumer keeps the checked import reachable.
+main: Int
+main = 0

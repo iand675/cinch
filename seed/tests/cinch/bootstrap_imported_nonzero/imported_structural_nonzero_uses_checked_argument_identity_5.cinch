@@ -1,0 +1,2 @@
+safe: I64 -> I64
+  safe n = if n /= 0 then require-scalar n else 0

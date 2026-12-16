@@ -1,0 +1,2 @@
+probe: [MVar] Unit
+  probe = signal

@@ -23,9 +23,9 @@ fn manifest(source: &std::path::Path, target: &std::path::Path) {
 #[test]
 fn private_refinements_keep_checked_bounds_without_exporting_names() {
     let source = common::project("refinement_closure_producer", &[
-        ("A.cinch", "export bounded, widen, positive\ntype Window (lo: Int) (hi: Int) a = { x: a | lo <= x && x <= hi }\ntype Positive = { n: Nat | n > 0 }\nbounded: Window 0 10 Nat\nbounded = 1\nwiden: Window 2 8 Nat -> Window 0 10 Nat\nwiden n = n\npositive: Positive\npositive = 1\n"),
-        ("Facade.cinch", "import A (bounded as one, widen as wide, positive as pos)\nexport one, wide, pos\n"),
-        ("Main.cinch", "import Facade\nmain: Int\nmain = 0\n"),
+        ("A.cinch", common::cinch_corpus::source("bootstrap_refinement_closure", "private_refinements_keep_checked_bounds_without_exporting_names")),
+        ("Facade.cinch", common::cinch_corpus::source("bootstrap_refinement_closure", "private_refinements_keep_checked_bounds_without_exporting_names_5")),
+        ("Main.cinch", common::cinch_corpus::source("bootstrap_refinement_closure", "private_refinements_keep_checked_bounds_without_exporting_names_2")),
     ]);
     common::check_library_fixture_native(&source, "Main.cinch").expect("produce native private contracts");
     let dir = common::project("refinement_closure_consumer", &[
@@ -40,15 +40,15 @@ fn private_refinements_keep_checked_bounds_without_exporting_names() {
     let exe = common::build_executable(&dir, "Main.cinch", "private-refinements").expect("compile the actual Cinch consumer");
     manifest(&source, &dir);
     for (name, body, status, diagnostic) in [
-        ("private bounded result projects", "probe: Nat\n  probe = one", 0, ""),
-        ("private positive result projects", "probe: Nat\n  probe = pos", 0, ""),
-        ("private bounds checked at call", "probe: Nat\n  probe = wide 5", 0, ""),
-        ("private lower bound rejects argument", "bad: Nat\n  bad = wide 0", 4, "refinement predicate is not established"),
-        ("private upper bound rejects argument", "bad: Nat\n  bad = wide 9", 4, "refinement predicate is not established"),
-        ("private name stays hidden", "bad: Window 0 10 Nat\n  bad = 1", 4, "unknown type constructor"),
-        ("private result cannot establish stronger bound", "bad: { n: Nat | n > 10 }\n  bad = one", 4, "does not flow to the target"),
+        ("private bounded result projects", common::cinch_corpus::source("bootstrap_refinement_closure", "private_refinements_keep_checked_bounds_without_exporting_names_6"), 0, ""),
+        ("private positive result projects", common::cinch_corpus::source("bootstrap_refinement_closure", "private_refinements_keep_checked_bounds_without_exporting_names_7"), 0, ""),
+        ("private bounds checked at call", common::cinch_corpus::source("bootstrap_refinement_closure", "private_refinements_keep_checked_bounds_without_exporting_names_8"), 0, ""),
+        ("private lower bound rejects argument", common::cinch_corpus::source("bootstrap_refinement_closure", "private_refinements_keep_checked_bounds_without_exporting_names_9"), 4, "refinement predicate is not established"),
+        ("private upper bound rejects argument", common::cinch_corpus::source("bootstrap_refinement_closure", "private_refinements_keep_checked_bounds_without_exporting_names_10"), 4, "refinement predicate is not established"),
+        ("private name stays hidden", common::cinch_corpus::source("bootstrap_refinement_closure", "private_refinements_keep_checked_bounds_without_exporting_names_11"), 4, "unknown type constructor"),
+        ("private result cannot establish stronger bound", common::cinch_corpus::source("bootstrap_refinement_closure", "private_refinements_keep_checked_bounds_without_exporting_names_12"), 4, "does not flow to the target"),
     ] {
-        std::fs::write(dir.join("source.cinch"), format!("import Facade (one, wide, pos)\n{body}\nmain: Int\nmain = 0\n")).unwrap();
+        std::fs::write(dir.join("source.cinch"), common::cinch_corpus::fill(&common::cinch_corpus::source("bootstrap_refinement_closure", "private_refinements_keep_checked_bounds_without_exporting_names_3"), &[("_n_body", &(body).to_string())])).unwrap();
         let output = std::process::Command::new(&exe).current_dir(&dir).output().unwrap();
         let report = common::read_output(&dir, "refinement-report.txt");
         assert_eq!(output.status.code(), Some(status), "{name}: {report}\n{}", String::from_utf8_lossy(&output.stderr));
@@ -62,7 +62,7 @@ fn private_refinements_keep_checked_bounds_without_exporting_names() {
     facade.exports.values.iter_mut().find(|v| v.name == "one").unwrap().resolved.as_mut().unwrap().nominals[0].refinement.as_mut().unwrap().predicate = "lo < x && x < hi".into();
     std::fs::write(&path, facade.to_json()).unwrap();
     manifest(&source, &dir);
-    std::fs::write(dir.join("source.cinch"), "import Facade (one)\nprobe: Nat\nprobe = one\nmain: Int\nmain = 0\n").unwrap();
+    std::fs::write(dir.join("source.cinch"), common::cinch_corpus::source("bootstrap_refinement_closure", "private_refinements_keep_checked_bounds_without_exporting_names_4")).unwrap();
     let output = std::process::Command::new(&exe).current_dir(&dir).output().unwrap();
     let report = common::read_output(&dir, "refinement-report.txt");
     assert_eq!(output.status.code(), Some(89), "contradictory defining payload must be refused by the interface loader: {report}");

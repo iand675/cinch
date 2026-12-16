@@ -1,0 +1,2 @@
+forward: (n: Nat) -> At n
+  forward renamed = let first = renamed in let second = first in make second

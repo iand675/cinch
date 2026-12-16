@@ -1,0 +1,2 @@
+bad: Bytes -> Nat
+  bad b = at b 0

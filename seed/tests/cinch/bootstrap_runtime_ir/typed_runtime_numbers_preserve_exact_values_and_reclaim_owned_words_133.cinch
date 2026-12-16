@@ -1,0 +1,4 @@
+  identity: forall r a. Io r -> a -> a
+  identity token x = x
+  main: Int
+  main = if identity (newIO ()) 18446744073709551616 == 18446744073709551616 then 157 else 1

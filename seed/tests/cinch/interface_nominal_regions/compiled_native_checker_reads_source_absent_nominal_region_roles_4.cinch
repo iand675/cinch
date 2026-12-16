@@ -1,0 +1,2 @@
+safe: forall (s: Region) a. Mark s a -> Mark s a
+  safe value = keep-mark value

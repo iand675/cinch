@@ -1,0 +1,10 @@
+data Packet
+  | Empty: Packet
+  | Full: {{_p0}} -> Packet
+make: Int -> Packet
+make value = Full {{_p1}}
+inspect: Packet -> Int
+inspect Empty = 0
+inspect (Full {{_p2}}) = if a + b == 36893488147419103232 then 42 else 1
+main: Int
+main = inspect (make 18446744073709551616)

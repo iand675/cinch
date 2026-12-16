@@ -1,0 +1,5 @@
+
+  claim: U8 -> U32
+  claim value = if eq-u8 value value then 1 else 0
+  make: Bool -> Unit -> U32
+  make flag = \_ -> if flag then 1 else 0

@@ -1,0 +1,4 @@
+  apply: forall a. (Array a -> Nat -> Option a) -> Array a -> Nat -> Option a
+  apply read xs n = read xs n
+  main: Int
+  main = case apply arrayget (arrayreplicate 1 (42: Int)) 0 of Some n -> n; None -> 1

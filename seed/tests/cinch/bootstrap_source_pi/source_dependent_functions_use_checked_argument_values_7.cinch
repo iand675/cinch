@@ -1,0 +1,4 @@
+forget: forall (n: Nat). At n -> Int
+  forget Mark = 0
+  answer: Int
+  answer = forget (make 340282366920938463463374607431768211456)

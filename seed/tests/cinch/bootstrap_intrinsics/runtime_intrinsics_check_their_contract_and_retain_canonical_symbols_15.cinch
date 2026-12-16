@@ -1,0 +1,1 @@
+foreign import ccall "cinch.runtime.textHmacSha256" native :: Bytes -> Bytes

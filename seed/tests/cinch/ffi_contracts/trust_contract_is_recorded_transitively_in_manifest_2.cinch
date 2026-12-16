@@ -1,0 +1,6 @@
+
+export read-count
+
+#[trust-contract("POSIX read returns -1..=count")]
+#[diverges]
+foreign import ccall "fix_read_count" read-count: (count: I64) -> [Foreign Posix] { r: I64 | r <= count }

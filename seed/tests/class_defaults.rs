@@ -66,7 +66,7 @@ fn a_wide_instance_keeps_equation_order_and_can_take_a_default() {
         source.push_str(&format!("    method{index} _ = {index}\n"));
     }
     source.push_str(
-        "  main: Int\n  main = if method9 True == 1 && method9 False == 2 && method8 True == 8 then 0 else 9\n",
+        common::cinch_corpus::source("class_defaults", "a_wide_instance_keeps_equation_order_and_can_take_a_default"),
     );
     let dir = project(&[("Main.cinch", &source)]);
     assert_eq!(outcome(Mode::Run, &dir), Ok(0));
@@ -100,10 +100,10 @@ fn an_ill_typed_default_is_reported_at_its_class_with_no_instance() {
     // No instance anywhere takes the broken default: the class's own check
     // must still find it.
     let shapes = shapes_src().replace("twice x = double-of (size x)", "twice x = double-of x");
-    let main = "import Shapes\nmain: Int\nmain = 0\n";
+    let main = common::cinch_corpus::source("class_defaults", "an_ill_typed_default_is_reported_at_its_class_with_no_instance");
     let dir = project(&[("Shapes.cinch", &shapes), ("Main.cinch", main)]);
     let err = outcome(Mode::Check, &dir).expect_err("the default is ill-typed");
-    assert!(err.contains("type mismatch"), "{err}");
+    assert!(err.contains(common::cinch_corpus::source("class_defaults", "an_ill_typed_default_is_reported_at_its_class_with_no_instance_2")), "{err}");
     assert!(err.contains("Shapes.cinch"), "{err}");
 }
 
@@ -161,20 +161,20 @@ fn the_mconcat_default_works_at_a_function_carrier_and_a_refinement() {
 
 #[test]
 fn annotations_keep_definition_and_default_parameter_identities() {
-    let class = "signature Identity a\n  seed: a -> a\n  identity: a -> a\n  identity x = (x: a)\n";
-    let instance = "import defaults\ninstance IdentityInt: Identity Int\n  seed x = x\nmain: Int\nmain = identity 42\n";
+    let class = common::cinch_corpus::source("class_defaults", "annotations_keep_definition_and_default_parameter_identities");
+    let instance = common::cinch_corpus::source("class_defaults", "annotations_keep_definition_and_default_parameter_identities_2");
     for (name, source, accepted) in [
-        ("class parameter in inherited default", format!("{class}{instance}"), true),
+        (common::cinch_corpus::source("class_defaults", "annotations_keep_definition_and_default_parameter_identities_3"), format!("{class}{instance}"), true),
         ("term and type names remain separate", format!("{}{instance}", class.replace("identity x = (x :: a)", "identity a = (a :: a)")), true),
-        ("unused default still checks abstract carrier", format!("{}module Main where\n  import defaults\n  main: Int\n  main = 0\n", class.replace("identity x = (x :: a)", "identity x = (x :: Int)")), false),
+        ("unused default still checks abstract carrier", common::cinch_corpus::fill(&common::cinch_corpus::source("class_defaults", "annotations_keep_definition_and_default_parameter_identities_4"), &[("_p0", &(class.replace("identity x = (x :: a)", "identity x = (x :: Int)")).to_string())]), false),
         ("override cannot hide invalid generic default", format!("{}{}", class.replace("identity x = (x :: a)", "identity x = (True :: a)"), instance.replace("    seed x = x\n", "    seed x = x\n    identity x = x\n")), false),
-        ("method parameter in inherited default", "module defaults\n  signature Pick a\n    seed: a -> a\n    pick: forall b. b -> a -> b\n    pick x ignored = (x: b)\nmodule main\n  import defaults\n  instance PickInt: Pick Int\n    seed x = x\n  main: Int\n  main = pick 42 0\n".into(), true),
-        ("generic body annotation", "identity: forall a. a -> a\nidentity x = (x: a)\nmain: Int\nmain = identity 42\n".into(), true),
-        ("different rigid parameters do not unify", "bad: forall a b. a -> b -> a\nbad x ignored = (x: b)\nmain: Int\nmain = 0\n".into(), false),
-        ("unknown type is not inferred", "bad: forall a. a -> a\nbad x = (x: unknown)\nmain: Int\nmain = 0\n".into(), false),
-        ("type scope ends at its definition", "identity: forall a. a -> a\nidentity x = (x: a)\nbad: Int -> Int\nbad x = (x: a)\nmain: Int\nmain = 0\n".into(), false),
-        ("nested forall shadows the outer binder", "identity: forall a. a -> a\nidentity x = let inner = ((\\value -> (value: a)): forall a. a -> a) in inner x\nmain: Int\nmain = identity 42\n".into(), true),
-        ("unused class parameter cannot be concretized", "signature Bad a\n  bad: a -> a\n  bad x = (1: a)\nmain: Int\nmain = 0\n".into(), false),
+        ("method parameter in inherited default", common::cinch_corpus::source("class_defaults", "annotations_keep_definition_and_default_parameter_identities_5").into(), true),
+        ("generic body annotation", common::cinch_corpus::source("class_defaults", "annotations_keep_definition_and_default_parameter_identities_6").into(), true),
+        ("different rigid parameters do not unify", common::cinch_corpus::source("class_defaults", "annotations_keep_definition_and_default_parameter_identities_7").into(), false),
+        ("unknown type is not inferred", common::cinch_corpus::source("class_defaults", "annotations_keep_definition_and_default_parameter_identities_8").into(), false),
+        (common::cinch_corpus::source("class_defaults", "annotations_keep_definition_and_default_parameter_identities_9"), common::cinch_corpus::source("class_defaults", "annotations_keep_definition_and_default_parameter_identities_10").into(), false),
+        ("nested forall shadows the outer binder", common::cinch_corpus::source("class_defaults", "annotations_keep_definition_and_default_parameter_identities_11").into(), true),
+        ("unused class parameter cannot be concretized", common::cinch_corpus::source("class_defaults", "annotations_keep_definition_and_default_parameter_identities_12").into(), false),
     ] {
         let result = common::source_frontend::check_sources(&source, "default-annotation-scope.cinch");
         assert_eq!(result.is_ok(), accepted, "{name}: {result:?}\n{source}");

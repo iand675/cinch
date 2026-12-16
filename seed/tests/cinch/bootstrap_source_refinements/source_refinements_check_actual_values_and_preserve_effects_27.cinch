@@ -1,0 +1,4 @@
+copy: (n: Nat) -> { out: Nat | out == n }
+  copy n = n
+  use: (m: { r: Nat | r > 0 }) -> { out: Nat | out == m + 1 }
+  use m = copy (m + 1)

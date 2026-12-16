@@ -1,0 +1,2 @@
+use: forall r (p: Prop). p -> [IO r] Dec p
+  use h = Yes h

@@ -50,7 +50,7 @@ fn helpers_src() -> &'static str {
 /// The `Main` module of a check program: the explicit import of the
 /// module under test, the shared helpers, then the program body.
 fn main_module(body: &str) -> String {
-    let mut src = String::from("\nimport data/machine (wrapping-add-u64)\nimport effect/coverage\n\n");
+    let mut src = String::from(common::cinch_corpus::source("lib_coverage", "main_module"));
     src.push_str(helpers_src());
     src.push('\n');
     src.push_str(body);

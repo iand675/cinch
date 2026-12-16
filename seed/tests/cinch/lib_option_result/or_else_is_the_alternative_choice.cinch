@@ -1,0 +1,11 @@
+  check1: Int
+  check1 = if same-option (or-else (Some (1: Int)) (Some 2)) ((<|>) (Some (1: Int)) (Some 2)) then 0 else 1
+
+  check2: Int
+  check2 = if same-option (or-else (None: Option Int) (Some 2)) ((<|>) (None: Option Int) (Some 2)) then 0 else 2
+
+  check3: Int
+  check3 = if same-option (or-else (None: Option Int) (None: Option Int)) ((<|>) (None: Option Int) (None: Option Int)) then 0 else 4
+
+  main: Int
+  main = check1 + check2 + check3

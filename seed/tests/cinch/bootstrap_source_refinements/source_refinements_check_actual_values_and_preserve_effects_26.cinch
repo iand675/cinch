@@ -1,0 +1,4 @@
+keep: (n: { r: Nat | r > 0 }) -> { out: Nat | out == n }
+  keep n = n
+  use: (m: { r: Nat | r > 0 }) -> { out: Nat | out == m }
+  use m = keep m

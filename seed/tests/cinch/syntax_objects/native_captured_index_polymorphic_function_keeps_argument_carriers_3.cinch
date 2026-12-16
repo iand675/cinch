@@ -1,0 +1,3 @@
+  identity: forall a. a -> a
+  identity value = value
+  measure:

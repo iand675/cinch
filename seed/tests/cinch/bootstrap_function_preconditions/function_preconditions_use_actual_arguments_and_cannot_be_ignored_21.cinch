@@ -1,0 +1,2 @@
+use: forall r. True -> [IO r] Bool
+  use h = True

@@ -1,0 +1,4 @@
+effect State (r: Region)
+    get: [State r] Int
+  bad: forall (r: Region) (s: Region). ( [State r] Int) -> [State s] Int
+  bad f = f

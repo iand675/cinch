@@ -1,0 +1,4 @@
+bad: forall a b. a -> b -> a
+bad x ignored = (x: b)
+main: Int
+main = 0

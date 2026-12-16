@@ -1,0 +1,1 @@
+  eq-bytes-at: Bytes -> Bytes -> Nat -> Nat -> Bool

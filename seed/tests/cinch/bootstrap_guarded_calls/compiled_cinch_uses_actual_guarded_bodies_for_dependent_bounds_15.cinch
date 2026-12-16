@@ -1,0 +1,5 @@
+import data/bytes
+  accept-end: (j <= bytes-len b) => (b: Bytes) -> (j: Nat) -> Bytes
+  accept-end b j = b
+  slice: forall r. ((source: Bytes) -> [IO r] { p: Nat | p <= bytes-len source }) -> (b: Bytes) -> [IO r] Bytes
+  slice provider b = accept-end b (provider b)

@@ -51,10 +51,7 @@ fn a_type_alias_whose_rhs_is_a_refinement_is_a_carrier_not_a_predicate() {
     // the divisor contracts in the prelude spell.
     accepts(
         "alias-refinement",
-        "type NonZero a = { n: a | 0 /= n }\n\
-         \n\
-         nat-div: Nat -> NonZero Nat -> Nat\n\
-         nat-div n d = n\n",
+        common::cinch_corpus::source("draft03_index_carriers", "a_type_alias_whose_rhs_is_a_refinement_is_a_carrier_not_a_predicate"),
     );
 }
 
@@ -66,10 +63,7 @@ fn a_parametric_refinement_defers_its_predicate_to_each_instantiation() {
     // carrier.
     accepts(
         "parametric-refinement",
-        "type InRange (lo: Int) (hi: Int) a = { x: a | lo <= x && x <= hi }\n\
-         \n\
-         mask: I64 -> (m: InRange 0 9223372036854775807 I64) -> { r: I64 | 0 <= r && r <= m }\n\
-         mask n m = n\n",
+        common::cinch_corpus::source("draft03_index_carriers", "a_parametric_refinement_defers_its_predicate_to_each_instantiation"),
     );
 }
 
@@ -80,10 +74,7 @@ fn a_named_refinement_predicate_takes_its_index_arguments_and_one_value() {
     // predicate of the type `InRange 0 255 Nat`.
     accepts(
         "refinement-predicate-former",
-        "type InRange (lo: Int) (hi: Int) a = { x: a | lo <= x && x <= hi }\n\
-         \n\
-         byte: { r: Nat | InRange 0 255 r }\n\
-         byte = 7\n",
+        common::cinch_corpus::source("draft03_index_carriers", "a_named_refinement_predicate_takes_its_index_arguments_and_one_value"),
     );
 }
 
@@ -97,11 +88,7 @@ fn a_proposition_compares_integer_values_across_carriers() {
     // the term keeps its own sort.
     accepts(
         "cross-carrier-comparison",
-        "nat-from-i64: (0 <= x) => (x: I64) -> { n: Nat | n == x }\n\
-         bytes-len-i64: (b: Bytes) -> { r: I64 | 0 <= r && r == bytes-len b }\n\
-         \n\
-         f x = nat-from-i64 x\n\
-         g b = bytes-len-i64 b\n",
+        common::cinch_corpus::source("draft03_index_carriers", "a_proposition_compares_integer_values_across_carriers"),
     );
 }
 
@@ -112,9 +99,8 @@ fn a_non_integer_carrier_still_must_agree() {
     // `Bool` index against a `Nat` one is still a mismatch.
     rejects(
         "non-integer-carrier",
-        "f: (b: Bool) -> { n: Nat | n == b }\n\
-         f b = 0\n",
-        "type mismatch",
+        common::cinch_corpus::source("draft03_index_carriers", "a_non_integer_carrier_still_must_agree"),
+        common::cinch_corpus::source("draft03_index_carriers", "a_non_integer_carrier_still_must_agree_2"),
     );
 }
 
@@ -126,8 +112,7 @@ fn a_refinement_binder_may_restate_a_value_parameter() {
     // and is scoped to the refinement.
     accepts(
         "value-binder-shadowing",
-        "add-finite: (x: { x: F32 | Finite x }) -> (y: { y: F32 | Finite y }) -> { r: F32 | NotNaN r }\n\
-         add-finite x y = x\n",
+        common::cinch_corpus::source("draft03_index_carriers", "a_refinement_binder_may_restate_a_value_parameter"),
     );
 }
 
@@ -138,8 +123,7 @@ fn a_refinement_binder_may_not_shadow_a_type_variable() {
     // what the predicate says.
     rejects(
         "type-binder-shadowing",
-        "f: forall a. (a -> { a: Nat | 0 <= a })\n\
-         f x = 0\n",
+        common::cinch_corpus::source("draft03_index_carriers", "a_refinement_binder_may_not_shadow_a_type_variable"),
         "shadows an enclosing type or index variable",
     );
 }

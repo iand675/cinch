@@ -1,0 +1,4 @@
+
+  -- | Observe independent runtime fixture batch {{_n_index}}.
+  checks{{_n_index}}: forall r. [IO r] Bool
+  checks{{_n_index}} unit = all [

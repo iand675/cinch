@@ -1,0 +1,2 @@
+  main: Int
+  main = let x = -9223372036854775809 in if 0 - x == 9223372036854775809 then 53 else 1

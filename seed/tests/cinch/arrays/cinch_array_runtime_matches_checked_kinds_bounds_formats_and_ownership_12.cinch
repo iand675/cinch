@@ -1,0 +1,2 @@
+  main: Int
+  main = case tensorreshape (arrayfromlist (Cons 2 Nil)) (arrayreplicate 2 (20: Int)) of None -> 1; Some t -> case tensorset t (arrayfromlist (Cons 1 Nil)) 42 of None -> 2; Some u -> case (tensorget t (arrayfromlist (Cons 1 Nil)), tensorget u (arrayfromlist (Cons 1 Nil))) of (Some old, Some new) -> if old == 20 then new else 3; _ -> 4

@@ -1,0 +1,4 @@
+unknown: forall (limit: Nat). (limit > 0) => Nat
+  unknown = limit
+  bad: Nat
+  bad = unknown

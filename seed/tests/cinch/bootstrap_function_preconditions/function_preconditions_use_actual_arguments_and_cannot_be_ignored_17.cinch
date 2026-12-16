@@ -1,0 +1,4 @@
+use: (n > 0) => (n: Nat) -> True -> Nat
+  use n h = n - 1
+  bad: True -> Nat
+  bad h = use 0 h

@@ -41,18 +41,17 @@ fn conversion_and_wrapping_identities_prove() {
 #[test]
 fn false_conversion_claims_are_refused_with_validated_counterexamples() {
     let claims = [
-        ("i32-to-u32-high-half", "f: I32 -> U64\nf x = u32-to-u64 (wrapping-i32-to-u32 x)", "(x: I32) -> f x < 2147483648"),
-        ("u32-to-i32-sign", "f: U32 -> I32\nf x = wrapping-u32-to-i32 x", "(x: U32) -> f x >= 0"),
-        ("u64-to-u32-truncates", "f: U64 -> U64\nf x = u32-to-u64 (wrapping-u64-to-u32 x)", "(x: U64) -> f x == x"),
-        ("i32-to-u64-sign-extends", "f: I32 -> U64\nf x = wrapping-i32-to-u64 x", "(x: I32) -> f x < 4294967296"),
-        ("i64-to-i32-truncates", "f: I64 -> I64\nf x = i32-to-i64 (wrapping-i64-to-i32 x)", "(x: I64) -> f x == x"),
-        ("u8-to-i8-sign", "f: U8 -> I8\nf x = wrapping-u8-to-i8 x", "(x: U8) -> f x >= 0"),
-        ("add-i8-sign", "f: I8 -> I8\nf x = wrapping-add-i8 x 0", "(x: I8) -> f x >= 0"),
-        ("add-i32-sign", "f: I32 -> I32\nf x = wrapping-add-i32 x 0", "(x: I32) -> f x >= 0"),
+        ("i32-to-u32-high-half", common::cinch_corpus::source("bv_kernel_conversions", "false_conversion_claims_are_refused_with_validated_counterexamples"), "(x: I32) -> f x < 2147483648"),
+        ("u32-to-i32-sign", common::cinch_corpus::source("bv_kernel_conversions", "false_conversion_claims_are_refused_with_validated_counterexamples_2"), "(x: U32) -> f x >= 0"),
+        ("u64-to-u32-truncates", common::cinch_corpus::source("bv_kernel_conversions", "false_conversion_claims_are_refused_with_validated_counterexamples_3"), "(x: U64) -> f x == x"),
+        ("i32-to-u64-sign-extends", common::cinch_corpus::source("bv_kernel_conversions", "false_conversion_claims_are_refused_with_validated_counterexamples_4"), "(x: I32) -> f x < 4294967296"),
+        ("i64-to-i32-truncates", common::cinch_corpus::source("bv_kernel_conversions", "false_conversion_claims_are_refused_with_validated_counterexamples_5"), "(x: I64) -> f x == x"),
+        ("u8-to-i8-sign", common::cinch_corpus::source("bv_kernel_conversions", "false_conversion_claims_are_refused_with_validated_counterexamples_6"), "(x: U8) -> f x >= 0"),
+        ("add-i8-sign", common::cinch_corpus::source("bv_kernel_conversions", "false_conversion_claims_are_refused_with_validated_counterexamples_7"), "(x: I8) -> f x >= 0"),
+        ("add-i32-sign", common::cinch_corpus::source("bv_kernel_conversions", "false_conversion_claims_are_refused_with_validated_counterexamples_8"), "(x: I32) -> f x >= 0"),
     ];
     for (tag, definition, claim) in claims {
-        let source = format!(
-            "import data/machine\n\n{definition}\n\nproof claim: {claim}\nclaim x = by bv_decide\n\nmain: Int\nmain = 0\n");
+        let source = common::cinch_corpus::fill(&common::cinch_corpus::source("bv_kernel_conversions", "false_conversion_claims_are_refused_with_validated_counterexamples_9"), &[("_n_definition", &(definition).to_string()), ("_n_claim", &(claim).to_string())]);
         let error = check(&format!("bv-kernel-false-{tag}"), &source)
             .expect_err(&format!("`{claim}` is false and must not be proved"));
         assert!(error.contains("Disproved") && error.contains("validated: true"),
@@ -98,7 +97,7 @@ fn a_kernel_counterexample_falsifies_its_claim_when_run() {
     let inputs = counterexample_inputs(&error);
     let &[tid, off, init] = inputs.as_slice() else { panic!("three counterexample inputs: {inputs:?} in {error}") };
     let claim = claim.replace("tid", &i32_term(tid)).replace("init", &i32_term(init)).replace("off", &off.to_string());
-    let program = format!("import data/machine\n{broken}\nmain: Int\nmain = if {claim} then 1 else 0\n");
+    let program = common::cinch_corpus::fill(&common::cinch_corpus::source("bv_kernel_conversions", "a_kernel_counterexample_falsifies_its_claim_when_run_2"), &[("_n_broken", &(broken).to_string()), ("_n_claim", &(claim).to_string())]);
     assert_eq!(run("bv-kernel-broken-roundtrip-run", &program), 0,
         "the compiled program must falsify the claim at the kernel's counterexample ({tid}, {off}, {init})");
 }

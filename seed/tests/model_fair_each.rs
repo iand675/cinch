@@ -61,21 +61,7 @@ fn two_actor_starvation_fails_under_fair_and_passes_under_fair_each() {
 
     // 1. Action-level `fair = [step]` FAILS: actor A runs `step(A)` forever,
     // satisfying WF(step) while starving actor B (`step(B)`) forever.
-    let fair_only = format!(
-        "{base}\n\
-         \x20 machine TwoActors\n\
-         \x20   state = S\n\
-         \x20   init = S {{ aTick = False, bDone = False }}\n\
-         \x20   actions = [step]\n\
-         \x20   fair = [step]\n\
-         \n\
-         \x20 contract liveness bEventuallyRuns for TwoActors where\n\
-         \x20   leads_to = (\\s -> not s.bDone) ~> (\\s -> s.bDone)\n\
-         \n\
-         \x20 main: Int\n\
-         \x20 main = 0\n\
-         "
-    );
+    let fair_only = common::cinch_corpus::fill(&common::cinch_corpus::source("model_fair_each", "two_actor_starvation_fails_under_fair_and_passes_under_fair_each_2"), &[("_n_base", &(base).to_string())]);
     expect_err(
         "fair-allows-actor-b-starvation",
         &fair_only,
@@ -84,21 +70,7 @@ fn two_actor_starvation_fails_under_fair_and_passes_under_fair_each() {
 
     // 2. Machine-level `fair_each = [step]` PASSES: WF(step(B)) rejects any
     // cycle where `step(B)` is continuously enabled without firing.
-    let fair_each_machine = format!(
-        "{base}\n\
-         \x20 machine TwoActors\n\
-         \x20   state = S\n\
-         \x20   init = S {{ aTick = False, bDone = False }}\n\
-         \x20   actions = [step]\n\
-         \x20   fair_each = [step]\n\
-         \n\
-         \x20 contract liveness bEventuallyRuns for TwoActors where\n\
-         \x20   leads_to = (\\s -> not s.bDone) ~> (\\s -> s.bDone)\n\
-         \n\
-         \x20 main: Int\n\
-         \x20 main = 0\n\
-         "
-    );
+    let fair_each_machine = common::cinch_corpus::fill(&common::cinch_corpus::source("model_fair_each", "two_actor_starvation_fails_under_fair_and_passes_under_fair_each_3"), &[("_n_base", &(base).to_string())]);
     let manifest = expect_ok_manifest("fair-each-machine-discharges", &fair_each_machine);
     assert!(
         manifest.contains("fair_each step"),
@@ -107,21 +79,7 @@ fn two_actor_starvation_fails_under_fair_and_passes_under_fair_each() {
 
     // 3. Per-contract `fair_each = [step]` override PASSES even when the machine
     // itself declares no fairness.
-    let fair_each_contract = format!(
-        "{base}\n\
-         \x20 machine TwoActors\n\
-         \x20   state = S\n\
-         \x20   init = S {{ aTick = False, bDone = False }}\n\
-         \x20   actions = [step]\n\
-         \n\
-         \x20 contract liveness bEventuallyRuns for TwoActors where\n\
-         \x20   leads_to = (\\s -> not s.bDone) ~> (\\s -> s.bDone)\n\
-         \x20   fair_each = [step]\n\
-         \n\
-         \x20 main: Int\n\
-         \x20 main = 0\n\
-         "
-    );
+    let fair_each_contract = common::cinch_corpus::fill(&common::cinch_corpus::source("model_fair_each", "two_actor_starvation_fails_under_fair_and_passes_under_fair_each_4"), &[("_n_base", &(base).to_string())]);
     let manifest_c = expect_ok_manifest("fair-each-contract-override", &fair_each_contract);
     assert!(
         manifest_c.contains("fair_each step"),
@@ -146,21 +104,7 @@ fn strong_fair_each_discharges_intermittent_per_actor_liveness_where_fair_each_f
 
     // 1. Weak per-actor fairness (`fair_each = [step]`) FAILS: `step(B)` is disabled
     // whenever `gate == False`, so toggling `gate` via `step(A)` is a WF(step(B))-fair lasso!
-    let weak_each = format!(
-        "{base}\n\
-         \x20 machine GatedActors\n\
-         \x20   state = S\n\
-         \x20   init = S {{ gate = False, bDone = False }}\n\
-         \x20   actions = [step]\n\
-         \x20   fair_each = [step]\n\
-         \n\
-         \x20 contract liveness bEventuallyRuns for GatedActors where\n\
-         \x20   leads_to = (\\s -> not s.bDone) ~> (\\s -> s.bDone)\n\
-         \n\
-         \x20 main: Int\n\
-         \x20 main = 0\n\
-         "
-    );
+    let weak_each = common::cinch_corpus::fill(&common::cinch_corpus::source("model_fair_each", "strong_fair_each_discharges_intermittent_per_actor_liveness_where_fair_each_fails_2"), &[("_n_base", &(base).to_string())]);
     expect_err(
         "weak-fair-each-fails-intermittent-actor",
         &weak_each,
@@ -169,21 +113,7 @@ fn strong_fair_each_discharges_intermittent_per_actor_liveness_where_fair_each_f
 
     // 2. Action-level `strong_fair = [step]` ALSO FAILS: `step(A)` fires in the cycle,
     // satisfying SF(step) while starving `step(B)`!
-    let strong_action_only = format!(
-        "{base}\n\
-         \x20 machine GatedActors\n\
-         \x20   state = S\n\
-         \x20   init = S {{ gate = False, bDone = False }}\n\
-         \x20   actions = [step]\n\
-         \x20   strong_fair = [step]\n\
-         \n\
-         \x20 contract liveness bEventuallyRuns for GatedActors where\n\
-         \x20   leads_to = (\\s -> not s.bDone) ~> (\\s -> s.bDone)\n\
-         \n\
-         \x20 main: Int\n\
-         \x20 main = 0\n\
-         "
-    );
+    let strong_action_only = common::cinch_corpus::fill(&common::cinch_corpus::source("model_fair_each", "strong_fair_each_discharges_intermittent_per_actor_liveness_where_fair_each_fails_3"), &[("_n_base", &(base).to_string())]);
     expect_err(
         "strong-fair-action-still-starves-actor-b",
         &strong_action_only,
@@ -192,21 +122,7 @@ fn strong_fair_each_discharges_intermittent_per_actor_liveness_where_fair_each_f
 
     // 3. Machine-level `strong_fair_each = [step]` PASSES: SF(step(B)) prunes all
     // `gate == True` states where `step(B)` is enabled, eliminating every violating cycle!
-    let strong_each_machine = format!(
-        "{base}\n\
-         \x20 machine GatedActors\n\
-         \x20   state = S\n\
-         \x20   init = S {{ gate = False, bDone = False }}\n\
-         \x20   actions = [step]\n\
-         \x20   strong_fair_each = [step]\n\
-         \n\
-         \x20 contract liveness bEventuallyRuns for GatedActors where\n\
-         \x20   leads_to = (\\s -> not s.bDone) ~> (\\s -> s.bDone)\n\
-         \n\
-         \x20 main: Int\n\
-         \x20 main = 0\n\
-         "
-    );
+    let strong_each_machine = common::cinch_corpus::fill(&common::cinch_corpus::source("model_fair_each", "strong_fair_each_discharges_intermittent_per_actor_liveness_where_fair_each_fails_4"), &[("_n_base", &(base).to_string())]);
     let manifest = expect_ok_manifest("strong-fair-each-machine", &strong_each_machine);
     assert!(
         manifest.contains("strong_fair_each step"),
@@ -214,21 +130,7 @@ fn strong_fair_each_discharges_intermittent_per_actor_liveness_where_fair_each_f
     );
 
     // 4. Per-contract `strong_fair_each = [step]` override PASSES as well.
-    let strong_each_contract = format!(
-        "{base}\n\
-         \x20 machine GatedActors\n\
-         \x20   state = S\n\
-         \x20   init = S {{ gate = False, bDone = False }}\n\
-         \x20   actions = [step]\n\
-         \n\
-         \x20 contract liveness bEventuallyRuns for GatedActors where\n\
-         \x20   leads_to = (\\s -> not s.bDone) ~> (\\s -> s.bDone)\n\
-         \x20   strong_fair_each = [step]\n\
-         \n\
-         \x20 main: Int\n\
-         \x20 main = 0\n\
-         "
-    );
+    let strong_each_contract = common::cinch_corpus::fill(&common::cinch_corpus::source("model_fair_each", "strong_fair_each_discharges_intermittent_per_actor_liveness_where_fair_each_fails_5"), &[("_n_base", &(base).to_string())]);
     let manifest_c = expect_ok_manifest("strong-fair-each-contract", &strong_each_contract);
     assert!(
         manifest_c.contains("strong_fair_each step"),

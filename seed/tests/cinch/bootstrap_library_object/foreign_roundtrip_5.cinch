@@ -1,0 +1,2 @@
+  foreign import ccall "ffi_f32" probe: F32 -> [Foreign Test] I64
+  foreign import ccall "ffi_make_f32" make: [Foreign Test] F32

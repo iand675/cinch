@@ -1,0 +1,5 @@
+import Library (raw-compare, decimal-bytes)
+main: Int
+main = case raw-compare (decimal-bytes False) (decimal-bytes False) of
+  0 -> 223
+  _ -> 1

@@ -1,0 +1,4 @@
+make: Int -> Int -> Int
+make x = \y -> x + y
+main: Int
+main = if make 18446744073709551616 2 == 18446744073709551618 then 201 else 1

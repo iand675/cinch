@@ -1,0 +1,3 @@
+module Main
+  one: U8 -> U32
+  one flag = 1

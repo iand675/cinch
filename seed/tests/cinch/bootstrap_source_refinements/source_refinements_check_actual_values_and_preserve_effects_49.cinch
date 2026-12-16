@@ -1,0 +1,5 @@
+infix 3 >
+  (>): Nat -> Nat -> Bool
+  (>) x y = True
+  bad: Nat -> { r: Nat | r > 0 }
+  bad n = if n > 0 then n else 1

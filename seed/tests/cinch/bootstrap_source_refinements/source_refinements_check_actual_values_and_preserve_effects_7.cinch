@@ -1,0 +1,4 @@
+opaque type First: Type
+  opaque type Second: Type
+  bad: First -> Second
+  bad x = x

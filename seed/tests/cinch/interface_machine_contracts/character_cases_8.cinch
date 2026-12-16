@@ -1,0 +1,2 @@
+bad: (c: Char) -> (d: Char) -> { out: U32 | out == c }
+  bad c d = codepoint d

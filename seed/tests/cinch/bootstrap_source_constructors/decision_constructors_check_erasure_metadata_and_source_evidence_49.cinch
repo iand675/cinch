@@ -1,0 +1,5 @@
+data Box = {
+    value: Bool,
+  bad: Box -> Int,
+  bad box = box.value,
+}

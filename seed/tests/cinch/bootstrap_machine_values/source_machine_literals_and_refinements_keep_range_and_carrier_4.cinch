@@ -1,0 +1,2 @@
+keep: I8 -> { out: I8 | out <= 127 }
+  keep n = n

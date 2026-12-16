@@ -1,0 +1,4 @@
+value: (True && Not False) => Int
+  value = 7
+  use: Int
+  use = value

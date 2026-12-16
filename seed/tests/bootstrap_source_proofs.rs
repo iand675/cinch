@@ -10,29 +10,29 @@ fn source_proofs_stay_erased_scoped_and_distinct_from_runtime_values() {
         ("Main.cinch", include_str!("../../compiler/programs/Run.SourceProofs.cinch")),
     ]);
     let exe = common::build(&dir, "Main.cinch", "source-proofs").expect("build source proof checker");
-    let take = "take: forall (p: Prop). (h: p) -> Int\n  take h = 1\n  ";
+    let take = common::cinch_corpus::source("bootstrap_source_proofs", "source_proofs_stay_erased_scoped_and_distinct_from_runtime_values");
     let cases = [
-        ("named polymorphic proof", "", "take: forall (p: Prop). (h: p) -> Int\n  take h = 1", true),
-        ("unnamed proof arrow", "", "take: forall (p: Prop). p -> Int\n  take h = 1", true),
-        ("wildcard erased evidence", "", "take: forall (p: Prop). (h: p) -> Int\n  take _ = 1", true),
-        ("forward actual proof", take, "forward: forall (p: Prop). (h: p) -> Int\n  forward evidence = take evidence", true),
-        ("proof lambda", take, "forward: forall (p: Prop). (h: p) -> Int\n  forward = \\evidence -> take evidence", true),
-        ("explicit truth domain", "", "take: (h: True) -> Int\n  take h = 1", true),
-        ("erased call retains declared divergence", "#[diverges]\ntake: forall (p: Prop). (h: p) -> Int\n  take h = take h\n  ", "#[diverges]\nforward: forall (p: Prop). (h: p) -> Int\n  forward h = take h", true),
-        ("erased call cannot hide divergence", "#[diverges]\ntake: forall (p: Prop). (h: p) -> Int\n  take h = take h\n  ", "bad: forall (p: Prop). (h: p) -> Int\n  bad h = take h", false),
-        ("different proposition", "not-p: forall (p: Prop). (h: Not p) -> Int\n  not-p h = 1\n  ", "bad: forall (p: Prop). (h: p) -> Int\n  bad h = not-p h", false),
-        ("literal is not proof", take, "bad: Int\n  bad = take 1", false),
-        ("runtime local is not proof", take, "bad: Int -> Int\n  bad x = take x", false),
-        ("computed operand cannot be erased", take, "bad: forall (p: Prop). (h: p) -> Int\n  bad h = take (let discarded = 1 in h)", false),
-        ("proof cannot be an integer", "", "bad: forall (p: Prop). (h: p) -> Int\n  bad h = h", false),
-        ("proof cannot be condition", "", "bad: forall (p: Prop). (h: p) -> Int\n  bad h = if h then 1 else 0", false),
-        ("proof identity cannot be inspected", "", "bad: forall (p: Prop). (h: p) -> Int\n  bad True = 1", false),
-        ("runtime shadow removes proof access", take, "bad: forall (p: Prop). (h: p) -> Int\n  bad h = let h = 1 in take h", false),
-        ("proof result needs total proof language", "", "bad: forall (p: Prop). (h: p) -> p\n  bad h = h", false),
-        ("proof cannot supply runtime index", "data At (n: Int)\n    | Mark: At n\n  ", "bad: forall (p: Prop). (h: p) -> At h\n  bad h = Mark", false),
+        ("named polymorphic proof", "", common::cinch_corpus::source("bootstrap_source_proofs", "source_proofs_stay_erased_scoped_and_distinct_from_runtime_values_2"), true),
+        ("unnamed proof arrow", "", common::cinch_corpus::source("bootstrap_source_proofs", "source_proofs_stay_erased_scoped_and_distinct_from_runtime_values_3"), true),
+        ("wildcard erased evidence", "", common::cinch_corpus::source("bootstrap_source_proofs", "source_proofs_stay_erased_scoped_and_distinct_from_runtime_values_4"), true),
+        ("forward actual proof", take, common::cinch_corpus::source("bootstrap_source_proofs", "source_proofs_stay_erased_scoped_and_distinct_from_runtime_values_5"), true),
+        ("proof lambda", take, common::cinch_corpus::source("bootstrap_source_proofs", "source_proofs_stay_erased_scoped_and_distinct_from_runtime_values_6"), true),
+        ("explicit truth domain", "", common::cinch_corpus::source("bootstrap_source_proofs", "source_proofs_stay_erased_scoped_and_distinct_from_runtime_values_7"), true),
+        ("erased call retains declared divergence", common::cinch_corpus::source("bootstrap_source_proofs", "source_proofs_stay_erased_scoped_and_distinct_from_runtime_values_8"), common::cinch_corpus::source("bootstrap_source_proofs", "source_proofs_stay_erased_scoped_and_distinct_from_runtime_values_9"), true),
+        ("erased call cannot hide divergence", common::cinch_corpus::source("bootstrap_source_proofs", "source_proofs_stay_erased_scoped_and_distinct_from_runtime_values_10"), common::cinch_corpus::source("bootstrap_source_proofs", "source_proofs_stay_erased_scoped_and_distinct_from_runtime_values_11"), false),
+        ("different proposition", common::cinch_corpus::source("bootstrap_source_proofs", "source_proofs_stay_erased_scoped_and_distinct_from_runtime_values_12"), common::cinch_corpus::source("bootstrap_source_proofs", "source_proofs_stay_erased_scoped_and_distinct_from_runtime_values_13"), false),
+        ("literal is not proof", take, common::cinch_corpus::source("bootstrap_source_proofs", "source_proofs_stay_erased_scoped_and_distinct_from_runtime_values_24"), false),
+        ("runtime local is not proof", take, common::cinch_corpus::source("bootstrap_source_proofs", "source_proofs_stay_erased_scoped_and_distinct_from_runtime_values_14"), false),
+        ("computed operand cannot be erased", take, common::cinch_corpus::source("bootstrap_source_proofs", "source_proofs_stay_erased_scoped_and_distinct_from_runtime_values_15"), false),
+        ("proof cannot be an integer", "", common::cinch_corpus::source("bootstrap_source_proofs", "source_proofs_stay_erased_scoped_and_distinct_from_runtime_values_16"), false),
+        ("proof cannot be condition", "", common::cinch_corpus::source("bootstrap_source_proofs", "source_proofs_stay_erased_scoped_and_distinct_from_runtime_values_17"), false),
+        ("proof identity cannot be inspected", "", common::cinch_corpus::source("bootstrap_source_proofs", "source_proofs_stay_erased_scoped_and_distinct_from_runtime_values_18"), false),
+        ("runtime shadow removes proof access", take, common::cinch_corpus::source("bootstrap_source_proofs", "source_proofs_stay_erased_scoped_and_distinct_from_runtime_values_19"), false),
+        ("proof result needs total proof language", "", common::cinch_corpus::source("bootstrap_source_proofs", "source_proofs_stay_erased_scoped_and_distinct_from_runtime_values_20"), false),
+        ("proof cannot supply runtime index", common::cinch_corpus::source("bootstrap_source_proofs", "source_proofs_stay_erased_scoped_and_distinct_from_runtime_values_21"), common::cinch_corpus::source("bootstrap_source_proofs", "source_proofs_stay_erased_scoped_and_distinct_from_runtime_values_22"), false),
     ];
     for (name, prefix, body, accepted) in cases {
-        let source = format!("{prefix}{body}\nmain: Int\nmain = 0\n");
+        let source = common::cinch_corpus::fill(&common::cinch_corpus::source("bootstrap_source_proofs", "source_proofs_stay_erased_scoped_and_distinct_from_runtime_values_23"), &[("_n_prefix", &(prefix).to_string()), ("_n_body", &(body).to_string())]);
         std::fs::write(dir.join("source.cinch"), &source).unwrap();
         let output = std::process::Command::new(&exe).current_dir(&dir).output().unwrap();
         let report = common::read_output(&dir, "source-proofs-report.txt");
@@ -47,25 +47,22 @@ fn byte_comparison_evidence_keeps_its_observation_world() {
     use common::source_frontend::check_sources;
     let prefix = common::cinch_corpus::source("bootstrap_source_proofs", "byte_comparison_evidence_keeps_its_observation_world");
     let cases = [
-        ("current observation", "good: (a: Bytes) -> (b: Bytes) -> (h: Eq (bytes-compare a b) 0) -> Int\n\
-         \x20 good a b h = keep a b h", true),
-        ("current returned proof", "good: (a: Bytes) -> (b: Bytes) -> (h: Eq (bytes-compare a b) 0) -> Int\n\
-         \x20 good a b h = keep a b (relay h)", true),
+        ("current observation", common::cinch_corpus::source("bootstrap_source_proofs", "byte_comparison_evidence_keeps_its_observation_world_3"), true),
+        ("current returned proof", common::cinch_corpus::source("bootstrap_source_proofs", "byte_comparison_evidence_keeps_its_observation_world_4"), true),
         ("direct store", "bad: (0 < bytes-len a) => (a: Bytes) -> (b: Bytes) -> (h: Eq (bytes-compare a b) 0) -> Int\n\
          \x20 bad a b h = let changed = bytes-set a 0 1 in keep a b h", false),
         ("possible input alias", "bad: (0 < bytes-len c) => (a: Bytes) -> (b: Bytes) -> (c: Bytes) -> (h: Eq (bytes-compare a b) 0) -> Int\n\
          \x20 bad a b c h = let changed = bytes-set c 0 1 in keep a b h", false),
         ("local alias", "bad: (0 < bytes-len a) => (a: Bytes) -> (b: Bytes) -> (h: Eq (bytes-compare a b) 0) -> Int\n\
          \x20 bad a b h = let alias = a in let changed = bytes-set alias 0 1 in keep a b h", false),
-        ("unknown mutable callback", "bad: (touch: Bytes -> Unit) -> (a: Bytes) -> (b: Bytes) -> (h: Eq (bytes-compare a b) 0) -> Int\n\
-         \x20 bad touch a b h = let changed = touch a in keep a b h", false),
+        ("unknown mutable callback", common::cinch_corpus::source("bootstrap_source_proofs", "byte_comparison_evidence_keeps_its_observation_world_5"), false),
         ("proof returned through callee", "bad: (0 < bytes-len a) => (a: Bytes) -> (b: Bytes) -> (h: Eq (bytes-compare a b) 0) -> Int\n\
          \x20 bad a b h = let changed = bytes-set a 0 1 in keep a b (relay h)", false),
         ("proof let capture", "bad: (0 < bytes-len a) => (a: Bytes) -> (b: Bytes) -> (h: Eq (bytes-compare a b) 0) -> Int\n\
          \x20 bad a b h = let prior = relay h in let changed = bytes-set a 0 1 in keep a b prior", false),
     ];
     for (name, body, accepted) in cases {
-        let source = format!("{prefix}  {body}\n  main: Int\n  main = 0\n");
+        let source = common::cinch_corpus::fill(&common::cinch_corpus::source("bootstrap_source_proofs", "byte_comparison_evidence_keeps_its_observation_world_2"), &[("_n_prefix", &(prefix).to_string()), ("_n_body", &(body).to_string())]);
         let result = check_sources(&source, "byte-observation-world.cinch");
         assert_eq!(result.is_ok(), accepted, "{name}: {result:?}\n{source}");
     }

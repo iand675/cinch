@@ -1,0 +1,7 @@
+data Bag
+    | Bag: Nat -> Bag
+  instance BagNat: FromList Bag Nat
+    from-list items = Bag 0
+  instance BagBool: FromList Bag Bool
+    from-list items = Bag 1
+  

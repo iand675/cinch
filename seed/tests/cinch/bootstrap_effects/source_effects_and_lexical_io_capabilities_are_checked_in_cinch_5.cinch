@@ -1,0 +1,2 @@
+write: forall r. Bytes -> [IO r] Unit
+  write bytes = ioWrite bytes

@@ -1,0 +1,5 @@
+keep: Bool -> Nat %1 -> Bool -> Nat
+keep flag value gate = case (flag, gate) of
+  (True, _) | gate -> value
+  (_, True) -> value
+  (_, False) -> value

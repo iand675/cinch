@@ -1,0 +1,2 @@
+next: (n: Nat) -> { r: Nat | r > n }
+  next n = n + 1

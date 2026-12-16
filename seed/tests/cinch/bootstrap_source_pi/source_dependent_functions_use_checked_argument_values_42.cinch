@@ -1,0 +1,2 @@
+bad: forall a (x: a). Dep Int x -> Int
+  bad value = 0

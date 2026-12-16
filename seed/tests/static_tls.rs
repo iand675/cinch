@@ -187,58 +187,47 @@ fn static_validation_rejects_non_pod_and_bad_attributes() {
         ("list", "List U64"),
         ("box", "Box U64"),
     ] {
-        let src = format!(
-            "#[static_mut]\nstatic bad: {ty}\nmain: Int\nmain = 0\n"
-        );
+        let src = common::cinch_corpus::fill(&common::cinch_corpus::source("static_tls", "static_validation_rejects_non_pod_and_bad_attributes"), &[("_n_ty", &(ty).to_string())]);
         expect_err(label, &src, &["POD", "non-refcounted"]);
     }
 
     // Missing storage-class attribute.
     expect_err(
         "bare_static_missing_attr",
-        "static x: U64\nmain: Int\nmain = 0\n",
+        common::cinch_corpus::source("static_tls", "static_validation_rejects_non_pod_and_bad_attributes_2"),
         &["static_mut", "thread_local"],
     );
 
     // Conflicting #[static_mut] and #[thread_local].
     expect_err(
         "conflicting_static_attrs",
-        "#[static_mut]\n#[thread_local]\nstatic x: U64\nmain: Int\nmain = 0\n",
+        common::cinch_corpus::source("static_tls", "static_validation_rejects_non_pod_and_bad_attributes_3"),
         &["conflict", "static_mut", "thread_local"],
     );
 
     // Non-power-of-two alignment: 3 and 0.
     expect_err(
         "align_non_pow2",
-        "#[static_mut]\n#[align(3)]\nstatic x: U64\nmain: Int\nmain = 0\n",
+        common::cinch_corpus::source("static_tls", "static_validation_rejects_non_pod_and_bad_attributes_4"),
         &["power of two", "alignment"],
     );
     expect_err(
         "align_zero",
-        "#[thread_local(align(0))]\nstatic x: U64\nmain: Int\nmain = 0\n",
+        common::cinch_corpus::source("static_tls", "static_validation_rejects_non_pod_and_bad_attributes_5"),
         &["power of two", "alignment"],
     );
 
     // Misplaced #[static_mut] on a function.
     expect_err(
         "misplaced_static_mut",
-        "#[static_mut]\nf: Int\nf = 1\n",
+        common::cinch_corpus::source("static_tls", "static_validation_rejects_non_pod_and_bad_attributes_6"),
         &["static", "static_mut"],
     );
 }
 
 #[test]
 fn static_cross_module_export_and_import() {
-    let rt_src = r#"
-export shared_slot, tls_slot
-
-#[static_mut]
-#[align(64)]
-static shared_slot: U64
-
-#[thread_local]
-static tls_slot: U64
-"#;
+    let rt_src = common::cinch_corpus::source("static_tls", "static_cross_module_export_and_import_2");
     let main_src = common::cinch_corpus::source("static_tls", "static_cross_module_export_and_import");
 
     let dir = std::env::temp_dir().join(format!("cinch-static-cross-{}", std::process::id()));

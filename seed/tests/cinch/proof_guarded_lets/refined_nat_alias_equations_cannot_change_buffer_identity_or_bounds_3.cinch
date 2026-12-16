@@ -1,0 +1,2 @@
+bad: Bytes -> Bytes -> Nat
+  bad bytes other = let size = bytes-len other in if size > 0 then bytes-get bytes 0 else 0

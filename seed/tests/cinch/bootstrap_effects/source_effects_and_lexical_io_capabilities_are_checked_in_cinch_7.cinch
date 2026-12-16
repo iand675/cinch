@@ -1,0 +1,2 @@
+bad: forall r. ( [IO r] Unit) -> Unit -> Unit
+  bad f x = f x

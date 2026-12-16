@@ -52,7 +52,7 @@ fn definition_site_capture_navigates_to_its_owner_after_insertion_elsewhere() {
 #[test]
 fn generated_api_uses_checked_types_and_navigates_to_its_emission_site() {
     let library = common::cinch_corpus::source("syntax_navigation", "generated_api_uses_checked_types_and_navigates_to_its_emission_site");
-    let main = "import Library\nmain: Int\nmain = answer\n";
+    let main = common::cinch_corpus::source("syntax_navigation", "generated_api_uses_checked_types_and_navigates_to_its_emission_site_2");
     let mut analysis = Analysis::new(std::env::temp_dir());
     analysis.set_document("Library.cinch", library);
     analysis.set_document("Main.cinch", main);

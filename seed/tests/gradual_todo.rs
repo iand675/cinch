@@ -235,11 +235,11 @@ fn or_else_fallback_only_warns_and_records_when_needed() {
 #[test]
 fn soundness_refuses_by_todo_in_non_prop_position() {
     for (label, body) in [
-        ("int value", "  bad: Int\n  bad = by todo\n"),
-        ("unit value", "  bad: Unit\n  bad = Proof.todo \"nope\"\n"),
-        ("first-class value", "  bad: Int\n  bad = let f = Proof.todo in 0\n"),
+        ("int value", common::cinch_corpus::source("gradual_todo", "soundness_refuses_by_todo_in_non_prop_position_2")),
+        ("unit value", common::cinch_corpus::source("gradual_todo", "soundness_refuses_by_todo_in_non_prop_position_3")),
+        ("first-class value", common::cinch_corpus::source("gradual_todo", "soundness_refuses_by_todo_in_non_prop_position_4")),
     ] {
-        let src = format!("{body}\n  main: Int\n  main = 0\n");
+        let src = common::cinch_corpus::fill(&common::cinch_corpus::source("gradual_todo", "soundness_refuses_by_todo_in_non_prop_position"), &[("_n_body", &(body).to_string())]);
         let err = check_sources(&src, "Main.cinch")
             .expect_err(&format!("{label}: Proof.todo must be refused outside Prop"));
         assert!(

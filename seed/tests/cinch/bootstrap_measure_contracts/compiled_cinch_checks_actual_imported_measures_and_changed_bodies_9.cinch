@@ -1,0 +1,2 @@
+safe: Nat -> Nat -> Nat
+  safe n m = if measure n <= 2 then same-argument n m else 0

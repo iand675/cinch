@@ -1,0 +1,6 @@
+#[diverges]
+work: forall r. {{_n_carrier}} {{_n_payload}} -> [Async r, Cancel r, MVar] Result LoadError (Nat, Nat)
+  work cell = withScope $ \scope -> do
+    first <- spawn scope (\() -> Ok ({{_n_observe}}))
+    second <- spawn scope (\() -> Ok ({{_n_observe}}))
+    joinAllOrCancel scope first second

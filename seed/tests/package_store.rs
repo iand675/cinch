@@ -2,6 +2,7 @@
 //! the hard errors a mismatched or corrupt artifact produces, and the
 //! `--rebuild` escape that recomputes and rewrites an entry.
 
+mod common;
 use cinch::core::{ArtifactProfile, TargetProfile, VectorShape};
 use cinch::driver::{base_package, check_sources_ifaces, Package, PackageModule};
 use cinch::interface::{CanonicalAbi, Iface, WitAdapter, content_hash};
@@ -18,7 +19,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// artifact set).
 static BASE_IFACES: LazyLock<Vec<Iface>> = LazyLock::new(|| {
     let (_, ifaces) = check_sources_ifaces(
-        "main: Int\nmain = 0\n",
+        common::cinch_corpus::source("package_store", "base_ifaces"),
         "<package_store test>",
     )
     .expect("the embedded prelude checks");
@@ -116,10 +117,10 @@ fn sample_package() -> Package {
 fn sample_sources() -> Vec<(&'static str, &'static str)> {
     vec![
         ("Alpha.cinch", "\n"),
-        ("Beta.cinch", "import Alpha\n"),
+        ("Beta.cinch", common::cinch_corpus::source("package_store", "sample_sources")),
         (
             "Facade.cinch",
-            "import Alpha\nimport Beta\n",
+            common::cinch_corpus::source("package_store", "sample_sources_2"),
         ),
     ]
 }
@@ -133,7 +134,7 @@ fn sample_adapter() -> WitAdapter {
         module: "Raw".to_string(),
         types: Vec::new(),
         bindings: Vec::new(),
-        vocab: "type Marker = Int\n".to_string(),
+        vocab: common::cinch_corpus::source("package_store", "sample_adapter").to_string(),
         vocab_names: vec!["Marker".to_string()],
         boundary_error_payload: "ForeignFailure".to_string(),
         streams: false,
@@ -207,7 +208,7 @@ fn the_package_key_is_stable_and_covers_its_inputs() {
     variants.push(("the module set", package_key_for(&p, &srcs, &profile, &[])));
 
     let mut s = sample_sources();
-    s[1].1 = "import Alpha\n-- a body edit\n";
+    s[1].1 = common::cinch_corpus::source("package_store", "the_package_key_is_stable_and_covers_its_inputs");
     variants.push((
         "a module's source bytes",
         package_key_for(&pkg, &s, &profile, &[]),
@@ -681,7 +682,7 @@ fn the_cli_repairs_a_corrupt_entry_and_accepts_rebuild() {
     let dir = scratch("cli");
     std::fs::write(
         dir.join("Main.cinch"),
-        "main: Int\nmain = 0\n",
+        common::cinch_corpus::source("package_store", "the_cli_repairs_a_corrupt_entry_and_accepts_rebuild"),
     )
     .expect("write the project");
     let store_dir = dir.join("store");

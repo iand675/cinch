@@ -46,7 +46,7 @@ fn run(checks: Vec<String>) {
     let mut source = helpers_src().to_string();
     // One runtime list avoids a quadratic collection of top-level test bindings
     // in the self-built frontend, while keeping every fixture operation live.
-    source.push_str("\n  checks: List Bool\n  checks = [\n");
+    source.push_str(common::cinch_corpus::source("lib_word_ops", "run_2"));
     source.push_str(
         &checks
             .iter()
@@ -54,7 +54,7 @@ fn run(checks: Vec<String>) {
             .collect::<Vec<_>>()
             .join(",\n"),
     );
-    source.push_str("\n    ]\n  main: Int\n  main = inspect checks 0\n");
+    source.push_str(common::cinch_corpus::source("lib_word_ops", "run"));
     std::fs::write(dir.path().join("Main.cinch"), source).unwrap();
     let exe = dir.path().join("consumer");
     let profile = cinch::core::TargetProfile {
@@ -285,7 +285,7 @@ fn word_operation_declarations_have_canonical_documentation() {
 /// The private checked wrapper rejects a zero divisor before its trusted LLVM fragment is reachable.
 #[test]
 fn word_private_division_wrapper_requires_nonzero_evidence() {
-    let source=format!("{}\n  export checked-zero\n  checked-zero: U64\n  checked-zero = quotient64 0 0 0\n\n  import data/word\n  main: Int\n  main = if eq-u64 checked-zero 0 then 0 else 1\n",include_str!("../prelude/data/word.cinch"));
+    let source=common::cinch_corpus::fill(&common::cinch_corpus::source("lib_word_ops", "word_private_division_wrapper_requires_nonzero_evidence"), &[("_p0", &(include_str!("../prelude/data/word.cinch")).to_string())]);
     let result = std::thread::Builder::new()
         .stack_size(64 * 1024 * 1024)
         .spawn(move || common::source_frontend::check_sources(&source, "zero-word-divisor.cinch"))
@@ -334,7 +334,7 @@ fn word_kernels_compile_for_32_bit_arm_and_big_endian_targets() {
         assert_eq!(profile.arch, arch);
         assert_eq!(profile.endian, endian);
         assert_eq!(profile.word_size, width);
-        let source=format!("{}\n  import data/word\n  main: Int\n  main = if eq-u32 word-bits {width} then (case add-carry-usize {maximum} 1 False of (value,carry) -> if eq-usize value 0 && carry then 0 else 2) else 3\n",include_str!("../prelude/data/word.cinch"));
+        let source=common::cinch_corpus::fill(&common::cinch_corpus::source("lib_word_ops", "word_kernels_compile_for_32_bit_arm_and_big_endian_targets"), &[("_p0", &(include_str!("../prelude/data/word.cinch")).to_string()), ("_n_width", &(width).to_string()), ("_n_maximum", &(maximum).to_string())]);
         let ir = std::thread::Builder::new()
             .stack_size(64 * 1024 * 1024)
             .spawn(move || common::source_frontend::emit_ir_profile(&source, &profile))

@@ -69,8 +69,8 @@ fn consumer(checks: &[String]) -> String {
         .find("  -- | Compare an optional relative byte offset")
         .unwrap()]
         .replace(
-            "  import data/string\n",
-            "  import data/string\n  import text/hex\n",
+            common::cinch_corpus::source("lib_byte_view_index_byte", "consumer"),
+            common::cinch_corpus::source("lib_byte_view_index_byte", "consumer_2"),
         );
     source.push_str(HELPERS);
     let mut batch_names = Vec::new();
@@ -79,7 +79,7 @@ fn consumer(checks: &[String]) -> String {
         let mut dispatch = "False".to_owned();
         for (offset, check) in chunk.iter().enumerate().rev() {
             let index = base + offset;
-            source.push_str(&format!("\n  -- | Observe one complete exact-byte owner group.\n  group{index}: Unit -> Bool\n  group{index} unit = {check}\n"));
+            source.push_str(&common::cinch_corpus::fill(&common::cinch_corpus::source("lib_byte_view_index_byte", "consumer_3"), &[("_n_index", &(index).to_string()), ("_n_check", &(check).to_string())]));
             dispatch = format!("if index == \"{index}\" then group{index} () else {dispatch}");
         }
         let batch_fn = format!("selected-batch{batch_idx}");
@@ -87,7 +87,7 @@ fn consumer(checks: &[String]) -> String {
         batch_names.push(format!("{batch_fn} index"));
     }
     let combined = batch_names.join(" || ");
-    source.push_str(&format!("\n  -- | Select one complete independent query group.\n  selected: String -> Bool\n  selected index = {combined}\n  -- | Observe complete byte-query and ownership results.\n  main: [IO r] Int\n  main = case process-args () of\n    Ok (Cons index Nil) -> if selected index then 0 else 1\n    other -> 2\n"));
+    source.push_str(&common::cinch_corpus::fill(&common::cinch_corpus::source("lib_byte_view_index_byte", "consumer_4"), &[("_n_combined", &(combined).to_string())]));
     source
 }
 

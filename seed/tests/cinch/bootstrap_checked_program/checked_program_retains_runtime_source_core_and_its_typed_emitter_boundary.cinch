@@ -1,0 +1,8 @@
+data Box a
+  | Box: a -> Box a
+identity: forall a. a -> a
+identity x = x
+unwrap: forall a. Box a -> a
+unwrap (Box value) = identity value
+main: Int
+main = 0

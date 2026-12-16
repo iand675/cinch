@@ -1,0 +1,2 @@
+bad: Nat
+  bad = difference 2 7

@@ -1,0 +1,4 @@
+import Facade (one, wide, pos)
+{{_n_body}}
+main: Int
+main = 0

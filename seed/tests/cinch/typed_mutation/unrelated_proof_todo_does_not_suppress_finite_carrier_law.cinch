@@ -1,0 +1,5 @@
+{{_n_CARRIER_DECLARATIONS}}
+  proof unrelated: Eq Low High
+  unrelated = by todo "not used by the selected dictionary"
+  main: Unit -> Int
+  main _ = 0

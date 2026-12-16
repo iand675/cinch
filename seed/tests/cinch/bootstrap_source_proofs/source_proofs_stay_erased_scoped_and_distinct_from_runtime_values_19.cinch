@@ -1,0 +1,2 @@
+bad: forall (p: Prop). (h: p) -> Int
+  bad h = let h = 1 in take h

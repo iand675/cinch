@@ -15,7 +15,7 @@ fn run_batch(rows: &[String]) {
         ("data/bytes/build.cinch", include_str!("../prelude/data/bytes/build.cinch")),
         ("text/hex.cinch", include_str!("../prelude/text/hex.cinch")),
         ("text/binary.cinch", include_str!("../prelude/text/binary.cinch")),
-        ("Main.cinch", &format!("{HELPERS}\n  -- | Every row in this batch.\n  main: Int\n  main = first [{}] 0\n", rows.join(",\n    "), HELPERS = helpers_src())),
+        ("Main.cinch", &common::cinch_corpus::fill(&common::cinch_corpus::source("lib_draw", "run_batch"), &[("_n_HELPERS", &(helpers_src()).to_string()), ("_p0", &(rows.join(",\n    ")).to_string())])),
     ]);
     assert_eq!(common::run(&dir, "Main.cinch"), 200, "the exit status is the first failing row index in the batch; 200 means every row passed");
     common::cleanup(&dir);
@@ -74,7 +74,7 @@ fn draw_kernels_compile_for_arm_wasm_and_big_endian_targets() {
         ] {
             std::fs::write(project.join(format!("{name}.cinch")), text).unwrap();
         }
-        std::fs::write(project.join("Main.cinch"), "import image/draw\nimport image/raster\n-- | Reach the kernels.\nmain: Int\nmain = let d = raster-new Rgba8 8 2 in if bytes-len (raster-pixels (draw (draw d (draw-rect 0 0 8 2) d (0, 0) DrawOver) (draw-rect 0 0 8 2) d (0, 0) DrawSrc)) == 64 then 0 else 1\n").unwrap();
+        std::fs::write(project.join("Main.cinch"), common::cinch_corpus::source("lib_draw", "draw_kernels_compile_for_arm_wasm_and_big_endian_targets")).unwrap();
         let ir_path = project.join("program.ll");
         let entry = project.join("Main.cinch");
         let ir = std::thread::Builder::new()

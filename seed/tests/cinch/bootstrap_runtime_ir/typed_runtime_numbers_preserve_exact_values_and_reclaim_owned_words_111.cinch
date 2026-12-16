@@ -1,0 +1,4 @@
+  ignore: Int -> Int -> Int
+  ignore outer = \inner -> inner
+  main: Int
+  main = if ignore 18446744073709551616 9 == 9 then 215 else 1

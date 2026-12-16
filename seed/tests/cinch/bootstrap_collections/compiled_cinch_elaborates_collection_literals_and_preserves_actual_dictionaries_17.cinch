@@ -1,0 +1,2 @@
+answer: (List Nat, List Bool)
+  answer = let empty = [] in (empty, empty)

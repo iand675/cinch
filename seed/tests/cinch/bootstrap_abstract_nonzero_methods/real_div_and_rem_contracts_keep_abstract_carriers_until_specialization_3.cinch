@@ -1,0 +1,2 @@
+forward: forall a. (dict: Div a) => a -> NonZero a -> a
+  forward n d = n / d

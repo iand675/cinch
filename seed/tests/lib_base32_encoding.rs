@@ -30,7 +30,7 @@ fn run_with_optimization(body: &str, optimized_rust: bool) {
     ] {
         std::fs::write(directory.path().join(format!("{name}.cinch")), source).unwrap();
     }
-    std::fs::write(directory.path().join("Main.cinch"), format!("{HELPERS}\n  -- | Observe the complete runtime fixture result.\n  main: [IO r] Int\n  main = if ({body}) then 0 else 1\n", HELPERS = helpers_src())).unwrap();
+    std::fs::write(directory.path().join("Main.cinch"), common::cinch_corpus::fill(&common::cinch_corpus::source("lib_base32_encoding", "run_with_optimization"), &[("_n_HELPERS", &(helpers_src()).to_string()), ("_n_body", &(body).to_string())])).unwrap();
     let exe = directory.path().join("consumer");
     let profile = cinch::core::TargetProfile {
         reclaim: true,
@@ -280,7 +280,7 @@ fn base32_custom_kernels_compile_for_wasm_arm_and_big_endian_targets() {
         .unwrap();
         std::fs::write(
             project.join("Main.cinch"),
-            "-- | Reachable public Base32 fixed and custom codec paths for foreign targets.\nimport text/base32\nimport data/bytes\nimport data/nat\nimport data/option\nimport data/result\n\n-- | Exercise public 128-bit SIMD fixed encoding/decoding and custom table paths across targets.\nmain: Int\nmain =\n  let input = bytes-new 40 in\n  let encoded = base32-encode-bytes base32-standard-encoding input in\n  let custom = (\n    case base32-encoding (base32-encoding-alphabet base32-hex-encoding) of\n      Ok enc ->\n        case base32-decode-prefix enc (base32-encode-bytes enc input) of\n          (out, None) -> bytes-len out\n          (out, Some err) -> 0\n      Err err -> 0) in\n  case base32-decode-prefix base32-standard-encoding encoded of\n    (decoded, None) -> if bytes-len decoded == 40 && custom > 0 then 0 else 1\n    (decoded, Some err) -> 1\n",
+            common::cinch_corpus::source("lib_base32_encoding", "base32_custom_kernels_compile_for_wasm_arm_and_big_endian_targets"),
         )
         .unwrap();
         let entry = project.join("Main.cinch");

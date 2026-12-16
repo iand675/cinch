@@ -115,8 +115,8 @@ fn literal_has_string_type_and_round_trips() {
     );
     expect_err(
         "literal-is-not-bytes",
-        "b: Bytes\nb = \"hello\"\nmain: Int\nmain = 0\n",
-        &["type mismatch", "String", "Bytes"],
+        common::cinch_corpus::source("string_literals", "literal_has_string_type_and_round_trips_2"),
+        &[common::cinch_corpus::source("string_literals", "literal_has_string_type_and_round_trips_3"), "String", "Bytes"],
     );
 }
 
@@ -142,17 +142,17 @@ fn escapes_match_the_lexer() {
 fn lexer_rejections_match_the_lexer() {
     expect_err(
         "raw-newline",
-        "  s: String\n  s = \"a\nb\"\n  main: Int\n  main = 0\n",
+        common::cinch_corpus::source("string_literals", "lexer_rejections_match_the_lexer"),
         &["unterminated string literal"],
     );
     expect_err(
         "unknown-escape",
-        "s: String\ns = \"a\\qb\"\nmain: Int\nmain = 0\n",
+        common::cinch_corpus::source("string_literals", "lexer_rejections_match_the_lexer_2"),
         &["unknown escape sequence"],
     );
     expect_err(
         "non-scalar-escape",
-        "s: String\ns = \"\\u{110000}\"\nmain: Int\nmain = 0\n",
+        common::cinch_corpus::source("string_literals", "lexer_rejections_match_the_lexer_3"),
         &["is not a Unicode scalar value"],
     );
 }
@@ -179,7 +179,7 @@ fn literal_equality_stays_byte_semantics() {
     }
     expect_err(
         "the-representation-constructor-is-private",
-        "f: String -> Int\nf s = case s of\n  String b -> 1\nmain: Int\nmain = 0\n",
+        common::cinch_corpus::source("string_literals", "literal_equality_stays_byte_semantics_3"),
         &["String"],
     );
 }

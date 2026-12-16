@@ -1,0 +1,3 @@
+  import text/flate
+  import text/zlib
+  import text/gzip

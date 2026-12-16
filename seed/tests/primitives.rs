@@ -233,7 +233,7 @@ fn literal_range_checking() {
 
 #[test]
 fn haskell_style_numeric_literal_inference_and_defaulting() {
-    let source = "discard: forall a. a -> Int\ndiscard x = 0\nmain: Int\nmain = discard [1, 2]\n";
+    let source = common::cinch_corpus::source("primitives", "haskell_style_numeric_literal_inference_and_defaulting_5");
     check_sources(source, "lit-collection-default").expect("the FromList factory selects List Int");
 
     // Unconstrained integer literals default to Int and unconstrained float
@@ -495,7 +495,7 @@ fn inferred_tuple_fields_keep_the_consumers_machine_carriers() {
     expect_err("inferred-tuple-literal-range", &source.replace("number, 255", "number, 256"),
                "integer literal 256 is out of range for U8");
     expect_err("inferred-tuple-width", &source.replace("u16-to-u32 42", "(42 :: U16)"),
-               "type mismatch");
+               common::cinch_corpus::source("primitives", "inferred_tuple_fields_keep_the_consumers_machine_carriers_2"));
 }
 
 #[test]

@@ -2436,7 +2436,7 @@ mod tests {
     #[test]
     fn reports_orphans_and_duplicate_docs() {
         let orphan = parse_source(
-            "-- | unattached\nimport Demo\nmodule Demo where\n",
+            crate::cinch_corpus::source("src_cinchdoc", "reports_orphans_and_duplicate_docs"),
             Some("Demo"),
             "Demo.cinch",
             None,
@@ -2447,7 +2447,7 @@ mod tests {
         assert_eq!(orphan.orphans[0]["kind"], "leading");
 
         let duplicate = parse_source(
-            "-- | first\n-- | second\nvalue: Int\nmodule Demo\n",
+            crate::cinch_corpus::source("src_cinchdoc", "reports_orphans_and_duplicate_docs_2"),
             Some("Demo"),
             "Demo.cinch",
             None,
@@ -2466,7 +2466,7 @@ mod tests {
             }
         });
         let module = parse_source(
-            "-- | value doc\nvalue: Int\nmodule Demo\n",
+            crate::cinch_corpus::source("src_cinchdoc", "uses_checked_interface_identity"),
             Some("Demo"),
             "Demo.cinch",
             Some(&iface),
@@ -2483,7 +2483,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let source = temp.path().join("Demo.cinch");
         let out = temp.path().join("Demo.cinchdoc");
-        fs::write(&source, "-- | Demo.\nvalue: Int\nmodule Demo\n").unwrap();
+        fs::write(&source, crate::cinch_corpus::source("src_cinchdoc", "cli_extract_writes_canonical_json")).unwrap();
         let status = cli(&[
             "extract".into(),
             source.to_string_lossy().into_owned(),
@@ -2546,7 +2546,7 @@ mod tests {
         let idx = build_index(temp.path(), false).unwrap();
         let symbols = idx["symbols"].as_array().unwrap();
         let add_entry = symbols.iter().find(|s| s["name"] == "add").unwrap();
-        assert_eq!(add_entry["prettySignature"], "add: Int -> Int -> Int");
+        assert_eq!(add_entry["prettySignature"], crate::cinch_corpus::source("src_cinchdoc", "build_index_and_cli_search_support_type_queries"));
 
         let status = cli(&[
             "search".into(),
@@ -2593,7 +2593,7 @@ mod tests {
         let src_dir = temp.path().join("src");
         let out_dir = temp.path().join("html");
         fs::create_dir_all(src_dir.join("data")).unwrap();
-        let nested_src = "export id-fn\nid-fn: Int -> Int\nid-fn x = x\n";
+        let nested_src = crate::cinch_corpus::source("src_cinchdoc", "m1_2a_nested_slash_paths_preserve_module_name_and_root_rel_source_href");
         fs::write(src_dir.join("data/list.cinch"), nested_src).unwrap();
 
         let idx = build_index(&src_dir, false).unwrap();

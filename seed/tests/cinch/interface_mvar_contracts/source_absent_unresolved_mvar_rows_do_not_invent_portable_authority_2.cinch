@@ -1,0 +1,2 @@
+probe: Unit -> Unit
+  probe value = pure-unit value

@@ -1,0 +1,10 @@
+  column-value: Option (Columnar Int) -> Int
+  column-value col = case col of
+    None -> -1
+    Some c -> case columnararray c of
+      None -> -2
+      Some a -> int-result (arrayget a 0)
+  main: Int
+  main = case columnarzip (columnarcolumn (arrayreplicate 2 (7: Int))) (columnarcolumn (arrayreplicate 2 (42: Int))) of
+    None -> 1
+    Some t -> if missing (columnararray t) && column-value (columnarleft t) == 7 then column-value (columnarright t) else 2

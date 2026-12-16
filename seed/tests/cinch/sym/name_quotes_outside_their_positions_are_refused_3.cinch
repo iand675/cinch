@@ -1,0 +1,6 @@
+f: Symbol -> Int
+f s = case s of
+  ''T -> 0
+  _ -> 1
+main: Int
+main = f 'foo

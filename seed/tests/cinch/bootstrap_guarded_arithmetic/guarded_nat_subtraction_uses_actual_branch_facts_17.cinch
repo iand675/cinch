@@ -1,0 +1,2 @@
+bad: Nat -> Nat
+  bad n = let ignored = if n > 0 then n - 1 else (0: Nat) in n - 1

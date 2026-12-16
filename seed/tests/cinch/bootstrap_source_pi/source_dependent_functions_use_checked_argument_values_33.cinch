@@ -1,0 +1,2 @@
+bad: (n: Nat) -> At (n - 1)
+  bad value = Mark

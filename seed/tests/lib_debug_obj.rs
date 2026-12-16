@@ -236,10 +236,7 @@ fn elf_vectors_match_reference() {
     rows.push("check-elf-helpers".to_string());
 
     assert!(rows.len() < 200);
-    let main_src = format!(
-        "{ELF_HELPERS}\n  -- | Execute all ELF conformance checks.\n  main: Int\n  main = first [{}] 0\n",
-        rows.join(",\n    ")
-    , ELF_HELPERS = elf_helpers_src());
+    let main_src = common::cinch_corpus::fill(&common::cinch_corpus::source("lib_debug_obj", "elf_vectors_match_reference"), &[("_n_ELF_HELPERS", &(elf_helpers_src()).to_string()), ("_p0", &(rows.join(",\n    ")).to_string())]);
     let dir = common::project(
         "debug_elf",
         &[
@@ -385,10 +382,7 @@ fn macho_vectors_match_reference() {
         lit(f["macho"][0]["hex"].as_str().unwrap())
     ));
     assert!(rows.len() < 200);
-    let main_src = format!(
-        "{MACHO_HELPERS}\n  -- | Execute all Mach-O conformance checks.\n  main: Int\n  main = first [{}] 0\n",
-        rows.join(",\n    ")
-    , MACHO_HELPERS = macho_helpers_src());
+    let main_src = common::cinch_corpus::fill(&common::cinch_corpus::source("lib_debug_obj", "macho_vectors_match_reference"), &[("_n_MACHO_HELPERS", &(macho_helpers_src()).to_string()), ("_p0", &(rows.join(",\n    ")).to_string())]);
     let dir = common::project(
         "debug_macho",
         &[
@@ -499,10 +493,7 @@ fn pe_vectors_match_reference() {
     ));
 
     assert!(rows.len() < 200);
-    let main_src = format!(
-        "{PE_HELPERS}\n  -- | Execute all PE/COFF conformance checks.\n  main: Int\n  main = first [{}] 0\n",
-        rows.join(",\n    ")
-    , PE_HELPERS = pe_helpers_src());
+    let main_src = common::cinch_corpus::fill(&common::cinch_corpus::source("lib_debug_obj", "pe_vectors_match_reference"), &[("_n_PE_HELPERS", &(pe_helpers_src()).to_string()), ("_p0", &(rows.join(",\n    ")).to_string())]);
     let dir = common::project(
         "debug_pe",
         &[

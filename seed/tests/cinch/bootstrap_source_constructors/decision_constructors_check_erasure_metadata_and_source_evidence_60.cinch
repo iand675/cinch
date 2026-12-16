@@ -1,0 +1,2 @@
+data Tagged a
+    | Pack: forall (n: Nat). a -> Tagged a

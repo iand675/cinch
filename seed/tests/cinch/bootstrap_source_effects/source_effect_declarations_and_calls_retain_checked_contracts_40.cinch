@@ -1,0 +1,4 @@
+effect Signal
+    signal: [Signal] Unit
+  bad: Unit -> Unit
+  bad u = signal u

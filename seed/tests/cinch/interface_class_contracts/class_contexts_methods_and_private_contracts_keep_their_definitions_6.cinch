@@ -1,0 +1,2 @@
+import A (choose as use)
+export use

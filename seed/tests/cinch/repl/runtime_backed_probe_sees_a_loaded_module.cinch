@@ -1,0 +1,2 @@
+shout: forall r. String -> [IO r] Unit
+shout s = ioWrite (string-to-bytes s)

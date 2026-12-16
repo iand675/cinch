@@ -1,0 +1,6 @@
+  data Wrap a
+    | Wrap: a -> Wrap a
+  grow: forall a. Int -> a -> Int
+  grow n value = if n == 0 then 193 else grow (n - 1) (Wrap value)
+  main: Int
+  main = grow 7 (18446744073709551616: Int)

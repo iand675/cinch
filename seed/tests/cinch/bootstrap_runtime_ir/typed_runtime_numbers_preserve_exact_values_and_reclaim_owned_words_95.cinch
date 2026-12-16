@@ -1,0 +1,8 @@
+  data LeftBox
+    | LeftBox: Int -> LeftBox
+  data RightBox
+    | RightBox: Bool -> RightBox
+  identity: forall a. a -> a
+  identity x = x
+  main: Int
+  main = case identity (LeftBox 18446744073709551616) of LeftBox n -> case identity (RightBox True) of RightBox flag -> if flag && n == 18446744073709551616 then 163 else 1

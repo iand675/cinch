@@ -1,0 +1,3 @@
+  -- | Check all shallow independent groups.
+  all-groups: Unit -> Nat
+  all-groups unit =

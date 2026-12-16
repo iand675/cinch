@@ -1,0 +1,4 @@
+data Box a = {
+    value: a,
+    label: String,
+}

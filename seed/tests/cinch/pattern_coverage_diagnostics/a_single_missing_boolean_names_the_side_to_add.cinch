@@ -1,0 +1,2 @@
+choose: Bool -> Int
+choose True = 1

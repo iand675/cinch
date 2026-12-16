@@ -1,4 +1,5 @@
 //! ARC-borrowed retaining primitives must not capture frame-local managed constructors.
+mod common;
 use std::path::Path;
 use std::process::Command;
 
@@ -90,7 +91,7 @@ fn retained_managed_array_values_outlive_default_and_forwarding_call_frames() {
         "read-managed",
         "read-raw",
     ];
-    source.push_str("\n  -- | Return a stable first-failure index after every retained-value and read-only control.\n  main: Int\n  main = ");
+    source.push_str(common::cinch_corpus::source("stack_array_capture", "retained_managed_array_values_outlive_default_and_forwarding_call_frames"));
     for (index, name) in cases.iter().enumerate() {
         source.push_str(&format!("if {name} () then "));
         if index + 1 == cases.len() {

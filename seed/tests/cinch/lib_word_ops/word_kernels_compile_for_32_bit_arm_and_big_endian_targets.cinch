@@ -1,0 +1,4 @@
+{{_p0}}
+  import data/word
+  main: Int
+  main = if eq-u32 word-bits {{_n_width}} then (case add-carry-usize {{_n_maximum}} 1 False of (value,carry) -> if eq-usize value 0 && carry then 0 else 2) else 3

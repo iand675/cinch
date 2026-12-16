@@ -1,0 +1,2 @@
+bad: Nat -> Nat -> Nat -> Nat
+  bad n d e = case decide (NonZero d) of Yes w -> nat-rem n (NonZero e w); No other -> 0

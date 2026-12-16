@@ -1,0 +1,8 @@
+data Sequence a
+    | SNil: Sequence a
+    | SCons: a -> Sequence a -> Sequence a
+  type NZ = { x: Int | NonZero x }
+  identity: forall a. a -> a
+  identity value = value
+  bad: Int -> NZ
+  bad value = let copy = identity value in copy

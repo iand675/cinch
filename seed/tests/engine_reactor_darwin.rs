@@ -81,7 +81,7 @@ fn engine_reactor_darwin_registered_documented_and_checks() {
     let dir = fresh_dir("check-iface");
     std::fs::write(
         dir.join("Main.cinch"),
-        "import engine/reactor/darwin\nmain: Int\nmain = 0\n",
+        common::cinch_corpus::source("engine_reactor_darwin", "engine_reactor_darwin_registered_documented_and_checks"),
     )
     .expect("write Main.cinch");
     common::drive_with_profile(

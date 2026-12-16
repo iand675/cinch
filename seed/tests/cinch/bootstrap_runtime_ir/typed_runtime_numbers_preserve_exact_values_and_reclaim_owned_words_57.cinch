@@ -1,0 +1,8 @@
+  foreign import ccall "cinch.runtime.bytesNew" allocate: Nat -> Bytes
+  step: forall r. Nat -> [IO r] Nat
+  step n = case ioWrite (allocate n) of _ -> n + 1
+  main: [IO r] Int
+  main unit = do
+    x <- step 1
+    y <- step x
+    if y == 3 then 193 else 1

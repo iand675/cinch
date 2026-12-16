@@ -40,7 +40,7 @@ fn helpers_src() -> &'static str {
 }
 
 fn program(body: &str) -> String {
-    format!("  import data/machine\n  import text/builder\n\n{HELPERS}\n{body}\n", HELPERS = helpers_src())
+    common::cinch_corpus::fill(&common::cinch_corpus::source("lib_builder", "program"), &[("_n_HELPERS", &(helpers_src()).to_string()), ("_n_body", &(body).to_string())])
 }
 
 /// The differential oracle: a 400-piece document (empty pieces, embedded

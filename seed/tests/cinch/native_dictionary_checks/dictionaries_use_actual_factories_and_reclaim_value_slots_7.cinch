@@ -1,0 +1,8 @@
+signature Ops a
+  first: a -> a
+  second: a -> a -> a
+instance OpsInt: Ops Int
+  first x = x + 1
+  second x = \y -> first (x + y)
+main: Int
+main = let f = second 18446744073709551616 in if f 2 == 18446744073709551619 && f 3 == 18446744073709551620 then 131 else 1

@@ -1,0 +1,4 @@
+{{_p0}}
+  import effect/multipart
+  main: Int
+  main = 0

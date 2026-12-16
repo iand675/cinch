@@ -1,0 +1,4 @@
+import data/int
+import kafka
+main: Int
+main = 0

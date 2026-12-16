@@ -1,0 +1,2 @@
+quote-local: Int -> CoreExpr
+quote-local value = core-value value

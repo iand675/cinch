@@ -1,0 +1,4 @@
+  data Tagged (n: Nat)
+    | Tag: Int -> Tagged n
+  read: (n: Nat) -> Tagged n -> Int
+  read n tag = case tag of { Tag value -> value }

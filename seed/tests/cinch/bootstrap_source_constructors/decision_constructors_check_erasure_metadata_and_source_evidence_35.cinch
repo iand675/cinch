@@ -1,0 +1,2 @@
+data Witness (p: Prop)
+    | Witness: Witness False

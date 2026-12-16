@@ -1,0 +1,2 @@
+data Array a
+  | Forged: a -> Array a

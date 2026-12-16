@@ -1,0 +1,6 @@
+{{_n_OWNER}}
+  import Owner
+  bad: Nat
+  bad = owner/private-helper 1
+  main: Int
+  main = 0

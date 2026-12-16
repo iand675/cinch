@@ -1,0 +1,2 @@
+data Box a
+    | Box: a -> Box a

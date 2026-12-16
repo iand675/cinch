@@ -1,0 +1,2 @@
+previous-length: String -> Nat
+  previous-length name = if string-length name == 0 then 0 else string-length name - 1

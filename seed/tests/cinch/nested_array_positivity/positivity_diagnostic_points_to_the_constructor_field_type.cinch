@@ -1,0 +1,5 @@
+data Tree
+  | Tip: Tree
+  {{_n_constructor}}
+main: Int
+main = 0

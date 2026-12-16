@@ -1,0 +1,2 @@
+probe: Bytes -> Nat -> Unit
+  probe out index = if index <= bytes-len out then let written = bytes-set out index 10 in () else ()

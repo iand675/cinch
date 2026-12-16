@@ -1,0 +1,9 @@
+
+export shared_slot, tls_slot
+
+#[static_mut]
+#[align(64)]
+static shared_slot: U64
+
+#[thread_local]
+static tls_slot: U64

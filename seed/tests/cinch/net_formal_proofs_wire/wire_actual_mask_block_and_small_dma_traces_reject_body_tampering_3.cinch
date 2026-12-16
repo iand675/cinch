@@ -1,0 +1,2 @@
+  wire-mask-smoke :: I64 -> U32 -> U32 -> U32 ->{MVar} Bool
+  wire-mask-smoke base key phase watch = wire-mask-dma-claim base {{_n_len}} {{_n_len}} key phase watch

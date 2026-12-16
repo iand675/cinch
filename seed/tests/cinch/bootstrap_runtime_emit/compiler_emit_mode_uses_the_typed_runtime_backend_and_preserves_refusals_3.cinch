@@ -1,0 +1,10 @@
+add: Int -> Int -> Int
+add x y = x + y
+returning: Int -> Int -> Int
+returning x = \y -> x + y
+getPartial: Int -> Int
+getPartial = add 18446744073709551616
+getOver: Int -> Int -> Int
+getOver = returning
+main: Int
+main = if getPartial 2 > 0 && getOver 2 3 == 5 then 0 else 1

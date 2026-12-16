@@ -1,0 +1,4 @@
+#[diverges]
+take: forall (p: Prop). (h: p) -> Int
+  take h = take h
+  

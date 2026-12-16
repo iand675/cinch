@@ -1,0 +1,4 @@
+data Shape
+{{_p0}}
+choose: Shape -> Shape -> Int
+choose left right = case (left, right) of

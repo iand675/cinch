@@ -478,7 +478,7 @@ fn an_edited_module_outside_the_prelude_is_keyed_by_its_source() {
     let with_probe = |value: i32| {
         let text = original.replacen("export ArmAes\n", "export ArmAes\nexport cache-probe\n", 1);
         assert_ne!(text, original);
-        std::fs::write(&module, format!("{text}\ncache-probe: Int\ncache-probe = {value}\n")).unwrap();
+        std::fs::write(&module, common::cinch_corpus::fill(&common::cinch_corpus::source("base_cache", "an_edited_module_outside_the_prelude_is_keyed_by_its_source_2"), &[("_n_text", &(text).to_string()), ("_n_value", &(value).to_string())])).unwrap();
     };
     let project = Project::new(common::cinch_corpus::source("base_cache", "an_edited_module_outside_the_prelude_is_keyed_by_its_source"));
     let p = project.path();

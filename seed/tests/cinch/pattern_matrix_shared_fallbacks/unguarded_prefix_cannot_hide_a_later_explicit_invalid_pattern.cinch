@@ -1,0 +1,5 @@
+choose: Bool -> Bool -> Int
+choose left right = case (left, right) of
+  (True, _) -> 0
+  (_, UnknownMatrixConstructor) -> 1
+  _ -> 2

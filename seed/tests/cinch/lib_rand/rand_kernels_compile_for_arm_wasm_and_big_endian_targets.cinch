@@ -1,0 +1,5 @@
+import data/rand
+-- | Reach the kernels.
+main: Int
+main = case rand-norm-float64 (pcg-new 1 2) of
+  (x, g) -> (case rand-exp-float64 g of (y, h) -> (case rand-perm h 10 of (p, k) -> (if flt-f64 (add-f64 x y) 100 then 0 else 1)))

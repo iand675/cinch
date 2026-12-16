@@ -1,0 +1,16 @@
+  class-checks: Bool
+  class-checks =
+    is-ascii-alpha 'a'
+    && is-ascii-alpha 'Z'
+    && (not (is-ascii-alpha '0'))
+    && (not (is-ascii-alpha ' '))
+    && (not (is-ascii-alpha non-ascii-lower))
+    && is-ascii-lower 'a'
+    && (not (is-ascii-lower 'A'))
+    && (not (is-ascii-lower '0'))
+    && (not (is-ascii-lower non-ascii-lower))
+    && is-ascii-upper 'Z'
+    && (not (is-ascii-upper 'z'))
+    && (not (is-ascii-upper '0'))
+  main: Int
+  main = if class-checks then 0 else 1

@@ -1,0 +1,4 @@
+foreign import ccall "cinch.runtime.bytesNew" allocate: Nat -> Bytes
+main: [IO r] Int
+main = let buffer = allocate 2 in case ioWrite buffer of
+  _ -> case ioWrite buffer of _ -> 179

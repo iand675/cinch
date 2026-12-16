@@ -1,0 +1,103 @@
+
+  wire-ws-precondition :: WsParserState -> Bool -> U8 -> Bool -> U64 -> Bool
+  wire-ws-precondition ps fin opcode masked plen =
+    let mask-bit = if masked then 1 else 0 in
+    both (ws-opcode-is-valid opcode)
+      (both (eq-u8 ps.ws-ps-expect-masked mask-bit)
+        (both (lt-u64 plen 9223372036854775808)
+          (both (le-u64 plen ps.ws-ps-max-frame-size)
+            (both (not-b (both (ws-opcode-is-control opcode) (either (not-b fin) (gt-u64 plen 125))))
+              (both (not-b (both (eq-u8 opcode 0) (eq-u8 ps.ws-ps-frag-opcode 0)))
+                (not-b (both (either (eq-u8 opcode 1) (eq-u8 opcode 2)) (ne-u8 ps.ws-ps-frag-opcode 0))))))))
+
+  wire-ws-header-part-claim :: WsParserState -> I64 -> U32 -> U32 -> Bool -> U8 -> Bool -> U32 -> U64 -> U32 ->{MVar} Bool
+  wire-ws-header-part-claim ps base off cap fin opcode masked key plen part =
+    if gt-u32 off cap then True
+    else
+      let p = wrapping-add-i64 base (u32-to-i64 off) in
+      let room = wrapping-sub-u32 cap off in
+      let expected = ws-frame-header-len plen masked in
+      let wrote = ws-frame-encode-header-dma p room fin opcode masked key plen in
+      if lt-u32 room expected then eq-u32 wrote 0
+      else if not-b (wire-ws-precondition ps fin opcode masked plen) then True
+      else
+        let h = ws-parse-header-dma ps base off (wrapping-add-u32 off wrote) in
+        let fin-bit = if fin then 1 else 0 in
+        let mask-bit = if masked then 1 else 0 in
+        let expected-key = if masked then key else 0 in
+        let marker = if le-u64 plen 125 then wrapping-u64-to-u8 plen else if le-u64 plen 65535 then 126 else 127 in
+        let wire-ok = (
+          if le-u64 plen 125 then True
+          else if le-u64 plen 65535 then
+            both (eq-u8 (raw-load-u8 (wrapping-add-i64 p 2)) (wrapping-u64-to-u8 (wrapping-shr-u64 plen 8)))
+              (eq-u8 (raw-load-u8 (wrapping-add-i64 p 3)) (wrapping-u64-to-u8 plen))
+          else eq-u64 (swap-bytes-u64 (raw-load-u64 (wrapping-add-i64 p 2))) plen) in
+        let metadata-ok = (
+          both (eq-u32 wrote expected)
+            (both (eq-u8 h.wfh-status 0)
+              (both (eq-u8 h.wfh-fin fin-bit)
+                (both (eq-u8 h.wfh-rsv 0)
+                  (both (eq-u8 h.wfh-opcode opcode)
+                    (both (eq-u8 h.wfh-masked mask-bit)
+                      (both (eq-u8 h.wfh-header-len (wrapping-u32-to-u8 expected))
+                        (both (eq-u16 h.wfh-close-code 0) (eq-u32 h.wfh-pad 0))))))))) in
+        let payload-ok = both (eq-u64 h.wfh-payload-len plen) wire-ok in
+        let prefix-ok = (
+          both (eq-u8 (raw-load-u8 p) (bit-or-u8 (if fin then 128 else 0) opcode))
+            (eq-u8 (raw-load-u8 (wrapping-add-i64 p 1)) (bit-or-u8 (if masked then 128 else 0) marker))) in
+        let mask-ok = both (eq-u32 h.wfh-mask-key expected-key) prefix-ok in
+        if eq-u32 part 1 then metadata-ok
+        else if eq-u32 part 2 then payload-ok
+        else if eq-u32 part 3 then mask-ok
+        else if eq-u32 part 4 then
+          if eq-u8 h.wfh-status 0 then prefix-ok else True
+        else if eq-u32 part 31 then
+          if eq-u8 h.wfh-status 0 then eq-u8 (wrapping-u32-to-u8 h.wfh-mask-key) (wrapping-u32-to-u8 expected-key) else True
+        else if eq-u32 part 32 then
+          if eq-u8 h.wfh-status 0 then eq-u8 (wrapping-u32-to-u8 (wrapping-shr-u32 h.wfh-mask-key 8)) (wrapping-u32-to-u8 (wrapping-shr-u32 expected-key 8)) else True
+        else if eq-u32 part 33 then
+          if eq-u8 h.wfh-status 0 then eq-u8 (wrapping-u32-to-u8 (wrapping-shr-u32 h.wfh-mask-key 16)) (wrapping-u32-to-u8 (wrapping-shr-u32 expected-key 16)) else True
+        else if eq-u32 part 34 then
+          if eq-u8 h.wfh-status 0 then eq-u8 (wrapping-u32-to-u8 (wrapping-shr-u32 h.wfh-mask-key 24)) (wrapping-u32-to-u8 (wrapping-shr-u32 expected-key 24)) else True
+        else both metadata-ok (both payload-ok mask-ok)
+
+  wire-ws-header-claim :: WsParserState -> I64 -> U32 -> U32 -> Bool -> U8 -> Bool -> U32 -> U64 ->{MVar} Bool
+  wire-ws-header-claim ps base off cap fin opcode masked key plen =
+    wire-ws-header-part-claim ps base off cap fin opcode masked key plen 0
+
+  wire-ws-footprint-claim :: WsParserState -> I64 -> U32 -> U32 -> Bool -> U8 -> Bool -> U32 -> U64 -> U32 ->{MVar} Bool
+  wire-ws-footprint-claim ps base off cap fin opcode masked key plen watch =
+    if ge-u32 watch cap then True
+    else
+      let p = wrapping-add-i64 base (u32-to-i64 watch) in
+      let before = raw-load-u8 p in
+      let _ = wire-ws-header-claim ps base off cap fin opcode masked key plen in
+      let after = raw-load-u8 p in
+      let width = ws-frame-header-len plen masked in
+      let touched = (
+        if gt-u32 off cap then False
+        else if lt-u32 (wrapping-sub-u32 cap off) width then False
+        else if lt-u32 watch off then False
+        else lt-u32 (wrapping-sub-u32 watch off) width) in
+      if touched then True else eq-u8 before after
+
+  wire-ws-truncated-claim :: WsParserState -> I64 -> U32 -> U32 -> Bool -> U8 -> Bool -> U32 -> U64 -> U32 ->{MVar} Bool
+  wire-ws-truncated-claim ps base off cap fin opcode masked key plen cut =
+    if gt-u32 off cap then True
+    else if not-b (wire-ws-precondition ps fin opcode masked plen) then True
+    else
+      let p = wrapping-add-i64 base (u32-to-i64 off) in
+      let wrote = ws-frame-encode-header-dma p (wrapping-sub-u32 cap off) fin opcode masked key plen in
+      if eq-u32 wrote 0 then True
+      else if ge-u32 cut wrote then True
+      else
+        let h = ws-parse-header-dma ps base off (wrapping-add-u32 off cut) in
+        both (eq-u8 h.wfh-status 1)
+          (both (eq-u8 h.wfh-fin 0)
+            (both (eq-u8 h.wfh-rsv 0)
+              (both (eq-u8 h.wfh-opcode 0)
+                (both (eq-u8 h.wfh-masked 0)
+                  (both (eq-u8 h.wfh-header-len 0)
+                    (both (eq-u16 h.wfh-close-code 0)
+                      (both (eq-u32 h.wfh-mask-key 0)
+                        (both (eq-u32 h.wfh-pad 0) (eq-u64 h.wfh-payload-len 0)))))))))

@@ -1,0 +1,1 @@
+type Bad a = { a: Nat | a > 0 }

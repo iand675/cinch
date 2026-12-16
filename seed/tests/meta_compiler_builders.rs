@@ -247,7 +247,7 @@ fn decl_in_targets_the_named_module_and_origin() {
     let _ = BASE.as_path();
     let (_, _, rep) = check_sources_full_report(src, "Main.cinch").expect("the injected value checks");
     let rows = table_rows(&rep, "compiler/ValueDecl");
-    let helper = line_of(src, "helper: Int -> Int");
+    let helper = line_of(src, common::cinch_corpus::source("meta_compiler_builders", "decl_in_targets_the_named_module_and_origin_2"));
     assert!(
         rows.iter().any(|row| matches!(
             row.as_slice(),
@@ -516,15 +516,15 @@ fn a_module_header_carries_a_declared_meta_attr() {
     let _ = std::fs::remove_dir_all(&dir);
 
     for (tag, src, expected) in [
-        ("module_attr_unknown", "#![bogus]\n\nmain: Int\nmain = 0\n", "unknown module attribute `bogus`"),
+        ("module_attr_unknown", common::cinch_corpus::source("meta_compiler_builders", "a_module_header_carries_a_declared_meta_attr_2"), "unknown module attribute `bogus`"),
         (
             "module_attr_misplaced",
-            "#![tagged]\n\nmeta attr tagged on Type\n\nmain: Int\nmain = 0\n",
+            common::cinch_corpus::source("meta_compiler_builders", "a_module_header_carries_a_declared_meta_attr_3"),
             "`#[tagged]` attaches to a `data` or `record` declaration",
         ),
         (
             "module_attr_arguments",
-            "#![safe(3)]\n\nmeta attr safe on Module\n\nmain: Int\nmain = 0\n",
+            common::cinch_corpus::source("meta_compiler_builders", "a_module_header_carries_a_declared_meta_attr_4"),
             "`#[safe]` takes no arguments",
         ),
     ] {
@@ -573,18 +573,18 @@ fn walkthrough_safe_and_no_alloc_modules_hide_what_they_forbid() {
         )
     };
     for (tag, header, body, refused) in [
-        ("safe_unsafe", "safe", "use: Int -> Int\nuse x = poke x", Some("references hidden symbol `Lib/poke` in `Main`: transitively uses unsafe/prim/FFI code")),
-        ("safe_spread", "safe", "use: Int -> Int\nuse x = wrapped x", Some("references hidden symbol `Lib/wrapped` in `Main`: transitively uses unsafe/prim/FFI code")),
-        ("safe_trustworthy", "safe", "use: Int -> Int\nuse x = vetted x", None),
-        ("safe_foreign", "safe", "use: I64 -> [IO] I64\nuse n = rc-probe n", Some("references hidden symbol `Lib/rc-probe` in `Main`")),
-        ("safe_total", "safe", "use: Int -> Int\nuse x = total x", None),
+        ("safe_unsafe", "safe", common::cinch_corpus::source("meta_compiler_builders", "walkthrough_safe_and_no_alloc_modules_hide_what_they_forbid_4"), Some("references hidden symbol `Lib/poke` in `Main`: transitively uses unsafe/prim/FFI code")),
+        ("safe_spread", "safe", common::cinch_corpus::source("meta_compiler_builders", "walkthrough_safe_and_no_alloc_modules_hide_what_they_forbid_5"), Some("references hidden symbol `Lib/wrapped` in `Main`: transitively uses unsafe/prim/FFI code")),
+        ("safe_trustworthy", "safe", common::cinch_corpus::source("meta_compiler_builders", "walkthrough_safe_and_no_alloc_modules_hide_what_they_forbid_6"), None),
+        ("safe_foreign", "safe", common::cinch_corpus::source("meta_compiler_builders", "walkthrough_safe_and_no_alloc_modules_hide_what_they_forbid_7"), Some("references hidden symbol `Lib/rc-probe` in `Main`")),
+        ("safe_total", "safe", common::cinch_corpus::source("meta_compiler_builders", "walkthrough_safe_and_no_alloc_modules_hide_what_they_forbid_8"), None),
         (
             "no_alloc_allocating",
             "no-alloc",
-            "use: Int -> Int\nuse x = case singleton x of\n  Nil -> 0\n  _ -> 1",
+            common::cinch_corpus::source("meta_compiler_builders", "walkthrough_safe_and_no_alloc_modules_hide_what_they_forbid_9"),
             Some("references hidden symbol `Lib/singleton` in `Main`: allocates heap memory (forbidden in #![no-alloc] module)"),
         ),
-        ("no_alloc_total", "no-alloc", "use: Int -> Int\nuse x = total x", None),
+        ("no_alloc_total", "no-alloc", common::cinch_corpus::source("meta_compiler_builders", "walkthrough_safe_and_no_alloc_modules_hide_what_they_forbid_10"), None),
     ] {
         let src = main(header, body);
         let (dir, ok, out) =

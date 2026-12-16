@@ -1,0 +1,10 @@
+data Box a
+  | Box: a -> Box a
+signature Echo a
+  echo: a -> a
+instance EchoInt: Echo Int
+  echo x = x + 1
+instance EchoBox a: (element: Echo a) => Echo (Box a)
+  echo xs = case xs of Box x -> Box (echo x)
+main: Int
+main = case echo (Box 18446744073709551616) of Box x -> if x == 18446744073709551617 then 113 else 1

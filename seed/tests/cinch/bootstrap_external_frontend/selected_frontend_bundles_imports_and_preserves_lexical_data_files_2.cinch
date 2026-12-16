@@ -1,0 +1,6 @@
+module Library
+  import Helper
+  value: Int
+  value = helper/value
+module Side
+  import Nested

@@ -1,0 +1,4 @@
+  x: Int
+  x = 100
+{{_n_declarations}}  main: Int
+  main = 0

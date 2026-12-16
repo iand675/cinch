@@ -57,7 +57,7 @@ fn defs_src() -> &'static str {
 }
 
 fn program(body: &str, main: &str) -> String {
-    format!("\n{DEFS}\n{body}\n\n  main: Int\n  main = {main}\n", DEFS = defs_src())
+    common::cinch_corpus::fill(&common::cinch_corpus::source("case_evidence", "program"), &[("_n_DEFS", &(defs_src()).to_string()), ("_n_body", &(body).to_string()), ("_n_main", &(main).to_string())])
 }
 
 // ------------------------------------------------------ `if` branches
@@ -493,77 +493,22 @@ fn case_on_a_list_binds_non_emptiness() {
     let defs = common::cinch_corpus::source("case_evidence", "case_on_a_list_binds_non_emptiness");
     expect_run(
         "list-shape",
-        &format!(
-            "{defs}\n\
-         \x20 a: List Nat -> Nat\n\
-         \x20 a xs = case xs of\n\
-         \x20   Nil -> 0\n\
-         \x20   _ -> first xs\n\
-         \n\
-         \x20 b: List Nat -> Nat\n\
-         \x20 b xs = case xs of\n\
-         \x20   Nil -> 0\n\
-         \x20   ys -> first ys\n\
-         \n\
-         \x20 c: List Nat -> Nat\n\
-         \x20 c xs = case xs of\n\
-         \x20   Cons _ _ -> first xs\n\
-         \x20   Nil -> 0\n\
-         \n\
-         \x20 main: Int\n\
-         \x20 main = if a (Cons 3 Nil) == 3 && a Nil == 0 && b (Cons 4 Nil) == 4 && c (Cons 5 Nil) == 5 then 0 else 1\n\
-         "
-        ),
+        &common::cinch_corpus::fill(&common::cinch_corpus::source("case_evidence", "case_on_a_list_binds_non_emptiness_2"), &[("_n_defs", &(defs).to_string())]),
         0,
     );
     expect_err(
         "list-shape-wrong-row",
-        &format!(
-            "{defs}\n\
-         \x20 a: List Nat -> Nat\n\
-         \x20 a xs = case xs of\n\
-         \x20   Nil -> first xs\n\
-         \x20   _ -> 0\n\
-         \n\
-         \x20 main: Int\n\
-         \x20 main = 0\n\
-         "
-        ),
+        &common::cinch_corpus::fill(&common::cinch_corpus::source("case_evidence", "case_on_a_list_binds_non_emptiness_3"), &[("_n_defs", &(defs).to_string())]),
         &["the obligation `NotNull xs` needs"],
     );
     expect_run(
         "list-predicate-condition",
-        &format!(
-            "{defs}\n\
-         \x20 byIf: List Nat -> Nat\n\
-         \x20 byIf xs = if NotNull xs then first xs else 0\n\
-         \n\
-         \x20 byCase: List Nat -> Nat\n\
-         \x20 byCase xs = case NotNull xs of\n\
-         \x20   True -> first xs\n\
-         \x20   False -> 0\n\
-         \n\
-         \x20 byGuard: List Nat -> Nat\n\
-         \x20 byGuard xs | NotNull xs = first xs\n\
-         \x20 byGuard xs = 0\n\
-         \n\
-         \x20 main: Int\n\
-         \x20 main = if byIf (Cons 3 Nil) == 3 && byIf Nil == 0 && byCase (Cons 4 Nil) == 4 && byCase Nil == 0 && byGuard (Cons 5 Nil) == 5 && byGuard Nil == 0 then 0 else 1\n\
-         "
-        ),
+        &common::cinch_corpus::fill(&common::cinch_corpus::source("case_evidence", "case_on_a_list_binds_non_emptiness_4"), &[("_n_defs", &(defs).to_string())]),
         0,
     );
     expect_err(
         "list-predicate-wrong-value",
-        &format!(
-            "{defs}\n\
-         \x20 bad: List Nat -> List Nat -> Nat\n\
-         \x20 bad xs ys = if NotNull xs then first ys else 0\n\
-         \n\
-         \x20 main: Int\n\
-         \x20 main = 0\n\
-         "
-        ),
+        &common::cinch_corpus::fill(&common::cinch_corpus::source("case_evidence", "case_on_a_list_binds_non_emptiness_5"), &[("_n_defs", &(defs).to_string())]),
         &["the obligation `NotNull ys` needs"],
     );
 }
@@ -575,14 +520,7 @@ fn case_facts_go_stale_on_the_path_only() {
     expect_err(
         "case-write-then-use",
         &program(
-            &format!(
-                "{defs}\n\
-         \x20 probe: forall r. Mut r Nat -> Nat\n\
-         \x20 probe m = case copyOut m of\n\
-         \x20   0 -> 0\n\
-         \x20   _ -> let u = refSet m 0 in nat-div 10 (copyOut m)\n\
-         "
-            ),
+            &common::cinch_corpus::fill(&common::cinch_corpus::source("case_evidence", "case_facts_go_stale_on_the_path_only_2"), &[("_n_defs", &(defs).to_string())]),
             "0",
         ),
         &["stale evidence", "invalidated by the write"],
@@ -592,12 +530,7 @@ fn case_facts_go_stale_on_the_path_only() {
     expect_err(
         "write-inside-condition",
         &program(
-            &format!(
-                "{defs}\n\
-         \x20 probe: forall r. Mut r Nat -> Nat\n\
-         \x20 probe m = if copyOut m >= 5 || poke m then 0 else small (copyOut m)\n\
-         "
-            ),
+            &common::cinch_corpus::fill(&common::cinch_corpus::source("case_evidence", "case_facts_go_stale_on_the_path_only_3"), &[("_n_defs", &(defs).to_string())]),
             "0",
         ),
         &["stale evidence", "invalidated by the write"],
@@ -606,12 +539,7 @@ fn case_facts_go_stale_on_the_path_only() {
     expect_checks(
         "sibling-branch-write",
         &program(
-            &format!(
-                "{defs}\n\
-         \x20 probe: forall r. Mut r Nat -> Nat\n\
-         \x20 probe m = if copyOut m >= 5 then (let u = refSet m 9 in 0) else small (copyOut m)\n\
-         "
-            ),
+            &common::cinch_corpus::fill(&common::cinch_corpus::source("case_evidence", "case_facts_go_stale_on_the_path_only_4"), &[("_n_defs", &(defs).to_string())]),
             "0",
         ),
     );

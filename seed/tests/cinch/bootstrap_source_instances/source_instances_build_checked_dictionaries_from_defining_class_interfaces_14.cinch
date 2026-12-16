@@ -1,0 +1,4 @@
+instance EchoI64: Echo I64
+    echo x = x
+  answer: I64
+  answer = echo (-1: I64)

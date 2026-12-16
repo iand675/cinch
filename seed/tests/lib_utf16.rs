@@ -205,7 +205,7 @@ fn utf16_swar_kernels_compile_for_arm_and_big_endian() {
         }
         std::fs::write(
             project.join("Main.cinch"),
-            "-- | Reachable public UTF-16 encode and decode paths for foreign targets.\nimport text/utf16\nimport text/binary\nimport data/bytes\nimport data/nat\nimport data/result\n\n-- | Exercise public SWAR widening, narrowing and byte-order swap paths across targets.\nmain: Int\nmain =\n  let raw = bytes-new 16 in\n  case utf16-decode-bytes BigEndian raw of\n    Err err -> 1\n    Ok text ->\n      let le = utf16-encode-bytes LittleEndian text in\n      let be = utf16-encode-bytes BigEndian text in\n      if bytes-len le == 16 && bytes-len be == 16 then 0 else 1\n",
+            common::cinch_corpus::source("lib_utf16", "utf16_swar_kernels_compile_for_arm_and_big_endian"),
         )
         .unwrap();
         let entry = project.join("Main.cinch");
@@ -255,17 +255,9 @@ fn utf16_swar_kernels_compile_for_arm_and_big_endian() {
 fn run_checks(checks: Vec<String>) -> String {
     let mut source = helpers_src().to_string();
     for (index, check) in checks.iter().enumerate() {
-        source.push_str(&format!(
-            "\n  step{index}: Int\n  step{index} = if ({check}) then step{} else {}\n",
-            index + 1,
-            index % 250 + 1
-        ));
+        source.push_str(&common::cinch_corpus::fill(&common::cinch_corpus::source("lib_utf16", "run_checks_2"), &[("_n_index", &(index).to_string()), ("_n_check", &(check).to_string()), ("_p0", &(index + 1).to_string()), ("_p1", &(index % 250 + 1).to_string())]));
     }
-    source.push_str(&format!(
-        "\n  step{}: Int\n  step{} = 0\n  main: Int\n  main = step0\n",
-        checks.len(),
-        checks.len()
-    ));
+    source.push_str(&common::cinch_corpus::fill(&common::cinch_corpus::source("lib_utf16", "run_checks"), &[("_p0", &(checks.len()).to_string()), ("_p1", &(checks.len()).to_string())]));
     execute(&source)
 }
 

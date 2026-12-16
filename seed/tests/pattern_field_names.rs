@@ -21,9 +21,7 @@ fn independent_evidence_field_names_can_differ_between_rows() {
 #[test]
 fn fin_constructor_requires_the_exact_decided_bound() {
     for (decision, index) in [("3 < 9", "3"), ("3 > 10", "3"), ("3 < 10", "4")] {
-        let source = format!(
-            "make: Option (Fin 10)\nmake = case decide ({decision}) of\n  Yes witness -> Some (Fin {index} witness)\n  No _ -> None\n"
-        );
+        let source = common::cinch_corpus::fill(&common::cinch_corpus::source("pattern_field_names", "fin_constructor_requires_the_exact_decided_bound"), &[("_n_decision", &(decision).to_string()), ("_n_index", &(index).to_string())]);
         assert!(
             check_sources(&source, "mismatched-fin-bound").is_err(),
             "accepted {decision} as evidence for {index} < 10"
@@ -48,17 +46,17 @@ fn fields_mentioned_by_later_fields_still_require_consistent_names() {
 #[test]
 fn empty_data_and_refuted_index_columns_admit_empty_matches() {
     let cases = [
-        ("data Empty\n  absurd: Empty -> Int\n  absurd value = case value of {}", true),
-        ("data Signal (n: Nat)\n    | Mono: Int -> Signal 1\n    | Stereo: Int -> Int -> Signal 2\n  absurd: Signal 0 -> Int\n  absurd value = case value of {}", true),
-        ("data Signal (n: Nat)\n    | Mono: Int -> Signal 1\n  bad: Signal 1 -> Int\n  bad value = case value of {}", false),
-        ("data Signal (n: Nat)\n    | Mono: Int -> Signal 1\n  bad: forall (n: Nat). Signal n -> Int\n  bad value = case value of {}", false),
-        ("opaque type Handle: Type\n  bad: Handle -> Int\n  bad value = case value of {}", false),
-        ("import data/array\n  bad: Array Int -> Int\n  bad value = case value of {}", false),
-        ("signature Marker a\n  bad: Marker Int -> Int\n  bad value = case value of {}", false),
-        ("record Empty = {}\n  bad: Empty -> Int\n  bad value = case value of {}", false),
+        (common::cinch_corpus::source("pattern_field_names", "empty_data_and_refuted_index_columns_admit_empty_matches"), true),
+        (common::cinch_corpus::source("pattern_field_names", "empty_data_and_refuted_index_columns_admit_empty_matches_2"), true),
+        (common::cinch_corpus::source("pattern_field_names", "empty_data_and_refuted_index_columns_admit_empty_matches_3"), false),
+        (common::cinch_corpus::source("pattern_field_names", "empty_data_and_refuted_index_columns_admit_empty_matches_4"), false),
+        (common::cinch_corpus::source("pattern_field_names", "empty_data_and_refuted_index_columns_admit_empty_matches_5"), false),
+        (common::cinch_corpus::source("pattern_field_names", "empty_data_and_refuted_index_columns_admit_empty_matches_6"), false),
+        (common::cinch_corpus::source("pattern_field_names", "empty_data_and_refuted_index_columns_admit_empty_matches_7"), false),
+        (common::cinch_corpus::source("pattern_field_names", "empty_data_and_refuted_index_columns_admit_empty_matches_8"), false),
     ];
     for (body, valid) in cases {
-        let source = format!("{body}\nmain: Int\nmain = 0\n");
+        let source = common::cinch_corpus::fill(&common::cinch_corpus::source("pattern_field_names", "empty_data_and_refuted_index_columns_admit_empty_matches_9"), &[("_n_body", &(body).to_string())]);
         let result = check_sources(&source, "empty-data-column.cinch");
         assert_eq!(result.is_ok(), valid, "{source}\n{result:?}");
         if valid {
@@ -71,21 +69,21 @@ fn empty_data_and_refuted_index_columns_admit_empty_matches() {
 #[test]
 fn concrete_lambda_patterns_infer_their_input_shape_and_keep_coverage() {
     let cases = [
-        ("original nullary constructor lambda", "data Leaf\n    | End: Leaf\n  read: Leaf -> Int -> Int\n  read leaf n = (\\End value -> value) leaf n", true),
-        ("constructor payload lambda", "data Box a\n    | Box: a -> Box a\n  read: Box Int -> Int\n  read box = (\\(Box value) -> value) box", true),
-        ("constructor lambda keeps later argument distinct", "data Box a\n    | Box: a -> Box a\n  read: Box Int -> Int -> Int\n  read box increment = (\\(Box value) next -> value + next) box increment", true),
-        ("tuple lambda", "read: (Int, Bool) -> Int\n  read pair = (\\(value, flag) -> if flag then value else 0) pair", true),
-        ("unit lambda", "read: Unit -> Int\n  read unit = (\\() -> 7) unit", true),
-        ("complete bool matrix", "read: Bool -> Int\n  read flag = (\\value -> case value of True -> 1; False -> 0) flag", true),
-        ("list matrix", "read: List Int -> Int\n  read items = (\\value -> case value of [] -> 0; _ -> 1) items", true),
-        ("literal matrix", "read: Int -> Int\n  read number = (\\value -> case value of 0 -> 0; _ -> 1) number", true),
-        ("incomplete constructor matrix", "data Leaf\n    | End: Leaf\n    | Item: Int -> Leaf\n  bad: Leaf -> Int\n  bad leaf = (\\End -> 0) leaf", false),
-        ("incomplete bool matrix", "bad: Bool -> Int\n  bad flag = (\\True -> 0) flag", false),
-        ("different family at application", "data A\n    | First: A\n  data B\n    | Second: B\n  bad: B -> Int\n  bad value = (\\First -> 0) value", false),
-        ("incompatible tuple rows", "bad: (Int, Int) -> Int\n  bad pair = (\\value -> case value of (x, y) -> x; (x, y, z) -> z) pair", false),
+        ("original nullary constructor lambda", common::cinch_corpus::source("pattern_field_names", "concrete_lambda_patterns_infer_their_input_shape_and_keep_coverage_2"), true),
+        ("constructor payload lambda", common::cinch_corpus::source("pattern_field_names", "concrete_lambda_patterns_infer_their_input_shape_and_keep_coverage_3"), true),
+        ("constructor lambda keeps later argument distinct", common::cinch_corpus::source("pattern_field_names", "concrete_lambda_patterns_infer_their_input_shape_and_keep_coverage_4"), true),
+        ("tuple lambda", common::cinch_corpus::source("pattern_field_names", "concrete_lambda_patterns_infer_their_input_shape_and_keep_coverage_5"), true),
+        ("unit lambda", common::cinch_corpus::source("pattern_field_names", "concrete_lambda_patterns_infer_their_input_shape_and_keep_coverage_6"), true),
+        ("complete bool matrix", common::cinch_corpus::source("pattern_field_names", "concrete_lambda_patterns_infer_their_input_shape_and_keep_coverage_7"), true),
+        ("list matrix", common::cinch_corpus::source("pattern_field_names", "concrete_lambda_patterns_infer_their_input_shape_and_keep_coverage_8"), true),
+        ("literal matrix", common::cinch_corpus::source("pattern_field_names", "concrete_lambda_patterns_infer_their_input_shape_and_keep_coverage_9"), true),
+        ("incomplete constructor matrix", common::cinch_corpus::source("pattern_field_names", "concrete_lambda_patterns_infer_their_input_shape_and_keep_coverage_10"), false),
+        ("incomplete bool matrix", common::cinch_corpus::source("pattern_field_names", "concrete_lambda_patterns_infer_their_input_shape_and_keep_coverage_11"), false),
+        ("different family at application", common::cinch_corpus::source("pattern_field_names", "concrete_lambda_patterns_infer_their_input_shape_and_keep_coverage_12"), false),
+        ("incompatible tuple rows", common::cinch_corpus::source("pattern_field_names", "concrete_lambda_patterns_infer_their_input_shape_and_keep_coverage_13"), false),
     ];
     for (name, body, valid) in cases {
-        let source = format!("{body}\nmain: Int\nmain = 0\n");
+        let source = common::cinch_corpus::fill(&common::cinch_corpus::source("pattern_field_names", "concrete_lambda_patterns_infer_their_input_shape_and_keep_coverage_14"), &[("_n_body", &(body).to_string())]);
         let result = check_sources(&source, "inferred-pattern-shape.cinch");
         assert_eq!(result.is_ok(), valid, "{name}: {result:?}\n{source}");
     }

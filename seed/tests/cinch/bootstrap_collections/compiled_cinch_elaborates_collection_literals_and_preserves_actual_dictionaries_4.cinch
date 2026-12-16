@@ -1,0 +1,4 @@
+discard: forall a. a -> Int
+  discard x = 0
+  answer: Int
+  answer = discard [1, 2]

@@ -1,0 +1,6 @@
+foreign import ccall "cinch.runtime.bytesLen" extent: Bytes -> Nat
+data Mark (n: Nat)
+  | Mark: Mark n
+bad: {{_n_signature}}
+main: Int
+main = 0

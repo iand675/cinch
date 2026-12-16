@@ -141,9 +141,7 @@ fn io_test_matches_reference_vectors() {
         runner = format!("(if {} then {} else {})", expr, runner, idx);
     }
 
-    let main_src = format!(
-        "{IO_HELPERS}\n  -- | Run every Effect.Test.Io check.\n  main: [IO r] Int\n  main = {runner}\n"
-    , IO_HELPERS = io_helpers_src());
+    let main_src = common::cinch_corpus::fill(&common::cinch_corpus::source("lib_testing_utils", "io_test_matches_reference_vectors"), &[("_n_IO_HELPERS", &(io_helpers_src()).to_string()), ("_n_runner", &(runner).to_string())]);
 
     let dir = common::project("testing-utils-io", &[
         ("effect/stream.cinch", include_str!("../prelude/effect/stream.cinch")),
@@ -267,9 +265,7 @@ fn fs_test_matches_reference_vectors() {
         runner = format!("(if {} then {} else {})", expr, runner, idx);
     }
 
-    let main_src = format!(
-        "{FS_HELPERS}\n  -- | Fixture filesystem matching Go reference specs.\n  build-fixture: MapFs\n  build-fixture = map-fs-from-list {files_list}\n\n  -- | Run every Effect.Test.Fs check.\n  main: [IO r] Int\n  main = let fixture = build-fixture in\n    {runner}\n"
-    , FS_HELPERS = fs_helpers_src());
+    let main_src = common::cinch_corpus::fill(&common::cinch_corpus::source("lib_testing_utils", "fs_test_matches_reference_vectors"), &[("_n_FS_HELPERS", &(fs_helpers_src()).to_string()), ("_n_files_list", &(files_list).to_string()), ("_n_runner", &(runner).to_string())]);
 
     let dir = common::project("testing-utils-fs", &[
         ("effect/stream.cinch", include_str!("../prelude/effect/stream.cinch")),
@@ -308,9 +304,7 @@ fn quick_test_matches_reference_vectors() {
         runner = format!("(if {} then {} else {})", expr, runner, idx);
     }
 
-    let main_src = format!(
-        "{QUICK_HELPERS}\n  -- | Run every Effect.Test.Quick check.\n  main: Int\n  main = {runner}\n"
-    , QUICK_HELPERS = quick_helpers_src());
+    let main_src = common::cinch_corpus::fill(&common::cinch_corpus::source("lib_testing_utils", "quick_test_matches_reference_vectors"), &[("_n_QUICK_HELPERS", &(quick_helpers_src()).to_string()), ("_n_runner", &(runner).to_string())]);
 
     let dir = common::project("testing-utils-quick", &[
         ("data/array.cinch", include_str!("../prelude/data/array.cinch")),

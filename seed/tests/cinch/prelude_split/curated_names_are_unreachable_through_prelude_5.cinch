@@ -1,0 +1,2 @@
+  probe: String
+  probe = show (5: Nat)

@@ -1,0 +1,4 @@
+s: String
+s = "\u{110000}"
+main: Int
+main = 0

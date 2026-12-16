@@ -1,0 +1,2 @@
+main: [IO r] Int
+main = with (io = Runtime.newIO ()) in let writer = ioWrite in 0

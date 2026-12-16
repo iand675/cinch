@@ -185,7 +185,7 @@ fn rejects_type_mismatch() {
     expect_err(
         "mismatch",
         common::cinch_corpus::source("integration", "rejects_type_mismatch"),
-        "type mismatch",
+        common::cinch_corpus::source("integration", "rejects_type_mismatch_2"),
     );
 }
 
@@ -210,7 +210,7 @@ fn effect_rows_are_typed_and_honest() {
     expect_err(
         "undeclared-effect",
         common::cinch_corpus::source("integration", "effect_rows_are_typed_and_honest_3"),
-        "effect rows do not match",
+        common::cinch_corpus::source("integration", "effect_rows_are_typed_and_honest_4"),
     );
 }
 
@@ -439,18 +439,7 @@ fn surface_and_or_short_circuit() {
     // right operand was evaluated without anything faulting (no
     // well-typed program can fault on purpose any more).
     let witness = |cond: &str, then_v: i32, else_v: i32| {
-        format!(
-            "mark: (0 < bytes-len b) => (b: Bytes) -> Bool\n\
-             mark b = case bytes-set b 0 1 of\n\
-             \x20 _ -> True\n\
-             \n\
-             main: Int\n\
-             main =\n\
-             \x20 let b = bytes-new 1 in\n\
-             \x20 let r = if {cond} then {then_v} else {else_v} in\n\
-             \x20 if bytes-get b 0 == 0 then r else r + 10\n\
-             "
-        )
+        common::cinch_corpus::fill(&common::cinch_corpus::source("integration", "surface_and_or_short_circuit"), &[("_n_cond", &(cond).to_string()), ("_n_then_v", &(then_v).to_string()), ("_n_else_v", &(else_v).to_string())])
     };
     // Not evaluated: the buffer stays 0.
     expect_ok("and-short-circuit", &witness("False && mark b", 1, 0), 0);
@@ -466,9 +455,7 @@ fn surface_and_or_short_circuit() {
     // When the result does depend on the right operand, it is evaluated.
     expect_ok(
         "and-or-evaluate-when-needed",
-        "main: Int\n\
-         main = if True && (int-div 4 2 == 2) then (if False || (int-div 6 3 == 2) then 0 else 1) else 2\n\
-         ",
+        common::cinch_corpus::source("integration", "surface_and_or_short_circuit_2"),
         0,
     );
 }
@@ -479,16 +466,12 @@ fn library_modules_check_without_an_entry_point() {
     // how examples/source/06-counter-upgrade.cinch, a pure module, must
     // behave), while running it names the requirement.
     check_sources(
-        "bump: Nat -> Nat\n\
-         bump n = n + 1\n\
-         ",
+        common::cinch_corpus::source("integration", "library_modules_check_without_an_entry_point"),
         "<test>",
     )
     .expect("library module should check without main");
     let err = run_source(
-        "bump: Nat -> Nat\n\
-         bump n = n + 1\n\
-         ",
+        common::cinch_corpus::source("integration", "library_modules_check_without_an_entry_point_2"),
     )
     .expect_err("running a library module must fail");
     let msg = err.to_string();
@@ -502,9 +485,7 @@ fn library_modules_check_without_an_entry_point() {
 fn wrong_main_type_still_rejected() {
     expect_err(
         "wrong-main-type",
-        "main: Nat\n\
-         main = 0\n\
-         ",
+        common::cinch_corpus::source("integration", "wrong_main_type_still_rejected"),
         "main must have type Int",
     );
 }

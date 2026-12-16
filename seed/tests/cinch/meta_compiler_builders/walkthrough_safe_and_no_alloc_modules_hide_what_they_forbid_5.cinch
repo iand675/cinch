@@ -1,0 +1,2 @@
+use: Int -> Int
+use x = wrapped x

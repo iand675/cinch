@@ -472,7 +472,7 @@ fn record_syntax_keeps_labels_order_patterns_and_nested_values() {
         ("Main.cinch", include_str!("../../compiler/programs/Run.RecordSyntax.cinch")),
     ]);
     let exe = common::build_executable(&dir, "Main.cinch", "record-syntax").expect("build record parser");
-    let source = "data Box a = {\n  zed: Int,\n  value: a,\n  name: String,\n}\nmake = Box { value = 42, name = \"kept\", zed = 7 }\nnested = use (Box { value = Other.Pair { second = 2, first = 1 }, zed = 0, name = \"nested\" })\nread (Box { value = x, zed = n }) = x\nproject box = (box).value\ndirect box = box.value\nqualified = Module.value.field\napplied = (make 42).value\nempty = Box {}\nduplicates = Box { value = 1, value = 2 }\n";
+    let source = common::cinch_corpus::source("bootstrap_parse", "record_syntax_keeps_labels_order_patterns_and_nested_values");
     let prelude = cinch::driver::parse_prelude(&[]).unwrap();
     let native = cinch::driver::parse_source(source, "records", &prelude.base, &prelude.exported_fixities)
         .expect("the Native parser accepts these record forms");

@@ -1,0 +1,6 @@
+
+  choose: Bool -> Unit -> U32
+  choose first _ = if first then 7 else 9
+  claim: Bool -> U32
+  claim first = let next = choose first in let value = next () in
+    if first then if eq-u32 value 7 then 1 else 0 else if eq-u32 value 9 then 1 else 0

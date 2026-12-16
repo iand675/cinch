@@ -1,0 +1,1 @@
+foreign import ccall "cinch.runtime.bytesGet" raw-get: Bytes -> Nat -> { out: Nat | out <= 254 }

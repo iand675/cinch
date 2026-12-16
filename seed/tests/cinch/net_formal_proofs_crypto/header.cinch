@@ -1,0 +1,3 @@
+module Main where
+  import Data.Machine
+  import Data.Wide

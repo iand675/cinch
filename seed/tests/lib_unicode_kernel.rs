@@ -139,7 +139,7 @@ fn unicode_table_kernels_compile_for_foreign_targets() {
         }
         std::fs::write(
             project.join("Main.cinch"),
-            "-- | Reachable public Unicode table and kernel paths for foreign targets.\nimport data/bytes\nimport data/bytes/word\nimport data/machine\nimport data/nat\nimport data/unicode/tables\nimport data/unicode/kernel\n\n-- | Exercise public table lookup and scalar casing/folding paths across targets.\nmain: Int\nmain =\n  let probe = bytes-new 4 in\n  if 4 <= bytes-len probe then\n    let cp = bytes-read-le32 probe 0 in\n    let cls = unicode-data-class cp in\n    let code = wrapping-u32-to-i32 cp in\n    let lowered = unicode-to-lower-code code in\n    let folded = unicode-simple-fold-code lowered in\n    if ne-u64 cls 0 || eq-i32 folded code then 0 else 1\n  else 1\n",
+            common::cinch_corpus::source("lib_unicode_kernel", "unicode_table_kernels_compile_for_foreign_targets"),
         )
         .unwrap();
         let entry = project.join("Main.cinch");

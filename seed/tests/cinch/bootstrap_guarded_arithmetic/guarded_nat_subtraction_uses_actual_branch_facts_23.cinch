@@ -1,0 +1,2 @@
+difference: Nat -> Nat -> Nat
+  difference x y = if x > 0 then (if y <= x then x - y else 0) else 0

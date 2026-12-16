@@ -1,0 +1,2 @@
+main: Unit -> Unit -> Int
+main unit other = 0

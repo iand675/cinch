@@ -1,0 +1,2 @@
+  main: Int
+  main = with (measureDict = Forty) in use 7 (Tag 42)

@@ -1,0 +1,6 @@
+  data Box
+    | Box: Int -> Box
+  main: Int
+  main = case Box 18446744073709551616 of
+    Box n | n < 0 -> 1
+    Box n -> if n == 18446744073709551616 then 127 else 2

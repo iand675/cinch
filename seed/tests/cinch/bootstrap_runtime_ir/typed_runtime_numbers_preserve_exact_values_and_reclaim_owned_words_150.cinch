@@ -1,0 +1,6 @@
+data Pair
+  | Pair: Int -> Bool -> Pair
+bad: Bool -> Pair
+bad = Pair True
+main: Int
+main = 0

@@ -1,0 +1,4 @@
+need: { r: Nat | r > 0 } -> Nat
+  need n = n
+  bad: Nat
+  bad = let ignored = need 0 in 0

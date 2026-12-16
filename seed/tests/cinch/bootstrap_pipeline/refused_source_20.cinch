@@ -1,0 +1,4 @@
+keep: (n: Int) -> Int
+keep actual = actual
+main: Int
+main = keep 0

@@ -51,9 +51,7 @@ fn widening_intrinsics_preserve_signed_values_and_prove_named_bounds() {
 #[test]
 fn addition_preserves_a_refined_operand_in_either_position() {
     for expression in ["65 + nat-rem n 10", "nat-rem n 10 + 65"] {
-        let source = format!(
-            "digit: Nat -> InRange 0 74 Nat\ndigit n = {expression}\nmain: Int\nmain = if digit 19 == 74 then 0 else 1\n"
-        );
+        let source = common::cinch_corpus::fill(&common::cinch_corpus::source("range_facts", "addition_preserves_a_refined_operand_in_either_position"), &[("_n_expression", &(expression).to_string())]);
         expect_run(expression, &source, 0);
         expect_err(expression, &source.replace("0 74 Nat", "0 73 Nat"), &["73"]);
     }

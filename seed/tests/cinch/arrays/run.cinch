@@ -1,0 +1,9 @@
+  import data/array
+  import data/array/packed
+  import data/tensor
+  import data/columnar
+  same: forall a. (eq: Eq a) => Option a -> a -> Bool
+  same o expected = case o of
+    None -> False
+    Some x -> x == expected
+{{_n_body}}

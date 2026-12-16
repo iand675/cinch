@@ -1,0 +1,7 @@
+module Main
+  keep: forall a. a -> a
+  keep value = value
+  other: forall a. a -> a
+  other value = value
+  run: Nat -> Int -> (Nat, Int)
+  run n i = (keep n, keep i)

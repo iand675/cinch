@@ -1,0 +1,3 @@
+import top
+main: Int
+main = answer

@@ -372,9 +372,7 @@ fn dependent_float_literal_witnesses_preserve_rounding_and_bits() {
         ("F32 NaN is not NotNaN", "F32", "NotNaN", "(f32-from-bits 2143289344)"),
         ("F64 NaN is not NotNaN", "F64", "NotNaN", "(f64-from-bits 9221120237041090561)"),
     ] {
-        let source = format!(
-            "need: ({predicate} x) => (x: {carrier}) -> {carrier}\nneed x = x\nmain: Int\nmain = let value = need {argument} in 0\n"
-        );
+        let source = common::cinch_corpus::fill(&common::cinch_corpus::source("float_refinements", "dependent_float_literal_witnesses_preserve_rounding_and_bits_3"), &[("_n_predicate", &(predicate).to_string()), ("_n_carrier", &(carrier).to_string()), ("_n_argument", &(argument).to_string())]);
         assert!(check_sources(&source, "literal_negative.cinch").is_err(), "{label}");
     }
     let rounded_outside = common::cinch_corpus::source("float_refinements", "dependent_float_literal_witnesses_preserve_rounding_and_bits_2");

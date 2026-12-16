@@ -1,0 +1,4 @@
+consume: {{_n_goal}} -> Int
+consume evidence = 0
+main: Int
+main = {{_n_body}}

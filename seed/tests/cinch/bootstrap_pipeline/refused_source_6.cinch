@@ -1,0 +1,3 @@
+foreign import ccall "external_identity" ffi-id: Int -> Int
+main: Int
+main = ffi-id 1

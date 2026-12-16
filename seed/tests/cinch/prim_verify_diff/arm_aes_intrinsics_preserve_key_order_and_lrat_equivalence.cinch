@@ -1,0 +1,9 @@
+  import prim/wide (ArmAes)
+  prim round: U128 -> U128 -> U128
+    llvm {
+{{_n_x86}}    } when arch x86_64 justify verify
+    llvm {
+{{_n_round}}    } when arch aarch64 when Available ArmAes justify verify
+    unsafe llvm { ret i128 %0 }
+  main: Int
+  main = 0

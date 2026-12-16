@@ -1,0 +1,6 @@
+runtime-value: Nat
+runtime-value = 42
+stage count: Nat
+stage count = runtime-value
+main: Int
+main = 0

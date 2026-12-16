@@ -1,0 +1,3 @@
+import Library (identity, make-string)
+main: Int
+main = let text = identity (make-string ()) in if identity True && identity 18446744073709551616 == 18446744073709551616 then 241 else 1

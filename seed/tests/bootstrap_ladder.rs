@@ -61,7 +61,7 @@ fn every_ladder_module_checks_together() {
         entry.push_str(module);
         entry.push('\n');
     }
-    entry.push_str("\n  main: Int\n  main = 0\n");
+    entry.push_str(common::cinch_corpus::source("bootstrap_ladder", "every_ladder_module_checks_together"));
 
     let refs: Vec<(&str, &str)> = modules
         .iter()

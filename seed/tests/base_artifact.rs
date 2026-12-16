@@ -444,7 +444,7 @@ fn a_program_s_specialisations_of_artifact_units_are_its_own() {
 fn diagnostics_do_not_depend_on_the_artifact() {
     let (refused, _) = agrees_with_the_closed_program(broken_src());
     assert_eq!(refused.code, Some(1));
-    assert!(refused.stderr.contains("type mismatch") || refused.stderr.contains("expected"), "{}", refused.stderr);
+    assert!(refused.stderr.contains(common::cinch_corpus::source("base_artifact", "diagnostics_do_not_depend_on_the_artifact")) || refused.stderr.contains("expected"), "{}", refused.stderr);
 }
 
 /// Whether `ir` defines `symbol` with internal linkage (a private copy).

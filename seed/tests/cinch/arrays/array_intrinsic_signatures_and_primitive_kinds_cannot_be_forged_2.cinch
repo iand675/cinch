@@ -1,0 +1,1 @@
+foreign import ccall "cinch.runtime.arrayFromList" bad: forall a b. List a -> Array b

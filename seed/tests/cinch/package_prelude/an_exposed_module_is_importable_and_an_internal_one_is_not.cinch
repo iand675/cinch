@@ -1,0 +1,4 @@
+import Api
+
+main: Int
+main = greeting - 7

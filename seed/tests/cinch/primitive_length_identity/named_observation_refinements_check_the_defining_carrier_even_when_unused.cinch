@@ -1,0 +1,4 @@
+foreign import ccall "cinch.runtime.bytesLen" extent: Bytes -> Nat
+type Positive = { value: {{_n_carrier}} | extent value > 0 }
+main: Int
+main = 0

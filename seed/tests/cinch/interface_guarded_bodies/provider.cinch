@@ -1,0 +1,10 @@
+module A
+  signature Operation a
+    apply-op: a -> a -> a
+  instance Operation_Nat: Operation Nat
+    apply-op: (y <= x) => (x: Nat) -> (y: Nat) -> Nat
+    apply-op x y = {{_n_body}}
+module main
+  import A
+  main: Int
+  main = 0

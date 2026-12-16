@@ -1,0 +1,4 @@
+{{_n_HELPERS}}
+  -- | Observe the complete runtime fixture result.
+  main: Int
+  main = if ({{_n_body}}) then 0 else 1

@@ -1,0 +1,5 @@
+import data/nat (nat-add)
+import Facade (narrow, widen, narrow-int, fixed, fixed-unsigned, masked-value, mathematical-machine-predicate, wrapping-increment)
+{{_n_body}}
+main: Int
+main = 0

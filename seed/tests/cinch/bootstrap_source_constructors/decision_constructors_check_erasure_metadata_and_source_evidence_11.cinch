@@ -1,0 +1,12 @@
+data Number = {
+    value: Nat,
+}
+data Flag = {
+  value: Bool,
+}
+apply: forall a b. (a -> b) -> a -> b
+apply f value = f value
+flag: Flag
+flag = Flag { value = True }
+read: Bool
+read = apply (\item -> item.value) flag

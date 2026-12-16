@@ -1,0 +1,6 @@
+effect State (r: Region)
+    get: [State r] Int
+  run: forall (r: Region) (s: Region). ( [State s] Int) -> Unit -> Int
+  run action u = handle action u with (handler State r
+    return x -> x
+    get ignored resume k -> k 1)

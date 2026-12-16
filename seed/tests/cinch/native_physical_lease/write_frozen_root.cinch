@@ -1,0 +1,50 @@
+import data/bool
+import data/machine
+import data/result
+  import engine/types
+  import prim/atomic
+  import net/http/router
+  import net/http/server
+  import net/http/types
+  retiredAlias: [IO, MVar] U32
+  retiredAlias =
+    case router-freeze (router-builder-new ()) of
+      Err _ -> 1
+      Ok router ->
+        let result = (case http-server-new-embedded (http-server-config-default ()) router of
+          Err _ -> 1
+          Ok owner ->
+            let alias = owner in
+            let live-port = http-server-port alias in
+            let closed = http-server-destroy owner in
+            let work = http-server-worker-tick alias 0 0 in
+            let port = http-server-port alias in
+            let again = http-server-destroy alias in
+            if eq-u32 work 0 then if eq-u16 port 0 then 1 else 0 else 0) in
+        let released = router-destroy router in
+        result
+  dateHeader: [IO, MVar] U32
+  dateHeader =
+    let output = engine-dma-alloc 4096 4096 in
+    if eq-u64 output 0 then 1 else
+      case router-freeze (router-builder-new ()) of
+        Err _ -> let freed = engine-dma-free output 4096 in 1
+        Ok router ->
+          let result = (case http-server-new-embedded (http-server-config-default ()) router of
+            Err _ -> 1
+            Ok owner ->
+              let count = http-server-write-date-header-dma owner (wrapping-u64-to-i64 output) 0 64 in
+              let closed = http-server-destroy owner in 1) in
+          let released = router-destroy router in
+          let freed = engine-dma-free output 4096 in result
+  nullOutput: [IO, MVar] U32
+  nullOutput =
+    case router-freeze (router-builder-new ()) of
+      Err _ -> 1
+      Ok router ->
+        let result = (case http-server-new-embedded (http-server-config-default ()) router of
+          Err _ -> 1
+          Ok owner ->
+            let count = http-server-serialize-h1-dma owner 0 0 4096 (tier1-response-empty ()) True in
+            let closed = http-server-destroy owner in 1) in
+        let released = router-destroy router in result

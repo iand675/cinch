@@ -1,0 +1,3 @@
+  opaque type Handle: Type
+  foreign import ccall "ffi_open" open: [Foreign Test] Borrowed Handle
+  foreign import ccall "h_read" read: Borrowed Handle -> [Foreign Test] I64

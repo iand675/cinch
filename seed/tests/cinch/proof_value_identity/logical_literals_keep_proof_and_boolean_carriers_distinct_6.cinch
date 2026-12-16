@@ -1,0 +1,2 @@
+reject: (h: Not False) -> Dec False
+  reject h = No h

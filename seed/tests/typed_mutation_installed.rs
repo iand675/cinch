@@ -12,7 +12,7 @@ impl InstalledFixture {
         let original = required_path("CINCH_TYPED_MUTATION_INTERFACES");
         let mut document: Value = serde_json::from_slice(&std::fs::read(&original).expect("read admitted interface manifest")).expect("parse real interface manifest");
         assert_eq!(document["schema"], 1, "configure the real closed interface manifest, not source inputs");
-        let directory = common::project(tag, &[("Main.cinch", "import data/bool\nsubject: Bool -> Int\nsubject condition = if condition then 1 else 0\nmain: Unit -> Int\nmain _ = 0\n")]);
+        let directory = common::project(tag, &[("Main.cinch", common::cinch_corpus::source("typed_mutation_installed", "new"))]);
         let interfaces = directory.join("interfaces");
         std::fs::create_dir(&interfaces).expect("create isolated portable interface directory");
         let rows = document["interfaces"].as_array_mut().expect("real manifest interface rows");

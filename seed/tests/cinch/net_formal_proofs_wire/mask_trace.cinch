@@ -1,0 +1,49 @@
+
+  wire-mask-dma-claim :: I64 -> U32 -> U32 -> U32 -> U32 -> U32 ->{MVar} Bool
+  wire-mask-dma-claim base cap len key phase watch =
+    if gt-u32 len cap then True
+    else if ge-u32 watch cap then True
+    else
+      let p = wrapping-add-i64 base (u32-to-i64 watch) in
+      let before = raw-load-u8 p in
+      let next1 = ws-mask-dma-in-place-at-phase base len key phase in
+      let once = raw-load-u8 p in
+      let next2 = ws-mask-dma-in-place-at-phase base len key phase in
+      let twice = raw-load-u8 p in
+      let shift = wrapping-shl-u32 (bit-and-u32 (wrapping-add-u32 phase watch) 3) 3 in
+      let expected-byte = (
+        if lt-u32 watch len then bit-xor-u8 before (wrapping-u32-to-u8 (rotate-right-u32 key shift))
+        else before) in
+      let end-shift = wrapping-shl-u32 (bit-and-u32 (wrapping-add-u32 phase len) 3) 3 in
+      let expected-next = rotate-right-u32 key end-shift in
+      if eq-u8 once expected-byte then
+        if eq-u8 twice before then
+          if eq-u32 next1 expected-next then eq-u32 next2 expected-next else False
+        else False
+      else False
+
+  wire-mask-bytes-claim :: Bytes -> Nat -> Nat -> U32 -> U32 -> Nat -> Bool
+  wire-mask-bytes-claim b off len key phase watch =
+    if watch < bytes-len b then
+      let before = bytes-get-u8 b watch in
+      let start = clamp-to-len off b in
+      let end = clamp-to-len (start + len) b in
+      let next1 = ws-mask-bytes-in-place-at-phase b off len key phase in
+      let once = bytes-get-u8 b watch in
+      let next2 = ws-mask-bytes-in-place-at-phase b off len key phase in
+      let twice = bytes-get-u8 b watch in
+      let expected-byte = (
+        if start <= watch && watch < end then
+          let advance = wrapping-i64-to-u32 (nat-to-i64 (watch - start)) in
+          let shift = wrapping-shl-u32 (bit-and-u32 (wrapping-add-u32 phase advance) 3) 3 in
+          bit-xor-u8 before (wrapping-u32-to-u8 (rotate-right-u32 key shift))
+        else before) in
+      let actual = if start <= end then wrapping-i64-to-u32 (nat-to-i64 (end - start)) else 0 in
+      let shift = wrapping-shl-u32 (bit-and-u32 (wrapping-add-u32 phase actual) 3) 3 in
+      let expected-next = rotate-right-u32 key shift in
+      if eq-u8 once expected-byte then
+        if eq-u8 twice before then
+          if eq-u32 next1 expected-next then eq-u32 next2 expected-next else False
+        else False
+      else False
+    else True

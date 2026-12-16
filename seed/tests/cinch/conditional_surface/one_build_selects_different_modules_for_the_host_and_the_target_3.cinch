@@ -1,0 +1,4 @@
+export frame-name
+
+frame-name: Int
+frame-name = 1

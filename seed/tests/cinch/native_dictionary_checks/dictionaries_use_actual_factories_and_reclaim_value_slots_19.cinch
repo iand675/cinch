@@ -1,0 +1,8 @@
+signature Poly a
+  clone: forall b. (copy: Copy b) => b -> (b, b)
+  run: a -> (a, a)
+instance PolyInt: Poly Int
+  clone x = (x, x)
+  run x = clone x
+main: Int
+main = case run 340282366920938463463374607431768211456 of (x, y) -> if x == y then 211 else 1

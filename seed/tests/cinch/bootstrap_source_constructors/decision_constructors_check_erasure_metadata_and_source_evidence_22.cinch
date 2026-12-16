@@ -1,0 +1,5 @@
+data Signal (channels: Nat)
+    | Mono: Int -> Signal 1
+    | Stereo: Int -> Int -> Signal 2
+  observe: forall (n: Nat). Signal n -> Int
+  observe signal = case signal of {}

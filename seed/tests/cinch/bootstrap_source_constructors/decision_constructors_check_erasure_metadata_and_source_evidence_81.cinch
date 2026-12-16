@@ -1,0 +1,3 @@
+{{_n_yes}}
+main: Int
+main = 0

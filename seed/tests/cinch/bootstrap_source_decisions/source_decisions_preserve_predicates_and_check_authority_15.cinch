@@ -1,0 +1,2 @@
+choose: (n: Int) -> Dec (n > 0 && n < 20)
+  choose n = decide (n > 0 && n < 20)

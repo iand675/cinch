@@ -1,0 +1,7 @@
+export Describe, size, twice
+helper: Int -> Int
+helper n = n + n
+signature Describe a
+  size: a -> Int
+  twice: a -> Int
+  twice x = helper (size x)

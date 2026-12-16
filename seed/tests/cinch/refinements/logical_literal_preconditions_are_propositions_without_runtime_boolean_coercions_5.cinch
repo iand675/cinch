@@ -1,0 +1,4 @@
+identity: (True) => Int -> Int
+  identity x = x
+  alias: Int -> Int
+  alias = identity

@@ -24,11 +24,11 @@ by-positive d = (0: Nat)
 fixed: { n: I64 | n >= 0 }
 fixed = (1: I64)
 ";
-const FACADE: &str = "import A (bounded as bound, under, identity, positive as pos, require-positive as need, below-zero, argument-only, collide, by-positive, fixed)\nexport bound, under, identity, pos, need, below-zero, argument-only, collide, by-positive, fixed\n";
+fn facade_src() -> &'static str { common::cinch_corpus::source("interface_anonymous_contracts", "facade") }
 fn producer() -> std::path::PathBuf {
     let dir = common::project("anonymous_contract_producer", &[
-        ("A.cinch", DEFINITION), ("Facade.cinch", FACADE),
-        ("Main.cinch", "import Facade\nimport data/bytes\nmain: Int\nmain = 0\n"),
+        ("A.cinch", DEFINITION), ("Facade.cinch", facade_src()),
+        ("Main.cinch", common::cinch_corpus::source("interface_anonymous_contracts", "producer")),
     ]);
     common::check(&dir, "Main.cinch").expect("check real anonymous refinement definitions");
     dir
@@ -72,7 +72,7 @@ fn checked_anonymous_contracts_survive_facades() {
 #[test]
 fn an_argument_only_predicate_cannot_be_a_result_contract() {
     let dir = common::project("argument_only_result", &[
-        ("Main.cinch", "bad: (limit: Nat) -> { out: Nat | limit >= 0 }\nbad limit = (0: Nat)\nmain: Int\nmain = 0\n"),
+        ("Main.cinch", common::cinch_corpus::source("interface_anonymous_contracts", "an_argument_only_predicate_cannot_be_a_result_contract")),
     ]);
     let error = common::check_diagnostics(&dir, "Main.cinch").unwrap_err();
     assert!(error.contains("must mention the refined binder"), "{error}");

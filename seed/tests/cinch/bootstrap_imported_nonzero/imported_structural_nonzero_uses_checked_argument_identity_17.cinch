@@ -1,0 +1,2 @@
+safe: Nat -> Nat
+  safe n = previous (n * 2 + 1)

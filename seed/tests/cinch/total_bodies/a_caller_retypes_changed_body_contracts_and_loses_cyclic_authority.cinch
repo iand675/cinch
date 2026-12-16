@@ -1,0 +1,2 @@
+width: Nat -> Nat
+width n = 1

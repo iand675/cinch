@@ -1,0 +1,3 @@
+import ModA
+entry: Int
+entry = helper 10

@@ -1,0 +1,77 @@
+
+  import data/rational
+  import data/int
+  import data/machine
+  import data/string
+{{_n_SAMPLES}}
+  pos-den: Rational -> Bool
+  pos-den r = gt-i64 (int-cmp (denominator r) 0) 0
+
+  check1: Int
+  check1 = scale 1 (all-samples pos-den samples)
+
+  renorms: Rational -> Bool
+  renorms r = case rational (numerator r) (denominator r) of
+    Err _ -> False
+    Ok r2 -> r2 == r
+
+  check2: Int
+  check2 = scale 2 (all-samples renorms samples)
+
+  check3: Int
+  check3 =
+    let a = sample 1 2 in
+    let b = sample 2 4 in
+    let c = sample -1 2 in
+    let d = sample 1 -2 in
+    let e = sample -6 -4 in
+    let f = sample 3 2 in
+    let z1 = sample 0 5 in
+    let z2 = from-int 0 in
+    if (a == b) && (c == d) && (e == f) && (z1 == z2) && (a /= sample 1 3) then 0 else 4
+
+  check4: Int
+  check4 =
+    let r = sample -1 2 in
+    let z = sample 0 5 in
+    if eq-i64 (int-cmp (numerator r) (-1)) 0 then
+      if eq-i64 (int-cmp (denominator r) 2) 0 then
+        if eq-i64 (int-cmp (numerator z) 0) 0 then
+          if eq-i64 (int-cmp (denominator z) 1) 0 then 0 else 8
+        else 8
+      else 8
+    else 8
+
+  check5: Int
+  check5 =
+    let a = from-int 5 in
+    let b = sample 5 1 in
+    let c = from-int (-7) in
+    if (a == b) && eq-i64 (int-cmp (denominator a) 1) 0 && eq-i64 (int-cmp (numerator c) (-7)) 0 then 0 else 16
+
+  check6: Int
+  check6 =
+    if eq-i64 (string-compare (to-string (sample 2 4)) "1/2") 0 then
+      if eq-i64 (string-compare (to-string (sample -1 2)) "-1/2") 0 then
+        if eq-i64 (string-compare (to-string (sample 3 1)) "3/1") 0 then
+          if eq-i64 (string-compare (to-string (sample 0 5)) "0/1") 0 then 0 else 32
+        else 32
+      else 32
+    else 32
+
+  selfeq: Rational -> Bool
+  selfeq r = (r == r) && not (r /= r)
+
+  check7: Int
+  check7 = scale 64 (all-samples selfeq samples)
+
+  check8: Int
+  check8 =
+    let a = sample 10 4 in
+    let b = sample 5 2 in
+    let c = sample 6 -4 in
+    let d = sample -3 2 in
+    if (a == b) && (c == d) && eq-i64 (int-cmp (numerator a) 5) 0 && eq-i64 (int-cmp (denominator a) 2) 0 then 0 else 128
+
+  main: Int
+  main = check1 + check2 + check3 + check4 + check5 + check6 + check7 + check8

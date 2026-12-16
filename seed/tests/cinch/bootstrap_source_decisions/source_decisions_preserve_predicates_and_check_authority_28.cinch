@@ -1,0 +1,4 @@
+first: Nat -> Nat -> Nat
+  first x y = x
+  choose: Nat -> Int
+  choose n = case decide (first n 0 > 0) of Yes _ -> 1; No _ -> 0

@@ -1,0 +1,10 @@
+import data/core
+import data/int
+import data/result
+import data/string
+import test-streams-eos
+#[diverges]
+main: forall (r: Region). [Async r, IO r, Mut r, Cancel r, MVar] Int
+main = case test-connected-source-tasks () of
+    Err why -> let _ = ioWrite (string-to-bytes why) in 1
+    Ok _ -> 0

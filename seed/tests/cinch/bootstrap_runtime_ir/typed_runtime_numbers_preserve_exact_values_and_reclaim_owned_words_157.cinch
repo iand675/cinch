@@ -1,0 +1,6 @@
+signature Broken a
+  value: a
+instance Wrong: Broken Int
+  value = True
+main: Int
+main = value

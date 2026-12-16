@@ -1,0 +1,26 @@
+  check1: Int
+  check1 = if same-result ((map-result (\x -> x + 1) (Ok (1: Int))): Result Int Int) (Ok 2) then 0 else 1
+
+  check2: Int
+  check2 = if same-result ((map-result (\x -> x + 1) (Err (1: Int))): Result Int Int) (Err 1) then 0 else 2
+
+  check3: Int
+  check3 = if same-result ((map-err (\e -> e + (10: Int)) (Err (1: Int))): Result Int Int) (Err 11) then 0 else 4
+
+  check4: Int
+  check4 = if same-result ((map-err (\e -> e + (10: Int)) (Ok (3: Int))): Result Int Int) (Ok 3) then 0 else 8
+
+  check5: Int
+  check5 = if same-option (result-to-option ((Err (1: Int)): Result Int Int)) (None: Option Int) then 0 else 16
+
+  check6: Int
+  check6 = if same-option (result-to-option ((Ok (2: Int)): Result Int Int)) (Some 2) then 0 else 32
+
+  check7: Int
+  check7 = if same-result (option-to-result (9: Int) (None: Option Int)) (Err 9) then 0 else 64
+
+  check8: Int
+  check8 = if same-result (option-to-result (9: Int) (Some (3: Int))) (Ok 3) then 0 else 128
+
+  main: Int
+  main = check1 + check2 + check3 + check4 + check5 + check6 + check7 + check8

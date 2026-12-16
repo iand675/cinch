@@ -1,0 +1,7 @@
+import cinch/ast
+import cinch/infer (Elaboration)
+import cinch/check
+forge: Program -> Elaboration -> CheckedProgram
+forge surface typed = MkCheckedProgram surface typed
+main: Int
+main = 0

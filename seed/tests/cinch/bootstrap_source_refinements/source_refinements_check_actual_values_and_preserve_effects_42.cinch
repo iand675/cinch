@@ -1,0 +1,2 @@
+weaken: { r: Nat | r > 0 } -> { out: Nat | out >= 0 }
+  weaken n = n

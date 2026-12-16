@@ -1,0 +1,2 @@
+probe: forall f. f Int -> f Int Bool -> f Int
+  probe x y = x

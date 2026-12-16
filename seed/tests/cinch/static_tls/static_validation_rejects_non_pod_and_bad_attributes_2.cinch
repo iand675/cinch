@@ -1,0 +1,3 @@
+static x: U64
+main: Int
+main = 0

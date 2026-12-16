@@ -1,0 +1,2 @@
+bad: forall r. Nat -> IoCell r Nat
+  bad value = cell-new value

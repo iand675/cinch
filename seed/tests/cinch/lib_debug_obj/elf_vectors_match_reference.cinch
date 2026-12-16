@@ -1,0 +1,4 @@
+{{_n_ELF_HELPERS}}
+  -- | Execute all ELF conformance checks.
+  main: Int
+  main = first [{{_p0}}] 0

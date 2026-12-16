@@ -1,0 +1,2 @@
+use: forall r. (h: False) -> [IO r] Int
+  use h = 0

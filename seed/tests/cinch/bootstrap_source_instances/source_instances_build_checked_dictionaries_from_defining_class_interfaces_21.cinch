@@ -1,0 +1,6 @@
+instance EchoInt: Echo Int
+    echo x = x
+  instance EchoList a: (element: Echo a) => Echo (List a)
+    echo xs = xs
+  answer: List Int
+  answer = echo (Cons 1 Nil)

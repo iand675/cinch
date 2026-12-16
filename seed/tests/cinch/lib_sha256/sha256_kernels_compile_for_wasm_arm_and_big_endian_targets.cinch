@@ -1,0 +1,4 @@
+import text/sha256
+-- | Reach the kernels.
+main: Int
+main = if bytes-len (sha256-sum (bytes-new 64)) == 32 then 0 else 1

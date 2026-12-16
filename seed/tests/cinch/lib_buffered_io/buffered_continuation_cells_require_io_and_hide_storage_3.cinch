@@ -1,0 +1,2 @@
+bad: forall r. IoCell r Nat -> Nat
+  bad cell = cell-read cell

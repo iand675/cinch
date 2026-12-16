@@ -1,0 +1,4 @@
+b: Bytes
+b = "hello"
+main: Int
+main = 0

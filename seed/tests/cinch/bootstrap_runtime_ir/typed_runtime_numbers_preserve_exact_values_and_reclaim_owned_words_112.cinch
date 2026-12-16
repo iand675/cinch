@@ -1,0 +1,4 @@
+  make: Int -> Int -> Int -> Int
+  make x = \x -> let y = x + 1 in \z -> y + z
+  main: Int
+  main = if make 18446744073709551616 2 3 == 6 then 217 else 1

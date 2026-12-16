@@ -1,0 +1,5 @@
+import PacketOps (Collect)
+instance CollectInt: Collect Int
+  collect x = x
+main: Int
+main = 0

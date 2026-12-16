@@ -1,0 +1,8 @@
+
+{{_n_import}}
+
+probe: forall r. String -> [IO r] Result SysError I64
+probe path = {{_n_use_body}}
+
+main: [IO r] Int
+main = 0

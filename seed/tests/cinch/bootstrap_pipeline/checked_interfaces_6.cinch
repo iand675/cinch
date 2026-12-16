@@ -1,0 +1,3 @@
+import Facade (increment)
+main: Bool
+main = increment 1

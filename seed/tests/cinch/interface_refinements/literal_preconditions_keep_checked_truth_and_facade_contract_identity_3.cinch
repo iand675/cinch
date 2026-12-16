@@ -1,0 +1,5 @@
+export always, never
+always: (True) => Int
+always = 7
+never: (False) => Int
+never = 7

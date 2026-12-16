@@ -8,14 +8,14 @@ mod common;
 use common::source_frontend::check_sources;
 
 fn checks(body: &str) {
-    let src = format!("{body}\n  main: Int\n  main = 0\n");
+    let src = common::cinch_corpus::fill(&common::cinch_corpus::source("grind_omega", "checks"), &[("_n_body", &(body).to_string())]);
     if let Err(e) = check_sources(&src, "<grind-omega-test>") {
         panic!("expected acceptance: {e}");
     }
 }
 
 fn refuses_any(body: &str, needles: &[&str]) {
-    let src = format!("{body}\n  main: Int\n  main = 0\n");
+    let src = common::cinch_corpus::fill(&common::cinch_corpus::source("grind_omega", "refuses_any"), &[("_n_body", &(body).to_string())]);
     let err = match check_sources(&src, "<grind-omega-test>") {
         Ok(_) => panic!("expected rejection containing one of {needles:?}"),
         Err(e) => e.to_string(),

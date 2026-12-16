@@ -1,0 +1,23 @@
+  check1: Int
+  check1 = if maybe (0: Int) (\x -> x) (None: Option Int) == 0 then 0 else 1
+
+  check2: Int
+  check2 = if maybe (0: Int) (\x -> x) (Some (42: Int)) == 42 then 0 else 2
+
+  check3: Int
+  check3 = if maybe (7: Int) (\x -> x + 1) (Some (1: Int)) == 2 then 0 else 4
+
+  check4: Int
+  check4 = if from-option (9: Int) (None: Option Int) == 9 then 0 else 8
+
+  check5: Int
+  check5 = if from-option (9: Int) (Some (3: Int)) == 3 then 0 else 16
+
+  check6: Int
+  check6 = if is-some (Some (1: Int)) then (if is-some (None: Option Int) then 32 else 0) else 32
+
+  check7: Int
+  check7 = if is-none (None: Option Int) then (if is-none (Some (1: Int)) then 64 else 0) else 64
+
+  main: Int
+  main = check1 + check2 + check3 + check4 + check5 + check6 + check7

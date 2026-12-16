@@ -499,7 +499,7 @@ fn verify_rejects_an_unresolved_global() {
 
 #[test]
 fn verify_rejects_a_bad_header_and_a_bad_span() {
-    let errors = coretext::verify("core 2\nmodule Main\n").expect_err("wrong version");
+    let errors = coretext::verify(common::cinch_corpus::source("core_output", "verify_rejects_a_bad_header_and_a_bad_span")).expect_err("wrong version");
     assert_eq!(errors[0].path, "header");
     let text = BASE.replace(
         "  @stage(checked)",

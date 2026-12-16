@@ -232,7 +232,7 @@ fn multi_module_file_links_and_runs() {
 
 #[test]
 fn a_module_can_import_a_signature_declared_later_in_the_same_file() {
-    let dir = write_project(&[(common::cinch_corpus::source("modules", "a_module_can_import_a_signature_declared_later_in_the_same_file"), "module main\n  import LocalSignature (Echo, echo)\n  instance IntEcho: Echo Int\n    echo x = x + 1\n  main: Int\n  main = if echo 18446744073709551616 == 18446744073709551617 then 213 else 1\nmodule LocalSignature\n  export Echo, echo\n  signature Echo a\n    echo: a -> a\n")]);
+    let dir = write_project(&[(common::cinch_corpus::source("modules", "a_module_can_import_a_signature_declared_later_in_the_same_file"), common::cinch_corpus::source("modules", "a_module_can_import_a_signature_declared_later_in_the_same_file_2"))]);
     assert_eq!(run_entry(&dir, "Main.cinch").expect("dependency before its importer"), 213);
     let main = common::project_interface(&dir, "Main.cinch", "Main");
     assert!(main.imports.iter().any(|dependency| dependency.module == "LocalSignature"));
@@ -385,6 +385,6 @@ fn an_import_collision_suggests_renaming_or_hiding() {
     );
     let err = check_entry(&dir, "Main.cinch").expect_err("collision");
     assert!(err.contains("the name `shared` is imported from both A and B"), "{err}");
-    assert!(err.contains("import B hiding (shared)"), "{err}");
+    assert!(err.contains(common::cinch_corpus::source("modules", "an_import_collision_suggests_renaming_or_hiding_2")), "{err}");
     let _ = std::fs::remove_dir_all(&dir);
 }

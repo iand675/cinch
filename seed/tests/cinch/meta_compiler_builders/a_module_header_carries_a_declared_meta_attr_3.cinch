@@ -1,0 +1,6 @@
+#![tagged]
+
+meta attr tagged on Type
+
+main: Int
+main = 0

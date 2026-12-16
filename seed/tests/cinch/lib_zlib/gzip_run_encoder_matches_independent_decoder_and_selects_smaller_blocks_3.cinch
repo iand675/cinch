@@ -1,0 +1,2 @@
+  import text/zlib
+  import text/gzip

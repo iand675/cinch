@@ -1,0 +1,5 @@
+  type Positive = { value: Int | value > 0 }
+  choose: Int -> Int
+  choose n = case decide (n > 0) of Yes h -> let value = Positive n h in if value == n then 42 else 1; No _ -> 0
+  main: Int
+  main = choose 2

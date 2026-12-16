@@ -1,0 +1,4 @@
+keep: forall a. a -> a
+  keep x = x
+  probe: Nat
+  probe = keep 7

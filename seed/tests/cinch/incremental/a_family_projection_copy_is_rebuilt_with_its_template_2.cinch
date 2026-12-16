@@ -1,0 +1,5 @@
+import Base
+row: Row Int
+row = Row 42 17
+main: Int
+main = project row

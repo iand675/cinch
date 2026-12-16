@@ -1,0 +1,4 @@
+import Facade
+import Host
+main: Int
+main = 0

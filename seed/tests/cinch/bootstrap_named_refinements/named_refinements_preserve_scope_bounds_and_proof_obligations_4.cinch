@@ -1,0 +1,7 @@
+data Cell a
+    | Cell: a -> Cell a
+  type NZ = { x: Int | NonZero x }
+  get: forall a. Cell a -> a
+  get cell = case cell of Cell value -> value
+  copy: Cell NZ -> NZ
+  copy cell = get cell

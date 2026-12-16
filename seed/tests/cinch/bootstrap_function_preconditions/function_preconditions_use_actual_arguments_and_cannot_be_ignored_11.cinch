@@ -1,0 +1,2 @@
+pred: (n: Nat) -> Nat
+  pred actual = actual - 1

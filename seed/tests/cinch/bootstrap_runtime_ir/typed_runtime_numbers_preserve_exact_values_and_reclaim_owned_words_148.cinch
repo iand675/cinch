@@ -1,0 +1,28 @@
+import RuntimeClasses
+data Box
+  | Box: Int -> Box
+named instance RawValue: Value Bool
+  value = True
+named instance TaggedValue: Value Int
+  value = 340282366920938463463374607431768211456
+named instance ObjectValue: Value Box
+  value = Box 18446744073709551616
+named instance FunctionValue: Value (Int -> Int)
+  value = let n = 18446744073709551616 in \x -> x + n
+getRaw: Value Bool
+getRaw = RawValue
+getTagged: Value Int
+getTagged = TaggedValue
+getObject: Value Box
+getObject = ObjectValue
+getFunction: Value (Int -> Int)
+getFunction = FunctionValue
+named instance SharedBox: Shared Box
+  duplicate = stored
+  stored = Box 18446744073709551616
+  observe u = stored
+  escape-value u = \v -> observe v
+getShared: Shared Box
+getShared = SharedBox
+main: Int
+main = case (getRaw, getTagged, getObject, getFunction, getShared) of _ -> 0

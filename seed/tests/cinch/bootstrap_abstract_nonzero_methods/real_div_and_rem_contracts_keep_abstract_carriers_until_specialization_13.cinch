@@ -1,0 +1,2 @@
+bad: NonZero Bool -> Nat
+  bad d = 0

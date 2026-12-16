@@ -1,0 +1,8 @@
+effect Parse
+    fail: forall a. Int -> [Parse] a
+    note: Int -> [Parse] Unit
+  run: Int -> Int
+  run n = handle fail n with (handler Parse
+    return x -> x
+    fail error resume k -> error
+    note error resume k -> k ())

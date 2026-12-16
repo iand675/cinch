@@ -1,0 +1,3 @@
+-- | value doc
+value: Int
+module Demo

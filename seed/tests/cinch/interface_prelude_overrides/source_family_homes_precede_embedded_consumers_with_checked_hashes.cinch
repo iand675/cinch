@@ -1,0 +1,3 @@
+import data/core
+main: Int
+main = case Some (42: Int) of Some value -> value; None -> 1

@@ -1503,7 +1503,7 @@ mod tests {
 
     fn test_repl() -> Repl {
         let base = crate::parser::FixityTable::new();
-        let src = "module prelude\n  export (+), (==)\n  infixl 6 +\n  infix 4 ==\n  (+): Int -> Int -> Int\n  (+) x _ = x\n  (==): Int -> Int -> Bool\n  (==) _ _ = True\nmodule effect/sequencing\n  export DirectSequencing, pure, bind\n  signature DirectSequencing\n    pure: forall a. a -> a\n    bind: forall a b ef. a -> (a -> [..ef] b) -> [..ef] b\n  instance DirectSequencing\n    pure x = x\n    bind v k = k v\n";
+        let src = crate::cinch_corpus::source("src_repl", "test_repl");
         let toks = crate::layout::layout(lexer::lex(src).unwrap()).unwrap();
         let parsed = crate::parser::parse_modules_with_root(
             &toks,
@@ -1542,7 +1542,7 @@ mod tests {
     #[test]
     fn repl_type_and_browse_use_draft_03_syntax_without_lbrace_error() {
         let mut repl = test_repl();
-        assert!(matches!(repl.eval("id: forall {r: Region} a. a -> a"), ReplOutcome::Output(_)));
+        assert!(matches!(repl.eval(crate::cinch_corpus::source("src_repl", "repl_type_and_browse_use_draft_03_syntax_without_lbrace_error")), ReplOutcome::Output(_)));
         assert!(matches!(repl.eval("id x = x"), ReplOutcome::Output(_)));
         assert!(matches!(repl.eval("data Box a\n  | MkBox a"), ReplOutcome::Output(_)));
 
@@ -1563,7 +1563,7 @@ mod tests {
             other => panic!("unexpected :browse outcome: {other:?}"),
         };
         assert!(!browsed.contains("::"), "unexpected Draft 0.2 `::` in :browse: {browsed}");
-        assert!(browsed.contains("type Box a: Type"), "{browsed}");
+        assert!(browsed.contains(crate::cinch_corpus::source("src_repl", "repl_type_and_browse_use_draft_03_syntax_without_lbrace_error_2")), "{browsed}");
     }
 
     #[test]
@@ -1575,7 +1575,7 @@ mod tests {
         assert!(matches!(outcome, ReplOutcome::Output(_)), "{outcome:?}");
 
         // SPJ single-line signature + instance should evaluate cleanly.
-        let sig_out = match repl.eval("signature Eq a { eq: a -> a -> Bool }") {
+        let sig_out = match repl.eval(crate::cinch_corpus::source("src_repl", "repl_instance_diag_does_not_underflow_and_spj_signature_succeeds")) {
             ReplOutcome::Output(s) => s,
             other => panic!("unexpected signature outcome: {other:?}"),
         };

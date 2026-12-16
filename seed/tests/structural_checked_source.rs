@@ -1,4 +1,5 @@
 //! Real source admission and certificate tampering, not a handcrafted Core graph.
+mod common;
 use cinch::core::{GlobalId, TargetProfile};
 use cinch::source_carriers::CheckedSourceProgram;
 use cinch::structural::{check_checked_structural, derive_checked_structural};
@@ -13,24 +14,7 @@ fn checked(source: &str) -> CheckedSourceProgram {
         &HashMap::new(), &cinch::check::StagingCx::default(), &[], &TargetProfile::native())
         .unwrap().0
 }
-const SOURCE: &str = "pair: forall a b. a -> b -> (a, b)\n\
-         pair left right = (left, right)\n\
-         project: forall a b. (a, b) -> a\n\
-         project parts = case parts of (left, right) -> left\n\
-         join: forall a. List a -> List a -> List a\n\
-         join left right = case left of [] -> right; first : rest -> first : join rest right\n\
-         reassemble: forall a. (List a, List a) -> List a\n\
-         reassemble parts = case parts of (left, right) -> join left right\n\
-         rebuild: forall a. (List a, List a) -> (List a, List a)\n\
-         rebuild parts = case parts of\n\
-         \x20 (left, right) -> case left of\n\
-         \x20   [] -> ([], right)\n\
-         \x20   first : rest -> let stepped = rebuild (rest, right) in case stepped of (done, other) -> (first : done, other)\n\
-         triple: Nat -> Int -> Bytes -> (Nat, Int, Bytes)\n\
-         triple first second third = (first, second, third)\n\
-         bytes-reassembly: (List Bytes, List Bytes) -> List Bytes\n\
-         bytes-reassembly parts = reassemble parts\n\
-         ";
+fn source_src() -> &'static str { common::cinch_corpus::source("structural_checked_source", "source") }
 fn has_tag(document: &Value, tag: &str) -> bool {
     match document {
         Value::Array(values) => values.first().and_then(Value::as_str) == Some(tag)
@@ -48,7 +32,7 @@ fn change_first(document: &mut Value, tag: &str, change: &mut impl FnMut(&mut Ve
 
 #[test]
 fn actual_tuples_join_and_reassembly_retain_checked_source_authority() {
-    let program = checked(SOURCE);
+    let program = checked(source_src());
     let context = program.context();
     for name in ["pair", "project", "join", "reassemble", "rebuild", "triple", "bytes-reassembly"] {
         let identity = GlobalId(format!("Main.{name}").into());
@@ -78,7 +62,7 @@ fn actual_tuples_join_and_reassembly_retain_checked_source_authority() {
 
 #[test]
 fn malformed_and_tampered_tuple_and_inductive_documents_are_rejected() {
-    let program = checked(SOURCE);
+    let program = checked(source_src());
     let context = program.context();
     let identity = GlobalId("Main.rebuild".into());
     let certificate = derive_checked_structural(&context, &identity).unwrap();
@@ -108,19 +92,19 @@ fn malformed_and_tampered_tuple_and_inductive_documents_are_rejected() {
 
 #[test]
 fn changed_actual_body_dependency_carrier_and_tuple_arity_cannot_reuse_a_certificate() {
-    let original = checked(SOURCE);
+    let original = checked(source_src());
     let context = original.context();
     let identity = GlobalId("Main.reassemble".into());
     let document = derive_checked_structural(&context, &identity).unwrap().document().clone();
-    for source in [SOURCE.replace("-> join left right", "-> join right left"),
-        SOURCE.replace("[] -> right; first", "[] -> []; first")] {
+    for source in [source_src().replace("-> join left right", "-> join right left"),
+        source_src().replace("[] -> right; first", "[] -> []; first")] {
         let changed = checked(&source);
         assert!(check_checked_structural(&changed.context(), &identity, &document).is_err());
     }
     let triple_id = GlobalId("Main.triple".into());
     let triple = derive_checked_structural(&context, &triple_id).unwrap().document().clone();
-    for source in [SOURCE.replace("Nat -> Int -> Bytes -> (Nat, Int, Bytes)", "Int -> Int -> Bytes -> (Int, Int, Bytes)"),
-        SOURCE.replace("Nat -> Int -> Bytes -> (Nat, Int, Bytes)", "Nat -> Int -> Bytes -> (Nat, Int)")
+    for source in [source_src().replace("Nat -> Int -> Bytes -> (Nat, Int, Bytes)", "Int -> Int -> Bytes -> (Int, Int, Bytes)"),
+        source_src().replace("Nat -> Int -> Bytes -> (Nat, Int, Bytes)", "Nat -> Int -> Bytes -> (Nat, Int)")
             .replace("(first, second, third)", "(first, second)")] {
         let changed = checked(&source);
         assert!(check_checked_structural(&changed.context(), &triple_id, &triple).is_err());
@@ -130,7 +114,7 @@ fn changed_actual_body_dependency_carrier_and_tuple_arity_cannot_reuse_a_certifi
 #[test]
 fn actual_non_descending_and_cross_component_recursive_calls_are_rejected() {
     for body in ["loop parts", "loop (right, rest)"] {
-        let source = format!("loop: forall a. (List a, List a) -> (List a, List a)\nloop parts = case parts of (left, right) -> case left of [] -> ([], right); first : rest -> {body}\n");
+        let source = common::cinch_corpus::fill(&common::cinch_corpus::source("structural_checked_source", "actual_non_descending_and_cross_component_recursive_calls_are_rejected"), &[("_n_body", &(body).to_string())]);
         let program = checked(&source);
         assert!(derive_checked_structural(&program.context(), &GlobalId("Main.loop".into())).is_err());
     }
@@ -139,7 +123,7 @@ fn actual_non_descending_and_cross_component_recursive_calls_are_rejected() {
 #[test]
 fn mathematical_numbers_in_actual_tuple_bodies_keep_all_digits() {
     let digits = "12345678901234567890123456789012345678901234567890";
-    let source = format!("huge: Nat -> (Nat, Nat)\nhuge input = ({digits}, input)\n");
+    let source = common::cinch_corpus::fill(&common::cinch_corpus::source("structural_checked_source", "mathematical_numbers_in_actual_tuple_bodies_keep_all_digits"), &[("_n_digits", &(digits).to_string())]);
     let program = checked(&source);
     let context = program.context();
     let identity = GlobalId("Main.huge".into());

@@ -1,0 +1,4 @@
+
+  -- | Return a stable first-failure index after every retained-value and read-only control.
+  main: Int
+  main = 

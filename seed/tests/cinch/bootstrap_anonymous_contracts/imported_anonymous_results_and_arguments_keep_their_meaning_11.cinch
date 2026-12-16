@@ -1,0 +1,2 @@
+probe: { r: Int | r < 0 }
+  probe = below-zero

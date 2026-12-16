@@ -1,0 +1,7 @@
+import target/only
+
+stage flavour: Int
+stage flavour = target-flavour
+
+main: Int
+main = 0

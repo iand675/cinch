@@ -83,7 +83,7 @@ fn a_method_generic_over_the_family_index_is_refused() {
             "E-FAMILY-LAYOUT",
             "method `Main.Reader_Unit.read-id`",
             "field `id`",
-            "type family `Col`",
+            common::cinch_corpus::source("family_layout_instances", "a_method_generic_over_the_family_index_is_refused_2"),
             "Make the family's index a type parameter of the instance",
         ],
     );
@@ -100,7 +100,7 @@ fn a_rank_n_argument_over_the_family_index_is_refused() {
         common::cinch_corpus::source("family_layout_instances", "a_rank_n_argument_over_the_family_index_is_refused"),
         &[
             "E-FAMILY-LAYOUT",
-            "type family `Col`",
+            common::cinch_corpus::source("family_layout_instances", "a_rank_n_argument_over_the_family_index_is_refused_2"),
             "rank-n argument",
             "Take the family's index as an ordinary type parameter",
         ],

@@ -1,0 +1,3 @@
+import bytes
+doubled: Int
+doubled = value + value

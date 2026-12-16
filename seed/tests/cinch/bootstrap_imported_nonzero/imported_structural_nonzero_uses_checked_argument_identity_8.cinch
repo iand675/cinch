@@ -1,0 +1,2 @@
+safe: Nat -> Nat
+  safe n = if n /= 0 then require-value n else 0

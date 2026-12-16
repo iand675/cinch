@@ -1,0 +1,4 @@
+import data/float
+-- | Reach the kernels.
+main: Int
+main = if flt-f64 (add-f64 (pow-f64 (sin-f64 (exp-f64 2)) (log-f64 3)) (add-f64 (mod-f64 7 (atan2-f64 1 2)) (add-f64 (tanh-f64 (cbrt-f64 5)) (add-f64 (gamma-f64 4) (add-f64 (jn-f64 3 2) (fma-f64 1 2 3)))))) 0 then 1 else 0

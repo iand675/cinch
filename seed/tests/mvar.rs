@@ -177,7 +177,7 @@ fn mvar_access_cannot_be_hidden_in_a_pure_function() {
     expect_refused(
         "pure",
         common::cinch_corpus::source("mvar", "mvar_access_cannot_be_hidden_in_a_pure_function"),
-        "effect rows do not match",
+        common::cinch_corpus::source("mvar", "mvar_access_cannot_be_hidden_in_a_pure_function_2"),
     );
 }
 

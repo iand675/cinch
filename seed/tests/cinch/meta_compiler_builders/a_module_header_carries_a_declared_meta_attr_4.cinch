@@ -1,0 +1,6 @@
+#![safe(3)]
+
+meta attr safe on Module
+
+main: Int
+main = 0

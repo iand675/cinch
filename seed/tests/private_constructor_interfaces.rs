@@ -124,7 +124,7 @@ fn private_constructor_and_nested_helpers_drive_structural_share() {
         &[("OpaqueMod.cinch", opaque_mod_src()), ("Main.cinch", pos_main)],
     );
     let exe = common::build(&pos_dir, "Main.cinch", "vault_par")
-        .expect("opaque type with Share private constructors + helpers must compile with parMap");
+        .expect(common::cinch_corpus::source("private_constructor_interfaces", "private_constructor_and_nested_helpers_drive_structural_share_3"));
     let out = Command::new(&exe)
         .env("CINCH_HEAP_LIMIT", "256M")
         .env("CINCH_LEAK_CHECK", "1")

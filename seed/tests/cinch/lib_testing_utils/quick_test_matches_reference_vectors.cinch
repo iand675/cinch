@@ -1,0 +1,4 @@
+{{_n_QUICK_HELPERS}}
+  -- | Run every Effect.Test.Quick check.
+  main: Int
+  main = {{_n_runner}}

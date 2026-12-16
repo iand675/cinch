@@ -202,10 +202,7 @@ fn maphash_matches_reference_contracts() {
     rows.push("check-write-comparable-non-commuting ()".to_string());
     rows.push("check-scalar-alignments 0".to_string());
 
-    let main_src = format!(
-        "{CONTRACT_HELPERS}\n  -- | Run all contract checks; 200 means every row passed.\n  main: Int\n  main = first [\n    {}\n  ] 0\n",
-        rows.join(",\n    ")
-    , CONTRACT_HELPERS = contract_helpers_src());
+    let main_src = common::cinch_corpus::fill(&common::cinch_corpus::source("lib_maphash", "maphash_matches_reference_contracts"), &[("_n_CONTRACT_HELPERS", &(contract_helpers_src()).to_string()), ("_p0", &(rows.join(",\n    ")).to_string())]);
 
     let mut files = maphash_sources();
     files.push(("Main.cinch", &main_src));

@@ -1,0 +1,4 @@
+keep: (Int, Bool) -> (Int, Bool)
+keep whole@(x, flag) = whole
+main: Int
+main = 0

@@ -1,0 +1,1 @@
+timeout: forall (r: Region) (a: Type). (io: Io r) => (effect/clock.Duration -> ((Unit -> [Cancel r, IO r] a) %1 -> [Async r, Cancel r, Diverge, IO r] (effect/clock.Timeout a)))

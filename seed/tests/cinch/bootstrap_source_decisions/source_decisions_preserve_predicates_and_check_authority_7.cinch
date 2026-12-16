@@ -1,0 +1,2 @@
+choose: (n: Int) -> Dec (NonZero n)
+  choose n = case decide (n > 0 || n == 0) of Yes h -> Yes h; No h -> No h

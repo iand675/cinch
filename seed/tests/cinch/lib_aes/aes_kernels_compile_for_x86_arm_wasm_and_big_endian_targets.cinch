@@ -1,0 +1,10 @@
+import crypto/aes
+import crypto/cipher
+import data/wide
+-- | Reach every kernel.
+main: Int
+main = case aes-key (bytes-new 32) of
+  Ok key -> let c = aes-cipher key in case gcm-seal (gcm c) (bytes-new 12) (bytes-new 40) (bytes-new 3) of
+    Ok sealed -> if bytes-len sealed == 56 && eq-u128 (aes-decrypt-word key (aes-encrypt-word key 7)) 7 then 0 else 1
+    Err e -> 2
+  Err e -> 3

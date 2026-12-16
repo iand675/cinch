@@ -1,0 +1,8 @@
+effect Signal
+    signal: [Signal] Int
+  hidden: [Signal] Int
+  hidden = signal
+  run: Unit -> Int
+  run = handle hidden with (handler Signal
+    return x -> x
+    signal ignored resume k -> k 1 + 1)

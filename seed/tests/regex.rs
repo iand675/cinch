@@ -162,10 +162,7 @@ fn pattern_language_matches_and_captures_end_to_end() {
         "ck23", "ck24", "ck25", "ck26", "ck27", "ck28", "ck29", "ck30", "ck31", "ck32", "ck33",
         "ck34", "ck35", "ck36", "ck37", "ck38",
     ];
-    let src = format!(
-        "  import text/regex\n  import data/string\n  import data/nat\n  import data/option\n\n{LANGUAGE_HELPERS}{LANGUAGE_DEFS}\n  main: Int\n  main = {}\n",
-        chain(checks)
-    , LANGUAGE_DEFS = language_defs_src(), LANGUAGE_HELPERS = language_helpers_src());
+    let src = common::cinch_corpus::fill(&common::cinch_corpus::source("regex", "pattern_language_matches_and_captures_end_to_end"), &[("_n_LANGUAGE_HELPERS", &(language_helpers_src()).to_string()), ("_n_LANGUAGE_DEFS", &(language_defs_src()).to_string()), ("_p0", &(chain(checks)).to_string())]);
     expect_exit("pattern-language", &src, 0);
 }
 
@@ -185,10 +182,7 @@ fn named_refusals_refuse_by_name() {
         "r14", "r15", "r16", "r17", "r18", "r19", "r20", "r21", "r22", "r23", "r24", "r25", "r26",
         "r27", "r28", "r29", "r30", "r31", "r32", "r33",
     ];
-    let src = format!(
-        "  import text/regex\n  import text/scan\n  import data/string hiding (string-join)\n  import data/nat\n  import data/option\n\n{REFUSAL_DEFS}\n  main: Int\n  main = {}\n",
-        chain(checks)
-    , REFUSAL_DEFS = refusal_defs_src());
+    let src = common::cinch_corpus::fill(&common::cinch_corpus::source("regex", "named_refusals_refuse_by_name"), &[("_n_REFUSAL_DEFS", &(refusal_defs_src()).to_string()), ("_p0", &(chain(checks)).to_string())]);
     expect_exit("named-refusals", &src, 0);
 }
 
@@ -210,10 +204,7 @@ fn scanning_and_formatting_utilities() {
         "s27", "s28", "s29", "s30", "s31", "s32", "s33", "s34", "s35", "s36", "s37", "s38", "s39",
         "s40",
     ];
-    let src = format!(
-        "  import text/regex\n  import text/scan\n  import data/string hiding (string-join)\n  import data/nat\n  import data/option\n  import data/list\n\n{SCAN_DEFS}\n  main: Int\n  main = {}\n",
-        chain(checks)
-    , SCAN_DEFS = scan_defs_src());
+    let src = common::cinch_corpus::fill(&common::cinch_corpus::source("regex", "scanning_and_formatting_utilities"), &[("_n_SCAN_DEFS", &(scan_defs_src()).to_string()), ("_p0", &(chain(checks)).to_string())]);
     expect_exit("scan-format", &src, 0);
 }
 
@@ -394,10 +385,7 @@ fn unicode_scalars_flow_through_matching() {
     .replace("@DECOMPOSED@", &decomposed)
     .replace("@CAFE_UPPER@", &cafe_upper)
     .replace("@CAFE@", &cafe);
-    let src = format!(
-        "  import text/regex\n  import text/scan\n  import data/string hiding (string-join)\n  import data/nat\n  import data/option\n  import data/list\n  import data/bytes\n\n{BYTE_HELPERS}\n{LANGUAGE_HELPERS}{defs}\n  main: Int\n  main = {}\n",
-        chain(checks)
-    , BYTE_HELPERS = byte_helpers_src(), LANGUAGE_HELPERS = language_helpers_src());
+    let src = common::cinch_corpus::fill(&common::cinch_corpus::source("regex", "unicode_scalars_flow_through_matching_2"), &[("_n_BYTE_HELPERS", &(byte_helpers_src()).to_string()), ("_n_LANGUAGE_HELPERS", &(language_helpers_src()).to_string()), ("_n_defs", &(defs).to_string()), ("_p0", &(chain(checks)).to_string())]);
     expect_exit("unicode-scope", &src, 0);
 }
 
@@ -425,9 +413,6 @@ fn simd_nibble_lut_and_regex_prefilter_edge_cases() {
     .replace("@FILLER70@", &filler_70)
     .replace("@REP_A1@", &rep_a1);
 
-    let src = format!(
-        "  import text/regex\n  import text/scan\n  import data/string hiding (string-join)\n  import data/bytes/search\n  import data/nat\n  import data/option\n  import data/list\n  import data/bytes\n  import data/machine\n\n{BYTE_HELPERS}\n{LANGUAGE_HELPERS}{defs}\n  main: Int\n  main = {}\n",
-        chain(checks)
-    , BYTE_HELPERS = byte_helpers_src(), LANGUAGE_HELPERS = language_helpers_src());
+    let src = common::cinch_corpus::fill(&common::cinch_corpus::source("regex", "simd_nibble_lut_and_regex_prefilter_edge_cases_2"), &[("_n_BYTE_HELPERS", &(byte_helpers_src()).to_string()), ("_n_LANGUAGE_HELPERS", &(language_helpers_src()).to_string()), ("_n_defs", &(defs).to_string()), ("_p0", &(chain(checks)).to_string())]);
     expect_exit("simd-nibble-and-regex-prefilter", &src, 0);
 }

@@ -1,0 +1,1 @@
+type PosF64 = { x: F64 | x > 0 }

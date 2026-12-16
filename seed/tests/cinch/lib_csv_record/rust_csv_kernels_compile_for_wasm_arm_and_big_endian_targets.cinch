@@ -1,0 +1,15 @@
+-- | Reachable public CSV reading and rendering paths for foreign targets.
+import text/csv/record
+import data/bytes
+import data/list
+import data/nat
+import data/result
+
+-- | Exercise public 16-byte SIMD field scanning and quoting paths across targets.
+main: Int
+main =
+  let field = bytes-new 32 in
+  let rendered = csv-render-byte-record csv-default-options False [field, field] in
+  case csv-byte-reader-read-all (csv-byte-reader csv-default-options rendered) of
+    Ok rows -> if list-length rows == 1 then 0 else 1
+    Err err -> 1

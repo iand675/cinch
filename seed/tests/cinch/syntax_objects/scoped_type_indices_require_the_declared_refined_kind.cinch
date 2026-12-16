@@ -1,0 +1,4 @@
+  data Bounded (n: {{_n_kind}})
+    | Bound: Int -> Bounded n
+  consume: forall (n: {{_n_kind}}). Bounded n -> Int
+  consume tag = 42

@@ -1,0 +1,2 @@
+make: forall r. ( [IO r] Int) -> [IO r] Option (NonZero Int)
+  make f = let n = f in case decide (NonZero n) of Yes w -> Some (NonZero n w); No other -> None

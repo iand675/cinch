@@ -1,0 +1,2 @@
+probe: (given: Echo Int) => Int -> Int
+  probe x = echo x

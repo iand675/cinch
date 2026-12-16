@@ -1,0 +1,6 @@
+  keep: Int -> Int
+  keep value = value
+  return-keep: Int -> Int -> Int
+  return-keep ignored = keep
+  main: Int
+  main = if return-keep 10 42 == 42 then 245 else 1

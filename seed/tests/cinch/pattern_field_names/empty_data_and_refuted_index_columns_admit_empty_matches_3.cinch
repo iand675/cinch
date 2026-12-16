@@ -1,0 +1,4 @@
+data Signal (n: Nat)
+    | Mono: Int -> Signal 1
+  bad: Signal 1 -> Int
+  bad value = case value of {}

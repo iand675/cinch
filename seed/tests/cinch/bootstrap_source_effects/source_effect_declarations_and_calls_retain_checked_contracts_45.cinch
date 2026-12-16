@@ -1,0 +1,2 @@
+effect State a
+    get: forall a. a -> [State a] a

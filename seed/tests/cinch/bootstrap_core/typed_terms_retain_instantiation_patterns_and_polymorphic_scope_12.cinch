@@ -1,0 +1,5 @@
+choose: Int -> Int
+choose x | x > 0 = x
+choose _ = 0
+main: Int
+main = choose 2

@@ -1,0 +1,8 @@
+import text/codec (JsonCodec)
+data Wrapped
+  | Wrapped: Json -> Wrapped
+instance JsonCodec_Wrapped: JsonCodec Wrapped
+  encode-json (Wrapped j) = j
+  decode-json j = Ok (Wrapped j)
+main: Int
+main = 0

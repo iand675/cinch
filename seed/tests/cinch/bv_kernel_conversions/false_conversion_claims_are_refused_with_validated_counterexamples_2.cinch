@@ -1,0 +1,2 @@
+f: U32 -> I32
+f x = wrapping-u32-to-i32 x

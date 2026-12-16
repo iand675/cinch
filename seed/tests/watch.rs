@@ -70,7 +70,7 @@ fn cinch_watch_check_reloads_on_save_through_error_and_recovery() {
     let main_file = root.join("Main.cinch");
     fs::write(
         &main_file,
-        "val: Int\nval = 10\nmain: Int\nmain = val\n",
+        common::cinch_corpus::source("watch", "cinch_watch_check_reloads_on_save_through_error_and_recovery"),
     )
     .unwrap();
 
@@ -110,7 +110,7 @@ fn cinch_watch_check_reloads_on_save_through_error_and_recovery() {
     let tmp1 = root.join(".Main.cinch.tmp");
     fs::write(
         &tmp1,
-        "val: Int\nval = \"not an int\"\nmain: Int\nmain = val\n",
+        common::cinch_corpus::source("watch", "cinch_watch_check_reloads_on_save_through_error_and_recovery_2"),
     )
     .unwrap();
     fs::rename(&tmp1, &main_file).unwrap();
@@ -125,7 +125,7 @@ fn cinch_watch_check_reloads_on_save_through_error_and_recovery() {
     std::thread::sleep(Duration::from_millis(40));
     fs::write(
         &main_file,
-        "val: Int\nval = 42\nmain: Int\nmain = val\n",
+        common::cinch_corpus::source("watch", "cinch_watch_check_reloads_on_save_through_error_and_recovery_3"),
     )
     .unwrap();
 

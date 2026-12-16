@@ -1,0 +1,9 @@
+
+  native-physical-count-claim: U64 -> [MVar] U32
+  native-physical-count-claim before =
+    let life = atomic-u64-new before in
+    let acquired = server-lease-acquire life in
+    let after = atomic-u64-load life Acquire in
+    if ne-u64 (bit-and-u64 before 0x8000000000000000) 0 || eq-u64 before 0x7fffffffffffffff then
+      if acquired then 0 else if eq-u64 after before then 1 else 0
+    else if acquired then if eq-u64 after (wrapping-add-u64 before 1) then 1 else 0 else 0

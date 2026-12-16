@@ -1937,18 +1937,7 @@ mod tests {
 
     static INTERFACES: LazyLock<Vec<crate::interface::Iface>> = LazyLock::new(|| {
         crate::driver::check_sources_ifaces(
-            "module main\n\
-             \x20 import effect/test/mutate\n\
-             \x20 export main, plugin\n\
-             \x20 data Hidden\n\
-             \x20   | Hidden Bool\n\
-             \x20 helper: Hidden -> Bool\n\
-             \x20 helper value = case value of Hidden answer -> answer\n\
-             \x20 #[mutator]\n\
-             \x20 plugin: MutateCtx -> CoreExpr -> List Mutant\n\
-             \x20 plugin _ expression = if helper (Hidden True) then [mutant \"preserve\" expression] else []\n\
-             \x20 main: Int\n\
-             \x20 main = 0\n",
+            crate::cinch_corpus::source("src_native_wire", "interfaces"),
             "<native-wire-contract-test>",
         ).expect("real checked native declarations").1
     });
@@ -2288,16 +2277,16 @@ mod tests {
 
     #[test]
     fn native_wire_flattens_large_sequences_to_constant_json_depth() {
-        let mut src = String::from("module Main\n  big-list: List Int\n  big-list = [");
+        let mut src = String::from(crate::cinch_corpus::source("src_native_wire", "native_wire_flattens_large_sequences_to_constant_json_depth"));
         for i in 0..500 {
             if i > 0 { src.push_str(", "); }
             src.push_str(&i.to_string());
         }
-        src.push_str("]\n\n  big-case: Int -> Int\n  big-case x = case x of\n");
+        src.push_str(crate::cinch_corpus::source("src_native_wire", "native_wire_flattens_large_sequences_to_constant_json_depth_2"));
         for i in 0..300 {
             src.push_str(&format!("    {i} -> {}\n", i + 1));
         }
-        src.push_str("    _ -> 0\n\n  big-let: Int -> Int\n  big-let x = let\n");
+        src.push_str(crate::cinch_corpus::source("src_native_wire", "native_wire_flattens_large_sequences_to_constant_json_depth_3"));
         for i in 0..300 {
             if i == 0 {
                 src.push_str("    v0 = x\n");

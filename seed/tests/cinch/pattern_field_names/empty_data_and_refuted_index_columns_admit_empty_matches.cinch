@@ -1,0 +1,3 @@
+data Empty
+  absurd: Empty -> Int
+  absurd value = case value of {}

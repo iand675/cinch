@@ -1,0 +1,2 @@
+forward: (n: Nat) -> At n
+  forward = \renamed -> make renamed

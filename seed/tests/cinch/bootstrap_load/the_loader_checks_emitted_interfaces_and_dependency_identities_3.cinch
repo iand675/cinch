@@ -1,0 +1,4 @@
+import Lib
+import Facade
+main: Int
+main = answer

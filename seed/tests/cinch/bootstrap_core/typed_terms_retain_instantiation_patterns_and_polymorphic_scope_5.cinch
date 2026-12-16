@@ -1,0 +1,4 @@
+bad: (Int, Bool) -> (Int, Bool)
+bad whole@(whole, flag) = whole
+main: Int
+main = 0

@@ -1,0 +1,4 @@
+  choose: (n: Int) -> Int
+  choose n = case decide (NonZero n) of Yes _ -> 42; No _ -> 1
+  main: Int
+  main = choose 7

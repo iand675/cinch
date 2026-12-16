@@ -1,0 +1,4 @@
+#[static_mut]
+static bad: {{_n_ty}}
+main: Int
+main = 0

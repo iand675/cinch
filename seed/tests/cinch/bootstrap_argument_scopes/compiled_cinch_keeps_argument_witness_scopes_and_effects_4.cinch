@@ -1,0 +1,5 @@
+import data/nat (nat-rem, nat-div)
+  need: (n < 16) => (n: Nat) -> Nat
+  need n = n
+  probe: Nat -> Nat
+  probe n = let remainder = nat-rem n 16 in need remainder

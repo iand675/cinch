@@ -1,0 +1,2 @@
+marker: Bool -> Bool
+marker b = b

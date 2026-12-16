@@ -1,0 +1,2 @@
+data Vec (n: Nat) a
+    | VCons: forall (k: Nat). a -> Vec k a -> Vec (k + 1) a

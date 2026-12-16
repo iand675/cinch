@@ -1,0 +1,6 @@
+data Sequence a
+    | SNil: Sequence a
+    | SCons: a -> Sequence a -> Sequence a
+  type NZ = { x: Int | NonZero x }
+  bad: NZ -> Sequence Int
+  bad value = SCons value SNil

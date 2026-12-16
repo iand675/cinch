@@ -1,0 +1,9 @@
+module Hash
+  export hash
+  foreign import ccall "cinch.runtime.textSha256" hash: Bytes -> Bytes
+module main
+  import Hash (hash as digest)
+  probe: Bytes -> Bytes
+  probe input = digest input
+  main: Int
+  main = 0

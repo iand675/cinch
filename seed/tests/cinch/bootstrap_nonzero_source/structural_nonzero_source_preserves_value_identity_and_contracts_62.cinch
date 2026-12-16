@@ -1,0 +1,3 @@
+import Facade (Pos)
+  bad: Pos
+  bad = 0

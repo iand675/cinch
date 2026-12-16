@@ -1,0 +1,4 @@
+import prim/machine (eq-i64)
+import Facade (wrapping-increment)
+main: Int
+main = if eq-i64 (wrapping-increment 9223372036854775807) (-9223372036854775808) then 0 else 1

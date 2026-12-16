@@ -13,9 +13,9 @@ fn quote(text: &str) -> String {
 #[test]
 fn imported_structural_nonzero_uses_checked_argument_identity() {
     let source = common::project("nonzero_condition_source", &[
-        ("A.cinch", "pred: (n > 0) => (n: Nat) -> Nat\npred actual = actual - 1\nsignature Gate a\n  gate: a -> a\nkeep-with: forall a. (witness: Gate a, n > 0) => (n: Nat) -> a -> a\nkeep-with n value = value\ndifference: (left >= right) => (left: Nat) -> (right: Nat) -> Nat\ndifference a b = a - b\nneed: (NonZero n) => (n: Nat) -> Nat\nneed actual = actual\nneed-int: (NonZero n) => (n: Int) -> Int\nneed-int actual = actual\nboth: (NonZero left, NonZero right) => (left: Nat) -> (right: Nat) -> Nat\nboth a b = a\nscalar: (NonZero n) => (n: I64) -> I64\nscalar n = n\nreflected: (NonZero (bytes-len bytes)) => (bytes: Bytes) -> Bytes\nreflected bytes = bytes\n"),
-        ("Facade.cinch", "import A (pred as previous, difference, Gate, keep-with, need as require-value, need-int, both, scalar as require-scalar, reflected as require-buffer)\nimport data/bytes (bytes-len as measure)\nexport previous, difference, Gate, keep-with, require-value, need-int, both, require-scalar, require-buffer, measure\n"),
-        ("Main.cinch", "import Facade\nmain: Int\nmain = 0\n"),
+        ("A.cinch", common::cinch_corpus::source("bootstrap_imported_nonzero", "imported_structural_nonzero_uses_checked_argument_identity")),
+        ("Facade.cinch", common::cinch_corpus::source("bootstrap_imported_nonzero", "imported_structural_nonzero_uses_checked_argument_identity_2")),
+        ("Main.cinch", common::cinch_corpus::source("bootstrap_imported_nonzero", "imported_structural_nonzero_uses_checked_argument_identity_3")),
     ]);
     common::check_library_fixture_native(&source, "Main.cinch").expect("emit portable preconditions");
     let read = |name: &str| Iface::from_json(&std::fs::read_to_string(source.join(format!("build/{name}.cinchif"))).unwrap()).unwrap();
@@ -30,7 +30,7 @@ fn imported_structural_nonzero_uses_checked_argument_identity() {
     let scalar = get(&a, "scalar").expect("machine-value NonZero keeps its actual I64 carrier");
     assert!(scalar.scheme.contains("NonZero n") && scalar.scheme.contains("n: I64"), "{}", scalar.scheme);
     let reflected = get(&a, "reflected").expect("checked byte-length NonZero predicate closes over its actual buffer");
-    assert!(reflected.scheme.contains("NonZero (b.bytesLen bytes)") && reflected.scheme.contains("bytes: Bytes"), "{}", reflected.scheme);
+    assert!(reflected.scheme.contains("NonZero (b.bytesLen bytes)") && reflected.scheme.contains(common::cinch_corpus::source("bootstrap_imported_nonzero", "imported_structural_nonzero_uses_checked_argument_identity_4")), "{}", reflected.scheme);
     let mut changed = a.clone();
     changed.exports.values.iter_mut().find(|v| v.name == "need").unwrap().resolved.as_mut().unwrap().scheme = need.scheme.replace("NonZero n", "n > 0");
     assert_ne!(changed.iface_hash(), a.iface_hash(), "structural predicate identity must participate in hashing");
@@ -60,54 +60,54 @@ fn imported_structural_nonzero_uses_checked_argument_identity() {
     std::fs::write(dir.join("interfaces.json"), format!("{{\"schema\":1,\"interfaces\":[{}]}}", rows.join(","))).unwrap();
     let exe = common::build(&dir, "Main.cinch", "imported-preconditions").expect("build imported precondition consumer");
     let cases = [
-        ("machine NonZero negative literal", "answer: I64\n  answer = require-scalar (-1)", 0),
-        ("machine NonZero zero literal", "bad: I64\n  bad = require-scalar 0", 4),
-        ("machine NonZero guard", "safe: I64 -> I64\n  safe n = if n /= 0 then require-scalar n else 0", 0),
-        ("machine NonZero wrong argument", "bad: I64 -> I64 -> I64\n  bad n m = if n /= 0 then require-scalar m else 0", 4),
-        ("primitive NonZero buffer", "safe: Bytes -> Bytes\n  safe b = if measure b > 0 then require-buffer b else b", 0),
-        ("primitive NonZero requires condition", "bad: Bytes -> Bytes\n  bad b = require-buffer b", 4),
-        ("primitive NonZero wrong buffer", "bad: Bytes -> Bytes -> Bytes\n  bad b c = if measure b > 0 then require-buffer c else c", 4),
-        ("primitive NonZero shadowed buffer", "bad: Bytes -> Bytes -> Bytes\n  bad b c = if measure b > 0 then (let b = c in require-buffer b) else c", 4),
+        (common::cinch_corpus::source("bootstrap_imported_nonzero", "imported_structural_nonzero_uses_checked_argument_identity_24"), "answer: I64\n  answer = require-scalar (-1)", 0),
+        (common::cinch_corpus::source("bootstrap_imported_nonzero", "imported_structural_nonzero_uses_checked_argument_identity_25"), "bad: I64\n  bad = require-scalar 0", 4),
+        (common::cinch_corpus::source("bootstrap_imported_nonzero", "imported_structural_nonzero_uses_checked_argument_identity_26"), common::cinch_corpus::source("bootstrap_imported_nonzero", "imported_structural_nonzero_uses_checked_argument_identity_5"), 0),
+        (common::cinch_corpus::source("bootstrap_imported_nonzero", "imported_structural_nonzero_uses_checked_argument_identity_27"), common::cinch_corpus::source("bootstrap_imported_nonzero", "imported_structural_nonzero_uses_checked_argument_identity_28"), 4),
+        ("primitive NonZero buffer", common::cinch_corpus::source("bootstrap_imported_nonzero", "imported_structural_nonzero_uses_checked_argument_identity_6"), 0),
+        ("primitive NonZero requires condition", common::cinch_corpus::source("bootstrap_imported_nonzero", "imported_structural_nonzero_uses_checked_argument_identity_7"), 4),
+        ("primitive NonZero wrong buffer", common::cinch_corpus::source("bootstrap_imported_nonzero", "imported_structural_nonzero_uses_checked_argument_identity_29"), 4),
+        ("primitive NonZero shadowed buffer", common::cinch_corpus::source("bootstrap_imported_nonzero", "imported_structural_nonzero_uses_checked_argument_identity_30"), 4),
         ("primitive NonZero forwarded premise", "safe: (NonZero (measure b)) => (b: Bytes) -> Bytes\n  safe b = require-buffer b", 0),
-        ("NonZero literal", "answer: Nat\n  answer = require-value 1", 0),
-        ("NonZero rejects zero", "bad: Nat\n  bad = require-value 0", 4),
-        ("NonZero actual guarded argument", "safe: Nat -> Nat\n  safe n = if n /= 0 then require-value n else 0", 0),
-        ("NonZero wrong guarded identity", "bad: Nat -> Nat -> Nat\n  bad n m = if n /= 0 then require-value m else 0", 4),
-        ("NonZero shadowed identity", "bad: Nat -> Nat\n  bad n = if n /= 0 then (let n = (0: Nat) in require-value n) else 0", 4),
-        ("NonZero ignored bad call", "bad: Nat\n  bad = let ignored = require-value 0 in 1", 4),
+        ("NonZero literal", common::cinch_corpus::source("bootstrap_imported_nonzero", "imported_structural_nonzero_uses_checked_argument_identity_31"), 0),
+        ("NonZero rejects zero", common::cinch_corpus::source("bootstrap_imported_nonzero", "imported_structural_nonzero_uses_checked_argument_identity_32"), 4),
+        ("NonZero actual guarded argument", common::cinch_corpus::source("bootstrap_imported_nonzero", "imported_structural_nonzero_uses_checked_argument_identity_8"), 0),
+        ("NonZero wrong guarded identity", common::cinch_corpus::source("bootstrap_imported_nonzero", "imported_structural_nonzero_uses_checked_argument_identity_33"), 4),
+        ("NonZero shadowed identity", common::cinch_corpus::source("bootstrap_imported_nonzero", "imported_structural_nonzero_uses_checked_argument_identity_9"), 4),
+        ("NonZero ignored bad call", common::cinch_corpus::source("bootstrap_imported_nonzero", "imported_structural_nonzero_uses_checked_argument_identity_34"), 4),
         ("NonZero forwarded structural premise", "safe: (NonZero x) => (x: Nat) -> Nat\n  safe actual = require-value actual", 0),
         ("NonZero forwarded arithmetic premise", "safe: (x > 0) => (x: Nat) -> Nat\n  safe actual = require-value actual", 0),
         ("NonZero insufficient arithmetic premise", "bad: (x >= 0) => (x: Nat) -> Nat\n  bad actual = require-value actual", 4),
-        ("NonZero integer negative literal", "answer: Int\n  answer = need-int (-1)", 0),
-        ("NonZero integer zero literal", "bad: Int\n  bad = need-int 0", 4),
-        ("NonZero rejects positive-or-zero unknown", "bad: Int -> Int\n  bad n = need-int n", 4),
-        ("NonZero two arguments", "answer: Nat\n  answer = both 1 2", 0),
-        ("NonZero second argument zero", "bad: Nat\n  bad = both 1 0", 4),
-        ("NonZero retained partial application", "answer: Nat\n  answer = let partial = both 1 in partial 2", 0),
-        ("NonZero partial call still checks second argument", "bad: Nat\n  bad = let partial = both 1 in partial 0", 4),
-        ("literal", "answer: Nat\n  answer = previous 1", 0),
-        ("branch", "safe: Nat -> Nat\n  safe n = if n > 0 then previous n else 0", 0),
+        ("NonZero integer negative literal", common::cinch_corpus::source("bootstrap_imported_nonzero", "imported_structural_nonzero_uses_checked_argument_identity_35"), 0),
+        ("NonZero integer zero literal", common::cinch_corpus::source("bootstrap_imported_nonzero", "imported_structural_nonzero_uses_checked_argument_identity_36"), 4),
+        ("NonZero rejects positive-or-zero unknown", common::cinch_corpus::source("bootstrap_imported_nonzero", "imported_structural_nonzero_uses_checked_argument_identity_10"), 4),
+        ("NonZero two arguments", common::cinch_corpus::source("bootstrap_imported_nonzero", "imported_structural_nonzero_uses_checked_argument_identity_37"), 0),
+        ("NonZero second argument zero", common::cinch_corpus::source("bootstrap_imported_nonzero", "imported_structural_nonzero_uses_checked_argument_identity_38"), 4),
+        ("NonZero retained partial application", common::cinch_corpus::source("bootstrap_imported_nonzero", "imported_structural_nonzero_uses_checked_argument_identity_39"), 0),
+        ("NonZero partial call still checks second argument", common::cinch_corpus::source("bootstrap_imported_nonzero", "imported_structural_nonzero_uses_checked_argument_identity_40"), 4),
+        ("literal", common::cinch_corpus::source("bootstrap_imported_nonzero", "imported_structural_nonzero_uses_checked_argument_identity_41"), 0),
+        ("branch", common::cinch_corpus::source("bootstrap_imported_nonzero", "imported_structural_nonzero_uses_checked_argument_identity_11"), 0),
         ("forwarded condition", "safe: (x > 0) => (x: Nat) -> Nat\n  safe actual = previous actual", 0),
-        ("two arguments", "answer: Nat\n  answer = difference 7 2", 0),
-        ("partial application", "answer: Nat\n  answer = let partial = difference 7 in partial 2", 0),
-        ("mixed contexts", "forward: forall a. (witness: Gate a) => a -> a\n  forward x = keep-with 1 x", 0),
-        ("mixed contexts reject bad condition", "bad: forall a. (witness: Gate a) => a -> a\n  bad x = keep-with 0 x", 4),
-        ("rejected literal", "bad: Nat\n  bad = previous 0", 4),
-        ("ignored result", "bad: Nat\n  bad = let ignored = previous 0 in 0", 4),
-        ("wrong argument", "bad: Nat -> Nat -> Nat\n  bad n m = if m > 0 then previous n else 0", 4),
-        ("shadowed argument", "bad: Nat -> Nat\n  bad n = if n > 0 then (let n = (0: Nat) in previous n) else 0", 4),
-        ("reversed arguments", "bad: Nat\n  bad = difference 2 7", 4),
-        ("addition argument", "safe: Nat -> Nat\n  safe n = previous (n + 1)", 0),
-        ("addition guard", "safe: Nat -> Nat\n  safe n = if n + 1 > 1 then previous n else 0", 0),
-        ("multiplication argument", "safe: Nat -> Nat\n  safe n = previous (n * 2 + 1)", 0),
-        ("insufficient arithmetic guard", "bad: Nat -> Nat\n  bad n = if n + 1 > 0 then previous n else 0", 4),
-        ("integer subtraction argument", "step: (n > 0) => (n: Int) -> Int\n  step actual = actual - 1\n  safe: Int -> Int\n  safe n = if n > 1 then step (n - 1) else 0", 0),
-        ("unsafe integer subtraction argument", "step: (n > 0) => (n: Int) -> Int\n  step actual = actual - 1\n  bad: Int -> Int\n  bad n = step (n - 1)", 4),
-        ("shadowed comparison", "infix 3 >\n  (>): Nat -> Nat -> Bool\n  (>) x y = True\n  bad: Nat -> Nat\n  bad n = if n > 0 then previous n else 0", 4),
-        ("lexical ordering dictionary is opaque", "bad: (ordering: Ord Nat) => Nat -> Nat\n  bad n = if n > 0 then previous n else 0", 4),
+        ("two arguments", common::cinch_corpus::source("bootstrap_imported_nonzero", "imported_structural_nonzero_uses_checked_argument_identity_42"), 0),
+        ("partial application", common::cinch_corpus::source("bootstrap_imported_nonzero", "imported_structural_nonzero_uses_checked_argument_identity_43"), 0),
+        ("mixed contexts", common::cinch_corpus::source("bootstrap_imported_nonzero", "imported_structural_nonzero_uses_checked_argument_identity_12"), 0),
+        ("mixed contexts reject bad condition", common::cinch_corpus::source("bootstrap_imported_nonzero", "imported_structural_nonzero_uses_checked_argument_identity_13"), 4),
+        ("rejected literal", common::cinch_corpus::source("bootstrap_imported_nonzero", "imported_structural_nonzero_uses_checked_argument_identity_44"), 4),
+        ("ignored result", common::cinch_corpus::source("bootstrap_imported_nonzero", "imported_structural_nonzero_uses_checked_argument_identity_45"), 4),
+        ("wrong argument", common::cinch_corpus::source("bootstrap_imported_nonzero", "imported_structural_nonzero_uses_checked_argument_identity_46"), 4),
+        ("shadowed argument", common::cinch_corpus::source("bootstrap_imported_nonzero", "imported_structural_nonzero_uses_checked_argument_identity_14"), 4),
+        ("reversed arguments", common::cinch_corpus::source("bootstrap_imported_nonzero", "imported_structural_nonzero_uses_checked_argument_identity_47"), 4),
+        ("addition argument", common::cinch_corpus::source("bootstrap_imported_nonzero", "imported_structural_nonzero_uses_checked_argument_identity_15"), 0),
+        ("addition guard", common::cinch_corpus::source("bootstrap_imported_nonzero", "imported_structural_nonzero_uses_checked_argument_identity_16"), 0),
+        ("multiplication argument", common::cinch_corpus::source("bootstrap_imported_nonzero", "imported_structural_nonzero_uses_checked_argument_identity_17"), 0),
+        ("insufficient arithmetic guard", common::cinch_corpus::source("bootstrap_imported_nonzero", "imported_structural_nonzero_uses_checked_argument_identity_18"), 4),
+        ("integer subtraction argument", common::cinch_corpus::source("bootstrap_imported_nonzero", "imported_structural_nonzero_uses_checked_argument_identity_19"), 0),
+        ("unsafe integer subtraction argument", common::cinch_corpus::source("bootstrap_imported_nonzero", "imported_structural_nonzero_uses_checked_argument_identity_20"), 4),
+        ("shadowed comparison", common::cinch_corpus::source("bootstrap_imported_nonzero", "imported_structural_nonzero_uses_checked_argument_identity_21"), 4),
+        ("lexical ordering dictionary is opaque", common::cinch_corpus::source("bootstrap_imported_nonzero", "imported_structural_nonzero_uses_checked_argument_identity_22"), 4),
     ];
     for (name, body, wanted) in cases {
-        let input = format!("import Facade (previous, difference, Gate, keep-with, require-value, need-int, both, require-scalar, require-buffer, measure)\n{body}\nmain: Int\nmain = 0\n");
+        let input = common::cinch_corpus::fill(&common::cinch_corpus::source("bootstrap_imported_nonzero", "imported_structural_nonzero_uses_checked_argument_identity_23"), &[("_n_body", &(body).to_string())]);
         std::fs::write(dir.join("source.cinch"), &input).unwrap();
         let output = std::process::Command::new(&exe).current_dir(&dir).output().unwrap();
         let report = common::read_output(&dir, "imported-report.txt");

@@ -1,0 +1,2 @@
+bad: forall r. Io r -> Bytes -> Unit
+  bad cap bytes = with (io = cap) in ioWrite bytes

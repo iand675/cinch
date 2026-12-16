@@ -1,0 +1,4 @@
+keep: (n: Nat) -> { out: Nat | out == n }
+  keep n = n
+  bad: forall r. ( [IO r] Nat) -> Unit -> Nat
+  bad compute u = keep (compute u)

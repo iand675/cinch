@@ -1,0 +1,2 @@
+identity: (n: Nat) -> Nat
+  identity value = value

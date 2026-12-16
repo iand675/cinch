@@ -1,0 +1,2 @@
+bad: Nat
+  bad = nat-rem 7 0

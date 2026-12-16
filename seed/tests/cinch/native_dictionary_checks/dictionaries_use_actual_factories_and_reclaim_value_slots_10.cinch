@@ -1,0 +1,6 @@
+signature Value a
+  value: a
+instance Flag: Value Bool
+  value = True
+main: Int
+main = if value then 149 else 1

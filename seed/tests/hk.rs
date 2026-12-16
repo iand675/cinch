@@ -203,7 +203,7 @@ fn probe16_char_nat_literals_control() {
 fn probe10_do_parses_probe_type_error_stays() {
     // The probe's documented form: `do` parses (the block reached the
     // type checker); the probe author's own type error remains.
-    expect_reject("probe10.cinch", "type mismatch", PROBE10);
+    expect_reject("probe10.cinch", common::cinch_corpus::source("hk", "probe10_do_parses_probe_type_error_stays"), PROBE10);
 }
 
 // Documented rejection forms.

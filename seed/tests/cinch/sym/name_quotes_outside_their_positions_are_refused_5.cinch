@@ -1,0 +1,4 @@
+f: 'foo -> Int
+f x = 0
+main: Int
+main = 0

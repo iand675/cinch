@@ -1,0 +1,2 @@
+f: I32 -> I32
+f x = wrapping-add-i32 x 0

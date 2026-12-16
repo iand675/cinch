@@ -1,0 +1,2 @@
+offset: (total: Nat) -> (extra: Nat) -> Option ({ r: Nat | r + extra == total })
+  offset total extra = if extra <= total then Some (total - extra) else None

@@ -1,0 +1,4 @@
+loop: Int -> Int
+  loop x = loop x
+  bad: Int -> AtI 0
+  bad x = make-i (0 * loop x)

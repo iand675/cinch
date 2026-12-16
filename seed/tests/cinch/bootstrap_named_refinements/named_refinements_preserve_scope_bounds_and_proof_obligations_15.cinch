@@ -1,0 +1,8 @@
+data Sequence a
+    | SNil: Sequence a
+    | SCons: a -> Sequence a -> Sequence a
+  type Positive = { x: Int | x > 0 }
+  identity: forall a. a -> a
+  identity value = value
+  plain: Positive -> Int
+  plain value = let copy = identity value in copy

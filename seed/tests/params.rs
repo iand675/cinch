@@ -134,10 +134,7 @@ fn wrong_typed_instantiation_is_rejected() {
         ("Api.cinch", api_src()),
         (
             "AddK.cinch",
-            "module (k: Int)\n\
-             bump: Int -> Int\n\
-             bump x = x + k\n\
-             ",
+            common::cinch_corpus::source("params", "wrong_typed_instantiation_is_rejected_6"),
         ),
         (
             "Main.cinch",

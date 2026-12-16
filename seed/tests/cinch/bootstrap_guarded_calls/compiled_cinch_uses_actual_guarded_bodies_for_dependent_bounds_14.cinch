@@ -1,0 +1,7 @@
+import data/bytes
+  accept-end: (j <= bytes-len b) => (b: Bytes) -> (j: Nat) -> Bytes
+  accept-end b j = b
+  end: (b: Bytes) -> { p: Nat | p <= bytes-len b }
+  end b = bytes-len b + 1
+  slice: Bytes -> Bytes
+  slice b = accept-end b (end b)

@@ -1,0 +1,10 @@
+stage bump: Nat -> Nat
+stage bump n = n + 2
+stage count: Nat
+stage count = bump 40
+generate do
+  emit (quoteDecls where
+    result: Nat
+    result = $(quoteNat count))
+main: Int
+main = if result == 42 && result / 2 == 21 then 0 else 1

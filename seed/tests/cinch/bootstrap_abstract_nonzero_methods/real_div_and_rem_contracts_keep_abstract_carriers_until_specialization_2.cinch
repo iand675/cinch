@@ -1,0 +1,2 @@
+keep: forall a. NonZero a -> NonZero a
+  keep d = d

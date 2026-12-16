@@ -734,7 +734,7 @@ mod tests {
     #[test]
     fn equal_indent_separates_lower_indent_closes() {
         assert_eq!(
-            kinds("signature Eq a\n  eq: a -> a -> Bool\n  ne: a -> a -> Bool\n"),
+            kinds(crate::cinch_corpus::source("src_layout", "equal_indent_separates_lower_indent_closes")),
             vec![
                 Tok::LBrace,
                 Tok::Signature,
@@ -916,7 +916,7 @@ mod tests {
     #[test]
     fn explicit_delimiters_shield_enclosing_layout() {
         assert_eq!(
-            kinds("module m\n  f = (g\n  h)\n  i = 2\n"),
+            kinds(crate::cinch_corpus::source("src_layout", "explicit_delimiters_shield_enclosing_layout")),
             vec![
                 Tok::LBrace,
                 Tok::Module,
@@ -989,7 +989,7 @@ mod tests {
     #[test]
     fn eof_closes_all_implicit_blocks() {
         assert_eq!(
-            kinds("module m\n  f = let x = 1"),
+            kinds(crate::cinch_corpus::source("src_layout", "eof_closes_all_implicit_blocks")),
             vec![
                 Tok::LBrace,
                 Tok::Module,
@@ -1053,7 +1053,7 @@ mod tests {
 
     #[test]
     fn implicit_block_must_indent_farther() {
-        let e = layout_err("module m\n  f = g x\n   where\n  h = 1").expect("error");
+        let e = layout_err(crate::cinch_corpus::source("src_layout", "implicit_block_must_indent_farther")).expect("error");
         assert!(e.message.contains("must indent farther"), "{e}");
     }
 
@@ -1070,7 +1070,7 @@ mod tests {
 
     #[test]
     fn inserted_tokens_are_marked_virtual() {
-        let toks = crate::lexer::lex("signature S\n  a: Int\n  b: Int\n").unwrap();
+        let toks = crate::lexer::lex(crate::cinch_corpus::source("src_layout", "inserted_tokens_are_marked_virtual")).unwrap();
         let out = layout(toks).unwrap();
         let virt: Vec<Tok> = out
             .iter()
@@ -1268,7 +1268,7 @@ mod tests {
 
     #[test]
     fn root_module_params_versus_nested_module_block() {
-        let root_params = kinds("module (x: Int)\nimport data/list\nf = 1");
+        let root_params = kinds(crate::cinch_corpus::source("src_layout", "root_module_params_versus_nested_module_block"));
         assert_eq!(
             root_params,
             vec![
@@ -1323,10 +1323,10 @@ mod tests {
     #[test]
     fn where_rejected_on_declaration_headers_and_allowed_locally() {
         for bad in [
-            "module m where\n  f = 1",
-            "signature Eq a where\n  eq: a -> a -> Bool",
+            crate::cinch_corpus::source("src_layout", "where_rejected_on_declaration_headers_and_allowed_locally"),
+            crate::cinch_corpus::source("src_layout", "where_rejected_on_declaration_headers_and_allowed_locally_2"),
             "instance Eq Int where\n  eq x y = True",
-            "effect State s where\n  get: [State s] s",
+            crate::cinch_corpus::source("src_layout", "where_rejected_on_declaration_headers_and_allowed_locally_3"),
             "prim add: Int -> Int where\n  llvm { }",
         ] {
             let e = layout_err(bad).expect("where on header should be rejected");
@@ -1413,7 +1413,7 @@ mod tests {
             ]
         );
 
-        let sig_binder = kinds("signature Eq {a: Type}\n  eq: a -> a -> Bool");
+        let sig_binder = kinds(crate::cinch_corpus::source("src_layout", "inline_handle_and_implicit_binder_in_signature_header"));
         assert_eq!(
             sig_binder,
             vec![
@@ -1465,7 +1465,7 @@ mod tests {
 
     #[test]
     fn multiline_signature_params_and_parenthesized_handler() {
-        let sig = kinds("signature Foo {a}\n  (b: a)\n  op: b -> b");
+        let sig = kinds(crate::cinch_corpus::source("src_layout", "multiline_signature_params_and_parenthesized_handler"));
         assert_eq!(
             sig,
             vec![
@@ -1526,7 +1526,7 @@ mod tests {
 
     #[test]
     fn m1_3a_reg_r4_field_keywords_do_not_trigger_header_blocks() {
-        let toks = kinds("data R = MkR { signature: Int, module: Int }\nf r = r.signature");
+        let toks = kinds(crate::cinch_corpus::source("src_layout", "m1_3a_reg_r4_field_keywords_do_not_trigger_header_blocks"));
         // Only the root implicit `{` .. `}` plus the explicit `{` .. `}` around R's fields.
         assert_eq!(
             toks.iter().filter(|t| matches!(t, Tok::LBrace)).count(),
@@ -1545,9 +1545,7 @@ mod tests {
         // Record declaration + projections + inits for prim, in, where, of, with, erased
         // must not open header/layout blocks or trigger `in` matching errors.
         let toks = kinds(
-            "data R = MkR { prim: Int, in: Int, where: Int, of: Int, with: Int, erased: Int }\n\
-             proj r = (r.prim, r.in, r.where, r.of, r.with, r.erased)\n\
-             mk = MkR { prim = 1, in = 2, where = 3, of = 4, with = 5, erased = 6 }\n",
+            crate::cinch_corpus::source("src_layout", "m1_3a_reg_r5_contextual_field_keywords_prim_in_where_of_with"),
         );
         // Root block `{` + record decl `{` + record init `{` = 3 LBrace / 3 RBrace.
         assert_eq!(
@@ -1582,12 +1580,7 @@ mod tests {
 
         // Real `let ... in`, `case ... of`, `where`, and `prim` blocks remain intact.
         let real = kinds(
-            "prim PrimOps\n\
-             \x20 op: Int -> Int\n\
-             g x = case let y = x in y of\n\
-             \x20   0 -> x + z\n\
-             \x20   n -> n\n\
-             \x20 where z = 1\n",
+            crate::cinch_corpus::source("src_layout", "m1_3a_reg_r5_contextual_field_keywords_prim_in_where_of_with_2"),
         );
         // Root `{` + `prim` `{` + `let` `{` + `case ... of` `{` + `where` `{` = 5.
         assert_eq!(

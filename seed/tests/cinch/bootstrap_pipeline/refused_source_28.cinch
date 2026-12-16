@@ -1,0 +1,6 @@
+data At (n: Nat)
+  | One: At 1
+wrong: At 2
+wrong = One
+main: Int
+main = 0

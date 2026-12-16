@@ -1,0 +1,2 @@
+bad: Nat -> Nat -> Nat
+  bad n m = if measure m <= 2 then same-argument n m else 0

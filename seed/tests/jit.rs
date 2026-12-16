@@ -11,7 +11,7 @@ fn cinch_jit_runs_a_checked_program() {
     let main = dir.join("Main.cinch");
     std::fs::write(
         &main,
-        "data Pair\n  | Pair: Int -> Int -> Pair\nmain: Int\nmain = case Pair 20 22 of\n  Pair x y -> x + y\n",
+        common::cinch_corpus::source("jit", "cinch_jit_runs_a_checked_program"),
     )
     .expect("Main.cinch");
     let output = Command::new(env!("CARGO_BIN_EXE_cinch"))
@@ -93,7 +93,7 @@ fn native_jit_runs_and_recovers_after_an_edit() {
     }
     fs::write(
         &source,
-        "main: Int\nmain = missing-name\n",
+        common::cinch_corpus::source("jit", "native_jit_runs_and_recovers_after_an_edit_2"),
     )
     .unwrap();
     input.write_all(b"\n").unwrap();

@@ -1,0 +1,2 @@
+bad: At (0 - 1) -> Int
+  bad value = 0

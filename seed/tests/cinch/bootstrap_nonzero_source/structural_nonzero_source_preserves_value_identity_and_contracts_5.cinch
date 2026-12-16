@@ -1,0 +1,3 @@
+type NonZero a = { n: a | NonZero n }
+  bad: NonZero Nat
+  bad = 0

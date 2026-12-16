@@ -24,7 +24,7 @@ fn partial_arrow_former_survives_a_checked_instance_interface() {
 
 #[test]
 fn ordering_instances_publish_definition_owned_headers() {
-    let source = "import data/ordering\nmain: Int\nmain = 0\n";
+    let source = common::cinch_corpus::source("interface_kinds", "ordering_instances_publish_definition_owned_headers");
     let dir = common::project("ordering_instance_headers", &[("Main.cinch", source)]);
     let interfaces = common::check_interfaces(&dir, "Main.cinch").expect("load the checked Ordering headers");
     cinch::interface::verify_chain(&interfaces).unwrap();
@@ -45,9 +45,9 @@ fn ordering_instances_publish_definition_owned_headers() {
 fn interfaces_preserve_indexed_constructors_and_method_visibility() {
     let dir = common::project("interface_kinds", &[
         ("Contract.cinch", common::cinch_corpus::source("interface_kinds", "interfaces_preserve_indexed_constructors_and_method_visibility")),
-        ("Facade.cinch", "import Contract (Vec as Sequence, VNil as EmptySeq, VCons as Push, Mapper as Transform, reveal as expose)\nexport Sequence, EmptySeq, Push, Transform, expose\n"),
-        ("Host.cinch", "export Handle, read-handle\nopaque type Handle: Type\nforeign import ccall \"h_read\" read-handle: Borrowed Handle -> [Foreign Host, IO] I64\n"),
-        ("Main.cinch", "import Facade\nimport Host\nmain: Int\nmain = 0\n"),
+        ("Facade.cinch", common::cinch_corpus::source("interface_kinds", "interfaces_preserve_indexed_constructors_and_method_visibility_7")),
+        ("Host.cinch", common::cinch_corpus::source("interface_kinds", "interfaces_preserve_indexed_constructors_and_method_visibility_2")),
+        ("Main.cinch", common::cinch_corpus::source("interface_kinds", "interfaces_preserve_indexed_constructors_and_method_visibility_3")),
     ]);
     common::check(&dir, "Main.cinch").expect("check metadata fixture");
     let read = |name: &str| common::project_interface(&dir, "Main.cinch", name);
@@ -75,15 +75,15 @@ fn interfaces_preserve_indexed_constructors_and_method_visibility() {
     assert_eq!(contract.exports.types.iter().find(|t| t.name == "Handle").unwrap().kind, "opaque");
     let mapper = contract.exports.signatures.iter().find(|s| s.identity == "Contract.Mapper").unwrap();
     assert_eq!(mapper.parameters[0].kind, "Type -> Type");
-    assert!(mapper.methods[0].scheme.contains("f: Type -> Type"), "{}", mapper.methods[0].scheme);
+    assert!(mapper.methods[0].scheme.contains(common::cinch_corpus::source("interface_kinds", "interfaces_preserve_indexed_constructors_and_method_visibility_4")), "{}", mapper.methods[0].scheme);
     assert_eq!(mapper.methods[0].scheme, mapper.methods[0].resolved.as_ref().unwrap().scheme);
     let mut mismatched = contract.clone();
     mismatched.exports.signatures.iter_mut().find(|s| s.identity == "Contract.Mapper").unwrap()
         .methods[0].scheme.push(' ');
     let error = Iface::from_json(&mismatched.to_json()).unwrap_err();
-    assert!(error.to_string().contains("class method spelling disagrees with its checked scheme"));
+    assert!(error.to_string().contains(common::cinch_corpus::source("interface_kinds", "interfaces_preserve_indexed_constructors_and_method_visibility_5")));
     let lift = contract.exports.values.iter().find(|v| v.name == "lift").unwrap();
-    assert!(lift.scheme.contains("f: Type -> Type"));
+    assert!(lift.scheme.contains(common::cinch_corpus::source("interface_kinds", "interfaces_preserve_indexed_constructors_and_method_visibility_6")));
     assert_eq!(lift.scheme, lift.resolved.as_ref().unwrap().scheme);
     assert_eq!(mapper.exports, ["Mapper"]);
     assert!(mapper.methods[0].exports.is_empty(), "publishing a class does not publish its private method names");
@@ -134,8 +134,8 @@ fn opaque_parameter_kinds_survive_checked_interfaces_and_facades() {
     }
     common::cleanup(&dir);
     for body in [
-        "bad: Mark Nat -> Nat\n  bad x = 0",
-        "bad: Wrap Nat -> Nat\n  bad x = 0",
+        common::cinch_corpus::source("interface_kinds", "opaque_parameter_kinds_survive_checked_interfaces_and_facades_2"),
+        common::cinch_corpus::source("interface_kinds", "opaque_parameter_kinds_survive_checked_interfaces_and_facades_3"),
     ] {
         let wrong = format!("opaque type Mark (n: Nat): Type\nopaque type Wrap (f: Type -> Type): Type\n{body}\n");
         let dir = common::project("bad_opaque_kind", &[("Main.cinch", &wrong)]);

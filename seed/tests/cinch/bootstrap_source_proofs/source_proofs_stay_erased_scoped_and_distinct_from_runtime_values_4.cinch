@@ -1,0 +1,2 @@
+take: forall (p: Prop). (h: p) -> Int
+  take _ = 1

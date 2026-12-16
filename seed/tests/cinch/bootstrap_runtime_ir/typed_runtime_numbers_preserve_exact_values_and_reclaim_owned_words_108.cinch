@@ -1,0 +1,6 @@
+  add: Int -> Int -> Int
+  add x y = x + y
+  twice: (Int -> Int -> Int) -> Int -> Int -> Int
+  twice f x y = let partial = f x in partial y
+  main: Int
+  main = if twice add 18446744073709551616 2 == 18446744073709551618 then 209 else 1

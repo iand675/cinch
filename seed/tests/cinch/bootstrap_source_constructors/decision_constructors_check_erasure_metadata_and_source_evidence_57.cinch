@@ -1,0 +1,4 @@
+data Leaf
+    | End: Leaf
+  read: Leaf -> Int -> Int
+  read leaf n = (\End value -> value) leaf n

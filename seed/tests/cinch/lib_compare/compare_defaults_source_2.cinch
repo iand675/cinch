@@ -1,0 +1,4 @@
+
+  -- | Check default/selection policy case {{_p0}}.
+  step{{_n_i}}: [Global] Int
+  step{{_n_i}} unit = if ({{_n_expr}}) then step{{_p1}} unit else {{_p2}}

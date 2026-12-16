@@ -50,7 +50,7 @@ fn run_main(name: &str, body: &str) -> i32 {
     ));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp project dir");
-    let main_src = format!("\n  import data/matrix\n\n{HELPERS}\n{body}\n", HELPERS = helpers_src());
+    let main_src = common::cinch_corpus::fill(&common::cinch_corpus::source("lib_matrix", "n"), &[("_n_HELPERS", &(helpers_src()).to_string()), ("_n_body", &(body).to_string())]);
     std::fs::write(dir.join("Matrix.cinch"), MATRIX).expect("write Matrix.cinch");
     std::fs::write(dir.join("Main.cinch"), main_src).expect("write Main.cinch");
     match common::drive(Mode::Run, &dir, "Main.cinch", None) {

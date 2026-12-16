@@ -1,0 +1,2 @@
+bad: Nat -> I64
+  bad n = narrow n

@@ -1,0 +1,2 @@
+positive: Bytes -> { out: Nat | out > 0 }
+  positive b = if bounded-measure b > 0 then bounded-measure b else 1

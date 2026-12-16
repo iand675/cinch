@@ -1,0 +1,4 @@
+{{_n_declarations}}  f: Nat -> Nat -> Nat
+  f x y = if x >= y then apply-op x y else 0
+  main: Int
+  main = if f 5 2 == 3 && f 2 5 == 0 then 0 else 1

@@ -79,14 +79,7 @@ fn source(index: usize, mode: &str) -> String {
         ),
         _ => "control-case ()".to_owned(),
     };
-    format!(
-        "{}\n\
-         \x20 -- | Return a failing status when any independently recorded observation differs.\n\
-         \x20 main: [Mut r] Int\n\
-         \x20 main = if {action} then 0 else 1\n\
-         ",
-        include_str!("fixtures/heap-view-consumer.cinch")
-    )
+    common::cinch_corpus::fill(&common::cinch_corpus::source("lib_heap_view", "source"), &[("_p0", &(include_str!("fixtures/heap-view-consumer.cinch")).to_string()), ("_n_action", &(action).to_string())])
 }
 
 /// Build the explicit frontend and separate ordinary reclamation from poisoned-free quarantine checks.

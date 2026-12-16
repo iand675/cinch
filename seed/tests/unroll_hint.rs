@@ -122,7 +122,7 @@ fn expect_err(name: &str, src: &str, needles: &[&str]) {
 
 #[test]
 fn unroll_count_reaches_the_loop_node() {
-    let ir = ir_of("unroll-count", &tail("#[unroll(4)]"));
+    let ir = ir_of("unroll-count", &tail(common::cinch_corpus::source("unroll_hint", "unroll_count_reaches_the_loop_node")));
     let (_, property) = loop_policy(&ir, "Main.sum");
     assert_eq!(property, "!{!\"llvm.loop.unroll.count\", i32 4}", "{ir}");
 }
@@ -132,8 +132,8 @@ fn unroll_count_reaches_the_loop_node() {
 #[test]
 fn unroll_disable_and_zero_both_disable() {
     for (name, attr) in [
-        ("unroll-disable", "#[unroll(disable)]"),
-        ("unroll-zero", "#[unroll(0)]"),
+        ("unroll-disable", common::cinch_corpus::source("unroll_hint", "unroll_disable_and_zero_both_disable")),
+        ("unroll-zero", common::cinch_corpus::source("unroll_hint", "unroll_disable_and_zero_both_disable_2")),
     ] {
         let ir = ir_of(name, &tail(attr));
         let (_, property) = loop_policy(&ir, "Main.sum");
@@ -148,7 +148,7 @@ fn unroll_disable_and_zero_both_disable() {
 
 #[test]
 fn unroll_without_a_loop_is_accepted_and_emits_nothing() {
-    let ir = ir_of("unroll-no-loop", &straight("#[unroll(4)]"));
+    let ir = ir_of("unroll-no-loop", &straight(common::cinch_corpus::source("unroll_hint", "unroll_without_a_loop_is_accepted_and_emits_nothing")));
     // Advisory, never an error: the definition is emitted as usual.
     assert!(!body_of(&ir, "Main.double").is_empty(), "{ir}");
     assert!(
@@ -163,7 +163,7 @@ fn unroll_without_a_loop_is_accepted_and_emits_nothing() {
 fn a_non_hint_argument_is_refused_naming_the_accepted_forms() {
     expect_err(
         "unroll-bad-arg",
-        &straight("#[unroll(abc)]"),
+        &straight(common::cinch_corpus::source("unroll_hint", "a_non_hint_argument_is_refused_naming_the_accepted_forms")),
         &[
             "`abc` is not an unroll hint",
             "natural number",
@@ -193,7 +193,7 @@ fn a_non_hint_argument_is_refused_naming_the_accepted_forms() {
 #[test]
 fn the_hint_never_changes_the_result() {
     let plain = run_source(&tail("")).unwrap_or_else(|e| panic!("unhinted: {e}"));
-    for attr in ["#[unroll(4)]", "#[unroll(disable)]"] {
+    for attr in [common::cinch_corpus::source("unroll_hint", "the_hint_never_changes_the_result"), common::cinch_corpus::source("unroll_hint", "the_hint_never_changes_the_result_3")] {
         let hinted = run_source(&tail(attr)).unwrap_or_else(|e| panic!("{attr}: {e}"));
         assert_eq!(hinted, plain, "{attr} changed the exit status");
     }

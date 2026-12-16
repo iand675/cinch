@@ -1,0 +1,4 @@
+previous: (n > 0) => (n: Nat) -> Nat
+previous n = n - 1
+choose: Bool -> Nat -> Bool -> Nat
+choose True n _ | n > 0 = previous n

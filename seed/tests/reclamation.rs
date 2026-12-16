@@ -95,10 +95,7 @@ fn large_constructor_reclaims_fields_in_multiple_mask_words() {
     let mut patterns = vec!["_"; fields.len()];
     patterns[16] = "a";
     patterns[65] = "b";
-    let source = format!(
-        "data Packet\n  | Empty: Packet\n  | Full: {} -> Packet\nmake: Int -> Packet\nmake value = Full {}\ninspect: Packet -> Int\ninspect Empty = 0\ninspect (Full {}) = if a + b == 36893488147419103232 then 42 else 1\nmain: Int\nmain = inspect (make 18446744073709551616)\n",
-        fields.join(" -> "), values.join(" "), patterns.join(" "),
-    );
+    let source = common::cinch_corpus::fill(&common::cinch_corpus::source("reclamation", "large_constructor_reclaims_fields_in_multiple_mask_words"), &[("_p0", &(fields.join(" -> ")).to_string()), ("_p1", &(values.join(" ")).to_string()), ("_p2", &(patterns.join(" ")).to_string())]);
     expect_leaked("large-constructor", &source, 42, 0);
 }
 

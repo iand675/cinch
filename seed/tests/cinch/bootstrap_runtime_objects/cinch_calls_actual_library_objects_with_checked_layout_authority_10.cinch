@@ -1,0 +1,6 @@
+import Library (Poly, keep)
+data Box
+  | Box: Int -> Box
+main: Int
+main = let raw = keep (0: Int) True in let tagged = keep (0: Int) 18446744073709551616 in let object = keep (0: Int) (Box 18446744073709551616) in case (raw (), tagged (), object ()) of
+  (flag, n, Box m) -> if flag && n == m then 243 else 1

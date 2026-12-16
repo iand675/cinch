@@ -1,0 +1,1 @@
+good: (h: False) -> Dec False; good h = Yes h

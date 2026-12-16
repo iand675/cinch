@@ -73,7 +73,7 @@ fn run_with_profile(name: &str, checks: Vec<String>, profile: Option<cinch::core
         "fnv" => ("Text.Fnv", "", "mul i64"),
         _ => panic!("unknown consumer {name}"),
     };
-    let mut source = format!("import {module}\n");
+    let mut source = common::cinch_corpus::fill(&common::cinch_corpus::source("lib_go_stdlib", "run_with_profile_2"), &[("_n_module", &(module).to_string())]);
     source.push_str(common::cinch_corpus::source("lib_go_stdlib", "run_with_profile"));
     source.push_str(helpers);
     // Bound the depth of each expression without creating two globals for every vector.

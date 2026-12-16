@@ -436,7 +436,7 @@ fn m1_3c_lean_machine_invariant_liveness_refines_critical_and_guard_mutation_tes
     )
     .unwrap();
     let err = cinch::driver::run_meta_tests_for_file(&dir.join("Main.cinch"), None)
-        .expect_err("#[critical] machine exceeding max_states=2 must fail even without env var");
+        .expect_err(common::cinch_corpus::source("m1_3c_relational_pipeline", "m1_3c_lean_machine_invariant_liveness_refines_critical_and_guard_mutation_test_2"));
     let msg = err.to_string();
     assert!(
         msg.contains("critical") || msg.contains("cap") || msg.contains("max_states"),

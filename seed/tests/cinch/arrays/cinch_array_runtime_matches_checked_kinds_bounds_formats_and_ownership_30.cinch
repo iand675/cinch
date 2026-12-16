@@ -1,0 +1,2 @@
+  main: Int
+  main = case arrayget (arrayfromlist (Cons Nil (42: Int))) 0 of None -> 1; Some _ -> 42

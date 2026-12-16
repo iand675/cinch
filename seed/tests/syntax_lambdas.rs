@@ -60,13 +60,13 @@ fn lambda_preserves_latent_effects_and_the_native_handler_boundary() {
     );
     check_sources(&direct, "latent-direct-lambda.cinch").unwrap();
     for program in [source.to_string(), direct] {
-        let wrong = program.replace("fired: [Answer] Int", "fired: Unit -> Int");
+        let wrong = program.replace(common::cinch_corpus::source("syntax_lambdas", "lambda_preserves_latent_effects_and_the_native_handler_boundary_3"), common::cinch_corpus::source("syntax_lambdas", "lambda_preserves_latent_effects_and_the_native_handler_boundary_4"));
         let error = check_sources(&wrong, "erased-syntax-lambda-effect.cinch")
             .err()
             .expect("the lambda body still needs its latent effect")
             .to_string();
         assert!(
-            error.contains("pure") || error.contains("effect rows do not match"),
+            error.contains("pure") || error.contains(common::cinch_corpus::source("syntax_lambdas", "lambda_preserves_latent_effects_and_the_native_handler_boundary_5")),
             "{error}"
         );
         let indirect = program.replace("main = 42", "main = handle fired () with (handler Answer where\n    return value -> value\n    answer unit resume next -> next 42)");

@@ -1,0 +1,4 @@
+bad: [{{_n_label}}] Int
+bad = 42
+main: Int
+main = 0

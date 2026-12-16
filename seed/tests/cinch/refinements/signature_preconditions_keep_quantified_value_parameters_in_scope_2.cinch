@@ -1,0 +1,2 @@
+probe: forall (arg0: Nat). (arg0-r <= arg0) => (arg0-r: Nat) -> Nat
+  probe arg0-r = arg0-r

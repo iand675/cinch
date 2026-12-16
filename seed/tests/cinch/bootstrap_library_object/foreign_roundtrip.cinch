@@ -1,0 +1,1 @@
+  foreign import ccall \"cinch.prim.eqI64\" eq :: I64 -> I64 -> Bool\n

@@ -1,0 +1,10 @@
+module text/json
+  import text/codec (JsonCodec)
+  import data/json (Json)
+  import data/result (Ok)
+  instance JsonCodec_Json: JsonCodec Json
+    encode-json j = j
+    decode-json j = Ok j
+module main
+  main: Int
+  main = 0

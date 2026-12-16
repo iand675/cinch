@@ -1,0 +1,25 @@
+import Dep
+export answer, identity, bounded, Positive, (<+>), Mapper, reveal, secret-api, kernel-write
+kernel-write: forall r. Bytes -> [IO r] Unit
+kernel-write bytes = ioWrite bytes
+answer: Int
+answer = dep/twice 21
+identity: forall a. a -> a
+identity x = x
+bounded: (0 <= x, x < y) => (x: I64) -> (y: I64) -> I64
+bounded x y = x
+type Positive = { x: I64 | 0 < x }
+infixr 6 <+>
+(<+>): Int -> Int -> Int
+(<+>) a b = a - b
+signature Mapper (f: Type -> Type)
+  map-item: forall a b. (a -> b) -> f a -> f b
+signature Hidden a
+  reveal: a -> a
+  private-method: a -> a
+signature Secret a
+  locked: a -> a
+secret-api: forall a. (secret: Secret a) => a -> a
+secret-api x = x
+named instance Secret_Int: Secret Int
+  locked x = x

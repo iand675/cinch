@@ -1,0 +1,2 @@
+effect Poke where { poke: [Poke] Int };
+    answer: Int;

@@ -1,0 +1,8 @@
+import Library (make-symbol, same-symbol)
+data Box
+  | Box: Symbol -> Int -> Box
+apply: (String -> Symbol) -> String -> Symbol
+apply f name = f name
+main: Int
+main = case Box (apply make-symbol "alpha") 18446744073709551616 of
+  Box value n -> if same-symbol value (make-symbol "alpha") && n == 18446744073709551616 then 205 else 1

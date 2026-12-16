@@ -1,0 +1,3 @@
+-- a note
+value :: Int
+value = 1

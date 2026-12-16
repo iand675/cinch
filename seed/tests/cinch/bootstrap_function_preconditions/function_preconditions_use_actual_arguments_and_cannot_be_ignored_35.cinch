@@ -1,0 +1,4 @@
+subtract: (n > 0, n >= m) => (n: Nat) -> (m: Nat) -> Nat
+  subtract x y = x - y
+  answer: Nat
+  answer = subtract 7 3

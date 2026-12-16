@@ -1,0 +1,7 @@
+  import RuntimeClasses
+  instance EchoInt: Echo Int
+    echo x = x + 1
+  maker: (e: Echo Int) => Int -> Int -> Int
+  maker x = \y -> echo (x + y)
+  main: Int
+  main = let f = maker 18446744073709551616 in if f 2 == 18446744073709551619 && f 3 == 18446744073709551620 then 137 else 1

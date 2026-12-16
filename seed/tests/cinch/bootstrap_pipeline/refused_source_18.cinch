@@ -1,0 +1,4 @@
+wrong: forall a. a -> a
+wrong x = 1
+main: Int
+main = 0

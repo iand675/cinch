@@ -1,0 +1,2 @@
+keep: forall a. { out: a | True } -> { out: a | True }
+  keep x = x

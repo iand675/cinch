@@ -42,11 +42,11 @@ fn library(dir: &Path) {
         ),
         (
             "vendor/acme/lib/0.1.0/Api.cinch",
-            "export greeting\n\ngreeting: Int\ngreeting = 7\n",
+            common::cinch_corpus::source("package_prelude", "library"),
         ),
         (
             "vendor/acme/lib/0.1.0/Internal.cinch",
-            "secret: Int\nsecret = 8\n",
+            common::cinch_corpus::source("package_prelude", "library_2"),
         ),
     ]);
 }
@@ -59,7 +59,7 @@ fn an_exposed_module_is_importable_and_an_internal_one_is_not() {
         &dir,
         &[(
             "Main.cinch",
-            "import Api\n\nmain: Int\nmain = greeting - 7\n",
+            common::cinch_corpus::source("package_prelude", "an_exposed_module_is_importable_and_an_internal_one_is_not"),
         )],
     );
     check(&dir, "Main.cinch").expect("an exposed module imports");
@@ -68,7 +68,7 @@ fn an_exposed_module_is_importable_and_an_internal_one_is_not() {
         &dir,
         &[(
             "Main2.cinch",
-            "import Internal\n\nmain: Int\nmain = secret - 8\n",
+            common::cinch_corpus::source("package_prelude", "an_exposed_module_is_importable_and_an_internal_one_is_not_2"),
         )],
     );
     let err = check(&dir, "Main2.cinch").expect_err("an internal module is refused");
@@ -92,11 +92,11 @@ fn a_packages_prelude_is_an_implicit_import() {
             ("package.toml", prelude_manifest_src()),
             (
                 "Acme.Prelude.cinch",
-                "import prelude\nexport module prelude\n\nexport helper\n\nhelper: Int -> Int\nhelper n = n + 1\n",
+                common::cinch_corpus::source("package_prelude", "a_packages_prelude_is_an_implicit_import"),
             ),
             (
                 "Main.cinch",
-                "\nmain: Int\nmain = helper 41 - 42\n",
+                common::cinch_corpus::source("package_prelude", "a_packages_prelude_is_an_implicit_import_2"),
             ),
         ],
     );
@@ -116,11 +116,11 @@ fn an_undeclared_prelude_is_refused_at_load() {
             ("package.toml", manifest.as_str()),
             (
                 "Acme.Prelude.cinch",
-                "import prelude\nexport module prelude\n",
+                common::cinch_corpus::source("package_prelude", "an_undeclared_prelude_is_refused_at_load"),
             ),
             (
                 "Main.cinch",
-                "\nmain: Int\nmain = 0\n",
+                common::cinch_corpus::source("package_prelude", "an_undeclared_prelude_is_refused_at_load_2"),
             ),
         ],
     );
@@ -134,14 +134,14 @@ fn two_paths_to_one_declaration_are_one_name() {
     write(
         &dir,
         &[
-            ("A.cinch", "x: Int\nx = 5\n"),
+            ("A.cinch", common::cinch_corpus::source("package_prelude", "two_paths_to_one_declaration_are_one_name_3")),
             (
                 "B.cinch",
-                "import A\nexport module a\n",
+                common::cinch_corpus::source("package_prelude", "two_paths_to_one_declaration_are_one_name_4"),
             ),
             (
                 "Main.cinch",
-                "import A\nimport B\n\nmain: Int\nmain = x - 5\n",
+                common::cinch_corpus::source("package_prelude", "two_paths_to_one_declaration_are_one_name"),
             ),
         ],
     );
@@ -149,13 +149,13 @@ fn two_paths_to_one_declaration_are_one_name() {
 
     write(
         &dir,
-        &[("C.cinch", "x: Int\nx = 9\n")],
+        &[("C.cinch", common::cinch_corpus::source("package_prelude", "two_paths_to_one_declaration_are_one_name_5"))],
     );
     write(
         &dir,
         &[(
             "Main2.cinch",
-            "import A\nimport C\n\nmain: Int\nmain = x\n",
+            common::cinch_corpus::source("package_prelude", "two_paths_to_one_declaration_are_one_name_2"),
         )],
     );
     let err = check(&dir, "Main2.cinch").expect_err("two declarations under one name collide");
@@ -178,7 +178,7 @@ fn prelude_none_leaves_the_preregistered_types_and_nothing_else() {
             ("package.toml", none_manifest("Bare", "Bare.cinch").as_str()),
             (
                 "Bare.cinch",
-                "\nanswer: Int\nanswer = 42\n",
+                common::cinch_corpus::source("package_prelude", "prelude_none_leaves_the_preregistered_types_and_nothing_else"),
             ),
         ],
     );
@@ -191,7 +191,7 @@ fn prelude_none_leaves_the_preregistered_types_and_nothing_else() {
             ("package.toml", none_manifest("Math", "Math.cinch").as_str()),
             (
                 "Math.cinch",
-                "\ntotal: Int\ntotal = 1 + 2\n",
+                common::cinch_corpus::source("package_prelude", "prelude_none_leaves_the_preregistered_types_and_nothing_else_2"),
             ),
         ],
     );

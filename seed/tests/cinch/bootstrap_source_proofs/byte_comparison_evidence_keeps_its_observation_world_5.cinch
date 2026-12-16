@@ -1,0 +1,2 @@
+bad: (touch: Bytes -> Unit) -> (a: Bytes) -> (b: Bytes) -> (h: Eq (bytes-compare a b) 0) -> Int
+  bad touch a b h = let changed = touch a in keep a b h

@@ -1,0 +1,6 @@
+data Sequence a
+    | SNil: Sequence a
+    | SCons: a -> Sequence a -> Sequence a
+  type NZ = { x: Int | NonZero x }
+  plain: NZ -> Sequence Int
+  plain value = SCons (unrefine value) SNil

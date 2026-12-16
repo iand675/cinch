@@ -1,0 +1,10 @@
+foreign import ccall "cinch.runtime.arrayReplicate" copies: forall a. Nat -> a -> Array a
+foreign import ccall "cinch.runtime.arrayLen" size: forall a. Array a -> Nat
+stage count: Nat
+stage count = size (copies 2 (1: Int))
+generate do
+  emit (quoteDecls where
+    result: Nat
+    result = $(quoteNat count))
+main: Int
+main = 0

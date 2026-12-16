@@ -1,0 +1,2 @@
+wrap: (h: False) -> Dec False
+  wrap h = Yes h

@@ -1,0 +1,3 @@
+-- | Demo.
+value: Int
+module Demo

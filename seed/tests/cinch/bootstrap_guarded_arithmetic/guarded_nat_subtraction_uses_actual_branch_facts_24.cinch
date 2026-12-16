@@ -1,0 +1,2 @@
+answer: Nat
+  answer = (3: Nat) - 2

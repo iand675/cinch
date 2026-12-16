@@ -1,0 +1,3 @@
+import engine/reactor/darwin
+main: Int
+main = 0

@@ -1,0 +1,2 @@
+bad: { out: Nat | out == extent unknown }
+  bad = 0

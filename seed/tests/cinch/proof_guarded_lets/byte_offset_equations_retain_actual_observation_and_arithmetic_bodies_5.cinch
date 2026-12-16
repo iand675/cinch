@@ -1,0 +1,2 @@
+bad: (extra: Nat) -> (x: Bytes) -> (out: Bytes) -> Unit
+  bad extra x out = copy-bytes-into out x (bytes-len out - (extra + bytes-len x)) 0 (bytes-len x)

@@ -1,0 +1,8 @@
+pred: (n > 0) => (n: Nat) -> Nat
+pred actual = actual - 1
+signature Gate a
+  gate: a -> a
+keep-with: forall a. (witness: Gate a, n > 0) => (n: Nat) -> a -> a
+keep-with n value = value
+difference: (left >= right) => (left: Nat) -> (right: Nat) -> Nat
+difference a b = a - b

@@ -1,0 +1,2 @@
+bad: Nat
+  bad = subtract 0 0

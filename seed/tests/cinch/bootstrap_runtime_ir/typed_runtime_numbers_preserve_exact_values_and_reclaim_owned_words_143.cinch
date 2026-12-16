@@ -1,0 +1,7 @@
+  infixl 8 %%
+  signature Combine a
+    (%%): a -> a -> a
+  instance IntCombine: Combine Int
+    (%%) a b = a + b
+  main: Int
+  main = if 18446744073709551616 %% 2 == 18446744073709551618 then 211 else 1

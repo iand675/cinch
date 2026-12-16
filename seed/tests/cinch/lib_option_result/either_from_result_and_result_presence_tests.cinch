@@ -1,0 +1,20 @@
+  check1: Int
+  check1 = if either (\e -> e + (100: Int)) (\x -> x) (Err (5: Int)) == 105 then 0 else 1
+
+  check2: Int
+  check2 = if either (\e -> e + (100: Int)) (\x -> x) (Ok (9: Int)) == 9 then 0 else 2
+
+  check3: Int
+  check3 = if from-result (7: Int) (Err (1: Int)) == 7 then 0 else 4
+
+  check4: Int
+  check4 = if from-result (7: Int) (Ok (3: Int)) == 3 then 0 else 8
+
+  check5: Int
+  check5 = if is-ok ((Ok (1: Int)): Result Int Int) then (if is-ok ((Err (1: Int)): Result Int Int) then 16 else 0) else 16
+
+  check6: Int
+  check6 = if is-err ((Err (1: Int)): Result Int Int) then (if is-err ((Ok (1: Int)): Result Int Int) then 32 else 0) else 32
+
+  main: Int
+  main = check1 + check2 + check3 + check4 + check5 + check6

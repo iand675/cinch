@@ -1,0 +1,4 @@
+measure: Bytes -> Nat
+  measure b = 1
+  bad: (b: Bytes) -> { out: Nat | out == measure b }
+  bad b = 0

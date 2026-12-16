@@ -1,0 +1,2 @@
+bad: Nat -> Nat
+  bad n = if n /= 0 then (let n = (0: Nat) in require-value n) else 0

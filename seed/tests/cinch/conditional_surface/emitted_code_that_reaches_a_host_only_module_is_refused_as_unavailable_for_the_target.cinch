@@ -1,0 +1,4 @@
+import host/only
+
+main: Int
+main = host-flavour

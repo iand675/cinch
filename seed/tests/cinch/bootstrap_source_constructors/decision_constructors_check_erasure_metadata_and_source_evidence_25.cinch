@@ -1,0 +1,5 @@
+data Box a = {
+    value: a,
+  box: Box Nat,
+  box = Box { value = 36 },
+}

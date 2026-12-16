@@ -1,0 +1,2 @@
+safe: Bytes -> Nat -> Nat
+  safe b i = let n = copy-size b in if i < n then at b i else 0

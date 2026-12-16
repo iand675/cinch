@@ -1,0 +1,10 @@
+module A
+  export Token, wrap
+  data Token
+    | Hidden: Nat -> Token
+  wrap: Nat -> Token
+  wrap n = Hidden n
+module main
+  import A
+  main: Int
+  main = 0

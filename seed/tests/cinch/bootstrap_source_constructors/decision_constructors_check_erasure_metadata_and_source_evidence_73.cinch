@@ -1,0 +1,4 @@
+data Number
+    | Yes: Int -> Number
+  extract: Number -> Int
+  extract value = case value of Yes n -> n

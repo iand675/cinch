@@ -1,0 +1,2 @@
+data Pair a b
+    | Pair: a -> b -> Pair b a

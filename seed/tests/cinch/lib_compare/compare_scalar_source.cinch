@@ -1,0 +1,21 @@
+{{_p0}}
+  -- | Frozen operands and independent expected comparison/precedence results.
+  fixtures: List ({{_n_stored}}, ({{_n_stored}}, (I32, Bool)))
+  fixtures = {{_p1}}
+
+  -- | Validate every frozen row, returning its one-based index on failure.
+  check: List ({{_n_stored}}, ({{_n_stored}}, (I32, Bool))) -> Int -> [Global] Int
+  check rows index = case rows of
+    Nil -> 0
+    Cons row rest -> case row of
+      (x, pair) -> case pair of
+        (y, expectedPair) -> case expectedPair of
+          (expected, expectedLess) ->
+            let a = {{_n_a_expr}} in
+            let b = {{_n_b_expr}} in
+            if eq-i32 (code (compare a b)) expected && less a b == expectedLess{{_n_extra}}
+            then check rest (index + 1) else index
+
+  -- | Run the entire {{_n_kind}} comparison corpus.
+  main: [Global] Int
+  main unit = check fixtures 1

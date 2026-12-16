@@ -1,0 +1,9 @@
+
+  -- | Select one complete independent scalar group.
+  selected: String -> Bool
+  selected index = {{_n_dispatch}}
+  -- | Observe bounded scalar and ownership results.
+  main: [IO r] Int
+  main = case process-args () of
+    Ok (Cons index Nil) -> if selected index then 0 else 1
+    other -> 2

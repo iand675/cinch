@@ -23,11 +23,7 @@ fn on_compiler_stack(run: impl FnOnce() + Send + 'static) {
 fn check_forward_native_component(source: &str, name: &str) -> Result<(), String> {
     let check = || -> cinch::Result<()> {
         let family = numeric_provider::family()?;
-        let source = source.replacen("", r#"foreign import ccall "cinch.runtime.bytesLen" bytes-len: Bytes -> Nat
-foreign import ccall "cinch.runtime.bytesNew" bytes-new: (n: Nat) -> { out: Bytes | bytes-len out == n }
-foreign import ccall "cinch.runtime.bytesGet" bytes-get: Bytes -> Nat -> Nat
-foreign import ccall "cinch.runtime.bytesSet" bytes-set: Bytes -> Nat -> Nat -> Unit
-"#, 1);
+        let source = source.replacen("", common::cinch_corpus::source("source_byte_proof_epochs", "check_forward_native_component"), 1);
         let user = cinch::driver::parse_source(&source, name, &family.base, &family.exported_fixities)?;
         let mut context = cinch::driver::StagingCx::default();
         context.fixities = family.fixities;
@@ -138,8 +134,8 @@ fn forward_scalar_footprint_cases(check: fn(&str, &str) -> Result<(), String>) {
             .unwrap_or_else(|error| panic!("actual forward scalar body must discharge its footprint debt: {error}"));
         check(&declarations.replace("BODY", "if saved < 128 then 1 else zLater saved"), "Main.cinch")
             .unwrap_or_else(|error| panic!("an independently closed scalar SCC must discharge its footprint debt: {error}"));
-        let transitive = declarations.replace("BODY", "other saved").replace("  main: Int",
-            "  other: Nat -> InRange 1 4 Nat\n  other saved = let bytes = bytes-new 1 in if bytes-get bytes 0 == 0 then 1 else 2\n\n  main: Int");
+        let transitive = declarations.replace("BODY", "other saved").replace(common::cinch_corpus::source("source_byte_proof_epochs", "forward_scalar_footprint_cases_2"),
+            common::cinch_corpus::source("source_byte_proof_epochs", "forward_scalar_footprint_cases_3"));
         let error = check(&transitive, "Main.cinch").expect_err("every actual transitive callee must close");
         assert!(error.contains("deferred byte footprint") && error.contains("did not discharge"),
             "transitive observer: {error}");

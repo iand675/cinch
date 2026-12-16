@@ -1,0 +1,2 @@
+bad: { r: Nat | measure r > 0 }
+  bad = 1

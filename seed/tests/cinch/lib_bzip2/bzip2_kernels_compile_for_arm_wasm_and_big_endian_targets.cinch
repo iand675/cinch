@@ -1,0 +1,7 @@
+import text/bzip2
+import data/bytes/build
+-- | Reach the kernels.
+main: Int
+main = case bzip2-decompress (bytes-from-u8s [66, 90, 104, 57, 23, 114, 69, 56, 80, 144, 0, 0, 0, 0]) of
+  Ok out -> if bytes-len out == 0 then 0 else 1
+  Err e -> 2

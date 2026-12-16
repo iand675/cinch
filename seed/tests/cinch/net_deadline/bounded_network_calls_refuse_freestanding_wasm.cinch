@@ -1,0 +1,6 @@
+import data/string
+import effect/net
+main: [IO r, Cancel r] Int
+main = case {{_n_call}} of
+  Ok _ -> 1
+  Err _ -> 0

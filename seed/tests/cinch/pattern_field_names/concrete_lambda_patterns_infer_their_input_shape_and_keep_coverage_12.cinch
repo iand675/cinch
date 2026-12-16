@@ -1,0 +1,6 @@
+data A
+    | First: A
+  data B
+    | Second: B
+  bad: B -> Int
+  bad value = (\First -> 0) value

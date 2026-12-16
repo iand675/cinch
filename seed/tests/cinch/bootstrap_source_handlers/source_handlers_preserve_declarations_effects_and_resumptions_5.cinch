@@ -1,0 +1,6 @@
+effect Signal
+    signal: [Signal] Int
+  run: Unit -> Int
+  run u = handle signal u with (handler Signal
+    return x -> x
+    signal u resume k -> k 1)

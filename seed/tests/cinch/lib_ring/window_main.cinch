@@ -1,0 +1,13 @@
+
+  -- | Decode bounded decimal fixture arguments before replaying the independent trace.
+  window-number: List Char -> Nat -> Nat
+  window-number chars value = case chars of Nil -> value; Cons first rest -> case digit-value first of None -> 0; Some digit -> window-number rest (value * 10 + digit)
+
+  -- | Replay the complete prefix and observe only the requested half-open action window.
+  main: [IO r, Mut r] Int
+  main = case process-args () of
+    Ok (Cons first (Cons last Nil)) ->
+      let start = window-number (unpack first) 0 in
+      let end = window-number (unpack last) 0 in
+      if start < end && end <= {{_n_count}} then (if trace-case {{_n_initial}} {{_n_steps}} start end then 0 else 1) else 2
+    other -> 2

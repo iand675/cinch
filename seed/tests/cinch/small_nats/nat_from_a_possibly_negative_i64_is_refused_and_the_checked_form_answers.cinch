@@ -1,0 +1,2 @@
+  checks: Nat -> List Bool
+  checks z = [ nat-from-i64 (wrapping-sub-i64 (i64-of (nat-to-int z)) 1) == 0 ]

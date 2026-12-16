@@ -1,0 +1,4 @@
+effect Marker
+    marker: [Marker] Unit
+  value: [Marker] Int
+  value = do { let { ignored = marker }; 42 }

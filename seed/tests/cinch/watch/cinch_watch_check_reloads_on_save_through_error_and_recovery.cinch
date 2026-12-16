@@ -1,0 +1,4 @@
+val: Int
+val = 10
+main: Int
+main = val

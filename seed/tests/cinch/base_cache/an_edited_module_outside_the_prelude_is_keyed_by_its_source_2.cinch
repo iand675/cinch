@@ -1,0 +1,3 @@
+{{_n_text}}
+cache-probe: Int
+cache-probe = {{_n_value}}

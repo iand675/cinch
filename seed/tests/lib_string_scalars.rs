@@ -1,4 +1,5 @@
 //! Sealed UTF-8 String observations, packed counts and unchanged raw-prefix behavior.
+mod common;
 use cinch::driver::Mode;
 use serde_json::Value;
 
@@ -80,25 +81,25 @@ fn consumer(checks: &[String]) -> String {
     let mut source = format!(
         "{}\n{EXTRA}\n",
         HELPERS.replace(
-            "  import data/string\n",
-            "  import data/string\n  import data/char\n  import effect/process\n"
+            common::cinch_corpus::source("lib_string_scalars", "consumer"),
+            common::cinch_corpus::source("lib_string_scalars", "consumer_2")
         )
     );
     let mut groups = Vec::new();
     for (group, batch) in checks.chunks(64).enumerate() {
-        source.push_str(&format!("\n  -- | Observe complete independent scalar batch {group}.\n  checks{group}: Unit -> Bool\n  checks{group} unit = all [\n{}\n    ]\n",batch.iter().map(|value|format!("    ({value})")).collect::<Vec<_>>().join(",\n")));
+        source.push_str(&common::cinch_corpus::fill(&common::cinch_corpus::source("lib_string_scalars", "consumer_3"), &[("_n_group", &(group).to_string()), ("_p0", &(batch.iter().map(|value|format!("    ({value})")).collect::<Vec<_>>().join(",\n")).to_string())]));
         groups.push(format!("checks{group} ()"));
         let mut dispatch = "False".to_owned();
         for (index, expression) in batch.iter().enumerate().rev() {
             dispatch = format!("if item == \"{index}\" then ({expression}) else {dispatch}");
         }
-        source.push_str(&format!("\n  -- | Select one independently poisoned observation in batch {group}.\n  selected{group}: String -> Bool\n  selected{group} item = {dispatch}\n"));
+        source.push_str(&common::cinch_corpus::fill(&common::cinch_corpus::source("lib_string_scalars", "consumer_4"), &[("_n_group", &(group).to_string()), ("_n_dispatch", &(dispatch).to_string())]));
     }
     let mut dispatch = "False".to_owned();
     for group in (0..groups.len()).rev() {
         dispatch = format!("if group == \"{group}\" then selected{group} item else {dispatch}");
     }
-    source.push_str(&format!("\n  -- | Select one observation without a deeply nested global branch chain.\n  selected: String -> String -> Bool\n  selected group item = {dispatch}\n  -- | Observe all ordinary assertions or one poisoned assertion.\n  main: [IO r] Int\n  main = case process-args () of\n    Ok (Cons group (Cons item Nil)) -> if (if group == \"all\" then {} else selected group item) then 0 else 1\n    other -> 2\n",groups.join(" && ")));
+    source.push_str(&common::cinch_corpus::fill(&common::cinch_corpus::source("lib_string_scalars", "consumer_5"), &[("_n_dispatch", &(dispatch).to_string()), ("_p0", &(groups.join(" && ")).to_string())]));
     source
 }
 
@@ -254,7 +255,7 @@ fn sealed_string_count_kernels_compile_for_wasm_arm_and_big_endian() {
     let start = STRING
         .find("  -- | Add bounded private machine counters")
         .unwrap();
-    let source=format!("-- | Actual sealed String scalar-count production kernels.\n  import data/bytes\n  import data/bool\n  import data/machine\n  import data/nat\n  import prim/wide\n{}\n  -- | Root packed blocks and scalar fringes in actual object code.\n  main: Int\n  main = let raw = bytes-from-u8s [97,0,195,169,231,149,140,240,159,153,130,97,97,97,97,97,97] in let count = string-count-from raw 0 (bytes-len-i64 raw) 0 in if eq-i64 count 11 then 0 else 1\n",&STRING[start..]);
+    let source=common::cinch_corpus::fill(&common::cinch_corpus::source("lib_string_scalars", "sealed_string_count_kernels_compile_for_wasm_arm_and_big_endian"), &[("_p0", &(&STRING[start..]).to_string())]);
     let directory = tempfile::tempdir().unwrap();
     for (triple, arch, endian) in [
         ("wasm32-unknown-unknown", "wasm32", "little"),

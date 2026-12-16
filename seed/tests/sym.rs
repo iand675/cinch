@@ -116,7 +116,7 @@ fn literal_patterns_dispatch_by_identity() {
 #[test]
 fn wide_symbol_matches_keep_guards_and_the_shared_fallback() {
     let mut source = String::from(
-        "choose: Symbol -> Bool -> Int\nchoose symbol flag = case symbol of\n",
+        common::cinch_corpus::source("sym", "wide_symbol_matches_keep_guards_and_the_shared_fallback_2"),
     );
     for index in (0..65).rev() {
         source.push_str(&format!("    #[weight(1)] 'item{index:02} -> {index}\n"));
@@ -218,22 +218,22 @@ fn name_quotes_outside_their_positions_are_refused() {
     // (D124), so `'foo` and `''T` are not types.
     expect_err(
         "type-name-quote-in-expression",
-        "main: Int\nmain = case ''T of\n  _ -> 0\n",
-        "type name quote",
+        common::cinch_corpus::source("sym", "name_quotes_outside_their_positions_are_refused"),
+        common::cinch_corpus::source("sym", "name_quotes_outside_their_positions_are_refused_2"),
     );
     expect_err(
         "type-name-quote-in-pattern",
-        "f: Symbol -> Int\nf s = case s of\n  ''T -> 0\n  _ -> 1\nmain: Int\nmain = f 'foo\n",
-        "type name quote",
+        common::cinch_corpus::source("sym", "name_quotes_outside_their_positions_are_refused_3"),
+        common::cinch_corpus::source("sym", "name_quotes_outside_their_positions_are_refused_4"),
     );
     expect_err(
         "symbol-is-not-a-type",
-        "f: 'foo -> Int\nf x = 0\nmain: Int\nmain = 0\n",
+        common::cinch_corpus::source("sym", "name_quotes_outside_their_positions_are_refused_5"),
         "deferred",
     );
     expect_err(
         "type-name-quote-is-not-a-type",
-        "f: ''T -> Int\nf x = 0\nmain: Int\nmain = 0\n",
+        common::cinch_corpus::source("sym", "name_quotes_outside_their_positions_are_refused_6"),
         "deferred",
     );
 }
@@ -247,7 +247,7 @@ fn sym_has_no_c_counterpart() {
     // section 9).
     expect_err(
         "sym-foreign",
-        "foreign import ccall \"sym\" useSym: Symbol -> [Fail] Int\nmain: Int\nmain = 0\n",
+        common::cinch_corpus::source("sym", "sym_has_no_c_counterpart"),
         "has no C representation",
     );
 }

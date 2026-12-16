@@ -1,0 +1,1 @@
+data Poke where { Token: Int -> Poke }; effect Poke

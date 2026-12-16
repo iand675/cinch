@@ -1,0 +1,6 @@
+data Leaf
+    | Item: Int -> Leaf
+  data Box
+    | Box: Leaf -> Int -> Box
+  bad: Box -> Int
+  bad (Box Item value n) = n

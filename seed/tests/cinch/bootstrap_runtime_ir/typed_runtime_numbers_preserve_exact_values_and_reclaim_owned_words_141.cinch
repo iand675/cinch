@@ -1,0 +1,13 @@
+  data Box
+    | Box: Int -> Box
+  signature LocalShared a
+    duplicate: a
+    stored: a
+    observe: Unit -> a
+  named instance SharedBox: LocalShared Box
+    duplicate = stored
+    stored = Box 18446744073709551616
+    observe unit = duplicate
+  main: Int
+  main = with (chosen = SharedBox) in case ((stored, duplicate, observe ()): (Box, Box, Box)) of
+    (Box a, Box b, Box c) -> if a == b && b == c then 207 else 1

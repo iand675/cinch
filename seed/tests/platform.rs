@@ -128,7 +128,7 @@ fn staging_cannot_observe_the_clock() {
     expect_err(
         "stage-pure",
         common::cinch_corpus::source("platform", "staging_cannot_observe_the_clock"),
-        "effect rows do not match",
+        common::cinch_corpus::source("platform", "staging_cannot_observe_the_clock_3"),
     );
     expect_err(
         "stage-foreign",

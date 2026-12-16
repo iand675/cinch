@@ -338,16 +338,7 @@ fn decide_obligation_statuses_are_distinguished() {
     for _ in 0..40 {
         expr = format!("x + (1 + ({expr}))");
     }
-    let src = format!(
-        "f: Nat -> Nat\n\
-         f x = case decide ({expr} < 5) of\n\
-         \x20 Yes _ -> 1\n\
-         \x20 No _ -> 0\n\
-         \n\
-         main: Int\n\
-         main = 0\n\
-         "
-    );
+    let src = common::cinch_corpus::fill(&common::cinch_corpus::source("dependent", "decide_obligation_statuses_are_distinguished_4"), &[("_n_expr", &(expr).to_string())]);
     std::thread::Builder::new()
         .stack_size(64 << 20)
         .spawn(move || expect_err("status-timeout", &src, "obligation status: timeout"))

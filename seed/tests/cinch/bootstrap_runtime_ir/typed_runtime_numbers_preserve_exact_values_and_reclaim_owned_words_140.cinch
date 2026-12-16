@@ -1,0 +1,8 @@
+  signature LocalOps a
+    z-first: a -> a
+    a-last: a -> a
+  instance IntOps: LocalOps Int
+    a-last x = x + 2
+    z-first x = a-last x + 1
+  main: Int
+  main = if z-first 18446744073709551616 == 18446744073709551619 then 205 else 1

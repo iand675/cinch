@@ -1,0 +1,4 @@
+{{_n_producer}}
+  import Restore
+  main: Int
+  main = 0

@@ -1,0 +1,6 @@
+import crypto/chacha20-poly1305
+-- | Reach the kernels.
+main: Int
+main = case xchacha20poly1305-seal (bytes-new 32) (bytes-new 24) (bytes-new 70) (bytes-new 3) of
+  Ok sealed -> (case xchacha20poly1305-open (bytes-new 32) (bytes-new 24) sealed (bytes-new 3) of Ok p -> (if bytes-len p == 70 then 0 else 3); Err e -> 1)
+  Err e -> 2

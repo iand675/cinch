@@ -1,0 +1,5 @@
+import data/nat
+  computed: Nat -> Nat -> Nat -> Nat
+  computed x y z = x + y + z
+  value: Int
+  value = nat-to-int (computed 40 50 60)

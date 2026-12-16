@@ -1,0 +1,2 @@
+safe: Bytes -> Nat -> Nat
+  safe buffer cp = if bytes-len buffer >= 4 then utf8-encode-into buffer 0 cp else 0

@@ -1,0 +1,2 @@
+choose: (n: Int) -> (m: Int) -> Dec (NonZero m)
+  choose n m = decide (NonZero n)

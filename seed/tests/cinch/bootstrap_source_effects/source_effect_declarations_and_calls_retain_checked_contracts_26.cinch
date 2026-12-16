@@ -1,0 +1,4 @@
+effect Log
+    log: Int -> [Log] Unit
+  call: [Log] Unit
+  call = log 1

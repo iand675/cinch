@@ -1,0 +1,9 @@
+
+  -- | Select all ordinary observations or one bounded poisoned batch.
+  selected: String -> Bool
+  selected batch = if batch == "all" then {{_p0}} else {{_n_dispatch}}
+  -- | Observe every construction with separate live-space and quarantine bounds.
+  main: [IO r] Int
+  main = case process-args () of
+    Ok (Cons batch Nil) -> if selected batch then 0 else 1
+    other -> 2

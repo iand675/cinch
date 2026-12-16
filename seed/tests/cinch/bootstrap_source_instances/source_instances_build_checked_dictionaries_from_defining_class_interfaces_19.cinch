@@ -1,0 +1,4 @@
+instance PairInt: Pair Int
+    z-first x = x
+    a-last: forall t. (extra: Echo t) => t -> Int -> Int
+    a-last ignored x = x

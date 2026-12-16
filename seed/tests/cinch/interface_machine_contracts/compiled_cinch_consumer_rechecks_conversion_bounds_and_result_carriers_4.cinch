@@ -1,0 +1,2 @@
+bad: Int -> I64
+  bad n = if n <= 9223372036854775807 then narrow-int n else 0

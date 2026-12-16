@@ -1,0 +1,4 @@
+keep: forall (p: Prop). p -> Dec p
+  keep h = Yes h
+  identity: forall p. p -> p
+  identity value = value

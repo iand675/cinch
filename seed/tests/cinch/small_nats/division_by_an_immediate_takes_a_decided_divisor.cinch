@@ -1,0 +1,2 @@
+  checks: Nat -> List Bool
+  checks z = [ {{_n_expr}} ]

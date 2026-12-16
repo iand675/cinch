@@ -1755,34 +1755,34 @@ mod tests {
 
     #[test]
     fn pretty_prints_canonical_compiler_schemes() {
-        let raw = "either: forall (e: Type) (a: Type) (b: Type). ((e -> b) -> ((a -> b) -> ((data/core.Result e a) -> b)))";
+        let raw = crate::cinch_corpus::source("src_doc_search", "pretty_prints_canonical_compiler_schemes");
         assert_eq!(
             pretty_signature(raw, true),
-            "either: forall e a b. (e -> b) -> (a -> b) -> Result e a -> b"
+            crate::cinch_corpus::source("src_doc_search", "pretty_prints_canonical_compiler_schemes_2")
         );
     }
 
     #[test]
     fn preserves_non_type_kinds_effects_and_multiplicities() {
-        let raw = "timeout: forall (r: Region) (a: Type). (io: Io r) => (effect/clock.Duration -> ((Unit -> [Cancel r, IO r] a) %1 -> [Async r, Cancel r, Diverge, IO r] (effect/clock.Timeout a)))";
+        let raw = crate::cinch_corpus::source("src_doc_search", "preserves_non_type_kinds_effects_and_multiplicities");
         assert_eq!(
             pretty_signature(raw, true),
-            "timeout: forall (r: Region) a. (io: Io r) => Duration -> (Unit -> [Cancel r, IO r] a) %1 -> [Async r, Cancel r, Diverge, IO r] Timeout a"
+            crate::cinch_corpus::source("src_doc_search", "preserves_non_type_kinds_effects_and_multiplicities_2")
         );
     }
 
     #[test]
     fn pretty_prints_higher_kinded_and_refinements() {
-        let trav = "traverse: forall (t: Type -> Type) (f: Type -> Type) (a: Type) (b: Type). (dict: category/traversable.Traversable t, app: category/applicative.Applicative f) => ((a -> (f b)) -> ((t a) -> (f (t b))))";
+        let trav = crate::cinch_corpus::source("src_doc_search", "pretty_prints_higher_kinded_and_refinements");
         assert_eq!(
             pretty_signature(trav, true),
-            "traverse: forall (t: Type -> Type) (f: Type -> Type) a b. (dict: Traversable t, app: Applicative f) => (a -> f b) -> t a -> f (t b)"
+            crate::cinch_corpus::source("src_doc_search", "pretty_prints_higher_kinded_and_refinements_2")
         );
 
-        let refine = "type NonEmpty (a: Type) = { xs: data/core.List a | NotNull xs }";
+        let refine = crate::cinch_corpus::source("src_doc_search", "pretty_prints_higher_kinded_and_refinements_3");
         assert_eq!(
             pretty_signature(refine, true),
-            "type NonEmpty a = { xs: List a | NotNull xs }"
+            crate::cinch_corpus::source("src_doc_search", "pretty_prints_higher_kinded_and_refinements_4")
         );
     }
 

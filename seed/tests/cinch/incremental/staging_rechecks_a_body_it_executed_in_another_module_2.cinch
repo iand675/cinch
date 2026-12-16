@@ -1,0 +1,2 @@
+pick: Int -> Bool
+pick n = n == 1

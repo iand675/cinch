@@ -1,0 +1,2 @@
+bad: (limit: Nat) -> { out: Nat | out < limit }
+bad limit = 0

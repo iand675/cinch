@@ -1,0 +1,2 @@
+probe: (pair: Pair Int, extra: Echo Bool) => Bool -> Int -> Int
+  probe b x = a-last b (z-first x)

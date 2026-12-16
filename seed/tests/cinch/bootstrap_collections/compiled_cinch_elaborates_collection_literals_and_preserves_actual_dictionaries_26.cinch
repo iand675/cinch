@@ -1,0 +1,2 @@
+bad: (chosen: FromList (List Nat) Bool) => List Nat
+  bad = [1]

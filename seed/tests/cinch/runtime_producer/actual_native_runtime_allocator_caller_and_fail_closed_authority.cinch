@@ -1,0 +1,49 @@
+import data/machine
+import data/nat
+import data/bytes
+import effect/concurrent
+  roundtrip: I64 -> I64
+  roundtrip value = if 0 <= value then let natural = nat-from-i64 value in nat-to-i64 natural else value
+  foreign export ccall \"native_nat_roundtrip\" roundtrip :: I64 -> I64\n  #[diverges]
+  two: forall r. [Async r, Cancel r] Result LoadError (Bytes, Nat)
+  two _ = withScope $ \scope -> do
+    first <- spawn scope (\() -> Ok (bytes-new 1))
+    second <- spawn scope (\() -> Ok (nat-add 9223372036854775807 1))
+    joinAllOrCancel scope first second
+  #[diverges]
+  one: forall r. [Async r, Cancel r] Result LoadError Nat
+  one _ = withScope $ \scope -> do
+    first <- spawn scope (\() -> Ok (nat-add 9223372036854775807 1))
+    joinAllOrCancel scope first
+  #[diverges]
+  bad: forall r. [Async r, Cancel r] Result LoadError (Bytes, Nat)
+  bad _ = withScope $ \scope -> do
+    first <- spawn scope (\() -> Ok (bytes-new 1))
+    second <- spawn scope (\() -> Err (LoadError 7))
+    joinAllOrCancel scope first second
+  #[diverges]
+  wide: forall r. [Async r, Cancel r] Result LoadError (I64, I64, I64, I64, I64)
+  wide _ = withScope $ \\scope -> do\n    a <- spawn scope (\\() -> Ok (1: I64))\n    b <- spawn scope (\\() -> Ok (2: I64))\n    c <- spawn scope (\\() -> Ok (3: I64))\n    d <- spawn scope (\\() -> Ok (4: I64))\n    e <- spawn scope (\\() -> Ok (5: I64))\n    joinAllOrCancel scope a b c d e\n  two-ok: Result LoadError (Bytes, Nat) -> Bool
+  two-ok result = case result of
+    Err _ -> False
+    Ok (buffer,number) -> bytes-len buffer == 1 && nat-cmp number 9223372036854775807 == 1
+  one-ok: Result LoadError Nat -> Bool
+  one-ok result = case result of
+    Err _ -> False
+    Ok number -> nat-cmp number 9223372036854775807 == 1
+  bad-ok: Result LoadError (Bytes, Nat) -> Bool
+  bad-ok result = case result of
+    Ok _ -> False
+    Err (LoadError code) -> code == 7
+  wide-ok: Result LoadError (I64,I64,I64,I64,I64) -> Bool
+  wide-ok result = case result of
+    Err _ -> False
+    Ok (a,b,c,d,e) -> wrapping-add-i64 a (wrapping-add-i64 b (wrapping-add-i64 c (wrapping-add-i64 d e))) == 15
+  #[diverges]
+  probe: [Async r, Cancel r] I64
+  probe =    let a = two-ok (two ()) in
+    let b = one-ok (one ()) in
+    let c = bad-ok (bad ()) in
+    let d = wide-ok (wide ()) in
+    if a && b && c && d then 1 else 0
+  foreign export ccall "native_join_probe" probe: [Async r, Cancel r, Diverge] I64

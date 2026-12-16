@@ -1,0 +1,7 @@
+data Choice
+  | First: Int -> Choice
+  | Second: Choice
+get: Choice -> Int
+get = \(First x) -> x
+main: Int
+main = 0

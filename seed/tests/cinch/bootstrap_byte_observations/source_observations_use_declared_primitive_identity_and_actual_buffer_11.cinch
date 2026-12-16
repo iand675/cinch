@@ -1,0 +1,10 @@
+data Inner
+    | Inner: Bytes -> Nat -> Inner
+  data Outer
+    | Outer: Nat -> Inner -> Outer
+  pick: Outer -> Bytes
+  pick object = case object of
+    Outer _ inner -> case inner of
+      Inner buf _ -> buf
+  size: (extent (pick object) > 0) => (object: Outer) -> { out: Nat | out > 0 } 
+  size object = extent (pick object)

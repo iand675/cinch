@@ -1,0 +1,4 @@
+foreign import ccall "cinch.runtime.bytesLen" bytes-len: Bytes -> Nat
+foreign import ccall "cinch.runtime.bytesNew" bytes-new: (n: Nat) -> { out: Bytes | bytes-len out == n }
+foreign import ccall "cinch.runtime.bytesGet" bytes-get: Bytes -> Nat -> Nat
+foreign import ccall "cinch.runtime.bytesSet" bytes-set: Bytes -> Nat -> Nat -> Unit

@@ -1,0 +1,4 @@
+need: (c < 1114111) => (c: Char) -> Char
+  need c = c
+  bad: Char -> Char
+  bad c = need c

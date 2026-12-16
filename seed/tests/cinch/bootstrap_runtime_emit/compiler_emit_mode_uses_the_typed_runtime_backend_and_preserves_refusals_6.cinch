@@ -1,0 +1,6 @@
+data Crate a
+  | Pack: a -> Crate a
+inspect: Crate {{_n_carrier}} -> Bool
+inspect value = case value of Pack {{_n_literal}} -> True; Pack n -> False
+main: Int
+main = 0

@@ -1,0 +1,2 @@
+  main: Int
+  main = case arrayslice (arrayreplicate 2 (7: Int)) 2 0 of Some xs -> if arraylength xs == 0 then 42 else 1; None -> 2

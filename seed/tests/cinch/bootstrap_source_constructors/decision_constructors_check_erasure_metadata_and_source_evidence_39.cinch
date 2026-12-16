@@ -1,0 +1,6 @@
+data Box a = {
+    value: a,
+    label: String,
+  payload: forall a. Box a -> a,
+  payload (Box { value = x }) = x,
+}

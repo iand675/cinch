@@ -1,0 +1,16 @@
+module prelude
+  export (+), (==)
+  infixl 6 +
+  infix 4 ==
+  (+): Int -> Int -> Int
+  (+) x _ = x
+  (==): Int -> Int -> Bool
+  (==) _ _ = True
+module effect/sequencing
+  export DirectSequencing, pure, bind
+  signature DirectSequencing
+    pure: forall a. a -> a
+    bind: forall a b ef. a -> (a -> [..ef] b) -> [..ef] b
+  instance DirectSequencing
+    pure x = x
+    bind v k = k v

@@ -1,0 +1,1 @@
+opaque type with Share private constructors + helpers must compile with parMap

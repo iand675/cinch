@@ -5,12 +5,12 @@ use common::source_frontend::{check_source_interfaces, check_sources, run_source
 use cinch::interface::{GuardedNatExpr, Iface};
 
 fn provider(body: &str) -> Iface {
-    let source = format!("module A\n  signature Operation a\n    apply-op: a -> a -> a\n  instance Operation_Nat: Operation Nat\n    apply-op: (y <= x) => (x: Nat) -> (y: Nat) -> Nat\n    apply-op x y = {body}\nmodule main\n  import A\n  main: Int\n  main = 0\n");
+    let source = common::cinch_corpus::fill(&common::cinch_corpus::source("interface_guarded_bodies", "provider"), &[("_n_body", &(body).to_string())]);
     check_source_interfaces(&source, "guarded-body-provider.cinch").unwrap().into_iter().find(|iface| iface.module == "A").unwrap()
 }
 #[test]
 fn guarded_bodies_retain_actual_code_and_formal_scope() {
-    let interfaces = check_source_interfaces("main: Int\nmain = 0\n", "guarded-base.cinch").unwrap();
+    let interfaces = check_source_interfaces(common::cinch_corpus::source("interface_guarded_bodies", "guarded_bodies_retain_actual_code_and_formal_scope"), "guarded-base.cinch").unwrap();
     let nat = interfaces.iter().find(|iface| iface.module == "Data.Nat").unwrap();
     let method = &nat.exports.instances.iter().find(|instance| instance.id == "Data.Nat.Sub_Nat").unwrap().method_contracts[0];
     let body = method.checked.body.as_ref().expect("actual Nat subtraction body");
@@ -39,11 +39,11 @@ fn guarded_bodies_retain_actual_code_and_formal_scope() {
 
 #[test]
 fn source_conditional_methods_require_evidence_at_each_call() {
-    let declarations = "signature Operation a\n  apply-op: a -> a -> a\ninstance Operation_Nat: Operation Nat\n  apply-op: (y <= x) => (x: Nat) -> (y: Nat) -> Nat\n  apply-op x y = nat-sub x y\n";
-    let good = format!("{declarations}  f: Nat -> Nat -> Nat\n  f x y = if x >= y then apply-op x y else 0\n  main: Int\n  main = if f 5 2 == 3 && f 2 5 == 0 then 0 else 1\n");
+    let declarations = common::cinch_corpus::source("interface_guarded_bodies", "source_conditional_methods_require_evidence_at_each_call");
+    let good = common::cinch_corpus::fill(&common::cinch_corpus::source("interface_guarded_bodies", "source_conditional_methods_require_evidence_at_each_call_2"), &[("_n_declarations", &(declarations).to_string())]);
     assert_eq!(run_source(&good).expect("call under the branch fact"), 0);
-    let missing = format!("{declarations}  f: Nat -> Nat -> Nat\n  f x y = apply-op x y\n  main: Int\n  main = 0\n");
+    let missing = common::cinch_corpus::fill(&common::cinch_corpus::source("interface_guarded_bodies", "source_conditional_methods_require_evidence_at_each_call_3"), &[("_n_declarations", &(declarations).to_string())]);
     assert!(check_sources(&missing, "unguarded-call.cinch").is_err());
-    let generic = format!("{declarations}  f: forall a. (d: Operation a) => a -> a -> a\n  f x y = apply-op x y\n  main: Int\n  main = if f (5: Nat) 2 == 3 then 0 else 1\n");
+    let generic = common::cinch_corpus::fill(&common::cinch_corpus::source("interface_guarded_bodies", "source_conditional_methods_require_evidence_at_each_call_4"), &[("_n_declarations", &(declarations).to_string())]);
     assert!(check_sources(&generic, "unguarded-dictionary.cinch").is_err());
 }

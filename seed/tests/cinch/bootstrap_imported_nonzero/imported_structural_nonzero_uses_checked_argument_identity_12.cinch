@@ -1,0 +1,2 @@
+forward: forall a. (witness: Gate a) => a -> a
+  forward x = keep-with 1 x

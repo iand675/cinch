@@ -1218,11 +1218,11 @@ fn arm_aes_intrinsics_preserve_key_order_and_lrat_equivalence() {
 
     // This part follows the selected frontend, including direct Stage 3 runs.
     let x86 = "%s = bitcast i128 %0 to <16 x i8>\n%k = bitcast i128 %1 to <16 x i8>\n%a = call <16 x i8> asm \"aesenc $2, $0\", \"=x,0,x\"(<16 x i8> %s, <16 x i8> %k)\n%r = bitcast <16 x i8> %a to i128\nret i128 %r\n";
-    let source = format!("  import prim/wide (ArmAes)\n  prim round: U128 -> U128 -> U128\n    llvm {{\n{x86}    }} when arch x86_64 justify verify\n    llvm {{\n{round}    }} when arch aarch64 when Available ArmAes justify verify\n    unsafe llvm {{ ret i128 %0 }}\n  main: Int\n  main = 0\n");
+    let source = common::cinch_corpus::fill(&common::cinch_corpus::source("prim_verify_diff", "arm_aes_intrinsics_preserve_key_order_and_lrat_equivalence"), &[("_n_x86", &(x86).to_string()), ("_n_round", &(round).to_string())]);
     common::source_frontend::check_sources(&source, "aes-intrinsic-equivalence.cinch").expect("selected frontend verifies the AES intrinsic cutover");
     if cfg!(target_arch = "aarch64") {
         let execution = source
-            .replace("  import prim/wide (ArmAes)", "  import prim/wide (ArmAes)\n  import data/wide (eq-u128)")
+            .replace(common::cinch_corpus::source("prim_verify_diff", "arm_aes_intrinsics_preserve_key_order_and_lrat_equivalence_2"), common::cinch_corpus::source("prim_verify_diff", "arm_aes_intrinsics_preserve_key_order_and_lrat_equivalence_3"))
             .replace("main = 0", "main = if eq-u128 (round 0 0) 0x63636363636363636363636363636363 then 0 else 1");
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("Main.cinch"), execution).unwrap();

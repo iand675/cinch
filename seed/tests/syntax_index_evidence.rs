@@ -26,8 +26,8 @@ fn captured_index_applications_accept_available_dictionary_evidence() {
 fn captured_index_applications_use_an_explicit_lexical_dictionary() {
     for captured in [false, true] {
         let program = source("eq: Eq a", captured).replace(
-            "use: (payload: Int)",
-            "use: (eq: Eq Int) => (payload: Int)",
+            common::cinch_corpus::source("syntax_index_evidence", "captured_index_applications_use_an_explicit_lexical_dictionary"),
+            common::cinch_corpus::source("syntax_index_evidence", "captured_index_applications_use_an_explicit_lexical_dictionary_2"),
         );
         assert_eq!(run_source(&program).unwrap(), 42);
     }
@@ -38,8 +38,8 @@ fn index_applications_require_their_dictionary_even_outside_macros() {
     for captured in [false, true] {
         let program = source("eq: Eq a", captured)
             .replace(
-                "  data Tagged",
-                "  data Token\n    | Token: Int -> Token\n  data Tagged",
+                common::cinch_corpus::source("syntax_index_evidence", "index_applications_require_their_dictionary_even_outside_macros"),
+                common::cinch_corpus::source("syntax_index_evidence", "index_applications_require_their_dictionary_even_outside_macros_2"),
             )
             .replace("(payload :: Int)", "(payload :: Token)")
             .replace("main = use 7", "main = use (Token 7)");
@@ -115,7 +115,7 @@ fn captured_index_keeps_its_source_provider_under_a_generated_provider() {
 #[test]
 fn copied_generic_functions_retain_their_inner_dictionary_scope() {
     let source = lexical_dictionary_source().replace(
-        "  main: Int\n  main = with (measureDict = Forty) in use 7 (Tag 42)",
+        common::cinch_corpus::source("syntax_index_evidence", "copied_generic_functions_retain_their_inner_dictionary_scope_2"),
         common::cinch_corpus::source("syntax_index_evidence", "copied_generic_functions_retain_their_inner_dictionary_scope"),
     );
     assert_eq!(run_source(&source).unwrap(), 84);
@@ -125,7 +125,7 @@ fn copied_generic_functions_retain_their_inner_dictionary_scope() {
 fn declaration_evidence_can_select_a_later_user_instance() {
     let program = lexical_dictionary_source()
         .replace("  named instance Forty: IndexedMeasure Int\n    readMeasure value = 40\n", "")
-        .replace("use: (measureDict: IndexedMeasure Int) =>", "use:")
+        .replace(common::cinch_corpus::source("syntax_index_evidence", "declaration_evidence_can_select_a_later_user_instance"), "use:")
         .replace("main = with (measureDict = Forty) in", "main =");
     let program = format!("{program}\n  implicit instance Forty :: IndexedMeasure Int where\n    readMeasure value = 40\n");
     assert_eq!(run_source(&program).unwrap(), 42);
@@ -162,8 +162,8 @@ fn declaration_evidence_is_shared_consistently_across_dependent_headers() {
 fn declaration_evidence_cannot_turn_recursive_instances_into_proofs() {
     for captured in [false, true] {
         let program = source("requires: Recursive a", captured).replace(
-            "  data Tagged",
-            "  signature Recursive a\n    readRecursive: a -> Nat\n  instance Loop a: (again: Recursive a) => Recursive a\n    readRecursive value = let unit = ignore value in 40\n  data Tagged",
+            common::cinch_corpus::source("syntax_index_evidence", "declaration_evidence_cannot_turn_recursive_instances_into_proofs"),
+            common::cinch_corpus::source("syntax_index_evidence", "declaration_evidence_cannot_turn_recursive_instances_into_proofs_2"),
         );
         let error = check_sources(&program, "recursive-declaration-evidence.cinch")
             .err().expect("recursive instance requirements must not become provisional evidence").to_string();

@@ -1,0 +1,5 @@
+import Facade (one)
+probe: Nat
+probe = one
+main: Int
+main = 0

@@ -93,16 +93,7 @@ fn loop_src() -> &'static str {
 fn safety_invariant_holds_across_a_mutating_loop() {
     expect_checks(
         "safety-loop",
-        &format!(
-            "{LOOP}\n\
-         \x20 contract safety loopInv for countdown where\n\
-         \x20   always = (copyOut m < 5)\n\
-         \x20   assume = (copyOut m < 5)\n\
-         \n\
-         \x20 main: Int\n\
-         \x20 main = 0\n\
-         "
-        , LOOP = loop_src()),
+        &common::cinch_corpus::fill(&common::cinch_corpus::source("temporal", "safety_invariant_holds_across_a_mutating_loop"), &[("_n_LOOP", &(loop_src()).to_string())]),
     );
 }
 
@@ -117,16 +108,7 @@ fn safety_invariant_holds_across_a_mutating_loop() {
 /// path from the source spelling to the verified proposition.
 #[test]
 fn contract_formula_comparison_elaborates_through_a_loaded_interface() {
-    let src = format!(
-        "{LOOP}\n\
-         \x20 contract safety loopInv for countdown where\n\
-         \x20   always = (copyOut m < 5)\n\
-         \x20   assume = (copyOut m < 5)\n\
-         \n\
-         \x20 main: Int\n\
-         \x20 main = 0\n\
-         "
-    , LOOP = loop_src());
+    let src = common::cinch_corpus::fill(&common::cinch_corpus::source("temporal", "contract_formula_comparison_elaborates_through_a_loaded_interface"), &[("_n_LOOP", &(loop_src()).to_string())]);
     // The frontend the suite selected. Under a staged compiler this is the
     // self-hosted checker driven with the base interfaces manifest, which is
     // the configuration the failure appeared in.
@@ -178,15 +160,7 @@ fn safety_without_establishment_is_rejected_naming_the_fix() {
     // state its establishment.
     expect_err(
         "safety-unbased",
-        &format!(
-            "{LOOP}\n\
-         \x20 contract safety loopInv for countdown where\n\
-         \x20   always = (copyOut m < 5)\n\
-         \n\
-         \x20 main: Int\n\
-         \x20 main = 0\n\
-         "
-        , LOOP = loop_src()),
+        &common::cinch_corpus::fill(&common::cinch_corpus::source("temporal", "safety_without_establishment_is_rejected_naming_the_fix"), &[("_n_LOOP", &(loop_src()).to_string())]),
         &[
             "temporal safety",
             "has no establishment for `always (copyOut m < 5)`",
@@ -247,16 +221,7 @@ fn liveness_join_completes_within_the_spawn_scope() {
     // before the scope exits.
     expect_checks(
         "liveness-joined",
-        &format!(
-            "{WORK}\n\
-         \x20 contract liveness joinsRun for work where\n\
-         \x20   eventually = (joined)\n\
-         \x20   assume = \"scheduler-fair\"\n\
-         \n\
-         \x20 main: Int\n\
-         \x20 main = 0\n\
-         "
-        , WORK = work_src()),
+        &common::cinch_corpus::fill(&common::cinch_corpus::source("temporal", "liveness_join_completes_within_the_spawn_scope"), &[("_n_WORK", &(work_src()).to_string())]),
     );
 }
 
@@ -266,16 +231,7 @@ fn liveness_cleanup_runs_within_the_spawn_scope() {
     // tasks' cleanup through the join/cancel discipline.
     expect_checks(
         "liveness-cleanup",
-        &format!(
-            "{WORK}\n\
-         \x20 contract liveness cleanupRuns for work where\n\
-         \x20   eventually = (cleanup)\n\
-         \x20   assume = \"scheduler-fair\"\n\
-         \n\
-         \x20 main: Int\n\
-         \x20 main = 0\n\
-         "
-        , WORK = work_src()),
+        &common::cinch_corpus::fill(&common::cinch_corpus::source("temporal", "liveness_cleanup_runs_within_the_spawn_scope"), &[("_n_WORK", &(work_src()).to_string())]),
     );
 }
 
@@ -285,16 +241,7 @@ fn liveness_unbounded_claim_is_refused_naming_the_reason() {
     // and stated fairness assumptions: refused, never trusted.
     expect_err(
         "liveness-unbounded",
-        &format!(
-            "{LOOP}\n\
-         \x20 contract liveness reachesZero for countdown where\n\
-         \x20   eventually = (copyOut m < 5)\n\
-         \x20   assume = \"scheduler-fair\"\n\
-         \n\
-         \x20 main: Int\n\
-         \x20 main = 0\n\
-         "
-        , LOOP = loop_src()),
+        &common::cinch_corpus::fill(&common::cinch_corpus::source("temporal", "liveness_unbounded_claim_is_refused_naming_the_reason"), &[("_n_LOOP", &(loop_src()).to_string())]),
         &[
             "temporal liveness",
             "an unbounded eventual claim",
@@ -308,16 +255,7 @@ fn liveness_bounded_claim_needs_a_spawn_scope() {
     // The finite claim has no subject without a structured spawn/join.
     expect_err(
         "liveness-no-subject",
-        &format!(
-            "{LOOP}\n\
-         \x20 contract liveness joinsRun for countdown where\n\
-         \x20   eventually = (joined)\n\
-         \x20   assume = \"scheduler-fair\"\n\
-         \n\
-         \x20 main: Int\n\
-         \x20 main = 0\n\
-         "
-        , LOOP = loop_src()),
+        &common::cinch_corpus::fill(&common::cinch_corpus::source("temporal", "liveness_bounded_claim_needs_a_spawn_scope"), &[("_n_LOOP", &(loop_src()).to_string())]),
         &[
             "temporal liveness",
             "has no subject",
@@ -332,15 +270,7 @@ fn liveness_must_state_its_assumptions() {
     // cancellation policies and must state them.
     expect_err(
         "liveness-unassumed",
-        &format!(
-            "{WORK}\n\
-         \x20 contract liveness joinsRun for work where\n\
-         \x20   eventually = (joined)\n\
-         \n\
-         \x20 main: Int\n\
-         \x20 main = 0\n\
-         "
-        , WORK = work_src()),
+        &common::cinch_corpus::fill(&common::cinch_corpus::source("temporal", "liveness_must_state_its_assumptions"), &[("_n_WORK", &(work_src()).to_string())]),
         &["temporal liveness", "states no assumption"],
     );
 }
@@ -358,15 +288,7 @@ fn recurrence_is_bounded_over_structural_recursion() {
     // bound is the decreasing argument's size.
     expect_checks(
         "recurrence-walk",
-        &format!(
-            "{WALK}\n\
-         \x20 contract recurrence marker for walk where\n\
-         \x20   recur = (copyOut m < 5)\n\
-         \n\
-         \x20 main: Int\n\
-         \x20 main = 0\n\
-         "
-        , WALK = walk_src()),
+        &common::cinch_corpus::fill(&common::cinch_corpus::source("temporal", "recurrence_is_bounded_over_structural_recursion"), &[("_n_WALK", &(walk_src()).to_string())]),
     );
 }
 
@@ -404,22 +326,8 @@ fn recurrence_without_a_witness_rejects_naming_the_call() {
 
 #[test]
 fn contract_facts_hash_both_ways() {
-    let plain = format!(
-        "{LOOP}\n\
-         \x20 main: Int\n\
-         \x20 main = 0\n\
-         "
-    , LOOP = loop_src());
-    let contracted = format!(
-        "{LOOP}\n\
-         \x20 contract safety loopInv for countdown where\n\
-         \x20   always = (copyOut m < 5)\n\
-         \x20   assume = (copyOut m < 5)\n\
-         \n\
-         \x20 main: Int\n\
-         \x20 main = 0\n\
-         "
-    , LOOP = loop_src());
+    let plain = common::cinch_corpus::fill(&common::cinch_corpus::source("temporal", "contract_facts_hash_both_ways"), &[("_n_LOOP", &(loop_src()).to_string())]);
+    let contracted = common::cinch_corpus::fill(&common::cinch_corpus::source("temporal", "contract_facts_hash_both_ways_2"), &[("_n_LOOP", &(loop_src()).to_string())]);
     let base = iface_of(&plain);
     let with = iface_of(&contracted);
 
@@ -600,16 +508,7 @@ fn report_rows(src: &str) -> Vec<(String, String, String, String)> {
 
 #[test]
 fn report_rows_name_the_verified_contracts() {
-    let rows = report_rows(&format!(
-        "{LOOP}\n\
-         \x20 contract safety loopInv for countdown where\n\
-         \x20   always = (copyOut m < 5)\n\
-         \x20   assume = (copyOut m < 5)\n\
-         \n\
-         \x20 main: Int\n\
-         \x20 main = 0\n\
-         "
-    , LOOP = loop_src()));
+    let rows = report_rows(&common::cinch_corpus::fill(&common::cinch_corpus::source("temporal", "report_rows_name_the_verified_contracts"), &[("_n_LOOP", &(loop_src()).to_string())]));
     assert_eq!(rows.len(), 1, "{rows:?}");
     let (def, kind, formula, result) = &rows[0];
     assert_eq!(def, "Main.countdown");

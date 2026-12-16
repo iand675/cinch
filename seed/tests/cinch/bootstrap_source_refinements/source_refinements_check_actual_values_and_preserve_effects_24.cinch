@@ -1,0 +1,5 @@
+#[diverges]
+next: { r: Nat | r > 0 }
+  next unit = 1
+  bad: Unit -> { out: Nat | out >= 0 }
+  bad unit = next unit

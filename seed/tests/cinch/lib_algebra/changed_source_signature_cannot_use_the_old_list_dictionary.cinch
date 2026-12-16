@@ -1,0 +1,2 @@
+signature Semigroup a
+  pick: a -> Bool

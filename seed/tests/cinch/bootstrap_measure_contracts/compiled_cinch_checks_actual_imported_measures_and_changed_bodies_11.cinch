@@ -1,0 +1,2 @@
+bad: Nat
+  bad = A.hidden 7

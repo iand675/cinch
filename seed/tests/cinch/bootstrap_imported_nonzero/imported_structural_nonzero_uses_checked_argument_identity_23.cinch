@@ -1,0 +1,4 @@
+import Facade (previous, difference, Gate, keep-with, require-value, need-int, both, require-scalar, require-buffer, measure)
+{{_n_body}}
+main: Int
+main = 0

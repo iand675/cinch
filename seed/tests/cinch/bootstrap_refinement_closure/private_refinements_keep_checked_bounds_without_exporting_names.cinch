@@ -1,0 +1,9 @@
+export bounded, widen, positive
+type Window (lo: Int) (hi: Int) a = { x: a | lo <= x && x <= hi }
+type Positive = { n: Nat | n > 0 }
+bounded: Window 0 10 Nat
+bounded = 1
+widen: Window 2 8 Nat -> Window 0 10 Nat
+widen n = n
+positive: Positive
+positive = 1

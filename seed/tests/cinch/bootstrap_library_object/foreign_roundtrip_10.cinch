@@ -1,0 +1,2 @@
+  foreign import ccall "ffi_{{_n_name}}" probe: {{_n_ty}} -> [Foreign Test] I64
+  foreign import ccall "make_{{_n_name}}" make: [Foreign Test] {{_n_ty}}

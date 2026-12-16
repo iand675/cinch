@@ -1,0 +1,1 @@
+bad: (inner > 0) => (f: (inner: Nat) -> Nat) -> Nat; bad f = 0

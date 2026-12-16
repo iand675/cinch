@@ -1,0 +1,4 @@
+  take: (h: True) -> Int -> Int
+  take h n = n
+  main: Int
+  main = case decide True of Yes h -> take h 42; No _ -> 1

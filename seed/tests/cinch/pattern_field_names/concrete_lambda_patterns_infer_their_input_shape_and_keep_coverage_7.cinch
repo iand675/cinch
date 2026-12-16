@@ -1,0 +1,2 @@
+read: Bool -> Int
+  read flag = (\value -> case value of True -> 1; False -> 0) flag

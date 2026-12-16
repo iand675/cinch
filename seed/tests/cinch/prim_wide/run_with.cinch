@@ -1,0 +1,4 @@
+{{_n_PRIMITIVES}}
+  -- | Observe all bits of the computed wide result.
+  main: Int
+  main = if ({{_n_body}}) then 0 else 1

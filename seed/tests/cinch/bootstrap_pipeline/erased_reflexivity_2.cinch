@@ -1,0 +1,6 @@
+consume: (5 == 5) -> Int
+consume evidence = 0
+forward: (5 == 5) -> Int
+forward evidence = consume evidence
+main: Int
+main = 0

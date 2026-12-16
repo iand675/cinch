@@ -1,0 +1,4 @@
+
+#[trust-contract("")]
+#[diverges]
+foreign import ccall "fix_empty" c-empty: I64 -> [Foreign Fix] NonZero I64

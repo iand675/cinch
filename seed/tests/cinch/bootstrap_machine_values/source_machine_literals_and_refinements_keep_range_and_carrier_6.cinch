@@ -1,0 +1,4 @@
+choose: Bool -> I64
+  choose b = case b of
+    True -> -1
+    False -> 1

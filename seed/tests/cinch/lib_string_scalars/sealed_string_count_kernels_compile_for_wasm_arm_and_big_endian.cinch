@@ -1,0 +1,10 @@
+-- | Actual sealed String scalar-count production kernels.
+  import data/bytes
+  import data/bool
+  import data/machine
+  import data/nat
+  import prim/wide
+{{_p0}}
+  -- | Root packed blocks and scalar fringes in actual object code.
+  main: Int
+  main = let raw = bytes-from-u8s [97,0,195,169,231,149,140,240,159,153,130,97,97,97,97,97,97] in let count = string-count-from raw 0 (bytes-len-i64 raw) 0 in if eq-i64 count 11 then 0 else 1

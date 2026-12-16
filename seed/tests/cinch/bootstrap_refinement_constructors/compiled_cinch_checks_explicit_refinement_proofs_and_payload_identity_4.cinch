@@ -1,0 +1,2 @@
+divide: Int -> Int
+  divide n = case decide (NonZero n) of Yes w -> int-div 1 (NonZero n w); No other -> 0

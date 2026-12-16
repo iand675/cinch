@@ -1,0 +1,3 @@
+import data/ordering
+main: Int
+main = case LT of LT -> 42; _ -> 1

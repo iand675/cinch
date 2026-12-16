@@ -8,17 +8,9 @@ use serde_json::Value;
 fn run(name: &str, checks: Vec<String>) {
     let mut source = String::from(helpers_src());
     for (index, check) in checks.iter().enumerate() {
-        source.push_str(&format!(
-            "\n  step{index}: Int\n  step{index} = if ({check}) then step{} else {}\n",
-            index + 1,
-            index + 1
-        ));
+        source.push_str(&common::cinch_corpus::fill(&common::cinch_corpus::source("lib_ascii85", "run_2"), &[("_n_index", &(index).to_string()), ("_n_check", &(check).to_string()), ("_p0", &(index + 1).to_string()), ("_p1", &(index + 1).to_string())]));
     }
-    source.push_str(&format!(
-        "\n  step{}: Int\n  step{} = 0\n  main: Int\n  main = step0\n",
-        checks.len(),
-        checks.len()
-    ));
+    source.push_str(&common::cinch_corpus::fill(&common::cinch_corpus::source("lib_ascii85", "run"), &[("_p0", &(checks.len()).to_string()), ("_p1", &(checks.len()).to_string())]));
     execute(name, &source);
 }
 
@@ -189,7 +181,7 @@ fn ascii85_simd_kernels_compile_for_arm_and_big_endian() {
         .unwrap();
         std::fs::write(
             project.join("Main.cinch"),
-            "-- | Reachable public ASCII85 encode, decode and buffer paths for foreign targets.\nimport text/ascii85\nimport data/bytes\nimport data/nat\nimport data/option\nimport data/result\n\n-- | Exercise public ASCII85 encoding, 128-bit SIMD control skipping and overlap decoding across targets.\nmain: Int\nmain =\n  let input = bytes-new 32 in\n  let encoded = ascii85-encode-bytes input in\n  let scratch = bytes-new 64 in\n  case ascii85-decode-bytes encoded of\n    Err err -> 1\n    Ok decoded -> case ascii85-decode-into scratch 0 encoded True of\n      Ok (written, used, None) -> if bytes-len decoded == 32 && written == 32 && used == bytes-len encoded then 0 else 1\n      other -> 1\n",
+            common::cinch_corpus::source("lib_ascii85", "ascii85_simd_kernels_compile_for_arm_and_big_endian"),
         )
         .unwrap();
         let entry = project.join("Main.cinch");
@@ -249,7 +241,7 @@ fn inline_containment_still_rejects_visible_effects_in_pure_rows() {
         "unsafe llvm {\n      %pointer = inttoptr i64 %0 to ptr\n      %word = load volatile i64, ptr %pointer, align 1\n      ret i64 %word\n    }",
         "unsafe llvm {\n      %pointer = inttoptr i64 %0 to ptr\n      store i64 0, ptr %pointer, align 1\n      ret i64 %0\n    }",
     ] {
-        let source = format!("prim invalid: I64 -> I64\n  {body}\nmain: Int\nmain = 0\n");
+        let source = common::cinch_corpus::fill(&common::cinch_corpus::source("lib_ascii85", "inline_containment_still_rejects_visible_effects_in_pure_rows"), &[("_n_body", &(body).to_string())]);
         let error = common::source_frontend::check_sources(&source, "containment.cinch").unwrap_err();
         assert!(error.contains("containment"), "{error}");
     }
@@ -260,8 +252,8 @@ fn inline_containment_still_rejects_visible_effects_in_pure_rows() {
 #[test]
 fn ascii85_stream_adapters_preserve_chunk_and_failure_contracts() {
     let mut source = helpers_src().replace(
-        "  import text/hex\n",
-        "  import text/hex\n  import effect/ascii85\n  import effect/stream\n",
+        common::cinch_corpus::source("lib_ascii85", "ascii85_stream_adapters_preserve_chunk_and_failure_contracts_2"),
+        common::cinch_corpus::source("lib_ascii85", "ascii85_stream_adapters_preserve_chunk_and_failure_contracts_3"),
     );
     source.push_str(common::cinch_corpus::source("lib_ascii85", "ascii85_stream_adapters_preserve_chunk_and_failure_contracts"));
     execute("ascii85-stream-contracts", &source);

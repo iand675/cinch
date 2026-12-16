@@ -1,0 +1,1 @@
+traverse: forall (t: Type -> Type) (f: Type -> Type) (a: Type) (b: Type). (dict: category/traversable.Traversable t, app: category/applicative.Applicative f) => ((a -> (f b)) -> ((t a) -> (f (t b))))

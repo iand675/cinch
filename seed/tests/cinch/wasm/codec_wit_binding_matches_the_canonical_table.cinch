@@ -1,0 +1,1 @@
+decode: forall region. Ref region Bytes -> U32 ->{Foreign Component, Diverge} Result DecodeError Bytes

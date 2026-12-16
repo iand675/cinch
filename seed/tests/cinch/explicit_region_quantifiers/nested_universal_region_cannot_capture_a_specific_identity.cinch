@@ -1,0 +1,3 @@
+  -- | This declaration intentionally conflicts with the runtime identity kind.
+  bad: forall (s: Region). Work s -> (forall (r: Region). Work r)
+  bad value = value

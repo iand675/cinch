@@ -1,0 +1,4 @@
+{{_n_duplicate}}  {{_n_declaration}}
+  bad x = duplicate x
+  main: Int
+  main = 0

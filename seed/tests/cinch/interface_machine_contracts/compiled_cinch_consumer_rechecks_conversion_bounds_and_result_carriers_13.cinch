@@ -1,0 +1,2 @@
+bad: { out: Nat | out >= 0 }
+  bad = fixed

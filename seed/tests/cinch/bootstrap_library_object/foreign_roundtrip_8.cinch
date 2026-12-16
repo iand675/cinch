@@ -1,0 +1,5 @@
+  opaque type Handle: Type
+  foreign import ccall "ffi_open" open: [Foreign Test] Borrowed Handle
+  foreign import ccall "h_read" read: Borrowed Handle -> [Foreign Test] I64
+  pick: Bool -> [Foreign Test] Borrowed Handle
+  pick flag = if flag then open () else open ()

@@ -99,7 +99,7 @@ fn smtp_client_matches_reference_transcripts() {
         let results = r["results"].as_array().unwrap().iter().map(|v| lit(v.as_str().unwrap())).collect::<Vec<_>>().join(", ");
         calls.push(format!("scenario {port} [{steps}] [{results}]"));
     }
-    let main = format!("{HELPERS}\n  -- | Every scenario in order.\n  main: [IO r] Int\n  main = checks [{}] 0\n", calls.join(",\n    "), HELPERS = helpers_src());
+    let main = common::cinch_corpus::fill(&common::cinch_corpus::source("lib_smtp", "smtp_client_matches_reference_transcripts"), &[("_n_HELPERS", &(helpers_src()).to_string()), ("_p0", &(calls.join(",\n    ")).to_string())]);
     let dir = common::project("smtp", &[
         ("data/bytes/build.cinch", include_str!("../prelude/data/bytes/build.cinch")),
         ("data/bytes/utf8.cinch", include_str!("../prelude/data/bytes/utf8.cinch")),

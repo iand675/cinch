@@ -1,0 +1,11 @@
+
+  wire-binding-roundtrip :: U32 -> U32
+  wire-binding-roundtrip input =
+    let incremented = wrapping-add-u32 input 1 in
+    let restored = wrapping-sub-u32 incremented 1 in
+    restored
+
+  wire-binding-observing :: I64 ->{MVar} U8
+  wire-binding-observing base =
+    let observed = raw-load-u8 base in
+    observed

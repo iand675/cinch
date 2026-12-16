@@ -47,7 +47,7 @@ fn defs_src() -> &'static str {
 }
 
 fn program(body: &str, main: &str) -> String {
-    format!("\n{DEFS}\n{body}\n\n  main: Int\n  main = {main}\n", DEFS = defs_src())
+    common::cinch_corpus::fill(&common::cinch_corpus::source("linear_facts", "program"), &[("_n_DEFS", &(defs_src()).to_string()), ("_n_body", &(body).to_string()), ("_n_main", &(main).to_string())])
 }
 
 /// The refusal every undischarged obligation names.
@@ -264,7 +264,7 @@ fn i64_defs_src() -> &'static str {
 }
 
 fn i64_program(body: &str, main: &str) -> String {
-    format!("\n{I64_DEFS}\n{body}\n\n  main: Int\n  main = {main}\n", I64_DEFS = i64_defs_src())
+    common::cinch_corpus::fill(&common::cinch_corpus::source("linear_facts", "i64_program"), &[("_n_I64_DEFS", &(i64_defs_src()).to_string()), ("_n_body", &(body).to_string()), ("_n_main", &(main).to_string())])
 }
 
 #[test]

@@ -1,0 +1,4 @@
+effect Marker
+    marker: [Marker] Unit
+  value: Unit -> Int
+  value u = do { marker u; 42 }

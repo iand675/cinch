@@ -1,0 +1,3 @@
+opaque type Wrap (f: Type -> Type): Type
+  keep: forall (f: Type -> Type). Wrap f -> Wrap f
+  keep x = x

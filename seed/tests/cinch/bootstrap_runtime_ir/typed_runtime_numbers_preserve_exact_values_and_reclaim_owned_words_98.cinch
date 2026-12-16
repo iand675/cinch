@@ -1,0 +1,4 @@
+  rotate: forall a b. Int -> a -> b -> Int
+  rotate n first second = if n == 0 then 179 else rotate (n - 1) second first
+  main: Int
+  main = rotate 11 True (18446744073709551616: Int)

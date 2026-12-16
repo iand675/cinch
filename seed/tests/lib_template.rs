@@ -28,7 +28,7 @@ fn run_batch(rows: &[String]) {
         ("text/template.cinch", include_str!("../prelude/text/template.cinch")),
         ("text/hex.cinch", include_str!("../prelude/text/hex.cinch")),
         ("text/binary.cinch", include_str!("../prelude/text/binary.cinch")),
-        ("Main.cinch", &format!("{HELPERS}\n  -- | Every row in this batch.\n  main: Int\n  main = first [{}] 0\n", rows.join(",\n    "), HELPERS = helpers_src())),
+        ("Main.cinch", &common::cinch_corpus::fill(&common::cinch_corpus::source("lib_template", "run_batch"), &[("_n_HELPERS", &(helpers_src()).to_string()), ("_p0", &(rows.join(",\n    ")).to_string())])),
     ]);
     assert_eq!(common::run(&dir, "Main.cinch"), 200, "the exit status is the first failing row index in the batch; 200 means every row passed");
     common::cleanup(&dir);
@@ -88,7 +88,7 @@ fn template_kernels_compile_for_arm_wasm_and_big_endian_targets() {
         ] {
             std::fs::write(project.join(format!("{name}.cinch")), text).unwrap();
         }
-        std::fs::write(project.join("Main.cinch"), "import text/template\n-- | Reach the kernels.\nmain: Int\nmain = case template-parse (template-new \"t\") \"a long run of text before the action {{html .}}\" of\n  Ok t -> (case template-execute t (TvString \"<b>\") of Ok out -> 0; Err e -> 1)\n  Err e -> 2\n").unwrap();
+        std::fs::write(project.join("Main.cinch"), common::cinch_corpus::source("lib_template", "template_kernels_compile_for_arm_wasm_and_big_endian_targets")).unwrap();
         let ir_path = project.join("program.ll");
         let entry = project.join("Main.cinch");
         let ir = std::thread::Builder::new()

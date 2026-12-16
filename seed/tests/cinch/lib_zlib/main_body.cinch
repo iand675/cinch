@@ -1,0 +1,2 @@
+  main: [IO r] Int
+  main = {{_n_body}}    {{_n_sum}}

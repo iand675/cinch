@@ -987,7 +987,7 @@ fn family_layout_projection_specializes_without_source() {
 fn a_contract_the_importer_cannot_validate_is_refused_naming_the_value() {
     // An unmarked proposition has no explicit proof receipt. Supporting
     // sealed equalities must not admit its unsealed counterpart.
-    let util = common::cinch_corpus::fill(common::cinch_corpus::source("interface_differential", "a_contract_the_importer_cannot_validate_is_refused_naming_the_value"), &[("UTIL", &(util_src()).to_string())]).replace("export bump,", "export flip-flip, bump,");
+    let util = common::cinch_corpus::fill(common::cinch_corpus::source("interface_differential", "a_contract_the_importer_cannot_validate_is_refused_naming_the_value"), &[("UTIL", &(util_src()).to_string())]).replace(common::cinch_corpus::source("interface_differential", "a_contract_the_importer_cannot_validate_is_refused_naming_the_value_3"), common::cinch_corpus::source("interface_differential", "a_contract_the_importer_cannot_validate_is_refused_naming_the_value_4"));
     let (dir, object) = linked_with(common::cinch_corpus::source("interface_differential", "a_contract_the_importer_cannot_validate_is_refused_naming_the_value_2"), &util);
     let caches = tempfile::tempdir().expect("cache dir");
     let result = cinch(dir.path(), caches.path(), &["check", "main.cinch", "--package-object", object.to_str().unwrap(), "--dependency-checking", "interface"]);
@@ -1028,7 +1028,7 @@ fn a_local_scope_build_cuts_off_at_a_dependency_s_contract() {
 #[test]
 fn a_module_scope_build_cuts_off_at_a_dependency_s_contract() {
     assert!(!body_edit_moves_the_edge("module"));
-    let extended = format!("{}\nthrice: Int\nthrice = 3\n", helper_src().replace("export twice", "export twice, thrice"));
+    let extended = common::cinch_corpus::fill(&common::cinch_corpus::source("interface_differential", "a_module_scope_build_cuts_off_at_a_dependency_s_contract_3"), &[("_p0", &(helper_src().replace(common::cinch_corpus::source("interface_differential", "a_module_scope_build_cuts_off_at_a_dependency_s_contract"), common::cinch_corpus::source("interface_differential", "a_module_scope_build_cuts_off_at_a_dependency_s_contract_2"))).to_string())]);
     assert_ne!(helper_edge("module", helper_src()), helper_edge("module", &extended), "a contract edit still moves the edge");
 }
 

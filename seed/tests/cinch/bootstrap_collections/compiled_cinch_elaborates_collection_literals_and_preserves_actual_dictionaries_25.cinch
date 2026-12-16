@@ -1,0 +1,2 @@
+make: (chosen: FromList (List Nat) Bool) => List Nat
+  make = let xs = [True] in xs

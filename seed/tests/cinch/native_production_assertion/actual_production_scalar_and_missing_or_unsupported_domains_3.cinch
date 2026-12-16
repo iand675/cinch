@@ -1,0 +1,2 @@
+claim: Bytes -> U32
+claim input = 1

@@ -1,0 +1,4 @@
+next: Nat -> { r: Nat | r > 0 }
+  next n = n + 1
+  previous: Nat -> Nat
+  previous n = let value = next n in value - 1

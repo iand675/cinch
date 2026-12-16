@@ -13,7 +13,7 @@ fn compiled_cinch_rechecks_body_bindings_refinements_and_changed_callees() {
         ("Main.cinch", include_str!("../../compiler/programs/Run.BodyBindings.cinch")),
     ]);
     for (file, low, high) in [("bodies.json", 1, 4), ("changed.json", 5, 7)] {
-        let source = format!("import algebra/arithmetic (InRange)\nwidth: Nat -> InRange {low} {high} Nat\nwidth cp = if cp < 128 then {low} else {high}\nmain: Int\nmain = 0\n");
+        let source = common::cinch_corpus::fill(&common::cinch_corpus::source("bootstrap_body_bindings", "compiled_cinch_rechecks_body_bindings_refinements_and_changed_callees"), &[("_n_low", &(low).to_string()), ("_n_high", &(high).to_string())]);
         let checked = cinch::driver::check_sources(&source, "actual-body-declaration.cinch").unwrap();
         std::fs::write(dir.join(file), checked.total_bodies.closure(["Main.width"]).unwrap().to_json()).unwrap();
     }

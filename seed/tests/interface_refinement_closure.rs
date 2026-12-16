@@ -5,9 +5,9 @@ use cinch::interface::{Iface, SCHEMA_VERSION};
 #[test]
 fn private_refinement_contracts_survive_value_only_facades() {
     let dir = common::project("private_refinement_closure", &[
-        ("A.cinch", "export bounded, widen, positive\ntype Window (lo: Int) (hi: Int) a = { x: a | lo <= x && x <= hi }\ntype Positive = { n: Nat | n > 0 }\nbounded: Window 0 10 Nat\nbounded = 1\nwiden: Window 2 8 Nat -> Window 0 10 Nat\nwiden n = n\npositive: Positive\npositive = 1\n"),
-        ("Facade.cinch", "import A (bounded as one, widen as wide, positive as pos)\nexport one, wide, pos\n"),
-        ("Main.cinch", "import Facade\nmain: Int\nmain = 0\n"),
+        ("A.cinch", common::cinch_corpus::source("interface_refinement_closure", "private_refinement_contracts_survive_value_only_facades")),
+        ("Facade.cinch", common::cinch_corpus::source("interface_refinement_closure", "private_refinement_contracts_survive_value_only_facades_3")),
+        ("Main.cinch", common::cinch_corpus::source("interface_refinement_closure", "private_refinement_contracts_survive_value_only_facades_2")),
     ]);
     common::check(&dir, "Main.cinch").expect("emit actual private refinement contracts");
     let read = |name: &str| common::project_interface(&dir, "Main.cinch", name);
@@ -53,9 +53,9 @@ fn private_refinement_contracts_survive_value_only_facades() {
 #[test]
 fn list_refinement_contracts_keep_the_checked_carrier_and_predicate() {
     let dir = common::project("list_refinement_closure", &[
-        ("A.cinch", "export NonEmpty, as-list\ntype NonEmpty a = { xs: List a | NotNull xs }\nas-list: forall a. NonEmpty a -> List a\nas-list xs = unrefine xs\n"),
-        ("Facade.cinch", "import A (as-list as contents)\nexport contents\n"),
-        ("Main.cinch", "import Facade\nmain: Int\nmain = 0\n"),
+        ("A.cinch", common::cinch_corpus::source("interface_refinement_closure", "list_refinement_contracts_keep_the_checked_carrier_and_predicate")),
+        ("Facade.cinch", common::cinch_corpus::source("interface_refinement_closure", "list_refinement_contracts_keep_the_checked_carrier_and_predicate_3")),
+        ("Main.cinch", common::cinch_corpus::source("interface_refinement_closure", "list_refinement_contracts_keep_the_checked_carrier_and_predicate_2")),
     ]);
     common::check(&dir, "Main.cinch").expect("emit the checked list refinement");
     let read = |name: &str| common::project_interface(&dir, "Main.cinch", name);
@@ -75,8 +75,8 @@ fn list_refinement_contracts_keep_the_checked_carrier_and_predicate() {
 #[test]
 fn private_ascii_alias_retains_its_string_carrier_without_exporting_the_alias() {
     let dir = common::project("ascii_refinement_closure", &[
-        ("A.cinch", "import data/string\nexport as-text\ntype Plain = { s: String | Ascii s }\nas-text: Plain -> String\nas-text s = unrefine s\n"),
-        ("Main.cinch", "import A\nmain: Int\nmain = 0\n"),
+        ("A.cinch", common::cinch_corpus::source("interface_refinement_closure", "private_ascii_alias_retains_its_string_carrier_without_exporting_the_alias")),
+        ("Main.cinch", common::cinch_corpus::source("interface_refinement_closure", "private_ascii_alias_retains_its_string_carrier_without_exporting_the_alias_2")),
     ]);
     common::check(&dir, "Main.cinch").expect("check an ASCII alias");
     let owner = common::project_interface(&dir, "Main.cinch", "A");

@@ -1,0 +1,2 @@
+bad: forall a. { out: a | True } -> a
+  bad x = x

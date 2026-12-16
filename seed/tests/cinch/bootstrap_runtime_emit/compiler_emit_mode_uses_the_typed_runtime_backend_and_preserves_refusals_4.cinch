@@ -1,0 +1,5 @@
+data Box
+  | Box: Int -> Box
+main: Int
+main = case Box 340282366920938463463374607431768211456 of
+  Box n -> if n > 0 then 139 else 1

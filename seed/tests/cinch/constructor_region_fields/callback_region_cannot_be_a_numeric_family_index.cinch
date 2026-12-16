@@ -1,0 +1,4 @@
+data Indexed (r: Nat)
+  | Action: ( [IO r] Nat) -> Indexed r
+main: Int
+main = 0

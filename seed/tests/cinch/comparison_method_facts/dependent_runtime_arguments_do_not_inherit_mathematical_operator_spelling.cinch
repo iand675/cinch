@@ -1,0 +1,6 @@
+data At (n: Nat)
+  | At: At n
+take: (n: Nat) -> At n -> Nat
+take n _ = n
+main: Int
+main = if take (100 + 1) (At: At 101) == 101 then 0 else 42

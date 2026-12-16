@@ -1,0 +1,5 @@
+export Handle, open, read-handle, probe
+opaque type Handle: Type
+foreign import ccall "ffi_open" open: [Foreign Host, IO] Borrowed Handle
+foreign import ccall "h_read" read-handle: Borrowed Handle -> [Foreign Host, IO] I64
+foreign import ccall "ffi_i64" probe: I64 -> [Foreign Host, IO] I64

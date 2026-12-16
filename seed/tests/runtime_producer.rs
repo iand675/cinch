@@ -1,3 +1,5 @@
+mod common;
+
 use std::{collections::BTreeMap, fs, io::Write, path::Path, process::Command};
 
 use cinch::{core::{PrimOp, TargetProfile}, prim_verify::{Policy, VerificationStatus, VerifierEngine},
@@ -55,22 +57,14 @@ fn actual_native_cabi_declaration_getter_and_consumer() {
         let source_inputs = collector.collect_compiler_sources(Some(&authority)).unwrap();
         let selected_source = source_inputs.get("cinch/runtime-abi.cinch").unwrap();
         let rendered = std::str::from_utf8(selected_source).unwrap();
-        assert!(rendered.contains("runtime-builtin-cabi-leaf-llvm-declaration: RuntimeBuiltinCAbiLeaf -> String"));
+        assert!(rendered.contains(common::cinch_corpus::source("runtime_producer", "actual_native_cabi_declaration_getter_and_consumer")));
         use bootstrap::runtime_abi_manifest as shared;
         fs::write(output.join("Cinch.RuntimeAbi.selected.cinch"), selected_source).unwrap();
         let logical_inputs = collector.collect_compiler_sources(None).unwrap();
         fs::write(output.join("Cinch.RuntimeAbi.logical.cinch"),
             logical_inputs.get("cinch/runtime-abi.cinch").unwrap()).unwrap();
         let artifact = SelectedRuntimeArtifact::from_authority_for_profile(&authority, &profile).unwrap();
-        let source = concat!(
-            "import data/machine\nimport data/nat\nimport data/bytes\n",
-            "  probe: I64 -> I64\n",
-            "  probe value = if 0 <= value then nat-cmp (nat-add 9223372036854775807 (nat-from-i64 value)) 9223372036854775807 else value\n",
-            "  foreign export ccall \\\"native_decl_probe\\\" probe :: I64 -> I64\\n",
-            "  bytes-probe: I64 -> I64\n",
-            "  bytes-probe value = if 0 <= value then nat-to-i64 (bytes-len (bytes-new (nat-from-i64 value))) else value\n",
-            "  foreign export ccall \\\"native_bytes_probe\\\" bytes-probe :: I64 -> I64\\n",
-        );
+        let source = common::cinch_corpus::source("runtime_producer", "actual_native_cabi_declaration_getter_and_consumer_2");
         let checked = cinch::driver::check_sources_profile_with_source(source, "NativeDecl.cinch", &profile).unwrap()
             .with_runtime_artifact(artifact.clone()).unwrap();
         let (mut program, _) = cinch::specialize::optimize(checked.program(), &profile).unwrap();
@@ -217,26 +211,7 @@ fn actual_native_runtime_allocator_caller_and_fail_closed_authority() {
         assert_eq!(shared::nat_word_format::immediate_max(4), u32::MAX as u64 >> 1);
         assert_eq!(shared::nat_word_format::immediate_word(4, i32::MAX as u64), Some(u32::MAX as i64));
         assert_eq!(shared::nat_word_format::immediate_word(4, i32::MAX as u64 + 1), None);
-        let fast_source = concat!(
-            "import data/machine\nimport data/nat\nimport data/bytes\nimport effect/concurrent\n",
-            "  roundtrip: I64 -> I64\n  roundtrip value = if 0 <= value then let natural = nat-from-i64 value in nat-to-i64 natural else value\n",
-            "  foreign export ccall \\\"native_nat_roundtrip\\\" roundtrip :: I64 -> I64\\n",
-            "  #[diverges]\n  two: forall r. [Async r, Cancel r] Result LoadError (Bytes, Nat)\n",
-            "  two _ = withScope $ \\scope -> do\n    first <- spawn scope (\\() -> Ok (bytes-new 1))\n    second <- spawn scope (\\() -> Ok (nat-add 9223372036854775807 1))\n    joinAllOrCancel scope first second\n",
-            "  #[diverges]\n  one: forall r. [Async r, Cancel r] Result LoadError Nat\n",
-            "  one _ = withScope $ \\scope -> do\n    first <- spawn scope (\\() -> Ok (nat-add 9223372036854775807 1))\n    joinAllOrCancel scope first\n",
-            "  #[diverges]\n  bad: forall r. [Async r, Cancel r] Result LoadError (Bytes, Nat)\n",
-            "  bad _ = withScope $ \\scope -> do\n    first <- spawn scope (\\() -> Ok (bytes-new 1))\n    second <- spawn scope (\\() -> Err (LoadError 7))\n    joinAllOrCancel scope first second\n",
-            "  #[diverges]\n  wide: forall r. [Async r, Cancel r] Result LoadError (I64, I64, I64, I64, I64)\n",
-            "  wide _ = withScope $ \\\\scope -> do\\n    a <- spawn scope (\\\\() -> Ok (1: I64))\\n    b <- spawn scope (\\\\() -> Ok (2: I64))\\n    c <- spawn scope (\\\\() -> Ok (3: I64))\\n    d <- spawn scope (\\\\() -> Ok (4: I64))\\n    e <- spawn scope (\\\\() -> Ok (5: I64))\\n    joinAllOrCancel scope a b c d e\\n",
-            "  two-ok: Result LoadError (Bytes, Nat) -> Bool\n  two-ok result = case result of\n    Err _ -> False\n    Ok (buffer,number) -> bytes-len buffer == 1 && nat-cmp number 9223372036854775807 == 1\n",
-            "  one-ok: Result LoadError Nat -> Bool\n  one-ok result = case result of\n    Err _ -> False\n    Ok number -> nat-cmp number 9223372036854775807 == 1\n",
-            "  bad-ok: Result LoadError (Bytes, Nat) -> Bool\n  bad-ok result = case result of\n    Ok _ -> False\n    Err (LoadError code) -> code == 7\n",
-            "  wide-ok: Result LoadError (I64,I64,I64,I64,I64) -> Bool\n  wide-ok result = case result of\n    Err _ -> False\n    Ok (a,b,c,d,e) -> wrapping-add-i64 a (wrapping-add-i64 b (wrapping-add-i64 c (wrapping-add-i64 d e))) == 15\n",
-            "  #[diverges]\n  probe: [Async r, Cancel r] I64\n  probe =",
-            "    let a = two-ok (two ()) in\n    let b = one-ok (one ()) in\n    let c = bad-ok (bad ()) in\n    let d = wide-ok (wide ()) in\n    if a && b && c && d then 1 else 0\n",
-            "  foreign export ccall \"native_join_probe\" probe: [Async r, Cancel r, Diverge] I64\n",
-        );
+        let fast_source = common::cinch_corpus::source("runtime_producer", "actual_native_runtime_allocator_caller_and_fail_closed_authority");
         let checked = cinch::driver::check_sources_profile_with_source(fast_source, "NativeWords.cinch", &profile).unwrap()
             .with_runtime_artifact(artifact.clone()).unwrap();
         let (mut program, _) = cinch::specialize::optimize(checked.program(), &profile).unwrap();
@@ -368,25 +343,7 @@ fn actual_checked_allocator_and_retained_foreign_abi() {
         let (authority, _, output) = produce_native_runtime(&profile, "runtime-producer-final-proof");
         let artifact = SelectedRuntimeArtifact::from_authority_for_profile(&authority, &profile).unwrap();
         let abi = RuntimeAbi::from_selected_runtime(&profile, &artifact).unwrap();
-        let source = concat!(
-            "import data/machine\nimport engine/types\nimport prim/atomic\n",
-            "  roundtrip: U8 -> [IO, MVar] U32\n  roundtrip value =\n",
-            "    let base = engine-dma-alloc 4096 4096 in\n",
-            "    if eq-u64 base 0 then 1 else\n",
-            "      let address = wrapping-u64-to-i64 base in\n",
-            "      let written = raw-store-u8 address value in\n",
-            "      let saved = raw-load-u8 address in\n",
-            "      let freed = engine-dma-free base 4096 in\n",
-            "      if eq-u8 saved value then 1 else 0\n",
-            "  stale: U8 -> [IO, MVar] U32\n  stale value =\n",
-            "    let base = engine-dma-alloc 4096 4096 in\n",
-            "    if eq-u64 base 0 then 1 else\n",
-            "      let address = wrapping-u64-to-i64 base in\n",
-            "      let freed = engine-dma-free base 4096 in\n",
-            "      let written = raw-store-u8 address value in\n      1\n",
-            "  forged: I64 -> [MVar] U32\n  forged address =\n",
-            "    let written = raw-store-u8 address 7 in\n    1\n",
-        );
+        let source = common::cinch_corpus::source("runtime_producer", "actual_checked_allocator_and_retained_foreign_abi");
         let checked = cinch::driver::check_sources_profile_with_source(source, "Main.cinch", &profile).unwrap();
         assert!(RuntimeAbi::from_checked_source(&checked.context()).unwrap().physical_runtime().is_err());
         for (symbol, operation) in [("cinch_engine_dma_alloc", RuntimeForeignOperation::DmaAlloc),

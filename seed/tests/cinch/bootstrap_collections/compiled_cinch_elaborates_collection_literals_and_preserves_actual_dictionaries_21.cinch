@@ -1,0 +1,2 @@
+bad: List Nat
+  bad = [1, True]

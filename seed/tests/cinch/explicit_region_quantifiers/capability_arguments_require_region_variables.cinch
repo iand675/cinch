@@ -1,0 +1,3 @@
+  -- | Mathematical naturals are not runtime capability identities.
+  bad: (io: Io Nat) => Unit -> Unit
+  bad unit = unit

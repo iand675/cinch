@@ -1,0 +1,2 @@
+  bad: Int
+  bad = let f = Proof.todo in 0

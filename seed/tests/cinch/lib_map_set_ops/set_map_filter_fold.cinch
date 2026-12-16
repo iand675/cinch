@@ -1,0 +1,29 @@
+
+  import data/set
+{{_n_EQ_LIST_NAT}}
+  sample: Set Nat
+  sample = set-from-list (Cons 3 (Cons 1 (Cons 2 Nil)))
+
+  digits: Set Nat
+  digits = set-from-list (Cons 1 (Cons 2 (Cons 3 (Cons 4 Nil))))
+
+  check1: Int
+  check1 = if eq-list-nat (set-to-list (set-map (\x -> x + 10) sample)) (Cons 11 (Cons 12 (Cons 13 Nil))) then 0 else 1
+
+  check2: Int
+  check2 = if eq-list-nat (set-to-list (set-map (\x -> x % 2) digits)) (Cons 0 (Cons 1 Nil)) then 0 else 2
+
+  check3: Int
+  check3 = if eq-list-nat (set-to-list (set-filter (\x -> x > 1) sample)) (Cons 2 (Cons 3 Nil)) then 0 else 4
+
+  check4: Int
+  check4 = if set-is-empty (set-filter (\x -> False) sample) && eq-list-nat (set-to-list (set-filter (\x -> True) sample)) (Cons 1 (Cons 2 (Cons 3 Nil))) then 0 else 8
+
+  check5: Int
+  check5 = if eq-list-nat (set-fold (\x acc -> Cons x acc) (Nil: List Nat) sample) (set-to-list sample) then 0 else 16
+
+  check6: Int
+  check6 = if set-fold (\x acc -> x + acc) 0 (set-empty: Set Nat) == 0 && set-fold (\x acc -> x + acc) 0 sample == 6 then 0 else 32
+
+  main: Int
+  main = check1 + check2 + check3 + check4 + check5 + check6

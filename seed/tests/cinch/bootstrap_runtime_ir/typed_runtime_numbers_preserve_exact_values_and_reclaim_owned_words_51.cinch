@@ -1,0 +1,2 @@
+  main: Int
+  main = case decide (1 > 0) of Yes h -> let f = ((\evidence -> 21): (evidence: 1 > 0) -> Int) in f h + f h; No _ -> 1

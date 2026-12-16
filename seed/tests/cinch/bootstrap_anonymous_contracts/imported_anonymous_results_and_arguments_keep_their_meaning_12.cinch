@@ -1,0 +1,2 @@
+probe: Nat
+  probe = argument-only 0

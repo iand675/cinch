@@ -1,0 +1,2 @@
+bad: Int -> Int
+  bad n = case decide (NonZero n) of Yes w -> w; No other -> 0

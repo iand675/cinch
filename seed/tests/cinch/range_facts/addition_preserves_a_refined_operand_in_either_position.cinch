@@ -1,0 +1,4 @@
+digit: Nat -> InRange 0 74 Nat
+digit n = {{_n_expression}}
+main: Int
+main = if digit 19 == 74 then 0 else 1

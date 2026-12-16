@@ -1,0 +1,2 @@
+bad: { r: Nat | r < 3 }
+  bad = bound 3

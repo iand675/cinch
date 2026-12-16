@@ -1,0 +1,3 @@
+import prim/sys/io/darwin
+main: Int
+main = 0

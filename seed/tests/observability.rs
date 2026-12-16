@@ -372,12 +372,12 @@ fn unhandled_operations_are_refused_at_the_boundary() {
     expect_err(
         "unhidden-effect",
         common::cinch_corpus::source("observability", "unhandled_operations_are_refused_at_the_boundary_2"),
-        "effect rows do not match",
+        common::cinch_corpus::source("observability", "unhandled_operations_are_refused_at_the_boundary_4"),
     );
     expect_err(
         "unhandled-at-entry",
         common::cinch_corpus::source("observability", "unhandled_operations_are_refused_at_the_boundary_3"),
-        "effect rows do not match",
+        common::cinch_corpus::source("observability", "unhandled_operations_are_refused_at_the_boundary_5"),
     );
     // With the handlers the very same operations run: the collecting
     // tests above are that half of the story.

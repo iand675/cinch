@@ -1,0 +1,2 @@
+pass: forall r. ( [IO r] Unit) -> [IO r] Unit
+  pass f = f

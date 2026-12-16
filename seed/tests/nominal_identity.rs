@@ -55,9 +55,9 @@ fn same_named_records_keep_their_field_types_and_representations() {
 #[test]
 fn imported_interfaces_record_the_actual_type_owner() {
     let dir = common::project("nominal_owner", &[
-        ("A.cinch", "data Token\n  | AToken: Token\nmake: Token\nmake = AToken\n"),
-        ("B.cinch", "data Token\n  | BToken: Token\n"),
-        ("Main.cinch", "import A (make)\nimport B\nmain: Int\nmain = 0\n"),
+        ("A.cinch", common::cinch_corpus::source("nominal_identity", "imported_interfaces_record_the_actual_type_owner")),
+        ("B.cinch", common::cinch_corpus::source("nominal_identity", "imported_interfaces_record_the_actual_type_owner_2")),
+        ("Main.cinch", common::cinch_corpus::source("nominal_identity", "imported_interfaces_record_the_actual_type_owner_3")),
     ]);
     common::check(&dir, "Main.cinch").unwrap();
     let iface = common::project_interface(&dir, "Main.cinch", "A");
@@ -68,7 +68,7 @@ fn imported_interfaces_record_the_actual_type_owner() {
         .find(|v| v.name == "make")
         .unwrap();
     assert!(make.scheme.contains("A.Token"), "{}", make.scheme);
-    std::fs::write(dir.join("Main.cinch"), "import A (make)\nimport B\nwrong: b/Token\nwrong = make\nmain: Int\nmain = 0\n").unwrap();
+    std::fs::write(dir.join("Main.cinch"), common::cinch_corpus::source("nominal_identity", "imported_interfaces_record_the_actual_type_owner_4")).unwrap();
     let error = common::check(&dir, "Main.cinch").unwrap_err();
     assert!(
         error.contains("A.Token") && error.contains("B.Token"),
@@ -83,7 +83,7 @@ fn familiar_module_names_cannot_grant_new_types_intrinsic_identity() {
     let applicative = common::cinch_corpus::fill(&common::cinch_corpus::source("nominal_identity", "familiar_module_names_cannot_grant_new_types_intrinsic_identity_2"), &[("_p0", &(include_str!("../prelude/category/applicative.cinch")).to_string())]);
     let dir = common::project("base_module_nominals", &[
         ("Functor.cinch", &functor), ("Applicative.cinch", &applicative),
-        ("Main.cinch", "import category/functor (keepToken)\nimport category/applicative (makeToken)\nmain: Int\nmain = keepToken makeToken\n"),
+        ("Main.cinch", common::cinch_corpus::source("nominal_identity", "familiar_module_names_cannot_grant_new_types_intrinsic_identity_3")),
     ]);
     let error = common::check(&dir, "Main.cinch").unwrap_err();
     assert!(

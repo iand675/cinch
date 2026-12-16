@@ -1,0 +1,4 @@
+forget: forall (n: Nat). At n -> Nat
+  forget Mark = 7
+  use: (Nat -> Nat) -> Nat -> Nat
+  use compute n = forget (make (compute n))

@@ -1,0 +1,3 @@
+main: Int
+main = case ''T of
+  _ -> 0

@@ -1,0 +1,4 @@
+  constant: forall a b. a -> b -> a
+  constant x = \y -> x
+  main: Int
+  main = if constant True (18446744073709551616: Int) && constant 18446744073709551616 True == 18446744073709551616 then 219 else 1

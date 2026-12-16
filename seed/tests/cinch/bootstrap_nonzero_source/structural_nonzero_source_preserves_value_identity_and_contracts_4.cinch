@@ -1,0 +1,3 @@
+type NonZero a = { n: a | NonZero n }
+  one: NonZero Int
+  one = -1

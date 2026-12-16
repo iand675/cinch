@@ -1,0 +1,2 @@
+bad: Wrap Nat -> Nat
+  bad x = 0

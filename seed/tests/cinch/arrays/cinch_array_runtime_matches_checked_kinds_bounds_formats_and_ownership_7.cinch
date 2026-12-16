@@ -1,0 +1,2 @@
+  main: Int
+  main = case arrayslice (arrayreplicate 2 (7: Int)) 1 2 of None -> 42; Some xs -> 1

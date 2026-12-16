@@ -1,0 +1,4 @@
+-- comment
+data Color where
+  Red :: Color
+  Blue :: Color

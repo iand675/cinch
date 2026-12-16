@@ -1,0 +1,3 @@
+data Higher (f: Type -> Type)
+  data Bad (r: Region)
+    | BadValue: Higher r -> Bad r

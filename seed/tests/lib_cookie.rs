@@ -109,7 +109,7 @@ fn cookies_and_jar_match_reference() {
         ("text/url/resolve.cinch", include_str!("../prelude/text/url/resolve.cinch")),
         ("text/url/scan.cinch", include_str!("../prelude/text/url/scan.cinch")),
         ("text/url/userinfo.cinch", include_str!("../prelude/text/url/userinfo.cinch")),
-        ("Main.cinch", &format!("{HELPERS}\n  -- | Every row.\n  main: Int\n  main = first [{}] 0\n", rows.join(",\n    "), HELPERS = helpers_src())),
+        ("Main.cinch", &common::cinch_corpus::fill(&common::cinch_corpus::source("lib_cookie", "cookies_and_jar_match_reference"), &[("_n_HELPERS", &(helpers_src()).to_string()), ("_p0", &(rows.join(",\n    ")).to_string())])),
     ]);
     assert_eq!(common::run(&dir, "Main.cinch"), 200, "the exit status is the first failing row; 200 means all passed");
     common::cleanup(&dir);

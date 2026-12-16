@@ -1,0 +1,4 @@
+
+  -- | Observe one complete exact-byte owner group.
+  group{{_n_index}}: Unit -> Bool
+  group{{_n_index}} unit = {{_n_check}}

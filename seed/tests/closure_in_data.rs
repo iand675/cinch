@@ -680,27 +680,27 @@ fn opt_phase12b_specialize_annotation_kcfa() {
     // 3. Negative compile-fail checks for invalid `#[specialize]` syntax/bounds/placement.
     assert_specialize_compile_fails(
         "cid-p12b-bad-zero",
-        "#[specialize(0)]\nf: I64 -> I64\nf x = x\nmain: Int\nmain = 0\n",
+        common::cinch_corpus::source("closure_in_data", "opt_phase12b_specialize_annotation_kcfa_3"),
     );
     assert_specialize_compile_fails(
         "cid-p12b-bad-five",
-        "#[specialize(5)]\nf: I64 -> I64\nf x = x\nmain: Int\nmain = 0\n",
+        common::cinch_corpus::source("closure_in_data", "opt_phase12b_specialize_annotation_kcfa_4"),
     );
     assert_specialize_compile_fails(
         "cid-p12b-bad-str",
-        "#[specialize(foo)]\nf: I64 -> I64\nf x = x\nmain: Int\nmain = 0\n",
+        common::cinch_corpus::source("closure_in_data", "opt_phase12b_specialize_annotation_kcfa_5"),
     );
     assert_specialize_compile_fails(
         "cid-p12b-bad-empty",
-        "#[specialize()]\nf: I64 -> I64\nf x = x\nmain: Int\nmain = 0\n",
+        common::cinch_corpus::source("closure_in_data", "opt_phase12b_specialize_annotation_kcfa_6"),
     );
     assert_specialize_compile_fails(
         "cid-p12b-bad-dup",
-        "#[specialize]\n#[specialize(2)]\nf: I64 -> I64\nf x = x\nmain: Int\nmain = 0\n",
+        common::cinch_corpus::source("closure_in_data", "opt_phase12b_specialize_annotation_kcfa_7"),
     );
     assert_specialize_compile_fails(
         "cid-p12b-bad-data",
-        "#[specialize]\ndata Box\n  | Box: I64 -> Box\nmain: Int\nmain = 0\n",
+        common::cinch_corpus::source("closure_in_data", "opt_phase12b_specialize_annotation_kcfa_8"),
     );
 }
 

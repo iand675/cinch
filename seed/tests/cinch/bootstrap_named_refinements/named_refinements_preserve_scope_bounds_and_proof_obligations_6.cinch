@@ -1,0 +1,5 @@
+type Positive = { x: Int | x > 0 }
+  identity: forall a. a -> a
+  identity value = value
+  copy: Positive -> Int
+  copy value = identity value

@@ -1,0 +1,6 @@
+data Box = {
+    count: Int,
+    label: String,
+  make: Box,
+  make = Box { label = "owned label", count = 42 },
+}

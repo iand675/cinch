@@ -1,0 +1,8 @@
+effect Signal
+    signal: [Signal] Int
+  effect Other
+    outside: [Other] Int
+  run: [Other] Int
+  run = handle signal with (handler Signal
+    return x -> x
+    signal resume k -> let n = outside in k n)

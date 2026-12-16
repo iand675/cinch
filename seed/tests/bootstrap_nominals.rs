@@ -12,10 +12,10 @@ fn quote(text: &str) -> String {
 #[test]
 fn imported_nominals_are_checked_with_defining_identities_in_cinch() {
     let source = common::project("nominal_source", &[
-        ("A.cinch", "export Token, Mk, keep, secret-api, Box, Boxed, Partial, Open, Witness, OtherWitness, witnessed, context-api\ndata Token\n  | Mk: Token\ndata HiddenToken\n  | Hide: Int -> HiddenToken\ndata Box a\n  | Boxed: a -> Box a\ndata Partial\n  | Open: Partial\n  | Closed: Partial\nsignature Witness a\n  first-method: a -> a\n  witnessed: a -> Bool\nsignature OtherWitness a\n  other-witnessed: a -> Bool\ncontext-api: forall a. (witness: Witness a) => a -> a\ncontext-api x = x\nkeep: Token -> Token\nkeep x = x\nsecret-api: HiddenToken -> HiddenToken\nsecret-api x = x\n"),
-        ("B.cinch", "data Token\n  | Mk: Token\ndata String\n  | UserText: String\nkeep-text: String -> String\nkeep-text x = x\n"),
-        ("Facade.cinch", "import A (Token as Label, Mk as Make, keep as use, secret-api as opaque-use, Box as Container, Boxed as Pack, Partial as Visible, Open)\nexport Label, Make, use, opaque-use, Container, Pack, Visible, Open\n"),
-        ("Main.cinch", "import Facade\nimport B as Other\nmain: Int\nmain = 0\n"),
+        ("A.cinch", common::cinch_corpus::source("bootstrap_nominals", "imported_nominals_are_checked_with_defining_identities_in_cinch")),
+        ("B.cinch", common::cinch_corpus::source("bootstrap_nominals", "imported_nominals_are_checked_with_defining_identities_in_cinch_2")),
+        ("Facade.cinch", common::cinch_corpus::source("bootstrap_nominals", "imported_nominals_are_checked_with_defining_identities_in_cinch_4")),
+        ("Main.cinch", common::cinch_corpus::source("bootstrap_nominals", "imported_nominals_are_checked_with_defining_identities_in_cinch_3")),
     ]);
     common::check_library_fixture_native(&source, "Main.cinch").expect("emit nominal contracts");
     let dir = common::project("nominal_consumer", &[

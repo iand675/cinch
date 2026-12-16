@@ -1,0 +1,4 @@
+import A (make)
+import B
+main: Int
+main = 0

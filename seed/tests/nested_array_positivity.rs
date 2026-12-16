@@ -214,9 +214,7 @@ fn positivity_diagnostic_points_to_the_constructor_field_type() {
         ("BadUsage :: Int %1 -> (Tree -> Unit) -> Tree", bad_field, 2),
         ("BadNested :: Int -> Array (Tree -> Unit) -> Tree", "Array", 2),
     ] {
-        let source = format!(
-            "data Tree\n  | Tip: Tree\n  {constructor}\nmain: Int\nmain = 0\n"
-        );
+        let source = common::cinch_corpus::fill(&common::cinch_corpus::source("nested_array_positivity", "positivity_diagnostic_points_to_the_constructor_field_type"), &[("_n_constructor", &(constructor).to_string())]);
         let name = constructor.split_once(" :: ").unwrap().0;
         // A parenthesized type can start at its opening parenthesis or at
         // the first token inside it. Both locations select the same field.

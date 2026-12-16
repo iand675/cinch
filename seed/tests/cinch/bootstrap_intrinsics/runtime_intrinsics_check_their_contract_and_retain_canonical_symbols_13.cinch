@@ -1,0 +1,1 @@
+foreign import ccall "cinch.runtime.textF64FromDecimal" native :: Bytes -> Bytes

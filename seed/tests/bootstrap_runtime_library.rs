@@ -23,12 +23,12 @@ fn checked_library_roots_emit_linkable_owned_and_specialized_workers() {
     let source = common::cinch_corpus::source("bootstrap_runtime_library", "checked_library_roots_emit_linkable_owned_and_specialized_workers");
     let cases = [
         (source, r#"[["answer",[]],["identity",[0]],["identity",[1]],["identity",[2]],["wrap",[]],["unwrap",[]],["partial",[]],["apply",[]],["answer",[]]]"#, 0, ""),
-        ("other: Int\nother = 42\n", r#"[["other",[]]]"#, 0, ""),
+        (common::cinch_corpus::source("bootstrap_runtime_library", "checked_library_roots_emit_linkable_owned_and_specialized_workers_2"), r#"[["other",[]]]"#, 0, ""),
         (source, r#"[["missing",[]]]"#, 5, "demanded runtime definition is absent"),
         (source, r#"[["identity",[]]]"#, 5, "first-order runtime representation specialization"),
         (source, r#"[["identity",[3]]]"#, 5, "first-order runtime representation specialization"),
         (source, r#"[["answer",[0]]]"#, 5, "first-order runtime representation specialization"),
-        ("wrong: Int\nwrong = True\n", r#"[["wrong",[]]]"#, 4, ""),
+        (common::cinch_corpus::source("bootstrap_runtime_library", "checked_library_roots_emit_linkable_owned_and_specialized_workers_3"), r#"[["wrong",[]]]"#, 4, ""),
     ];
     for (index, (source, roots, _, _)) in cases.iter().enumerate() {
         std::fs::write(dir.join(format!("input-{index}.source")), source).unwrap();

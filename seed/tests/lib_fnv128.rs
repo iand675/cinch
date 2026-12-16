@@ -17,7 +17,7 @@ fn run(checks: Vec<String>) {
         std::fs::write(directory.path().join(format!("{name}.cinch")), source).unwrap();
     }
     let mut source = helpers_src().to_string();
-    source.push_str("\n  -- | Evaluate all runtime fixtures, returning the first failing position.\n  checks: List Bool\n  checks = [\n");
+    source.push_str(common::cinch_corpus::source("lib_fnv128", "run"));
     source.push_str(
         &checks
             .iter()
@@ -25,7 +25,7 @@ fn run(checks: Vec<String>) {
             .collect::<Vec<_>>()
             .join(",\n"),
     );
-    source.push_str("\n    ]\n  -- | Exit successfully only when every independent check agrees.\n  main: Int\n  main = inspect checks 0\n");
+    source.push_str(common::cinch_corpus::source("lib_fnv128", "run_2"));
     std::fs::write(directory.path().join("Main.cinch"), source).unwrap();
     let exe = directory.path().join("consumer");
     let profile = cinch::core::TargetProfile {
@@ -150,7 +150,7 @@ fn fnv128_kernels_compile_for_32_bit_arm_and_big_endian_targets() {
             profile.endian = endian.into();
             profile
         });
-        let source = format!("{}\n{}\n  import text/fnv\n  main: Int\n  main = case fnv128a (bytes-new 17) of (high, low) -> if eq-u64 high low then 1 else 0\n", include_str!("../prelude/data/bytes/word.cinch"), include_str!("../prelude/text/fnv.cinch"));
+        let source = common::cinch_corpus::fill(&common::cinch_corpus::source("lib_fnv128", "fnv128_kernels_compile_for_32_bit_arm_and_big_endian_targets"), &[("_p0", &(include_str!("../prelude/data/bytes/word.cinch")).to_string()), ("_p1", &(include_str!("../prelude/text/fnv.cinch")).to_string())]);
         let (profile, program) = std::thread::Builder::new()
             .stack_size(64 * 1024 * 1024)
             .spawn(move || {

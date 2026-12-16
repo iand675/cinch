@@ -1,0 +1,6 @@
+pred: (n > 0) => (n: Nat) -> Nat
+  pred actual = actual - 1
+  identity: forall a. a -> a
+  identity x = x
+  bad: Nat
+  bad = let f = identity pred in f 0

@@ -35,10 +35,7 @@ fn cinch_err_opt(err: &str) -> &'static str {
 }
 
 fn run_strconv_rows(tag: &str, rows: &[String]) {
-    let main_src = format!(
-        "{HELPERS}\n-- | Evaluate every vector row and return 200 on full pass or the failing row index.\nmain: Int\nmain = first [\n    {}\n  ] 0\n",
-        rows.join(",\n    ")
-    , HELPERS = helpers_src());
+    let main_src = common::cinch_corpus::fill(&common::cinch_corpus::source("lib_strconv", "run_strconv_rows"), &[("_n_HELPERS", &(helpers_src()).to_string()), ("_p0", &(rows.join(",\n    ")).to_string())]);
     let dir = common::project(
         tag,
         &[

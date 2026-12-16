@@ -1,0 +1,4 @@
+bytes-len: Nat -> Nat
+bytes-len n = n
+reflected: (bytes-len n > 0) => (n: Nat) -> Nat
+reflected n = n

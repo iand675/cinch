@@ -48,7 +48,7 @@ fn stage_body_macro_calls_share_nullary_and_unary_empty_argument_rules() {
         .replace("macro maker = [|", "macro maker ignored = [|"));
     // A stage-body macro call returns Code; it does not execute that code or
     // erase its phase boundary to obtain a function returning Declarations.
-    refuses(common::cinch_corpus::source("syntax_declaration_groups", "stage_body_macro_calls_share_nullary_and_unary_empty_argument_rules_2"), "type mismatch");
+    refuses(common::cinch_corpus::source("syntax_declaration_groups", "stage_body_macro_calls_share_nullary_and_unary_empty_argument_rules_2"), common::cinch_corpus::source("syntax_declaration_groups", "stage_body_macro_calls_share_nullary_and_unary_empty_argument_rules_3"));
 }
 
 #[test]
@@ -78,7 +78,7 @@ fn native_group_operator_references_and_exported_fixity_follow_the_owned_member(
 #[test]
 fn native_group_renaming_keeps_ordinary_checks_and_phase_barriers() {
     let source = common::cinch_corpus::source("syntax_declaration_groups", "native_group_renaming_keeps_ordinary_checks_and_phase_barriers");
-    refuses(source, "type mismatch");
+    refuses(source, common::cinch_corpus::source("syntax_declaration_groups", "native_group_renaming_keeps_ordinary_checks_and_phase_barriers_5"));
     refuses(&source.replace("Envelope))", "Int))"), "builtin type name");
     refuses(&source.replace("Envelope))", "envelope))"), "constructor identifier");
     refuses(common::cinch_corpus::source("syntax_declaration_groups", "native_group_renaming_keeps_ordinary_checks_and_phase_barriers_2"), "identifier kind");

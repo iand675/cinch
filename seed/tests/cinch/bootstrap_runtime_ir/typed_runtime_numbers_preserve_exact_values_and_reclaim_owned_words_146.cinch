@@ -1,0 +1,17 @@
+  data Box
+    | Box: Int -> Box
+  signature LocalPoly a
+    capture: forall b. a -> b -> Unit -> b
+  named instance PolyInt: LocalPoly Int
+    capture anchor x = \unit -> x
+  getPoly: LocalPoly Int
+  getPoly = PolyInt
+  probe: (chosen: LocalPoly Int) => Unit -> Int
+  probe unit =
+    let raw = capture (0: Int) True in
+    let tagged = capture (0: Int) 18446744073709551616 in
+    let object = capture (0: Int) (Box 18446744073709551616) in
+    case (raw (), raw (), tagged (), tagged (), object (), object ()) of
+      (a, b, x, y, Box n, Box m) -> if a && b && x == y && n == m then 217 else 1
+  main: Int
+  main = with (chosen = getPoly) in probe ()

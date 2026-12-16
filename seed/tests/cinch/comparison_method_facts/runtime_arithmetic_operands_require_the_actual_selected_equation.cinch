@@ -1,0 +1,4 @@
+keep: (n: Nat) -> { out: Nat | out == n }
+keep n = if n + 1 == n then 0 else n
+main: Int
+main = if unrefine (keep 100) == 100 then 0 else 42

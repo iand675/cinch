@@ -1,0 +1,4 @@
+{{_n_MACHO_HELPERS}}
+  -- | Execute all Mach-O conformance checks.
+  main: Int
+  main = first [{{_p0}}] 0

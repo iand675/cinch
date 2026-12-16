@@ -1,0 +1,8 @@
+-- | Observe a strict handle without importing any cell operation.
+  observe: forall a. a -> Nat
+  observe value = 1
+  -- | The exact nominal header must suffice for both shared and one-shot task captures.
+  work: forall (r: Region). Cell {{_n_payload}} {{_n_usage}}{Async r, Cancel r, Diverge} Result LoadError Nat
+  work cell = withScope $ \scope -> do
+    task <- spawn scope (\() -> Ok (observe cell))
+    joinAllOrCancel scope task

@@ -1,0 +1,6 @@
+#[specialize]
+#[specialize(2)]
+f: I64 -> I64
+f x = x
+main: Int
+main = 0

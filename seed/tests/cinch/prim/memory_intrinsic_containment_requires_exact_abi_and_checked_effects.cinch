@@ -1,0 +1,8 @@
+prim memory: I64 -> U8 -> U64 ->{{_n_row}} I64
+  {{_n_trust}}llvm {
+    %p = inttoptr i64 %0 to ptr
+    {{_n_body}}
+    ret i64 1
+  }
+main: Int
+main = 0

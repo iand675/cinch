@@ -1,0 +1,2 @@
+probe: { r: Nat | r <= 4 }
+  probe = under 4

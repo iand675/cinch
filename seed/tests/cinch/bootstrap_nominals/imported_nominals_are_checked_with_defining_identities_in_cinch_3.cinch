@@ -1,0 +1,4 @@
+import Facade
+import B as Other
+main: Int
+main = 0

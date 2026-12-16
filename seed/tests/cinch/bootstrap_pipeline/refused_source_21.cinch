@@ -1,0 +1,4 @@
+pred: Nat -> Nat
+pred n = if n > 0 then n - 1 else 0
+main: Int
+main = 0

@@ -1,0 +1,6 @@
+import data/chacha8
+-- | Reach the kernels.
+main: Int
+main = case chacha8-new (bytes-new 32) of
+  Ok g -> (case chacha8-read g 300 of (b, h) -> (if bytes-len b == 300 then 0 else 2))
+  Err e -> 1

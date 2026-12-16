@@ -1,0 +1,4 @@
+pred: (n > 0) => (n: Nat) -> Nat
+  pred actual = actual - 1
+  safe: Nat -> Nat
+  safe value = if value > 0 then pred value else 0

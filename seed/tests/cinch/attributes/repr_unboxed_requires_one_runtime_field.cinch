@@ -1,0 +1,4 @@
+#[repr(unboxed)]
+data T
+  | A: Int -> T
+  | B: T

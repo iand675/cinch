@@ -1,0 +1,9 @@
+  data Colour
+    | Red: Colour
+    | Green: Colour
+    | Blue: Colour
+  main: Int
+  main = case Blue of
+    Red -> 1
+    Green -> 2
+    Blue -> 89

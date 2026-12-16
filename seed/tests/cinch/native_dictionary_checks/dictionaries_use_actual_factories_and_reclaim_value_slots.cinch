@@ -1,0 +1,10 @@
+signature Choose a
+  choose: a -> Int
+named instance First: Choose Int
+  choose x = x + 1
+named instance Second: Choose Int
+  choose x = x + 2
+run: (chosen: Choose Int) => Int -> Int
+run x = choose x
+main: Int
+main = if (with (d = First) in run 18446744073709551616) == 18446744073709551617 && (with (d = Second) in run 18446744073709551616) == 18446744073709551618 then 101 else 1

@@ -1,0 +1,6 @@
+{{_n_HELPERS}}
+-- | Evaluate every vector row and return 200 on full pass or the failing row index.
+main: Int
+main = first [
+    {{_p0}}
+  ] 0

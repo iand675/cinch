@@ -1,0 +1,2 @@
+bad: forall (p: Prop). Dec p -> Int
+  bad value = case value of Yes True -> 1; No _ -> 0

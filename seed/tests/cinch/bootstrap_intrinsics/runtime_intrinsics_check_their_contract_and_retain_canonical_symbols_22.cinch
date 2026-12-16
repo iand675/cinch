@@ -1,0 +1,1 @@
+foreign import ccall \"cinch.runtime.textSha256\" native :: Bytes -> Bytes\n  foreign import ccall \"cinch.runtime.textMd5\" native :: Bytes -> Bytes

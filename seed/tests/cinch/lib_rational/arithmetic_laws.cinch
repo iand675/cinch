@@ -1,0 +1,68 @@
+
+  import data/rational
+  import data/int
+{{_n_SAMPLES}}
+{{_n_PAIRS}}
+  add-assoc: Rational -> Rational -> Rational -> Bool
+  add-assoc x y z = add (add x y) z == add x (add y z)
+
+  add-comm: Rational -> Rational -> Bool
+  add-comm x y = add x y == add y x
+
+  mul-assoc: Rational -> Rational -> Rational -> Bool
+  mul-assoc x y z = mul (mul x y) z == mul x (mul y z)
+
+  mul-comm: Rational -> Rational -> Bool
+  mul-comm x y = mul x y == mul y x
+
+  nonzero: Rational -> Bool
+  nonzero r = ne-i64 (int-cmp (numerator r) 0) 0
+
+  inv-one: Rational -> Int
+  inv-one r = case div (from-int 1) r of
+    Err _ -> 1
+    Ok inv -> if mul r inv == from-int 1 then 0 else 1
+
+  inv-law: List Rational -> Int
+  inv-law xs = case xs of
+    Nil -> 0
+    Cons r rest ->
+      if nonzero r && inv-one r == 0 then inv-law rest
+      else if nonzero r then 1
+      else inv-law rest
+
+  add-zero: Rational -> Bool
+  add-zero r = add r (from-int 0) == r
+
+  mul-one: Rational -> Bool
+  mul-one r = mul r (from-int 1) == r
+
+  sub-law: Rational -> Rational -> Bool
+  sub-law x y = sub x y == add x (mul (from-int (-1)) y)
+
+  check1: Int
+  check1 = scale 1 (all-triples add-assoc samples samples samples)
+
+  check2: Int
+  check2 = scale 2 (all-pairs add-comm samples samples)
+
+  check3: Int
+  check3 = scale 4 (all-triples mul-assoc samples samples samples)
+
+  check4: Int
+  check4 = scale 8 (all-pairs mul-comm samples samples)
+
+  check5: Int
+  check5 = scale 16 (inv-law samples)
+
+  check6: Int
+  check6 = scale 32 (all-samples add-zero samples)
+
+  check7: Int
+  check7 = scale 64 (all-samples mul-one samples)
+
+  check8: Int
+  check8 = scale 128 (all-pairs sub-law samples samples)
+
+  main: Int
+  main = check1 + check2 + check3 + check4 + check5 + check6 + check7 + check8

@@ -1,0 +1,4 @@
+fake: Nat -> Nat
+  fake n = n
+  bad: (n: Nat) -> (m: Nat) -> { out: Nat | out == fake n }
+  bad n m = fake m

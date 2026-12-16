@@ -1,0 +1,7 @@
+import base
+import top
+import data/list (map)
+main: Int
+main =
+  let xs = Cons 1 (Cons 2 (Cons 3 Nil)) in
+  if answer xs == 26 && count (map (\x -> x + 1) xs) 0 == 9 then 0 else 1

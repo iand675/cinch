@@ -100,9 +100,7 @@ fn expect_checks(name: &str, main_src: &str) {
 /// A misuse probe: the module under test's imports, one declaration and
 /// a pure `main`, so the only interesting thing is the declaration.
 fn probe(decl: &str) -> String {
-    format!(
-        "\n  import data/bytes\n  import data/nat\n  import data/result\n  import effect/pty\n\n{decl}\n  main: Int\n  main = 0\n"
-    )
+    common::cinch_corpus::fill(&common::cinch_corpus::source("lib_pty", "probe"), &[("_n_decl", &(decl).to_string())])
 }
 
 /// The pseudo-terminal round trip, exit status, and named errors.

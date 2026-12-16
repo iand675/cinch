@@ -1,0 +1,7 @@
+data At (n: Nat)
+  | At: At n
+same: At (100 + 1) -> At 101
+same x = x
+main: Int
+main = case same At of
+  At -> 0

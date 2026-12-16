@@ -282,7 +282,7 @@ fn io_inside_a_transaction_is_refused() {
     expect_refused(
         "io",
         common::cinch_corpus::source("stm", "io_inside_a_transaction_is_refused"),
-        "effect rows do not match",
+        common::cinch_corpus::source("stm", "io_inside_a_transaction_is_refused_2"),
     );
 }
 

@@ -1,0 +1,4 @@
+identity: forall a. a -> a
+identity x = (x: a)
+main: Int
+main = identity 42

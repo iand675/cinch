@@ -1,0 +1,2 @@
+read: Unit -> Int
+  read unit = (\() -> 7) unit

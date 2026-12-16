@@ -1,0 +1,6 @@
+module Main
+  import data/machine
+  #[repr(C, value)]
+  data ActualPair = ActualPair { first: U32, second: U8 }
+  keep: ActualPair -> ActualPair
+  keep p = p

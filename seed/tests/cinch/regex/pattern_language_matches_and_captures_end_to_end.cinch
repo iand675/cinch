@@ -1,0 +1,8 @@
+  import text/regex
+  import data/string
+  import data/nat
+  import data/option
+
+{{_n_LANGUAGE_HELPERS}}{{_n_LANGUAGE_DEFS}}
+  main: Int
+  main = {{_p0}}

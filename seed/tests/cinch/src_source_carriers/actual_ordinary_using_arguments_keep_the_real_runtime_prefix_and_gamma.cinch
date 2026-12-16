@@ -1,0 +1,5 @@
+module Main
+  keep: forall r a. Runtime r => a -> [IO r] a
+  keep value = value
+  run: forall r. Runtime r => Nat -> [IO r] Nat
+  run n = keep n

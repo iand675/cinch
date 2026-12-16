@@ -1,0 +1,6 @@
+  forward: (n: Int) -> Dec (NonZero n)
+  forward n = case decide (NonZero n) of Yes h -> Yes h; No h -> No h
+  choose: (n: Int) -> Int
+  choose n = case forward n of Yes _ -> 42; No _ -> 1
+  main: Int
+  main = choose 7

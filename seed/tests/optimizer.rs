@@ -201,7 +201,7 @@ fn blocked_fusion_names_the_blocker() {
             s.kind == "rewrite:mapMap"
                 && s.stop
                     .as_deref()
-                    .map(|r| r.contains("effect barrier"))
+                    .map(|r| r.contains(common::cinch_corpus::source("optimizer", "blocked_fusion_names_the_blocker_3")))
                     .unwrap_or(false)
         }),
         "the effect barrier must be reported: {:?}",

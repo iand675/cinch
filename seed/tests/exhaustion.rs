@@ -50,9 +50,7 @@ fn deep_src() -> &'static str {
 }
 
 fn deep_main(depth: &str) -> String {
-    format!(
-        "{DEEP}\n  main: Int\n  main = if deep {depth} == {depth} then 0 else 1\n"
-    , DEEP = deep_src())
+    common::cinch_corpus::fill(&common::cinch_corpus::source("exhaustion", "deep_main"), &[("_n_DEEP", &(deep_src()).to_string()), ("_n_depth", &(depth).to_string())])
 }
 
 #[test]

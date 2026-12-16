@@ -1,0 +1,3 @@
+import Facade as B
+  one: B/Pos
+  one = 1

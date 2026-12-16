@@ -1,0 +1,6 @@
+
+  -- | Observe independent scalar group {{_n_i}}.
+  group{{_n_i}}: Unit -> Bool
+  group{{_n_i}} unit = all [
+{{_p0}}
+    ]

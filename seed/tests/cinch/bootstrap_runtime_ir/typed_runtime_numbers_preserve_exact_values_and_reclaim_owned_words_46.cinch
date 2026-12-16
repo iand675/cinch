@@ -1,0 +1,7 @@
+  type Positive = { n: Int | n > 0 }
+  value: Positive
+  value = 18446744073709551616
+  project: Positive -> Int
+  project n = unrefine n
+  main: Int
+  main = if project value == 18446744073709551616 then 42 else 1

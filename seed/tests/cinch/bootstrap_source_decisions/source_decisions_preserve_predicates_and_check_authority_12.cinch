@@ -1,0 +1,2 @@
+choose: (n: Int) -> Dec (NonZero n)
+  choose n = let alias = n in decide (NonZero alias)

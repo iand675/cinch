@@ -1,0 +1,4 @@
+stage count: Int
+stage count = 42
+main: Int
+main = count

@@ -1,0 +1,4 @@
+export NonEmpty, as-list
+type NonEmpty a = { xs: List a | NotNull xs }
+as-list: forall a. NonEmpty a -> List a
+as-list xs = unrefine xs

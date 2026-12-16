@@ -1,0 +1,4 @@
+foreign import ccall "cinch.runtime.bytesLen" extent: Bytes -> Nat
+{{_n_body}}
+main: Int
+main = 0

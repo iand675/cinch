@@ -1,0 +1,11 @@
+module Main
+  -- | Store two natural values.
+  data Pair
+    -- | Construct the two-field value.
+    | Pair: Nat -> Nat -> Pair
+  -- | Exercise a declared two-argument unit.
+  pack: Nat -> Nat -> Pair
+  pack first second = Pair first second
+  -- | Supply the executable entry.
+  main: Int
+  main = 0

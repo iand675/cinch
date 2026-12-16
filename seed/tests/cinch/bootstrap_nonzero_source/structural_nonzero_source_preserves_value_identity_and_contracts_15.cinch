@@ -1,0 +1,3 @@
+type NonZero a = { n: a | NonZero n }
+  weaken: NonZero Nat -> { r: Nat | r > 0 }
+  weaken n = unrefine n

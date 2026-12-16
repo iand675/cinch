@@ -29,22 +29,7 @@ fn verify(checked: &cinch::source_carriers::CheckedSourceProgram, name: &str, po
 #[test]
 fn actual_owned_byte_writes_and_alias_epochs() {
     compiler_stack(|| {
-        let checked = check(concat!(
-            "module Main where\n  import Data.Bytes\n  import Data.Machine\n",
-            "  writeRead :: U8 -> U32\n  writeRead value =\n",
-            "    let out = bytes-new 1 in\n    let written = bytes-set-u8 out 0 value in\n",
-            "    if eq-u8 (bytes-get-u8 out 0) value then 1 else 0\n",
-            "  oldScalar :: U8 -> U8 -> U32\n  oldScalar before after =\n",
-            "    let out = bytes-new 1 in\n    let first = bytes-set-u8 out 0 before in\n",
-            "    let saved = bytes-get-u8 out 0 in\n    let alias = out in\n",
-            "    let second = bytes-set-u8 alias 0 after in\n    if eq-u8 saved before then 1 else 0\n",
-            "  staleRead :: U8 -> U8 -> U32\n  staleRead before after =\n",
-            "    let out = bytes-new 1 in\n    let first = bytes-set-u8 out 0 before in\n",
-            "    let alias = out in\n    let second = bytes-set-u8 alias 0 after in\n",
-            "    if eq-u8 (bytes-get-u8 out 0) before then 1 else 0\n",
-            "  readableIsNotWritable :: Bytes -> U32\n  readableIsNotWritable input =\n",
-            "    if bytes-len input > 0 then let written = bytes-set-u8 input 0 7 in 1 else 1\n",
-        ));
+        let checked = check(crate::common::cinch_corpus::source("net_formal_proofs_bytes", "actual_owned_byte_writes_and_alias_epochs"));
         verify(&checked, "Main.writeRead", true);
         verify(&checked, "Main.oldScalar", true);
         verify(&checked, "Main.staleRead", false);
@@ -55,13 +40,7 @@ fn actual_owned_byte_writes_and_alias_epochs() {
 #[test]
 fn actual_variable_length_copy_observes_complete_prestate() {
     compiler_stack(|| {
-        let checked = check(concat!(
-            "module Main where\n  import Data.Bytes\n  import Data.Machine\n",
-            "  copyAll :: Bytes -> U32\n  copyAll input =\n",
-            "    let size = bytes-len input in\n    let out = bytes-new size in\n",
-            "    let copied = bytes-copy-range out input 0 0 size in\n",
-            "    if bytes-compare out input == 0 then 1 else 0\n",
-        ));
+        let checked = check(crate::common::cinch_corpus::source("net_formal_proofs_bytes", "actual_variable_length_copy_observes_complete_prestate"));
         verify(&checked, "Main.copyAll", true);
     });
 }

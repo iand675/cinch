@@ -1,0 +1,8 @@
+data Pair = {
+  first: Nat,
+  second: Nat,
+}
+get: Pair %1 -> Nat
+get p = copyOut p.first
+main: Int
+main = 0

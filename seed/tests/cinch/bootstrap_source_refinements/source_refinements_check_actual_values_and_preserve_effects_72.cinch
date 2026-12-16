@@ -1,0 +1,4 @@
+one: { r: Nat | r > 0 }
+  one = 1
+  use: { out: Nat | out > 0 }
+  use = one

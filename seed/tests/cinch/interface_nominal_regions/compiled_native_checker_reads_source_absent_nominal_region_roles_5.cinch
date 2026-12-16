@@ -1,0 +1,2 @@
+bad: forall (s: Region) (t: Region) a. Handle s a -> [Mut t] a
+  bad value = invoke value

@@ -1,0 +1,4 @@
+plain: (order: Ord Nat) => Nat -> Bool
+plain n = if n < 0 then True else False
+main: Int
+main = if plain 4 then 42 else 0

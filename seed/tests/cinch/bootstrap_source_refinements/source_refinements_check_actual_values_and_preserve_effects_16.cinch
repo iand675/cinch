@@ -1,0 +1,4 @@
+below: (d: { n: Nat | n > 0 }) -> { out: Nat | out < d }
+  below d = 0
+  use: Nat
+  use = let value = below 3 in value

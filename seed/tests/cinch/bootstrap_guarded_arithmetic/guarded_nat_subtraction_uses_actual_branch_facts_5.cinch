@@ -1,0 +1,2 @@
+twice: Nat -> Nat
+  twice n = if n > 1 then (n - 1) - 1 else 0

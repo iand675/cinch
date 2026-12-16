@@ -1,0 +1,4 @@
+module Main
+  import A
+  main: Int
+  main = answer

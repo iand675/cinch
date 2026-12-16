@@ -1,0 +1,5 @@
+import Facade (measure, cap, previous)
+answer: Nat
+answer = previous (measure (cap 7))
+main: Int
+main = 0

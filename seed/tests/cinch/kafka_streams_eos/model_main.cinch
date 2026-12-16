@@ -1,0 +1,4 @@
+import data/int
+import kafka/streams/spec
+main: Int
+main = 0

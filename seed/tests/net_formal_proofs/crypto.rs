@@ -11,15 +11,15 @@ use cinch::prim_verify::{
 
 const TLS: &str = include_str!("../../prelude/net/tls/fast.cinch");
 const CHACHA: &str = include_str!("../../prelude/crypto/chacha20-poly1305.cinch");
-const HEADER: &str = "module Main where\n  import Data.Machine\n  import Data.Wide\n";
-const MAIN: &str = "  main :: Int\n  main = 0\n";
+fn header_src() -> &'static str { crate::common::cinch_corpus::source("net_formal_proofs_crypto", "header") }
+fn main_src() -> &'static str { crate::common::cinch_corpus::source("net_formal_proofs_crypto", "main") }
 
 fn declarations(source: &str, names: &[&str]) -> String {
     names.iter().map(|name| implementation_declaration(source, name)).collect()
 }
 
 fn source_fixture(definitions: &str, proofs: &str) -> String {
-    format!("{HEADER}{definitions}{proofs}{MAIN}")
+    format!("{HEADER}{definitions}{proofs}{MAIN}", HEADER = header_src(), MAIN = main_src())
 }
 
 fn prove_and_mutate(tag: &str, definitions: &str, proofs: &str, mutations: &[(&str, &str)]) {
@@ -53,7 +53,7 @@ fn aes_full_block_subbytes_inverse_is_attached_and_sensitive() {
         .unwrap_or_else(|error| panic!("actual whole-block inverse theorem must prove: {error}"));
     // Finite real-entry-point witnesses make each mutant's SAT disproof small;
     // the universal implementation theorem above is checked independently.
-    let witnesses = "  proof live-witness :: Eq (aes-inv-sub-bytes-na (aes-sub-bytes-na 0)) 0 && Eq (aes-inv-sub-bytes-na (aes-sub-bytes-na 0xffffffffffffffffffffffffffffffff)) 0xffffffffffffffffffffffffffffffff\n  live-witness = by bv_decide\n";
+    let witnesses = crate::common::cinch_corpus::source("net_formal_proofs_crypto", "aes_full_block_subbytes_inverse_is_attached_and_sensitive");
     prove_and_mutate("crypto-aes-subbytes-witness", &definitions, witnesses, &[
         ("gf256-inv-na (aes-inv-affine-na v)", "gf256-inv-na (aes-affine-na v)"),
         // An upper-lane-only defect was invisible to the old U8 theorem.
@@ -137,7 +137,7 @@ fn primitive_declaration(source: &str, name: &str, is_spec: bool) -> String {
 }
 
 fn primitive_contract_source() -> String {
-    let mut source = String::from("module Contracts where\n");
+    let mut source = String::from(crate::common::cinch_corpus::source("net_formal_proofs_crypto", "primitive_contract_source"));
     for name in ["chacha-xor-v4", "chacha-rot-l1", "chacha-rot-l2", "chacha-rot-l3"] {
         source.push_str(&primitive_declaration(CHACHA, &format!("{name}-spec"), true));
         source.push_str(&primitive_declaration(CHACHA, name, false));
@@ -221,7 +221,7 @@ fn scalar_vector_spec() -> String {
             .replacen("  spec ", "  ", 1));
     }
     for field in ["a", "b", "c", "d"] {
-        definitions.push_str(&format!("  vector-qr-{field} :: U128 -> U128 -> U128 -> U128 -> U128\n  vector-qr-{field} a b c d =\n    simd-u32x4-pack\n"));
+        definitions.push_str(&crate::common::cinch_corpus::fill(&crate::common::cinch_corpus::source("net_formal_proofs_crypto", "scalar_vector_spec"), &[("_n_field", &(field).to_string())]));
         for shift in [0, 32, 64, 96] {
             let lane = |v: &str| format!("(wrapping-u128-to-u32 (wrapping-shr-u128 {v} {shift}))");
             definitions.push_str(&format!("      ((chacha-half-qr2 (chacha-half-qr1 (ChaChaQR {} {} {} {}))).qr-{field})\n", lane("a"), lane("b"), lane("c"), lane("d")));
@@ -307,7 +307,7 @@ fn live_round_fixture(name: &str) -> (String, String) {
                 };
                 format!("chacha-rot-l{rotation}-spec ({reference})")
             } else { reference };
-            proofs.push_str(&format!("  proof attached-r{rounds}-{field} :: {binders}Eq ({function} {args}) ({reference})\n  attached-r{rounds}-{field} {args} = by bv_decide\n"));
+            proofs.push_str(&crate::common::cinch_corpus::fill(&crate::common::cinch_corpus::source("net_formal_proofs_crypto", "live_round_fixture"), &[("_n_rounds", &(rounds).to_string()), ("_n_field", &(field).to_string()), ("_n_binders", &(binders).to_string()), ("_n_function", &(function).to_string()), ("_n_args", &(args).to_string()), ("_n_reference", &(reference).to_string())]));
         }
         rounds += 1;
         index += if shuffle { 11 } else { 8 };
@@ -390,7 +390,7 @@ fn transposed_wiring_fixture(name: &str) -> (String, String) {
             definitions.push_str(&format!("    let {binder} = {} in\n", contracted_expression(expression)));
         }
         definitions.push_str(&format!("    {output}\n"));
-        proofs.push_str(&format!("  proof wiring-r{index} :: {binders}Eq (wired-r{index} {args}) (vector-qr-{field} {inputs})\n  wiring-r{index} {args} = by bv_decide\n"));
+        proofs.push_str(&crate::common::cinch_corpus::fill(&crate::common::cinch_corpus::source("net_formal_proofs_crypto", "transposed_wiring_fixture"), &[("_n_index", &(index).to_string()), ("_n_binders", &(binders).to_string()), ("_n_args", &(args).to_string()), ("_n_field", &(field).to_string()), ("_n_inputs", &(inputs).to_string())]));
     }
     (definitions, proofs)
 }

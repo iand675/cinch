@@ -1,0 +1,6 @@
+
+#[profile("jpl")]
+  export c-div
+
+  #[diverges]
+  foreign import ccall "fix_div_i64" c-div: I64 -> NonZero I64 -> [Foreign Fix] I64

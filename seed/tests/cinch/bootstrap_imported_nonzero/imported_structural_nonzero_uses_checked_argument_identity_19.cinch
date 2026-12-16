@@ -1,0 +1,4 @@
+step: (n > 0) => (n: Int) -> Int
+  step actual = actual - 1
+  safe: Int -> Int
+  safe n = if n > 1 then step (n - 1) else 0

@@ -1,0 +1,5 @@
+data Callback = {
+    run: Nat -> Nat,
+  callback: Callback,
+  callback = Callback { run = \value -> 1 },
+}

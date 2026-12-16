@@ -59,12 +59,12 @@ fn project(tag: &str, main_src: &str) -> PathBuf {
     std::fs::create_dir_all(dir.join("cinch")).expect("create cinch module directory");
     std::fs::write(
         dir.join("cinch/host.cinch"),
-        "export host-triple, host-os, host-arch, host-libc\nhost-triple: String\nhost-triple = \"x86_64-unknown-linux-gnu\"\nhost-os: String\nhost-os = \"linux\"\nhost-arch: String\nhost-arch = \"x86_64\"\nhost-libc: String\nhost-libc = \"glibc\"\n",
+        common::cinch_corpus::source("salsa_compiler", "n"),
     )
     .expect("write cinch/host.cinch");
     std::fs::write(
         dir.join("cinch/epoch.cinch"),
-        "export compiler-epoch\ncompiler-epoch: String\ncompiler-epoch = \"test-epoch\"\n",
+        common::cinch_corpus::source("salsa_compiler", "n_2"),
     )
     .expect("write cinch/epoch.cinch");
 
@@ -198,12 +198,12 @@ fn salsa_compiler_persists_query_db_across_separate_os_processes() {
     // Process 1: cold build populates on-disk query cache (schema 2, no raw source text)
     std::fs::write(
         &file_a,
-        "helper: Int -> Int\nhelper x = x + 1\nspec magic: Int\nspec magic = 7\n",
+        common::cinch_corpus::source("salsa_compiler", "salsa_compiler_persists_query_db_across_separate_os_processes_2"),
     )
     .unwrap();
     std::fs::write(
         &file_b,
-        "import ModA\nentry: Int\nentry = helper 10\n",
+        common::cinch_corpus::source("salsa_compiler", "salsa_compiler_persists_query_db_across_separate_os_processes_5"),
     )
     .unwrap();
     assert_eq!(run_proc("process1_cold"), "checks=1,emits=1");
@@ -241,7 +241,7 @@ fn salsa_compiler_persists_query_db_across_separate_os_processes() {
     // Process 2 (fresh OS process): opaque body edit in ModA -> ModB stays 100% GREEN!
     std::fs::write(
         &file_a,
-        "helper: Int -> Int\nhelper x = x + 999\nspec magic: Int\nspec magic = 7\n",
+        common::cinch_corpus::source("salsa_compiler", "salsa_compiler_persists_query_db_across_separate_os_processes_3"),
     )
     .unwrap();
     assert_eq!(run_proc("process2_opaque_body_cutoff"), "checks=0,emits=0");
@@ -249,7 +249,7 @@ fn salsa_compiler_persists_query_db_across_separate_os_processes() {
     // Process 3 (fresh OS process): VisTransparent `spec` edit in ModA -> ModB MUST re-check & re-emit!
     std::fs::write(
         &file_a,
-        "helper: Int -> Int\nhelper x = x + 999\nspec magic: Int\nspec magic = 42\n",
+        common::cinch_corpus::source("salsa_compiler", "salsa_compiler_persists_query_db_across_separate_os_processes_4"),
     )
     .unwrap();
     assert_eq!(run_proc("process3_transparent_invalidation"), "checks=1,emits=1");
@@ -295,7 +295,7 @@ fn cinch_build_default_query_cache_end_to_end() {
     let ir_file = dir.join("app.ll");
     let cache_file = dir.join("app.ll.query-cache.json");
 
-    let base_src = "main: Int\nmain = 42\n";
+    let base_src = common::cinch_corpus::source("salsa_compiler", "cinch_build_default_query_cache_end_to_end");
     fs::write(&main_file, base_src).unwrap();
 
     let opts = cinch::driver::DriverOptions::default();
@@ -356,7 +356,7 @@ fn cinch_build_default_query_cache_end_to_end() {
     assert_eq!(fs::metadata(&cache_file).unwrap().modified().unwrap(), cache_mtime_1);
 
     // 3. Comment + blank-line edit: span-free token stream unchanged -> cache hit!
-    let commented_src = "-- header comment\n\n-- inline comment\nmain: Int\nmain = 42\n\n";
+    let commented_src = common::cinch_corpus::source("salsa_compiler", "cinch_build_default_query_cache_end_to_end_2");
     fs::write(&main_file, commented_src).unwrap();
     let code = cinch::driver::driver_opts(
         cinch::driver::Mode::Build,
@@ -386,7 +386,7 @@ fn cinch_build_default_query_cache_end_to_end() {
     assert_eq!(run_exit(&exe_file), 42);
 
     // 5. Semantic edit -> cache miss, rebuilds binary with new behavior
-    fs::write(&main_file, "main: Int\nmain = 77\n").unwrap();
+    fs::write(&main_file, common::cinch_corpus::source("salsa_compiler", "cinch_build_default_query_cache_end_to_end_3")).unwrap();
     let code = cinch::driver::driver_opts(
         cinch::driver::Mode::Build,
         &main_file,
@@ -399,7 +399,7 @@ fn cinch_build_default_query_cache_end_to_end() {
 
     // 6. Type error fails cleanly and does NOT corrupt the persisted cache
     let cache_before_err = fs::read_to_string(&cache_file).unwrap();
-    fs::write(&main_file, "main: Int\nmain = \"bad\"\n").unwrap();
+    fs::write(&main_file, common::cinch_corpus::source("salsa_compiler", "cinch_build_default_query_cache_end_to_end_4")).unwrap();
     assert!(
         cinch::driver::driver_opts(
             cinch::driver::Mode::Build,
@@ -417,7 +417,7 @@ fn cinch_build_default_query_cache_end_to_end() {
     );
 
     // 7. Flag change (--opt-level 2) invalidates epoch cleanly
-    fs::write(&main_file, "main: Int\nmain = 77\n").unwrap();
+    fs::write(&main_file, common::cinch_corpus::source("salsa_compiler", "cinch_build_default_query_cache_end_to_end_5")).unwrap();
     let mut opt_opts = cinch::driver::DriverOptions::default();
     opt_opts.opt_level = Some(2);
     let code = cinch::driver::driver_opts(
@@ -454,7 +454,7 @@ fn cinch_build_default_query_cache_end_to_end() {
     );
     let emit_ir_mtime = fs::metadata(&emit_ir).unwrap().modified().unwrap();
     std::thread::sleep(std::time::Duration::from_millis(20));
-    fs::write(&main_file, "-- comment\nmain: Int\nmain = 77\n").unwrap();
+    fs::write(&main_file, common::cinch_corpus::source("salsa_compiler", "cinch_build_default_query_cache_end_to_end_6")).unwrap();
     let code = cinch::driver::driver_opts(
         cinch::driver::Mode::EmitIr,
         &main_file,
@@ -477,7 +477,7 @@ fn salsa_persist_error_isolation_and_epoch_invalidation() {
     let cache_path = dir.join("Entry.ll.query-cache.json");
     fs::write(
         &entry_path,
-        "answer: Int\nanswer = 42\n",
+        common::cinch_corpus::source("salsa_compiler", "salsa_persist_error_isolation_and_epoch_invalidation_2"),
     )
     .unwrap();
 

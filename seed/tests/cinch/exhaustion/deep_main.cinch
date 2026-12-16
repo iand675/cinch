@@ -1,0 +1,3 @@
+{{_n_DEEP}}
+  main: Int
+  main = if deep {{_n_depth}} == {{_n_depth}} then 0 else 1

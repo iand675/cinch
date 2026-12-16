@@ -1,0 +1,1 @@
+foreign import ccall "cinch.runtime.ndarrayGet" bad: forall a. Tensor a -> Array Nat -> Option a

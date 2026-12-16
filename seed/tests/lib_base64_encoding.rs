@@ -55,7 +55,7 @@ fn b64_configuration(fixture: &Value) -> String {
     }
     let mut lines = vec![
         "  -- | Select each independent fixture's exact public encoding configuration.".to_owned(),
-        "  configuration: Nat -> Base64Encoding".to_owned(),
+        common::cinch_corpus::source("lib_base64_encoding", "b64_configuration").to_owned(),
         "  configuration n =".to_owned(),
     ];
     for (i, entry) in entries[..entries.len() - 1].iter().enumerate() {
@@ -168,18 +168,7 @@ fn case_source(name: &str) -> String {
         panic!("unknown base64 case group: {name}");
     }
     let body = checks.join(",\n      ");
-    format!(
-        "{}\n\
-         {}\n\
-         \x20 -- | Execute one complete independent fixture group under a single runtime identity.\n\
-         \x20 main: [IO r] Int\n\
-         \x20 main = if all [\n\
-         \x20     {body}\n\
-         \x20   ] then 0 else 1\n\
-         ",
-        include_str!("fixtures/base64-encoding-consumer.cinch"),
-        b64_configuration(&fixture),
-    )
+    common::cinch_corpus::fill(&common::cinch_corpus::source("lib_base64_encoding", "case_source"), &[("_p0", &(include_str!("fixtures/base64-encoding-consumer.cinch")).to_string()), ("_p1", &(b64_configuration(&fixture)).to_string()), ("_n_body", &(body).to_string())])
 }
 
 /// Compile the selected frontend explicitly and verify normal reclamation separately from poison quarantine.
@@ -347,7 +336,7 @@ fn base64_encoding_kernels_compile_for_wasm_arm_and_big_endian_targets() {
         .unwrap();
         std::fs::write(
             project.join("Main.cinch"),
-            "-- | Reachable public Base64 fixed and custom codec paths for foreign targets.\nimport text/base64/encoding\nimport data/bytes\nimport data/nat\nimport data/option\nimport data/result\n\n-- | Exercise public 128-bit SIMD fixed encoding/decoding and custom table paths across targets.\nmain: Int\nmain =\n  let input = bytes-new 48 in\n  let encoded = base64-encode-bytes base64-standard-encoding input in\n  let custom = (\n    case base64-encoding (base64-encoding-alphabet base64-url-encoding) of\n      Ok enc ->\n        case base64-decode-prefix enc (base64-encode-bytes enc input) of\n          (out, None) -> bytes-len out\n          (out, Some err) -> 0\n      Err err -> 0) in\n  case base64-decode-prefix base64-standard-encoding encoded of\n    (decoded, None) -> if bytes-len decoded == 48 && custom > 0 then 0 else 1\n    (decoded, Some err) -> 1\n",
+            common::cinch_corpus::source("lib_base64_encoding", "base64_encoding_kernels_compile_for_wasm_arm_and_big_endian_targets"),
         )
         .unwrap();
         let entry = project.join("Main.cinch");

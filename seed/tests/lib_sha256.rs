@@ -32,7 +32,7 @@ fn run_with_optimization(body: &str, optimized_rust: bool) {
     ] {
         std::fs::write(directory.path().join(format!("{name}.cinch")), source).unwrap();
     }
-    std::fs::write(directory.path().join("Main.cinch"), format!("{HELPERS}\n  -- | Observe the complete runtime fixture result.\n  main: [IO r] Int\n  main = if ({body}) then 0 else 1\n", HELPERS = helpers_src())).unwrap();
+    std::fs::write(directory.path().join("Main.cinch"), common::cinch_corpus::fill(&common::cinch_corpus::source("lib_sha256", "run_with_optimization"), &[("_n_HELPERS", &(helpers_src()).to_string()), ("_n_body", &(body).to_string())])).unwrap();
     let exe = directory.path().join("consumer");
     let profile = cinch::core::TargetProfile {
         reclaim: true,
@@ -257,7 +257,7 @@ fn sha256_kernels_compile_for_wasm_arm_and_big_endian_targets() {
         }
         std::fs::write(
             project.join("Main.cinch"),
-            "import text/sha256\n-- | Reach the kernels.\nmain: Int\nmain = if bytes-len (sha256-sum (bytes-new 64)) == 32 then 0 else 1\n",
+            common::cinch_corpus::source("lib_sha256", "sha256_kernels_compile_for_wasm_arm_and_big_endian_targets"),
         )
         .unwrap();
         let ir_path = project.join("program.ll");

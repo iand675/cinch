@@ -1,0 +1,4 @@
+
+import Util
+quad: Int -> Int
+quad n = double (double n)

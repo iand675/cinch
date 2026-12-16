@@ -1,0 +1,4 @@
+data Token
+  | Token: Int -> Token
+main: Int
+main = {{_n_expression}}

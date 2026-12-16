@@ -1,0 +1,4 @@
+difference: (n >= m) => (n: Nat) -> (m: Nat) -> Nat
+  difference x y = x - y
+  bad: Nat
+  bad = let partial = difference 2 in partial 3

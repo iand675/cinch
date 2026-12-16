@@ -1,0 +1,2 @@
+import A (small as narrow, widen, small-int as narrow-int, fixed, fixed-unsigned, codepoint, scalar-bound, masked-value, mathematical-machine-predicate, wrapping-increment)
+export narrow, widen, narrow-int, fixed, fixed-unsigned, codepoint, scalar-bound, masked-value, mathematical-machine-predicate, wrapping-increment

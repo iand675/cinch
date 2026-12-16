@@ -1,0 +1,11 @@
+export Token, Mk, keep, secret-api, Box, Boxed
+data Token
+  | Mk: Token
+data HiddenToken
+  | Hide: Int -> HiddenToken
+data Box a
+  | Boxed: a -> Box a
+keep: Token -> Token
+keep x = x
+secret-api: HiddenToken -> HiddenToken
+secret-api x = x

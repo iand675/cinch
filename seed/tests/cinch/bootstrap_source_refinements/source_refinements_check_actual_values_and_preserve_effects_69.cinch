@@ -1,0 +1,2 @@
+bad: (n: { r: Nat | r > 0 }) -> (m: { r: Nat | r > 0 }) -> { out: Nat | out == n }
+  bad n m = m

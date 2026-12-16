@@ -1,0 +1,4 @@
+
+  -- | Evaluate independent runtime fixtures and identify the first failure.
+  checks: List Bool
+  checks = [

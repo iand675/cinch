@@ -1,0 +1,3 @@
+import data/array
+  bad: Array Int -> Int
+  bad value = case value of {}

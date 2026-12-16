@@ -1,0 +1,5 @@
+module Main
+  #[test]
+  #[ignore]
+  unsupported: Unit -> Nat
+  unsupported () = 0

@@ -1,0 +1,11 @@
+module Main
+  import data/machine
+  import effect/concurrent (LoadError)
+  work: forall r. Bool -> U8 -> [Async r, IO r, Cancel r] (Result LoadError Bool, Result LoadError U8)
+  work flag byte =
+    let run value = withScope (\scope ->
+          let h = spawn scope (\() -> Ok flag) in
+          case joinAllOrCancel scope h of
+            Ok _ -> Ok value
+            Err error -> Err error)
+    in (run flag, run byte)

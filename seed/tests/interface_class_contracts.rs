@@ -8,9 +8,9 @@ use cinch::interface::{verify_chain, Iface, SCHEMA_VERSION};
 fn class_contexts_methods_and_private_contracts_keep_their_definitions() {
     let dir = common::project("class_contracts", &[
         ("A.cinch", common::cinch_corpus::source("interface_class_contracts", "class_contexts_methods_and_private_contracts_keep_their_definitions")),
-        ("Left.cinch", "signature Choice a\n  left-item: a -> a\n"),
-        ("Right.cinch", "signature Choice a\n  right-item: a -> a\n"),
-        ("Facade.cinch", "import A (choose as use)\nexport use\n"),
+        ("Left.cinch", common::cinch_corpus::source("interface_class_contracts", "class_contexts_methods_and_private_contracts_keep_their_definitions_3")),
+        ("Right.cinch", common::cinch_corpus::source("interface_class_contracts", "class_contexts_methods_and_private_contracts_keep_their_definitions_4")),
+        ("Facade.cinch", common::cinch_corpus::source("interface_class_contracts", "class_contexts_methods_and_private_contracts_keep_their_definitions_6")),
         ("Main.cinch", common::cinch_corpus::source("interface_class_contracts", "class_contexts_methods_and_private_contracts_keep_their_definitions_2")),
     ]);
     common::check(&dir, "Main.cinch").expect("emit class contracts");
@@ -44,7 +44,7 @@ fn class_contexts_methods_and_private_contracts_keep_their_definitions() {
     assert!(mapper.methods[0].resolved.as_ref().unwrap().scheme.contains("(f :: Type -> Type)"));
     let consumer = a.exports.signatures.iter().find(|s| s.identity == "A.Consumer").unwrap();
     let transform = &consumer.methods[0].resolved.as_ref().unwrap().scheme;
-    assert!(consumer.methods[0].scheme.contains("f: Type -> Type"));
+    assert!(consumer.methods[0].scheme.contains(common::cinch_corpus::source("interface_class_contracts", "class_contexts_methods_and_private_contracts_keep_their_definitions_5")));
     assert!(transform.contains("(f :: Type -> Type)"), "method-local higher kind: {transform}");
     assert!(transform.contains("app: Category.Applicative.Applicative f"), "{transform}");
     let exists = a.exports.types.iter().find(|t| t.identity == "A.Exists").unwrap();

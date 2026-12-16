@@ -1,0 +1,4 @@
+signature Share a
+  identity: a -> a
+main: Int
+main = 0

@@ -1,0 +1,4 @@
+divide: Nat -> Nat -> Nat
+divide value divisor = if divisor == 0 then 0 else value / divisor
+main: Int
+main = 0

@@ -1,0 +1,4 @@
+signature PairCtor (f: Type -> Type -> Type)
+    pair: forall a b. a -> b -> f a b
+  probe: forall f. (given: PairCtor f) => Int -> Bool -> f Int Bool
+  probe x y = pair x y

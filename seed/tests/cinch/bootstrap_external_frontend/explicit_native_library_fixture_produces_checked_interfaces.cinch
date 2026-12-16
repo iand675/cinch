@@ -1,0 +1,3 @@
+import Library
+main: Int
+main = library/value

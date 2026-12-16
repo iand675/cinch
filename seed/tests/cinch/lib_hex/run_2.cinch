@@ -1,0 +1,5 @@
+
+    ]
+  -- | Exit successfully only when every consumer check agrees.
+  main: Int
+  main = inspect checks 0

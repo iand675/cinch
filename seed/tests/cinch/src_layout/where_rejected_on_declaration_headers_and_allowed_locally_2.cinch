@@ -1,0 +1,2 @@
+signature Eq a where
+  eq: a -> a -> Bool

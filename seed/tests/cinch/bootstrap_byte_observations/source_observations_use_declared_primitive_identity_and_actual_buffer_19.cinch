@@ -1,0 +1,2 @@
+positive: Bytes -> { out: Nat | out > 0 }
+  positive b = if extent b > 0 then extent b else 1

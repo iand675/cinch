@@ -1,0 +1,3 @@
+#[static_mut]
+f: Int
+f = 1

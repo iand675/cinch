@@ -1,0 +1,4 @@
+flag: Bool
+  flag = True
+  bad: (flag) => Int
+  bad = 0

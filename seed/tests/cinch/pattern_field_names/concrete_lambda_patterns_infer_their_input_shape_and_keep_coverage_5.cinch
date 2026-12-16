@@ -1,0 +1,2 @@
+read: (Int, Bool) -> Int
+  read pair = (\(value, flag) -> if flag then value else 0) pair

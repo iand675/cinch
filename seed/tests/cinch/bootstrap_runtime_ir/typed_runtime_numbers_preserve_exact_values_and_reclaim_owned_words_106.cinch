@@ -1,0 +1,6 @@
+  apply: (Int -> Int) -> Int -> Int
+  apply f x = f x
+  bump: Int -> Int
+  bump x = x + 1
+  main: Int
+  main = if apply bump 18446744073709551616 == 18446744073709551617 then 205 else 1

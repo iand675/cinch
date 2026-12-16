@@ -1,0 +1,6 @@
+#[diverges]
+below: (d: { n: Nat | n > 0 }) -> { out: Nat | out < d }
+  below d = 0
+  #[diverges]
+  use: { r: Nat | r < 3 }
+  use unit = below 3

@@ -1,0 +1,2 @@
+remainder: Nat -> Nat -> Nat
+  remainder n d = case decide (NonZero d) of Yes w -> let divisor = NonZero d w in nat-rem n divisor; No other -> 0

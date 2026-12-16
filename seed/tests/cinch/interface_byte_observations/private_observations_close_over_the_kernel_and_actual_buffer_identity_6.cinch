@@ -1,0 +1,2 @@
+bad: Bytes -> Nat
+  bad b = extent b

@@ -1,0 +1,4 @@
+one: { r: Nat | r > 0 }
+one = 1
+main: Int
+main = 0

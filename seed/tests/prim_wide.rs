@@ -16,7 +16,7 @@ fn run_rust(body: &str) {
 /// Select the requested frontend explicitly; an error never changes the compiler being tested.
 fn run_with(body: &str, rust_only: bool) {
     let directory = tempfile::tempdir().unwrap();
-    std::fs::write(directory.path().join("Main.cinch"), format!("{PRIMITIVES}\n  -- | Observe all bits of the computed wide result.\n  main: Int\n  main = if ({body}) then 0 else 1\n", PRIMITIVES = primitives_src())).unwrap();
+    std::fs::write(directory.path().join("Main.cinch"), common::cinch_corpus::fill(&common::cinch_corpus::source("prim_wide", "run_with"), &[("_n_PRIMITIVES", &(primitives_src()).to_string()), ("_n_body", &(body).to_string())])).unwrap();
     let exe = directory.path().join("consumer");
     let profile = cinch::core::TargetProfile {
         reclaim: true,
@@ -144,7 +144,7 @@ fn wide_inline_primitives_publish_wide_object_positions() {
     let directory = tempfile::tempdir().unwrap();
     let source = primitives_src().replacen(
         "",
-        "export pack, high, mixed, amend",
+        common::cinch_corpus::source("prim_wide", "wide_inline_primitives_publish_wide_object_positions"),
         1,
     );
     std::fs::write(directory.path().join("Packed.cinch"), source).unwrap();
@@ -206,7 +206,7 @@ fn wide_inline_primitives_compile_on_wasm_arm_and_big_endian_targets() {
             profile.endian = endian.into();
             profile
         });
-        let source = format!("{PRIMITIVES}\n  -- | Keep wide parameter and result units reachable in the target object.\n  main: Int\n  main = if eq-u64 (low (pack 0xFEDCBA9876543210 0x89ABCDEF01234567)) 0x89ABCDEF01234567 then 0 else 1\n", PRIMITIVES = primitives_src());
+        let source = common::cinch_corpus::fill(&common::cinch_corpus::source("prim_wide", "wide_inline_primitives_compile_on_wasm_arm_and_big_endian_targets"), &[("_n_PRIMITIVES", &(primitives_src()).to_string())]);
         let program = std::thread::Builder::new()
             .stack_size(64 * 1024 * 1024)
             .spawn(move || {

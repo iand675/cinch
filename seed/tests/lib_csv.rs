@@ -99,7 +99,7 @@ fn run_main(name: &str, main_src: &str) -> i32 {
 /// test, any extra imports a check needs, the shared helpers and the
 /// program body.
 fn main_module(extra_imports: &str, body: &str) -> String {
-    let mut src = String::from("\nimport text/csv\n");
+    let mut src = String::from(common::cinch_corpus::source("lib_csv", "main_module"));
     src.push_str(extra_imports);
     src.push_str(helpers_src());
     src.push('\n');
@@ -157,7 +157,7 @@ fn csv_unterminated_quote_is_the_named_error() {
     // arithmetic counts bytes while the column counts scalars.
     expect_ok_with(
         "csv-unterminated",
-        "  import text/lex (span-start, span-line, span-col)\n",
+        common::cinch_corpus::source("lib_csv", "csv_unterminated_quote_is_the_named_error_2"),
         common::cinch_corpus::source("lib_csv", "csv_unterminated_quote_is_the_named_error"),
     );
 }

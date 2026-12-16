@@ -1,0 +1,4 @@
+  grow: forall a. Int -> a -> Int
+  grow n value = if n == 0 then 173 else grow (n - 1) (value, value)
+  main: Int
+  main = grow 8 True

@@ -1,0 +1,4 @@
+
+  -- | Observe the complete executable fixture result.
+  main: Int
+  main = if {{_p0}} then 0 else 1

@@ -1,0 +1,4 @@
+build: (f: Nat -> Nat) -> AtFn f
+  build function = MarkFn
+  forward: (g: Nat -> Nat) -> AtFn g
+  forward renamed = build renamed

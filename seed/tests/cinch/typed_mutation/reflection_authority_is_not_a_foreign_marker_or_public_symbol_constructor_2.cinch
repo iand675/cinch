@@ -1,0 +1,4 @@
+import effect/test/mutate
+{{_n_declaration}}
+main: Unit -> Int
+main _ = 0

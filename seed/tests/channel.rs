@@ -270,7 +270,7 @@ fn channel_access_cannot_be_hidden_in_pure_function() {
     expect_refused(
         "channel_pure",
         common::cinch_corpus::source("channel", "channel_access_cannot_be_hidden_in_pure_function"),
-        "effect rows do not match",
+        common::cinch_corpus::source("channel", "channel_access_cannot_be_hidden_in_pure_function_2"),
     );
 }
 

@@ -1,0 +1,8 @@
+
+  -- | Successful termination of the policy corpus.
+  step{{_p0}}: [Global] Int
+  step{{_p1}} unit = 0
+
+  -- | Run every default/selection policy assertion.
+  main: [Global] Int
+  main = step0

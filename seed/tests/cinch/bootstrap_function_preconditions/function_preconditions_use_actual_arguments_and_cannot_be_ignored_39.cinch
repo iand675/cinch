@@ -1,0 +1,4 @@
+never: (False) => Nat
+  never = (0: Nat) - 1
+  bad: Nat
+  bad = let ignored = never in 0

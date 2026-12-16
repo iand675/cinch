@@ -1,0 +1,20 @@
+module Secret
+  export marker
+  data Hidden = {
+    age: Nat,
+  }
+  marker: Int
+  marker = 0
+module main
+  import Secret (marker)
+  data User = {
+    age: Nat,
+  }
+  apply: forall a b. (a -> b) -> a -> b
+  apply f value = f value
+  user: User
+  user = User { age = 36 }
+  age: Nat
+  age = apply (\value -> value.age) user
+  main: Int
+  main = 0

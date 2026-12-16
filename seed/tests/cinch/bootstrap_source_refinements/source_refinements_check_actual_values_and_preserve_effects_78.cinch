@@ -1,0 +1,2 @@
+bad: Int
+  bad = let ignored = (0: { r: Int | r > 0 }) in 0

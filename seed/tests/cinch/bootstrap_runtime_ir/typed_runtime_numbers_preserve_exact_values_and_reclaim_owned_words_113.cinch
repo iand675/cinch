@@ -1,0 +1,4 @@
+  values: (Int, Int)
+  values = (20, 22)
+  main: Int
+  main = case copyOut values of (a, b) -> a + b

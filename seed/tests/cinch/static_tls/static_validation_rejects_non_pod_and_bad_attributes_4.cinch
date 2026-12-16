@@ -1,0 +1,5 @@
+#[static_mut]
+#[align(3)]
+static x: U64
+main: Int
+main = 0

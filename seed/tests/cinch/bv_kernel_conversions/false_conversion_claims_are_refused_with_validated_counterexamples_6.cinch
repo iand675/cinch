@@ -1,0 +1,2 @@
+f: U8 -> I8
+f x = wrapping-u8-to-i8 x

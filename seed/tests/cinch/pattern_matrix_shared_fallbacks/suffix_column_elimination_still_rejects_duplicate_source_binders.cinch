@@ -1,0 +1,4 @@
+choose: Bool -> Bool -> Bool -> Int
+choose gate a b = case (a, b) of
+  (True, _) | gate -> 1
+  (alias, alias) -> 2

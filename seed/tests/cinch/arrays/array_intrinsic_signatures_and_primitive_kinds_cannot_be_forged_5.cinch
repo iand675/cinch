@@ -1,0 +1,1 @@
+foreign import ccall "cinch.runtime.columnarZip" bad: forall a b. Columnar a -> Columnar b -> Option (Columnar (b, a))

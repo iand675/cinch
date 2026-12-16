@@ -1,0 +1,3 @@
+module Main
+  pick: I64 -> U32 -> Bytes -> Bytes
+  pick address remaining buffer = buffer

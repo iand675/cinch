@@ -1,0 +1,3 @@
+foreign import ccall "external_identity" external-identity: I64 -> [Foreign Test] I64
+main: Int
+main = 0

@@ -1,0 +1,2 @@
+  f{{_n_index}}: Int -> Int
+  f{{_n_index}} x = x + 0

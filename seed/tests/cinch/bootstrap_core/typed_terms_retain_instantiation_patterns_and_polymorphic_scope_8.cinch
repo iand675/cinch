@@ -1,0 +1,4 @@
+identity: forall a. a -> a
+identity x = x
+main: Int
+main = if identity True then identity 0 else 1

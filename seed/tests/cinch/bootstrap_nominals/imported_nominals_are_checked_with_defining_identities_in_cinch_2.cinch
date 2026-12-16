@@ -1,0 +1,6 @@
+data Token
+  | Mk: Token
+data String
+  | UserText: String
+keep-text: String -> String
+keep-text x = x

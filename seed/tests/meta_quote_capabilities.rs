@@ -73,7 +73,7 @@ fn data_src_src() -> &'static str {
 #[test]
 fn a_generated_constructor_takes_its_field_types_from_reflection() {
     assert_eq!(build_and_run("data", &[("Main.cinch", data_src_src())]), Ok(42));
-    refuses(&data_src_src().replace("Holder [20] ([1], 22)", "Holder [20] ([1], True)"), "type mismatch");
+    refuses(&data_src_src().replace("Holder [20] ([1], 22)", "Holder [20] ([1], True)"), common::cinch_corpus::source("meta_quote_capabilities", "a_generated_constructor_takes_its_field_types_from_reflection"));
 }
 
 fn names_src_src() -> &'static str {
@@ -98,7 +98,7 @@ fn function_src_src() -> &'static str {
 #[test]
 fn a_generated_recursive_function_runs_and_checks_its_clauses() {
     assert_eq!(build_and_run("function", &[("Main.cinch", function_src_src())]), Ok(42));
-    refuses(&function_src_src().replace("total Nil = 0", "total Nil = True"), "type mismatch");
+    refuses(&function_src_src().replace("total Nil = 0", "total Nil = True"), common::cinch_corpus::source("meta_quote_capabilities", "a_generated_recursive_function_runs_and_checks_its_clauses"));
 }
 
 fn tuple_src_src() -> &'static str {
@@ -111,7 +111,7 @@ fn tuple_src_src() -> &'static str {
 #[test]
 fn spliced_code_of_different_types_forms_a_tuple() {
     assert_eq!(build_and_run("tuple", &[("Main.cinch", tuple_src_src())]), Ok(42));
-    refuses(&tuple_src_src().replace("[| True |] [| 22 |]", "[| True |] [| False |]"), "type mismatch");
+    refuses(&tuple_src_src().replace("[| True |] [| 22 |]", "[| True |] [| False |]"), common::cinch_corpus::source("meta_quote_capabilities", "spliced_code_of_different_types_forms_a_tuple"));
 }
 
 fn lib_src_src() -> &'static str {
@@ -192,7 +192,7 @@ fn an_args_splice_is_refused_in_typed_code() {
 fn a_quoted_instance_is_named_by_a_splice() {
     let _ = BASE.as_path();
     let src = args_src_src()
-        .replace("import data/symbol (intern)\n", "import data/symbol (intern)\nimport data/string (string-concat)\n")
+        .replace(common::cinch_corpus::source("meta_quote_capabilities", "a_quoted_instance_is_named_by_a_splice"), common::cinch_corpus::source("meta_quote_capabilities", "a_quoted_instance_is_named_by_a_splice_2"))
         .replace(
             "    instance $(#constraints ctx) => Same $(ty.applied_type)",
             "    instance $(intern (string-concat \"Same_\" ty.name)): $(#constraints ctx) => Same $(ty.applied_type)",
@@ -240,7 +240,7 @@ fn a_let_bound_quotation_takes_its_kind_from_its_uses() {
     assert_eq!(build_and_run("let_quote", &[("Main.cinch", let_quote_src_src())]), Ok(44));
     let wrong = let_quote_src_src().replace("let two = quote-value { 2 } in", "let two = quote-value { True } in");
     match build_and_run("let_quote_wrong", &[("Main.cinch", &wrong)]) {
-        Err(out) => assert!(out.contains("type mismatch"), "{out}"),
+        Err(out) => assert!(out.contains(common::cinch_corpus::source("meta_quote_capabilities", "a_let_bound_quotation_takes_its_kind_from_its_uses")), "{out}"),
         Ok(code) => panic!("a Bool added to an Int built and exited {code}"),
     }
 }
@@ -267,7 +267,7 @@ fn list_elem_quote_neg_src_src() -> &'static str {
 #[test]
 fn a_list_element_quote_is_checked_where_it_lands() {
     match build_and_run("list_elem_quote_neg", &[("Main.cinch", list_elem_quote_neg_src_src())]) {
-        Err(out) => assert!(out.contains("type mismatch"), "{out}"),
+        Err(out) => assert!(out.contains(common::cinch_corpus::source("meta_quote_capabilities", "a_list_element_quote_is_checked_where_it_lands")), "{out}"),
         Ok(code) => panic!("a Bool argument at an Int position built and exited {code}"),
     }
 }
@@ -300,7 +300,7 @@ fn deferred_typed_neg_src_src() -> &'static str {
 #[test]
 fn a_deferred_typed_quotation_body_is_checked_as_its_code_type() {
     match build_and_run("deferred_typed_neg", &[("Main.cinch", deferred_typed_neg_src_src())]) {
-        Err(out) => assert!(out.contains("type mismatch"), "{out}"),
+        Err(out) => assert!(out.contains(common::cinch_corpus::source("meta_quote_capabilities", "a_deferred_typed_quotation_body_is_checked_as_its_code_type")), "{out}"),
         Ok(code) => panic!("a Bool deferred quotation built and exited {code}"),
     }
 }

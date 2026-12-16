@@ -1,0 +1,3 @@
+import Facade (Window)
+  widen: Window 2 8 Nat -> Window 0 10 Nat
+  widen n = n

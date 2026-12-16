@@ -1,0 +1,4 @@
+identity: forall a. a -> a
+identity x = let inner = ((\value -> (value: a)): forall a. a -> a) in inner x
+main: Int
+main = identity 42

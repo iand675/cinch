@@ -1,0 +1,2 @@
+bad: Nat -> Nat -> I64
+  bad n m = if n <= 9223372036854775807 then narrow m else 0

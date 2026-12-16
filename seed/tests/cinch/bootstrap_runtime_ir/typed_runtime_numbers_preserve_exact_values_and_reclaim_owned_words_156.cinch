@@ -1,0 +1,5 @@
+signature Broken a
+  same: a -> a
+  same: a -> a
+main: Int
+main = 0

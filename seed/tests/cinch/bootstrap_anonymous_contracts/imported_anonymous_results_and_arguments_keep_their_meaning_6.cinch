@@ -1,0 +1,2 @@
+probe: { r: Nat | r == 5 }
+  probe = collide 5

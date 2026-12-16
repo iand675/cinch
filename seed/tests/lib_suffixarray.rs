@@ -130,13 +130,7 @@ fn build_reference_program() -> (String, usize) {
         total_checks += 1;
 
         let fn_name = format!("corpus-check-{}", alpha_tag(ci));
-        defs.push_str(&format!(
-            "  -- | Verify corpus {name}.\n  {fn_name} :: Bool\n  {fn_name} =\n    let raw = {data_expr} in\n    let idx = suffix-array-new raw in\n    let want-sa = {sa} in\n    if not (check-sa idx raw want-sa) then False\n    else if not (check-roundtrip idx raw want-sa) then False\n    else if not (all-true [{lookups_body}]) then False\n    else all-true [{regexes_body}]\n\n",
-            name = corpus["name"].as_str().unwrap(),
-            data_expr = bytes_expr(&data),
-            lookups_body = lookup_rows.join(", "),
-            regexes_body = regex_rows.join(", "),
-        ));
+        defs.push_str(&common::cinch_corpus::fill(&common::cinch_corpus::source("lib_suffixarray", "build_reference_program_2"), &[("_n_name", &(corpus["name"].as_str().unwrap()).to_string()), ("_n_fn_name", &(fn_name).to_string()), ("_n_data_expr", &(bytes_expr(&data)).to_string()), ("_n_sa", &(sa).to_string()), ("_n_lookups_body", &(lookup_rows.join(", ")).to_string()), ("_n_regexes_body", &(regex_rows.join(", ")).to_string())]));
         calls.push(fn_name);
     }
 

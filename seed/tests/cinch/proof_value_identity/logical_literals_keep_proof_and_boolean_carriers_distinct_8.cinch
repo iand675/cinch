@@ -1,0 +1,2 @@
+bad: True -> Dec False
+  bad h = Yes h

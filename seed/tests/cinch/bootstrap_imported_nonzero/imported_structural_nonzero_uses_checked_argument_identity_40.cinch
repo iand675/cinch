@@ -1,0 +1,2 @@
+bad: Nat
+  bad = let partial = both 1 in partial 0

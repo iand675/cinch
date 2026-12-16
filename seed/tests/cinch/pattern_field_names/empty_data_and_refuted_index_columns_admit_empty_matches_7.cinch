@@ -1,0 +1,3 @@
+signature Marker a
+  bad: Marker Int -> Int
+  bad value = case value of {}

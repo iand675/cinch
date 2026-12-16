@@ -16,7 +16,7 @@ fn resolved_record_contracts_keep_defining_fields_and_erasure() {
     assert_eq!(ctor.symbol, "Records.Packet");
     assert_eq!(ctor.erased, [false, true, false]);
     let resolved_ctor = ctor.resolved.as_ref().expect("checked record constructor");
-    assert!(resolved_ctor.scheme.contains("count: Nat"), "{}", resolved_ctor.scheme);
+    assert!(resolved_ctor.scheme.contains(common::cinch_corpus::source("interface_nominals", "resolved_record_contracts_keep_defining_fields_and_erasure_2")), "{}", resolved_ctor.scheme);
     assert!(resolved_ctor.scheme.contains("count == count"), "{}", resolved_ctor.scheme);
     assert_eq!(resolved_ctor.nominals[0].identity, "Records.Packet");
     for (name, owner) in [("keep", "Records.Packet"), ("secret-api", "Records.Secret")] {
@@ -34,10 +34,10 @@ fn resolved_record_contracts_keep_defining_fields_and_erasure() {
 #[test]
 fn resolved_schemes_preserve_definition_sites_and_private_contracts() {
     let dir = common::project("interface_nominals", &[
-        ("A.cinch", "export Token, Mk, keep, secret-api, Box, Boxed\ndata Token\n  | Mk: Token\ndata HiddenToken\n  | Hide: Int -> HiddenToken\ndata Box a\n  | Boxed: a -> Box a\nkeep: Token -> Token\nkeep x = x\nsecret-api: HiddenToken -> HiddenToken\nsecret-api x = x\n"),
-        ("B.cinch", "data Token\n  | Mk: Token\n"),
-        ("Facade.cinch", "import A (Token as Label, Mk as Make, keep as use, secret-api as opaque-use, Box as Container, Boxed as Pack)\nexport Label, Make, use, opaque-use, Container, Pack\n"),
-        ("Main.cinch", "import A\nimport B as Other\nimport Facade (use as call)\npair: a/Token -> Other/Token -> (a/Token, Other/Token)\npair x y = (x, y)\nmain: Int\nmain = 0\n"),
+        ("A.cinch", common::cinch_corpus::source("interface_nominals", "resolved_schemes_preserve_definition_sites_and_private_contracts")),
+        ("B.cinch", common::cinch_corpus::source("interface_nominals", "resolved_schemes_preserve_definition_sites_and_private_contracts_2")),
+        ("Facade.cinch", common::cinch_corpus::source("interface_nominals", "resolved_schemes_preserve_definition_sites_and_private_contracts_4")),
+        ("Main.cinch", common::cinch_corpus::source("interface_nominals", "resolved_schemes_preserve_definition_sites_and_private_contracts_3")),
     ]);
     common::check(&dir, "Main.cinch").expect("check nominal fixture");
     let read = |name: &str| common::project_interface(&dir, "Main.cinch", name);

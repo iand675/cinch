@@ -1,0 +1,3 @@
+import data/bytes
+  write: Bytes -> Unit
+  write payload = let n = bytes-len payload in if n >= 256 then let bytes = bytes-new (n + 4) in bytes-set bytes 2 n else ()

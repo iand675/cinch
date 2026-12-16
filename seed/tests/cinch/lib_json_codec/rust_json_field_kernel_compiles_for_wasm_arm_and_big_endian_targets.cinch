@@ -1,0 +1,32 @@
+-- | Reachable public JSON record, map-key and binary32 paths for foreign targets.
+import text/json/codec
+import text/json/value
+import data/bool
+import data/bytes
+import data/list
+import data/machine
+import data/nat
+import data/result
+import data/string
+
+-- | Record descriptor reaching 16-byte SIMD case-folding field matching and binary32 decoding.
+record-codec: JsonType F32
+record-codec = json-record-type "Probe" (\unit -> f64-to-f32 (i64-to-f64 0)) (\v -> False) [json-field "LongFieldNameValue" json-float32-type (\v -> v) (\next prev -> next)]
+
+-- | Byte-backed map key reaching 16-byte SIMD UTF-8 validation during map encoding.
+raw-key: JsonKey Bytes
+raw-key = json-byte-key "Bytes" bytes-compare (\opts k -> Ok k) (\opts m -> Ok (string-to-bytes (json-member-name m)))
+
+-- | Map descriptor reaching UTF-8 byte-key normalization and binary32 serialization.
+map-codec: JsonType (JsonMap Bytes F32)
+map-codec = json-map-type raw-key json-float32-type
+
+-- | Exercise public 16-byte SIMD matching, key scanning and binary32 bitcasts across targets.
+main: Int
+main =
+  let raw = bytes-new 32 in
+  let rec = json-unmarshal record-codec raw in
+  let mapped = json-marshal map-codec (json-map-set raw (f64-to-f32 (i64-to-f64 1)) (json-map-empty raw-key)) in
+  case (rec, mapped) of
+    (Ok v, Ok out) -> if bytes-len out > 0 && is-finite-f32 v then 0 else 1
+    other -> 0

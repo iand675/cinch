@@ -1,0 +1,2 @@
+probe: forall (limit: Nat). { value: Nat | value <= limit } -> { out: Nat | out <= limit }
+  probe x = unrefine x

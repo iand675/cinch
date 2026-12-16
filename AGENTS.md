@@ -10,6 +10,36 @@ Specifically, before considering a compiler feature complete:
 - **Stage 3 fixed point:** Rebuild the bootstrap ladder and pass `tooling/bootstrap.sh check` (or `tooling/bootstrap.sh --seed-stage3 auto check` inside a feature lane, followed by a full cold `tooling/bootstrap.sh check` on the `main` integration wave) so Stages 2 and 3 reach a verified fixed point (with all smokes, interface self-check, and changed-source probe passing).
 - **Stage 3 test parity:** Route integration tests through `common::source_frontend` / `common::drive_with_profile` (never hardcoding Rust-seed-only entry points) and verify they pass directly against the Stage 3 self-hosted compiler via `tooling/run-stage-targets.sh --stage 3 ...`, as well as against the Rust seed.
 
+## Tests and the Cinch corpus
+
+Cinch programs must not be embedded in Rust test source: no raw strings,
+escaped literals, `format!` templates, or `concat!` chunks. Cinch text in a
+Rust test binary slows compilation and cannot feed the same program to the
+self-hosted compiler.
+
+- Put every program or template under `seed/tests/cinch/<suite>/<case>.cinch`.
+  The suite is the test file's stem (or `src_<module>` for `#[cfg(test)]`
+  unit tests in `seed/src/`); the case is the test or fixture name, with
+  `_2`, `_3`, ... for additional cases in the same test.
+- Load cases at run time with `common::cinch_corpus::source("suite", "case")`
+  (`crate::cinch_corpus::source` inside `seed/src` unit tests). Render
+  templates with `cinch_corpus::fill(&source(...), &[("name", value)])` and
+  `{{name}}` placeholders in the `.cinch` file; keep no template inline.
+  `source` and `fill` are not `const`: use an accessor function instead of a
+  `const` item, and give a renamed `const` used in a format string a named
+  format argument.
+- Every standalone program a test checks or runs should carry a
+  `-- expect:` comment (`check`, `refuse "needle" ...`, or `run N`) so
+  `cargo test --test cinch_corpus` exercises it through the selected
+  frontend. The seed runs by default; `CINCH_TEST_COMPILER` and
+  `CINCH_TEST_INTERFACES` (set by `tooling/run-stage-targets.sh --stage 3`)
+  select the bootstrapped compiler.
+- Route checking, building, and running through `common::source_frontend::*`
+  or `common::drive_with_profile`, never seed-only entry points, so the same
+  test passes against both the seed and the Stage 3 compiler. Keep
+  genuinely non-Cinch strings (JSON/TOML manifests, C/JS fixtures, LLVM IR,
+  expected diagnostic needles) inline.
+
 ## Cinch coding style
 
 Before writing or refactoring Cinch code (`compiler/`, `seed/prelude/`, `packages/`, `examples/`), read [design/coding-style.md](design/coding-style.md). In particular: reuse `seed/prelude/` instead of reinventing helpers, avoid sprawling `if-else` chains, rely on qualified modules rather than type-prefixed function/field/constructor names, use Haskell-style typeclasses (`Foldable`, `Functor`, `Semigroup`, etc.), `do` blocks (`OptionSequencing`/`ResultSequencing`), `$`, and combinators, choose `%0`/`%1`/`%aff`/`%many` multiplicities deliberately, prefer single grouped `let` blocks or `where` blocks over chained `let ... in` nesting, use instances and effects tastefully in `compiler/`, and verify that new abstractions lower to optimal Core/LLVM IR (or raise any uneliminated overhead to the user).

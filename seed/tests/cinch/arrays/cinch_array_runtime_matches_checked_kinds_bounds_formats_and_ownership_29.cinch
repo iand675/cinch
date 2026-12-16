@@ -1,0 +1,4 @@
+import data/core
+{{_n_declaration}}
+main: Int
+main = 0

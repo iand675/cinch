@@ -1,0 +1,2 @@
+  main: Int
+  main = case decide (1 > 0) of Yes h -> let large = 18446744073709551616 in let f = ((\evidence -> large): (evidence: 1 > 0) -> Int) in if f h == large then 42 else 1; No _ -> 1

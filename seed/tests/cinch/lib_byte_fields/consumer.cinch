@@ -1,0 +1,4 @@
+
+  -- | Check complete field/effect group {{_n_number}}.
+  group{{_n_number}}: forall (r: Region). [Mut r] Bool
+  group{{_n_number}} unit =

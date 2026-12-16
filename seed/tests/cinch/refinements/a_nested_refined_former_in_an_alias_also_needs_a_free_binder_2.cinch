@@ -1,0 +1,1 @@
+type Bad (i: Nat) (n: Nat) = Option (refined (i < n) Nat)

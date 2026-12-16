@@ -166,7 +166,7 @@ fn formal_proofs_are_mutation_sensitive_and_catch_real_bugs() {
             ),
             (
                 "Main.cinch",
-                "import data/int\nimport kafka/client/spec\nmain: Int\nmain = 0\n",
+                common::cinch_corpus::source("kafka_formal_proofs", "formal_proofs_are_mutation_sensitive_and_catch_real_bugs_4"),
             ),
         ],
     );
@@ -198,7 +198,7 @@ fn streams_checkpoint_model_checks_the_shipped_counter_update() {
         &[
             ("kafka/client/kernel.cinch", &tampered),
             ("kafka/client/spec.cinch", include_str!("../../packages/kafka-client/Kafka/Client/Spec.cinch")),
-            ("Main.cinch", "import data/int\nimport kafka/client/spec\nmain: Int\nmain = 0\n"),
+            ("Main.cinch", common::cinch_corpus::source("kafka_formal_proofs", "streams_checkpoint_model_checks_the_shipped_counter_update")),
         ],
     );
     let result = common::drive_with_profile(

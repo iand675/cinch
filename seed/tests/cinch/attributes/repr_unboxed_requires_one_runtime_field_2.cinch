@@ -1,0 +1,3 @@
+#[repr(unboxed)]
+data T
+  | Pair: Int -> Int -> T

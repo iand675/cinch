@@ -1,0 +1,2 @@
+  data AtFn (f: Nat -> Nat)
+    | MarkFn: AtFn f

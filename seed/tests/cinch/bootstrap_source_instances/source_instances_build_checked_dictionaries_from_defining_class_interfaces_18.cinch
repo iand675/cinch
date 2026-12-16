@@ -1,0 +1,5 @@
+instance PairInt: Pair Int
+    z-first x = x
+    a-last ignored x = x
+  use: (given: Echo Bool) => Bool -> Int
+  use b = a-last b 1

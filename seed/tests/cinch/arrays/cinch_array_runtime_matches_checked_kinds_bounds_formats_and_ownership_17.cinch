@@ -1,0 +1,2 @@
+  main: Int
+  main = case columnarzip (columnarcolumn (arrayreplicate 2 (7: Int))) (columnarcolumn (arrayreplicate 1 (42: Int))) of None -> 42; Some t -> 1

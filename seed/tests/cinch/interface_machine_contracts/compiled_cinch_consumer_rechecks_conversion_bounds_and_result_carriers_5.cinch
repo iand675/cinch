@@ -1,0 +1,2 @@
+safe: I64 -> Nat
+  safe n = if n >= 0 then widen n else 0

@@ -1,0 +1,6 @@
+module Main
+  import data/machine
+  choose: Bool -> Unit -> U32
+  choose first _ = if first then 7 else 9
+  claim: Bool -> Bool -> U32
+  claim first other = let alias = first in let next = choose alias in next ()

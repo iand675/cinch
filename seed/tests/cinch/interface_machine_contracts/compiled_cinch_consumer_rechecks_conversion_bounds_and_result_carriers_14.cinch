@@ -1,0 +1,2 @@
+bad: I64 -> I64 -> I64
+  bad value mask = masked-value value mask

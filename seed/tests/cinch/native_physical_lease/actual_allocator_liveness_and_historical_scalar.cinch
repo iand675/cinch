@@ -1,0 +1,42 @@
+import data/bool
+import data/machine
+import engine/types
+import prim/atomic
+  roundtrip: U8 -> [IO, MVar] U32
+  roundtrip value =
+    let base = engine-dma-alloc 4096 4096 in
+    if eq-u64 base 0 then 1 else
+      let address = wrapping-u64-to-i64 base in
+      let written = raw-store-u8 address value in
+      let saved = raw-load-u8 address in
+      let freed = engine-dma-free base 4096 in
+      if eq-u8 saved value then 1 else 0
+  stale: U8 -> [IO, MVar] U32
+  stale value =
+    let base = engine-dma-alloc 4096 4096 in
+    if eq-u64 base 0 then 1 else
+      let address = wrapping-u64-to-i64 base in
+      let freed = engine-dma-free base 4096 in
+      let written = raw-store-u8 address value in
+      1
+  forged: I64 -> [MVar] U32
+  forged address =
+    let written = raw-store-u8 address 7 in
+    1
+  pointerProbe: Bool -> U8 -> [IO, MVar] U32
+  pointerProbe corrupt value =
+    let destination = engine-dma-alloc 4096 4096 in
+    if eq-u64 destination 0 then 1 else
+      let slot = engine-dma-alloc 4096 4096 in
+      if eq-u64 slot 0 then let freed = engine-dma-free destination 4096 in 1 else
+        let slot-address = wrapping-u64-to-i64 slot in
+        let stored = raw-store-u64 slot-address destination in
+        let changed = if corrupt then raw-store-u8 slot-address 255 else () in
+        let loaded = raw-load-u64 slot-address in
+        let written = raw-store-u8 (wrapping-u64-to-i64 loaded) value in
+        let freed-slot = engine-dma-free slot 4096 in
+        let freed-target = engine-dma-free destination 4096 in 1
+  pointerSafe: U8 -> [IO, MVar] U32
+  pointerSafe value = pointerProbe False value
+  pointerTamper: U8 -> [IO, MVar] U32
+  pointerTamper value = pointerProbe True value

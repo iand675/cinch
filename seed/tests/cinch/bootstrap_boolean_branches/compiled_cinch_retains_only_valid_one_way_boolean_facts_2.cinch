@@ -1,0 +1,3 @@
+import data/nat
+  probe: Nat -> Int -> Option Nat
+  probe count slot = if slot >= 0 && nat-from-int slot < count then Some (nat-from-int slot) else None

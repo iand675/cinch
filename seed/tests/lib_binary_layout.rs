@@ -71,7 +71,7 @@ fn run(checks: Vec<String>, contracts: bool, optimized: bool) {
     }
     let mut names = Vec::new();
     for (index, batch) in checks.chunks(96).enumerate() {
-        source.push_str(&format!("\n  -- | Observe independent runtime fixture batch {index}.\n  checks{index}: forall r. [IO r] Bool\n  checks{index} unit = all [\n"));
+        source.push_str(&common::cinch_corpus::fill(&common::cinch_corpus::source("lib_binary_layout", "run"), &[("_n_index", &(index).to_string())]));
         source.push_str(
             &batch
                 .iter()
@@ -82,7 +82,7 @@ fn run(checks: Vec<String>, contracts: bool, optimized: bool) {
         source.push_str("\n    ]\n");
         names.push(format!("checks{index} ()"));
     }
-    source.push_str(&format!("\n  -- | Observe the complete public fixture result.\n  main: [IO r] Int\n  main = if {} then 0 else 1\n", names.join(" && ")));
+    source.push_str(&common::cinch_corpus::fill(&common::cinch_corpus::source("lib_binary_layout", "run_2"), &[("_p0", &(names.join(" && ")).to_string())]));
     let input = directory.path().join("Main.cinch");
     std::fs::write(&input, source).unwrap();
     let exe = directory.path().join("consumer");

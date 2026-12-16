@@ -1,0 +1,4 @@
+{{_n_library}}
+  import A
+  main: Int
+  main = 0

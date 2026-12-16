@@ -1,0 +1,7 @@
+import defaults
+instance DescribeInt: Describe Int
+  size x = x
+answer: Int
+answer = twice 21
+main: Int
+main = 0

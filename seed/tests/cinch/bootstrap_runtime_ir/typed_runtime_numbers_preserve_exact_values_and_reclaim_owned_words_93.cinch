@@ -1,0 +1,8 @@
+  data Token
+    | Token: Int -> Token
+  identity: forall a. a -> a
+  identity x = x
+  readToken: Token -> Int
+  readToken (Token n) = n
+  main: Int
+  main = if identity True && identity (readToken (identity (Token 18446744073709551616))) == 18446744073709551616 then 151 else 1

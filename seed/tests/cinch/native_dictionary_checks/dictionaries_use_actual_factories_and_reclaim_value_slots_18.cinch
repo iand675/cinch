@@ -1,0 +1,27 @@
+data Box
+  | Box: Int -> Box
+signature Source a
+  source: a
+signature Shared a
+  duplicate: a
+  stored: a
+  observe: Unit -> a
+instance SourceInt: Source Int
+  source = 340282366920938463463374607431768211456
+instance SourceBool: Source Bool
+  source = True
+instance SourceBox: Source Box
+  source = Box 18446744073709551616
+instance Generic a: (input: Source a) => Shared a
+  duplicate = stored
+  stored = source
+  observe unit = duplicate
+intPair: (Int, Int)
+intPair = with (e = Generic) in (duplicate, observe ())
+boolPair: (Bool, Bool)
+boolPair = with (e = Generic) in (duplicate, stored)
+boxPair: (Box, Box)
+boxPair = with (e = Generic) in (stored, observe ())
+main: Int
+main = case (intPair, boolPair, boxPair) of
+  ((x, y), (flag, other), (Box a, Box b)) -> if x == y && flag && other && a == b then 199 else 1

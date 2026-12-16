@@ -1,0 +1,4 @@
+difference: (n >= m) => (n: Nat) -> (m: Nat) -> Nat
+  difference x y = x - y
+  answer: Nat
+  answer = difference 7 3

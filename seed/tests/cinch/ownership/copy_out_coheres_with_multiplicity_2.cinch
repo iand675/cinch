@@ -1,0 +1,4 @@
+steal: Nat %aff -> Nat
+steal x = let y = x in copyOut y
+main: Int
+main = 0

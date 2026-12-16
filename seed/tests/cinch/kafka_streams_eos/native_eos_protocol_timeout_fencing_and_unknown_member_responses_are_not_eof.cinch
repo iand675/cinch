@@ -1,0 +1,22 @@
+import data/core
+import data/int
+import data/result
+import data/string
+import test-streams-eos
+
+failed: forall (r: Region). String -> [IO r] Int
+failed why = let _ = ioWrite (string-to-bytes (string-concat why "\n")) in 1
+
+#[diverges]
+main: forall (r: Region). [Async r, IO r, Mut r, Cancel r, MVar] Int
+main = case test-unknown-member-rejoin () of
+    Err why -> failed why
+    Ok _ ->
+      let _ = ioWrite (string-to-bytes "[eos-protocol] unknown-member\n") in
+      case test-failure-stage "eos-protocol-timeout" 0 0 of
+        Err why -> failed why
+        Ok _ ->
+          let _ = ioWrite (string-to-bytes "[eos-protocol] timeout7\n") in
+          case test-fencing () of
+            Err why -> failed why
+            Ok _ -> let _ = ioWrite (string-to-bytes "[eos-protocol] fenced90\n") in 0

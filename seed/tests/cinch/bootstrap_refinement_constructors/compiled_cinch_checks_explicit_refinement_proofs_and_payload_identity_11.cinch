@@ -1,0 +1,3 @@
+type Positive = { value: Int | value > 0 }
+  make: Int -> Option Positive
+  make n = case decide (n > 0) of Yes w -> Some (Positive n w); No other -> None

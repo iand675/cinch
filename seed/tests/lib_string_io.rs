@@ -49,7 +49,7 @@ fn helpers_src() -> &'static str {
 }
 
 fn main_source(body: &str) -> String {
-    format!("  import data/string-io\n{HELPERS}{body}", HELPERS = helpers_src())
+    common::cinch_corpus::fill(&common::cinch_corpus::source("lib_string_io", "main_source"), &[("_n_HELPERS", &(helpers_src()).to_string()), ("_n_body", &(body).to_string())])
 }
 
 /// Compile and run the two-module project in a fresh temp directory,

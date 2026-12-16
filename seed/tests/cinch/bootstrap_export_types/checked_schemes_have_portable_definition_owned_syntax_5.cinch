@@ -1,0 +1,14 @@
+module A
+  data Token
+    | Token: Token
+  data Vec (n: Nat) a
+    | VNil: Vec 0 a
+  data Wrap a
+    | Wrapped: a -> Wrap a
+module main
+  import A
+  import data/core
+  probe: {{_n_scheme}}
+  {{_n_body}}
+  main: Int
+  main = 0

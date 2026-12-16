@@ -1,0 +1,2 @@
+bad: Nat
+  bad = let ignored = previous 0 in 0

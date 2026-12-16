@@ -1,0 +1,2 @@
+probe: forall (limit: Nat). (limit > 0) => Nat -> Nat
+  probe x = x

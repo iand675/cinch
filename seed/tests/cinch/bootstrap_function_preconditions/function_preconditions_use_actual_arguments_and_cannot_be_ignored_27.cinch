@@ -1,0 +1,4 @@
+difference: (n >= m) => (n: Nat) -> (m: Nat) -> Nat
+  difference n m = n - m
+  safe: Bool -> Bool -> Nat -> Nat -> Nat
+  safe first second n m = if first && (second && n >= m) then difference n m else 0

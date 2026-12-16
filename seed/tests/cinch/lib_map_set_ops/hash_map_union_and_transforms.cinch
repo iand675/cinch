@@ -1,0 +1,58 @@
+
+  import data/set
+  import data/hash-map
+{{_n_EQ_LIST_NAT}}{{_n_EQ_ENTRIES}}{{_n_NAT_SET_LIST}}
+  sample: HashMap Nat Nat
+  sample = hash-map-from-pairs (Cons (1, 10) (Cons (2, 20) (Cons (3, 30) Nil)))
+
+  extra: HashMap Nat Nat
+  extra = hash-map-from-pairs (Cons (2, 200) (Cons (4, 400) Nil))
+
+  u: HashMap Nat Nat
+  u = hash-map-union extra sample
+
+  uw: HashMap Nat Nat
+  uw = hash-map-union-with (\a b -> a + b) extra sample
+
+  mapped: HashMap Nat Nat
+  mapped = hash-map-map (\v -> v + 1) sample
+
+  filtered: HashMap Nat Nat
+  filtered = hash-map-filter (\k v -> k /= 2) sample
+
+  hlookup-is: Nat -> Nat -> HashMap Nat Nat -> Bool
+  hlookup-is k v m = case hash-map-lookup k m of
+    None -> False
+    Some w -> w == v
+
+  hlookup-absent: Nat -> HashMap Nat Nat -> Bool
+  hlookup-absent k m = case hash-map-lookup k m of
+    None -> True
+    Some _ -> False
+
+  check1: Int
+  check1 = if hlookup-is 2 200 u then 0 else 1
+
+  check2: Int
+  check2 = if hash-map-size u == 4 && hlookup-is 4 400 u && hlookup-is 1 10 u then 0 else 2
+
+  check3: Int
+  check3 = if hlookup-is 2 220 uw then 0 else 4
+
+  check4: Int
+  check4 = if hlookup-is 1 10 uw && hash-map-size uw == 4 then 0 else 8
+
+  check5: Int
+  check5 = if eq-list-nat (nat-set-list (hash-map-keys mapped)) (Cons 1 (Cons 2 (Cons 3 Nil))) && eq-list-nat (nat-set-list (hash-map-values mapped)) (Cons 11 (Cons 21 (Cons 31 Nil))) then 0 else 16
+
+  check6: Int
+  check6 = if hash-map-size filtered == 2 && hlookup-absent 2 filtered && hash-map-size (hash-map-filter (\k v -> False) sample) == 0 then 0 else 32
+
+  check7: Int
+  check7 = if eq-entries (hash-map-fold (\k v acc -> Cons (k, v) acc) (Nil: List (Nat, Nat)) sample) (hash-map-to-list sample) then 0 else 64
+
+  check8: Int
+  check8 = if hash-map-fold (\k v acc -> k + acc) 0 (hash-map-empty: HashMap Nat Nat) == 0 then 0 else 128
+
+  main: Int
+  main = check1 + check2 + check3 + check4 + check5 + check6 + check7 + check8

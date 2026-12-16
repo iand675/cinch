@@ -1,0 +1,213 @@
+import text/uri
+import data/ip-addr
+
+resolve-eq: Uri -> String -> String -> Bool
+resolve-eq b r e = case uri-parse r of
+  Err _ -> False
+  Ok x -> uri-to-string (uri-resolve b x) == e
+
+parse-print-eq: String -> Bool
+parse-print-eq s = case uri-parse s of
+  Err _ -> False
+  Ok u -> uri-to-string u == s
+
+parse-error-is: String -> String -> Bool
+parse-error-is s want = case uri-parse s of
+  Err e -> render-uri-error e == want
+  Ok _ -> False
+
+scheme-eq: String -> String -> Bool
+scheme-eq s want = case uri-parse s of
+  Err _ -> False
+  Ok u -> case uri-scheme u of
+    Some x -> x == want
+    None -> False
+
+userinfo-eq: String -> String -> Bool
+userinfo-eq s want = case uri-parse s of
+  Err _ -> False
+  Ok u -> case uri-userinfo u of
+    Some x -> x == want
+    None -> False
+
+host-eq: String -> String -> Bool
+host-eq s want = case uri-parse s of
+  Err _ -> False
+  Ok u -> case uri-host u of
+    Some x -> x == want
+    None -> False
+
+port-eq: String -> Nat -> Bool
+port-eq s want = case uri-parse s of
+  Err _ -> False
+  Ok u -> case uri-port u of
+    Some p -> p == want
+    None -> False
+
+path-eq: String -> String -> Bool
+path-eq s want = case uri-parse s of
+  Err _ -> False
+  Ok u -> uri-path u == want
+
+query-eq: String -> String -> Bool
+query-eq s want = case uri-parse s of
+  Err _ -> False
+  Ok u -> case uri-query u of
+    Some q -> q == want
+    None -> False
+
+fragment-eq: String -> String -> Bool
+fragment-eq s want = case uri-parse s of
+  Err _ -> False
+  Ok u -> case uri-fragment u of
+    Some f -> f == want
+    None -> False
+
+normalize-eq: String -> String -> Bool
+normalize-eq input want = case uri-parse input of
+  Err _ -> False
+  Ok u -> uri-to-string (uri-normalize u) == want
+
+host-ip-is: String -> String -> Bool
+host-ip-is s want = case uri-parse s of
+  Err _ -> False
+  Ok u -> case uri-host-ip u of
+    Some a -> ip-to-string a == want
+    None -> False
+
+host-ip-none: String -> Bool
+host-ip-none s = case uri-parse s of
+  Err _ -> False
+  Ok u -> case uri-host-ip u of
+    Some _ -> False
+    None -> True
+
+decode-eq: String -> String -> Bool
+decode-eq input want = case uri-decode input of
+  Err _ -> False
+  Ok s -> s == want
+
+decode-roundtrip: String -> Bool
+decode-roundtrip s = case uri-decode (uri-encode s) of
+  Err _ -> False
+  Ok back -> back == s
+
+decode-error-is: String -> String -> Bool
+decode-error-is input want = case uri-decode input of
+  Err e -> render-uri-error e == want
+  Ok _ -> False
+
+encode-eq: String -> String -> Bool
+encode-eq input want = uri-encode input == want
+
+ipv4-round-trip: String -> String -> Bool
+ipv4-round-trip s want = case ipv4-parse s of
+  None -> False
+  Some a -> ipv4-to-string a == want
+
+ipv4-none: String -> Bool
+ipv4-none s = case ipv4-parse s of
+  None -> True
+  Some _ -> False
+
+ipv4-bytes-len: String -> Nat -> Bool
+ipv4-bytes-len s want = case ipv4-parse s of
+  None -> False
+  Some a -> bytes-len (ipv4-bytes a) == want
+
+ipv4-byte-at: String -> Nat -> Nat -> Bool
+ipv4-byte-at s i want = case ipv4-parse s of
+  None -> False
+  Some a -> let b = ipv4-bytes a in if i < bytes-len b then bytes-get b i == want else False
+
+octets-str: U64 -> U64 -> U64 -> U64 -> String -> Bool
+octets-str a b c d want = case ipv4-from-octets a b c d of
+  None -> False
+  Some v -> ipv4-to-string v == want
+
+octets-none: U64 -> U64 -> U64 -> U64 -> Bool
+octets-none a b c d = case ipv4-from-octets a b c d of
+  None -> True
+  Some _ -> False
+
+ipv6-canon: String -> String -> Bool
+ipv6-canon input want = case ipv6-parse input of
+  None -> False
+  Some a -> ipv6-to-string a == want
+
+ipv6-none: String -> Bool
+ipv6-none s = case ipv6-parse s of
+  None -> True
+  Some _ -> False
+
+ipv6-same: String -> String -> Bool
+ipv6-same a b = case ipv6-parse a of
+  None -> False
+  Some x -> case ipv6-parse b of
+    None -> False
+    Some y -> x == y
+
+ipv6-bytes-len: String -> Nat -> Bool
+ipv6-bytes-len s want = case ipv6-parse s of
+  None -> False
+  Some a -> bytes-len (ipv6-bytes a) == want
+
+ipv6-byte-at: String -> Nat -> Nat -> Bool
+ipv6-byte-at s i want = case ipv6-parse s of
+  None -> False
+  Some a -> let b = ipv6-bytes a in if i < bytes-len b then bytes-get b i == want else False
+
+groups-str: List U64 -> String -> Bool
+groups-str gs want = case ipv6-from-groups gs of
+  None -> False
+  Some v -> ipv6-to-string v == want
+
+groups-none: List U64 -> Bool
+groups-none gs = case ipv6-from-groups gs of
+  None -> True
+  Some _ -> False
+
+ip-family-v4: String -> Bool
+ip-family-v4 s = case ip-parse s of
+  None -> False
+  Some a -> case ip-family a of
+    Ipv4Family -> True
+    Ipv6Family -> False
+
+ip-family-v6: String -> Bool
+ip-family-v6 s = case ip-parse s of
+  None -> False
+  Some a -> case ip-family a of
+    Ipv4Family -> False
+    Ipv6Family -> True
+
+ip-round-trip: String -> String -> Bool
+ip-round-trip s want = case ip-parse s of
+  None -> False
+  Some a -> ip-to-string a == want
+
+ip-none: String -> Bool
+ip-none s = case ip-parse s of
+  None -> True
+  Some _ -> False
+
+ipv4-lt: String -> String -> Bool
+ipv4-lt a b = case ipv4-parse a of
+  None -> False
+  Some x -> case ipv4-parse b of
+    None -> False
+    Some y -> x < y
+
+ipv6-lt: String -> String -> Bool
+ipv6-lt a b = case ipv6-parse a of
+  None -> False
+  Some x -> case ipv6-parse b of
+    None -> False
+    Some y -> x < y
+
+ip-eq-check: String -> String -> Bool
+ip-eq-check a b = case ip-parse a of
+  None -> False
+  Some x -> case ip-parse b of
+    None -> False
+    Some y -> x == y

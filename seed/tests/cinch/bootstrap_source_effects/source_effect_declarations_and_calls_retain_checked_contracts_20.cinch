@@ -1,0 +1,2 @@
+call: forall (e: Region). ( [..e] Unit) -> [..e] Unit
+  call f = f ()

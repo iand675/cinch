@@ -1,0 +1,5 @@
+
+#[trust-contract]
+#[trust-contract("second")]
+#[diverges]
+foreign import ccall "fix_dup" c-dup: I64 -> [Foreign Fix] NonZero I64

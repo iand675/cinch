@@ -1,0 +1,5 @@
+{{_p0}}
+{{_p1}}
+  import text/fnv
+  main: Int
+  main = case fnv128a (bytes-new 17) of (high, low) -> if eq-u64 high low then 1 else 0

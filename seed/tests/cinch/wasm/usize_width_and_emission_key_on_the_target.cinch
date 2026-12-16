@@ -1,0 +1,5 @@
+
+wide: Usize
+wide = {{_n_v}}
+main: Int
+main = if wide == wide then 0 else 1

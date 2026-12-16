@@ -1,0 +1,4 @@
+  data Tagged (n: Nat)
+    | Tag: Int -> Tagged n
+  consume: forall (n: Nat). Tagged n -> Int
+  consume tag = 42

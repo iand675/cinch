@@ -1,0 +1,3 @@
+data Columnar a = {
+  value: a
+}

@@ -1,0 +1,2 @@
+bad: (NonZero Nat) => Nat
+  bad = 1

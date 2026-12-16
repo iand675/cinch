@@ -1,0 +1,5 @@
+#[diverges]
+identity: Int -> Int
+  identity n = n
+  choose: Int -> Int
+  choose n = case decide (identity n > 0) of Yes _ -> 1; No _ -> 0

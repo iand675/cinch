@@ -1,0 +1,4 @@
+forget: forall (n: Int). AtI n -> Int
+  forget MarkI = 0
+  answer: Int
+  answer = forget (make-i (-3))

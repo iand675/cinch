@@ -1,0 +1,2 @@
+  main: Int
+  main = case decide (1 > 0) of Yes h -> let f = ((\one -> \two -> 42): (one: 1 > 0) -> (two: 1 > 0) -> Int) in f h h; No _ -> 1

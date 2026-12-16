@@ -1,0 +1,7 @@
+data MVar a
+    -- | A local constructor cannot manufacture the imported nominal identity.
+    | Fake: a -> MVar a
+  -- | Same spelling is not defining-owner authority.
+  #[diverges]
+  bad: MVar Nat -> [MVar] Nat
+  bad value = Cells.mvar-take value

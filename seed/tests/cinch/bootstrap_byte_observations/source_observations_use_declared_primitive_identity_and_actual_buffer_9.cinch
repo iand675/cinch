@@ -1,0 +1,6 @@
+identity: Nat -> Nat
+  identity x = x
+  data Mark (n: Nat)
+    | Mark: Mark n
+  make: (b: Bytes) -> Mark (extent (identity b))
+  make b = Mark

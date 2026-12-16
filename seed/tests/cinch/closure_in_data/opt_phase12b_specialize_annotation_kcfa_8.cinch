@@ -1,0 +1,5 @@
+#[specialize]
+data Box
+  | Box: I64 -> Box
+main: Int
+main = 0

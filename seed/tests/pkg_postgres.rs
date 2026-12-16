@@ -180,7 +180,7 @@ fn protocol_models_check_uncapped() {
     let dir = package_copy("spec");
     std::fs::write(
         dir.join("tests/spec_check.cinch"),
-        "import postgres/spec\n\nmain: Int\nmain = 0\n",
+        common::cinch_corpus::source("pkg_postgres", "protocol_models_check_uncapped"),
     )
     .expect("write spec check entry");
     let res = common::drive_with_profile(

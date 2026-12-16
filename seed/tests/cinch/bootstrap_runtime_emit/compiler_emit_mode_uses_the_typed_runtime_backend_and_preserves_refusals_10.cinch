@@ -1,0 +1,3 @@
+import data/bool (not)
+main: Int
+main = if not False then 237 else 1

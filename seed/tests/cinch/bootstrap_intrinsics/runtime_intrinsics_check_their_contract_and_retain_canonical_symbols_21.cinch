@@ -1,0 +1,1 @@
+foreign import component "cinch.runtime.textSha256" native :: Bytes -> Bytes

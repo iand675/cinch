@@ -217,7 +217,7 @@ fn url_consumer() -> (String, Vec<String>) {
         declarations.push(body);
         blocks.push(name);
     }
-    let mut body="  -- | Check all shallow independent groups.\n  all-groups: Unit -> Nat\n  all-groups unit =\n".to_string();
+    let mut body=common::cinch_corpus::source("lib_url", "url_consumer").to_string();
     for name in blocks {
         body.push_str(&format!(
             "    let result = {name} () in if result /= 0 then result else\n"
@@ -440,7 +440,7 @@ fn url_kernels_compile_for_wasm_arm_and_big_endian_targets() {
         }
         std::fs::write(
             project.join("Main.cinch"),
-            "-- | Reachable public URL codec and scanning paths for foreign targets.\nimport text/url/codec\nimport text/url/scan\nimport data/bytes\nimport data/nat\nimport data/result\n\n-- | Exercise public 16-byte SIMD URL escaping, unescaping and scanning paths across targets.\nmain: Int\nmain =\n  let input = bytes-new 32 in\n  let n = bytes-len input in\n  let escaped = url-escape UrlQueryComponent input in\n  let a = url-find-byte input 0 n 47 in\n  let b = url-last-byte input 0 n 47 in\n  let c = url-find-control input 0 n in\n  let d = url-count-byte input 0 n 47 in\n  let e = url-scheme-colon input in\n  let f = url-find-invalid-user input 0 n in\n  case url-unescape UrlQueryComponent escaped of\n    Ok decoded -> if bytes-len decoded == n && a + b + c + d + e + f >= 0 && url-escaped-length UrlPath input >= n then 0 else 1\n    Err err -> 1\n",
+            common::cinch_corpus::source("lib_url", "url_kernels_compile_for_wasm_arm_and_big_endian_targets"),
         )
         .unwrap();
         let entry = project.join("Main.cinch");

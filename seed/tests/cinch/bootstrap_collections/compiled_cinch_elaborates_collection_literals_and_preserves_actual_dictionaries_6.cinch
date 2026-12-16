@@ -1,0 +1,4 @@
+data Box a
+    | Box: a -> Box a
+  answer: List (Box Nat)
+  answer = [Box 1]

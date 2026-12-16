@@ -1,0 +1,4 @@
+effect Need
+    need: (n: Nat) -> [Need] { out: Nat | out == n }
+  keep: (n: Nat) -> [Need] { out: Nat | out == n }
+  keep n = need n

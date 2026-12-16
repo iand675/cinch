@@ -1,0 +1,4 @@
+answer: (True) => Nat
+  answer = 3
+  use: Nat
+  use = answer

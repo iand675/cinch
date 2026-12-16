@@ -33,7 +33,7 @@ fn same_spelled_ordinary_reader_cannot_supply_immutable_facts() {
 #[test]
 fn length_indices_reject_non_byte_carriers() {
     for carrier in ["Nat", "Int", "Bool"] {
-        let source=format!("foreign import ccall \"cinch.runtime.bytesLen\" extent: Bytes -> Nat\ndata Mark (n: Nat)\n  | Mark: Mark n\nbad: (value: {carrier}) -> Mark (extent value)\nbad value = Mark\nmain: Int\nmain = 0\n");
+        let source=common::cinch_corpus::fill(&common::cinch_corpus::source("primitive_length_identity", "length_indices_reject_non_byte_carriers"), &[("_n_carrier", &(carrier).to_string())]);
         let dir=common::project("length_wrong_carrier", &[("Main.cinch", &source)]);
         let error=common::check(&dir,"Main.cinch").expect_err("the actual observation operand must be Bytes");
         assert!(error.contains("Bytes") || error.contains("kind"),"{carrier}: {error}");
@@ -44,7 +44,7 @@ fn length_indices_reject_non_byte_carriers() {
 #[test]
 fn primitive_indices_check_result_carriers_and_arity() {
     for index in ["extent b", "extent b b", "extent"] {
-        let source=format!("foreign import ccall \"cinch.runtime.bytesLen\" extent: Bytes -> Nat\ndata Mark (n: Bool)\n  | Mark: Mark n\nbad: (b: Bytes) -> Mark ({index})\nbad b = Mark\nmain: Int\nmain = 0\n");
+        let source=common::cinch_corpus::fill(&common::cinch_corpus::source("primitive_length_identity", "primitive_indices_check_result_carriers_and_arity"), &[("_n_index", &(index).to_string())]);
         let dir=common::project("length_wrong_result", &[("Main.cinch", &source)]);
         let error=common::check(&dir,"Main.cinch").expect_err("length is a unary Bytes -> Nat primitive");
         assert!(error.contains("type") || error.contains("carrier") || error.contains("kind"),"{index}: {error}");
@@ -55,7 +55,7 @@ fn primitive_indices_check_result_carriers_and_arity() {
 #[test]
 fn index_operands_use_forall_and_nested_application_carriers() {
     for signature in ["forall (n :: Nat). Mark (extent n)", "(f :: Nat -> Nat) -> (n :: Nat) -> Mark (extent (f n))"] {
-        let source=format!("foreign import ccall \"cinch.runtime.bytesLen\" extent: Bytes -> Nat\ndata Mark (n: Nat)\n  | Mark: Mark n\nbad: {signature}\nmain: Int\nmain = 0\n");
+        let source=common::cinch_corpus::fill(&common::cinch_corpus::source("primitive_length_identity", "index_operands_use_forall_and_nested_application_carriers"), &[("_n_signature", &(signature).to_string())]);
         let dir=common::project("length_wrong_nested_carrier", &[("Main.cinch", &source)]);
         let error=common::check(&dir,"Main.cinch").expect_err("nested observation operands retain actual declared carriers");
         assert!(error.contains("Bytes"),"{signature}: {error}");
@@ -73,7 +73,7 @@ fn refined_byte_operands_and_polymorphic_helpers_keep_their_carriers() {
 #[test]
 fn named_observation_refinements_check_the_defining_carrier_even_when_unused() {
     for carrier in ["Nat", "Int", "Bool", "Bytes"] {
-        let source=format!("foreign import ccall \"cinch.runtime.bytesLen\" extent: Bytes -> Nat\ntype Positive = {{ value: {carrier} | extent value > 0 }}\nmain: Int\nmain = 0\n");
+        let source=common::cinch_corpus::fill(&common::cinch_corpus::source("primitive_length_identity", "named_observation_refinements_check_the_defining_carrier_even_when_unused"), &[("_n_carrier", &(carrier).to_string())]);
         let dir=common::project("length_named_carrier", &[("Main.cinch", &source)]);
         if carrier=="Bytes" { common::check(&dir,"Main.cinch").expect("a genuine byte observation is admissible over a Bytes binder"); }
         else { let error=common::check(&dir,"Main.cinch").expect_err("an unused refinement must still type its actual observation input"); assert!(error.contains("Bytes"),"{carrier}: {error}"); }

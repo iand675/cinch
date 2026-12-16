@@ -1,0 +1,5 @@
+
+{{_n_SHAPE}}
+{{_n_defs}}
+  main: Int
+  main = {{_n_main}}

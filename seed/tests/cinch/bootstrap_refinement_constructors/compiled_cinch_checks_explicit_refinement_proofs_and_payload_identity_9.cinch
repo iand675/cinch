@@ -1,0 +1,2 @@
+bad: Int -> NonZero Int
+  bad n = NonZero n missing

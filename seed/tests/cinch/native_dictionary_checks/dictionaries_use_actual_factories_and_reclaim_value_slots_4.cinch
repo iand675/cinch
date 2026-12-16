@@ -1,0 +1,8 @@
+data Box
+  | Box: Int -> Box
+signature Value a
+  value: a
+instance Big: Value Box
+  value = Box 18446744073709551616
+main: Int
+main = case (value: Box) of Box x -> if x == 18446744073709551616 then 109 else 1

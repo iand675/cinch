@@ -1,0 +1,2 @@
+proof id-spec: (x: U32) -> x == x
+id-spec x = by simp

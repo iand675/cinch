@@ -53,7 +53,7 @@ fn run_batch(rows: &[String]) {
         ("text/text-proto.cinch", include_str!("../prelude/text/text-proto.cinch")),
         ("text/time/rfc2822.cinch", include_str!("../prelude/text/time/rfc2822.cinch")),
         ("text/time/scan.cinch", include_str!("../prelude/text/time/scan.cinch")),
-        ("Main.cinch", &format!("{HELPERS}\n  -- | Every row in this batch.\n  main: Int\n  main = first [{}] 0\n", rows.join(",\n    "), HELPERS = helpers_src())),
+        ("Main.cinch", &common::cinch_corpus::fill(&common::cinch_corpus::source("lib_mail", "run_batch"), &[("_n_HELPERS", &(helpers_src()).to_string()), ("_p0", &(rows.join(",\n    ")).to_string())])),
     ]);
     assert_eq!(common::run(&dir, "Main.cinch"), 200, "the exit status is the first failing row index in the batch; 200 means every row passed");
     common::cleanup(&dir);
@@ -143,7 +143,7 @@ fn mail_kernels_compile_for_arm_wasm_and_big_endian_targets() {
         ] {
             std::fs::write(project.join(format!("{name}.cinch")), text).unwrap();
         }
-        std::fs::write(project.join("Main.cinch"), "import text/mail\n-- | Reach the kernels.\nmain: Int\nmain = case mail-parse-address \"\\\"A long quoted display name\\\" <a.very.long.local.part@example.com>\" of\n  Ok a -> 0\n  Err e -> 1\n").unwrap();
+        std::fs::write(project.join("Main.cinch"), common::cinch_corpus::source("lib_mail", "mail_kernels_compile_for_arm_wasm_and_big_endian_targets")).unwrap();
         let ir_path = project.join("program.ll");
         let entry = project.join("Main.cinch");
         let ir = std::thread::Builder::new()

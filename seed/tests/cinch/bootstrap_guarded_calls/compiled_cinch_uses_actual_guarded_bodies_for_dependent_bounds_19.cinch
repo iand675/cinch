@@ -1,0 +1,5 @@
+import data/bytes
+  make: (size: Nat) -> { out: Bytes | size <= bytes-len out }
+  make size = bytes-new size
+  read: Nat -> Nat
+  read n = bytes-get (make (n + 1)) n

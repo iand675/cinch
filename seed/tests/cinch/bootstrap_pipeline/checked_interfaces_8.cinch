@@ -1,0 +1,3 @@
+import Lib (private-value)
+main: Int
+main = private-value

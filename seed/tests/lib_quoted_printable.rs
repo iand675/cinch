@@ -117,13 +117,7 @@ fn qp_generated_cases(repo: &std::path::Path) -> std::collections::BTreeMap<Stri
                 let name = corpus_runner::fixture_name(i);
                 res = format!("if {name} () then {res} else {}", i + 1);
             }
-            source.push_str(&format!(
-                "\n\
-                 \x20 -- | Run this bounded fixture group and the linked independent kernel oracle.\n\
-                 \x20 main: [IO r] Int\n\
-                 \x20 main = if eq-i32 (raw-kernel-check 0) 0 then {res} else 250\n\
-                 "
-            ));
+            source.push_str(&common::cinch_corpus::fill(&common::cinch_corpus::source("lib_quoted_printable", "qp_generated_cases"), &[("_n_res", &(res).to_string())]));
             cases.insert(key, source);
         }
     }

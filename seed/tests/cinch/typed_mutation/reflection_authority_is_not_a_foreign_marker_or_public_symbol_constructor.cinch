@@ -1,0 +1,3 @@
+foreign import ccall "cinch.compiler.core-value" quote: forall a. a -> CoreExpr
+forged: CoreExpr
+forged = quote (0: Int)

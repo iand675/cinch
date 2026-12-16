@@ -1,0 +1,9 @@
+
+  -- | Select one bounded poison-quarantine batch.
+  selected: String -> Bool
+  selected batch = {{_n_dispatch}}
+  -- | Observe one public construction batch.
+  main: [IO r] Int
+  main = case process-args () of
+    Ok (Cons batch Nil) -> if selected batch then 0 else 1
+    other -> 2

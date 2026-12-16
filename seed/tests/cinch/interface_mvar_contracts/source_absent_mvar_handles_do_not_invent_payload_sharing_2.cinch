@@ -1,0 +1,5 @@
+#[diverges]
+work: forall (r: Region). {{_n_domain}} %1 -> [Async r, Cancel r, MVar] Result LoadError Bool
+  work cell = withScope $ \scope -> do
+    task <- spawn scope (\() -> Ok ({{_n_observation}}))
+    joinAllOrCancel scope task

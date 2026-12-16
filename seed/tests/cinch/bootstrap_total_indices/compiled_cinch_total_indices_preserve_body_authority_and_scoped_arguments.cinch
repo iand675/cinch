@@ -1,0 +1,4 @@
+width: Nat -> Nat
+width cp = if cp < 128 then 1 else 2
+main: Int
+main = 0

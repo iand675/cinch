@@ -1,0 +1,2 @@
+answer: Nat
+  answer = let partial = difference 7 in partial 2

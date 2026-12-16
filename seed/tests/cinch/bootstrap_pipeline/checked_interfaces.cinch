@@ -1,0 +1,10 @@
+export answer, increment, (<+>)
+answer: Int
+answer = 42
+increment: Int -> Int
+increment x = x + 1
+private-value: Int
+private-value = 9
+infixr 6 <+>
+(<+>): Int -> Int -> Int
+(<+>) x y = x - y

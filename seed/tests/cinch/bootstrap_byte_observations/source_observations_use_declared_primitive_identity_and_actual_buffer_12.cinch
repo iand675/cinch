@@ -1,0 +1,6 @@
+data Box
+    | Box: Bytes -> Box
+  pick: Box -> Bytes
+  pick object = case object of Box buf -> buf
+  size: (extent (pick first) > 0) => (first: Box) -> (second: Box) -> { out: Nat | out > 0 }
+  size first second = extent (pick second)

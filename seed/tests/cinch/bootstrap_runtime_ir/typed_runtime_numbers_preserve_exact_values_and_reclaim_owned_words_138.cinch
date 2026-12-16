@@ -1,0 +1,7 @@
+  import RuntimeClasses
+  pack: Int -> Parcel Int
+  pack = LoadedParcel
+  main: Int
+  main = let saved = pack in case saved 18446744073709551616 of
+    LoadedParcel n -> if n == 18446744073709551616 then 201 else 1
+    _ -> 2

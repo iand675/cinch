@@ -1,0 +1,12 @@
+{{_n_base}}
+  machine TwoActors
+    state = S
+    init = S { aTick = False, bDone = False }
+    actions = [step]
+    fair_each = [step]
+
+  contract liveness bEventuallyRuns for TwoActors where
+    leads_to = (\s -> not s.bDone) ~> (\s -> s.bDone)
+
+  main: Int
+  main = 0

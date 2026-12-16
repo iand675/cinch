@@ -1,0 +1,4 @@
+data Other
+    | End: Other
+  data Box a
+    | Wrong: a -> Other

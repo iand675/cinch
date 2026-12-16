@@ -1,0 +1,5 @@
+data Leaf
+    | End: Leaf
+    | Item: Int -> Leaf
+  bad: Leaf -> Int
+  bad leaf = (\End -> 0) leaf

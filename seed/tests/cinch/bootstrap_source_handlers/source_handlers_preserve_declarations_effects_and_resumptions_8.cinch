@@ -1,0 +1,6 @@
+effect Signal
+    signal: [Signal] Int
+  run: Bool -> Int
+  run choose = handle signal () with (handler Signal
+    return x -> x
+    signal u resume k -> if choose then k 1 else k 2)

@@ -1,0 +1,3 @@
+main: [IO r, Cancel r] Int
+main = case ioSleep 0 of
+  _ -> if pollCancel () then 1 else 167

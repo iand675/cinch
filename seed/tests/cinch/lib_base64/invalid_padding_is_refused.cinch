@@ -1,0 +1,12 @@
+  bad-pad-ok: Bool
+  bad-pad-ok =
+    err-tag (base64-decode "=AAA") == 3
+    && err-tag (base64-decode "AA=A") == 3
+    && err-tag (base64-decode "AB=C") == 3
+    && err-tag (base64-decode "A===") == 3
+    && err-tag (base64-decode "====") == 3
+    && err-tag (base64-decode "AA==AA==") == 3
+    && err-tag (base64-decode "AAB=") == 0
+    && err-tag (base64-decode "AB==") == 0
+  main: Int
+  main = if bad-pad-ok then 0 else 1

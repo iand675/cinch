@@ -1,0 +1,2 @@
+main: [Foreign Cxx, IO] Int
+main = let h = openHandle in let n = readHandle h in let r = add n 2 in let u = closeHandle h in let alive = liveCount in if r == 42 then (if alive == 0 then 0 else 2) else 1

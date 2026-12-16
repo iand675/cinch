@@ -1,0 +1,23 @@
+  check1: Int
+  check1 = if same-list (cat-options (Cons (None: Option Int) (Cons (None: Option Int) Nil))) (Nil: List Int) then 0 else 1
+
+  check2: Int
+  check2 = if same-list (cat-options (Nil: List (Option Int))) (Nil: List Int) then 0 else 2
+
+  check3: Int
+  check3 = if same-option (map-option (\x -> x + 1) (Some (1: Int))) (Some 2) then 0 else 4
+
+  check4: Int
+  check4 = if same-option (map-option (\x -> x + 1) (None: Option Int)) (None: Option Int) then 0 else 8
+
+  check5: Int
+  check5 = if same-option (or-else (Some (1: Int)) (Some 2)) (Some 1) then 0 else 16
+
+  check6: Int
+  check6 = if same-option (or-else (None: Option Int) (Some 2)) (Some 2) then 0 else 32
+
+  check7: Int
+  check7 = if same-option (or-else (None: Option Int) (None: Option Int)) (None: Option Int) then 0 else 64
+
+  main: Int
+  main = check1 + check2 + check3 + check4 + check5 + check6 + check7

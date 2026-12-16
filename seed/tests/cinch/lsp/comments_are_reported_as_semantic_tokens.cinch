@@ -1,0 +1,6 @@
+
+-- a note
+{- block
+   second -}
+c: Int
+c = 1

@@ -98,10 +98,7 @@ fn refined_params_on_foreign_import_reject_invalid_calls_and_non_c_abi() {
     // Non-C-ABI base type inside a refinement must still be rejected.
     expect_err(
         "non-c-abi-refined-nat",
-        r#"
-#[diverges]
-foreign import ccall "fix_bad_nat" c-bad: NonZero Nat -> [Foreign Fix] I64
-"#,
+        common::cinch_corpus::source("ffi_contracts", "refined_params_on_foreign_import_reject_invalid_calls_and_non_c_abi_3"),
         "no C representation",
     );
 }
@@ -192,13 +189,7 @@ fn trust_contract_is_recorded_transitively_in_manifest() {
         &[
             (
                 "NativeLib.cinch",
-                r#"
-export read-count
-
-#[trust-contract("POSIX read returns -1..=count")]
-#[diverges]
-foreign import ccall "fix_read_count" read-count: (count: I64) -> [Foreign Posix] { r: I64 | r <= count }
-"#,
+                common::cinch_corpus::source("ffi_contracts", "trust_contract_is_recorded_transitively_in_manifest_2"),
             ),
             (
                 "Main.cinch",
@@ -229,11 +220,8 @@ foreign import ccall "fix_read_count" read-count: (count: I64) -> [Foreign Posix
 fn refined_foreign_result_without_trust_contract_is_rejected_helpfully() {
     expect_err(
         "missing-trust-contract",
-        r#"
-#[diverges]
-foreign import ccall "external_port" ext-port: I64 -> [Foreign Lib] InRange 1 65535 I64
-"#,
-        "#[trust-contract]",
+        common::cinch_corpus::source("ffi_contracts", "refined_foreign_result_without_trust_contract_is_rejected_helpfully_2"),
+        common::cinch_corpus::source("ffi_contracts", "refined_foreign_result_without_trust_contract_is_rejected_helpfully_3"),
     );
 
     // Existing Cinch runtime `cinch_*` externs remain allowed without `#[trust-contract]`.
@@ -246,22 +234,14 @@ fn trust_contract_invalid_placements_and_arguments_are_rejected() {
     // Non-refined return type on foreign import.
     expect_err(
         "trust-contract-plain-return",
-        r#"
-#[trust-contract]
-#[diverges]
-foreign import ccall "fix_plain" c-plain: NonZero I64 -> [Foreign Fix] I64
-"#,
+        common::cinch_corpus::source("ffi_contracts", "trust_contract_invalid_placements_and_arguments_are_rejected_4"),
         "requires a refined return type",
     );
 
     // Non-C-ABI refined return type even with #[trust-contract].
     expect_err(
         "trust-contract-non-c-abi-return",
-        r#"
-#[trust-contract]
-#[diverges]
-foreign import ccall "fix_nat" c-nat: I64 -> [Foreign Fix] NonZero Nat
-"#,
+        common::cinch_corpus::source("ffi_contracts", "trust_contract_invalid_placements_and_arguments_are_rejected_5"),
         "no C representation",
     );
 
@@ -269,14 +249,14 @@ foreign import ccall "fix_nat" c-nat: I64 -> [Foreign Fix] NonZero Nat
     expect_err(
         "trust-contract-on-fn",
         common::cinch_corpus::source("ffi_contracts", "trust_contract_invalid_placements_and_arguments_are_rejected"),
-        "foreign import",
+        common::cinch_corpus::source("ffi_contracts", "trust_contract_invalid_placements_and_arguments_are_rejected_6"),
     );
 
     // Data declaration.
     expect_err(
         "trust-contract-on-data",
         common::cinch_corpus::source("ffi_contracts", "trust_contract_invalid_placements_and_arguments_are_rejected_2"),
-        "foreign import",
+        common::cinch_corpus::source("ffi_contracts", "trust_contract_invalid_placements_and_arguments_are_rejected_7"),
     );
 
     // Foreign export.
@@ -289,42 +269,26 @@ foreign import ccall "fix_nat" c-nat: I64 -> [Foreign Fix] NonZero Nat
     // Compiler intrinsic.
     expect_err(
         "trust-contract-on-intrinsic",
-        r#"
-#[trust-contract]
-foreign import ccall "cinch.prim.eqBool" my-eq: Bool -> Bool -> Bool
-"#,
+        common::cinch_corpus::source("ffi_contracts", "trust_contract_invalid_placements_and_arguments_are_rejected_8"),
         "compiler intrinsic",
     );
 
     // Duplicate #[trust-contract].
     expect_err(
         "trust-contract-duplicate",
-        r#"
-#[trust-contract]
-#[trust-contract("second")]
-#[diverges]
-foreign import ccall "fix_dup" c-dup: I64 -> [Foreign Fix] NonZero I64
-"#,
+        common::cinch_corpus::source("ffi_contracts", "trust_contract_invalid_placements_and_arguments_are_rejected_9"),
         "two `trust-contract` attributes",
     );
 
     // Empty / non-string argument.
     expect_err(
         "trust-contract-empty-reason",
-        r#"
-#[trust-contract("")]
-#[diverges]
-foreign import ccall "fix_empty" c-empty: I64 -> [Foreign Fix] NonZero I64
-"#,
+        common::cinch_corpus::source("ffi_contracts", "trust_contract_invalid_placements_and_arguments_are_rejected_10"),
         "non-empty quoted audit reason",
     );
     expect_err(
         "trust-contract-unquoted-reason",
-        r#"
-#[trust-contract(123)]
-#[diverges]
-foreign import ccall "fix_num" c-num: I64 -> [Foreign Fix] NonZero I64
-"#,
+        common::cinch_corpus::source("ffi_contracts", "trust_contract_invalid_placements_and_arguments_are_rejected_11"),
         "non-empty quoted audit reason",
     );
 }
@@ -340,13 +304,7 @@ fn jpl_profile_rejects_trust_contract_but_allows_checked_preconditions() {
 
     // Under #[profile("jpl")], a foreign import with ONLY parameter preconditions
     // has zero trust cost and checks cleanly!
-    let jpl_precond_ok = r#"
-#[profile("jpl")]
-  export c-div
-
-  #[diverges]
-  foreign import ccall "fix_div_i64" c-div: I64 -> NonZero I64 -> [Foreign Fix] I64
-"#;
+    let jpl_precond_ok = common::cinch_corpus::source("ffi_contracts", "jpl_profile_rejects_trust_contract_but_allows_checked_preconditions_2");
     check_sources(jpl_precond_ok, "<test>")
         .expect("parameter-only preconditions on foreign import should check under #[profile(\"jpl\")]");
 }

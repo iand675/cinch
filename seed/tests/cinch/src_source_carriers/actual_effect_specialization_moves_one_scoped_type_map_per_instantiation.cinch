@@ -1,0 +1,10 @@
+module Main
+  import data/machine
+  effect Throw (e: Type)
+    throw: forall a. e -> [Throw e] a
+  generic: forall e. e -> [Throw e] Unit
+  generic err = (\value -> throw value) err
+  as-byte: U8 -> [Throw U8] Unit
+  as-byte value = generic value
+  as-bool: Bool -> [Throw Bool] Unit
+  as-bool flag = generic flag

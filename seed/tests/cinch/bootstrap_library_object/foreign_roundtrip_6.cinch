@@ -1,0 +1,2 @@
+  foreign import ccall "ffi_increment" tick: [Foreign Test] Unit
+  foreign import ccall "ffi_take" take: Unit -> I64 -> [Foreign Test] I64

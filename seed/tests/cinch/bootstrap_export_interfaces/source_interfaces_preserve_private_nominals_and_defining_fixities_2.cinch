@@ -1,0 +1,4 @@
+data Ordering
+  | LT: Ordering
+  | EQ: Ordering
+  | GT: Ordering

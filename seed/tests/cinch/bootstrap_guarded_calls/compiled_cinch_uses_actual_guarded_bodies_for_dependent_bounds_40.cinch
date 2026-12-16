@@ -1,0 +1,2 @@
+previous: Nat -> Nat
+  previous n = if n == 0 then 0 else subtract n 1

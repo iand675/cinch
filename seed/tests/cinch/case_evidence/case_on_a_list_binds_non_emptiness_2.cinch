@@ -1,0 +1,18 @@
+{{_n_defs}}
+  a: List Nat -> Nat
+  a xs = case xs of
+    Nil -> 0
+    _ -> first xs
+
+  b: List Nat -> Nat
+  b xs = case xs of
+    Nil -> 0
+    ys -> first ys
+
+  c: List Nat -> Nat
+  c xs = case xs of
+    Cons _ _ -> first xs
+    Nil -> 0
+
+  main: Int
+  main = if a (Cons 3 Nil) == 3 && a Nil == 0 && b (Cons 4 Nil) == 4 && c (Cons 5 Nil) == 5 then 0 else 1

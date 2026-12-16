@@ -1,0 +1,2 @@
+identity: forall a. (x: a) -> a
+  identity value = value

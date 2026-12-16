@@ -1,0 +1,2 @@
+bad: forall a. (witness: Gate a) => a -> a
+  bad x = keep-with 0 x

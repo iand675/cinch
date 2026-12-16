@@ -1,0 +1,4 @@
+never: (False) => Int
+  never = 7
+  from-false: False -> Int
+  from-false h = never

@@ -1,0 +1,4 @@
+{{_p0}}
+  -- | Return a failing status when any independently recorded observation differs.
+  main: [Mut r] Int
+  main = if {{_n_action}} then 0 else 1

@@ -1,0 +1,3 @@
+import shared
+b-val: Int
+b-val = shared-val + 1

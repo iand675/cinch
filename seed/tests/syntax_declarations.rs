@@ -43,7 +43,7 @@ fn generated_types_keep_export_and_import_ownership() {
     // Portable value contracts for record fields are still unsupported.
     // The native-import milestone must supply that representation; the
     // declaration boundary here proves the actual exported type identity.
-    refuses(&source.replace("Wire.make 42", "(Envelope {payload = True} :: Envelope)"), &["type mismatch"]);
+    refuses(&source.replace("Wire.make 42", "(Envelope {payload = True} :: Envelope)"), &[common::cinch_corpus::source("syntax_declarations", "generated_types_keep_export_and_import_ownership_2")]);
 }
 
 #[test]
@@ -80,20 +80,20 @@ fn generated_types_support_selected_renamed_imports_and_reexports() {
 fn generated_header_deferral_does_not_admit_missing_names_or_bad_bodies() {
     let source = common::cinch_corpus::source("syntax_declarations", "generated_header_deferral_does_not_admit_missing_names_or_bad_bodies");
     refuses(&source.replace("Int -> Envelope", "Int -> Absent"), &["unknown type Absent"]);
-    refuses(&source.replace("payload = value", "payload = True"), &["type mismatch"]);
+    refuses(&source.replace("payload = value", "payload = True"), &[common::cinch_corpus::source("syntax_declarations", "generated_header_deferral_does_not_admit_missing_names_or_bad_bodies_2")]);
     refuses(&source.replace("  make value = Envelope {payload = value}\n", ""), &["missing defining equation for make"]);
-    refuses(&source.replace("  main: Int", "  make: Int -> Envelope\n  main: Int"), &["duplicate signature for make"]);
+    refuses(&source.replace(common::cinch_corpus::source("syntax_declarations", "generated_header_deferral_does_not_admit_missing_names_or_bad_bodies_3"), common::cinch_corpus::source("syntax_declarations", "generated_header_deferral_does_not_admit_missing_names_or_bad_bodies_4")), &["duplicate signature for make"]);
 }
 
 #[test]
 fn generated_header_deferral_keeps_private_names_and_validates_final_exports() {
     let source = common::cinch_corpus::source("syntax_declarations", "generated_header_deferral_keeps_private_names_and_validates_final_exports");
     refuses(source, &["unknown type Wire.Envelope"]);
-    let public = source.replace("export make", "export make, Envelope");
+    let public = source.replace(common::cinch_corpus::source("syntax_declarations", "generated_header_deferral_keeps_private_names_and_validates_final_exports_2"), common::cinch_corpus::source("syntax_declarations", "generated_header_deferral_keeps_private_names_and_validates_final_exports_3"));
     run(&public);
-    refuses(&public.replace("export make, Envelope", "export make, Envelope, Absent"), &["not a name in scope to export"]);
-    let selection = public.replace("import Library as Wire", "import Library (Absent as missing)")
-        .replace("  inspect: Wire.Envelope -> Int\n  inspect row = row.payload\n", "")
+    refuses(&public.replace(common::cinch_corpus::source("syntax_declarations", "generated_header_deferral_keeps_private_names_and_validates_final_exports_4"), common::cinch_corpus::source("syntax_declarations", "generated_header_deferral_keeps_private_names_and_validates_final_exports_5")), &["not a name in scope to export"]);
+    let selection = public.replace(common::cinch_corpus::source("syntax_declarations", "generated_header_deferral_keeps_private_names_and_validates_final_exports_7"), common::cinch_corpus::source("syntax_declarations", "generated_header_deferral_keeps_private_names_and_validates_final_exports_8"))
+        .replace(common::cinch_corpus::source("syntax_declarations", "generated_header_deferral_keeps_private_names_and_validates_final_exports_6"), "")
         .replace("main = inspect (Wire.make 42)", "main = 42");
     refuses(&selection, &["has no member `Absent` to import"]);
 }
@@ -116,7 +116,7 @@ fn definition_source() -> &'static str {
 fn native_record_fields_keep_private_definition_types_under_same_spelled_caller_types() {
     let source = definition_source();
     run(source);
-    refuses(&source.replace("payload = makeToken 42", "payload = (Token True :: Token)"), &["type mismatch", "Token"]);
+    refuses(&source.replace("payload = makeToken 42", "payload = (Token True :: Token)"), &[common::cinch_corpus::source("syntax_declarations", "native_record_fields_keep_private_definition_types_under_same_spelled_caller_types"), "Token"]);
 }
 
 #[test]
@@ -129,7 +129,7 @@ fn native_record_fields_cannot_acquire_private_types_from_insertion() {
 fn unbound_native_field_types_stay_unbound_when_delivered() {
     let source = definition_source()
         .replace("fields!({payload :: Token;", "fields!({payload :: Absent;")
-        .replace("", "data Absent\n  | Absent: Int -> Absent");
+        .replace("", common::cinch_corpus::source("syntax_declarations", "unbound_native_field_types_stay_unbound_when_delivered"));
     refuses(&source, &["unknown type Absent"]);
 }
 
@@ -159,7 +159,7 @@ fn native_record_fields_bind_the_record_itself() {
 fn native_record_fields_bind_only_preceding_telescope_values() {
     let source = common::cinch_corpus::source("syntax_declarations", "native_record_fields_bind_only_preceding_telescope_values");
     run(source);
-    refuses(&source.replace("bytes: Bytes; erased bound: bytes-len bytes == 3", "erased bound :: bytes-len bytes == 3; bytes :: Bytes"), &["unknown index bytes"]);
+    refuses(&source.replace(common::cinch_corpus::source("syntax_declarations", "native_record_fields_bind_only_preceding_telescope_values_2"), "erased bound :: bytes-len bytes == 3; bytes :: Bytes"), &["unknown index bytes"]);
 }
 
 #[test]
@@ -172,7 +172,7 @@ fn declaration_quotation_index_helpers_keep_definition_site_authority() {
     let source = common::cinch_corpus::source("syntax_declarations", "declaration_quotation_index_helpers_keep_definition_site_authority");
     run(source);
     let unbound = source.replace("payload: Tagged (measure 7)", "payload: Tagged (absent 7)")
-        .replace("  measure value = 2", "  measure value = 2\n  absent: Int -> Nat\n  absent value = 1")
+        .replace("  measure value = 2", common::cinch_corpus::source("syntax_declarations", "declaration_quotation_index_helpers_keep_definition_site_authority_2"))
         .replace("main = let row = Envelope {payload = known} in case row.payload of Tag value -> value", "main = 42");
     refuses(&unbound, &["absent", "does not resolve where this template was defined"]);
 }
@@ -215,7 +215,7 @@ fn declaration_quotation_capitalized_constructor_parameters_are_bound() {
 
 #[test]
 fn declaration_generation_keeps_stage_and_macro_phase_barriers_under_attributes() {
-    for attribute in ["", "#[inline] "] {
+    for attribute in ["", common::cinch_corpus::source("syntax_declarations", "declaration_generation_keeps_stage_and_macro_phase_barriers_under_attributes_3")] {
         refuses(&common::cinch_corpus::fill(&common::cinch_corpus::source("syntax_declarations", "declaration_generation_keeps_stage_and_macro_phase_barriers_under_attributes"), &[("attribute", &(attribute).to_string())]), &["a generator cannot emit `generate`, `stage` or `macro`"]);
     }
     refuses(common::cinch_corpus::source("syntax_declarations", "declaration_generation_keeps_stage_and_macro_phase_barriers_under_attributes_2"), &["a generator cannot emit `generate`, `stage` or `macro`"]);

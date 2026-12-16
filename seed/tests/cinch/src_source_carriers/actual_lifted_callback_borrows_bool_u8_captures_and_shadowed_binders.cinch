@@ -1,0 +1,4 @@
+module Main
+  import data/machine
+  pick: Bool -> U8 -> (Bool -> U8 -> U8)
+  pick flag value = let saved = flag in \flag input -> if saved then (if flag then value else input) else input

@@ -1,0 +1,3 @@
+import Facade
+main: Int
+main = case decide False of Yes _ -> 1; No h -> case refute h of No _ -> 0; Yes _ -> 2

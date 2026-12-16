@@ -252,8 +252,8 @@ fn source_task_forwarders_check_actual_captures() {
     expect_err("forwarded-bytes-capture", bad, "without shareable evidence");
     let safe = include_str!("../../compiler/programs/task-capture-counterexamples/wrapper-safe.cinch");
     let run = safe.replace("Bytes ->", "Unit ->").replace(
-        "  main: Int\n  main = 0",
-        "  #[diverges]\n  main: [Async r, Cancel r] Int\n  main = case work () of\n    Ok n -> if n == 42 then 0 else 1\n    Err e -> 2",
+        common::cinch_corpus::source("concurrency", "source_task_forwarders_check_actual_captures"),
+        common::cinch_corpus::source("concurrency", "source_task_forwarders_check_actual_captures_2"),
     );
     expect_ok("forwarded-closed-callback", &run, 0);
     let interfaces = check_source_interfaces(safe, "source-forwarder.cinch").unwrap();
@@ -262,8 +262,8 @@ fn source_task_forwarders_check_actual_captures() {
     // interface carries, so an importer's calls are checked too.
     assert!(main.exports.values.iter().any(|value| value.name == "fork"));
     let escaped = safe.replace(
-        "  main: Int",
-        "  alias: forall r s x a e. Scope r s -> ( [..e] Result x a) -> [Async r, ..e] Task s x a\n  alias = fork\n  main: Int",
+        common::cinch_corpus::source("concurrency", "source_task_forwarders_check_actual_captures_3"),
+        common::cinch_corpus::source("concurrency", "source_task_forwarders_check_actual_captures_4"),
     );
     expect_err("first-class-source-forwarder", &escaped, "must be fully applied");
     let kernel = escaped.replace("alias = fork", "alias = spawn");
@@ -487,7 +487,7 @@ fn partial_application_cannot_hide_a_scoped_token_in_an_escaping_closure() {
         (r"withScope (\s -> let escaped = hide s in escaped)", " [Async r, Cancel r, Diverge] Result Int Nat"),
         (r"withScope (\s -> (hide s, 0))", "( [Async r, Cancel r, Diverge] Result Int Nat, Int)"),
     ] {
-        expect_err("hidden-scope-capture", &format!("{helper}\n  #[diverges]\n  bad: forall r. [Async r, Cancel r] ({result})\n  bad = {body}\n"), "region escape");
+        expect_err("hidden-scope-capture", &common::cinch_corpus::fill(&common::cinch_corpus::source("concurrency", "partial_application_cannot_hide_a_scoped_token_in_an_escaping_closure_3"), &[("_n_helper", &(helper).to_string()), ("_n_result", &(result).to_string()), ("_n_body", &(body).to_string())]), "region escape");
     }
     // Saturating the same helper consumes the scoped token before exit;
     // only its ordinary Result returns, with no retained scope handle.

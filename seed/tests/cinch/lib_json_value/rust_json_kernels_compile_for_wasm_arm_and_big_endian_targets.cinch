@@ -1,0 +1,16 @@
+-- | Reachable public JSON value scanning and float conversion paths for foreign targets.
+import text/json/value
+import data/bytes
+import data/machine
+import data/nat
+import data/result
+
+-- | Exercise public 16-byte SIMD classification and hex-float rounding paths across targets.
+main: Int
+main =
+  let input = bytes-new 32 in
+  let quoted = json-quote-bytes input True in
+  let parsed = json-number-float64-result (json-number-from-bytes input) in
+  case json-compact quoted of
+    Ok out -> if bytes-len out > 0 && is-finite-f64 (json-numeric-value parsed) then 0 else 1
+    Err err -> 1
