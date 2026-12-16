@@ -1,0 +1,3 @@
+import base
+answer: Int
+answer = value + 1

@@ -1,0 +1,8 @@
+data BoxVal
+  | OneVal: Int -> BoxVal
+  | TwoVal: Int -> Int -> BoxVal
+#[inline(never)]
+sum-box: BoxVal -> Int
+sum-box p = case p of
+  OneVal a -> a
+  TwoVal a b -> a + b

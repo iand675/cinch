@@ -3490,7 +3490,7 @@ mod tests {
     fn bundle_materializes_sources_and_an_object() {
         let dir = std::env::temp_dir().join(format!("cinch-pkg-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("project");
-        let source = b"value: Int\nvalue = 42\n";
+        let source = crate::cinch_corpus::source("src_pkg", "bundle_library_source").as_bytes();
         let notes = b"release notes\n";
         let files = json!({
             "library.cinch": base64_encode(source),
@@ -3574,7 +3574,7 @@ mod tests {
         assert!(slsa.provenance_levels[0].contains("SLSA_BUILD_LEVEL_1"));
         std::fs::write(
             installed.source_dir.join("library.cinch"),
-            b"value: Int\nvalue = 99\n",
+            crate::cinch_corpus::source("src_pkg", "bundle_tampered_library_source").as_bytes(),
         )
         .expect("tamper source");
         assert!(
@@ -4125,12 +4125,12 @@ mod tests {
         let base = install(
             "acme/base",
             "base",
-            b"value: Int\nvalue = 7\n",
+            crate::cinch_corpus::source("src_pkg", "native_base_source").as_bytes(),
         );
         let top = install(
             "acme/top",
             "top",
-            b"import base\nanswer: Int\nanswer = value + 1\n",
+            crate::cinch_corpus::source("src_pkg", "native_top_source").as_bytes(),
         );
         std::fs::write(
             dir.join("main.cinch"),
@@ -4198,12 +4198,12 @@ mod tests {
         let base = install(
             "acme/base",
             "base",
-            b"data Chain\n  | End: Chain\n  | Link: Int -> Chain -> Chain\ncount: Chain -> Int -> Int\ncount xs acc = case xs of\n  End -> acc\n  Link x rest -> count rest (acc + 1)\ntotal: Chain -> Int\ntotal xs = count xs 0 + count xs 0\n",
+            crate::cinch_corpus::source("src_pkg", "borrow_modes_base_source").as_bytes(),
         );
         let top = install(
             "acme/top",
             "top",
-            b"import base\nanswer: Chain -> Int\nanswer xs = total xs + count xs 1\n",
+            crate::cinch_corpus::source("src_pkg", "borrow_modes_top_source").as_bytes(),
         );
         std::fs::write(
             dir.join("main.cinch"),
@@ -4280,7 +4280,7 @@ mod tests {
             "version": "0.1.0",
             "modules": [{"name": "base", "path": "base.cinch"}],
         });
-        let base_src = b"data BoxVal\n  | OneVal: Int -> BoxVal\n  | TwoVal: Int -> Int -> BoxVal\n#[inline(never)]\nsum-box: BoxVal -> Int\nsum-box p = case p of\n  OneVal a -> a\n  TwoVal a b -> a + b\n";
+        let base_src = crate::cinch_corpus::source("src_pkg", "non_escape_base_source").as_bytes();
         let mut files = BTreeMap::new();
         files.insert("base.cinch".to_string(), base_src.to_vec());
         let id = package_identity(&base_manifest, &files).expect("identity");
@@ -4367,7 +4367,7 @@ mod tests {
             "version": "0.1.0",
             "modules": [{"name": "base", "path": "base.cinch"}],
         });
-        let base_src = b"#[inline(never)]\ninc: Int -> Int\ninc x = x + 1\n#[inline(never)]\ndec: Int -> Int\ndec x = x - 1\n#[inline(never)]\npass-fn: (Int -> Int) -> (Int -> Int)\npass-fn f = f\n#[inline(never)]\nchoose-op: Bool -> (Int -> Int)\nchoose-op b = if b then inc else dec\n#[inline(never)]\nmake-adder: Int -> (Int -> Int)\nmake-adder n = \\x -> n + x\n";
+        let base_src = crate::cinch_corpus::source("src_pkg", "lss_summaries_base_source").as_bytes();
         let mut files = BTreeMap::new();
         files.insert("base.cinch".to_string(), base_src.to_vec());
         let id = package_identity(&base_manifest, &files).expect("identity");
@@ -4507,12 +4507,12 @@ mod tests {
         let base = install(
             "acme/base",
             "base",
-            b"import data/map\ncount: List Int -> Int -> Int\ncount xs acc = case xs of\n  Nil -> acc\n  Cons x rest -> count rest (acc + x)\nindex: List Int -> Map Int Int\nindex xs = case xs of\n  Nil -> map-empty\n  Cons x rest -> map-insert x (x * 10) (index rest)\n",
+            crate::cinch_corpus::source("src_pkg", "prelude_links_base_source").as_bytes(),
         );
         let top = install(
             "acme/top",
             "top",
-            b"import base\nimport data/map\nimport data/option\nanswer: List Int -> Int\nanswer xs = case map-lookup 2 (index xs) of\n  Some v -> count xs v\n  None -> 0\n",
+            crate::cinch_corpus::source("src_pkg", "prelude_links_top_source").as_bytes(),
         );
         std::fs::write(
             dir.join("main.cinch"),
@@ -4594,8 +4594,8 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(temp.path().join("data")).unwrap();
         std::fs::create_dir_all(temp.path().join("generated")).unwrap();
-        std::fs::write(temp.path().join("data/list.cinch"), b"id x = x\n").unwrap();
-        std::fs::write(temp.path().join("generated/prelude.cinch"), b"p = 1\n").unwrap();
+        std::fs::write(temp.path().join("data/list.cinch"), crate::cinch_corpus::source("src_pkg", "manifest_list_source").as_bytes()).unwrap();
+        std::fs::write(temp.path().join("generated/prelude.cinch"), crate::cinch_corpus::source("src_pkg", "generated_prelude_source").as_bytes()).unwrap();
         let files = manifest_files(temp.path(), &manifest).unwrap();
         assert!(files.contains_key("data/list.cinch"));
         assert!(files.contains_key("generated/prelude.cinch"));
@@ -4918,7 +4918,7 @@ mod tests {
         let manifest_a = crate::manifest::parse_manifest_json(form_a).unwrap();
         let manifest_b = crate::manifest::parse_manifest_json(form_b).unwrap();
         let mut files = BTreeMap::new();
-        files.insert("core.cinch".to_string(), b"x: Int\nx = 1\n".to_vec());
+        files.insert("core.cinch".to_string(), crate::cinch_corpus::source("src_pkg", "package_id_core_source").as_bytes().to_vec());
         let id_a = package_identity(&manifest_a, &files).unwrap();
         let id_b = package_identity(&manifest_b, &files).unwrap();
         assert_eq!(id_a, id_b);

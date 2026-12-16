@@ -1,0 +1,9 @@
+import data/map
+count: List Int -> Int -> Int
+count xs acc = case xs of
+  Nil -> acc
+  Cons x rest -> count rest (acc + x)
+index: List Int -> Map Int Int
+index xs = case xs of
+  Nil -> map-empty
+  Cons x rest -> map-insert x (x * 10) (index rest)

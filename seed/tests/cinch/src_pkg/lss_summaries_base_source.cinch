@@ -1,0 +1,15 @@
+#[inline(never)]
+inc: Int -> Int
+inc x = x + 1
+#[inline(never)]
+dec: Int -> Int
+dec x = x - 1
+#[inline(never)]
+pass-fn: (Int -> Int) -> (Int -> Int)
+pass-fn f = f
+#[inline(never)]
+choose-op: Bool -> (Int -> Int)
+choose-op b = if b then inc else dec
+#[inline(never)]
+make-adder: Int -> (Int -> Int)
+make-adder n = \x -> n + x

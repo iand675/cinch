@@ -1,0 +1,7 @@
+import base
+import data/map
+import data/option
+answer: List Int -> Int
+answer xs = case map-lookup 2 (index xs) of
+  Some v -> count xs v
+  None -> 0

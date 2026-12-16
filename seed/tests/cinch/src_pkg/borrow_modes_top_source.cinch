@@ -1,0 +1,3 @@
+import base
+answer: Chain -> Int
+answer xs = total xs + count xs 1

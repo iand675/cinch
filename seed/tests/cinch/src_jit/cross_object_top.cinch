@@ -1,0 +1,4 @@
+module Top where
+  import Base
+  answer :: Int
+  answer = value + 1

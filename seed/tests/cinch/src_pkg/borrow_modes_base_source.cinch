@@ -1,0 +1,9 @@
+data Chain
+  | End: Chain
+  | Link: Int -> Chain -> Chain
+count: Chain -> Int -> Int
+count xs acc = case xs of
+  End -> acc
+  Link x rest -> count rest (acc + 1)
+total: Chain -> Int
+total xs = count xs 0 + count xs 0
