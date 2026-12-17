@@ -35,6 +35,8 @@
 , repository ? "https://github.com/iand675/cinch.git"
 , fetchPinned ? (rev: builtins.fetchGit { url = repository; inherit rev; allRefs = true; })
 , llvmPackages ? pkgs.llvmPackages_20
+  # Optional, explicit input to a full incremental build. No ambient host cache.
+, previous ? null
 , jobs ? 4
 }:
 
@@ -63,7 +65,12 @@ let
     (lib.fileset.maybeMissing (src + "/seed/runtime/build.rs"))
     (lib.fileset.maybeMissing (src + "/seed/runtime/abi_source_manifest.rs"))
   ];
-  bootstrapSourceFiles = [ (crateSources "cinch-bootstrap") ] ++ runtimeSourceFiles;
+  # Integration tests do not participate in cargo build, the pins or the ladder.
+  bootstrapSourceFiles = [
+    (src + "/tools/cinch-bootstrap/Cargo.toml")
+    (src + "/tools/cinch-bootstrap/Cargo.lock")
+    (src + "/tools/cinch-bootstrap/src")
+  ] ++ runtimeSourceFiles;
   # Runtime admission captures this same native input closure, even when only
   # the selfhosted compiler is being built. Never admit a partial input set.
   nativeSeedSourceFiles = [
@@ -345,7 +352,7 @@ let
     (lib.fileset.maybeMissing (src + "/compiler/pins/module-object-roots.json"))
     (lib.fileset.fileFilter
       (file: lib.hasSuffix ".cinch" file.name)
-      (src + "/compiler"))
+      (src + "/compiler/cinch"))
     (src + "/compiler/programs/Run.Pipeline.cinch")
     (src + "/examples/compiler/fib.cinch")
   ]);
@@ -360,9 +367,25 @@ let
     buildPhase = ''
       ${environment}
       export CINCH_BOOTSTRAP_BUILD=$out
-      mkdir -p $out
+      # Keep the content-addressed native objects and the matching profile.
+      # Never carry forward stage receipts, binaries or frontend results.
+      export CINCH_SHARED_CACHE="$TMPDIR/cache"
+      mkdir -p "$out" "$CINCH_SHARED_CACHE"
+      ${lib.optionalString (previous != null) ''
+        cp -R ${previous}/reuse/. "$CINCH_SHARED_CACHE/"
+        chmod -R u+w "$CINCH_SHARED_CACHE"
+        # Hits are touched by ObjectCache. Omit unused inherited objects.
+        touch "$TMPDIR/before"
+        touch -t 200001010000 "$CINCH_SHARED_CACHE"/shard-cache/*.o
+      ''}
       cinch-bootstrap hydrate --from ${pins}
       cinch-bootstrap check -j ${toString jobs}
+      ${lib.optionalString (previous != null) ''
+        find "$CINCH_SHARED_CACHE/shard-cache" -name '*.o' ! -newer "$TMPDIR/before" -delete
+      ''}
+      mkdir -p "$out/reuse/pgo"
+      cp "$CINCH_SHARED_CACHE"/pgo/*-cinch.{json,profdata} "$out/reuse/pgo/"
+      mv "$CINCH_SHARED_CACHE/shard-cache" "$out/reuse/"
     '';
     installPhase = ''
       rm -rf $out/cargo $out/library-cargo $out/library-runtime $out/.lock \

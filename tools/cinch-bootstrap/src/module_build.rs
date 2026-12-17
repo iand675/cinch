@@ -841,6 +841,7 @@ struct Config {
     base: Base,
     graph: Graph,
     shared_module_cache: Option<PathBuf>,
+    prebuilt: Option<StageModules>,
     compare_modules: Option<BTreeMap<String, (String, String)>>,
     compare_main_ir: Option<String>,
     target_triple: Option<String>,
@@ -860,6 +861,7 @@ struct Built {
     cache_entries: Vec<String>,
     reused: bool,
     shared_hit: bool,
+    external_dir: Option<PathBuf>,
     seconds: f64,
     usage: sys::ProcUsage,
 }
@@ -1136,6 +1138,7 @@ fn try_restore_shared_module(
                 cache_entries: obj_names,
                 reused: true,
                 shared_hit: true,
+                external_dir: None,
                 seconds: 0.0,
                 usage: sys::ProcUsage::default(),
             });
@@ -1171,6 +1174,7 @@ fn try_restore_shared_module(
         cache_entries: Vec::new(),
         reused: true,
         shared_hit: true,
+        external_dir: None,
         seconds: 0.0,
         usage: sys::ProcUsage::default(),
     })
@@ -1250,6 +1254,79 @@ fn requested_diagnostics(directory: &Path, code: i32) -> Option<String> {
     })
 }
 
+// The checked link manifest selects the actual objects, even when the stage
+// retains several PGO variants. Never label those objects with local flags.
+#[derive(Clone)]
+struct StageModules {
+    stage: PathBuf,
+    main_ir: String,
+    digests: BTreeMap<String, (String, String)>,
+    objects: BTreeMap<String, Vec<PathBuf>>,
+}
+
+impl StageModules {
+    fn load(stage: &Path) -> Result<Self, String> {
+        let manifest = stage.join("modules.json");
+        let receipt = read_json_strict(&stage.join("stage.json"))?;
+        let expected = text(field(field(&receipt, "artifacts")?, "modules.json")?)?;
+        if io(sha256::file_hash(&manifest))? != expected {
+            return Err("prebuilt modules.json differs from its stage receipt".into());
+        }
+        let (main_ir, digests) = read_modules_manifest(&manifest)?;
+        let link = read_json_strict(&stage.join("link-objects.json"))?;
+        let mut objects = BTreeMap::<String, Vec<PathBuf>>::new();
+        for entry in list(field(&link, "objects")?)? {
+            let path = Path::new(text(entry)?);
+            let Some(name) = path.strip_prefix("modules").ok()
+                .and_then(|p| p.iter().next()).and_then(|s| s.to_str()) else {
+                return Err(format!("invalid prebuilt object path: {}", path.display()));
+            };
+            if name == "Main" { continue; }
+            let object = io(stage.join(path).canonicalize())?;
+            if !object.starts_with(stage.join("modules").join(name)) || !object.is_file() {
+                return Err(format!("invalid prebuilt object: {}", object.display()));
+            }
+            objects.entry(name.to_owned()).or_default().push(object);
+        }
+        Ok(Self { stage: stage.to_owned(), main_ir, digests, objects })
+    }
+
+    fn objects_for_ir(&self, module: &str, ir: &str) -> Option<&Vec<PathBuf>> {
+        let (expected, _) = self.digests.get(module)?;
+        if ir != expected { return None; }
+        self.objects.get(&module_dir_name(module))
+    }
+
+    fn lookup(&self, module: &str, key: &str) -> Result<Option<Built>, String> {
+        let name = module_dir_name(module);
+        let dir = self.stage.join("modules").join(&name);
+        let Some((ir, digest)) = self.digests.get(module) else { return Ok(None) };
+        if fs::read_to_string(dir.join("key")).ok().as_deref() != Some(key) {
+            return Ok(None);
+        }
+        let Some(objects) = self.objects.get(&name) else { return Ok(None) };
+        let packed = dir.join("layer.cpk");
+        if io(sha256::file_hash(&packed))? != *digest {
+            return Err(format!("{module}: prebuilt interface differs from its stage manifest"));
+        }
+        Ok(Some(Built {
+            key: key.to_owned(),
+            delta: read_json_strict(&dir.join("delta.json"))?,
+            row: layer(module, &packed)?.0,
+            ir_sha256: ir.clone(),
+            layer_sha256: digest.clone(),
+            objects: objects.clone(),
+            shards: Vec::new(),
+            cache_entries: Vec::new(),
+            reused: true,
+            shared_hit: false,
+            external_dir: Some(dir),
+            seconds: 0.0,
+            usage: sys::ProcUsage::default(),
+        }))
+    }
+}
+
 fn build_one(
     config: &Config,
     cache_dir: &Path,
@@ -1261,6 +1338,11 @@ fn build_one(
     let directory = config.out.join("modules").join(module_dir_name(module));
     io(fs::create_dir_all(&directory))?;
     let key = hash(&frontend_key(config, module, roots, built));
+    if let Some(stage) = &config.prebuilt {
+        if let Some(hit) = stage.lookup(module, &key)? {
+            return Ok(Front::Ready(hit));
+        }
+    }
     let stamp = directory.join("key");
     let packed = directory.join("layer.cpk");
     let saved = directory.join("delta.json");
@@ -1299,6 +1381,7 @@ fn build_one(
                                     cache_entries: Vec::new(),
                                     reused: true,
                                     shared_hit: false,
+                                    external_dir: None,
                                     seconds: 0.0,
                                     usage: sys::ProcUsage::default(),
                                 }));
@@ -1324,6 +1407,7 @@ fn build_one(
                 cache_entries: Vec::new(),
                 reused: true,
                 shared_hit: false,
+                external_dir: None,
                 seconds: 0.0,
                 usage: sys::ProcUsage::default(),
             }));
@@ -1370,7 +1454,8 @@ fn build_one(
     let started = Instant::now();
     let served = if let Some(mut worker) = serve_pool.checkout()? {
         let layers_json = array(config.graph.closure[module].iter().map(|dep| {
-            let dep_dir = config.out.join("modules").join(module_dir_name(dep));
+            let dep_dir = built[dep].external_dir.clone()
+                .unwrap_or_else(|| config.out.join("modules").join(module_dir_name(dep)));
             json::obj([
                 ("cpk", s(path_str(&dep_dir.join("layer.cpk")))),
                 ("delta", s(path_str(&dep_dir.join("delta.json")))),
@@ -1487,6 +1572,7 @@ fn build_one(
                 cache_entries: Vec::new(),
                 reused: false,
                 shared_hit: false,
+                external_dir: None,
                 seconds: started.elapsed().as_secs_f64(),
                 usage,
             },
@@ -1511,6 +1597,7 @@ fn build_one(
         cache_entries: Vec::new(),
         reused: false,
         shared_hit: false,
+        external_dir: None,
         seconds: started.elapsed().as_secs_f64(),
         usage,
     };
@@ -1648,6 +1735,8 @@ pub struct PassOptions {
     pub clang_flags: Vec<String>,
     pub output_bin: Option<PathBuf>,
     pub extra_roots: Vec<PathBuf>,
+    /// Development links only. Unchanged modules retain the checked build’s optimization.
+    pub prebuilt_stage: Option<PathBuf>,
     pub compare_modules: Option<BTreeMap<String, (String, String)>>,
     pub compare_main_ir: Option<String>,
     pub target_triple: Option<String>,
@@ -1877,6 +1966,12 @@ impl Builder {
         let bk = self.config.backend_key.clone();
         let shared_root = self.config.shared_module_cache.clone();
         for (name, b) in &mut self.built {
+            // Frozen objects were built with the ladder's flags. Never publish
+            // them under the local backend key, even after a frontend miss.
+            if b.shards.is_empty() {
+                self.objects_reused += b.objects.len();
+                continue;
+            }
             let local_dir = self.config.out.join("modules").join(module_dir_name(name));
             if let Some(ref bk_str) = bk {
                 write_json_atomic(
@@ -2077,7 +2172,15 @@ impl Builder {
                                 ));
                             }
                         }
-                        Ok(Front::Ready(b)) => {
+                        Ok(Front::Ready(mut b)) => {
+                            // A contract change can force rechecking dependents
+                            // without changing their generated machine-code inputs.
+                            if let Some(stage) = &self.config.prebuilt {
+                                if let Some(objects) = stage.objects_for_ir(&name, &b.ir_sha256) {
+                                    b.objects.clone_from(objects);
+                                    b.shards.clear();
+                                }
+                            }
                             merge_usage(&mut self.frontend_usage, &b.usage);
                             if let Some(ref expected) = self.config.compare_modules {
                                 if let Some((exp_ir, exp_layer)) = expected.get(&name) {
@@ -2240,7 +2343,18 @@ impl Builder {
                 ),
             ]));
             let skip_objects = c.skip_link && c.compare_main_ir.is_some();
+            let entry = c.prebuilt.as_ref().and_then(|stage| {
+                let dir = stage.stage.join("modules/Main");
+                (fs::read_to_string(dir.join("front.key")).ok().as_deref() == Some(&main_front_key)
+                    && dir.join("main.o").is_file()
+                    && dir.join("main.ll.cpk").is_file()
+                    && sha256::file_hash(&dir.join("main.ll")).ok().as_ref() == Some(&stage.main_ir))
+                    .then_some(dir)
+            });
             let link_key = hash(&array([
+                s(io(sha256::file_hash(&c.base.runtime))?),
+                array(c.link_flags.iter().map(s)),
+                s(c.prebuilt.as_ref().map(|stage| path_str(&stage.stage)).unwrap_or_default()),
                 s(&main_front_key),
                 n(c.opt),
                 s(&c.clang_toolchain),
@@ -2271,15 +2385,16 @@ impl Builder {
             io(fs::create_dir_all(&directory))?;
             let front_stamp = directory.join("front.key");
             let link_stamp = directory.join("key");
-            let main_ll = directory.join("main.ll");
-            let main_o = directory.join("main.o");
-            let main_cpk = directory.join("main.ll.cpk");
+            let inputs = entry.as_ref().unwrap_or(&directory);
+            let main_ll = inputs.join("main.ll");
+            let main_o = inputs.join("main.o");
+            let main_cpk = inputs.join("main.ll.cpk");
             let link_objects_path = c.out.join("link-objects.json");
             if cacheable
                 && fs::read_to_string(&link_stamp).ok().as_deref() == Some(&link_key)
                 && (c.skip_link || output.is_file())
                 && main_ll.is_file()
-                && (skip_objects || (main_o.is_file() && link_objects_path.is_file()))
+                && (skip_objects || ((main_o.is_file() || c.prebuilt.is_some()) && link_objects_path.is_file()))
                 && (!c.publish_interfaces || main_cpk.is_file())
             {
                 println!("entry: reused");
@@ -2302,7 +2417,7 @@ impl Builder {
                 != Some(&main_front_key)
                 || !main_ll.is_file()
                 || (c.publish_interfaces && !main_cpk.is_file());
-            if need_frontend {
+            if entry.is_none() && need_frontend {
                 remove(&front_stamp)?;
                 io(fs::write(directory.join("Main.cinch"), main_source))?;
                 provider(c, &directory, &modules, &self.built)?;
@@ -2366,24 +2481,39 @@ impl Builder {
                 None
             };
             if !(c.skip_link && c.compare_main_ir.is_some()) {
-                let mut compile_main = vec![
-                    c.clang.clone(),
-                    format!("-O{}", c.opt),
-                    "-Wno-override-module".into(),
-                ];
-                if sys::host_system() == "Linux" {
-                    compile_main.extend(["-ffunction-sections".into(), "-fdata-sections".into()]);
-                }
-                compile_main.extend(c.clang_flags.iter().cloned());
-                compile_main.extend(["-c".into(), "main.ll".into(), "-o".into(), "main.o".into()]);
-                let (cc_code, cc_log, cc_usage) = capture_measured(&compile_main, &directory, None)?;
-                merge_usage(&mut self.clang_usage, &cc_usage);
-                self.pgo_mismatch_warnings += count_pgo_mismatch_warnings(&cc_log);
-                if cc_code != 0 {
-                    return Err(format!("clang refused main.ll:\n{}", tail(&cc_log, 3000)));
+                let matching_main = c.prebuilt.as_ref()
+                    .filter(|stage| stage.main_ir == main_ll_sha)
+                    .map(|stage| stage.stage.join("modules/Main/main.o"))
+                    .filter(|path| path.is_file());
+                if entry.is_none() && matching_main.is_none() {
+                    let mut flags = vec![format!("-O{}", c.opt), "-Wno-override-module".into()];
+                    if sys::host_system() == "Linux" {
+                        flags.extend(["-ffunction-sections".into(), "-fdata-sections".into()]);
+                    }
+                    flags.extend(c.clang_flags.iter().cloned());
+                    let cached = if cacheable { Some(self.cache.key(&main_ll, &flags)?) } else { None };
+                    // A previous hit can be hardlinked to the cache. Never compile over it.
+                    remove(&main_o)?;
+                    if let Some(hit) = cached.as_ref().filter(|p| p.is_file()) {
+                        io(fs::copy(hit, &main_o))?;
+                        shared_cache::touch_mtime(hit);
+                    } else {
+                        let mut argv = vec![c.clang.clone()];
+                        argv.extend(flags);
+                        argv.extend(["-c".into(), "main.ll".into(), "-o".into(), "main.o".into()]);
+                        let (code, log, usage) = capture_measured(&argv, &directory, None)?;
+                        merge_usage(&mut self.clang_usage, &usage);
+                        self.pgo_mismatch_warnings += count_pgo_mismatch_warnings(&log);
+                        if code != 0 {
+                            return Err(format!("clang refused main.ll:\n{}", tail(&log, 3000)));
+                        }
+                        if let Some(path) = cached {
+                            self.cache.store(&path, &main_o)?;
+                        }
+                    }
                 }
 
-                let mut link_objs: Vec<PathBuf> = vec![main_o.clone()];
+                let mut link_objs: Vec<PathBuf> = vec![matching_main.unwrap_or(main_o)];
                 for name in &modules {
                     link_objs.extend(self.built[name].objects.iter().cloned());
                 }
@@ -2449,7 +2579,8 @@ impl Builder {
                 io(fs::write(&link_stamp, &link_key))?;
             }
             println!(
-                "entry: compiled{} in {:.1} s",
+                "entry: {}{} in {:.1} s",
+                if entry.is_some() { "reused from ladder" } else { "built" },
                 if c.skip_link { " (link skipped)" } else { " and linked" },
                 started.elapsed().as_secs_f64()
             );
@@ -2537,6 +2668,7 @@ pub fn run_pass(
         base: base.clone(),
         graph: graph.clone(),
         shared_module_cache,
+        prebuilt: opts.prebuilt_stage.as_deref().map(StageModules::load).transpose()?,
         compare_modules: opts.compare_modules.clone(),
         compare_main_ir: opts.compare_main_ir.clone(),
         target_triple: opts.target_triple.clone(),
@@ -2749,6 +2881,7 @@ mod tests {
             base: base.clone(),
             graph: graph.clone(),
             shared_module_cache: None,
+            prebuilt: None,
             compare_modules: None,
             compare_main_ir: None,
             target_triple: None,
@@ -2775,6 +2908,7 @@ mod tests {
                 cache_entries: Vec::new(),
                 reused: false,
                 shared_hit: false,
+                external_dir: None,
                 seconds: 0.0,
                 usage: sys::ProcUsage::default(),
             }),
@@ -2827,6 +2961,7 @@ mod tests {
             cache_entries: vec!["entry0.o".into()],
             reused: false,
             shared_hit: false,
+            external_dir: None,
             seconds: 0.1,
             usage: sys::ProcUsage::default(),
         };
@@ -2917,6 +3052,7 @@ mod tests {
             base,
             graph,
             shared_module_cache: None,
+            prebuilt: None,
             compare_modules: None,
             compare_main_ir: None,
             target_triple: None,
@@ -2941,6 +3077,7 @@ mod tests {
                 cache_entries: Vec::new(),
                 reused: false,
                 shared_hit: false,
+                external_dir: None,
                 seconds: 0.0,
                 usage: sys::ProcUsage::default(),
             }),

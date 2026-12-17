@@ -15,6 +15,50 @@ invalidates each.
 | `cinch-pins` | both pins and the bootstrap driver | `stage0`, the source snapshots, the library object and runtime |
 | `cinch-ladder` | the compiler sources at this commit | `cinch-pins` plus stages 1 to 3, after `cinch-bootstrap check` |
 
+## Working against a checked main
+
+Run `tooling/dev-ladder.sh modules -j 4` in a lane. The first call looks
+up the **local main commit** in the Nix store and configured binary caches.
+It cannot start a source build of main. A GC root under
+`build/nix-main/<commit>` makes subsequent calls independent of Nix
+evaluation. Remove old links when you no longer need those revisions.
+If main is ahead of CI, supply an existing trusted build instead.
+
+```sh
+tooling/dev-ladder.sh modules --from /path/to/checked/ladder -j 4
+build/modules/cinch bench --help
+tooling/dev-ladder.sh release --from /path/to/checked/ladder
+```
+
+The first command links a native development compiler. It verifies the
+Stage 3 receipt, host, provider, library roots and module manifest. It reads
+the checked build in place. Use only a trusted, immutable build, since the
+link manifest and individual native objects are part of that trust boundary.
+A module with the same builder, base, source, requested roots and dependency
+contracts uses its checked interface, delta and objects directly. A module
+that needs rechecking can still reuse the previous objects if its LLVM IR
+is byte-identical. The entry is checked separately. Only newly compiled
+objects take the local optimization level. The existing `module-build.sh`
+path remains available for uniform flags, other targets, new base artifacts
+and independent fixpoint checks.
+
+The release command builds the working tree's tracked inputs into
+`build/release` with the full Stage 0 through Stage 3 checks. It takes
+a previous Nix store output as an explicit input. Newly checked ladders
+retain the native object cache and matching PGO data in `reuse/`. The
+release build runs the frontends, validates the profile and uses objects
+only by exact IR, Clang and flags (including the profile digest). It never
+uses the development link shortcut. An older ladder without `reuse/`
+falls back to the ordinary flake build. Use `--from build/release`
+on the next edit to reuse the resulting cache. This is a local build and
+does not publish a release.
+
+The canonical `nix build .#cinch-ladder` used for main is independent
+of a previous checkout. It supplies the cache for subsequent builds.
+For a regression check run `tooling/tests/run_dev_ladder.sh build/release`
+against a matching checkout. It edits a temporary copy and verifies the
+changed program, no-op rebuild and rejection of mismatched library roots.
+
 ## Using a cache
 
 ```sh
@@ -38,8 +82,7 @@ in the closure and nothing has to be at a fixed location on the machine.
 `cinch-ladder` is not: a stage 2 or 3 receipt covers `objects.json`, which
 names the library object by absolute path, so the derivation builds with
 `CINCH_BOOTSTRAP_BUILD` set to its own output and the tree is valid only
-there. It is read-only, which suits a test run and not a rebuild; to iterate
-on compiler sources, hydrate the pins and build.
+there. It is read-only, which suits a test run and not a rebuild; for compiler edits use the development link above or hydrate the pins and build.
 
 Hydration is advisory. Every consumer re-verifies what it finds against the
 pins, so a tree built for other pins is rebuilt, never trusted.

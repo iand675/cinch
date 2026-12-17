@@ -519,6 +519,7 @@ fn stale_non_pinned_roots_are_pruned_and_target_stub_is_keyed() {
         clang: fake_clang.to_string_lossy().into_owned(),
         clang_flags: Vec::new(),
         output_bin: Some(out_bin.clone()),
+        prebuilt_stage: None,
         extra_roots: Vec::new(),
         compare_modules: None,
         compare_main_ir: None,

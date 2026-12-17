@@ -8,7 +8,8 @@
 # trees are content addressed, so these derivations are the ones the flake
 # evaluates and a binary cache filled from either serves both.
 { system ? builtins.currentSystem
-, pkgs ? (builtins.getFlake (toString ../..)).inputs.nixpkgs.legacyPackages.${system}
+, pkgs ? (builtins.getFlake ("git+file://" + toString ../..)).inputs.nixpkgs.legacyPackages.${system}
+, previous ? null
 , jobs ? 4
 }:
 let
@@ -19,6 +20,7 @@ let
 in
 import ./. {
   inherit pkgs jobs tracked;
+  previous = if previous == null then null else builtins.storePath previous;
   src = root;
   fetchPinned = rev: builtins.fetchGit {
     url = "file://${toString root}";
