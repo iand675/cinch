@@ -30,7 +30,10 @@ build/modules/cinch bench --help
 tooling/dev-ladder.sh release --from /path/to/checked/ladder
 ```
 
-The first command links a native development compiler. It verifies the
+The first command links a native development compiler. By default it uses
+the ladder and lane-local caches so speculative roots from other lanes cannot
+invalidate unchanged modules. Set `CINCH_SHARED_CACHE` to a directory to opt
+back into sharing those hints and objects across lanes. It verifies the
 Stage 3 receipt, host, provider, library roots and module manifest. It reads
 the checked build in place. Use only a trusted, immutable build, since the
 link manifest and individual native objects are part of that trust boundary.

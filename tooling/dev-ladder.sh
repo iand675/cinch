@@ -44,6 +44,9 @@ if [[ ! -x "$base/stage3/cinch" || ! -f "$base/stage3/stage.json" ]]; then
   exit 1
 fi
 if [[ $mode == modules ]]; then
+  # Other lanes can add speculative roots to the global cache, invalidating
+  # checked modules even on an unchanged checkout. Keep local reuse enabled.
+  export CINCH_SHARED_CACHE="${CINCH_SHARED_CACHE:-0}"
   exec tooling/module-build.sh --from-ladder "$base" "$@"
 fi
 mkdir -p build
