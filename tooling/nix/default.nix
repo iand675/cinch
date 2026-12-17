@@ -373,6 +373,11 @@ let
       mkdir -p "$out" "$CINCH_SHARED_CACHE"
       ${lib.optionalString (previous != null) ''
         cp -R ${previous}/reuse/. "$CINCH_SHARED_CACHE/"
+        # Advisory roots avoid a second frontend walk to rediscover the
+        # same specializations. The driver prunes obsolete requests.
+        if test -f ${previous}/stage2/discovered-roots.json; then
+          cp ${previous}/stage2/discovered-roots.json "$CINCH_SHARED_CACHE/module-roots.json"
+        fi
         chmod -R u+w "$CINCH_SHARED_CACHE"
         # Hits are touched by ObjectCache. Omit unused inherited objects.
         touch "$TMPDIR/before"

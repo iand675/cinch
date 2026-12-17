@@ -937,12 +937,13 @@ impl BootstrapContext {
     }
 
     pub fn pgo_workload(&self) -> Result<(PathBuf, String), String> {
-        let data = pgo::workload_source(&self.root)?;
-        let workload = sha256::digest(&data);
+        let (data, workload) = pgo::workload_source(&self.root)?;
+        // A shared cache must never send the trainer into another checkout.
+        let manifest_id = sha256::digest(&data);
         let path = self
             .pgo_dir()
             .join("workload")
-            .join(format!("toolkit-{workload}.cinch"));
+            .join(format!("toolkit-{manifest_id}.cinch"));
         if !path.is_file() {
             if let Some(parent) = path.parent() {
                 fs::create_dir_all(parent)

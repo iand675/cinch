@@ -25,7 +25,8 @@ if [[ ${1:-} == --from ]]; then
   base=$(cd "${2:?--from requires a ladder directory}" && pwd -P)
   shift 2
 else
-  rev=$(git rev-parse --verify 'refs/heads/main^{commit}')
+  # Keep an existing lane on its own base if another lane lands first.
+  rev=$(git merge-base HEAD refs/heads/main)
   repo=$(git rev-parse --path-format=absolute --git-common-dir)
   link="$root/build/nix-main/$rev"
   if [[ ! -x "$link/stage3/cinch" ]]; then

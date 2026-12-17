@@ -35,15 +35,19 @@ pub fn file_digest(path: &Path) -> Result<String, String> {
     sha256::file_hash(path).map_err(|e| format!("hash {}: {e}", path.display()))
 }
 
-pub fn workload_source(root: &Path) -> Result<Vec<u8>, String> {
-    let mut out = String::from("# cinch-pgo-paths\n");
+/// Keep the training manifest lane-local but make its identity independent
+/// of the checkout path (including Nix's randomized build directory).
+pub fn workload_source(root: &Path) -> Result<(Vec<u8>, String), String> {
+    let mut manifest = String::from("# cinch-pgo-paths\n");
+    let mut identity = String::from("# cinch-pgo-paths\n");
     for &name in TOOLKIT {
-        let p = root.join(format!("packages/stdlib/{name}.cinch"));
-        let data = fs::read(&p).map_err(|e| format!("read {}: {e}", p.display()))?;
-        let digest = sha256::digest(&data);
-        out.push_str(&format!("{}\t{}\n", p.display(), digest));
+        let relative = format!("packages/stdlib/{name}.cinch");
+        let p = root.join(&relative);
+        let digest = file_digest(&p)?;
+        manifest.push_str(&format!("{}\t{digest}\n", p.display()));
+        identity.push_str(&format!("{relative}\t{digest}\n"));
     }
-    Ok(out.into_bytes())
+    Ok((manifest.into_bytes(), sha256::digest(identity.as_bytes())))
 }
 
 pub fn workload_modules() -> Vec<String> {
@@ -88,8 +92,9 @@ pub fn profdata_tool() -> Result<(String, String), String> {
         if let Ok(banner) = Command::new(&candidate).arg("--version").output() {
             if banner.status.success() {
                 let text = String::from_utf8_lossy(&banner.stdout);
-                if let Some(first_line) = text.trim().lines().next() {
-                    let result = (candidate, first_line.to_string());
+                // Upstream LLVM prints its version below a generic heading.
+                if !text.trim().is_empty() {
+                    let result = (candidate, text.trim().to_owned());
                     let mut guard = TOOL_CACHE.lock().unwrap();
                     *guard = Some(result.clone());
                     return Ok(result);

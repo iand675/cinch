@@ -18,7 +18,7 @@ invalidates each.
 ## Working against a checked main
 
 Run `tooling/dev-ladder.sh modules -j 4` in a lane. The first call looks
-up the **local main commit** in the Nix store and configured binary caches.
+up the **merge base of HEAD and local main** in the Nix store and configured binary caches.
 It cannot start a source build of main. A GC root under
 `build/nix-main/<commit>` makes subsequent calls independent of Nix
 evaluation. Remove old links when you no longer need those revisions.

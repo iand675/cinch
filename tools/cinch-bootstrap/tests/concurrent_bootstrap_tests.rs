@@ -13,6 +13,31 @@ use cinch_bootstrap::sha256;
 use cinch_bootstrap::sys::{self, TempDir};
 
 #[test]
+fn profiles_travel_between_lanes_but_training_paths_do_not() {
+    let dir = TempDir::new("pgo-lanes-").unwrap();
+    let mut ctx = BootstrapContext::from_env();
+    ctx.shared_cache = Some(dir.path().join("shared"));
+    let setup = |ctx: &mut BootstrapContext, lane: &str| {
+        ctx.root = dir.path().join(lane);
+        for name in pgo::TOOLKIT {
+            let file = ctx.root.join(format!("packages/stdlib/{name}.cinch"));
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, name).unwrap();
+        }
+        let (path, hash) = ctx.pgo_workload().unwrap();
+        assert!(fs::read_to_string(&path).unwrap().contains(ctx.root.to_str().unwrap()));
+        (path, hash)
+    };
+    let (a, first) = setup(&mut ctx, "build-a");
+    let (b, second) = setup(&mut ctx, "build-b");
+    assert_ne!(a, b);
+    assert_eq!(first, second);
+    let src = ctx.root.join(format!("packages/stdlib/{}.cinch", pgo::TOOLKIT[0]));
+    fs::write(src, "changed workload").unwrap();
+    assert_ne!(first, ctx.pgo_workload().unwrap().1);
+}
+
+#[test]
 fn pgo_load_latest_reuses_newest_valid_profile_and_retains_recent_profiles() {
     let dir = TempDir::new("pgo-reuse-").unwrap();
     let pgo_root = dir.path().join("pgo");
