@@ -272,6 +272,27 @@ pub fn run_project_source_io(source: &str, input: &[u8], environment: &[(&str, &
         .map(|(exit, out, ())| (exit, out))
 }
 
+/// Build an import-resolving project with the selected frontend and run it
+/// for what the runtime reports on stderr at exit (`CINCH_ALLOC_STATS`,
+/// `CINCH_LEAK_CHECK`), beside its exit code.
+pub fn run_project_source_report(source: &str, environment: &[(&str, &str)]) -> Result<(i32, String), String> {
+    importing_project_source(source, |dir, entry| {
+        let executable = dir.join("program");
+        let code = super::build_executable_with_profile(dir, entry, &executable, &TargetProfile::native())?;
+        if code != 0 {
+            return Err(format!("building source project returned {code}"));
+        }
+        let output = Command::new(&executable)
+            .env("CINCH_HEAP_LIMIT", "32M")
+            .env("CINCH_LEAK_CHECK", "1")
+            .envs(environment.iter().copied())
+            .output()
+            .map_err(|error| error.to_string())?;
+        let code = output.status.code().ok_or("source project terminated without an exit code")?;
+        Ok((code, String::from_utf8_lossy(&output.stderr).into_owned()))
+    })
+}
+
 /// Inspect the exact entry IR retained by the native build that we execute.
 /// An independent EmitIr request can see different module boundaries.
 pub fn run_project_with_ir(source: &str) -> Result<(i32, String, String), String> {

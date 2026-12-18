@@ -1,0 +1,24 @@
+-- expect: run 0
+-- A record that owns an array is taken apart by the function that writes
+-- the array. Each write must update the array in place: the record is the
+-- array's only owner, and the function names the record no further.
+import data/array-list (ArrayList, arraylist-get, arraylist-replicate, arraylist-set)
+import data/machine (bit-and-u64, wrapping-add-u64)
+
+data T
+  | TS: Nat -> ArrayList Nat -> T
+
+put: U64 -> Nat -> T -> Option T
+put slot value (TS used keys) = case arraylist-set keys slot value of
+    None -> None
+    Some written -> Some (TS (used + 1) written)
+
+#[decreases(left)]
+loop: Nat -> U64 -> T -> Nat
+loop left slot table = if left == 0 then 7 else
+  case put (bit-and-u64 slot 262143) left table of
+    Some next -> loop (left - 1) (wrapping-add-u64 slot 7919) next
+    None -> 0
+
+main: Int
+main = if loop 30000 0 (TS 0 (arraylist-replicate 262144 0)) == 7 then 0 else 1

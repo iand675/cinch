@@ -23,6 +23,7 @@ import cinch/runtime-ir/llvm (all-i64-llvms, any-arm-guarded, best-discriminatin
 import cinch/runtime-ir/ownership (SwitchJoin, alternatives-llvm, borrowed-local-word, call-spine, clause-pattern-irrefutable, collect-string-arms, collect-tag-groups, deferred-constructor, drop-locals, erased-constructor-call, field-words, flat-field-types, free-reuse-token, fval-field-ids, inline-body-shape, is-bare-value-local, is-string-type, knot-local, knot-pointer, local-isa-scope, matching-reuse-ctor, request-layout, reset-partition-fields, stamp-reuse-header, store-reuse-words, switch-join, tag-group-switch-entries, term-fields, term-types, typed-call, typed-values, val-refusal, wide-refusal, writer-type-is-non-nullary-unique)
 import cinch/runtime-ir/array (all-clause-patterns-irrefutable, allocate-knots, args-have-frame-borrowed, clear-knots, cpr-agg-type, cpr-plan, function-is-multiversion, inline-admitted, inline-depth, parameter-locals, parameter-value, pop-inline, push-inline, release-terms, runtime-source-position, runtime-source-restore, wide-knot, ww-flatten-args, ww-param-llvms)
 import cinch/runtime-ir/foreign (CsrPlan, FoldCase, cpr-emit-extract, cpr-release-fields, csr-agg-type, csr-emit-extract-words, csr-plan, ev-fresh-id, fold-alternatives, fold-field-locals, inline-scrutinee, known-constructor-fields, poly-class-positions, select-positions, vector-index, with-writer-rigids, writer-rigids, zip-classes)
+import cinch/runtime-ir/take-apart (linear-first, take-apart)
 import cinch/runtime-ir/alloc (ExprHooks, allocate, allocate-typed, allocate-typed-fields, bundled-let, concrete-ctor-descriptor, demand-worker, emit-memcmp-eq, match-fields-for, match-parameters-for, match-pattern-with-tag, request-demand, runtime-source-inline, specialize-local)
 
 export FieldMove (..), branch, case-value-mode, case-value-mode-u, decision-constructor, decision-expression, emit-reset-reuse, evaluate-move, fold-known-case, inline-call, knot-expression, match-alternative, match-alternative-with-tag, match-clause, match-clause-info, move-field, poly-components, poly-project, tuple, worker-result
@@ -862,8 +863,25 @@ sink-reset-reuse-arm hooks definitions locals borrowed-fvals w ty value pointer 
     None ->
       case hooks.hook-expr definitions (borrowed-fvals <> locals) w term of
         (done, res) -> (count-op False ty value done, res)
+-- An arm that rebuilds a cell of its scrutinee's size reuses the cell; any
+-- other arm that hands a field on takes the cell apart before its body.
 reset-reuse-arm: ExprHooks -> List CoreDefinition -> List Local -> Writer -> UType -> String -> String -> Bool -> CorePattern -> CoreTerm -> Option (Writer, String)
 reset-reuse-arm hooks definitions locals w ty value pointer is-uniq pattern body =
+  case (rebuilding-arm hooks) definitions locals w ty value pointer is-uniq pattern body of
+    Some rebuilt -> Some rebuilt
+    None -> case take-apart locals [] is-uniq ty value pattern body w of
+      Some (released, fields) -> Some ((owning-arm hooks) definitions locals released fields body)
+      None -> None
+-- The arm's linear field is bound as a `let` would bind it, so its one use
+-- moves it; the other fields are released where the arm ends.
+owning-arm: ExprHooks -> List CoreDefinition -> List Local -> Writer -> List Local -> CoreTerm -> (Writer, String)
+owning-arm hooks definitions locals w fields body = case linear-first w body fields of
+  (Some (id, ty, word), others) -> (case hooks.hook-eval-let-body definitions (others <> locals) w id ty word body of
+    (done, result) -> (drop-locals others done, result))
+  (None, others) -> (case hooks.hook-expr definitions (others <> locals) w body of
+    (done, result) -> (drop-locals others done, result))
+rebuilding-arm: ExprHooks -> List CoreDefinition -> List Local -> Writer -> UType -> String -> String -> Bool -> CorePattern -> CoreTerm -> Option (Writer, String)
+rebuilding-arm hooks definitions locals w ty value pointer is-uniq pattern body =
   if not ((writer-program w).reclaim) || has-top-guard body || term-uses-ev body then None
   else case pattern of
     CPTuple sp aty fields ->

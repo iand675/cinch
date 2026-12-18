@@ -1,0 +1,180 @@
+-- Taking an owned cell apart.
+--
+-- An arm that matched a flat constructor or tuple pattern against a cell
+-- it owns, and never names that cell again, has made the cell's last use.
+-- Released where the arm ends, the cell holds a second reference to every
+-- field for as long as the arm runs, so a field the arm hands on (an array
+-- it writes, a map it inserts into) is shared exactly while it is updated,
+-- and the update copies it.
+--
+-- Here the cell is released before the arm's body. A unique cell gives
+-- its fields to the arm and is freed with their counts untouched; a shared
+-- cell keeps its fields, so the arm takes a reference to each one it uses
+-- and gives back its reference to the cell. Either way the arm owns the
+-- fields it uses, and a field of a unique cell stays unique.
+--
+-- The arm pays for that with a uniqueness test, so only an arm with a
+-- linear field (counted, used once on a path, outside any closure) takes
+-- its cell apart: that field is the one an owner can update in place.
+import algebra/semigroup
+import data/list (any, filter, list-length, map)
+import text/show (nat-to-string)
+import cinch/core/grind/simplex (erased-pattern)
+import cinch/core/syntax (CPConstructor, CPTuple, CorePattern, CoreTerm, UniformData, core-constructor-fields, core-data-layout)
+import cinch/type/syntax (UType)
+import cinch/type (scheme-params)
+import cinch/ownership (term-use-count, term-uses-id)
+import cinch/runtime-ir/cache (Local, Borrowed, Discard)
+import cinch/runtime-ir/plan (Writer, cat, pattern-type, take-parameter-root, constructor, data-declaration, ev-in-ev-function, flat-pattern-fields, fresh, insn2, insn5, insn6, line-label, row-guarded, source-scheme-classes, term-uses-ev, value-llvms, word-class, writer-program)
+import cinch/runtime-ir/llvm (all-i64-llvms, constructor-context, count-op, drop-unused-reset-fields, dup-used-reset-fields, is-immortal-enum-type, load-reset-fields, value-live-in-body)
+import cinch/runtime-ir/ownership (flat-field-types, free-reuse-token, reset-partition-fields, writer-type-is-non-nullary-unique)
+
+export take-apart, linear-first, own-arm, own-parameters
+
+-- A word the collector counts: an object, or a word that may be one.
+counted: Writer -> UType -> Bool
+counted w ty = case word-class (w.context) ty of
+  Some 1 -> not (is-immortal-enum-type (w.context) ty)
+  Some 2 -> not (is-immortal-enum-type (w.context) ty)
+  _ -> False
+
+-- The fields a flat pattern reads, when its cell stores one word for each.
+flat-cell: Writer -> CorePattern -> Option (List (Option Nat, UType, Nat))
+flat-cell w pattern = case pattern of
+  CPTuple _ _ fields -> case flat-pattern-fields fields 0 of
+    Some flat | list-length flat <= 16 && all-i64-llvms (value-llvms (w.context) (flat-field-types flat)) -> Some flat
+    _ -> None
+  CPConstructor _ _ name actuals _ fields -> case (flat-pattern-fields fields 0, constructor name (writer-program w)) of
+    (Some flat, Some (owner, _, c)) | list-length (core-constructor-fields c) == list-length flat ->
+      (case data-declaration owner (writer-program w) of
+        Some d -> (case (core-data-layout d, source-scheme-classes (w.context) (scheme-params (c.constructor-scheme)) actuals) of
+          (UniformData, Some classes) -> (case constructor-context d classes w of
+            Some context | all-i64-llvms (value-llvms context (core-constructor-fields c)) -> Some flat
+            _ -> None)
+          _ -> None)
+        None -> None)
+    _ -> None
+  _ -> None
+
+linear: Writer -> CoreTerm -> Nat -> UType -> Bool
+linear w body id ty = counted w ty && term-use-count id body == 1
+
+linear-field: Writer -> CoreTerm -> (Option Nat, UType, Nat) -> Bool
+linear-field w body field = case field of
+  (Some id, ty, _) -> linear w body id ty
+  _ -> False
+
+-- The first linear field among an arm's owned fields, apart from the rest.
+linear-first: Writer -> CoreTerm -> List Local -> (Option (Nat, UType, String), List Local)
+linear-first w body fields = case fields of
+  [] -> (None, [])
+  (Local id ty word) : rest | linear w body id ty -> (Some (id, ty, word), rest)
+  first : rest -> case linear-first w body rest of
+    (found, others) -> (found, first : others)
+
+-- A local still names the cell, and the body reads a binding nothing
+-- roots. Such a binding may have been read out of this very cell by an
+-- enclosing match on it, and would not outlive the cell.
+lends: List Local -> List Local -> String -> CoreTerm -> Bool
+lends locals roots value body =
+  any (\l -> case l of
+    Local _ _ word -> word == value
+    Borrowed _ _ word -> word == value
+    _ -> False) locals
+  && any (\l -> case l of
+    Borrowed id _ word -> term-uses-id id body && not (any (\root -> case root of
+      Discard _ rooted -> rooted == word
+      _ -> False) roots)
+    _ -> False) locals
+
+-- A guard may leave the arm for the alternatives after it, which match
+-- the cell again; an effect may leave it for a handler that walks the
+-- scope's own releases.
+admits: List Local -> List Local -> UType -> String -> CoreTerm -> Writer -> Bool
+admits locals roots ty value body w =
+  (writer-program w).reclaim
+    && (case w.globals.source-trace of Some _ -> False; None -> True)
+    && counted w ty
+    && not (row-guarded body || term-uses-ev body || ev-in-ev-function locals)
+    && not (value-live-in-body locals value body)
+    && not (lends locals roots value body)
+
+release: Bool -> UType -> String -> String -> List Local -> List (UType, String) -> Writer -> Writer
+release is-uniq ty value pointer used unused w =
+  if is-uniq then free-reuse-token value (drop-unused-reset-fields unused w)
+  else
+    let (w1, unique) = fresh w "%takeuniq" in
+    let (w2, owned) = fresh w1 "takeowned" in
+    let (w3, shared) = fresh w2 "takeshared" in
+    let (w4, taken) = fresh w3 "taken" in
+    let tested = insn6 (insn5 w4 "  " unique " = call i1 @cinch.typed.rc.unique(ptr " pointer ")") "  br i1 " unique ", label %" owned ", label %" shared
+        freed = insn2 (free-reuse-token value (drop-unused-reset-fields unused (line-label tested owned))) "  br label %" taken
+        kept = insn2 (count-op False ty value (dup-used-reset-fields used (line-label freed shared))) "  br label %" taken
+    in line-label kept taken
+
+-- Release the cell `value` that `pattern` matched and hand the fields
+-- `body` uses to it as owned locals. `locals` are those in scope outside
+-- the pattern, `roots` the scope's releases apart from the cell's own, and
+-- `is-uniq` says the cell is statically known to be unique.
+take-apart: List Local -> List Local -> Bool -> UType -> String -> CorePattern -> CoreTerm -> Writer -> Option (Writer, List Local)
+take-apart locals roots is-uniq ty value pattern body w =
+  if not (admits locals roots ty value body w) then None
+  else case flat-cell w pattern of
+    Some flat | any (linear-field w body) flat ->
+      let (pointed, pointer) = fresh w "%taken" in
+      (case load-reset-fields (insn5 pointed "  " pointer " = inttoptr i64 " value " to ptr") pointer flat of
+        (loaded, fields) -> case reset-partition-fields body fields of
+          (used, unused) -> Some (release is-uniq ty value pointer used unused loaded, used))
+    _ -> None
+
+-- What releases the fields an arm owns where the arm's scope ends.
+releases: List Local -> List Local
+releases fields = map (\field -> case field of
+  Local _ ty word -> Discard ty word
+  other -> other) fields
+
+-- The scope a tail arm's body runs in: its locals and what the scope
+-- releases. An arm that owns its scrutinee `value` either takes the cell
+-- apart, and then owns every binding the flat pattern made, or holds the
+-- cell until the scope ends.
+own-arm: List Local -> List Local -> Bool -> UType -> String -> CorePattern -> List Local -> CoreTerm -> Writer -> (Writer, List Local, List Local)
+own-arm locals roots owned ty value pattern bindings body w =
+  case (if owned then take-apart locals roots (writer-type-is-non-nullary-unique w ty) ty value pattern body w else None) of
+    Some (released, fields) -> (released, fields <> locals, releases fields <> roots)
+    None -> (w, bindings <> locals, if owned then (Discard ty value) : roots else roots)
+
+parameter-fields: List CorePattern -> Nat -> CoreTerm -> List Local -> List Local -> Writer -> (Writer, List Local, List Local)
+parameter-fields patterns index body locals roots w = case patterns of
+  [] -> (w, [], roots)
+  first : rest | erased-pattern first -> parameter-fields rest index body locals roots w
+  first : rest ->
+    let word = cat ["%arg", nat-to-string index]
+        ty = pattern-type first
+        taken = (case take-parameter-root word roots of
+          Some remaining -> (case take-apart locals remaining (writer-type-is-non-nullary-unique w ty) ty word first body w of
+            Some (released, fields) -> Some (released, fields, releases fields <> remaining)
+            None -> None)
+          None -> None)
+    in case taken of
+      Some (released, fields, held) -> (case parameter-fields rest (index + 1) body locals held released of
+        (done, more, final) -> (done, fields <> more, final))
+      None -> parameter-fields rest (index + 1) body locals roots w
+
+binds: Nat -> List Local -> Bool
+binds id fields = any (\field -> case field of
+  Local key _ _ -> key == id
+  _ -> False) fields
+
+-- The scope a clause's body runs in once every parameter has matched. A
+-- parameter the clause owns and matched against a flat pattern is a cell
+-- its body cannot name, so the clause takes it apart as an arm would.
+-- `index` is the first parameter's argument slot.
+own-parameters: List CorePattern -> Nat -> List Local -> CoreTerm -> List Local -> List Local -> Writer -> (Writer, List Local, List Local)
+own-parameters patterns index bindings body locals roots w =
+  case parameter-fields patterns index body (bindings <> locals) roots w of
+    (done, [], final) -> (done, bindings <> locals, final)
+    (done, fields, final) ->
+      let kept = filter (\binding -> case binding of
+            Borrowed id _ _ -> not (binds id fields)
+            _ -> True) bindings
+      in (done, fields <> kept <> locals, final)

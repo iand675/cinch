@@ -1,5 +1,6 @@
 import cinch/runtime-ir/accumulator (accumulator-loop)
 import cinch/runtime-ir/loop-release (release-loop-roots)
+import cinch/runtime-ir/take-apart (own-arm, own-parameters)
 import cinch/runtime-ir/effect-loop (effect-loop-safe, plain, split-lets)
 import cinch/runtime-ir/cache
 import cinch/runtime-ir/discovery
@@ -268,7 +269,8 @@ csr-clauses definitions plan agg-ty prefix roots clauses w = case clauses of
     let (one, failed) = fresh w "nextcsreq" in
     case match-clause patterns body prefix 0 failed one of
       (matched, bindings, rebuilt) ->
-        let done = csr-result definitions plan agg-ty (bindings <> prefix) roots matched failed rebuilt in
+        let done = case own-parameters patterns 0 bindings rebuilt prefix roots matched of
+              (ready, scope, held) -> csr-result definitions plan agg-ty scope held ready failed rebuilt in
         csr-clauses definitions plan agg-ty prefix roots rest (line-label done failed)
 csr-fold-csr-case: List CoreDefinition -> CsrPlan -> String -> List Local -> List Local -> Writer -> String -> CoreTerm -> CoreTerm -> Option Writer
 csr-fold-csr-case definitions plan agg-ty locals roots w failed value alternatives =
@@ -285,7 +287,8 @@ csr-fold-csr-case definitions plan agg-ty locals roots w failed value alternativ
                   let c-agg-ty = csr-agg-type words
                       csr-sym = symbol (cat [specialized-name name classes, "#csr"])
                       arg-llvms = value-llvms (w.context) (term-types args)
-                  in (case expressions definitions locals (request-demand (CsrDemand name classes) w) args of
+                      (kept, held) = move-case-scrut-locals locals roots value alternatives
+                  in (case expressions definitions kept (request-demand (CsrDemand name classes) w) args of
                     (evaluated, arg-words) -> case typed-call evaluated c-agg-ty csr-sym (typed-values arg-llvms arg-words) of
                       (called, agg) ->
                         let (w1, tagv) = fresh called "%csrtag" in
@@ -295,10 +298,10 @@ csr-fold-csr-case definitions plan agg-ty locals roots w failed value alternativ
                         let branched = (line-label (insn6 (insn6 (insn-parts w4 ["  ", tagv, " = extractvalue ", c-agg-ty, " ", agg, ", 0"]) "  " is0 " = icmp eq i8 " tagv ", " (nat-to-string (arm0.csr-tag))) "  br i1 " is0 ", label %" l0 ", label %" l1) l0) in
                         case csr-emit-extract-words branched c-agg-ty agg (list-length (arm0.csr-classes)) 0 of
                           (e0, w0s) ->
-                            let done0 = csr-result definitions plan agg-ty (fold-field-locals f0 w0s <> locals) (fold-field-roots f0 w0s <> roots) e0 failed b0 in
+                            let done0 = csr-result definitions plan agg-ty (fold-field-locals f0 w0s <> kept) (fold-field-roots f0 w0s <> held) e0 failed b0 in
                             case csr-emit-extract-words (line-label done0 l1) c-agg-ty agg (list-length (arm1.csr-classes)) 0 of
                               (e1, w1s) ->
-                                Some (csr-result definitions plan agg-ty (fold-field-locals f1 w1s <> locals) (fold-field-roots f1 w1s <> roots) e1 failed b1))
+                                Some (csr-result definitions plan agg-ty (fold-field-locals f1 w1s <> kept) (fold-field-roots f1 w1s <> held) e1 failed b1))
                 other -> None)
           None -> None)
       other -> None
@@ -318,8 +321,10 @@ csr-result definitions plan agg-ty locals roots w failed input = let term = remo
       Some (word, remaining) -> csr-case-chain definitions plan agg-ty locals remaining w (core-type value) word True alts
       None -> case borrowed-local-word locals value of
         Some word -> csr-case-chain definitions plan agg-ty locals roots w (core-type value) word False alts
-        None -> case expression definitions locals w value of
-          (ready, word) -> csr-case-chain definitions plan agg-ty locals roots ready (core-type value) word True alts
+        None ->
+          let (kept, held) = move-case-scrut-locals locals roots value alts in
+          case expression definitions kept w value of
+            (ready, word) -> csr-case-chain definitions plan agg-ty kept held ready (core-type value) word True alts
   CGuard sp ty condition body -> if core-alternative-covers term then
     csr-result definitions plan agg-ty locals roots w failed body
     else (case expression definitions locals w condition of
@@ -375,8 +380,8 @@ csr-case-chain definitions plan agg-ty locals roots w ty value drop-scrut alts =
     let (one, failed) = fresh w "nextcsralt" in
     case match-alternative pattern body locals value failed one of
       (matched, bindings, rebuilt) ->
-        let owned = if drop-scrut then (Discard ty value) : roots else roots
-            done = csr-result definitions plan agg-ty (bindings <> locals) owned matched failed rebuilt
+        let done = case own-arm locals roots drop-scrut ty value pattern bindings rebuilt matched of
+              (ready, scope, held) -> csr-result definitions plan agg-ty scope held ready failed rebuilt
         in csr-case-chain definitions plan agg-ty locals roots (line-label done failed) ty value drop-scrut rest
   other -> line (refuse w (Span 0 0 1 1) "malformed case alternative spine in CSR worker") "  unreachable"
 -- | Tier 4 direct unboxed product-parameter worker-wrapper (`#ww`):
@@ -454,7 +459,8 @@ cpr-clauses definitions ctor fllvms agg-ty prefix roots clauses w = case clauses
     let (one, failed) = fresh w "nextcpreq" in
     case match-clause patterns body prefix 0 failed one of
       (matched, bindings, rebuilt) ->
-        let done = cpr-result definitions ctor fllvms agg-ty (bindings <> prefix) roots matched failed rebuilt in
+        let done = case own-parameters patterns 0 bindings rebuilt prefix roots matched of
+              (ready, scope, held) -> cpr-result definitions ctor fllvms agg-ty scope held ready failed rebuilt in
         cpr-clauses definitions ctor fllvms agg-ty prefix roots rest (line-label done failed)
 #[diverges]
 cpr-result: List CoreDefinition -> String -> List String -> String -> List Local -> List Local -> Writer -> String -> CoreTerm -> Writer
@@ -469,8 +475,10 @@ cpr-result definitions ctor fllvms agg-ty locals roots w failed input = let term
     Some (word, remaining) -> cpr-case-chain definitions ctor fllvms agg-ty locals remaining w (core-type value) word True alts
     None -> case borrowed-local-word locals value of
       Some word -> cpr-case-chain definitions ctor fllvms agg-ty locals roots w (core-type value) word False alts
-      None -> case expression definitions locals w value of
-        (ready, word) -> cpr-case-chain definitions ctor fllvms agg-ty locals roots ready (core-type value) word True alts
+      None ->
+        let (kept, held) = move-case-scrut-locals locals roots value alts in
+        case expression definitions kept w value of
+          (ready, word) -> cpr-case-chain definitions ctor fllvms agg-ty kept held ready (core-type value) word True alts
   CGuard sp ty condition body -> if core-alternative-covers term then
     cpr-result definitions ctor fllvms agg-ty locals roots w failed body
     else (case expression definitions locals w condition of
@@ -536,11 +544,11 @@ cpr-case-chain definitions ctor fllvms agg-ty locals roots w ty value drop-scrut
     let (one, failed) = fresh w "nextcpralt" in
     case match-alternative pattern body locals value failed one of
       (matched, bindings, rebuilt) ->
-        let owned = if drop-scrut then (Discard ty value) : roots else roots
-            pair = if ctor == "#tuple" && drop-scrut then pair-return definitions (bindings <> locals) roots matched ty value pattern rebuilt else None
+        let pair = if ctor == "#tuple" && drop-scrut then pair-return definitions (bindings <> locals) roots matched ty value pattern rebuilt else None
             done = case pair of
               Some emitted -> emitted
-              None -> cpr-result definitions ctor fllvms agg-ty (bindings <> locals) owned matched failed rebuilt
+              None -> (case own-arm locals roots drop-scrut ty value pattern bindings rebuilt matched of
+                (ready, scope, held) -> cpr-result definitions ctor fllvms agg-ty scope held ready failed rebuilt)
         in cpr-case-chain definitions ctor fllvms agg-ty locals roots (line-label done failed) ty value drop-scrut rest
   other -> line (refuse w (Span 0 0 1 1) "malformed case alternative spine in CPR worker") "  unreachable"
 worker-clauses-sret: List CoreDefinition -> List Local -> List Local -> Nat -> Nat -> Nat -> List CoreClause -> Writer -> Writer
@@ -809,7 +817,8 @@ tail-fold-result-case definitions locals roots context w failed value alternativ
                   let agg-ty = csr-agg-type words
                       csr-sym = symbol (cat [specialized-name name classes, "#csr"])
                       arg-llvms = value-llvms (w.context) (term-types args)
-                  in (case expressions definitions locals (request-demand (CsrDemand name classes) w) args of
+                      (kept, held) = move-case-scrut-locals locals roots value alternatives
+                  in (case expressions definitions kept (request-demand (CsrDemand name classes) w) args of
                     (evaluated, arg-words) -> case typed-call evaluated agg-ty csr-sym (typed-values arg-llvms arg-words) of
                       (called, agg) ->
                         let (w1, tagv) = fresh called "%csrtag" in
@@ -819,10 +828,10 @@ tail-fold-result-case definitions locals roots context w failed value alternativ
                         let branched = (line-label (insn6 (insn6 (insn-parts w4 ["  ", tagv, " = extractvalue ", agg-ty, " ", agg, ", 0"]) "  " is0 " = icmp eq i8 " tagv ", " (nat-to-string (arm0.csr-tag))) "  br i1 " is0 ", label %" l0 ", label %" l1) l0) in
                         case csr-emit-extract-words branched agg-ty agg (list-length (arm0.csr-classes)) 0 of
                           (e0, w0s) ->
-                            let done0 = tail-result definitions (fold-field-locals f0 w0s <> locals) (fold-field-roots f0 w0s <> roots) context e0 failed b0 in
+                            let done0 = tail-result definitions (fold-field-locals f0 w0s <> kept) (fold-field-roots f0 w0s <> held) context e0 failed b0 in
                             case csr-emit-extract-words (line-label done0 l1) agg-ty agg (list-length (arm1.csr-classes)) 0 of
                               (e1, w1s) ->
-                                Some (tail-result definitions (fold-field-locals f1 w1s <> locals) (fold-field-roots f1 w1s <> roots) context e1 failed b1))
+                                Some (tail-result definitions (fold-field-locals f1 w1s <> kept) (fold-field-roots f1 w1s <> held) context e1 failed b1))
                 other -> None)
           None -> None)
       other -> None
@@ -1307,6 +1316,12 @@ tail-binding definitions locals roots context w failed bound ty word body =
   let emitted = tail-result definitions scoped owned context one cleanup body
       released = count-op False ty word (line-label emitted cleanup)
   in insn2 released "  br label %" failed
+-- An arm that owns its scrutinee and never names it again takes the cell
+-- apart, so the fields it hands on are its own to move.
+tail-arm: List CoreDefinition -> List Local -> List Local -> TailContext -> Writer -> String -> UType -> String -> Bool -> CorePattern -> List Local -> CoreTerm -> Writer
+tail-arm definitions locals roots context w failed ty value drop-scrut pattern bindings body =
+  case own-arm locals roots drop-scrut ty value pattern bindings body w of
+    (ready, scope, held) -> tail-result definitions scope held context ready failed body
 tail-emit-default: List CoreDefinition -> List Local -> List Local -> TailContext -> Writer -> UType -> String -> Bool -> String -> Option (CorePattern, CoreTerm) -> Writer
 tail-emit-default definitions locals roots context w ty value drop-scrut fallback def-opt =
   let entered = line-label w fallback in
@@ -1316,9 +1331,7 @@ tail-emit-default definitions locals roots context w ty value drop-scrut fallbac
       let (one, missed) = fresh entered "taildefmiss" in
       case match-alternative pat body locals value missed one of
         (matched, bindings, rebuilt) ->
-          let owned = if drop-scrut then (Discard ty value) : roots else roots
-              done = tail-result definitions (bindings <> locals) owned context matched missed rebuilt
-          in line (line-label done missed) "  unreachable"
+          line (line-label (tail-arm definitions locals roots context matched missed ty value drop-scrut pat bindings rebuilt) missed) "  unreachable"
 tail-emit-tag-group-rows: List CoreDefinition -> List Local -> List Local -> TailContext -> Writer -> UType -> String -> Bool -> String -> String -> List (CorePattern, CoreTerm) -> Writer
 tail-emit-tag-group-rows definitions locals roots context w ty value drop-scrut tag-reg fallback items = case items of
   [] -> insn2 w "  br label %" fallback
@@ -1326,8 +1339,7 @@ tail-emit-tag-group-rows definitions locals roots context w ty value drop-scrut 
     let (one, failed) = case rest of [] -> (w, fallback); _ : _ -> fresh w "nexttailgrp" in
     case match-alternative-with-tag (Some tag-reg) pat body locals value failed one of
       (matched, bindings, rebuilt) ->
-        let owned = if drop-scrut then (Discard ty value) : roots else roots
-            done = tail-result definitions (bindings <> locals) owned context matched failed rebuilt
+        let done = tail-arm definitions locals roots context matched failed ty value drop-scrut pat bindings rebuilt
         in case rest of
           [] -> done
           _ : _ -> tail-emit-tag-group-rows definitions locals roots context (line-label done failed) ty value drop-scrut tag-reg fallback rest
@@ -1426,7 +1438,7 @@ try-tail-single-arm definitions locals roots context w failed ty value drop-scru
             let (pointed, pointer) = fresh w "%ptr" in
             let cell = insn5 pointed "  " pointer " = inttoptr i64 " value " to ptr" in
             case match-fields-for (Some body) fields pointer 0 failed cell of
-              (bound, bindings) -> Some (tail-result definitions (bindings <> locals) owned context bound failed body)
+              (bound, bindings) -> Some (tail-arm definitions locals roots context bound failed ty value drop-scrut pat bindings body)
         None -> None
   other -> None
 tail-rows: List CoreDefinition -> List Local -> List Local -> TailContext -> Writer -> String -> UType -> String -> Bool -> CoreTerm -> Writer
@@ -1496,8 +1508,8 @@ tail-switch-tag definitions locals roots context w ty value drop-scrut base miss
         Some reused-w ->
           tail-switch-arms definitions locals roots context reused-w ty value drop-scrut base missed rest (index + 1) False
         None -> case match-fields-for (Some body) fields pointer 0 missed cell of
-          (bound, bindings) -> let owned = if drop-scrut then (Discard ty value) : roots else roots in
-            tail-switch-arms definitions locals roots context (tail-result definitions (bindings <> locals) owned context bound missed body) ty value drop-scrut base missed rest (index + 1) False
+          (bound, bindings) ->
+            tail-switch-arms definitions locals roots context (tail-arm definitions locals roots context bound missed ty value drop-scrut pattern bindings body) ty value drop-scrut base missed rest (index + 1) False
   other -> line (refuse w (Span 0 0 1 1) "dispatched arm is not a constructor pattern") "  unreachable"
 tail-switch-word: List CoreDefinition -> List Local -> List Local -> TailContext -> Writer -> UType -> String -> Bool -> String -> String -> CoreTerm -> CoreTerm -> Nat -> Writer
 tail-switch-word definitions locals roots context w ty value drop-scrut base missed body rest index =
@@ -1518,8 +1530,7 @@ tail-chain-with-tag hoisted definitions locals roots context w ty value drop-scr
     let (one, failed) = fresh w "nexttailalt" in
     case match-alternative-with-tag hoisted pattern body locals value failed one of
       (matched, bindings, rebuilt) ->
-        let owned = if drop-scrut then (Discard ty value) : roots else roots
-            done = tail-result definitions (bindings <> locals) owned context matched failed rebuilt
+        let done = tail-arm definitions locals roots context matched failed ty value drop-scrut pattern bindings rebuilt
         in tail-chain-with-tag hoisted definitions locals roots context (line-label done failed) ty value drop-scrut rest
   other -> line (refuse w (Span 0 0 1 1) "malformed case alternative spine") "  unreachable"
 
@@ -1532,7 +1543,8 @@ global-tail-clauses definitions prefix roots offset context clauses w = case cla
     let (one, failed) = fresh w "nexttaileq" in
     case match-clause patterns body prefix offset failed one of
       (matched, bindings, rebuilt) ->
-        let returned = tail-result definitions (bindings <> prefix) roots context matched failed rebuilt in
+        let returned = case own-parameters patterns offset bindings rebuilt prefix roots matched of
+              (ready, scope, held) -> tail-result definitions scope held context ready failed rebuilt in
         global-tail-clauses definitions prefix roots offset context rest (line-label returned failed)
 global-tail-worker: List CoreDefinition -> CoreDefinition -> List Nat -> List Local -> List Local -> Writer -> Nat -> Nat -> Nat -> Writer
 global-tail-worker definitions d classes prefix roots w group width arity =
