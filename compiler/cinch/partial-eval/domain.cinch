@@ -606,17 +606,55 @@ pe-parse-cinch-prim-scalar name =
                                 Some p -> Some p
                                 None -> case try-pair "trailingZeros" "trailing-zeros" of
                                   Some p -> Some p
-                                  None -> case try-pair "eq" "eq" of
+                                  None -> case try-pair "reverseBits" "reverse-bits" of
                                     Some p -> Some p
-                                    None -> case try-pair "ne" "ne" of
+                                    None -> case try-pair "swapBytes" "swap-bytes" of
                                       Some p -> Some p
-                                      None -> case try-pair "lt" "lt" of
+                                      None -> case try-pair "eq" "eq" of
                                         Some p -> Some p
-                                        None -> case try-pair "le" "le" of
+                                        None -> case try-pair "ne" "ne" of
                                           Some p -> Some p
-                                          None -> case try-pair "gt" "gt" of
+                                          None -> case try-pair "lt" "lt" of
                                             Some p -> Some p
-                                            None -> try-pair "ge" "ge"
+                                            None -> case try-pair "le" "le" of
+                                              Some p -> Some p
+                                              None -> case try-pair "gt" "gt" of
+                                                Some p -> Some p
+                                                None -> case try-pair "ge" "ge" of
+                                                  Some p -> Some p
+                                                  None -> pe-parse-cinch-prim-conv rest
+
+pe-is-intrinsic-scalar-canon: String -> Bool
+pe-is-intrinsic-scalar-canon s =
+  s == "I8" || s == "I16" || s == "I32" || s == "I64"
+    || s == "U8" || s == "U16" || s == "U32" || s == "U64"
+
+pe-camel-scalar-canon: String -> Option String
+pe-camel-scalar-canon s = case s of
+  "i8" -> Some "I8"
+  "i16" -> Some "I16"
+  "i32" -> Some "I32"
+  "i64" -> Some "I64"
+  "u8" -> Some "U8"
+  "u16" -> Some "U16"
+  "u32" -> Some "U32"
+  "u64" -> Some "U64"
+  other -> None
+
+pe-parse-cinch-prim-conv: String -> Option (String, String, String)
+pe-parse-cinch-prim-conv rest =
+  if string-starts-with "wrapping" rest then
+    case string-split-on "To" (string-drop 8 rest) of
+      [src, dst] | pe-is-intrinsic-scalar-canon src && pe-is-intrinsic-scalar-canon dst ->
+        Some ("conv", src, dst)
+      other -> None
+  else
+    case string-split-on "To" rest of
+      [src-c, dst] | pe-is-intrinsic-scalar-canon dst ->
+        (case pe-camel-scalar-canon src-c of
+          Some src -> Some ("conv", src, dst)
+          None -> None)
+      other -> None
 
 -- Decode `Prim.Machine.<op>-<scalar>`, `prim/machine.<op>-<scalar>`, and
 -- `[wrapping-]<src>-to-<dst>` into `(canonical-op, arg-scalar, res-scalar)`.
@@ -646,7 +684,8 @@ pe-parse-machine-rest rest =
                 || op-name == "bit-xor" || op-name == "bit-not" || op-name == "wrapping-shl"
                 || op-name == "wrapping-shr" || op-name == "rotate-left" || op-name == "rotate-right"
                 || op-name == "count-ones" || op-name == "leading-zeros"
-                || op-name == "trailing-zeros" || op-name == "eq" || op-name == "ne"
+                || op-name == "trailing-zeros" || op-name == "reverse-bits"
+                || op-name == "swap-bytes" || op-name == "eq" || op-name == "ne"
                 || op-name == "lt" || op-name == "le" || op-name == "gt" || op-name == "ge" then
                 Some (op-name, sc, sc)
               else None

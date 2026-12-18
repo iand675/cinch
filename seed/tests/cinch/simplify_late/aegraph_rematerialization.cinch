@@ -18,17 +18,60 @@ aegraph-kernel x y =
       f1 = bit-and-u64 e2 255
       f2 = bit-and-u64 e2 65280
       f3 = bit-or-u64 f1 f2
-      g1 = wrapping-shl-u64 y 8
-      g2 = bit-or-u64 e2 g1
+      -- Inline compound subtree inside `let` RHS (`y << 8` not separately `let`-bound)
+      g2 = bit-or-u64 e2 (wrapping-shl-u64 y 8)
       g3 = bit-and-u64 g2 255
       h1 = bit-not-u64 x
       h2 = bit-and-u64 x h1
   in wrapping-add-u64 (wrapping-add-u64 d2 f3) (wrapping-add-u64 (bit-or-u64 c2 g3) h2)
 
+#[inline(never)]
+bridge-kernel: U64 -> U64 -> U64
+bridge-kernel x y =
+  -- 1. Two's-complement bridges: `(~x + 1) + (-(~x))` -> `(-x) + (x + 1)` -> cancels `x` via `(x - x) + 1`? Keep direct checks:
+  let neg-x = wrapping-add-u64 (bit-not-u64 x) 1
+      inc-x = wrapping-neg-u64 (bit-not-u64 x)
+      dec-x = bit-not-u64 (wrapping-neg-u64 x)
+      sum-twos = wrapping-add-u64 neg-x inc-x
+      -- 2. Disjoint-mask addition: `(x & 240) + (x & 15) -> x & 255`
+      disjoint = wrapping-add-u64 (bit-and-u64 x 240) (bit-and-u64 x 15)
+      -- 3. Mask-clearing subtractions: `(x | 15) - 15 -> x & ~15` and `x - (x & 15) -> x & ~15`
+      clr1 = wrapping-sub-u64 (bit-or-u64 x 15) 15
+      clr2 = wrapping-sub-u64 x (bit-and-u64 x 15)
+      clr-diff = bit-xor-u64 clr1 clr2
+      -- 4. `x + x -> x << 1` combined with shift `<< 2 -> x << 3`
+      dbl = wrapping-add-u64 dec-x dec-x
+      sh = wrapping-shl-u64 dbl 2
+      -- 5. De Morgan + double complement: `~(~x & ~y) -> x | y`
+      dm = bit-not-u64 (bit-and-u64 (bit-not-u64 x) (bit-not-u64 y))
+      -- 6. Rotate & conversion canonicalization
+      rot1 = rotate-left-u64 x 13
+      rot2 = rotate-left-u64 rot1 51
+      wide = u32-to-u64 (wrapping-u64-to-u32 rot2)
+      -- 7. Comparison bijections
+      ok1 = eq-u64 (bit-xor-u64 x y) 0
+      ok2 = eq-u64 (bit-not-u64 x) (bit-not-u64 y)
+      cmp-bonus = if eq-bool ok1 ok2 then 1 else 0
+  in wrapping-add-u64
+       (wrapping-add-u64 sum-twos disjoint)
+       (wrapping-add-u64 (wrapping-add-u64 clr-diff sh) (wrapping-add-u64 (bit-xor-u64 dm wide) cmp-bonus))
+
+eq-bool: Bool -> Bool -> Bool
+eq-bool a b = if a then b else not b
+
 main: Int
 main =
   let x = 305419896
       y = 2271560481
-      got = aegraph-kernel x y
-      expected = wrapping-add-u64 (wrapping-shl-u64 x 5) (wrapping-add-u64 (bit-and-u64 x 65535) (bit-and-u64 x 255))
-  in if eq-u64 got expected then 0 else 1
+      got1 = aegraph-kernel x y
+      exp1 = wrapping-add-u64 (wrapping-shl-u64 x 5) (wrapping-add-u64 (bit-and-u64 x 65535) (bit-and-u64 x 255))
+      got2 = bridge-kernel x y
+      -- sum-twos = (-x) + (x + 1) = 1; disjoint = x & 255; clr-diff = 0; sh = (x - 1) << 3; dm = x | y; wide = x & 0xffffffff; cmp-bonus = 1
+      exp2 =
+        let sum-twos = 1
+            disjoint = bit-and-u64 x 255
+            sh = wrapping-shl-u64 (wrapping-sub-u64 x 1) 3
+            dm = bit-or-u64 x y
+            wide = bit-and-u64 x 4294967295
+        in wrapping-add-u64 (wrapping-add-u64 sum-twos disjoint) (wrapping-add-u64 sh (wrapping-add-u64 (bit-xor-u64 dm wide) 1))
+  in if eq-u64 got1 exp1 && eq-u64 got2 exp2 then 0 else 1
