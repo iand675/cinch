@@ -1,0 +1,96 @@
+-- expect: run 0
+import prim/machine
+import data/machine
+import algebra/bits
+import relation/eq
+import relation/ord
+
+-- User-defined TLS-style block mixing primitive (inline LLVM target IR).
+prim tls-mix-round: U64 -> U64 -> U64
+  llvm {
+    %x = xor i64 %0, %1
+    %r = call i64 @llvm.fshl.i64(i64 %x, i64 %x, i64 13)
+    ret i64 %r
+  }
+
+-- User-defined LZ4/xxHash-style compression hash step primitive (inline LLVM target IR).
+prim lz4-hash-step: U64 -> U64 -> U64
+  llvm {
+    %s = add i64 %0, %1
+    %m = mul i64 %s, -7046029288634856825
+    %hi = lshr i64 %m, 32
+    %r = xor i64 %m, %hi
+    ret i64 %r
+  }
+
+-- User-defined typeclass over block transforms.
+signature BlockTransform t
+  transform-block: t -> U64 -> U64 -> U64
+
+data TlsStream
+  | TlsStream: TlsStream
+
+instance BlockTransform_TlsStream: BlockTransform TlsStream
+  transform-block _ blk key = tls-mix-round blk key
+
+data Lz4Hasher
+  | Lz4Hasher: U64 -> Lz4Hasher
+
+instance BlockTransform_Lz4Hasher: BlockTransform Lz4Hasher
+  transform-block (Lz4Hasher salt) blk key =
+    lz4-hash-step (wrapping-add-u64 blk salt) key
+
+data Cascade a b
+  | Cascade: a -> b -> Cascade a b
+
+instance BlockTransform_Cascade a b: (ta: BlockTransform a, tb: BlockTransform b) => BlockTransform (Cascade a b)
+  transform-block (Cascade left right) blk key =
+    transform-block right (transform-block left blk key) key
+
+-- Non-recursive generic typeclass combinator.
+transform-pair: forall t. (bt: BlockTransform t) => t -> U64 -> U64 -> U64
+transform-pair tf blk key =
+  let step1 = transform-block tf blk key
+  in transform-block tf step1 (key ^ 255)
+
+-- Recursive generic typeclass stream loop.
+#[inline(never)]
+#[decreases(n)]
+run-stream: forall t. (bt: BlockTransform t) => t -> Nat -> U64 -> U64 -> U64
+run-stream tf n acc key =
+  if n == 0 then acc
+  else run-stream tf (n - 1) (transform-block tf acc key) (wrapping-add-u64 key 1)
+
+ref-tls-round: U64 -> U64 -> U64
+ref-tls-round blk key = rotate-left-u64 (blk ^ key) 13
+
+ref-lz4-step: U64 -> U64 -> U64
+ref-lz4-step blk key =
+  let s = wrapping-add-u64 blk key
+      m = wrapping-mul-u64 s 11400714785074694791
+  in m ^ (m >> 32)
+
+#[decreases(n)]
+ref-cascade-stream: U64 -> Nat -> U64 -> U64 -> U64
+ref-cascade-stream salt n acc key =
+  if n == 0 then acc
+  else
+    let after-tls = ref-tls-round acc key
+        after-lz4 = ref-lz4-step (wrapping-add-u64 after-tls salt) key
+    in ref-cascade-stream salt (n - 1) after-lz4 (wrapping-add-u64 key 1)
+
+main: Int
+main =
+  let blk = 305419896
+      key = 2271560481
+      salt = 7046029254386353131
+      direct-tls = transform-block TlsStream blk key
+      exp-tls = ref-tls-round blk key
+      pair-lz4 = transform-pair (Lz4Hasher salt) blk key
+      exp-pair =
+        let s1 = ref-lz4-step (wrapping-add-u64 blk salt) key
+        in ref-lz4-step (wrapping-add-u64 s1 salt) (key ^ 255)
+      casc = Cascade TlsStream (Lz4Hasher salt)
+      stream-got = run-stream casc 8 blk key
+      stream-exp = ref-cascade-stream salt 8 blk key
+  in if direct-tls == exp-tls && pair-lz4 == exp-pair && stream-got == stream-exp then 0 else 1

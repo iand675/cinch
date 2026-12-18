@@ -1,16 +1,16 @@
 
-import cinch/core/syntax (CAlternative, CAlternativesEnd, CApply, CApplyEff, CArgument, CCase, CCast, CChar, CDecision, CDischarge, CEArgument, CEArgumentsEnd, CEGiven, CEInstance, CErasedApply, CForget, CGuard, CHandle, CHandler, CHandlerOperation, CIf, CInt, CJoin, CLambda, CLet, CLocal, CMemoScope, CMethod, CPConstructor, CPDone, CPField, CPInt, CPTuple, CPVar, CPWild, CPolyElim, CPolyIntro, CPrimitive, CProofRef, CProved, CQualElim, CQualIntro, CQualifiedUse, CRecursiveBinding, CRecursiveFunctions, CRecursiveValues, CRefine, CRefineProof, CRequire, CScope, CSpawn, CString, CSymbol, CTuple, CUnit, CUse, CWith, CoreEvidence, CoreGiven, CorePattern, CoreTerm, core-type)
+import cinch/core/syntax (CAlternative, CAlternativesEnd, CApply, CApplyEff, CArgument, CCase, CCast, CChar, CDecision, CDischarge, CEArgument, CEArgumentsEnd, CEBoxed, CECopy, CEGiven, CEInstance, CEKernel, CENonempty, CEProperty, CEShare, CErasedApply, CForget, CGuard, CHandle, CHandler, CHandlerOperation, CIf, CInt, CJoin, CLambda, CLet, CLocal, CMemoScope, CMethod, CPConstructor, CPDone, CPField, CPInt, CPTuple, CPVar, CPWild, CPolyElim, CPolyIntro, CPrimitive, CProofRef, CProved, CQualElim, CQualIntro, CQualifiedUse, CRecursiveBinding, CRecursiveFunctions, CRecursiveValues, CRefine, CRefineProof, CRequire, CScope, CSpawn, CString, CSymbol, CTuple, CUnit, CUse, CWith, CoreEvidence, CoreGiven, CorePattern, CoreTerm, core-type)
 import cinch/core/grind/simplex (core-alternative-covers)
-import cinch/type/syntax (KType, Quant, UCon, UFun, URigid, UType)
+import cinch/type/syntax (KType, Quant, UApp, UCon, UFun, URigid, UType)
 import cinch/type/subst (same-shape, substitute-rigid-types)
 import text/scan (string-contains)
 import cinch/core/ops (CoreClause, CoreDefinition, map-term-types)
 import cinch/instance (dictionary-method-symbol)
-import cinch/partial-eval/env (pe-var-pats)
+import cinch/partial-eval/env (pe-normalize-clause-pats, pe-var-pats)
 import cinch/type (substitute-bound, arrow-shape, mono, scheme-params, scheme-requirements)
 import cinch/ownership (term-uses-id)
 import data/hash-map (HashMap, hash-map-insert, hash-map-lookup)
-import data/list (all, list-length, map, zip)
+import data/list (all, drop, list-length, map, take, zip)
 import data/nat (nat-to-int)
 import data/int (int-from-i64, checked-int-to-i64)
 import data/char (char-code)
@@ -35,7 +35,7 @@ import cinch/partial-eval/env (pe-invert-cmp-op, pe-is-cinch-prim-unsigned, pe-i
 import cinch/partial-eval/env (pe-mk-cinch-prim2, pe-shift-term, pe-term-is-keepalive, pe-unwrap-not, pe-wild-marker)
 import cinch/partial-eval/aegraph (pe-aegraph-simplify, pe-is-aegraph-expr)
 
-export pe-pat-fields-list, pe-term, pe-wrap-lets
+export pe-ev-arg-list, pe-ev-is-instance, pe-ev-is-static, pe-pat-fields-list, pe-subst-evidences-body, pe-subst-given-term, pe-term, pe-wrap-lets
 
 pe-branch-gvn-call: Span -> HashMap Nat CoreTerm -> CoreTerm -> List CoreTerm -> HashMap String CoreTerm -> HashMap String CoreTerm -> (HashMap String CoreTerm, HashMap String CoreTerm)
 pe-branch-gvn-call sp env head args y0 n0 = case args of
@@ -985,7 +985,7 @@ pe-term tables env fuel term =
     CQualIntro sp ty givens body -> CQualIntro sp ty givens (pe-term tables env (fuel - 1) body)
     CQualElim sp ty (CLocal _ _ id _ actuals) evs | pe-types-closed actuals -> case hash-map-lookup id env.vals of
       Some (CPolyIntro _ _ ids (CQualIntro _ _ givens prefix)) | list-length ids == list-length actuals ->
-        case view-evidence givens evs (map-term-types (substitute-bound (zip ids actuals)) prefix) of
+        case pe-subst-evidences-body givens evs (map-term-types (substitute-bound (zip ids actuals)) prefix) of
           Some applied -> applied
           None -> term
       _ -> term
@@ -1015,12 +1015,66 @@ pe-ae-loop tables env sp ty term = pe-ae-loop-step tables env sp ty 3 False term
 pe-env-max-id: PeEnv -> Nat
 pe-env-max-id env = env.max-val-id
 
+pe-is-trivial-factory-arg: CoreTerm -> Bool
+pe-is-trivial-factory-arg term = case term of
+  CLocal _ _ _ _ [] -> True
+  CInt _ _ _ -> True
+  CChar _ _ _ -> True
+  CSymbol _ _ _ -> True
+  CUnit _ _ -> True
+  CUse _ _ _ "constructor" _ -> True
+  other -> False
+
+#[diverges]
+pe-subst-fresh-local: Nat -> CoreTerm -> CoreTerm -> CoreTerm
+pe-subst-fresh-local target repl term =
+  let go = pe-subst-fresh-local target repl in
+  case term of
+    CLocal _ _ id _ [] | id == target -> repl
+    CApply sp ty f x -> CApply sp ty (go f) (go x)
+    CApplyEff sp ty row f x -> CApplyEff sp ty row (go f) (go x)
+    CErasedApply sp ty row f w -> CErasedApply sp ty row (go f) (go w)
+    CLambda sp ty p b -> CLambda sp ty p (go b)
+    CLet sp ty id name sc rhs body -> CLet sp ty id name sc (go rhs) (if id == target then body else go body)
+    CRecursiveFunctions sp ty ms body -> CRecursiveFunctions sp ty (go ms) (go body)
+    CRecursiveValues sp ty reg ms body -> CRecursiveValues sp ty reg (go ms) (go body)
+    CRecursiveBinding id name rhs rest -> CRecursiveBinding id name (go rhs) (go rest)
+    CScope sp ty reg ev cb -> CScope sp ty reg ev (go cb)
+    CMemoScope sp ty reg body -> CMemoScope sp ty reg (go body)
+    CSpawn sp ty t body -> CSpawn sp ty (go t) (go body)
+    CJoin sp ty t h -> CJoin sp ty (go t) (go h)
+    CWith sp ty g v b -> CWith sp ty g (go v) (go b)
+    CHandler sp ty ret ops -> CHandler sp ty (go ret) (go ops)
+    CHandlerOperation sp slot openings row cl rest -> CHandlerOperation sp slot openings row (go cl) (go rest)
+    CHandle sp ty lbl res body h -> CHandle sp ty lbl res (go body) (go h)
+    CIf sp ty c t f -> CIf sp ty (go c) (go t) (go f)
+    CCase sp ty v alts -> CCase sp ty (go v) (go alts)
+    CAlternative sp pat body rest -> CAlternative sp pat (go body) (go rest)
+    CGuard sp ty g body -> CGuard sp ty (go g) (go body)
+    CTuple sp ty fs -> CTuple sp ty (go fs)
+    CPolyIntro sp ty ids body -> CPolyIntro sp ty ids (go body)
+    CPolyElim sp ty body args -> CPolyElim sp ty (go body) args
+    CQualIntro sp ty givens body -> CQualIntro sp ty givens (go body)
+    CQualElim sp ty body evs -> CQualElim sp ty (go body) evs
+    CPrimitive sp ty op args -> CPrimitive sp ty op (go args)
+    CArgument sp first rest -> CArgument sp (go first) (go rest)
+    CProved sp ty ev body -> CProved sp ty ev (go body)
+    CRefine sp ty ev body -> CRefine sp ty ev (go body)
+    CRefineProof sp ty w body -> CRefineProof sp ty (go w) (go body)
+    CForget sp ty body -> CForget sp ty (go body)
+    CCast sp ty body -> CCast sp ty (go body)
+    CRequire sp ty body -> CRequire sp ty (go body)
+    CDischarge sp ty ev flag body -> CDischarge sp ty ev flag (go body)
+    CDecision sp ty pred cond -> CDecision sp ty pred (go cond)
+    other -> term
+
 pe-bind-factory-args: Span -> Nat -> List (Nat, String, UType) -> List CoreTerm -> CoreTerm -> CoreTerm
 pe-bind-factory-args sp off params args body = case (params, args) of
   ([], []) -> body
   ((pid, pname, pty) : ps, a : arest) ->
     let inner = pe-bind-factory-args sp off ps arest body in
-    CLet sp (core-type inner) (pid + off) pname (mono pty) a inner
+    if pe-is-trivial-factory-arg a then pe-subst-fresh-local (pid + off) a inner
+    else CLet sp (core-type inner) (pid + off) pname (mono pty) a inner
   other -> body
 
 -- Record literals retain lets for their initializers. Rejoin a split
@@ -1063,6 +1117,12 @@ pe-restore-call id rhs body = case body of
   CLocal _ _ key _ [] | id == key -> Some rhs
   _ -> None
 
+#[diverges]
+pe-type-app-arity: UType -> Nat
+pe-type-app-arity ty = case pe-base ty of
+  UApp f _ -> 1 + pe-type-app-arity f
+  other -> 0
+
 view-substitution: List (Nat, UType) -> List UType -> Option (List (Nat, UType))
 view-substitution openings actuals = case (openings, actuals) of
   ([], []) -> Some []
@@ -1071,23 +1131,102 @@ view-substitution openings actuals = case (openings, actuals) of
     _ -> None
   _ -> None
 
-view-evidence: List CoreGiven -> List CoreEvidence -> CoreTerm -> Option CoreTerm
-view-evidence givens evidence body = case (givens, evidence) of
+pe-ev-arg-list: CoreEvidence -> List CoreEvidence
+pe-ev-arg-list ev = case ev of
+  CEArgument _ first rest -> first : (pe-ev-arg-list rest)
+  other -> []
+
+pe-ev-is-instance: CoreEvidence -> Bool
+pe-ev-is-instance ev = case ev of
+  CEInstance _ _ _ _ _ -> True
+  other -> False
+
+pe-ev-spine-static: CoreEvidence -> Bool
+pe-ev-spine-static ev = case ev of
+  CEArgumentsEnd _ -> True
+  CEArgument _ first rest -> pe-ev-is-static first && pe-ev-spine-static rest
+  other -> False
+
+pe-ev-is-static: CoreEvidence -> Bool
+pe-ev-is-static ev = case ev of
+  CEInstance _ ty _ actuals sub -> pe-type-closed ty && pe-types-closed actuals && pe-ev-spine-static sub
+  CECopy _ c -> pe-type-closed c
+  CEShare _ c -> pe-type-closed c
+  CEKernel _ c -> pe-type-closed c
+  CEBoxed _ c -> pe-type-closed c
+  CENonempty _ c -> pe-type-closed c
+  CEProperty _ c -> pe-type-closed c
+  other -> False
+
+#[diverges]
+pe-mentions-dict-value: String -> CoreTerm -> Bool
+pe-mentions-dict-value wanted term = case term of
+  CUse _ _ name role _ -> role == "dictionary" && name == wanted
+  CApply _ _ f x -> pe-mentions-dict-value wanted f || pe-mentions-dict-value wanted x
+  CApplyEff _ _ _ f x -> pe-mentions-dict-value wanted f || pe-mentions-dict-value wanted x
+  CErasedApply _ _ _ f x -> pe-mentions-dict-value wanted f || pe-mentions-dict-value wanted x
+  CLambda _ _ _ b -> pe-mentions-dict-value wanted b
+  CLet _ _ _ _ _ r b -> pe-mentions-dict-value wanted r || pe-mentions-dict-value wanted b
+  CRecursiveFunctions _ _ ms b -> pe-mentions-dict-value wanted ms || pe-mentions-dict-value wanted b
+  CRecursiveValues _ _ _ ms b -> pe-mentions-dict-value wanted ms || pe-mentions-dict-value wanted b
+  CRecursiveBinding _ _ rhs rest -> pe-mentions-dict-value wanted rhs || pe-mentions-dict-value wanted rest
+  CScope _ _ _ _ cb -> pe-mentions-dict-value wanted cb
+  CMemoScope _ _ _ b -> pe-mentions-dict-value wanted b
+  CSpawn _ _ t b -> pe-mentions-dict-value wanted t || pe-mentions-dict-value wanted b
+  CJoin _ _ t h -> pe-mentions-dict-value wanted t || pe-mentions-dict-value wanted h
+  CWith _ _ g v b ->
+    pe-mentions-dict-value wanted v || (wanted /= g.symbol && pe-mentions-dict-value wanted b)
+  CHandler _ _ ret ops -> pe-mentions-dict-value wanted ret || pe-mentions-dict-value wanted ops
+  CHandlerOperation _ _ _ _ cl rest -> pe-mentions-dict-value wanted cl || pe-mentions-dict-value wanted rest
+  CHandle _ _ _ _ b h -> pe-mentions-dict-value wanted b || pe-mentions-dict-value wanted h
+  CIf _ _ c t f -> pe-mentions-dict-value wanted c || pe-mentions-dict-value wanted t || pe-mentions-dict-value wanted f
+  CCase _ _ v alts -> pe-mentions-dict-value wanted v || pe-mentions-dict-value wanted alts
+  CAlternative _ _ b rest -> pe-mentions-dict-value wanted b || pe-mentions-dict-value wanted rest
+  CGuard _ _ g b -> pe-mentions-dict-value wanted g || pe-mentions-dict-value wanted b
+  CTuple _ _ fs -> pe-mentions-dict-value wanted fs
+  CPolyIntro _ _ _ b -> pe-mentions-dict-value wanted b
+  CPolyElim _ _ b _ -> pe-mentions-dict-value wanted b
+  CQualIntro _ _ givens b -> not (pe-given-in wanted givens) && pe-mentions-dict-value wanted b
+  CQualElim _ _ b _ -> pe-mentions-dict-value wanted b
+  CPrimitive _ _ _ args -> pe-mentions-dict-value wanted args
+  CArgument _ a rest -> pe-mentions-dict-value wanted a || pe-mentions-dict-value wanted rest
+  CProved _ _ _ b -> pe-mentions-dict-value wanted b
+  CRefine _ _ _ b -> pe-mentions-dict-value wanted b
+  CRefineProof _ _ w b -> pe-mentions-dict-value wanted w || pe-mentions-dict-value wanted b
+  CForget _ _ b -> pe-mentions-dict-value wanted b
+  CCast _ _ b -> pe-mentions-dict-value wanted b
+  CRequire _ _ b -> pe-mentions-dict-value wanted b
+  CDischarge _ _ _ _ b -> pe-mentions-dict-value wanted b
+  CDecision _ _ _ c -> pe-mentions-dict-value wanted c
+  other -> False
+
+pe-subst-evidences-body: List CoreGiven -> List CoreEvidence -> CoreTerm -> Option CoreTerm
+pe-subst-evidences-body givens evidence body = case (givens, evidence) of
   ([], []) -> Some body
-  (given : rest, CEInstance s ty factory args (CEArgumentsEnd at) : more) ->
-    let ev = CEInstance s ty factory args (CEArgumentsEnd at)
-    in view-evidence rest more (pe-subst-given-term given.symbol (CUse s ty factory "implicit-instance" args) ev body)
+  (given : rest, (CEInstance s ty factory args (CEArgumentsEnd at)) : more) ->
+    let ev = CEInstance s ty factory args (CEArgumentsEnd at) in
+    if not (pe-ev-is-static ev) then None
+    else pe-subst-evidences-body rest more (pe-subst-given-term (given.symbol) (CUse s ty factory "implicit-instance" args) ev body)
+  (given : rest, ev : more) ->
+    if pe-ev-is-static ev && not (pe-mentions-dict-value (given.symbol) body) then
+      pe-subst-evidences-body rest more (pe-subst-given-term (given.symbol) (CUnit (given.s) (given.ty)) ev body)
+    else None
   _ -> None
 
 pe-static-view: Span -> Nat -> CoreDefinition -> List UType -> List CoreEvidence -> List CoreTerm -> Option CoreTerm
 pe-static-view sp off d actuals evidence args = case d.clauses of
-  [CoreClause _ pats body] | list-length args == list-length pats && pe-types-closed actuals ->
-    case (pe-var-pats pats, view-substitution d.openings actuals) of
-      (Some params, Some pairs) ->
+  [CoreClause csp pats body] | list-length args >= list-length pats && pe-types-closed actuals ->
+    let arity = list-length pats in
+    case (pe-normalize-clause-pats csp 950000000 pats body, view-substitution (d.openings) actuals) of
+      (Some (params, norm-body), Some pairs) ->
         let subst = substitute-rigid-types pairs
             concrete = map (\(id, name, ty) -> (id, name, subst ty)) params
-        in case view-evidence d.givens evidence (map-term-types subst body) of
-          Some result -> Some (pe-bind-factory-args sp off concrete args (pe-shift-term off result))
+        in case pe-subst-evidences-body (d.givens) evidence (map-term-types subst norm-body) of
+          Some result ->
+            let bound = pe-bind-factory-args sp off concrete (take arity args) (pe-shift-term off result)
+                extra = drop arity args
+            in if list-length extra == 0 then Some bound
+               else pe-rebuild-spine sp bound extra
           None -> None
       _ -> None
   _ -> None
@@ -1185,24 +1324,64 @@ pe-app tables env fuel sp ty row-opt f x =
                                   unfolded = pe-bind-factory-args sp off fparams args shifted
                               in pe-term tables env (fuel - 8) unfolded
                             other4 -> rebuilt)
-        -- A monomorphic reader takes its own instance as the sole given.
-        -- Inline it so a projection can consume the fields directly without
-        -- constructing a temporary shape around an existing nominal record.
-        (CMethod _ _ _ owner 0 _ [CEInstance at vt factory [] (CEArgumentsEnd e)], [raw]) | fuel > 8 && string-contains ".View$24" owner ->
-          case hash-map-lookup (dictionary-method-symbol factory 0) tables.views of
-            Some d ->
-              let off = pe-max-nat (pe-term-max-id rebuilt + 1) (pe-env-max-id env + 1)
-                  ev = CEInstance at vt factory [] (CEArgumentsEnd e)
-              in case pe-static-view sp off d [] [ev] [raw] of
-                Some unfolded -> pe-term tables env (fuel - 8) unfolded
-                None -> rebuilt
-            None -> rebuilt
-        (CQualifiedUse _ _ name "value" actuals evidence, args) | fuel > 8 ->
-          case hash-map-lookup name tables.views of
-            Some d -> case pe-static-view sp (pe-max-nat (pe-term-max-id rebuilt + 1) (pe-env-max-id env + 1)) d actuals evidence args of
-              Some unfolded -> pe-term tables env (fuel - 8) unfolded
-              None -> rebuilt
-            None -> rebuilt
+        -- Unfold any static typeclass instance method (both `.View$24` readers
+        -- and user/stdlib `signature`/`instance` methods, including parameterized
+        -- instances with sub-evidence) when not already handled by `pe-method-op`.
+        (CMethod msp mty mname owner slot method-actuals ((CEInstance at vt factory inst-actuals sub-ev) : more-evs), args) | fuel > 8 ->
+          let mhead = CMethod msp mty mname owner slot method-actuals ((CEInstance at vt factory inst-actuals sub-ev) : more-evs) in
+          case (row-opt, pe-method-op mhead) of
+            (None, Some (op, _)) ->
+              (case pe-fold-prim (tables.ctors) sp ty op args of
+                Some folded -> folded
+                None ->
+                  let (_, ae-folded) = pe-ae-loop tables env sp ty rebuilt in
+                  case pe-simplify-domain (tables.ctors) (env.vals) (env.domains) sp ty ae-folded of
+                    Some dhit -> dhit
+                    None ->
+                      case pe-gvn-lookup (env.gvn) (env.vals) True ty ae-folded of
+                        Some hit -> hit
+                        None -> ae-folded)
+            (Some _, Some (op, _)) ->
+              (case pe-fold-prim (tables.ctors) sp ty op args of
+                Some folded -> folded
+                None -> rebuilt)
+            (None, None) ->
+              (case hash-map-lookup (dictionary-method-symbol factory slot) tables.views of
+                Some d ->
+                  let off = pe-max-nat (pe-term-max-id rebuilt + 1) (pe-env-max-id env + 1)
+                      self-ev = CEInstance at vt factory inst-actuals sub-ev
+                      own-actuals = drop (pe-type-app-arity vt) method-actuals
+                      cand-actuals = inst-actuals <> own-actuals
+                      all-actuals = if list-length (d.openings) == list-length cand-actuals then cand-actuals else inst-actuals <> method-actuals
+                      sub-evs = pe-ev-arg-list sub-ev
+                      evs-no-self = sub-evs <> more-evs
+                      all-evs = if list-length (d.givens) == list-length evs-no-self then evs-no-self else sub-evs <> (self-ev : more-evs)
+                  in case pe-static-view sp off d all-actuals all-evs args of
+                    Some unfolded -> pe-term tables env (fuel - 8) unfolded
+                    None -> rebuilt
+                None -> rebuilt)
+            other-m -> rebuilt
+        (CQualifiedUse qsp qty name qrole actuals evidence, args) | fuel > 8 && (qrole == "value" || qrole == "external") ->
+          let qhead = CQualifiedUse qsp qty name qrole actuals evidence in
+          case (row-opt, pe-method-op qhead) of
+            (None, Some (op, _)) ->
+              (case pe-fold-prim (tables.ctors) sp ty op args of
+                Some folded -> folded
+                None ->
+                  let (_, ae-folded) = pe-ae-loop tables env sp ty rebuilt in
+                  case pe-simplify-domain (tables.ctors) (env.vals) (env.domains) sp ty ae-folded of
+                    Some dhit -> dhit
+                    None ->
+                      case pe-gvn-lookup (env.gvn) (env.vals) True ty ae-folded of
+                        Some hit -> hit
+                        None -> ae-folded)
+            (None, None) ->
+              (case hash-map-lookup name tables.views of
+                Some d -> case pe-static-view sp (pe-max-nat (pe-term-max-id rebuilt + 1) (pe-env-max-id env + 1)) d actuals evidence args of
+                  Some unfolded -> pe-term tables env (fuel - 8) unfolded
+                  None -> rebuilt
+                None -> rebuilt)
+            other-q -> rebuilt
         (head, args) ->
           -- 2a-list. `FromList_List.from-list xs = xs` is the identity on
           -- `List`; eliminating it removes list-literal wrapper calls and

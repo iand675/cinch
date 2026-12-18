@@ -1,5 +1,9 @@
 -- expect: run 0
 import prim/machine
+import data/machine
+import algebra/bits
+import relation/eq
+import relation/ord
 
 #[inline(never)]
 aegraph-kernel: U64 -> U64 -> U64
@@ -59,10 +63,30 @@ bridge-kernel x y =
 eq-bool: Bool -> Bool -> Bool
 eq-bool a b = if a then b else not b
 
+#[inline(never)]
+conv-and-bits-kernel: U64 -> U64 -> U32 -> U64
+conv-and-bits-kernel x y w32 =
+  -- 1. Conversion round-trip (`wrapping-u64-to-u32 (u32-to-u64 w32) -> w32`)
+  let rt32 = wrapping-u64-to-u32 (u32-to-u64 w32)
+      -- 2. Narrow->widen->KnownBits pruning: `((u32-to-u64 (wrapping-u64-to-u32 x)) | (y << 32)) & 0xffffffff -> x & 0xffffffff`
+      low-wide = u32-to-u64 (wrapping-u64-to-u32 x)
+      pruned = (low-wide | (y << 32)) & 4294967295
+      -- 3. Chained narrowing truncation (`wrapping-u32-to-u8 (wrapping-u64-to-u32 x) -> wrapping-u64-to-u8 x`)
+      narrow8 = u8-to-u64 (wrapping-u32-to-u8 (wrapping-u64-to-u32 x))
+      -- 4. `wrapping-neg` additive cancellations: `(x + (-y)) + y -> x` and `x + (-x) -> 0`
+      neg-y = wrapping-neg-u64 y
+      cancel-y = wrapping-add-u64 (wrapping-add-u64 x neg-y) y
+      self-zero = wrapping-add-u64 x (wrapping-neg-u64 x)
+      -- 5. Stdlib `Bits` & `Ord` methods on `U64` (`set-bit`, `clear-bit`, `complement-bit`, `test-bit`, `<`)
+      bset = set-bit (clear-bit (complement-bit pruned 1) 0) 3
+      bonus = if test-bit bset 3 && (narrow8 < 256) then u32-to-u64 rt32 else 0
+  in wrapping-add-u64 (wrapping-add-u64 cancel-y self-zero) (wrapping-add-u64 bset bonus)
+
 main: Int
 main =
   let x = 305419896
       y = 2271560481
+      w32 = 19088743
       got1 = aegraph-kernel x y
       exp1 = wrapping-add-u64 (wrapping-shl-u64 x 5) (wrapping-add-u64 (bit-and-u64 x 65535) (bit-and-u64 x 255))
       got2 = bridge-kernel x y
@@ -74,4 +98,9 @@ main =
             dm = bit-or-u64 x y
             wide = bit-and-u64 x 4294967295
         in wrapping-add-u64 (wrapping-add-u64 sum-twos disjoint) (wrapping-add-u64 sh (wrapping-add-u64 (bit-xor-u64 dm wide) 1))
-  in if eq-u64 got1 exp1 && eq-u64 got2 exp2 then 0 else 1
+      got3 = conv-and-bits-kernel x y w32
+      exp3 =
+        let low = bit-and-u64 x 4294967295
+            bset = bit-or-u64 (bit-and-u64 (bit-xor-u64 low 2) (bit-not-u64 1)) 8
+        in wrapping-add-u64 x (wrapping-add-u64 bset (u32-to-u64 w32))
+  in if got1 == exp1 && got2 == exp2 && got3 == exp3 then 0 else 1

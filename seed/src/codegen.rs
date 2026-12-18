@@ -654,7 +654,11 @@ fn emit_module_cow(
             && !symbol_in_modules(name, &shipped_modules)
             && crate::repr::is_val_specialization(name)
     };
-    let private = |name: &str| symbol_in_modules(name, &private_modules) || is_external_val_spec(name);
+    let private = |name: &str| {
+        name.starts_with("<builtin>.inline_prim.")
+            || symbol_in_modules(name, &private_modules)
+            || is_external_val_spec(name)
+    };
     let odr_units: HashSet<String> = program.odr_units.iter().cloned().collect();
     let odr = |name: &str| symbol_in_modules(name, &odr_units);
     let cx = LowerCx {
@@ -748,7 +752,7 @@ fn emit_module_cow(
     }
     reg.lent = program.lent.clone();
     reg.modes = program.borrowed.clone();
-    let reg = reg;
+    let mut reg = reg;
     // A program with `foreign export` entries may be linked as a library
     // with the C side supplying `main` (foreign function interface
     // specification section 1; decision D65).
@@ -1467,11 +1471,105 @@ fn emit_module_cow(
             ));
         }
     }
+    let mut imported_inline_plans: Vec<PrimPlan> = Vec::new();
+    let mut imported_value_uses: HashSet<String> = HashSet::new();
+    if !object && (!emit_modules.is_empty() || !reg.external_units.is_empty()) {
+        let mut direct_calls: HashSet<(String, usize)> = HashSet::new();
+        fn scan_prim_refs(
+            e: &Core,
+            quoted: bool,
+            direct_calls: &mut HashSet<(String, usize)>,
+            value_uses: &mut HashSet<String>,
+        ) {
+            match e {
+                Core::Global(g, _) => {
+                    value_uses.insert(g.0.to_string());
+                }
+                Core::ClosureIs { fn_id, .. } => {
+                    value_uses.insert(fn_id.0.to_string());
+                }
+                Core::App(head, args) => {
+                    match &**head {
+                        Core::Global(g, _) if !quoted => {
+                            direct_calls.insert((g.0.to_string(), args.len()));
+                        }
+                        other => scan_prim_refs(other, quoted, direct_calls, value_uses),
+                    }
+                    for a in args {
+                        scan_prim_refs(a, quoted, direct_calls, value_uses);
+                    }
+                    return;
+                }
+                Core::Quote { holes, body, .. } => {
+                    for h in holes {
+                        scan_prim_refs(h, quoted, direct_calls, value_uses);
+                    }
+                    if let Some(b) = body {
+                        scan_prim_refs(b, true, direct_calls, value_uses);
+                    }
+                    return;
+                }
+                _ => {}
+            }
+            for child in crate::core::child_slots_imm(e) {
+                scan_prim_refs(child, quoted, direct_calls, value_uses);
+            }
+        }
+        for f in &program.fns {
+            if !f.meta.prim_body
+                && f.prim.is_none()
+                && f.ctor.is_none()
+                && (emit_modules.is_empty() || emitted_symbol(&f.id.0, emit_modules))
+            {
+                scan_prim_refs(&f.body, false, &mut direct_calls, &mut imported_value_uses);
+            }
+        }
+        for inst in &program.instances {
+            if emit_modules.is_empty() || emitted_symbol(&inst.id.0, emit_modules) {
+                for m in &inst.methods {
+                    imported_value_uses.insert(m.0.to_string());
+                }
+            }
+        }
+        for plan in program.prims.iter().chain(&program.imported_prims) {
+            let is_imported = (emit_modules.is_empty()
+                && reg.external_units.contains(plan.unit.as_str()))
+                || (!emit_modules.is_empty() && !emitted_symbol(&plan.unit, emit_modules));
+            if !is_imported
+                || plan.required_isa != 0
+                || !direct_calls.contains(&(plan.unit.clone(), plan.arity))
+                || reg.imported_inline_prims.contains_key(plan.unit.as_str())
+            {
+                continue;
+            }
+            let Some(sel) = plan.bodies.get(plan.selected) else {
+                continue;
+            };
+            if sel.family != "llvm" && !(sel.family == "asm" && cx.native) {
+                continue;
+            }
+            let inline_name = format!("<builtin>.inline_prim.{}", plan.unit);
+            if !reg.arity.contains_key(inline_name.as_str()) {
+                reg.add_unit(&inline_name, plan.arity)?;
+            }
+            if let Some(sig) = reg.narrow_sigs.get(plan.unit.as_str()).cloned() {
+                reg.narrow_sigs.insert(inline_name.clone(), sig);
+            }
+            let mut inline_plan = plan.clone();
+            inline_plan.unit = inline_name.clone();
+            inline_plan.family_units = vec![(sel.family.clone(), plan.selected)];
+            inline_plan.runtime_variants.clear();
+            reg.imported_inline_prims.insert(plan.unit.clone(), inline_name);
+            imported_inline_plans.push(inline_plan);
+        }
+    }
     if !emit_modules.is_empty() || !reg.external_units.is_empty() {
         for (sym, u) in &program.imported_units {
             let is_external = reg.external_units.contains(sym.as_str());
             if (!is_external && (emit_modules.is_empty() || emitted_symbol(sym, emit_modules)))
                 || primitive_symbols.contains(sym.as_str())
+                || (reg.imported_inline_prims.contains_key(sym.as_str())
+                    && !imported_value_uses.contains(sym.as_str()))
                 || !declared.insert(sym.clone())
             {
                 continue;
@@ -1671,6 +1769,15 @@ fn emit_module_cow(
             lower_fn(f, &mut unit_spill, &mut spilled_up_to)?;
         }
     }
+    for inline_plan in &imported_inline_plans {
+        prim_decl_units_plan(
+            &mut units,
+            &cx,
+            &reg,
+            inline_plan,
+            crate::core::FnHints::default(),
+        )?;
+    }
     for inst in &program.instances {
         let info = reg
             .insts
@@ -1764,7 +1871,10 @@ fn emit_module_cow(
         // A unit's tail worker (`name#tail`) is defined, and private, with
         // its unit: a private copy named by symbol covers its worker too.
         let owner = u.name.strip_suffix("#tail").unwrap_or(&u.name).to_string();
-        if !emitted_symbol(&owner, emit_modules) && !primitive {
+        if !emitted_symbol(&owner, emit_modules)
+            && !primitive
+            && !owner.starts_with("<builtin>.inline_prim.")
+        {
             continue;
         }
         if let Some(reachable) = &reachable {
@@ -2208,6 +2318,10 @@ struct Registry {
     /// absent here crosses entirely in words, which is every unit a proof
     /// did not reach and every unit whose proved widths are all the slot.
     narrow_sigs: HashMap<String, NarrowSig>,
+    /// Imported `prim` units mapped to local `internal alwaysinline` clones
+    /// (`<builtin>.inline_prim.<unit>`) for saturated direct calls in
+    /// whole-program builds.
+    imported_inline_prims: HashMap<String, String>,
     /// Constructor units' `(tag, fields)` by unit name (the block words
     /// `ctor_body` writes; a string constant emits the same shape).
     ctors: HashMap<String, (usize, usize)>,
@@ -5422,14 +5536,21 @@ fn reachable_units<'a>(
     // emitted, as it was before pruning: selection is recorded in the
     // manifest, and an inspection of the IR sees both.
     let mut families: HashMap<String, BTreeSet<String>> = HashMap::new();
-    for plan in &program.prims {
-        families.insert(
-            plan.unit.clone(),
-            plan.family_units
+    for plan in program.prims.iter().chain(&program.imported_prims) {
+        let fams: BTreeSet<String> = plan
+            .family_units
+            .iter()
+            .map(|(fam, _)| format!("{}.{}", plan.unit, fam))
+            .collect();
+        if let Some(inline_unit) = reg.imported_inline_prims.get(plan.unit.as_str()) {
+            let inline_fams = plan
+                .family_units
                 .iter()
-                .map(|(fam, _)| format!("{}.{}", plan.unit, fam))
-                .collect(),
-        );
+                .map(|(fam, _)| format!("{inline_unit}.{fam}"))
+                .collect();
+            families.insert(inline_unit.clone(), inline_fams);
+        }
+        families.insert(plan.unit.clone(), fams);
     }
     let mut roots = extra.to_vec();
     if let Some(main) = main {
@@ -12999,7 +13120,7 @@ fn prim_use_declare(u: &crate::core::PrimUseContract) -> String {
 fn prim_use_declares(program: &Program, so_far: &str) -> Vec<String> {
     let mut seen: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
     let mut lines = Vec::new();
-    for p in &program.prims {
+    for p in program.prims.iter().chain(&program.imported_prims) {
         for b in &p.bodies {
             for u in &b.uses {
                 if !seen.insert(u.symbol.as_str()) {
@@ -13116,7 +13237,7 @@ fn prim_llvm_intrinsic_declares(program: &Program, so_far: &str) -> Vec<String> 
     }
     let mut seen: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     let mut lines = Vec::new();
-    for p in &program.prims {
+    for p in program.prims.iter().chain(&program.imported_prims) {
         for (_, bi) in &p.family_units {
             let frag = &p.bodies[*bi].fragment;
             let bytes = frag.as_bytes();
@@ -17150,6 +17271,15 @@ impl CoreEmitter<'_, '_> {
                 // narrowed call never goes to one.
                 let (sym, width) = self.reg.tail_sig(&unit, arity);
                 let (sym, cc) = self.reg.direct(&unit, sym);
+                let sym = if width == arity {
+                    self.reg
+                        .imported_inline_prims
+                        .get(unit.as_str())
+                        .map_or(sym.as_str(), String::as_str)
+                        .to_string()
+                } else {
+                    sym
+                };
                 let narrow = if width == arity {
                     self.reg.call_sig(&unit).cloned()
                 } else {
@@ -17963,6 +18093,7 @@ impl CoreEmitter<'_, '_> {
                             && !self.reg.cpr.contains_key(&unit)
                             && !self.reg.val_sigs.contains_key(&unit)
                             && !self.reg.csr.contains_key(&unit)
+                            && !self.reg.imported_inline_prims.contains_key(&unit)
                             && self.reg.tail_sig(&unit, arity).1 == self.width
                             // `musttail` needs the callee's prototype to be
                             // the caller's exactly, parameters included, so
@@ -23124,6 +23255,16 @@ fn prim_decl_units(
         .ok_or_else(|| {
             crate::Error::plain(format!("internal error: no prim plan for unit {}", f.id))
         })?;
+    prim_decl_units_plan(units, cx, reg, plan, f.hints)
+}
+
+fn prim_decl_units_plan(
+    units: &mut Vec<EmittedUnit>,
+    cx: &LowerCx,
+    reg: &Registry,
+    plan: &PrimPlan,
+    hints: crate::core::FnHints,
+) -> Result<()> {
     let mut impl_names: Vec<String> = Vec::new();
     for (fam, bi) in &plan.family_units {
         let asm = fam == "asm";
@@ -23166,7 +23307,7 @@ fn prim_decl_units(
             rt_dispatch.push((rv.required_isa, variant_name));
         }
     }
-    units.push(prim_wrapper_unit(cx, reg, plan, f, &impl_names, &rt_dispatch)?);
+    units.push(prim_wrapper_unit(cx, reg, plan, hints, &impl_names, &rt_dispatch)?);
     Ok(())
 }
 
@@ -23338,7 +23479,7 @@ fn prim_wrapper_unit(
     _cx: &LowerCx,
     reg: &Registry,
     plan: &PrimPlan,
-    f: &FnDef,
+    hints: crate::core::FnHints,
     impl_names: &[String],
     rt_dispatch: &[(u64, String)],
 ) -> Result<EmittedUnit> {
@@ -23404,12 +23545,14 @@ fn prim_wrapper_unit(
 
     let header = fn_header(name, plan.arity, None, &vec![true; plan.arity], narrow);
     let mut scan = scan_body(&format!("{}{}", b.allocas, b.code), reg.unit_symbols(), Some(impl_name.as_str()));
+    scan.callees.insert(impl_name.clone());
+    scan.refs.insert(impl_name.clone());
     scan.has_noundef_param = header.contains(" noundef %");
     for (_, target) in rt_dispatch {
         scan.callees.insert(target.clone());
         scan.refs.insert(target.clone());
     }
-    let mut wrapper_hints = f.hints;
+    let mut wrapper_hints = hints;
     wrapper_hints.required_isa |= plan.required_isa;
     if wrapper_hints.inline.is_none() {
         if plan.required_isa != 0 || !rt_dispatch.is_empty() {

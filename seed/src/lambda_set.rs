@@ -471,6 +471,22 @@ impl Analyzer {
                 },
             );
         }
+        for (inst_id, dict) in &program.imported_dictionaries {
+            if dict.values.is_empty() && !instances.contains_key(inst_id) {
+                let methods: Vec<String> = dict.methods.iter().map(|(m, _)| m.clone()).collect();
+                let valued = methods.iter().map(|m| valued_units.contains(m.as_str())).collect();
+                instances.insert(
+                    inst_id.clone(),
+                    InstInfo {
+                        subdict_count: dict.context_arity,
+                        methods,
+                        valued,
+                        tparams: 0,
+                        own: Vec::new(),
+                    },
+                );
+            }
+        }
         Analyzer {
             fns,
             instances,

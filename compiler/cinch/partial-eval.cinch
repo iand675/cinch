@@ -17,6 +17,7 @@ import cinch/object (LssUnitSummary, RuntimeObject)
 import cinch/source-emission (SourceEmissionRequest, source-emission-transform)
 import cinch/partial-eval/domain (pe-method-op, pe-spine)
 import cinch/partial-eval/env (PeTables, pe-build-tables, pe-index-ctors)
+import cinch/partial-eval/dict-spec (pe-specialize-dicts)
 import cinch/partial-eval/spec (PeSpecState, pe-defs-max-id, pe-empty-spec-state, pe-index-non-word-datas, pe-index-string-set, pe-online-def, pe-online-defs, pe-specialize-round)
 import cinch/lambda-set/summary (lss-compute-export-summaries)
 import cinch/lowering-scope (LoweringScope, lowering-scope-allows-cross-def, lowering-scope-allows-cross-module)
@@ -338,7 +339,8 @@ partial-eval-program-with-object-hints-stats-and-source: HashMap String Nat -> O
 partial-eval-program-with-object-hints-stats-and-source spec-depths provider source datas instances opaque-roots definitions = case source of
   None ->
     let opaque-set = pe-index-string-set opaque-roots hash-map-empty
-        lifted = pe-lift-lambdas-program datas opaque-set definitions
+        dict-specd = pe-specialize-dicts definitions
+        lifted = pe-lift-lambdas-program datas opaque-set dict-specd
         init-st = pe-empty-spec-state (pe-defs-max-id lifted + 1)
     in case pe-specialize-round datas init-st lifted of
       (st1, after1) -> case pe-specialize-round datas st1 after1 of

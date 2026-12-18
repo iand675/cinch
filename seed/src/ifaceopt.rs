@@ -90,6 +90,10 @@ pub struct Optimisation {
     pub bodies: Vec<BodyExport>,
     /// Polymorphic Core templates for cross-module `Class::Val` specialization.
     pub templates: Vec<TemplateExport>,
+    /// Target-IR `prim` plans exported so saturated direct calls across
+    /// `.cpk` / `.o` package boundaries can emit local `alwaysinline` workers
+    /// instead of out-of-line external calls.
+    pub prims: Vec<crate::core::PrimPlan>,
 }
 
 impl Optimisation {
@@ -104,6 +108,7 @@ impl Optimisation {
             iface_hash: iface_hash.into(),
             bodies: Vec::new(),
             templates: Vec::new(),
+            prims: Vec::new(),
         }
     }
 
@@ -168,6 +173,12 @@ impl Optimisation {
         top.insert("bodies".into(), JsonValue::Arr(rows));
         if !template_rows.is_empty() {
             top.insert("templates".into(), JsonValue::Arr(template_rows));
+        }
+        let mut prim_plans: Vec<_> = self.prims.iter().collect();
+        prim_plans.sort_by(|a, b| a.unit.cmp(&b.unit));
+        let prim_rows: Vec<JsonValue> = prim_plans.into_iter().filter_map(encode_prim_plan).collect();
+        if !prim_rows.is_empty() {
+            top.insert("prims".into(), JsonValue::Arr(prim_rows));
         }
         JsonValue::Obj(top)
     }
@@ -317,6 +328,26 @@ impl Optimisation {
                 });
             }
         }
+        let mut prims = Vec::new();
+        if let Some(prim_val) = o.get("prims") {
+            let prim_rows = prim_val.as_array()?;
+            let mut seen_prim = BTreeSet::new();
+            for row in prim_rows {
+                match decode_prim_plan(row) {
+                    Ok(plan) => {
+                        if !seen_prim.insert(plan.unit.clone()) {
+                            return Err(ParseError::from(format!(
+                                "duplicate optimisation prim for {}",
+                                plan.unit
+                            )));
+                        }
+                        prims.push(plan);
+                    }
+                    Err(_) if skip_undecodable => continue,
+                    Err(e) => return Err(e),
+                }
+            }
+        }
         Ok(Optimisation {
             schema: SCHEMA,
             language: field_str(o, "language")?,
@@ -326,6 +357,7 @@ impl Optimisation {
             iface_hash: field_str(o, "iface_hash")?,
             bodies,
             templates,
+            prims,
         })
     }
 }
@@ -361,6 +393,11 @@ pub fn for_module_in(
             out.bodies.push(body);
         }
     }
+    for plan in &program.prims {
+        if plan.unit.starts_with(&prefix) && plan.required_isa == 0 {
+            out.prims.push(plan.clone());
+        }
+    }
     out
 }
 
@@ -370,6 +407,7 @@ pub struct ModuleBodyIndex<'a> {
     candidates: HashMap<&'a str, Vec<&'a FnDef>>,
     templates: HashMap<&'a str, Vec<&'a FnDef>>,
     template_defined: HashSet<&'a str>,
+    prims: HashMap<&'a str, Vec<&'a crate::core::PrimPlan>>,
 }
 
 impl<'a> ModuleBodyIndex<'a> {
@@ -417,7 +455,16 @@ impl<'a> ModuleBodyIndex<'a> {
                 }
             }
         }
-        Self { defined, candidates, templates, template_defined }
+        let mut prims = HashMap::<&str, Vec<&crate::core::PrimPlan>>::new();
+        for plan in &program.prims {
+            if plan.required_isa == 0 {
+                let name = plan.unit.as_str();
+                for (dot, _) in name.match_indices('.') {
+                    prims.entry(&name[..dot]).or_default().push(plan);
+                }
+            }
+        }
+        Self { defined, candidates, templates, template_defined, prims }
     }
 
     pub fn for_module(&self, iface: &Iface) -> Optimisation {
@@ -435,6 +482,9 @@ impl<'a> ModuleBodyIndex<'a> {
             artifact.templates.extend(
                 tpls.iter().filter_map(|function| exportable_template(function, &self.template_defined)),
             );
+        }
+        if let Some(plans) = self.prims.get(module) {
+            artifact.prims.extend(plans.iter().map(|p| (*p).clone()));
         }
         artifact
     }
@@ -1284,6 +1334,7 @@ fn decode_shape(value: &JsonValue) -> Result<FieldShape, ParseError> {
 pub struct ForeignTable {
     pub bodies: Vec<FnDef>,
     pub templates: Vec<FnDef>,
+    pub prims: Vec<crate::core::PrimPlan>,
     pub modules: BTreeSet<String>,
 }
 
@@ -1301,7 +1352,7 @@ pub(crate) fn from_verified_package(
     interfaces: &[(Iface, String)],
     metadata: Option<&JsonValue>,
 ) -> crate::Result<ForeignTable> {
-    let mut table = ForeignTable { bodies: Vec::new(), templates: Vec::new(), modules: BTreeSet::new() };
+    let mut table = ForeignTable { bodies: Vec::new(), templates: Vec::new(), prims: Vec::new(), modules: BTreeSet::new() };
     let Some(JsonValue::Obj(metadata)) = metadata else {
         return Ok(table);
     };
@@ -1344,8 +1395,167 @@ pub(crate) fn from_verified_package(
         table.modules.insert(module.clone());
         table.bodies.extend(foreign_defs(&artifact));
         table.templates.extend(template_defs(&artifact));
+        table.prims.extend(artifact.prims);
     }
     Ok(table)
+}
+
+fn encode_prim_abi_ty(ty: &crate::core::PrimAbiTy) -> JsonValue {
+    match ty {
+        crate::core::PrimAbiTy::Int { bits, signed } => JsonValue::obj([
+            ("kind", "int".into()),
+            ("bits", (*bits as u64).into()),
+            ("signed", (*signed).into()),
+        ]),
+        crate::core::PrimAbiTy::F32 => "f32".into(),
+        crate::core::PrimAbiTy::F64 => "f64".into(),
+        crate::core::PrimAbiTy::Ptr => "ptr".into(),
+        crate::core::PrimAbiTy::Unit => "unit".into(),
+    }
+}
+
+fn decode_prim_abi_ty(v: &JsonValue) -> Result<crate::core::PrimAbiTy, ParseError> {
+    if let Ok(s) = v.as_str() {
+        return match s {
+            "f32" => Ok(crate::core::PrimAbiTy::F32),
+            "f64" => Ok(crate::core::PrimAbiTy::F64),
+            "ptr" => Ok(crate::core::PrimAbiTy::Ptr),
+            "unit" => Ok(crate::core::PrimAbiTy::Unit),
+            other => Err(ParseError::from(format!("unknown prim ABI scalar {other}"))),
+        };
+    }
+    let o = v.as_object()?;
+    if field_str(o, "kind")? != "int" {
+        return Err(ParseError::from("unknown prim ABI object kind".to_string()));
+    }
+    let bits = field_num(o, "bits")? as u32;
+    let signed = field(o, "signed")?.as_bool()?;
+    Ok(crate::core::PrimAbiTy::Int { bits, signed })
+}
+
+fn encode_prim_plan(plan: &crate::core::PrimPlan) -> Option<JsonValue> {
+    if plan.required_isa != 0 {
+        return None;
+    }
+    let sel = plan.bodies.get(plan.selected)?;
+    if sel.family != "llvm" && sel.family != "asm" {
+        return None;
+    }
+    let args: Vec<JsonValue> = plan.args.iter().map(encode_prim_abi_ty).collect();
+    let uses: Vec<JsonValue> = sel
+        .uses
+        .iter()
+        .map(|u| {
+            let u_args: Vec<JsonValue> = u.args.iter().map(encode_prim_abi_ty).collect();
+            let u_res = match &u.result {
+                Some(r) => encode_prim_abi_ty(r),
+                None => JsonValue::Null,
+            };
+            JsonValue::obj([
+                ("symbol", u.symbol.as_str().into()),
+                ("ty", u.ty.as_str().into()),
+                ("args", JsonValue::Arr(u_args)),
+                ("result", u_res),
+            ])
+        })
+        .collect();
+    let immarg: Vec<JsonValue> = sel.immarg.iter().map(|&i| i.into()).collect();
+    Some(JsonValue::obj([
+        ("unit", plan.unit.as_str().into()),
+        ("module", plan.module.as_str().into()),
+        ("name", plan.name.as_str().into()),
+        ("arity", (plan.arity as u64).into()),
+        ("args", JsonValue::Arr(args)),
+        ("res", encode_prim_abi_ty(&plan.res)),
+        ("res_bool", plan.res_bool.into()),
+        ("pure", plan.pure.into()),
+        ("family", sel.family.as_str().into()),
+        ("fragment", sel.fragment.as_str().into()),
+        ("immarg", JsonValue::Arr(immarg)),
+        ("uses", JsonValue::Arr(uses)),
+    ]))
+}
+
+fn decode_prim_plan(v: &JsonValue) -> Result<crate::core::PrimPlan, ParseError> {
+    let o = v.as_object()?;
+    let unit = field_str(o, "unit")?;
+    let module = field_str(o, "module")?;
+    let name = field_str(o, "name")?;
+    let arity = field_num(o, "arity")? as usize;
+    let args = field(o, "args")?
+        .as_array()?
+        .iter()
+        .map(decode_prim_abi_ty)
+        .collect::<Result<Vec<_>, _>>()?;
+    if args.len() != arity {
+        return Err(ParseError::from(format!("prim {unit} arity mismatch")));
+    }
+    let res = decode_prim_abi_ty(field(o, "res")?)?;
+    let res_bool = field(o, "res_bool")?.as_bool()?;
+    let pure = field(o, "pure")?.as_bool()?;
+    let family = field_str(o, "family")?;
+    let fragment = field_str(o, "fragment")?;
+    let immarg = field(o, "immarg")?
+        .as_array()?
+        .iter()
+        .map(JsonValue::as_num)
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut uses = Vec::new();
+    for urow in field(o, "uses")?.as_array()? {
+        let uo = urow.as_object()?;
+        let symbol = field_str(uo, "symbol")?;
+        let ty = field_str(uo, "ty")?;
+        let u_args = field(uo, "args")?
+            .as_array()?
+            .iter()
+            .map(decode_prim_abi_ty)
+            .collect::<Result<Vec<_>, _>>()?;
+        let result = match field(uo, "result")? {
+            JsonValue::Null => None,
+            other => Some(decode_prim_abi_ty(other)?),
+        };
+        uses.push(crate::core::PrimUseContract {
+            symbol,
+            ty,
+            args: u_args,
+            result,
+        });
+    }
+    let body = crate::core::PrimBodyPlan {
+        family: family.clone(),
+        fragment,
+        when: None,
+        immarg,
+        uses,
+        assumptions: Vec::new(),
+        trusted: false,
+        trust_id: String::new(),
+        validation: String::new(),
+        guard_memory_free: false,
+        receipts: Vec::new(),
+    };
+    Ok(crate::core::PrimPlan {
+        unit: unit.clone(),
+        module,
+        name,
+        ty: String::new(),
+        arity,
+        args,
+        res,
+        res_bool,
+        pure,
+        tier: crate::core::PrimTier::Justified,
+        laws: Vec::new(),
+        proof: None,
+        spec: None,
+        selected: 0,
+        selected_why: "imported".to_string(),
+        family_units: vec![(family, 0)],
+        bodies: vec![body],
+        identity: unit,
+        runtime_variants: Vec::new(),
+        required_isa: 0,
+    })
 }
 
 /// The [`FnDef`]s a consumer's inliner consults for one artifact's bodies.

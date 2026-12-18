@@ -9899,8 +9899,21 @@ fn driver_with_profile_opts_impl(
                 || !crate::core::symbol_in_modules(unit.strip_suffix("#tail").unwrap_or(unit), &own)
         });
     }
-    let (mut program, foreign) = if let Some(package) = &opts.interface_optimisations {
+    let (mut program, mut foreign) = if let Some(package) = &opts.interface_optimisations {
         let table = crate::ifaceopt::load_package(package)?;
+        if !table.prims.is_empty() {
+            let mut present_prims: HashSet<String> = program
+                .prims
+                .iter()
+                .chain(&program.imported_prims)
+                .map(|p| p.unit.clone())
+                .collect();
+            for p in table.prims {
+                if present_prims.insert(p.unit.clone()) {
+                    program.imported_prims.push(p);
+                }
+            }
+        }
         if !table.templates.is_empty() {
             let mut present: HashSet<String> = program.fns.iter().map(|f| f.id.0.to_string()).collect();
             for tpl in table.templates {
@@ -9967,6 +9980,40 @@ fn driver_with_profile_opts_impl(
         program.imported_units = imported_units;
         program.imported_dictionaries = package_dictionaries(&opts.package_objects)?;
         program.external_modules = ext_list;
+        if lowering_scope == crate::interface::LoweringScope::Whole
+            && mode != Mode::EmitObject
+            && opts.interface_optimisations.is_none()
+        {
+            let mut present_fns: HashSet<String> = program
+                .fns
+                .iter()
+                .chain(&foreign)
+                .map(|f| f.id.0.to_string())
+                .collect();
+            let mut present_prims: HashSet<String> = program
+                .prims
+                .iter()
+                .chain(&program.imported_prims)
+                .map(|p| p.unit.clone())
+                .collect();
+            for object in &opts.package_objects {
+                let cpk_path = package_execution_path(object);
+                if cpk_path.exists() {
+                    if let Ok(table) = crate::ifaceopt::load_package(&cpk_path) {
+                        for b in table.bodies {
+                            if present_fns.insert(b.id.0.to_string()) {
+                                foreign.push(b);
+                            }
+                        }
+                        for p in table.prims {
+                            if present_prims.insert(p.unit.clone()) {
+                                program.imported_prims.push(p);
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
     // The instantiations the linked package objects demand: copies of
     // another package's polymorphic units they call at a class vector no
@@ -10206,7 +10253,7 @@ fn driver_with_profile_opts_impl(
             &opts.simplifier(),
         )?
         }
-    } else if !foreign.is_empty() {
+    } else if opts.interface_optimisations.is_some() && !foreign.is_empty() {
         if proof_attachment.is_some() {
             return Err(Error::plain("production proof provenance for interface-specialized units is unavailable"));
         }

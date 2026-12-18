@@ -376,6 +376,7 @@ pe-interesting-param term pid callee pos kind = case term of
   CLet _ _ key _ _ rhs body ->
     pe-interesting-param rhs pid callee pos kind
       || (key /= pid && pe-interesting-param body pid callee pos kind)
+      || (pe-is-var pid rhs && pe-interesting-param body key callee pos kind)
   CAlternative _ pat body rest ->
     pe-interesting-param body pid callee pos kind || pe-interesting-param rest pid callee pos kind
   CGuard _ _ g b -> pe-interesting-param g pid callee pos kind || pe-interesting-param b pid callee pos kind

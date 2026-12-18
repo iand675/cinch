@@ -1,0 +1,369 @@
+-- Static typeclass dictionary monomorphization (`pe-specialize-dicts`).
+--
+-- Specializes constrained definitions (`forall c. (Cipher c) => ...`) called
+-- via `CQualifiedUse` with concrete types and static `CEInstance` evidence
+-- trees into monomorphic `$dictN` clones (`openings = []`, `givens = []`),
+-- turning recursive generic typeclass loops into direct register loops whose
+-- inner `CMethod` calls carry static `CEInstance` dictionaries and unfold
+-- straight down to user or stdlib `prim` target-IR fragments.
+
+import cinch/core/syntax (CAlternative, CApply, CApplyEff, CArgument, CCase, CCast, CDecision, CDischarge, CEArgument, CEArgumentsEnd, CEBoxed, CECopy, CEInstance, CEKernel, CENonempty, CEProperty, CEShare, CErasedApply, CForget, CGuard, CHandle, CHandler, CHandlerOperation, CIf, CJoin, CLambda, CLet, CMemoScope, CPAs, CPConstructor, CPField, CPTuple, CPVar, CPolyElim, CPolyIntro, CPrimitive, CProved, CQualElim, CQualIntro, CQualifiedUse, CRecursiveBinding, CRecursiveFunctions, CRecursiveValues, CRefine, CRefineProof, CRequire, CScope, CSpawn, CTuple, CUse, CWith, CoreEvidence, CoreGiven, CoreTerm)
+import cinch/core/ops (CoreClause, CoreDefinition, map-pattern-types, map-term-types, opening-value-types)
+import cinch/type/syntax (Quant, URigid, UType, type-text)
+import cinch/type/subst (substitute-rigid-types)
+import cinch/type (mono, scheme-body, scheme-params, substitute-bound)
+import cinch/partial-eval/domain (pe-has-usage-arrow, pe-term-nodes, pe-types-closed)
+import cinch/partial-eval/online (pe-ev-is-instance, pe-ev-is-static, pe-subst-evidences-body)
+import data/hash-map (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup)
+import data/list (all, any, is-empty, list-length, lookup, map, reverse)
+import text/show (nat-to-string)
+import text/scan (string-split-on, string-starts-with)
+import algebra/semigroup
+
+export pe-specialize-dicts
+
+data PeDictClone = {
+  clone-name: String,
+  clone-ty: UType,
+}
+
+data PeDictState = {
+  memo: HashMap String PeDictClone,
+  per-callee: HashMap String Nat,
+  made: Nat,
+  clones: List CoreDefinition,
+  changed: Bool,
+}
+
+pe-empty-dict-state: PeDictState
+pe-empty-dict-state = PeDictState hash-map-empty hash-map-empty 0 [] False
+
+pe-dict-base-name: String -> String
+pe-dict-base-name name = case string-split-on "$dict" name of
+  first : _ -> first
+  [] -> name
+
+pe-clauses-total-nodes: List CoreClause -> Nat
+pe-clauses-total-nodes clauses = case clauses of
+  [] -> 0
+  (CoreClause _ _ body) : rest -> pe-term-nodes body + pe-clauses-total-nodes rest
+
+pe-quant-not-only: Quant -> Bool
+pe-quant-not-only q = not (q.only)
+
+pe-dict-eligible: CoreDefinition -> Bool
+pe-dict-eligible d =
+  not (is-empty (d.givens))
+    && not (is-empty (d.clauses))
+    && is-empty (d.private-types)
+    && is-empty (opening-value-types (d.openings))
+    && not (string-starts-with "#instance-method:" (d.name))
+    && not (pe-has-usage-arrow (scheme-body (d.scheme)))
+    && all pe-quant-not-only (scheme-params (d.scheme))
+    && pe-clauses-total-nodes (d.clauses) <= 220
+
+pe-index-dict-eligible: List CoreDefinition -> HashMap String CoreDefinition -> HashMap String CoreDefinition
+pe-index-dict-eligible defs acc = case defs of
+  [] -> acc
+  d : rest ->
+    let next = if pe-dict-eligible d then hash-map-insert (d.name) d acc else acc in
+    pe-index-dict-eligible rest next
+
+pe-types-key: List UType -> String
+pe-types-key tys = case tys of
+  [] -> ""
+  [t] -> type-text t
+  t : rest -> type-text t <> "," <> pe-types-key rest
+
+pe-ev-spine-key: CoreEvidence -> String
+pe-ev-spine-key ev = case ev of
+  CEArgumentsEnd _ -> ""
+  CEArgument _ first rest -> pe-ev-key first <> "," <> pe-ev-spine-key rest
+  other -> "?"
+
+pe-ev-key: CoreEvidence -> String
+pe-ev-key ev = case ev of
+  CEInstance _ _ factory actuals sub ->
+    "I(" <> factory <> ";" <> pe-types-key actuals <> ";" <> pe-ev-spine-key sub <> ")"
+  CECopy _ c -> "Copy(" <> type-text c <> ")"
+  CEShare _ c -> "Share(" <> type-text c <> ")"
+  CEKernel _ c -> "Kernel(" <> type-text c <> ")"
+  CEBoxed _ c -> "Boxed(" <> type-text c <> ")"
+  CENonempty _ c -> "NE(" <> type-text c <> ")"
+  CEProperty _ c -> "Prop(" <> type-text c <> ")"
+  other -> "?"
+
+pe-evs-key: List CoreEvidence -> String
+pe-evs-key evs = case evs of
+  [] -> ""
+  [e] -> pe-ev-key e
+  e : rest -> pe-ev-key e <> ";" <> pe-evs-key rest
+
+pe-quant-subst-pairs: List Quant -> List (Nat, UType) -> List UType -> Option (List (Nat, UType), List (Nat, UType))
+pe-quant-subst-pairs qs openings actuals = case (qs, actuals) of
+  ([], []) -> Some ([], [])
+  (q : qrest, ty : arest) ->
+    case (lookup (q.id) openings, pe-quant-subst-pairs qrest openings arest) of
+      (Some (URigid rid _ _ _), Some (bpairs, rpairs)) ->
+        Some ((q.id, ty) : bpairs, (rid, ty) : rpairs)
+      other -> None
+  other -> None
+
+#[diverges]
+pe-redirect-dict-self: String -> String -> String -> String -> UType -> CoreTerm -> CoreTerm
+pe-redirect-dict-self callee tkey ekey cname cty term =
+  let go = pe-redirect-dict-self callee tkey ekey cname cty in
+  case term of
+    CQualifiedUse sp _ name "value" actuals evs
+      | name == callee && pe-types-closed actuals && all pe-ev-is-static evs && pe-types-key actuals == tkey && pe-evs-key evs == ekey ->
+        CUse sp cty cname "value" []
+    CApply sp ty f x -> CApply sp ty (go f) (go x)
+    CApplyEff sp ty row f x -> CApplyEff sp ty row (go f) (go x)
+    CErasedApply sp ty row f w -> CErasedApply sp ty row (go f) (go w)
+    CLambda sp ty p b -> CLambda sp ty p (go b)
+    CLet sp ty id name sc r b -> CLet sp ty id name sc (go r) (go b)
+    CRecursiveFunctions sp ty ms b -> CRecursiveFunctions sp ty (go ms) (go b)
+    CRecursiveValues sp ty reg ms b -> CRecursiveValues sp ty reg (go ms) (go b)
+    CRecursiveBinding id name r rest -> CRecursiveBinding id name (go r) (go rest)
+    CScope sp ty reg ev cb -> CScope sp ty reg ev (go cb)
+    CMemoScope sp ty reg b -> CMemoScope sp ty reg (go b)
+    CSpawn sp ty t b -> CSpawn sp ty (go t) (go b)
+    CJoin sp ty t h -> CJoin sp ty (go t) (go h)
+    CWith sp ty g v b -> CWith sp ty g (go v) (go b)
+    CHandler sp ty ret ops -> CHandler sp ty (go ret) (go ops)
+    CHandlerOperation sp slot op row cl rest -> CHandlerOperation sp slot op row (go cl) (go rest)
+    CHandle sp ty lbl res b h -> CHandle sp ty lbl res (go b) (go h)
+    CIf sp ty c t f -> CIf sp ty (go c) (go t) (go f)
+    CCase sp ty v alts -> CCase sp ty (go v) (go alts)
+    CAlternative sp pat b rest -> CAlternative sp pat (go b) (go rest)
+    CGuard sp ty g b -> CGuard sp ty (go g) (go b)
+    CTuple sp ty fs -> CTuple sp ty (go fs)
+    CPolyIntro sp ty ids b -> CPolyIntro sp ty ids (go b)
+    CPolyElim sp ty b args -> CPolyElim sp ty (go b) args
+    CQualIntro sp ty gs b -> CQualIntro sp ty gs (go b)
+    CQualElim sp ty b evs -> CQualElim sp ty (go b) evs
+    CPrimitive sp ty op args -> CPrimitive sp ty op (go args)
+    CArgument sp a rest -> CArgument sp (go a) (go rest)
+    CProved sp ty ev b -> CProved sp ty ev (go b)
+    CRefine sp ty ev b -> CRefine sp ty ev (go b)
+    CRefineProof sp ty w b -> CRefineProof sp ty (go w) (go b)
+    CForget sp ty b -> CForget sp ty (go b)
+    CCast sp ty b -> CCast sp ty (go b)
+    CRequire sp ty b -> CRequire sp ty (go b)
+    CDischarge sp ty ev fl b -> CDischarge sp ty ev fl (go b)
+    CDecision sp ty pred c -> CDecision sp ty pred (go c)
+    other -> term
+
+pe-instantiate-dict-clauses: (UType -> UType) -> List CoreGiven -> List CoreEvidence -> String -> String -> String -> String -> UType -> List CoreClause -> Option (List CoreClause)
+pe-instantiate-dict-clauses rsubst givens evidence callee tkey ekey cname cty clauses = case clauses of
+  [] -> Some []
+  (CoreClause csp pats body) : rest ->
+    let pats1 = map (map-pattern-types rsubst) pats
+        body1 = map-term-types rsubst body
+    in case (pe-subst-evidences-body givens evidence body1, pe-instantiate-dict-clauses rsubst givens evidence callee tkey ekey cname cty rest) of
+      (Some body2, Some more) ->
+        let body3 = pe-redirect-dict-self callee tkey ekey cname cty body2 in
+        Some ((CoreClause csp pats1 body3) : more)
+      other -> None
+
+pe-get-or-make-dict-clone: CoreDefinition -> List UType -> List CoreEvidence -> PeDictState -> (PeDictState, Option PeDictClone)
+pe-get-or-make-dict-clone def actuals evidence st =
+  let callee = def.name
+      tkey = pe-types-key actuals
+      ekey = pe-evs-key evidence
+      key = callee <> "|" <> tkey <> "|" <> ekey
+  in case hash-map-lookup key (st.memo) of
+    Some info -> (st, Some info)
+    None ->
+      let base-callee = pe-dict-base-name callee
+          count = case hash-map-lookup base-callee (st.per-callee) of Some n -> n; None -> 0
+      in if st.made >= 96 || count >= 8 then (st, None)
+      else case pe-quant-subst-pairs (scheme-params (def.scheme)) (def.openings) actuals of
+        None -> (st, None)
+        Some (bpairs, rpairs) ->
+          let cname = callee <> "$dict" <> nat-to-string (st.made)
+              concrete-ty = substitute-bound bpairs (scheme-body (def.scheme))
+              rsubst = substitute-rigid-types rpairs
+          in case pe-instantiate-dict-clauses rsubst (def.givens) evidence callee tkey ekey cname concrete-ty (def.clauses) of
+            None -> (st, None)
+            Some new-clauses ->
+              let clone-def = CoreDefinition (def.s) cname (mono concrete-ty) [] [] [] new-clauses
+                  info = PeDictClone cname concrete-ty
+                  next-st = PeDictState
+                    (hash-map-insert key info (st.memo))
+                    (hash-map-insert base-callee (count + 1) (st.per-callee))
+                    (st.made + 1)
+                    (clone-def : (st.clones))
+                    True
+              in (next-st, Some info)
+
+#[diverges]
+pe-dict-rw-term: HashMap String CoreDefinition -> PeDictState -> CoreTerm -> (PeDictState, CoreTerm)
+pe-dict-rw-term eligible st term = case term of
+  CQualifiedUse sp _ name "value" actuals evidence ->
+    case hash-map-lookup name eligible of
+      Some def | list-length actuals == list-length (scheme-params (def.scheme))
+                 && list-length evidence == list-length (def.givens)
+                 && pe-types-closed actuals
+                 && any pe-ev-is-instance evidence
+                 && all pe-ev-is-static evidence ->
+        (case pe-get-or-make-dict-clone def actuals evidence st of
+          (st1, Some info) ->
+            let st2 = PeDictState (st1.memo) (st1.per-callee) (st1.made) (st1.clones) True in
+            (st2, CUse sp (info.clone-ty) (info.clone-name) "value" [])
+          (st1, None) -> (st1, term))
+      other -> (st, term)
+  CApply sp ty f x ->
+    case pe-dict-rw-term eligible st f of
+      (st1, f1) -> case pe-dict-rw-term eligible st1 x of
+        (st2, x1) -> (st2, CApply sp ty f1 x1)
+  CApplyEff sp ty row f x ->
+    case pe-dict-rw-term eligible st f of
+      (st1, f1) -> case pe-dict-rw-term eligible st1 x of
+        (st2, x1) -> (st2, CApplyEff sp ty row f1 x1)
+  CErasedApply sp ty row f w ->
+    case pe-dict-rw-term eligible st f of
+      (st1, f1) -> case pe-dict-rw-term eligible st1 w of
+        (st2, w1) -> (st2, CErasedApply sp ty row f1 w1)
+  CLambda sp ty p b ->
+    case pe-dict-rw-term eligible st b of (st1, b1) -> (st1, CLambda sp ty p b1)
+  CLet sp ty id name sc r b ->
+    case pe-dict-rw-term eligible st r of
+      (st1, r1) -> case pe-dict-rw-term eligible st1 b of
+        (st2, b1) -> (st2, CLet sp ty id name sc r1 b1)
+  CRecursiveFunctions sp ty ms b ->
+    case pe-dict-rw-term eligible st ms of
+      (st1, ms1) -> case pe-dict-rw-term eligible st1 b of
+        (st2, b1) -> (st2, CRecursiveFunctions sp ty ms1 b1)
+  CRecursiveValues sp ty reg ms b ->
+    case pe-dict-rw-term eligible st ms of
+      (st1, ms1) -> case pe-dict-rw-term eligible st1 b of
+        (st2, b1) -> (st2, CRecursiveValues sp ty reg ms1 b1)
+  CRecursiveBinding id name r rest ->
+    case pe-dict-rw-term eligible st r of
+      (st1, r1) -> case pe-dict-rw-term eligible st1 rest of
+        (st2, rest1) -> (st2, CRecursiveBinding id name r1 rest1)
+  CScope sp ty reg ev cb ->
+    case pe-dict-rw-term eligible st cb of (st1, cb1) -> (st1, CScope sp ty reg ev cb1)
+  CMemoScope sp ty reg b ->
+    case pe-dict-rw-term eligible st b of (st1, b1) -> (st1, CMemoScope sp ty reg b1)
+  CSpawn sp ty t b ->
+    case pe-dict-rw-term eligible st t of
+      (st1, t1) -> case pe-dict-rw-term eligible st1 b of
+        (st2, b1) -> (st2, CSpawn sp ty t1 b1)
+  CJoin sp ty t h ->
+    case pe-dict-rw-term eligible st t of
+      (st1, t1) -> case pe-dict-rw-term eligible st1 h of
+        (st2, h1) -> (st2, CJoin sp ty t1 h1)
+  CWith sp ty g v b ->
+    case pe-dict-rw-term eligible st v of
+      (st1, v1) -> case pe-dict-rw-term eligible st1 b of
+        (st2, b1) -> (st2, CWith sp ty g v1 b1)
+  CHandler sp ty ret ops ->
+    case pe-dict-rw-term eligible st ret of
+      (st1, ret1) -> case pe-dict-rw-term eligible st1 ops of
+        (st2, ops1) -> (st2, CHandler sp ty ret1 ops1)
+  CHandlerOperation sp slot op row cl rest ->
+    case pe-dict-rw-term eligible st cl of
+      (st1, cl1) -> case pe-dict-rw-term eligible st1 rest of
+        (st2, rest1) -> (st2, CHandlerOperation sp slot op row cl1 rest1)
+  CHandle sp ty lbl res b h ->
+    case pe-dict-rw-term eligible st b of
+      (st1, b1) -> case pe-dict-rw-term eligible st1 h of
+        (st2, h1) -> (st2, CHandle sp ty lbl res b1 h1)
+  CIf sp ty c t f ->
+    case pe-dict-rw-term eligible st c of
+      (st1, c1) -> case pe-dict-rw-term eligible st1 t of
+        (st2, t1) -> case pe-dict-rw-term eligible st2 f of
+          (st3, f1) -> (st3, CIf sp ty c1 t1 f1)
+  CCase sp ty v alts ->
+    case pe-dict-rw-term eligible st v of
+      (st1, v1) -> case pe-dict-rw-term eligible st1 alts of
+        (st2, alts1) -> (st2, CCase sp ty v1 alts1)
+  CAlternative sp pat b rest ->
+    case pe-dict-rw-term eligible st b of
+      (st1, b1) -> case pe-dict-rw-term eligible st1 rest of
+        (st2, rest1) -> (st2, CAlternative sp pat b1 rest1)
+  CGuard sp ty g b ->
+    case pe-dict-rw-term eligible st g of
+      (st1, g1) -> case pe-dict-rw-term eligible st1 b of
+        (st2, b1) -> (st2, CGuard sp ty g1 b1)
+  CTuple sp ty fs ->
+    case pe-dict-rw-term eligible st fs of (st1, fs1) -> (st1, CTuple sp ty fs1)
+  CPolyIntro sp ty ids b ->
+    case pe-dict-rw-term eligible st b of (st1, b1) -> (st1, CPolyIntro sp ty ids b1)
+  CPolyElim sp ty b args ->
+    case pe-dict-rw-term eligible st b of (st1, b1) -> (st1, CPolyElim sp ty b1 args)
+  CQualIntro sp ty gs b ->
+    case pe-dict-rw-term eligible st b of (st1, b1) -> (st1, CQualIntro sp ty gs b1)
+  CQualElim sp ty b evs ->
+    case pe-dict-rw-term eligible st b of (st1, b1) -> (st1, CQualElim sp ty b1 evs)
+  CPrimitive sp ty op args ->
+    case pe-dict-rw-term eligible st args of (st1, args1) -> (st1, CPrimitive sp ty op args1)
+  CArgument sp a rest ->
+    case pe-dict-rw-term eligible st a of
+      (st1, a1) -> case pe-dict-rw-term eligible st1 rest of
+        (st2, rest1) -> (st2, CArgument sp a1 rest1)
+  CProved sp ty ev b ->
+    case pe-dict-rw-term eligible st b of (st1, b1) -> (st1, CProved sp ty ev b1)
+  CRefine sp ty ev b ->
+    case pe-dict-rw-term eligible st b of (st1, b1) -> (st1, CRefine sp ty ev b1)
+  CRefineProof sp ty w b ->
+    case pe-dict-rw-term eligible st w of
+      (st1, w1) -> case pe-dict-rw-term eligible st1 b of
+        (st2, b1) -> (st2, CRefineProof sp ty w1 b1)
+  CForget sp ty b ->
+    case pe-dict-rw-term eligible st b of (st1, b1) -> (st1, CForget sp ty b1)
+  CCast sp ty b ->
+    case pe-dict-rw-term eligible st b of (st1, b1) -> (st1, CCast sp ty b1)
+  CRequire sp ty b ->
+    case pe-dict-rw-term eligible st b of (st1, b1) -> (st1, CRequire sp ty b1)
+  CDischarge sp ty ev fl b ->
+    case pe-dict-rw-term eligible st b of (st1, b1) -> (st1, CDischarge sp ty ev fl b1)
+  CDecision sp ty pred c ->
+    case pe-dict-rw-term eligible st c of (st1, c1) -> (st1, CDecision sp ty pred c1)
+  other -> (st, term)
+
+pe-dict-rw-clauses: HashMap String CoreDefinition -> PeDictState -> List CoreClause -> (PeDictState, List CoreClause)
+pe-dict-rw-clauses eligible st clauses = case clauses of
+  [] -> (st, [])
+  (CoreClause sp pats body) : rest ->
+    case pe-dict-rw-term eligible st body of
+      (st1, body1) -> case pe-dict-rw-clauses eligible st1 rest of
+        (st2, rest1) -> (st2, (CoreClause sp pats body1) : rest1)
+
+pe-dict-rw-defs: HashMap String CoreDefinition -> PeDictState -> List CoreDefinition -> (PeDictState, List CoreDefinition)
+pe-dict-rw-defs eligible st defs = case defs of
+  [] -> (st, [])
+  d : rest ->
+    -- Only specialize call sites inside already-monomorphic or instance-method
+    -- callers (`d.givens == []` or `#instance-method:...` whose self-dict is
+    -- fixed); transitively specialized `$dictN` clones have `givens == []` and
+    -- get their inner calls specialized in the next round.
+    let should-rw = is-empty (d.givens) || string-starts-with "#instance-method:" (d.name) in
+    if not should-rw then
+      case pe-dict-rw-defs eligible st rest of
+        (st1, rest1) -> (st1, d : rest1)
+    else
+      case pe-dict-rw-clauses eligible st (d.clauses) of
+        (st1, cls1) ->
+          let d1 = CoreDefinition (d.s) (d.name) (d.scheme) (d.openings) (d.givens) (d.private-types) cls1 in
+          case pe-dict-rw-defs eligible st1 rest of
+            (st2, rest1) -> (st2, d1 : rest1)
+
+#[diverges]
+pe-dict-rounds: Nat -> HashMap String CoreDefinition -> PeDictState -> List CoreDefinition -> List CoreDefinition
+pe-dict-rounds fuel eligible st defs =
+  if fuel == 0 then defs
+  else
+    let reset-st = PeDictState (st.memo) (st.per-callee) (st.made) [] False in
+    case pe-dict-rw-defs eligible reset-st defs of
+      (st1, defs1) ->
+        let all-defs = defs1 <> reverse (st1.clones) in
+        if not (st1.changed) then all-defs
+        else pe-dict-rounds (fuel - 1) eligible st1 all-defs
+
+pe-specialize-dicts: List CoreDefinition -> List CoreDefinition
+pe-specialize-dicts defs =
+  let eligible = pe-index-dict-eligible defs hash-map-empty in
+  pe-dict-rounds 3 eligible pe-empty-dict-state defs

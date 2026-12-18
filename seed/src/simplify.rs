@@ -422,10 +422,24 @@ impl Tables {
                 .entry(sym.clone())
                 .or_insert_with(|| u.params.clone());
         }
-        for dict in program.imported_dictionaries.values() {
+        for (inst_id, dict) in &program.imported_dictionaries {
             for (method, arity) in &dict.methods {
                 tables.arity.entry(method.clone()).or_insert(*arity);
             }
+            if dict.values.is_empty() {
+                tables.instances.entry(inst_id.clone()).or_insert_with(|| {
+                    let methods = dict
+                        .methods
+                        .iter()
+                        .map(|(m, _)| GlobalId(m.as_str().into()))
+                        .collect();
+                    (dict.context_arity, methods)
+                });
+            }
+        }
+        for plan in program.prims.iter().chain(&program.imported_prims) {
+            tables.arity.entry(plan.unit.clone()).or_insert(plan.arity);
+            tables.prim_bodies.insert(plan.unit.clone());
         }
         tables
     }
@@ -3730,7 +3744,16 @@ fn is_pure_aegraph_app_depth(e: &Core, tables: &Tables, max_depth: u8) -> bool {
             | PrimOp::BitNot { .. }
             | PrimOp::Rotate { .. }
             | PrimOp::Shift { checked: false, .. }
-    );
+            | PrimOp::Conv {
+                mode: ConvMode::Total | ConvMode::Wrapping,
+                ..
+            }
+    ) && match op {
+        PrimOp::Conv { from, to, .. } => {
+            fixed_scalar_bits(from).is_some() && fixed_scalar_bits(to).is_some()
+        }
+        _ => true,
+    };
     pure_scalar
         && args.iter().all(|a| {
             is_cheap_aegraph_atom(a)
@@ -4234,6 +4257,67 @@ fn simplify_prim(e: &mut Core, scope: &Scope, tables: &Tables) -> bool {
                     true
                 };
             }
+            fn unwrap_neg<'a>(
+                expr: &'a Core,
+                scope: &'a Scope,
+                tables: &Tables,
+                ty: Scalar,
+            ) -> Option<&'a Core> {
+                match unwrap_pure_prim_app(expr, scope, tables) {
+                    Some((PrimOp::Neg { ty: ity, mode: ArithMode::Wrapping }, [inner]))
+                        if ity == ty =>
+                    {
+                        Some(inner)
+                    }
+                    _ => None,
+                }
+            }
+            // `x + (-x) -> 0` and `(-x) + x -> 0`.
+            if (unwrap_neg(y, scope, tables, ty).is_some_and(|nx| alpha_eq(lhs, nx))
+                && droppable(lhs, tables))
+                || (unwrap_neg(lhs, scope, tables, ty).is_some_and(|nx| alpha_eq(y, nx))
+                    && droppable(y, tables))
+            {
+                return {
+                    *e = Core::Int(0);
+                    true
+                };
+            }
+            // `(-x) + (x + z) -> z`, `(-x) + (z + x) -> z`, `(x + (-z)) + z -> x`, `((-z) + x) + z -> x`
+            // (and commuted forms).
+            let cancel_neg_add = |neg_or_plain: &Core, add_side: &Core| -> Option<Core> {
+                let (PrimOp::Arith { ty: ity, op: ArithOp::Add, mode: ArithMode::Wrapping }, inner_a) =
+                    unwrap_pure_prim_app(add_side, scope, tables)?
+                else {
+                    return None;
+                };
+                if ity != ty || inner_a.len() != 2 {
+                    return None;
+                }
+                if let Some(nx) = unwrap_neg(neg_or_plain, scope, tables, ty) {
+                    if droppable(nx, tables) {
+                        if alpha_eq(nx, &inner_a[0]) {
+                            return Some(inner_a[1].clone());
+                        }
+                        if alpha_eq(nx, &inner_a[1]) {
+                            return Some(inner_a[0].clone());
+                        }
+                    }
+                }
+                if droppable(neg_or_plain, tables) {
+                    if unwrap_neg(&inner_a[0], scope, tables, ty)
+                        .is_some_and(|nz| alpha_eq(nz, neg_or_plain))
+                    {
+                        return Some(inner_a[1].clone());
+                    }
+                    if unwrap_neg(&inner_a[1], scope, tables, ty)
+                        .is_some_and(|nz| alpha_eq(nz, neg_or_plain))
+                    {
+                        return Some(inner_a[0].clone());
+                    }
+                }
+                None
+            };
             let cancel_sub = |sub_expr: &Core, add_other: &Core| -> Option<Core> {
                 if !droppable(add_other, tables) {
                     return None;
@@ -4249,7 +4333,11 @@ fn simplify_prim(e: &mut Core, scope: &Scope, tables: &Tables) -> bool {
                     None
                 }
             };
-            cancel_sub(lhs, y).or_else(|| cancel_sub(y, lhs)).or_else(|| {
+            cancel_neg_add(lhs, y)
+                .or_else(|| cancel_neg_add(y, lhs))
+                .or_else(|| cancel_sub(lhs, y))
+                .or_else(|| cancel_sub(y, lhs))
+                .or_else(|| {
                 // Disjoint-mask addition (`(x & m1) + (x & m2) -> x & (m1 | m2)` when `m1 & m2 == 0`).
                 let (bits, signed) = fixed_scalar_bits(ty)?;
                 let wmask = if bits >= 64 { u64::MAX } else { (1u64 << bits) - 1 };
@@ -5071,7 +5159,7 @@ fn simplify_prim(e: &mut Core, scope: &Scope, tables: &Tables) -> bool {
         (PrimOp::Nat(NatOp::ToI64), [Core::ConstBig { nat: true, digits }]) => {
             digits.parse::<i64>().ok().filter(|n| *n >= 0).map(Core::Int)
         }
-        // --- Pure scalar conversions (total widening & wrapping truncation) ---
+        // --- Pure scalar conversions (total widening, wrapping truncation, and compositions) ---
         (PrimOp::Conv { from, to, mode: ConvMode::Total | ConvMode::Wrapping }, [Core::Int(a)])
             if fixed_scalar_bits(from).is_some() && fixed_scalar_bits(to).is_some() =>
         {
@@ -5079,6 +5167,75 @@ fn simplify_prim(e: &mut Core, scope: &Scope, tables: &Tables) -> bool {
             let (tbits, tsigned) = fixed_scalar_bits(to).unwrap();
             let v = fixed_val(*a, fbits, fsigned);
             Some(Core::Int(trunc_fixed(v, tbits, tsigned)))
+        }
+        (PrimOp::Conv { from: mid, to: dst, mode: outer_mode @ (ConvMode::Total | ConvMode::Wrapping) }, [arg])
+            if fixed_scalar_bits(mid).is_some() && fixed_scalar_bits(dst).is_some() =>
+        {
+            if mid == dst {
+                Some(arg.clone())
+            } else if let Some((
+                PrimOp::Conv {
+                    from: src,
+                    to: inner_mid,
+                    mode: inner_mode @ (ConvMode::Total | ConvMode::Wrapping),
+                },
+                [x],
+            )) = unwrap_pure_prim_app(arg, scope, tables)
+            {
+                if inner_mid != mid || fixed_scalar_bits(src).is_none() {
+                    None
+                } else {
+                    let (sbits, ssigned) = fixed_scalar_bits(src).unwrap();
+                    let (mbits, msigned) = fixed_scalar_bits(mid).unwrap();
+                    let (dbits, dsigned) = fixed_scalar_bits(dst).unwrap();
+                    let inner_lossless = inner_mode == ConvMode::Total
+                        && ((ssigned == msigned && sbits <= mbits)
+                            || (!ssigned && msigned && sbits < mbits));
+                    let outer_lossless = outer_mode == ConvMode::Total
+                        && ((msigned == dsigned && mbits <= dbits)
+                            || (!msigned && dsigned && mbits < dbits));
+                    if src == dst && !msigned && outer_lossless && mbits < sbits {
+                        // `uNToUM(wrappingUMToUN(x)) -> x & ((1 << N) - 1)` (exposes KnownBits mask).
+                        let mask = trunc_fixed(((1u128 << mbits) - 1) as i128, dbits, dsigned);
+                        Some(Core::App(
+                            Box::new(Core::Prim(PrimOp::Bit { ty: dst, op: BitOp::And })),
+                            vec![x.clone(), Core::Int(mask)],
+                        ))
+                    } else if src == dst && inner_lossless && sbits <= mbits {
+                        // `wrappingUMToUN(uNToUM(x)) -> x` and `wrappingIMToIN(iNToIM(x)) -> x`.
+                        Some(x.clone())
+                    } else if sbits >= mbits && mbits >= dbits && sbits > dbits {
+                        // Chained narrowing truncations collapse to a single truncation.
+                        Some(Core::App(
+                            Box::new(Core::Prim(PrimOp::Conv {
+                                from: src,
+                                to: dst,
+                                mode: ConvMode::Wrapping,
+                            })),
+                            vec![x.clone()],
+                        ))
+                    } else if inner_lossless
+                        && outer_lossless
+                        && sbits < mbits
+                        && mbits < dbits
+                        && ((!ssigned && !msigned) || (ssigned && msigned && dsigned))
+                    {
+                        // Chained lossless widenings collapse to a single lossless widening.
+                        Some(Core::App(
+                            Box::new(Core::Prim(PrimOp::Conv {
+                                from: src,
+                                to: dst,
+                                mode: ConvMode::Total,
+                            })),
+                            vec![x.clone()],
+                        ))
+                    } else {
+                        None
+                    }
+                }
+            } else {
+                None
+            }
         }
 
         // --- Pure Bytes comparison constant folding & reflexivity ---
@@ -9204,7 +9361,11 @@ fn candidate(
             if size > opts.inline_large_size {
                 return Err(Refused::Large);
             }
-            if valued {
+            let unfold_small = unfold
+                .get(name.as_str())
+                .copied()
+                .filter(|s| s.cases == 0 && size <= opts.inline_small_size);
+            if valued && unfold_small.is_none() {
                 return Err(Refused::Value);
             }
             let mut cases = Vec::new();
@@ -9228,7 +9389,7 @@ fn candidate(
                 // call inside them. The narrow field-read exception above
                 // retains its one case and receives no fold credit.
                 fold: folds,
-                charge: true,
+                charge: unfold_small.map_or(true, |s| s.chain),
                 certain: size <= opts.inline_small_size,
                 weight,
                 size,
@@ -9406,6 +9567,17 @@ fn unfold_body(
                 // the decision over it folds.
                 if tables.ctors.contains_key(g.0.as_str()) {
                     return scrutinee && args.iter().all(|a| value(a, shape));
+                }
+                // An inline `prim` declaration (`f.meta.prim_body` / `program.prims`)
+                // or compiler primitive unit (`f.prim`) lowers to an inline target-IR
+                // sequence rather than an out-of-line function call: admit it as a
+                // primitive leaf without marking `shape.chain`, so user-defined and
+                // stdlib `prim`-backed typeclass methods always unfold cleanly.
+                if tables.prim_bodies.contains(g.0.as_str())
+                    || tables.prims.contains_key(g.0.as_str())
+                    || prim_machine_global_op(g.0.as_str()).is_some_and(|op| op.arity() == args.len())
+                {
+                    return args.iter().all(|a| value(a, shape));
                 }
                 shape.chain = true;
                 admit(&g.0) && args.iter().all(|a| value(a, shape))
@@ -12786,6 +12958,234 @@ mod int_domain_tests {
                 assert_eq!(a.wrapping_sub(b) == 0, a == b);
             }
         }
+    }
+
+    #[test]
+    fn aegraph_conversions_neg_cancellation_and_user_prim_typeclass_unfolding() {
+        let mut classes = HashMap::new();
+        for i in 0..16 {
+            classes.insert(LocalId(i), Class::Raw);
+        }
+        let x = LocalId(0);
+        let y = LocalId(1);
+        let u32_x = LocalId(2);
+        let i32_x = LocalId(3);
+        let u8_x = LocalId(4);
+        let t1 = LocalId(5);
+        let t2 = LocalId(6);
+
+        let add_u64 = PrimOp::Arith { ty: Scalar::U64, op: ArithOp::Add, mode: ArithMode::Wrapping };
+        let neg_u64 = PrimOp::Neg { ty: Scalar::U64, mode: ArithMode::Wrapping };
+        let not_u64 = PrimOp::BitNot { ty: Scalar::U64 };
+        let and_u64 = PrimOp::Bit { ty: Scalar::U64, op: BitOp::And };
+        let or_u64 = PrimOp::Bit { ty: Scalar::U64, op: BitOp::Or };
+        let shl_u64 = PrimOp::Shift { ty: Scalar::U64, op: ShiftOp::Shl, checked: false };
+
+        let wrap_u64_u32 = PrimOp::Conv { from: Scalar::U64, to: Scalar::U32, mode: ConvMode::Wrapping };
+        let u32_to_u64 = PrimOp::Conv { from: Scalar::U32, to: Scalar::U64, mode: ConvMode::Total };
+        let wrap_u32_u8 = PrimOp::Conv { from: Scalar::U32, to: Scalar::U8, mode: ConvMode::Wrapping };
+        let wrap_u64_u8 = PrimOp::Conv { from: Scalar::U64, to: Scalar::U8, mode: ConvMode::Wrapping };
+        let i32_to_i64 = PrimOp::Conv { from: Scalar::I32, to: Scalar::I64, mode: ConvMode::Total };
+        let wrap_i64_i32 = PrimOp::Conv { from: Scalar::I64, to: Scalar::I32, mode: ConvMode::Wrapping };
+        let u8_to_u16 = PrimOp::Conv { from: Scalar::U8, to: Scalar::U16, mode: ConvMode::Total };
+        let u16_to_u64 = PrimOp::Conv { from: Scalar::U16, to: Scalar::U64, mode: ConvMode::Total };
+        let u8_to_u64 = PrimOp::Conv { from: Scalar::U8, to: Scalar::U64, mode: ConvMode::Total };
+
+        // 1a. `u32ToU64(wrappingU64ToU32(x)) -> x & 0xffffffff`, feeding KnownBits mask pruning:
+        // `((u32ToU64(wrappingU64ToU32(x))) | (y << 32)) & 0xffffffff -> x & 0xffffffff`.
+        let conv_mask_chain = Core::Let(
+            t1,
+            Class::Raw,
+            Box::new(prim_app(wrap_u64_u32, vec![Core::Var(x)])),
+            Box::new(Core::Let(
+                t2,
+                Class::Raw,
+                Box::new(prim_app(u32_to_u64, vec![Core::Var(t1)])),
+                Box::new(prim_app(
+                    and_u64,
+                    vec![
+                        prim_app(
+                            or_u64,
+                            vec![
+                                Core::Var(t2),
+                                prim_app(shl_u64, vec![Core::Var(y), Core::Int(32)]),
+                            ],
+                        ),
+                        Core::Int(0xffff_ffff),
+                    ],
+                )),
+            )),
+        );
+        let conv_mask_pass1 = run_pass_with_classes(conv_mask_chain, classes.clone());
+        let expected_conv_mask = Core::Let(
+            t2,
+            Class::Raw,
+            Box::new(prim_app(and_u64, vec![Core::Var(x), Core::Int(0xffff_ffff)])),
+            Box::new(Core::Var(t2)),
+        );
+        assert!(alpha_eq(
+            &run_pass_with_classes(conv_mask_pass1, classes.clone()),
+            &expected_conv_mask
+        ));
+
+        // 1b. Lossless widen -> wrapping truncate back to original scalar is identity.
+        let roundtrip_u32 = Core::Let(
+            t1,
+            Class::Raw,
+            Box::new(prim_app(u32_to_u64, vec![Core::Var(u32_x)])),
+            Box::new(prim_app(wrap_u64_u32, vec![Core::Var(t1)])),
+        );
+        assert!(alpha_eq(&run_pass_with_classes(roundtrip_u32, classes.clone()), &Core::Var(u32_x)));
+
+        let roundtrip_i32 = Core::Let(
+            t1,
+            Class::Raw,
+            Box::new(prim_app(i32_to_i64, vec![Core::Var(i32_x)])),
+            Box::new(prim_app(wrap_i64_i32, vec![Core::Var(t1)])),
+        );
+        assert!(alpha_eq(&run_pass_with_classes(roundtrip_i32, classes.clone()), &Core::Var(i32_x)));
+
+        // 1c. Chained narrowing truncations & chained lossless widenings collapse to one conversion.
+        let chain_narrow = Core::Let(
+            t1,
+            Class::Raw,
+            Box::new(prim_app(wrap_u64_u32, vec![Core::Var(x)])),
+            Box::new(prim_app(wrap_u32_u8, vec![Core::Var(t1)])),
+        );
+        assert!(alpha_eq(
+            &run_pass_with_classes(chain_narrow, classes.clone()),
+            &prim_app(wrap_u64_u8, vec![Core::Var(x)])
+        ));
+
+        let chain_widen = Core::Let(
+            t1,
+            Class::Raw,
+            Box::new(prim_app(u8_to_u16, vec![Core::Var(u8_x)])),
+            Box::new(prim_app(u16_to_u64, vec![Core::Var(t1)])),
+        );
+        assert!(alpha_eq(
+            &run_pass_with_classes(chain_widen, classes.clone()),
+            &prim_app(u8_to_u64, vec![Core::Var(u8_x)])
+        ));
+
+        // 2. `wrapping-neg` additive cancellations:
+        // `((~x) + 1) + (-(~x)) -> (-x) + (x + 1) -> 1`, `x + (-x) -> 0`, `(x + (-y)) + y -> x`.
+        let twos_sum = Core::Let(
+            t1,
+            Class::Raw,
+            Box::new(prim_app(add_u64, vec![prim_app(not_u64, vec![Core::Var(x)]), Core::Int(1)])),
+            Box::new(Core::Let(
+                t2,
+                Class::Raw,
+                Box::new(prim_app(neg_u64, vec![prim_app(not_u64, vec![Core::Var(x)])])),
+                Box::new(prim_app(add_u64, vec![Core::Var(t1), Core::Var(t2)])),
+            )),
+        );
+        assert!(alpha_eq(&run_pass_with_classes(twos_sum, classes.clone()), &Core::Int(1)));
+
+        let self_neg_add = prim_app(add_u64, vec![Core::Var(x), prim_app(neg_u64, vec![Core::Var(x)])]);
+        assert!(alpha_eq(&run_pass_with_classes(self_neg_add, classes.clone()), &Core::Int(0)));
+
+        let cancel_neg_y = Core::Let(
+            t1,
+            Class::Raw,
+            Box::new(prim_app(add_u64, vec![Core::Var(x), prim_app(neg_u64, vec![Core::Var(y)])])),
+            Box::new(prim_app(add_u64, vec![Core::Var(t1), Core::Var(y)])),
+        );
+        assert!(alpha_eq(&run_pass_with_classes(cancel_neg_y, classes), &Core::Var(x)));
+
+        // 3. Exhaustive 8/16-bit soundness checks for conversion compositions & neg cancellations.
+        for a16 in (0u16..=u16::MAX).step_by(17) {
+            assert_eq!((a16 as u8) as u16, a16 & 0x00ff);
+            assert_eq!(((a16 as u8) as i8) as u8, a16 as u8);
+        }
+        for a in 0u8..=255 {
+            assert_eq!(((a as u16) as u8), a);
+            let sa = a as i8;
+            assert_eq!(((sa as i16) as i8), sa);
+            assert_eq!(a.wrapping_add(a.wrapping_neg()), 0);
+            assert_eq!(a.wrapping_neg().wrapping_add(a), 0);
+            for b in 0u8..=255 {
+                assert_eq!(a.wrapping_neg().wrapping_add(a.wrapping_add(b)), b);
+                assert_eq!(a.wrapping_add(b.wrapping_neg()).wrapping_add(b), a);
+            }
+        }
+
+        // 4. User-defined `prim` (`meta.prim_body`) inside a user typeclass method
+        // joins `unfoldable_names` AND inlines at direct call sites even when also
+        // referenced in a live dictionary value.
+        let mut user_prim = FnDef {
+            id: GlobalId("Tls.aes-round".into()),
+            params: vec!["blk".into(), "key".into()].into(),
+            body: Core::Unit,
+            prim: None,
+            ctor: None,
+            hints: crate::core::FnHints::default(),
+            meta: crate::core::FnMeta { prim_body: true, pure: true, ..Default::default() },
+            repr: crate::core::UnitRepr {
+                params: vec![Class::Raw, Class::Raw].into(),
+                result: Some(Class::Raw),
+                ..Default::default()
+            },
+        };
+        user_prim.meta.prim_body = true;
+        let inst_method = FnDef {
+            id: GlobalId("Tls.Cipher_Aes.encrypt-block".into()),
+            params: vec!["self".into(), "blk".into(), "key".into()].into(),
+            body: Core::App(
+                Box::new(Core::Global(GlobalId("Tls.aes-round".into()), vec![])),
+                vec![Core::Var(LocalId(1)), Core::Var(LocalId(2))],
+            ),
+            prim: None,
+            ctor: None,
+            hints: crate::core::FnHints::default(),
+            meta: crate::core::FnMeta { pure: true, ..Default::default() },
+            repr: crate::core::UnitRepr {
+                params: vec![Class::Raw, Class::Raw, Class::Raw].into(),
+                result: Some(Class::Raw),
+                ..Default::default()
+            },
+        };
+        let caller = FnDef {
+            id: GlobalId("Main.main".into()),
+            params: vec!["b".into(), "k".into()].into(),
+            body: Core::Let(
+                LocalId(2),
+                Class::Obj,
+                // Keep a value reference to the method too (simulating a live dictionary)
+                Box::new(Core::Global(GlobalId("Tls.Cipher_Aes.encrypt-block".into()), vec![])),
+                Box::new(Core::App(
+                    Box::new(Core::Global(GlobalId("Tls.Cipher_Aes.encrypt-block".into()), vec![])),
+                    vec![Core::Unit, Core::Var(LocalId(0)), Core::Var(LocalId(1))],
+                )),
+            ),
+            prim: None,
+            ctor: None,
+            hints: crate::core::FnHints::default(),
+            meta: crate::core::FnMeta::default(),
+            repr: crate::core::UnitRepr {
+                params: vec![Class::Raw, Class::Raw].into(),
+                result: Some(Class::Raw),
+                ..Default::default()
+            },
+        };
+        let mut prog = Program::from_functions(vec![user_prim, inst_method, caller]);
+        prog.main = Some(GlobalId("Main.main".into()));
+        let class = unfoldable_names(&prog);
+        assert!(
+            class.contains("Tls.Cipher_Aes.encrypt-block"),
+            "typeclass method wrapping user `prim` must be unfoldable: {class:?}"
+        );
+        let mut rep = SimplifyReport::default();
+        simplify(&mut prog, &SimplifyOptions::default(), &mut rep);
+        let main_fn = prog.fns.iter().find(|f| f.id.0 == "Main.main").unwrap();
+        let mut mentioned = Vec::new();
+        units_mentioned(&main_fn.body, &mut mentioned);
+        assert!(
+            mentioned.iter().any(|u| u == "Tls.aes-round"),
+            "caller must directly invoke user `prim` after unfolding typeclass method: {:?}",
+            main_fn.body
+        );
     }
 }
 

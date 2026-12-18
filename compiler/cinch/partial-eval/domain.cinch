@@ -1,5 +1,5 @@
 
-import cinch/core/syntax (CAlternative, CApply, CApplyEff, CArgument, CArgumentsEnd, CCase, CCast, CChar, CDecision, CDischarge, CEArgumentsEnd, CEInstance, CErasedApply, CForget, CGuard, CHandle, CHandler, CHandlerOperation, CIf, CInt, CJoin, CLambda, CLet, CLocal, CMemoScope, CMethod, CPAs, CPConstructor, CPErasedValue, CPField, CPProof, CPTuple, CPVar, CPolyElim, CPolyIntro, CPrimitive, CProofComb, CProofRef, CProved, CQualElim, CQualIntro, CRecursiveBinding, CRecursiveFunctions, CRecursiveValues, CRefine, CRefineProof, CRequire, CScope, CSpawn, CString, CSymbol, CTuple, CUnit, CUse, CWith, CorePattern, CoreTerm, core-effects, core-type)
+import cinch/core/syntax (CAlternative, CApply, CApplyEff, CArgument, CArgumentsEnd, CCase, CCast, CChar, CDecision, CDischarge, CEArgumentsEnd, CEInstance, CErasedApply, CForget, CGuard, CHandle, CHandler, CHandlerOperation, CIf, CInt, CJoin, CLambda, CLet, CLocal, CMemoScope, CMethod, CPAs, CPConstructor, CPErasedValue, CPField, CPProof, CPTuple, CPVar, CPolyElim, CPolyIntro, CPrimitive, CProofComb, CProofRef, CProved, CQualElim, CQualIntro, CQualifiedUse, CRecursiveBinding, CRecursiveFunctions, CRecursiveValues, CRefine, CRefineProof, CRequire, CScope, CSpawn, CString, CSymbol, CTuple, CUnit, CUse, CWith, CorePattern, CoreTerm, core-effects, core-type)
 import cinch/type/syntax (KType, Quant, UApp, UArg, UBound, UCon, UEnd, UError, UForall, UFun, UFunEff, UMeta, UPi, UProofFun, UQual, URefine, URequire, URigid, URow, URowJoin, UTuple, UType, UUsageArrow, UVia)
 import cinch/type/subst (refinement-view)
 import cinch/type (arrow-shape)
@@ -1138,6 +1138,36 @@ pe-tag-opt tag opt = case opt of
   Some op -> Some (op, tag)
   None -> None
 
+pe-bits-slot-op: Nat -> Option String
+pe-bits-slot-op slot = case slot of
+  0 -> Some "bit-and"
+  1 -> Some "bit-or"
+  2 -> Some "bit-xor"
+  3 -> Some "bit-not"
+  4 -> Some "wrapping-shl"
+  5 -> Some "wrapping-shr"
+  6 -> Some "rotate-left"
+  7 -> Some "rotate-right"
+  8 -> Some "test-bit"
+  9 -> Some "set-bit"
+  10 -> Some "clear-bit"
+  11 -> Some "complement-bit"
+  12 -> Some "count-ones"
+  13 -> Some "leading-zeros"
+  14 -> Some "trailing-zeros"
+  other -> None
+
+pe-machine-dict-scalar: String -> U64 -> String -> Option String
+pe-machine-dict-scalar prefix drop-n dict =
+  let full = "i.data$2fmachine$2e" <> prefix in
+  if string-starts-with full dict then
+    let suf = string-drop drop-n dict in
+    if pe-is-intrinsic-scalar-canon suf then Some suf else None
+  else None
+
+pe-bits-dict-scalar: String -> Option String
+pe-bits-dict-scalar dict = pe-machine-dict-scalar "Bits_" 24 dict
+
 pe-method-op: CoreTerm -> Option (String, String)
 pe-method-op head = case head of
   CMethod _ _ _ _ slot _ [CEInstance _ _ dict [] (CEArgumentsEnd _)] ->
@@ -1160,32 +1190,40 @@ pe-method-op head = case head of
       "i.data$2fstring$2eEq_String" -> pe-tag-opt "String" (pe-eq-slot-op slot)
       "i.data$2fstring$2eOrd_String" -> pe-tag-opt "String" (pe-ord-slot-op slot)
       "i.data$2fstring$2eSemigroup_String" -> if slot == 0 then Some ("str<>", "String") else None
-      "i.data$2fmachine$2eEq_I64" -> pe-tag-opt "I64" (pe-eq-slot-op slot)
-      "i.data$2fmachine$2eOrd_I64" -> pe-tag-opt "I64" (pe-ord-slot-op slot)
-      "i.data$2fmachine$2eAdd_I64" -> if slot == 0 then Some ("wrapping-add", "I64") else None
-      "i.data$2fmachine$2eSub_I64" -> if slot == 0 then Some ("wrapping-sub", "I64") else None
-      "i.data$2fmachine$2eMul_I64" -> if slot == 0 then Some ("wrapping-mul", "I64") else None
-      "i.data$2fmachine$2eEq_U64" -> pe-tag-opt "U64" (pe-eq-slot-op slot)
-      "i.data$2fmachine$2eOrd_U64" -> pe-tag-opt "U64" (pe-ord-slot-op slot)
-      "i.data$2fmachine$2eAdd_U64" -> if slot == 0 then Some ("wrapping-add", "U64") else None
-      "i.data$2fmachine$2eSub_U64" -> if slot == 0 then Some ("wrapping-sub", "U64") else None
-      "i.data$2fmachine$2eMul_U64" -> if slot == 0 then Some ("wrapping-mul", "U64") else None
-      "i.data$2fmachine$2eEq_I32" -> pe-tag-opt "I32" (pe-eq-slot-op slot)
-      "i.data$2fmachine$2eOrd_I32" -> pe-tag-opt "I32" (pe-ord-slot-op slot)
-      "i.data$2fmachine$2eAdd_I32" -> if slot == 0 then Some ("wrapping-add", "I32") else None
-      "i.data$2fmachine$2eSub_I32" -> if slot == 0 then Some ("wrapping-sub", "I32") else None
-      "i.data$2fmachine$2eMul_I32" -> if slot == 0 then Some ("wrapping-mul", "I32") else None
-      "i.data$2fmachine$2eEq_U32" -> pe-tag-opt "U32" (pe-eq-slot-op slot)
-      "i.data$2fmachine$2eOrd_U32" -> pe-tag-opt "U32" (pe-ord-slot-op slot)
-      "i.data$2fmachine$2eAdd_U32" -> if slot == 0 then Some ("wrapping-add", "U32") else None
-      "i.data$2fmachine$2eSub_U32" -> if slot == 0 then Some ("wrapping-sub", "U32") else None
-      "i.data$2fmachine$2eMul_U32" -> if slot == 0 then Some ("wrapping-mul", "U32") else None
-      "i.data$2fmachine$2eEq_U8" -> pe-tag-opt "U8" (pe-eq-slot-op slot)
-      "i.data$2fmachine$2eOrd_U8" -> pe-tag-opt "U8" (pe-ord-slot-op slot)
-      "i.data$2fmachine$2eAdd_U8" -> if slot == 0 then Some ("wrapping-add", "U8") else None
-      "i.data$2fmachine$2eSub_U8" -> if slot == 0 then Some ("wrapping-sub", "U8") else None
-      "i.data$2fmachine$2eMul_U8" -> if slot == 0 then Some ("wrapping-mul", "U8") else None
-      other -> None
+      other ->
+        (case pe-machine-dict-scalar "Eq_" 22 dict of
+          Some sc -> pe-tag-opt sc (pe-eq-slot-op slot)
+          None -> case pe-machine-dict-scalar "Ord_" 23 dict of
+            Some sc -> pe-tag-opt sc (pe-ord-slot-op slot)
+            None -> case pe-machine-dict-scalar "Add_" 23 dict of
+              Some sc -> if slot == 0 then Some ("wrapping-add", sc) else None
+              None -> case pe-machine-dict-scalar "Sub_" 23 dict of
+                Some sc -> if slot == 0 then Some ("wrapping-sub", sc) else None
+                None -> case pe-machine-dict-scalar "Mul_" 23 dict of
+                  Some sc -> if slot == 0 then Some ("wrapping-mul", sc) else None
+                  None -> case pe-machine-dict-scalar "Neg_" 23 dict of
+                    Some sc -> if slot == 0 then Some ("wrapping-neg", sc) else None
+                    None -> case pe-machine-dict-scalar "WrappingAdd" 30 dict of
+                      Some sc -> if slot == 0 then Some ("wrapping-add", sc) else None
+                      None -> case pe-machine-dict-scalar "WrappingSub" 30 dict of
+                        Some sc -> if slot == 0 then Some ("wrapping-sub", sc) else None
+                        None -> case pe-machine-dict-scalar "WrappingMul" 30 dict of
+                          Some sc -> if slot == 0 then Some ("wrapping-mul", sc) else None
+                          None -> case pe-machine-dict-scalar "WrappingNeg" 30 dict of
+                            Some sc -> if slot == 0 then Some ("wrapping-neg", sc) else None
+                            None -> case pe-bits-dict-scalar dict of
+                              Some sc -> pe-tag-opt sc (pe-bits-slot-op slot)
+                              None -> None)
+  CQualifiedUse _ _ qname qrole [_] [CEInstance _ _ dict [] (CEArgumentsEnd _)] | qrole == "value" || qrole == "external" ->
+    case pe-bits-dict-scalar dict of
+      Some sc ->
+        if qname == "i.algebra$2fbits$2e$26" then Some ("bit-and", sc)
+        else if qname == "i.algebra$2fbits$2e$7c" then Some ("bit-or", sc)
+        else if qname == "i.algebra$2fbits$2e$5e" then Some ("bit-xor", sc)
+        else if qname == "i.algebra$2fbits$2e$3c$3c" then Some ("wrapping-shl", sc)
+        else if qname == "i.algebra$2fbits$2e$3e$3e" then Some ("wrapping-shr", sc)
+        else None
+      None -> None
   CMethod _ _ _ _ 0 _ [CEInstance _ _ "i.data$2flist$2eSemigroup_List" [_] (CEArgumentsEnd _)] ->
     Some ("list<>", "List")
   other -> None
