@@ -891,7 +891,7 @@ check-global-allocator-rules ds defs st =
 -- refused with the diagnostic naming the rule.
 check-profile-rules: Bool -> List Decl -> List CoreData -> List CoreDefinition -> Store -> Store
 check-profile-rules target ds datas core st =
-  foldl (\checked broken -> add-error broken.span broken.message checked) st (profile-violations target ds datas core)
+  foldl (\checked (Violation at message) -> add-error at message checked) st (profile-violations target ds datas core)
 
 check-value-rules: Bool -> Nat -> List Decl -> List CoreData -> List CoreDefinition -> Store -> Store
 check-value-rules target word-bits ds datas core st =

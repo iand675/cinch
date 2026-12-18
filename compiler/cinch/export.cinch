@@ -623,7 +623,7 @@ checked-safety-rows checked =
   let typed = checked.elaboration
       target = (case typed.source-profile of Some profile -> profile.jpl; None -> False)
       found = safety-report target (elaboration-declarations typed) (elaboration-data typed) (elaboration-core typed)
-      rows = foldr (\row more -> JArr (JObj "attribute" (JStr row.attribute) (JObj "definition" (JStr row.definition) (JObj "result" (JStr row.result) JObjEnd))) more) JArrEnd found.rows
+      rows = foldr (\(Row definition attribute result) more -> JArr (JObj "attribute" (JStr attribute) (JObj "definition" (JStr definition) (JObj "result" (JStr result) JObjEnd))) more) JArrEnd found.rows
       summary = (case found.modules of
         [] -> JNull
         modules -> JObj "modules" (strings modules) (JObj "definitions" (JNum (nat-to-int found.definitions)) (JObj "assertions" (JNum (nat-to-int found.assertions)) JObjEnd)))
