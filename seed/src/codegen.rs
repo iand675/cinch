@@ -2388,6 +2388,23 @@ impl Registry {
     /// Physical facts about the units just emitted. This is deliberately
     /// separate from source exports: a private layout does not make its
     /// constructor available to an importing source module.
+    /// The small-sum result a unit's `#cc` body returns in registers, when
+    /// that body is one another object may call: an ordinary function
+    /// unit whose header is the sum's (no product or value-record result
+    /// takes precedence, as in [`build_unit`]'s header), on the C
+    /// convention, crossing entirely in words (so the body's parameters
+    /// are what the unit's published classes say).
+    fn published_sum_result(&self, name: &str) -> Option<&Csr> {
+        if self.cpr.contains_key(name)
+            || self.val_sigs.contains_key(name)
+            || self.tailcc.contains(name)
+            || self.narrow_sigs.get(name).is_some_and(|sig| !sig.is_word())
+        {
+            return None;
+        }
+        self.csr.get(name)
+    }
+
     fn object_abi(
         &self,
         p: &Program,
@@ -2525,6 +2542,32 @@ impl Registry {
                 if ne.len() == params.len() && ne.iter().any(|&b| b) {
                     row.push(("non_escape", J::Arr(ne.iter().map(|b| J::from(*b)).collect())));
                 }
+            }
+            // The unboxed result convention a separately compiled caller
+            // may use instead of the owned symbol when it takes the result
+            // apart at once: the body's symbol, which returns the small sum
+            // in registers ([`Csr`]) over the owned symbol's own parameters
+            // and ownership, and the two constructors with their tags and
+            // field classes. The owned symbol is that body plus the box, so
+            // a caller of the body never allocates the block. Only a body
+            // on the C convention is published: `tailcc` is not an ABI
+            // another compiler's object may assume.
+            if let Some(csr) = self.published_sum_result(name) {
+                let arm = |a: &Cpr| -> Result<J> {
+                    Ok(J::obj([
+                        ("constructor", a.ctor.as_str().into()),
+                        ("tag", (a.tag as u64).into()),
+                        ("fields", classes(&a.fields)?),
+                    ]))
+                };
+                row.push((
+                    "sum_result",
+                    J::obj([
+                        ("entry", tailcc_body(name).into()),
+                        ("words", (csr.words as u64).into()),
+                        ("arms", J::Arr(vec![arm(&csr.arms[0])?, arm(&csr.arms[1])?])),
+                    ]),
+                ));
             }
             if let Some(lss) = lss_summaries.get(name.as_str()) {
                 let lss_obj = J::Obj(
@@ -15162,6 +15205,54 @@ impl CoreEmitter<'_, '_> {
         self.emit_val_ptr_sa(e, (vl.size, vl.align.max(1)))
     }
 
+    /// The head and the argument words of a chained indirect application
+    /// `(f a1) a2 a3`, batched into one when the outer arguments are atomic
+    /// words (no side effects or allocations): `@__apply` and the apply
+    /// twins apply stages left-to-right if `f` saturates early, and invoke
+    /// a multi-argument closure directly in one call. An application that
+    /// does not batch is its own head and arguments.
+    ///
+    /// An outer argument may retain its binder first (`Dup x; x`, a
+    /// variable the caller uses again). Taking that reference before the
+    /// inner stage runs instead of after it is unobservable: the caller's
+    /// own reference keeps the word shared throughout the inner stage
+    /// either way, so no callee sees a different uniqueness. Without this
+    /// a dictionary method applied to all its arguments
+    /// (`slots-read ks slot == key`, `key` live afterwards) allocated a
+    /// partial application per call.
+    fn apply_spine<'c>(&self, f: &'c Core, args: &'c [Core]) -> (&'c Core, Vec<&'c Core>) {
+        fn retained_atom(a: &Core) -> &Core {
+            match a {
+                Core::Dup(x, _, body) => match retained_atom(body) {
+                    atom @ Core::Var(y) if y == x => atom,
+                    _ => a,
+                },
+                _ => a,
+            }
+        }
+        let mut head = f;
+        let mut arg_groups: Vec<&'c [Core]> = vec![args];
+        while let Core::App(inner_f, inner_args) = head {
+            let outer_atomic = arg_groups.last().is_some_and(|g| {
+                g.iter().all(|a| {
+                    let atom = retained_atom(a);
+                    matches!(atom, Core::Var(_) | Core::Int(_) | Core::Bool(_) | Core::Unit)
+                        && !self.rep_wide(atom)
+                        && self.expr_val_size_align(atom).is_none()
+                })
+            });
+            let inner_word_only = !inner_args.is_empty()
+                && inner_args.iter().all(|a| !self.rep_wide(a) && self.expr_val_size_align(a).is_none());
+            if outer_atomic && inner_word_only && self.known_unit(inner_f).is_none() {
+                arg_groups.push(inner_args);
+                head = inner_f;
+            } else {
+                break;
+            }
+        }
+        (head, arg_groups.into_iter().rev().flatten().collect())
+    }
+
     /// Call a closure indirectly through `@__apply`, marshaling any `Val`
     /// arguments inline into the stack argument frame (zero heap boxing) and,
     /// when `val_ret` is `Some((dst, (sz, al)))`, passing `dst` as a trailing
@@ -17310,36 +17401,11 @@ impl CoreEmitter<'_, '_> {
         if args.iter().any(|a| self.expr_val_size_align(a).is_some()) {
             return self.emit_indirect_apply(f, args, None);
         }
-        // Batch chained indirect applications `(f a1) a2 a3` when the outer
-        // arguments are pure atomic words (no side effects, allocations, or
-        // RC ops): `@__apply` applies stages left-to-right if `f` saturates
-        // early, and invokes multi-argument closures directly in one call.
-        let mut head = f;
-        let mut arg_groups: Vec<&[Core]> = vec![args];
-        while let Core::App(inner_f, inner_args) = head {
-            let outer_atomic = arg_groups.last().is_some_and(|g| {
-                g.iter().all(|a| {
-                    matches!(a, Core::Var(_) | Core::Int(_) | Core::Bool(_) | Core::Unit)
-                        && !self.rep_wide(a)
-                        && self.expr_val_size_align(a).is_none()
-                })
-            });
-            let inner_word_only = !inner_args.is_empty()
-                && inner_args.iter().all(|a| !self.rep_wide(a) && self.expr_val_size_align(a).is_none());
-            if outer_atomic && inner_word_only && self.known_unit(inner_f).is_none() {
-                arg_groups.push(inner_args);
-                head = inner_f;
-            } else {
-                break;
-            }
-        }
+        let (head, spine) = self.apply_spine(f, args);
         let fv = self.emit_expr(head)?;
-        let total_args: usize = arg_groups.iter().map(|g| g.len()).sum();
-        let mut vals = Vec::with_capacity(total_args);
-        for group in arg_groups.into_iter().rev() {
-            for a in group {
-                vals.push(self.emit_expr(a)?);
-            }
+        let mut vals = Vec::with_capacity(spine.len());
+        for a in spine {
+            vals.push(self.emit_expr(a)?);
         }
         Ok(apply_words(self.b, &fv, &vals))
     }
@@ -17970,9 +18036,16 @@ impl CoreEmitter<'_, '_> {
                         && args.len() <= TAIL_ARGS
                         && !matches!(&**f, Core::Ctor(..) | Core::Prim(_) | Core::Foreign(_)) =>
                     {
-                        let fv = self.emit_expr(f)?;
-                        let mut vals = Vec::with_capacity(args.len());
-                        for a in args {
+                        // The whole spine in one twin call where it fits
+                        // the twin's argument words; the outermost stage
+                        // alone otherwise.
+                        let (head, spine) = match self.apply_spine(f, args) {
+                            (head, spine) if spine.len() <= TAIL_ARGS => (head, spine),
+                            _ => (&**f, args.iter().collect()),
+                        };
+                        let fv = self.emit_expr(head)?;
+                        let mut vals = Vec::with_capacity(spine.len());
+                        for a in spine {
                             vals.push(self.emit_expr(a)?);
                         }
                         self.settle_tokens(dest.base());

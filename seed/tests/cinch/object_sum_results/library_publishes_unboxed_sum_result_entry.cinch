@@ -1,0 +1,14 @@
+-- expect: check
+import data/machine (wrapping-sub-u64)
+
+export checked-pred, larger
+
+-- A two-constructor result with one payload word: the object publishes an
+-- entry that returns the tag and the word instead of a boxed `Option`.
+checked-pred: U64 -> Option U64
+checked-pred x = if x == 0 then None else Some (wrapping-sub-u64 x 1)
+
+-- `y < x` leaves both operands live, so the saturated method call must not
+-- be split around the reference `x` takes for its later use.
+larger: forall a. (oa: Ord a) => a -> a -> a
+larger x y = if y < x then x else y

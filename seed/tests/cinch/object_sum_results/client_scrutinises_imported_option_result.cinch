@@ -1,0 +1,21 @@
+-- expect: run 42
+import data/machine (checked-rem-u64, checked-div-u64, wrapping-add-u64)
+
+-- Each iteration takes the imported `Option` apart at once: with an
+-- unboxed-result entry in the provider no `Some` block is built.
+#[diverges]
+sum-rems: U64 -> U64 -> U64 -> U64
+sum-rems i n acc = if i == n then acc else
+  case checked-rem-u64 i 7 of
+    Some r -> sum-rems (wrapping-add-u64 i 1) n (wrapping-add-u64 acc r)
+    None -> sum-rems (wrapping-add-u64 i 1) n acc
+
+quotient: U64 -> U64 -> U64
+quotient x y = case checked-div-u64 x y of
+  Some q -> q
+  None -> 40
+
+main: Unit -> Int
+main u = if sum-rems 0 14 0 == 42
+  then (if wrapping-add-u64 (quotient 42 0) (quotient 14 7) == 42 then 42 else 2)
+  else 1
