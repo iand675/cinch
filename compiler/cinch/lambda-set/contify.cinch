@@ -11,7 +11,7 @@ import cinch/type/syntax (UFun, UFunEff, UType, type-text)
 import cinch/type (mono, scheme-body, scheme-params, scheme-requirements)
 import cinch/ownership (term-uses-id)
 import cinch/partial-eval/domain (pe-arg-list, pe-arg-spine, pe-has-usage-arrow, pe-named, pe-rebuild-spine, pe-spine, pe-unit-ty)
-import cinch/partial-eval/env (PeEnv, PeTables, pe-build-tables, pe-insert-vals, pe-max-vals-id)
+import cinch/partial-eval/env (PeEnv, PeTables, pe-build-tables, pe-empty-env, pe-insert-vals, pe-max-vals-id)
 import cinch/partial-eval/online (pe-term, pe-wrap-lets)
 import cinch/partial-eval/spec (pe-in-string-set, pe-index-def-names, pe-is-word-type)
 import data/hash-map (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup)
@@ -355,7 +355,7 @@ lss-fac-get-or-make ctx opaque-set inst-method-set callee sigs consts fst =
                       let cls1 = case fdef.clauses of
                             [CoreClause csp cpats cbody] ->
                               let cvals = lss-fac-const-env cpats consts
-                                  folded = if list-length cvals > 0 then pe-term (fst2.fac-tables) (PeEnv (pe-insert-vals cvals hash-map-empty) hash-map-empty hash-map-empty (pe-max-vals-id cvals 0)) 512 cbody else cbody
+                                  folded = if list-length cvals > 0 then pe-term (fst2.fac-tables) (PeEnv { ..pe-empty-env, vals = pe-insert-vals cvals hash-map-empty, max-val-id = pe-max-vals-id cvals 0 }) 512 cbody else cbody
                               in [CoreClause csp cpats (lss-rw-uses-term lam-renames folded)]
                             other -> lss-rw-uses-clauses lam-renames (fdef.clauses) in
                       case lss-freshen-clauses nid1 cls1 of

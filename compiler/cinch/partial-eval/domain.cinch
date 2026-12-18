@@ -618,49 +618,80 @@ pe-parse-cinch-prim-scalar name =
                                             Some p -> Some p
                                             None -> try-pair "ge" "ge"
 
--- Decode `Prim.Machine.<op>-<scalar>` and `Prim.Machine.[wrapping-]<src>-to-<dst>`
--- into `(canonical-op, arg-scalar, res-scalar)`. Trapping (`raw-*`, `ov-*`,
--- `checked-*`) and floating-point ops are deliberately excluded.
+-- Decode `Prim.Machine.<op>-<scalar>`, `prim/machine.<op>-<scalar>`, and
+-- `[wrapping-]<src>-to-<dst>` into `(canonical-op, arg-scalar, res-scalar)`.
+-- Trapping (`raw-*`, `ov-*`, `checked-*`) and floating-point ops are excluded.
+pe-parse-machine-rest: String -> Option (String, String, String)
+pe-parse-machine-rest rest =
+  case string-split-on "-to-" rest of
+    [from-part, to-s] ->
+      let (is-wrap, clean-from) =
+            if string-starts-with "wrapping-" from-part then
+              case string-split-on "wrapping-" from-part of
+                ["", f] -> (True, f)
+                other -> (False, from-part)
+            else (False, from-part) in
+      (case (pe-scalar-bits-by-name clean-from, pe-scalar-bits-by-name to-s) of
+        (Some _, Some _) | is-wrap || clean-from == from-part ->
+          Some ("conv", pe-scalar-canon-name clean-from, pe-scalar-canon-name to-s)
+        other -> None)
+    other ->
+      (case pe-split-last-dash [] (string-split-on "-" rest) of
+        Some (op-name, ty-s) ->
+          (case pe-scalar-bits-by-name ty-s of
+            Some _ ->
+              let sc = pe-scalar-canon-name ty-s in
+              if op-name == "wrapping-add" || op-name == "wrapping-sub" || op-name == "wrapping-mul"
+                || op-name == "wrapping-neg" || op-name == "bit-and" || op-name == "bit-or"
+                || op-name == "bit-xor" || op-name == "bit-not" || op-name == "wrapping-shl"
+                || op-name == "wrapping-shr" || op-name == "rotate-left" || op-name == "rotate-right"
+                || op-name == "count-ones" || op-name == "leading-zeros"
+                || op-name == "trailing-zeros" || op-name == "eq" || op-name == "ne"
+                || op-name == "lt" || op-name == "le" || op-name == "gt" || op-name == "ge" then
+                Some (op-name, sc, sc)
+              else None
+            None -> None)
+        None -> None)
+
 pe-parse-machine-global: String -> Option (String, String, String)
 pe-parse-machine-global raw-name =
   let dec = pe-raw-global-name raw-name in
   if string-starts-with "cinch.prim." dec then pe-parse-cinch-prim-scalar dec
-  else case string-split-on "." dec of
-    ["Prim", "Machine", rest] ->
-      (case string-split-on "-to-" rest of
-        [from-part, to-s] ->
-          let (is-wrap, clean-from) =
-                if string-starts-with "wrapping-" from-part then
-                  case string-split-on "wrapping-" from-part of
-                    ["", f] -> (True, f)
-                    other -> (False, from-part)
-                else (False, from-part) in
-          (case (pe-scalar-bits-by-name clean-from, pe-scalar-bits-by-name to-s) of
-            (Some _, Some _) | is-wrap || clean-from == from-part ->
-              Some ("conv", pe-scalar-canon-name clean-from, pe-scalar-canon-name to-s)
-            other -> None)
-        other ->
-          (case pe-split-last-dash [] (string-split-on "-" rest) of
-            Some (op-name, ty-s) ->
-              (case pe-scalar-bits-by-name ty-s of
-                Some _ ->
-                  let sc = pe-scalar-canon-name ty-s in
-                  if op-name == "wrapping-add" || op-name == "wrapping-sub" || op-name == "wrapping-mul"
-                    || op-name == "wrapping-neg" || op-name == "bit-and" || op-name == "bit-or"
-                    || op-name == "bit-xor" || op-name == "bit-not" || op-name == "wrapping-shl"
-                    || op-name == "wrapping-shr" || op-name == "rotate-left" || op-name == "rotate-right"
-                    || op-name == "count-ones" || op-name == "leading-zeros"
-                    || op-name == "trailing-zeros" || op-name == "eq" || op-name == "ne"
-                    || op-name == "lt" || op-name == "le" || op-name == "gt" || op-name == "ge" then
-                    Some (op-name, sc, sc)
-                  else None
-                None -> None)
-            None -> None))
-    other -> None
+  else if string-starts-with "prim/machine." dec then pe-parse-machine-rest (string-drop 13 dec)
+  else if string-starts-with "Prim.Machine." dec then pe-parse-machine-rest (string-drop 13 dec)
+  else None
+
+pe-parse-machine-divrem-rest: String -> Option (String, String, String)
+pe-parse-machine-divrem-rest rest =
+  case pe-split-last-dash [] (string-split-on "-" rest) of
+    Some (op-name, ty-s) ->
+      (case pe-scalar-bits-by-name ty-s of
+        Some (_, signed) ->
+          let sc = pe-scalar-canon-name ty-s in
+          if not signed && (op-name == "raw-div" || op-name == "raw-rem") then
+            Some (op-name, sc, sc)
+          else if signed && (op-name == "raw-sdiv" || op-name == "raw-srem") then
+            Some (op-name, sc, sc)
+          else None
+        None -> None)
+    None -> None
+
+pe-parse-data-machine-divrem-rest: String -> Option (String, String, String)
+pe-parse-data-machine-divrem-rest rest =
+  case pe-split-last-dash [] (string-split-on "-" rest) of
+    Some (op-name, ty-s) ->
+      (case pe-scalar-bits-by-name ty-s of
+        Some (_, False) ->
+          let sc = pe-scalar-canon-name ty-s in
+          if op-name == "div" then Some ("raw-div", sc, sc)
+          else if op-name == "rem" then Some ("raw-rem", sc, sc)
+          else None
+        other -> None)
+    None -> None
 
 -- Decode `Prim.Machine.raw-{div,rem,sdiv,srem}-<scalar>`, `Data.Machine.{div,rem}-u*`,
--- and `cinch.prim.{div,rem}U*` for domain analysis and safety-guarded folding only
--- (never treated as unconditionally speculatable).
+-- their lowercase module-path forms, and `cinch.prim.{div,rem}U*` for domain analysis
+-- and safety-guarded folding only (never treated as unconditionally speculatable).
 pe-parse-machine-divrem-global: String -> Option (String, String, String)
 pe-parse-machine-divrem-global raw-name =
   let dec = pe-raw-global-name raw-name in
@@ -674,32 +705,11 @@ pe-parse-machine-divrem-global raw-name =
     case pe-scalar-bits-by-name suf of
       Some (_, False) -> let sc = pe-scalar-canon-name suf in Some ("raw-rem", sc, sc)
       other -> None
-  else case string-split-on "." dec of
-    ["Prim", "Machine", rest] ->
-      (case pe-split-last-dash [] (string-split-on "-" rest) of
-        Some (op-name, ty-s) ->
-          (case pe-scalar-bits-by-name ty-s of
-            Some (_, signed) ->
-              let sc = pe-scalar-canon-name ty-s in
-              if not signed && (op-name == "raw-div" || op-name == "raw-rem") then
-                Some (op-name, sc, sc)
-              else if signed && (op-name == "raw-sdiv" || op-name == "raw-srem") then
-                Some (op-name, sc, sc)
-              else None
-            None -> None)
-        None -> None)
-    ["Data", "Machine", rest] ->
-      (case pe-split-last-dash [] (string-split-on "-" rest) of
-        Some (op-name, ty-s) ->
-          (case pe-scalar-bits-by-name ty-s of
-            Some (_, False) ->
-              let sc = pe-scalar-canon-name ty-s in
-              if op-name == "div" then Some ("raw-div", sc, sc)
-              else if op-name == "rem" then Some ("raw-rem", sc, sc)
-              else None
-            other -> None)
-        None -> None)
-    other -> None
+  else if string-starts-with "prim/machine." dec then pe-parse-machine-divrem-rest (string-drop 13 dec)
+  else if string-starts-with "Prim.Machine." dec then pe-parse-machine-divrem-rest (string-drop 13 dec)
+  else if string-starts-with "data/machine." dec then pe-parse-data-machine-divrem-rest (string-drop 13 dec)
+  else if string-starts-with "Data.Machine." dec then pe-parse-data-machine-divrem-rest (string-drop 13 dec)
+  else None
 
 #[diverges]
 pe-strip-erased-tail: CoreTerm -> CoreTerm

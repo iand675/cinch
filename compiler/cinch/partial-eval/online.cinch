@@ -33,6 +33,7 @@ import cinch/partial-eval/env (pe-dom-refine-bitmask, pe-dom-refine-cmp, pe-dom-
 import cinch/partial-eval/env (pe-fold-divrem-machine-op, pe-fold-prim, pe-gvn-atom, pe-gvn-key, pe-insert-doms, pe-insert-vals)
 import cinch/partial-eval/env (pe-invert-cmp-op, pe-is-cinch-prim-unsigned, pe-is-from-list-list, pe-is-wild-marker, pe-max-vals-id)
 import cinch/partial-eval/env (pe-mk-cinch-prim2, pe-shift-term, pe-term-is-keepalive, pe-unwrap-not, pe-wild-marker)
+import cinch/partial-eval/aegraph (pe-aegraph-simplify, pe-is-aegraph-expr)
 
 export pe-pat-fields-list, pe-term, pe-wrap-lets
 
@@ -866,8 +867,8 @@ pe-term tables env fuel term =
               let (yes-facts, no-facts) = pe-branch-facts (env.vals) c in
               let (yes-gvn, no-gvn) = pe-branch-gvn-extend sp (env.vals) c (env.gvn) in
               let (yes-doms, no-doms) = pe-branch-domains (env.vals) (env.domains) c in
-              let yes-env = PeEnv (pe-insert-vals yes-facts (env.vals)) yes-gvn (pe-insert-doms yes-doms (env.domains)) (pe-max-vals-id yes-facts (env.max-val-id))
-                  no-env = PeEnv (pe-insert-vals no-facts (env.vals)) no-gvn (pe-insert-doms no-doms (env.domains)) (pe-max-vals-id no-facts (env.max-val-id))
+              let yes-env = PeEnv (pe-insert-vals yes-facts (env.vals)) yes-gvn (pe-insert-doms yes-doms (env.domains)) (env.exprs) (pe-max-vals-id yes-facts (env.max-val-id))
+                  no-env = PeEnv (pe-insert-vals no-facts (env.vals)) no-gvn (pe-insert-doms no-doms (env.domains)) (env.exprs) (pe-max-vals-id no-facts (env.max-val-id))
                   y2 = pe-term tables yes-env (fuel - 1) yes
                   n2 = pe-term tables no-env (fuel - 1) no
               in if pe-same-local-or-lit y2 n2 && pe-discardable-with (tables.ctors) (tables.arities) c then y2
@@ -914,7 +915,10 @@ pe-term tables env fuel term =
               Some d | not (pe-dom-is-top d) -> hash-map-insert id d (env.domains)
               other -> env.domains)
             else env.domains) in
-      let env2 = PeEnv vals2 gvn2 doms2 max-id2
+      let exprs2 = (if is-mono && not (pe-has-usage-arrow rty) && pe-is-aegraph-expr (tables.ctors) r then
+            hash-map-insert id r (env.exprs)
+            else env.exprs) in
+      let env2 = PeEnv vals2 gvn2 doms2 exprs2 max-id2
           b = pe-term tables env2 (fuel - 1) body
       in if is-mono && pe-leaf-avoids-id id b && pe-discardable-with (tables.ctors) (tables.arities) r then b
       else CLet sp ty id name sc r b
@@ -944,9 +948,10 @@ pe-term tables env fuel term =
               Some folded -> folded
               None -> CPrimitive sp ty op a
             None -> CPrimitive sp ty op a in
-      let dom-folded = case pe-simplify-domain (tables.ctors) (env.vals) (env.domains) sp ty rebuilt of
+      let (_, ae-folded) = pe-ae-loop tables env sp ty rebuilt in
+      let dom-folded = case pe-simplify-domain (tables.ctors) (env.vals) (env.domains) sp ty ae-folded of
             Some dhit -> dhit
-            None -> rebuilt in
+            None -> ae-folded in
       (case pe-gvn-lookup (env.gvn) (env.vals) True ty dom-folded of
         Some hit -> hit
         None -> dom-folded)
@@ -988,6 +993,24 @@ pe-term tables env fuel term =
     CHandler sp ty ret ops -> CHandler sp ty (pe-term tables env (fuel - 1) ret) (pe-handler-ops tables env (fuel - 1) ops)
     CHandle sp ty lbl res body h -> CHandle sp ty lbl res (pe-term tables env (fuel - 1) body) (pe-term tables env (fuel - 1) h)
     other -> term
+
+#[diverges]
+pe-ae-loop-step: PeTables -> PeEnv -> Span -> UType -> Nat -> Bool -> CoreTerm -> (Bool, CoreTerm)
+pe-ae-loop-step tables env sp ty steps changed term =
+  if steps == 0 then (changed, term)
+  else
+    let eval-dom = (\t -> pe-eval-domain (env.vals) (env.domains) 8 t) in
+    case pe-aegraph-simplify (tables.ctors) (env.vals) (env.exprs) eval-dom sp ty term of
+      Some next ->
+        let next1 = case pe-spine next [] of
+              (CUse _ _ gname role [], args) | pe-is-callable-pure-role role gname ->
+                (case pe-fold-prim (tables.ctors) sp ty gname args of Some f -> f; None -> next)
+              other -> next in
+        pe-ae-loop-step tables env sp ty (steps - 1) True next1
+      None -> (changed, term)
+
+pe-ae-loop: PeTables -> PeEnv -> Span -> UType -> CoreTerm -> (Bool, CoreTerm)
+pe-ae-loop tables env sp ty term = pe-ae-loop-step tables env sp ty 3 False term
 
 pe-env-max-id: PeEnv -> Nat
 pe-env-max-id env = env.max-val-id
@@ -1129,18 +1152,23 @@ pe-app tables env fuel sp ty row-opt f x =
               [xs] -> xs
               other2 -> rebuilt)
           else
-          -- 2. Constant fold pure primitive/builtin calls.
+          -- 2. Constant fold pure primitive/builtin calls, aegraph rewrites, and KnownBits pruning.
           (case pe-fold-prim (tables.ctors) sp ty uname args of
             Some folded -> folded
             None ->
+              let (ae-changed, ae-folded) = case row-opt of
+                    None -> pe-ae-loop tables env sp ty rebuilt
+                    Some _ -> (False, rebuilt) in
               -- 2d. Domain-based simplification (`KnownBits` + `IntInterval`).
-              case (row-opt, pe-simplify-domain (tables.ctors) (env.vals) (env.domains) sp ty rebuilt) of
+              case (row-opt, pe-simplify-domain (tables.ctors) (env.vals) (env.domains) sp ty ae-folded) of
                 (None, Some dhit) -> dhit
                 other1 ->
                   -- 3. Scoped aegraph GVN hit for pure scalar/predicate calls.
-                  case (row-opt, pe-gvn-lookup (env.gvn) (env.vals) True ty rebuilt) of
+                  case (row-opt, pe-gvn-lookup (env.gvn) (env.vals) True ty ae-folded) of
                     (None, Some hit) -> hit
                     other2 ->
+                      if ae-changed then ae-folded
+                      else
                       -- 4. Unfold saturated point-free partial-application wrappers.
                       case (urole, uactuals, hash-map-lookup uname (tables.wrappers)) of
                         ("value", [], Some (PeWrapper callee tactuals saved tarity)) | list-length saved + list-length args >= tarity ->
@@ -1190,12 +1218,15 @@ pe-app tables env fuel sp ty row-opt f x =
               (case pe-fold-prim (tables.ctors) sp ty op args of
                 Some folded -> folded
                 None ->
-                  case (row-opt, pe-simplify-domain (tables.ctors) (env.vals) (env.domains) sp ty rebuilt) of
+                  let (_, ae-folded) = case row-opt of
+                        None -> pe-ae-loop tables env sp ty rebuilt
+                        Some _ -> (False, rebuilt) in
+                  case (row-opt, pe-simplify-domain (tables.ctors) (env.vals) (env.domains) sp ty ae-folded) of
                     (None, Some dhit) -> dhit
                     other1 ->
-                      case (row-opt, pe-gvn-lookup (env.gvn) (env.vals) True ty rebuilt) of
+                      case (row-opt, pe-gvn-lookup (env.gvn) (env.vals) True ty ae-folded) of
                         (None, Some hit) -> hit
-                        other2 -> rebuilt)
+                        other2 -> ae-folded)
             None -> rebuilt)
 
 pe-wrapper-target-ty: List CoreTerm -> UType -> UType
@@ -1213,7 +1244,7 @@ pe-alts tables env fuel scrut-id alts = case alts of
   CAlternative sp pat body rest ->
     let arm-env = case scrut-id of
           Some sid -> case pe-arm-pat-value pat of
-            Some pval -> PeEnv (hash-map-insert sid pval (env.vals)) (env.gvn) (env.domains) (pe-max-nat (env.max-val-id) (pe-max-nat (sid + 1) (pe-term-max-id pval)))
+            Some pval -> PeEnv (hash-map-insert sid pval (env.vals)) (env.gvn) (env.domains) (env.exprs) (pe-max-nat (env.max-val-id) (pe-max-nat (sid + 1) (pe-term-max-id pval)))
             None -> env
           None -> env in
     CAlternative sp pat (pe-term tables arm-env fuel body) (pe-alts tables env fuel scrut-id rest)

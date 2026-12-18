@@ -512,6 +512,11 @@ struct Scope {
     /// Dominator-scoped abstract integer domains (`KnownBits` + signed/unsigned
     /// intervals) for fixed-width machine scalar locals (`Class::Raw`).
     domains: HashMap<LocalId, IntDomain>,
+    /// Scoped acyclic e-graph (aegraph) pure scalar/boolean primitive definitions
+    /// (`LocalId -> simplified Core::App`) in the current dominator scope,
+    /// enabling cross-`let` algebraic/bitwise rematerialization
+    /// (Chris Fallin, `cfallin.org/blog/2023/01/31/cranelift-egraph/`).
+    pure_exprs: HashMap<LocalId, Core>,
     /// The lambda units whose contified copy the pass is inside. A copy can
     /// expose the recursion it came from (an unfolded recursive callee that
     /// builds the same closure again), so the same lambda is not contified
@@ -554,6 +559,15 @@ impl Scope {
     /// The abstract integer domain of a local, through aliases.
     fn domain_of(&self, l: LocalId) -> Option<IntDomain> {
         self.domains.get(&self.root_of(l)).copied()
+    }
+
+    /// Resolve a `Core::Var` through aliases and `pure_exprs` (1 hop) for
+    /// aegraph cross-`let` algebraic/bitwise rematerialization.
+    fn resolve_pure_expr<'a>(&'a self, e: &'a Core) -> &'a Core {
+        match e {
+            Core::Var(l) => self.pure_exprs.get(&self.root_of(*l)).unwrap_or(e),
+            _ => e,
+        }
     }
 }
 
@@ -1665,7 +1679,7 @@ fn extract_single_branch_domains(
             (e, Core::Int(c)) | (Core::Int(c), e) => (e, *c as u64),
             _ => return,
         };
-        if let Some((Core::Var(v), mask_i64)) = split_bit_const(bit_expr, tables, ty, BitOp::And) {
+        if let Some((Core::Var(v), mask_i64)) = split_bit_const(bit_expr, scope, tables, ty, BitOp::And) {
             let root = scope.root_of(*v);
             if is_raw(root) {
                 let (bits, _) = fixed_scalar_bits(ty).unwrap();
@@ -1920,34 +1934,84 @@ fn simplify_domain(e: &mut Core, scope: &Scope, tables: &Tables) -> bool {
                 (x, Core::Int(m)) | (Core::Int(m), x) => (x, *m),
                 _ => return false,
             };
-            let Some(dx) = eval_domain(x, scope, tables) else { return false };
-            let dx = dx.for_scalar_clamp(ty);
             let m_bits = (mask_i64 as u64) & wmask;
-            // All masked-off bits are already known 0 in `x` -> `x`.
-            if (dx.bits.zeros & wmask & !m_bits) == (wmask & !m_bits) {
-                *e = x.clone();
-                return true;
+            if let Some(dx) = eval_domain(x, scope, tables) {
+                let dx = dx.for_scalar_clamp(ty);
+                // All masked-off bits are already known 0 in `x` -> `x`.
+                if (dx.bits.zeros & wmask & !m_bits) == (wmask & !m_bits) {
+                    *e = x.clone();
+                    return true;
+                }
+                // All kept bits are already known constants -> constant.
+                if ((dx.bits.zeros | dx.bits.ones) & m_bits) == m_bits && droppable(x, tables) {
+                    let res = trunc_fixed((dx.bits.ones & m_bits) as i128, bits, signed);
+                    *e = Core::Int(res);
+                    return true;
+                }
             }
-            // All kept bits are already known constants -> constant.
-            if ((dx.bits.zeros | dx.bits.ones) & m_bits) == m_bits && droppable(x, tables) {
-                let res = trunc_fixed((dx.bits.ones & m_bits) as i128, bits, signed);
-                *e = Core::Int(res);
-                return true;
+            // KnownBits-guided mask pruning (Harold Aptroot, `bitmath.blogspot.com`):
+            // `(a | b) & m -> a & m` and `(a ^ b) & m -> a & m` when every bit
+            // selected by `m` is already known zero in `b`.
+            if let Some((PrimOp::Bit { ty: ity, op: BitOp::Or | BitOp::Xor }, iargs)) =
+                unwrap_pure_prim_app(x, scope, tables)
+            {
+                if ity == ty && iargs.len() == 2 {
+                    let try_prune = |keep: &Core, drop_op: &Core| -> Option<Core> {
+                        let d = eval_domain(drop_op, scope, tables)?.for_scalar_clamp(ty);
+                        if (d.bits.zeros & m_bits) == m_bits && droppable(drop_op, tables) {
+                            Some(Core::App(head.clone(), vec![keep.clone(), Core::Int(mask_i64)]))
+                        } else {
+                            None
+                        }
+                    };
+                    if let Some(repl) = try_prune(&iargs[0], &iargs[1]).or_else(|| try_prune(&iargs[1], &iargs[0])) {
+                        *e = repl;
+                        return true;
+                    }
+                }
             }
             false
         }
         PrimOp::Bit { ty, op: BitOp::Or } if fixed_scalar_bits(ty).is_some() && args.len() == 2 => {
-            let (bits, _) = fixed_scalar_bits(ty).unwrap();
+            let (bits, signed) = fixed_scalar_bits(ty).unwrap();
             let wmask = if bits >= 64 { u64::MAX } else { (1u64 << bits) - 1 };
-            let (x, mask_i64) = match (&args[0], &args[1]) {
-                (x, Core::Int(m)) | (Core::Int(m), x) => (x, *m),
-                _ => return false,
+            match (&args[0], &args[1]) {
+                (x, Core::Int(m)) | (Core::Int(m), x) => {
+                    let m_bits = (*m as u64) & wmask;
+                    if let Some(dx) = eval_domain(x, scope, tables) {
+                        let dx = dx.for_scalar_clamp(ty);
+                        if (dx.bits.ones & m_bits) == m_bits {
+                            *e = x.clone();
+                            return true;
+                        }
+                    }
+                    return false;
+                }
+                _ => {}
+            }
+            // KnownBits-guided OR mask pruning: if `(x & m1) | b` has bits in `m1`
+            // already forced to 1 in `b`, drop or shrink `m1`.
+            let try_or_mask = |masked: &Core, other: &Core| -> Option<Core> {
+                let (x, m1) = split_bit_const(masked, scope, tables, ty, BitOp::And)?;
+                let m1_bits = (m1 as u64) & wmask;
+                let db = eval_domain(other, scope, tables)?.for_scalar_clamp(ty);
+                let covered = m1_bits & db.bits.ones;
+                if covered == 0 || !droppable(x, tables) {
+                    return None;
+                }
+                if covered == m1_bits {
+                    Some(other.clone())
+                } else {
+                    let new_m1 = trunc_fixed((m1_bits & !covered) as i128, bits, signed);
+                    let narrowed = Core::App(
+                        Box::new(Core::Prim(PrimOp::Bit { ty, op: BitOp::And })),
+                        vec![x.clone(), Core::Int(new_m1)],
+                    );
+                    Some(Core::App(head.clone(), vec![narrowed, other.clone()]))
+                }
             };
-            let Some(dx) = eval_domain(x, scope, tables) else { return false };
-            let dx = dx.for_scalar_clamp(ty);
-            let m_bits = (mask_i64 as u64) & wmask;
-            if (dx.bits.ones & m_bits) == m_bits {
-                *e = x.clone();
+            if let Some(repl) = try_or_mask(&args[0], &args[1]).or_else(|| try_or_mask(&args[1], &args[0])) {
+                *e = repl;
                 return true;
             }
             false
@@ -3135,7 +3199,27 @@ fn pass(
                 None
             };
             let prev_dom = dom.map(|d| scope.domains.insert(*l, d));
+            let pure_expr = if !is_const
+                && !gvn_replaced
+                && matches!(let_class, Class::Raw)
+                && is_pure_aegraph_app(value, tables)
+            {
+                Some((**value).clone())
+            } else {
+                None
+            };
+            let prev_pure = pure_expr.map(|expr| scope.pure_exprs.insert(*l, expr));
             pass(body, scope, tables, classes, occ, opts, fresh, t);
+            if let Some(old) = prev_pure {
+                match old {
+                    Some(v) => {
+                        scope.pure_exprs.insert(*l, v);
+                    }
+                    None => {
+                        scope.pure_exprs.remove(&*l);
+                    }
+                }
+            }
             if let Some(old) = prev_dom {
                 match old {
                     Some(v) => {
@@ -3355,7 +3439,7 @@ fn pass(
             Some(Rule::KnownClosureCall)
         } else if opts.saturate_partial && saturate_partial(e, occ, tables, fresh) {
             Some(Rule::SaturatePartial)
-        } else if simplify_prim(e, tables) {
+        } else if simplify_prim(e, scope, tables) {
             Some(Rule::PrimFold)
         } else if simplify_domain(e, scope, tables) {
             Some(Rule::PrimFold)
@@ -3400,7 +3484,9 @@ fn pass(
         if !opts.occurrence {
             return;
         }
-        if count.uses == 0 && droppable(value, tables) {
+        if (count.uses == 0 || (count.uses <= 2 && !expr_mentions_any(body, &[*l])))
+            && droppable(value, tables)
+        {
             let body = (**body).clone();
             *e = body;
             t.fire(Rule::DeadBinder);
@@ -3579,16 +3665,57 @@ fn resolve_prim_op(head: &Core, tables: &Tables) -> Option<PrimOp> {
     }
 }
 
-/// Decompose a bitwise `And`/`Or` application where one operand is a
-/// `Core::Int(c)` literal, returning `(other_expr, c)`.
+/// Whether `e` is a pure total scalar/boolean primitive application whose
+/// arguments are cheap values suitable for aegraph `pure_exprs` tracking and
+/// safe rematerialization across `let`-bindings.
+fn is_pure_aegraph_app(e: &Core, tables: &Tables) -> bool {
+    let Core::App(head, args) = e else { return false };
+    let Some(op) = resolve_prim_op(head, tables) else { return false };
+    let pure_scalar = matches!(
+        op,
+        PrimOp::NotBool
+            | PrimOp::AndBool
+            | PrimOp::OrBool
+            | PrimOp::EqBool
+            | PrimOp::NeBool
+            | PrimOp::Arith { mode: ArithMode::Wrapping, .. }
+            | PrimOp::Neg { mode: ArithMode::Wrapping, .. }
+            | PrimOp::Bit { .. }
+            | PrimOp::BitNot { .. }
+            | PrimOp::Rotate { .. }
+            | PrimOp::Shift { checked: false, .. }
+    );
+    pure_scalar
+        && args
+            .iter()
+            .all(|a| matches!(a, Core::Var(_) | Core::Int(_) | Core::Bool(_) | Core::Unit))
+}
+
+/// Inspect a pure primitive application directly or through one level of
+/// `Scope::pure_exprs` (ANF `let`-bound intermediate).
+fn unwrap_pure_prim_app<'a>(
+    e: &'a Core,
+    scope: &'a Scope,
+    tables: &Tables,
+) -> Option<(PrimOp, &'a [Core])> {
+    let resolved = scope.resolve_pure_expr(e);
+    let Core::App(head, args) = resolved else { return None };
+    let op = resolve_prim_op(head, tables)?;
+    Some((op, args.as_slice()))
+}
+
+/// Decompose a bitwise `And`/`Or`/`Xor` application (including through `let`s)
+/// where one operand is a `Core::Int(c)` literal, returning `(other_expr, c)`.
 fn split_bit_const<'a>(
     e: &'a Core,
+    scope: &'a Scope,
     tables: &Tables,
     expected_ty: Scalar,
     expected_op: BitOp,
 ) -> Option<(&'a Core, i64)> {
-    let Core::App(head, args) = e else { return None };
-    let Some(PrimOp::Bit { ty, op }) = resolve_prim_op(head, tables) else { return None };
+    let (PrimOp::Bit { ty, op }, args) = unwrap_pure_prim_app(e, scope, tables)? else {
+        return None;
+    };
     if ty != expected_ty || op != expected_op || args.len() != 2 {
         return None;
     }
@@ -3599,30 +3726,97 @@ fn split_bit_const<'a>(
     }
 }
 
-/// Decompose a wrapping `Add`/`Sub` application where one operand is a
-/// `Core::Int(c)` literal, returning `(other_expr, signed_delta)` such that
-/// the expression equals `other_expr + signed_delta` (mod 2^bits).
+/// Decompose a wrapping `Add`/`Sub` application (including through `let`s)
+/// where one operand is a `Core::Int(c)` literal, returning `(other_expr, signed_delta)`.
 fn split_wrapping_add_const<'a>(
     e: &'a Core,
+    scope: &'a Scope,
     tables: &Tables,
     expected_ty: Scalar,
     bits: u32,
     signed: bool,
 ) -> Option<(&'a Core, i128)> {
-    let Core::App(head, args) = e else { return None };
-    let Some(PrimOp::Arith { ty, op, mode: ArithMode::Wrapping }) = resolve_prim_op(head, tables) else {
+    let (PrimOp::Arith { ty, op, mode: ArithMode::Wrapping }, args) =
+        unwrap_pure_prim_app(e, scope, tables)?
+    else {
         return None;
     };
     if ty != expected_ty || args.len() != 2 {
         return None;
     }
-    match (op, args.as_slice()) {
+    match (op, args) {
         (ArithOp::Add, [x, Core::Int(c)]) | (ArithOp::Add, [Core::Int(c), x]) => {
             Some((x, fixed_val(*c, bits, signed)))
         }
         (ArithOp::Sub, [x, Core::Int(c)]) => {
             Some((x, fixed_val(*c, bits, signed).wrapping_neg()))
         }
+        _ => None,
+    }
+}
+
+/// Decompose a wrapping `Mul` application (including through `let`s) where
+/// one operand is a `Core::Int(c)` literal, returning `(other_expr, val)`.
+fn split_wrapping_mul_const<'a>(
+    e: &'a Core,
+    scope: &'a Scope,
+    tables: &Tables,
+    expected_ty: Scalar,
+    bits: u32,
+    signed: bool,
+) -> Option<(&'a Core, i128)> {
+    let (PrimOp::Arith { ty, op: ArithOp::Mul, mode: ArithMode::Wrapping }, args) =
+        unwrap_pure_prim_app(e, scope, tables)?
+    else {
+        return None;
+    };
+    if ty != expected_ty || args.len() != 2 {
+        return None;
+    }
+    match args {
+        [x, Core::Int(c)] | [Core::Int(c), x] => Some((x, fixed_val(*c, bits, signed))),
+        _ => None,
+    }
+}
+
+/// Decompose an unchecked shift `(x << c)` or `(x >> c)` (including through `let`s).
+fn split_shift_const<'a>(
+    e: &'a Core,
+    scope: &'a Scope,
+    tables: &Tables,
+    expected_ty: Scalar,
+    expected_op: ShiftOp,
+) -> Option<(&'a Core, i64)> {
+    let (PrimOp::Shift { ty, op, checked: false }, args) =
+        unwrap_pure_prim_app(e, scope, tables)?
+    else {
+        return None;
+    };
+    if ty != expected_ty || op != expected_op || args.len() != 2 {
+        return None;
+    }
+    match args {
+        [x, Core::Int(c)] => Some((x, *c)),
+        _ => None,
+    }
+}
+
+/// Decompose a `Rotate` application `(rotate(x, c))` (including through `let`s).
+fn split_rotate_const<'a>(
+    e: &'a Core,
+    scope: &'a Scope,
+    tables: &Tables,
+    expected_ty: Scalar,
+    expected_right: bool,
+) -> Option<(&'a Core, i64)> {
+    let (PrimOp::Rotate { ty, right }, args) = unwrap_pure_prim_app(e, scope, tables)? else {
+        return None;
+    };
+    if ty != expected_ty || right != expected_right || args.len() != 2 {
+        return None;
+    }
+    match args {
+        [x, Core::Int(c)] => Some((x, *c)),
         _ => None,
     }
 }
@@ -3659,7 +3853,7 @@ fn pat_unused_in_body(pat: &CPat, body: &Core) -> bool {
     }
 }
 
-fn simplify_prim(e: &mut Core, tables: &Tables) -> bool {
+fn simplify_prim(e: &mut Core, scope: &Scope, tables: &Tables) -> bool {
     if let Core::Case { scrut, alts } = &*e {
         if !alts.is_empty()
             && droppable(scrut, tables)
@@ -3719,11 +3913,11 @@ fn simplify_prim(e: &mut Core, tables: &Tables) -> bool {
     let replacement: Option<Core> = match (op, args.as_slice()) {
         // --- Boolean constant folding & identities ---
         (PrimOp::NotBool, [Core::Bool(b)]) => Some(Core::Bool(!*b)),
-        (PrimOp::NotBool, [Core::App(inner_h, inner_a)]) => match (resolve_prim_op(inner_h, tables), inner_a.as_slice()) {
-            (Some(PrimOp::NotBool), [x]) => Some(x.clone()),
-            (Some(PrimOp::EqBool), [a, b]) => Some(Core::App(Box::new(Core::Prim(PrimOp::NeBool)), vec![a.clone(), b.clone()])),
-            (Some(PrimOp::NeBool), [a, b]) => Some(Core::App(Box::new(Core::Prim(PrimOp::EqBool)), vec![a.clone(), b.clone()])),
-            (Some(PrimOp::Cmp { ty, op: cop }), [a, b]) if is_word_int_scalar(ty) => Some(Core::App(
+        (PrimOp::NotBool, [x]) => match unwrap_pure_prim_app(x, scope, tables) {
+            Some((PrimOp::NotBool, [inner])) => Some(inner.clone()),
+            Some((PrimOp::EqBool, [a, b])) => Some(Core::App(Box::new(Core::Prim(PrimOp::NeBool)), vec![a.clone(), b.clone()])),
+            Some((PrimOp::NeBool, [a, b])) => Some(Core::App(Box::new(Core::Prim(PrimOp::EqBool)), vec![a.clone(), b.clone()])),
+            Some((PrimOp::Cmp { ty, op: cop }, [a, b])) if is_word_int_scalar(ty) => Some(Core::App(
                 Box::new(Core::Prim(PrimOp::Cmp { ty, op: invert_cmp(cop) })),
                 vec![a.clone(), b.clone()],
             )),
@@ -3817,6 +4011,47 @@ fn simplify_prim(e: &mut Core, tables: &Tables) -> bool {
             PrimOp::Arith { ty, op: ArithOp::Mul, mode: ArithMode::Wrapping },
             [Core::Int(0), x],
         ) if is_word_int_scalar(ty) && speculatable(x, tables) => Some(Core::Int(0)),
+        (
+            PrimOp::Arith { ty, op: ArithOp::Mul, mode: ArithMode::Wrapping },
+            [x, Core::Int(c)],
+        )
+        | (
+            PrimOp::Arith { ty, op: ArithOp::Mul, mode: ArithMode::Wrapping },
+            [Core::Int(c), x],
+        ) if fixed_scalar_bits(ty).is_some_and(|(bits, signed)| {
+            let wmask = if bits >= 64 { u64::MAX } else { (1u64 << bits) - 1 };
+            let cu = (fixed_val(*c, bits, signed) as u64) & wmask;
+            bits <= 64 && cu > 1 && cu.is_power_of_two()
+        }) => {
+            let (bits, signed) = fixed_scalar_bits(ty).unwrap();
+            let wmask = if bits >= 64 { u64::MAX } else { (1u64 << bits) - 1 };
+            let cu = (fixed_val(*c, bits, signed) as u64) & wmask;
+            let shift = cu.trailing_zeros() as i64;
+            Some(Core::App(
+                Box::new(Core::Prim(PrimOp::Shift { ty, op: ShiftOp::Shl, checked: false })),
+                vec![x.clone(), Core::Int(shift)],
+            ))
+        }
+        (
+            PrimOp::Arith { ty, op: ArithOp::Mul, mode: ArithMode::Wrapping },
+            [inner, Core::Int(c2)],
+        )
+        | (
+            PrimOp::Arith { ty, op: ArithOp::Mul, mode: ArithMode::Wrapping },
+            [Core::Int(c2), inner],
+        ) if fixed_scalar_bits(ty).is_some() => {
+            let (bits, signed) = fixed_scalar_bits(ty).unwrap();
+            split_wrapping_mul_const(inner, scope, tables, ty, bits, signed).map(|(x, c1)| {
+                let combined = trunc_fixed(c1.wrapping_mul(fixed_val(*c2, bits, signed)), bits, signed);
+                if combined == 0 && droppable(x, tables) {
+                    Core::Int(0)
+                } else if combined == 1 {
+                    x.clone()
+                } else {
+                    Core::App(head.clone(), vec![x.clone(), Core::Int(combined)])
+                }
+            })
+        }
         // Wrapping add/sub constant reassociation: `(x + c1) + c2 -> x + (c1 + c2)`,
         // `(x + c1) - c2 -> x + (c1 - c2)`, `(x - c1) + c2 -> x + (c2 - c1)`,
         // `(x - c1) - c2 -> x + (-c1 - c2)`.
@@ -3829,7 +4064,7 @@ fn simplify_prim(e: &mut Core, tables: &Tables) -> bool {
             [Core::Int(c2), inner],
         ) if fixed_scalar_bits(ty).is_some() => {
             let (bits, signed) = fixed_scalar_bits(ty).unwrap();
-            split_wrapping_add_const(inner, tables, ty, bits, signed).map(|(x, c1)| {
+            split_wrapping_add_const(inner, scope, tables, ty, bits, signed).map(|(x, c1)| {
                 let combined = trunc_fixed(c1.wrapping_add(fixed_val(*c2, bits, signed)), bits, signed);
                 if combined == 0 {
                     x.clone()
@@ -3850,7 +4085,7 @@ fn simplify_prim(e: &mut Core, tables: &Tables) -> bool {
             [inner, Core::Int(c2)],
         ) if fixed_scalar_bits(ty).is_some() => {
             let (bits, signed) = fixed_scalar_bits(ty).unwrap();
-            split_wrapping_add_const(inner, tables, ty, bits, signed).map(|(x, c1)| {
+            split_wrapping_add_const(inner, scope, tables, ty, bits, signed).map(|(x, c1)| {
                 let combined = trunc_fixed(c1.wrapping_sub(fixed_val(*c2, bits, signed)), bits, signed);
                 if combined == 0 {
                     x.clone()
@@ -3866,44 +4101,50 @@ fn simplify_prim(e: &mut Core, tables: &Tables) -> bool {
                 }
             })
         }
-        // Wrapping additive cancellation: `(x + y) - y -> x`, `(y + x) - y -> x`,
-        // `(x - y) + y -> x`, `y + (x - y) -> x`.
+        // Wrapping additive cancellation (chasing ANF `let`-bindings):
+        // `(x + y) - y -> x`, `(y + x) - y -> x`, `(x - y) + y -> x`, `y + (x - y) -> x`.
         (
             PrimOp::Arith { ty, op: ArithOp::Sub, mode: ArithMode::Wrapping },
-            [Core::App(inner_h, inner_a), y],
-        ) if is_word_int_scalar(ty)
-            && matches!(
-                resolve_prim_op(inner_h, tables),
-                Some(PrimOp::Arith { ty: ity, op: ArithOp::Add, mode: ArithMode::Wrapping }) if ity == ty
-            )
-            && inner_a.len() == 2
-            && droppable(y, tables) =>
-        {
-            if alpha_eq(&inner_a[1], y) {
-                Some(inner_a[0].clone())
-            } else if alpha_eq(&inner_a[0], y) {
-                Some(inner_a[1].clone())
+            [lhs, y],
+        ) if is_word_int_scalar(ty) && droppable(y, tables) => {
+            if let Some((PrimOp::Arith { ty: ity, op: ArithOp::Add, mode: ArithMode::Wrapping }, inner_a)) =
+                unwrap_pure_prim_app(lhs, scope, tables)
+            {
+                if ity == ty && inner_a.len() == 2 {
+                    if alpha_eq(&inner_a[1], y) {
+                        Some(inner_a[0].clone())
+                    } else if alpha_eq(&inner_a[0], y) {
+                        Some(inner_a[1].clone())
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
             } else {
                 None
             }
         }
         (
             PrimOp::Arith { ty, op: ArithOp::Add, mode: ArithMode::Wrapping },
-            [Core::App(inner_h, inner_a), y],
-        )
-        | (
-            PrimOp::Arith { ty, op: ArithOp::Add, mode: ArithMode::Wrapping },
-            [y, Core::App(inner_h, inner_a)],
-        ) if is_word_int_scalar(ty)
-            && matches!(
-                resolve_prim_op(inner_h, tables),
-                Some(PrimOp::Arith { ty: ity, op: ArithOp::Sub, mode: ArithMode::Wrapping }) if ity == ty
-            )
-            && inner_a.len() == 2
-            && alpha_eq(&inner_a[1], y)
-            && droppable(y, tables) =>
-        {
-            Some(inner_a[0].clone())
+            [lhs, y],
+        ) if is_word_int_scalar(ty) => {
+            let cancel_sub = |sub_expr: &Core, add_other: &Core| -> Option<Core> {
+                if !droppable(add_other, tables) {
+                    return None;
+                }
+                let (PrimOp::Arith { ty: ity, op: ArithOp::Sub, mode: ArithMode::Wrapping }, inner_a) =
+                    unwrap_pure_prim_app(sub_expr, scope, tables)?
+                else {
+                    return None;
+                };
+                if ity == ty && inner_a.len() == 2 && alpha_eq(&inner_a[1], add_other) {
+                    Some(inner_a[0].clone())
+                } else {
+                    None
+                }
+            };
+            cancel_sub(lhs, y).or_else(|| cancel_sub(y, lhs))
         }
 
         // --- Wrapping unary negation & involution ---
@@ -3914,15 +4155,13 @@ fn simplify_prim(e: &mut Core, tables: &Tables) -> bool {
             let raw = -fixed_val(*a, bits, signed);
             Some(Core::Int(trunc_fixed(raw, bits, signed)))
         }
-        (PrimOp::Neg { ty, mode: ArithMode::Wrapping }, [Core::App(inner_h, inner_a)])
-            if is_word_int_scalar(ty)
-                && matches!(
-                    resolve_prim_op(inner_h, tables),
-                    Some(PrimOp::Neg { ty: ity, mode: ArithMode::Wrapping }) if ity == ty
-                )
-                && inner_a.len() == 1 =>
-        {
-            Some(inner_a[0].clone())
+        (PrimOp::Neg { ty, mode: ArithMode::Wrapping }, [x]) if is_word_int_scalar(ty) => {
+            match unwrap_pure_prim_app(x, scope, tables) {
+                Some((PrimOp::Neg { ty: ity, mode: ArithMode::Wrapping }, [inner])) if ity == ty => {
+                    Some(inner.clone())
+                }
+                _ => None,
+            }
         }
 
         // --- Bitwise ops: constant folding, identities, absorbing 0, mask combining ---
@@ -3941,12 +4180,11 @@ fn simplify_prim(e: &mut Core, tables: &Tables) -> bool {
             let (bits, signed) = fixed_scalar_bits(ty).unwrap();
             Some(Core::Int(trunc_fixed(!(*a as i128), bits, signed)))
         }
-        (PrimOp::BitNot { ty }, [Core::App(inner_h, inner_a)])
-            if is_word_int_scalar(ty)
-                && matches!(resolve_prim_op(inner_h, tables), Some(PrimOp::BitNot { ty: ity }) if ity == ty)
-                && inner_a.len() == 1 =>
-        {
-            Some(inner_a[0].clone())
+        (PrimOp::BitNot { ty }, [x]) if is_word_int_scalar(ty) => {
+            match unwrap_pure_prim_app(x, scope, tables) {
+                Some((PrimOp::BitNot { ty: ity }, [inner])) if ity == ty => Some(inner.clone()),
+                _ => None,
+            }
         }
         (PrimOp::Bit { ty, op: BitOp::And }, [x, Core::Int(0)])
         | (PrimOp::Bit { ty, op: BitOp::And }, [Core::Int(0), x])
@@ -3969,13 +4207,64 @@ fn simplify_prim(e: &mut Core, tables: &Tables) -> bool {
         | (PrimOp::Bit { ty, op: BitOp::And }, [Core::Int(c2), inner])
             if fixed_scalar_bits(ty).is_some() =>
         {
-            if let Some((x, c1)) = split_bit_const(inner, tables, ty, BitOp::And) {
+            if let Some((x, c1)) = split_bit_const(inner, scope, tables, ty, BitOp::And) {
                 let (bits, signed) = fixed_scalar_bits(ty).unwrap();
                 let combined = trunc_fixed((c1 & *c2) as i128, bits, signed);
-                Some(Core::App(
-                    head.clone(),
-                    vec![x.clone(), Core::Int(combined)],
-                ))
+                if combined == 0 && droppable(x, tables) {
+                    Some(Core::Int(0))
+                } else {
+                    Some(Core::App(
+                        head.clone(),
+                        vec![x.clone(), Core::Int(combined)],
+                    ))
+                }
+            } else {
+                None
+            }
+        }
+        (PrimOp::Bit { ty, op: BitOp::And }, [lhs, rhs]) if fixed_scalar_bits(ty).is_some() => {
+            let (bits, signed) = fixed_scalar_bits(ty).unwrap();
+            let wmask = if bits >= 64 { u64::MAX } else { (1u64 << bits) - 1 };
+            // Complement (`x & ~x -> 0`) and absorption (`x & (x | y) -> x`).
+            let is_comp = |a: &Core, b: &Core| -> bool {
+                droppable(a, tables)
+                    && matches!(unwrap_pure_prim_app(b, scope, tables), Some((PrimOp::BitNot { ty: ity }, [inner])) if ity == ty && alpha_eq(a, inner))
+            };
+            let is_absorb = |a: &Core, b: &Core| -> bool {
+                if !droppable(a, tables) {
+                    return false;
+                }
+                match unwrap_pure_prim_app(b, scope, tables) {
+                    Some((PrimOp::Bit { ty: ity, op: BitOp::Or }, [u, v])) if ity == ty => {
+                        (alpha_eq(a, u) && droppable(v, tables)) || (alpha_eq(a, v) && droppable(u, tables))
+                    }
+                    _ => false,
+                }
+            };
+            if is_comp(lhs, rhs) || is_comp(rhs, lhs) {
+                Some(Core::Int(0))
+            } else if is_absorb(lhs, rhs) {
+                Some(lhs.clone())
+            } else if is_absorb(rhs, lhs) {
+                Some(rhs.clone())
+            } else if let (Some((x1, m1)), Some((x2, m2))) = (
+                split_bit_const(lhs, scope, tables, ty, BitOp::Or),
+                split_bit_const(rhs, scope, tables, ty, BitOp::Or),
+            ) {
+                if alpha_eq(x1, x2) && droppable(x1, tables) {
+                    let combined = ((m1 as u64) & (m2 as u64)) & wmask;
+                    if combined == 0 {
+                        Some(x1.clone())
+                    } else {
+                        let mc = trunc_fixed(combined as i128, bits, signed);
+                        Some(Core::App(
+                            Box::new(Core::Prim(PrimOp::Bit { ty, op: BitOp::Or })),
+                            vec![x1.clone(), Core::Int(mc)],
+                        ))
+                    }
+                } else {
+                    None
+                }
             } else {
                 None
             }
@@ -4002,13 +4291,77 @@ fn simplify_prim(e: &mut Core, tables: &Tables) -> bool {
         | (PrimOp::Bit { ty, op: BitOp::Or }, [Core::Int(c2), inner])
             if fixed_scalar_bits(ty).is_some() =>
         {
-            if let Some((x, c1)) = split_bit_const(inner, tables, ty, BitOp::Or) {
-                let (bits, signed) = fixed_scalar_bits(ty).unwrap();
+            let (bits, signed) = fixed_scalar_bits(ty).unwrap();
+            let wmask = if bits >= 64 { u64::MAX } else { (1u64 << bits) - 1 };
+            if let Some((x, c1)) = split_bit_const(inner, scope, tables, ty, BitOp::Or) {
                 let combined = trunc_fixed((c1 | *c2) as i128, bits, signed);
                 Some(Core::App(
                     head.clone(),
                     vec![x.clone(), Core::Int(combined)],
                 ))
+            } else if let Some((x, m1)) = split_bit_const(inner, scope, tables, ty, BitOp::And) {
+                // `(x & m1) | c2`: drop bits from `m1` already forced to 1 by `c2`.
+                let m1_u = (m1 as u64) & wmask;
+                let c2_u = (*c2 as u64) & wmask;
+                let new_m1 = m1_u & !c2_u;
+                if new_m1 == 0 && droppable(x, tables) {
+                    Some(Core::Int(*c2))
+                } else if new_m1 != m1_u && droppable(x, tables) {
+                    let shrunk = Core::App(
+                        Box::new(Core::Prim(PrimOp::Bit { ty, op: BitOp::And })),
+                        vec![x.clone(), Core::Int(trunc_fixed(new_m1 as i128, bits, signed))],
+                    );
+                    Some(Core::App(head.clone(), vec![shrunk, Core::Int(*c2)]))
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        }
+        (PrimOp::Bit { ty, op: BitOp::Or }, [lhs, rhs]) if fixed_scalar_bits(ty).is_some() => {
+            let (bits, signed) = fixed_scalar_bits(ty).unwrap();
+            let wmask = if bits >= 64 { u64::MAX } else { (1u64 << bits) - 1 };
+            let is_comp = |a: &Core, b: &Core| -> bool {
+                droppable(a, tables)
+                    && matches!(unwrap_pure_prim_app(b, scope, tables), Some((PrimOp::BitNot { ty: ity }, [inner])) if ity == ty && alpha_eq(a, inner))
+            };
+            let is_absorb = |a: &Core, b: &Core| -> bool {
+                if !droppable(a, tables) {
+                    return false;
+                }
+                match unwrap_pure_prim_app(b, scope, tables) {
+                    Some((PrimOp::Bit { ty: ity, op: BitOp::And }, [u, v])) if ity == ty => {
+                        (alpha_eq(a, u) && droppable(v, tables)) || (alpha_eq(a, v) && droppable(u, tables))
+                    }
+                    _ => false,
+                }
+            };
+            if is_comp(lhs, rhs) || is_comp(rhs, lhs) {
+                Some(Core::Int(trunc_fixed(-1, bits, signed)))
+            } else if is_absorb(lhs, rhs) {
+                Some(lhs.clone())
+            } else if is_absorb(rhs, lhs) {
+                Some(rhs.clone())
+            } else if let (Some((x1, m1)), Some((x2, m2))) = (
+                split_bit_const(lhs, scope, tables, ty, BitOp::And),
+                split_bit_const(rhs, scope, tables, ty, BitOp::And),
+            ) {
+                // `(x & m1) | (x & m2) -> x & (m1 | m2)` (and `-> x` when `m1 | m2 == all_ones`).
+                if alpha_eq(x1, x2) && droppable(x1, tables) {
+                    let combined = ((m1 as u64) | (m2 as u64)) & wmask;
+                    if combined == wmask {
+                        Some(x1.clone())
+                    } else {
+                        let mc = trunc_fixed(combined as i128, bits, signed);
+                        Some(Core::App(
+                            Box::new(Core::Prim(PrimOp::Bit { ty, op: BitOp::And })),
+                            vec![x1.clone(), Core::Int(mc)],
+                        ))
+                    }
+                } else {
+                    None
+                }
             } else {
                 None
             }
@@ -4034,7 +4387,7 @@ fn simplify_prim(e: &mut Core, tables: &Tables) -> bool {
         | (PrimOp::Bit { ty, op: BitOp::Xor }, [Core::Int(c2), inner])
             if fixed_scalar_bits(ty).is_some() =>
         {
-            if let Some((x, c1)) = split_bit_const(inner, tables, ty, BitOp::Xor) {
+            if let Some((x, c1)) = split_bit_const(inner, scope, tables, ty, BitOp::Xor) {
                 let (bits, signed) = fixed_scalar_bits(ty).unwrap();
                 let combined = trunc_fixed((c1 ^ *c2) as i128, bits, signed);
                 if combined == 0 {
@@ -4046,8 +4399,42 @@ fn simplify_prim(e: &mut Core, tables: &Tables) -> bool {
                 None
             }
         }
+        // `(x ^ y) ^ y -> x`, `(y ^ x) ^ y -> x`, `y ^ (x ^ y) -> x`, and `x ^ ~x -> -1`.
+        (PrimOp::Bit { ty, op: BitOp::Xor }, [lhs, rhs]) if fixed_scalar_bits(ty).is_some() => {
+            let (bits, signed) = fixed_scalar_bits(ty).unwrap();
+            let is_comp = |a: &Core, b: &Core| -> bool {
+                droppable(a, tables)
+                    && matches!(unwrap_pure_prim_app(b, scope, tables), Some((PrimOp::BitNot { ty: ity }, [inner])) if ity == ty && alpha_eq(a, inner))
+            };
+            let cancel_xor = |xor_expr: &Core, other: &Core| -> Option<Core> {
+                if !droppable(other, tables) {
+                    return None;
+                }
+                let (PrimOp::Bit { ty: ity, op: BitOp::Xor }, [a, b]) =
+                    unwrap_pure_prim_app(xor_expr, scope, tables)?
+                else {
+                    return None;
+                };
+                if ity == ty {
+                    if alpha_eq(b, other) {
+                        Some(a.clone())
+                    } else if alpha_eq(a, other) {
+                        Some(b.clone())
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            };
+            if is_comp(lhs, rhs) || is_comp(rhs, lhs) {
+                Some(Core::Int(trunc_fixed(-1, bits, signed)))
+            } else {
+                cancel_xor(lhs, rhs).or_else(|| cancel_xor(rhs, lhs))
+            }
+        }
 
-        // --- Wrapping shifts: constant folding, shift-by-0, and shift-of-0 ---
+        // --- Wrapping shifts: constant folding, shift-by-0, shift-of-0, and shift combine ---
         (PrimOp::Shift { ty, op: sop, checked: false }, [Core::Int(a), Core::Int(b)])
             if fixed_scalar_bits(ty).is_some() =>
         {
@@ -4070,8 +4457,31 @@ fn simplify_prim(e: &mut Core, tables: &Tables) -> bool {
         {
             Some(Core::Int(0))
         }
+        (PrimOp::Shift { ty, op: sop, checked: false }, [inner, Core::Int(c2)])
+            if fixed_scalar_bits(ty).is_some() =>
+        {
+            let (bits, signed) = fixed_scalar_bits(ty).unwrap();
+            split_shift_const(inner, scope, tables, ty, sop).and_then(|(x, c1)| {
+                let s1 = (c1 as u64) % (bits as u64);
+                let s2 = (*c2 as u64) % (bits as u64);
+                let sum = s1 + s2;
+                if sum == 0 {
+                    Some(x.clone())
+                } else if sum < bits as u64 {
+                    Some(Core::App(head.clone(), vec![x.clone(), Core::Int(sum as i64)]))
+                } else if matches!(sop, ShiftOp::Shl) || !signed {
+                    droppable(x, tables).then_some(Core::Int(0))
+                } else {
+                    // Signed arithmetic right shift saturates at `bits - 1`.
+                    Some(Core::App(
+                        head.clone(),
+                        vec![x.clone(), Core::Int((bits - 1) as i64)],
+                    ))
+                }
+            })
+        }
 
-        // --- Rotations: constant folding and rotate-by-0 ---
+        // --- Rotations: constant folding, rotate-by-0, and rotate combine ---
         (PrimOp::Rotate { ty, right }, [Core::Int(a), Core::Int(b)])
             if fixed_scalar_bits(ty).is_some() =>
         {
@@ -4089,6 +4499,21 @@ fn simplify_prim(e: &mut Core, tables: &Tables) -> bool {
             Some(Core::Int(trunc_fixed(r as i128, bits, signed)))
         }
         (PrimOp::Rotate { ty, .. }, [x, Core::Int(0)]) if is_word_int_scalar(ty) => Some(x.clone()),
+        (PrimOp::Rotate { ty, right }, [inner, Core::Int(c2)])
+            if fixed_scalar_bits(ty).is_some() =>
+        {
+            let (bits, _) = fixed_scalar_bits(ty).unwrap();
+            split_rotate_const(inner, scope, tables, ty, right).map(|(x, c1)| {
+                let s1 = (c1 as u64) % (bits as u64);
+                let s2 = (*c2 as u64) % (bits as u64);
+                let sum = (s1 + s2) % (bits as u64);
+                if sum == 0 {
+                    x.clone()
+                } else {
+                    Core::App(head.clone(), vec![x.clone(), Core::Int(sum as i64)])
+                }
+            })
+        }
 
         // --- Division & remainder: safe folding, identities, and power-of-2 strength reduction ---
         (PrimOp::Div { ty }, [Core::Int(a), Core::Int(b)])
@@ -4215,7 +4640,7 @@ fn simplify_prim(e: &mut Core, tables: &Tables) -> bool {
             if fixed_scalar_bits(ty).is_some() =>
         {
             let (bits, signed) = fixed_scalar_bits(ty).unwrap();
-            split_wrapping_add_const(inner, tables, ty, bits, signed).map(|(x, c1)| {
+            split_wrapping_add_const(inner, scope, tables, ty, bits, signed).map(|(x, c1)| {
                 let rhs = trunc_fixed(fixed_val(*c2, bits, signed).wrapping_sub(c1), bits, signed);
                 Core::App(
                     Box::new(Core::Prim(PrimOp::Cmp { ty, op: cop })),
@@ -11735,6 +12160,142 @@ mod int_domain_tests {
             vec![Core::ConstBig { nat: true, digits: "7".into() }, Core::ConstBig { nat: true, digits: "0".into() }],
         );
         assert!(!matches!(run_pass_with_classes(nat_div_zero, classes), Core::ConstBig { .. }));
+    }
+
+    #[test]
+    fn aegraph_anf_rematerialization_bitwise_algebra_and_knownbits_pruning() {
+        let x = LocalId(0);
+        let y = LocalId(1);
+        let t1 = LocalId(2);
+        let t2 = LocalId(3);
+        let mut classes = HashMap::new();
+        for id in [x, y, t1, t2] {
+            classes.insert(id, Class::Raw);
+        }
+
+        let add_u64 = PrimOp::Arith { ty: Scalar::U64, op: ArithOp::Add, mode: ArithMode::Wrapping };
+        let sub_u64 = PrimOp::Arith { ty: Scalar::U64, op: ArithOp::Sub, mode: ArithMode::Wrapping };
+        let mul_u64 = PrimOp::Arith { ty: Scalar::U64, op: ArithOp::Mul, mode: ArithMode::Wrapping };
+        let and_u64 = PrimOp::Bit { ty: Scalar::U64, op: BitOp::And };
+        let or_u64 = PrimOp::Bit { ty: Scalar::U64, op: BitOp::Or };
+        let xor_u64 = PrimOp::Bit { ty: Scalar::U64, op: BitOp::Xor };
+        let not_u64 = PrimOp::BitNot { ty: Scalar::U64 };
+        let shl_u64 = PrimOp::Shift { ty: Scalar::U64, op: ShiftOp::Shl, checked: false };
+        let shr_u64 = PrimOp::Shift { ty: Scalar::U64, op: ShiftOp::Shr, checked: false };
+        let and_u8 = PrimOp::Bit { ty: Scalar::U8, op: BitOp::And };
+        let or_u8 = PrimOp::Bit { ty: Scalar::U8, op: BitOp::Or };
+
+        // 1. Cross-let XOR cancellation: `let t1 = x ^ y in t1 ^ y` -> `x` (dead `t1` dropped).
+        let xor_cancel = Core::Let(
+            t1,
+            Class::Raw,
+            Box::new(prim_app(xor_u64, vec![Core::Var(x), Core::Var(y)])),
+            Box::new(prim_app(xor_u64, vec![Core::Var(t1), Core::Var(y)])),
+        );
+        assert!(alpha_eq(&run_pass_with_classes(xor_cancel, classes.clone()), &Core::Var(x)));
+
+        // 2. Cross-let constant reassociation + rematerialization:
+        //    `let t1 = x + 1 in let t2 = t1 + 2 in t2` -> `x + 3` (`t1` dropped).
+        let add_reassoc = Core::Let(
+            t1,
+            Class::Raw,
+            Box::new(prim_app(add_u64, vec![Core::Var(x), Core::Int(1)])),
+            Box::new(prim_app(add_u64, vec![Core::Var(t1), Core::Int(2)])),
+        );
+        let expected_add3 = prim_app(add_u64, vec![Core::Var(x), Core::Int(3)]);
+        assert!(alpha_eq(&run_pass_with_classes(add_reassoc, classes.clone()), &expected_add3));
+
+        // 3. Cross-let double bit-not involution: `let t1 = ~x in ~t1` -> `x`.
+        let not_inv = Core::Let(
+            t1,
+            Class::Raw,
+            Box::new(prim_app(not_u64, vec![Core::Var(x)])),
+            Box::new(prim_app(not_u64, vec![Core::Var(t1)])),
+        );
+        assert!(alpha_eq(&run_pass_with_classes(not_inv, classes.clone()), &Core::Var(x)));
+
+        // 4. Power-of-2 mul strength reduction + shift-mask fold:
+        //    `let t1 = x * 8 in t1 & 7` -> `0`!
+        let mul_mask = Core::Let(
+            t1,
+            Class::Raw,
+            Box::new(prim_app(mul_u64, vec![Core::Var(x), Core::Int(8)])),
+            Box::new(prim_app(and_u64, vec![Core::Var(t1), Core::Int(7)])),
+        );
+        assert!(alpha_eq(&run_pass_with_classes(mul_mask, classes.clone()), &Core::Int(0)));
+
+        // 5. Shift combine across `let`: `(x << 2) << 3` -> `x << 5`, and `(x >> 40) >> 24` -> `0`.
+        let shl_combine = Core::Let(
+            t1,
+            Class::Raw,
+            Box::new(prim_app(shl_u64, vec![Core::Var(x), Core::Int(2)])),
+            Box::new(prim_app(shl_u64, vec![Core::Var(t1), Core::Int(3)])),
+        );
+        let expected_shl5 = prim_app(shl_u64, vec![Core::Var(x), Core::Int(5)]);
+        assert!(alpha_eq(&run_pass_with_classes(shl_combine, classes.clone()), &expected_shl5));
+
+        let shr_zero = Core::Let(
+            t1,
+            Class::Raw,
+            Box::new(prim_app(shr_u64, vec![Core::Var(x), Core::Int(40)])),
+            Box::new(prim_app(shr_u64, vec![Core::Var(t1), Core::Int(24)])),
+        );
+        assert!(alpha_eq(&run_pass_with_classes(shr_zero, classes.clone()), &Core::Int(0)));
+
+        // 6. Complement & absorption across `let`: `x & ~x -> 0`, `x | (x & y) -> x`.
+        let comp_and = Core::Let(
+            t1,
+            Class::Raw,
+            Box::new(prim_app(not_u64, vec![Core::Var(x)])),
+            Box::new(prim_app(and_u64, vec![Core::Var(x), Core::Var(t1)])),
+        );
+        assert!(alpha_eq(&run_pass_with_classes(comp_and, classes.clone()), &Core::Int(0)));
+
+        let absorb_or = Core::Let(
+            t1,
+            Class::Raw,
+            Box::new(prim_app(and_u64, vec![Core::Var(x), Core::Var(y)])),
+            Box::new(prim_app(or_u64, vec![Core::Var(x), Core::Var(t1)])),
+        );
+        assert!(alpha_eq(&run_pass_with_classes(absorb_or, classes.clone()), &Core::Var(x)));
+
+        // 7. Bit-blend mask coalescing: `(x & 0x0f) | (x & 0xf0)` on U8 -> `x`.
+        let blend_u8 = Core::Let(
+            t1,
+            Class::Raw,
+            Box::new(prim_app(and_u8, vec![Core::Var(x), Core::Int(0x0f)])),
+            Box::new(Core::Let(
+                t2,
+                Class::Raw,
+                Box::new(prim_app(and_u8, vec![Core::Var(x), Core::Int(0xf0)])),
+                Box::new(prim_app(or_u8, vec![Core::Var(t1), Core::Var(t2)])),
+            )),
+        );
+        assert!(alpha_eq(&run_pass_with_classes(blend_u8, classes.clone()), &Core::Var(x)));
+
+        // 8. KnownBits mask pruning: `let t1 = (y << 8) in let t2 = (x | t1) in t2 & 0xff` -> `x & 0xff`.
+        let kb_prune = Core::Let(
+            t1,
+            Class::Raw,
+            Box::new(prim_app(shl_u64, vec![Core::Var(y), Core::Int(8)])),
+            Box::new(Core::Let(
+                t2,
+                Class::Raw,
+                Box::new(prim_app(or_u64, vec![Core::Var(x), Core::Var(t1)])),
+                Box::new(prim_app(and_u64, vec![Core::Var(t2), Core::Int(0xff)])),
+            )),
+        );
+        let expected_kb = prim_app(and_u64, vec![Core::Var(x), Core::Int(0xff)]);
+        assert!(alpha_eq(&run_pass_with_classes(kb_prune, classes.clone()), &expected_kb));
+
+        // 9. Cross-let additive cancellation: `let t1 = x - y in t1 + y` -> `x`.
+        let sub_add = Core::Let(
+            t1,
+            Class::Raw,
+            Box::new(prim_app(sub_u64, vec![Core::Var(x), Core::Var(y)])),
+            Box::new(prim_app(add_u64, vec![Core::Var(t1), Core::Var(y)])),
+        );
+        assert!(alpha_eq(&run_pass_with_classes(sub_add, classes), &Core::Var(x)));
     }
 }
 

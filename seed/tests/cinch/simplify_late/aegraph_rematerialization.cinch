@@ -1,0 +1,34 @@
+-- expect: run 0
+import prim/machine
+
+#[inline(never)]
+aegraph-kernel: U64 -> U64 -> U64
+aegraph-kernel x y =
+  let a1 = bit-xor-u64 x y
+      a2 = bit-xor-u64 a1 y
+      b1 = wrapping-add-u64 a2 17
+      b2 = wrapping-add-u64 b1 25
+      b3 = wrapping-sub-u64 b2 42
+      c1 = wrapping-mul-u64 b3 8
+      c2 = bit-and-u64 c1 7
+      d1 = wrapping-shl-u64 x 2
+      d2 = wrapping-shl-u64 d1 3
+      e1 = bit-not-u64 x
+      e2 = bit-not-u64 e1
+      f1 = bit-and-u64 e2 255
+      f2 = bit-and-u64 e2 65280
+      f3 = bit-or-u64 f1 f2
+      g1 = wrapping-shl-u64 y 8
+      g2 = bit-or-u64 e2 g1
+      g3 = bit-and-u64 g2 255
+      h1 = bit-not-u64 x
+      h2 = bit-and-u64 x h1
+  in wrapping-add-u64 (wrapping-add-u64 d2 f3) (wrapping-add-u64 (bit-or-u64 c2 g3) h2)
+
+main: Int
+main =
+  let x = 305419896
+      y = 2271560481
+      got = aegraph-kernel x y
+      expected = wrapping-add-u64 (wrapping-shl-u64 x 5) (wrapping-add-u64 (bit-and-u64 x 65535) (bit-and-u64 x 255))
+  in if eq-u64 got expected then 0 else 1
