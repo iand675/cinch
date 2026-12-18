@@ -1,0 +1,25 @@
+-- expect: run 0
+import data/option (map-option)
+import data/string (string-concat-all, string-length)
+
+shout: String -> String
+shout s = string-concat-all [s, "!"]
+
+-- The payload is a counted string: the arm that binds it owns it.
+#[diverges]
+lengths: Nat -> Nat -> Nat -> Nat
+lengths i n acc = if i == n then acc else
+  case map-option shout (if i == 0 then None else Some "ab") of
+    Some t -> lengths (i + 1) n (acc + string-length t)
+    None -> lengths (i + 1) n acc
+
+-- The same case as an operand, with the payload dropped unread.
+#[diverges]
+presents: Nat -> Nat -> Nat -> Nat
+presents i n acc = if i == n then acc else
+  presents (i + 1) n (acc + (case map-option shout (if i == 0 then None else Some "ab") of
+    Some _ -> 1
+    None -> 0))
+
+main: Unit -> Int
+main u = if lengths 0 1000 0 == 2997 then (if presents 0 1000 0 == 999 then 0 else 2) else 1

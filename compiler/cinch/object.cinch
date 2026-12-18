@@ -25,7 +25,7 @@ import effect/sequencing (ResultSequencing, OptionSequencing)
 import data/list (any, zip-with, foldl, find, map)
 import data/string (string-concat-all)
 
-export RuntimeObject (..), RuntimeUnit (..), LentContract (..), parse-runtime-object, read-runtime-object, extend-runtime-object
+export RuntimeObject (..), RuntimeUnit (..), LentContract (..), SumArm (..), SumResult (..), parse-runtime-object, read-runtime-object, extend-runtime-object
 export read-runtime-object-document, read-runtime-object-mode, admit-runtime-object-mode
 export read-runtime-object-client-mode, admit-runtime-object-client-mode
 export read-runtime-object-publication
@@ -50,6 +50,27 @@ data LentContract = {
   entry: String,
   width: Nat,
 }
+-- Cross-object unboxed-result ABI contract published by a library object
+-- (Peyton Jones & Launchbury, "Unboxed values as first class citizens",
+-- FPCA 1991; Baker-Finch, Glynn & Peyton Jones, "Constructed product result
+-- analysis for Haskell", JFP 2004). When present, `entry` is a C-ABI body
+-- over the unit's own parameters and ownership that returns the unit's
+-- two-constructor result in registers, `{ i8, i64 }` or `{ i8, i64, i64 }`
+-- by `words`: the tag, then the constructor's field words. The unit's own
+-- symbol is that body followed by the box, so a caller that takes the
+-- result apart at once calls the body and never allocates the block.
+-- `low` and `high` are the two constructors in tag order.
+data SumArm = {
+  ctor: String,
+  tag: Nat,
+  fields: List Nat,
+}
+data SumResult = {
+  entry: String,
+  words: Nat,
+  low: SumArm,
+  high: SumArm,
+}
 data LssTarget = {
   fn-symbol: String,
   env-len: Nat,
@@ -68,6 +89,7 @@ data RuntimeUnit = {
   result: Option Nat,
   lent: Option LentContract,
   non-escape: Option (List Bool),
+  sum-result: Option SumResult,
 }
 data RuntimeObject = {
   units: HashMap String RuntimeUnit,
@@ -313,7 +335,7 @@ classes doc = case doc of
 -- Packed objects put keys in byte order. Recognize both common unit
 -- shapes (with and without `lent`/`lent_entry`/`lent_width`/`non_escape`)
 -- and use ordinary field lookup for legacy rows.
-unit-fields: Json -> (Json, Json, Json, Json, Json, Json, Json, Json, Json, Json)
+unit-fields: Json -> (Json, Json, Json, Json, Json, Json, Json, Json, Json, Json, Json)
 unit-fields row =
   let fields = (case row of
     JObj a arity (JObj c closure tail) | (a == "arity") && c == "closure_entry" ->
@@ -324,12 +346,12 @@ unit-fields row =
               (case split-non-escape-field after-lss of
                 (non-esc, body-tail) ->
                   (case unit-body-fields body-tail of
-                    Some (name, params, result) -> Some (name, closure, arity, params, result, lent, lent-entry, lent-width, lss-doc, non-esc)
+                    Some (name, params, result, sum) -> Some (name, closure, arity, params, result, lent, lent-entry, lent-width, lss-doc, non-esc, sum)
                     None -> None))))
     other -> None) in
   case fields of
     Some ordered -> ordered
-    None -> (field "symbol" row, field "closure_entry" row, field "arity" row, field "params" row, field "result" row, field "lent" row, field "lent_entry" row, field "lent_width" row, field "lss" row, field "non_escape" row)
+    None -> (field "symbol" row, field "closure_entry" row, field "arity" row, field "params" row, field "result" row, field "lent" row, field "lent_entry" row, field "lent_width" row, field "lss" row, field "non_escape" row, field "sum_result" row)
 split-lent-fields: Json -> (Json, Json, Json, Json)
 split-lent-fields row = case row of
   JObj key lent (JObj entry name (JObj width count rest))
@@ -343,10 +365,12 @@ split-non-escape-field: Json -> (Json, Json)
 split-non-escape-field row = case row of
   JObj key non-esc rest | key == "non_escape" -> (non-esc, rest)
   other -> (JNull, row)
-unit-body-fields: Json -> Option (Json, Json, Json)
+unit-body-fields: Json -> Option (Json, Json, Json, Json)
 unit-body-fields row = case row of
   JObj p params (JObj r result (JObj s name JObjEnd))
-    | (p == "params") && r == "result" && s == "symbol" -> Some (name, params, result)
+    | (p == "params") && r == "result" && s == "symbol" -> Some (name, params, result, JNull)
+  JObj p params (JObj r result (JObj u sum (JObj s name JObjEnd)))
+    | (p == "params") && r == "result" && u == "sum_result" && s == "symbol" -> Some (name, params, result, sum)
   other -> None
 
 parse-bools: Json -> Option (List Bool)
@@ -379,10 +403,34 @@ parse-non-escape-mask params doc = case doc of
       if any (\b -> b) mask then Ok (Some mask) else Ok None
     other2 -> Err "malformed runtime object non_escape mask"
 
+-- One constructor of a published sum result: at most `words` fields, each
+-- one word (raw or counted). The provider names the constructor's unit,
+-- specialized or not; the contract keeps the constructor's own global.
+parse-sum-arm: Nat -> Json -> Option SumArm
+parse-sum-arm words doc = case (field "constructor" doc, field "tag" doc, classes (field "fields" doc)) of
+  (JStr name, JNum tag, Some codes) ->
+    if string-byte-length name == 0 || tag < 0 || tag > 255 || list-length codes > words || any (\code -> code > 2) codes then None
+    else Some (SumArm (interface-global (base-unit-symbol name)) (nat-from-int tag) codes)
+  other -> None
+
+-- A row without the contract, and one whose unit does not cross entirely
+-- in words, has none: the owned symbol stays the only entry. A contract
+-- that is present must be whole.
+parse-sum-result: List Nat -> Json -> Result String (Option SumResult)
+parse-sum-result params doc = case doc of
+  JNull -> Ok None
+  other -> case (field "entry" doc, field "words" doc, field "arms" doc) of
+    (JStr entry, JNum count, JArr first (JArr second JArrEnd)) | count == 1 || count == 2 ->
+      (case (parse-sum-arm (nat-from-int count) first, parse-sum-arm (nat-from-int count) second) of
+        (Some low, Some high) | string-byte-length entry > 0 && low.tag < high.tag ->
+          if any (\code -> code > 2) params then Ok None else Ok (Some (SumResult entry (nat-from-int count) low high))
+        other3 -> Err "malformed runtime object sum result")
+    other2 -> Err "malformed runtime object sum result"
+
 units: Json -> HashMap String RuntimeUnit -> Result String (HashMap String RuntimeUnit)
 units doc table = case doc of
   JArr row rest -> (case unit-fields row of
-    (JStr name, JStr closure, JNum arity, arguments, result, lent-doc, lent-entry-doc, lent-width-doc, lss-doc, non-esc-doc) ->
+    (JStr name, JStr closure, JNum arity, arguments, result, lent-doc, lent-entry-doc, lent-width-doc, lss-doc, non-esc-doc, sum-doc) ->
       (case classes arguments of
         None -> Err "malformed runtime object unit"
         Some params ->
@@ -397,10 +445,11 @@ units doc table = case doc of
                       None -> Err "invalid runtime object result class")) in
               (case result-opt of
                 Err message -> Err message
-                Ok res-code -> (case (parse-lent-contract params res-code lent-doc lent-entry-doc lent-width-doc, parse-non-escape-mask params non-esc-doc) of
-                  (Err message, _) -> Err message
-                  (_, Err message) -> Err message
-                  (Ok lent-opt, Ok non-esc-opt) -> units rest (hash-map-insert name (RuntimeUnit name closure params res-code lent-opt non-esc-opt) table)))))
+                Ok res-code -> (case (parse-lent-contract params res-code lent-doc lent-entry-doc lent-width-doc, parse-non-escape-mask params non-esc-doc, parse-sum-result params sum-doc) of
+                  (Err message, _, _) -> Err message
+                  (_, Err message, _) -> Err message
+                  (_, _, Err message) -> Err message
+                  (Ok lent-opt, Ok non-esc-opt, Ok sum-opt) -> units rest (hash-map-insert name (RuntimeUnit name closure params res-code lent-opt non-esc-opt sum-opt) table)))))
     other -> Err "malformed runtime object unit")
   JArrEnd -> Ok table
   other -> Err "malformed runtime object units"
@@ -509,7 +558,7 @@ collect-lent-fns: Json -> HashMap String RuntimeUnit -> HashMap String () -> (Li
 collect-lent-fns rows units-map exports state = case rows of
   JArr row rest ->
     let next = (case unit-fields row of
-          (JStr name, _, _, _, _, _, _, _, _, _) ->
+          (JStr name, _, _, _, _, _, _, _, _, _, _) ->
             let base = base-unit-symbol name in
             if has base exports then
               (case hash-map-lookup name units-map of
@@ -575,7 +624,7 @@ collect-non-esc-fns: Json -> HashMap String RuntimeUnit -> HashMap String () -> 
 collect-non-esc-fns rows units-map exports state = case rows of
   JArr row rest ->
     let next = (case unit-fields row of
-          (JStr name, _, _, _, _, _, _, _, _, _) ->
+          (JStr name, _, _, _, _, _, _, _, _, _, _) ->
             let base = base-unit-symbol name in
             if has base exports then
               (case hash-map-lookup name units-map of
@@ -625,7 +674,7 @@ parse-lss-summary params doc = case doc of
 index-lss-summaries: Json -> HashMap String RuntimeUnit -> HashMap String () -> HashMap String LssUnitSummary -> Result String (HashMap String LssUnitSummary)
 index-lss-summaries rows units-map exports acc = case rows of
   JArr row rest -> (case unit-fields row of
-    (JStr name, _, _, _, _, _, _, _, lss-doc, _) ->
+    (JStr name, _, _, _, _, _, _, _, lss-doc, _, _) ->
       let base = base-unit-symbol name in
       if not (has base exports) then index-lss-summaries rest units-map exports acc
       else case hash-map-lookup name units-map of
@@ -642,7 +691,7 @@ index-lss-summaries rows units-map exports acc = case rows of
 collect-exported-units: Json -> HashMap String RuntimeUnit -> HashMap String () -> List RuntimeUnit -> List RuntimeUnit
 collect-exported-units rows units-map exports acc = case rows of
   JArr row rest -> (case unit-fields row of
-    (JStr name, _, _, _, _, _, _, _, _, _) ->
+    (JStr name, _, _, _, _, _, _, _, _, _, _) ->
       let base = base-unit-symbol name in
       if base == name && has name exports then
         (case hash-map-lookup name units-map of

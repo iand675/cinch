@@ -17,7 +17,7 @@ export DeferredConstructor, LoopMarker, IsaScope, EvScope, EvFunction, StackCell
 export RecursiveWorker (..), TailContext, LocalTail, GlobalTail, ValueTail, UnboxedAccTail, TrmcTail
 export Demand (..), SourceDemand, ConstructorDemand, LambdaDemand, RecursiveDemand, StubDemand, DictionaryDemand
 export ArrayDemand, MVarDemand, BuiltinDemand, SymbolEquality, MemoWorker
-export ExternalDemand, ExternalLentDemand, ExternalDictDemand, ForeignDemand, ForeignNullFault
+export ExternalDemand, ExternalLentDemand, ExternalSumDemand, ExternalDictDemand, ForeignDemand, ForeignNullFault
 export PrimitiveIntrinsicDemand, PrimitiveUseDemand
 export CprDemand, CprWwDemand, CsrDemand, WwDemand, BorrowDemand, BuiltinBorrowDemand
 export EvDemand, EvDispatchDemand, EvCatchDispatchDemand, ArenaHelperDemand, MemcpyDemand, MemsetDemand
@@ -76,6 +76,7 @@ data Demand
   | MemoWorker: Demand
   | ExternalDemand: RuntimeUnit -> Demand
   | ExternalLentDemand: RuntimeUnit -> Demand
+  | ExternalSumDemand: RuntimeUnit -> Demand
   | ExternalDictDemand: RuntimeUnit -> Demand
   | ForeignDemand: ForeignPlan -> Demand
   | ForeignNullFault: Demand

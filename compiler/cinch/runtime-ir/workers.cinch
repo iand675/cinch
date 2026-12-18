@@ -28,6 +28,7 @@ import cinch/runtime-ir/alloc (runtime-source-demand, runtime-source-worker)
 import cinch/runtime-ir/ev (arena-helper-worker, ev-catch-dispatch-worker, ev-dispatch-worker)
 import cinch/runtime-ir/prim (array-worker, builtin-borrow-worker, builtin-worker, foreign-worker, mvar-worker, primitive-intrinsic-worker)
 import cinch/runtime-ir/match (match-clause, worker-result)
+import cinch/runtime-ir/sum-result (imported-sum-worker)
 import cinch/runtime-ir/expr (app-stub, dictionary-worker, expr-hooks, expression, external-dict-worker, external-lent-worker, external-worker, recursive-locals)
 import cinch/runtime-ir/tail (constructor-worker, cpr-worker, cpr-ww-worker, csr-worker, ev-worker, global-tail-clauses, lambda-worker, self-loop-return, tail-borrow-operands, tail-result, trmc-loop-worker-borrowed, worker, worker-clauses, worker-clauses-arena, worker-clauses-sret, ww-worker)
 
@@ -301,6 +302,7 @@ dispatch-demand-with-source definitions demand claimed = case demand of
   MemoWorker -> memo-worker claimed
   ExternalDemand unit -> external-worker unit claimed
   ExternalLentDemand unit -> external-lent-worker unit claimed
+  ExternalSumDemand unit -> imported-sum-worker unit claimed
   ExternalDictDemand unit -> external-dict-worker unit claimed
   ForeignDemand plan -> foreign-worker plan claimed
   ForeignNullFault -> foreign-null-declarations claimed

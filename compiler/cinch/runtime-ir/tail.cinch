@@ -34,6 +34,7 @@ import cinch/runtime-ir/ev (subst-given-term)
 import cinch/runtime-ir/prim (allocate-constructor-fields)
 import cinch/runtime-ir/match (reset-reuse-arm, FieldMove, branch, emit-reset-reuse, evaluate-move, late-case, match-alternative, match-alternative-with-tag, match-clause, match-clause-info, move-field, worker-result)
 import cinch/runtime-ir/expr (evidences, expr-hooks, expression, expressions)
+import cinch/runtime-ir/sum-result (tail-fold-imported-sum-case)
 
 export constructor-worker, cpr-worker, cpr-ww-worker, csr-worker, ev-worker, global-tail-clauses, lambda-worker, proof-worker-stages-named, self-loop-return, source-tail-clauses, tail-borrow-operands, tail-result, trmc-loop-worker-borrowed, worker, worker-clauses, worker-clauses-arena, worker-clauses-sret, ww-worker
 
@@ -828,6 +829,14 @@ tail-fold-result-case definitions locals roots context w failed value alternativ
       other -> None
     None -> None
 
+-- A local worker's unboxed result first; otherwise the unboxed-result
+-- entry an imported unit publishes (`cinch/runtime-ir/sum-result`).
+tail-fold-case: List CoreDefinition -> List Local -> List Local -> TailContext -> Writer -> String -> CoreTerm -> CoreTerm -> Option Writer
+tail-fold-case definitions locals roots context w failed value alternatives =
+  case tail-fold-result-case definitions locals roots context w failed value alternatives of
+    Some done -> Some done
+    None -> (tail-fold-imported-sum-case (expr-hooks ())) evidences (\fields owned ready body -> tail-result definitions (fields <> locals) (owned <> roots) context ready failed body) definitions locals w value alternatives
+
 -- | Product-accumulator self-loop unboxing for `global-tail-worker`:
 -- when a single-clause self-loop immediately destructures a 1..=3 raw-field
 -- uniform single-constructor product parameter `pi` and every self-tail call
@@ -892,7 +901,7 @@ tail-result definitions locals roots context w failed input = let term = remove-
       let selected = continue-if one condition otherwise
           first = tail-result definitions locals roots context selected failed yes
       in tail-result definitions locals roots context (line-label first otherwise) failed no
-  CCase sp ty value alternatives -> case tail-fold-result-case definitions locals roots context w failed value alternatives of
+  CCase sp ty value alternatives -> case tail-fold-case definitions locals roots context w failed value alternatives of
     Some folded -> folded
     None -> case parameter-value locals roots value of
       Some (word, remaining) -> tail-rows definitions locals remaining context w failed (core-type value) word True alternatives

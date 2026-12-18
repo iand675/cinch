@@ -1,0 +1,194 @@
+-- A case over a call whose callee returns a two-constructor sum in
+-- registers.
+--
+-- `case checked-rem-u64 a b of Some r -> ...; None -> ...` calls a library
+-- unit that builds an `Option` block, and takes the block apart at once.
+-- A unit of this program avoids the block through its `#csr` worker. A
+-- unit another object defines publishes the same convention as a contract
+-- (`cinch/object.SumResult`): a body over the unit's own parameters and
+-- ownership that returns the tag and the field words. Calling that body
+-- is calling the unit without the box.
+--
+-- The contract is an ABI fact of the provider's unit table, like the lent
+-- entry, and never a view of the callee's body: a local edit to the
+-- library cannot change what a client emitted against it, so the call is
+-- admissible under every `LoweringScope`.
+import cinch/runtime-ir/cache
+import cinch/core/syntax (CApply, CApplyEff, CPAs, CPDone, CPField, CPProof, CPVar, CPWild, CQualifiedUse, CUse, CoreEvidence, CorePattern, CoreTerm, UniformData, core-constructor-fields, core-data-constructors, core-data-layout, core-type)
+import cinch/core/ops (CoreDefinition)
+import cinch/elaboration (checked-scheme, checked-conditional-target)
+import cinch/object (RuntimeUnit, SumArm, SumResult, llvm-object-symbol, object-conditional-unit, object-variant)
+import cinch/type/syntax (UType)
+import cinch/type (scheme-params, scheme-requirements)
+import algebra/semigroup
+import text/show (nat-to-string)
+import data/list (list-length)
+import text/scan (string-starts-with)
+import cinch/runtime-ir/plan (Writer, constructor, data-declaration, display-global-name, fresh, global-parts, insn-parts, insn2, insn6, join, line-label, program-arch, row-guarded, value-llvm, word-class, writer-program)
+import cinch/runtime-ir/llvm (concrete-scheme, external-binding, external-call-compatible, scheme-classes)
+import cinch/runtime-ir/ownership (external-prim-isa-mask, typed-call, typed-values)
+import cinch/runtime-ir/array (args-have-frame-borrowed, external-param-types)
+import cinch/runtime-ir/foreign (FoldCase, cpr-release-fields, csr-agg-type, csr-emit-extract-words, fold-alternatives, fold-field-locals, fold-field-roots)
+import cinch/runtime-ir/alloc (ExprHooks, request-demand)
+
+export fold-imported-sum-case, imported-sum-worker, tail-fold-imported-sum-case
+
+-- The two arms of a case over an unboxed sum already in `agg`: branch on
+-- the tag, bind each arm's field words as borrowed locals, lower the arm,
+-- release the counted fields the vanished block would have owned, and
+-- join. `low` is the arm whose tag is `tag`.
+sum-arms: ExprHooks -> List CoreDefinition -> List Local -> Writer -> String -> String -> Nat -> (List Nat, CorePattern, CoreTerm) -> (List Nat, CorePattern, CoreTerm) -> (Writer, String)
+sum-arms hooks definitions locals w agg-ty agg tag low high = case (low, high) of
+  ((classes0, f0, b0), (classes1, f1, b1)) ->
+    let res-ty = value-llvm (w.context) (core-type b0)
+        (w1, tagv) = fresh w "%csrtag"
+        (w2, is0) = fresh w1 "%csris0"
+        (w3, l0) = fresh w2 "csra."
+        (w4, l1) = fresh w3 "csrb."
+        (w5, l0out) = fresh w4 "csraout."
+        (w6, l1out) = fresh w5 "csrbout."
+        (w7, ljoin) = fresh w6 "csrjoin."
+        branched = line-label (insn6 (insn6 (insn-parts w7 ["  ", tagv, " = extractvalue ", agg-ty, " ", agg, ", 0"]) "  " is0 " = icmp eq i8 " tagv ", " (nat-to-string tag)) "  br i1 " is0 ", label %" l0 ", label %" l1) l0
+    in case csr-emit-extract-words branched agg-ty agg (list-length classes0) 0 of
+      (e0, w0s) -> case hooks.hook-expr definitions (fold-field-locals f0 w0s <> locals) e0 b0 of
+        (d0, r0) ->
+          let r0rel = line-label (insn2 (line-label (insn2 (cpr-release-fields classes0 w0s d0) "  br label %" l0out) l0out) "  br label %" ljoin) l1
+          in case csr-emit-extract-words r0rel agg-ty agg (list-length classes1) 0 of
+            (e1, w1s) -> case hooks.hook-expr definitions (fold-field-locals f1 w1s <> locals) e1 b1 of
+              (d1, r1) ->
+                let r1rel = line-label (insn2 (line-label (insn2 (cpr-release-fields classes1 w1s d1) "  br label %" l1out) l1out) "  br label %" ljoin) ljoin
+                    (done, outv) = fresh r1rel "%v"
+                in (insn-parts done ["  ", outv, " = phi ", res-ty, " [ ", r0, ", %", l0out, " ], [ ", r1, ", %", l1out, " ]"], outv)
+
+-- The declaration of a published body: the unit's own parameter words,
+-- the aggregate result.
+imported-sum-worker: RuntimeUnit -> Writer -> Writer
+imported-sum-worker unit w = case unit.sum-result of
+  Some sum -> global-parts w ["declare ", csr-agg-type (sum.words), " ", llvm-object-symbol (sum.entry), "(", join (external-param-types (unit.params)), ")"]
+  None -> w
+
+-- A saturated call's callee, type actuals, evidence and arguments.
+spine: CoreTerm -> List CoreTerm -> Option (String, List UType, List CoreEvidence, List CoreTerm)
+spine term args = case term of
+  CUse _ _ name role actuals -> if role == "constructor" || role == "operation" then None else Some (name, actuals, [], args)
+  CQualifiedUse _ _ name role actuals evidence -> Some (name, actuals, evidence, args)
+  CApply _ _ f x -> spine f (x : args)
+  CApplyEff _ _ _ f x -> spine f (x : args)
+  other -> None
+
+-- The call lowering gives the effect library's control operators and
+-- `run-mut` their own code (`call-name` in `cinch/runtime-ir/expr`): those
+-- names are never an ordinary call of their unit.
+ordinary-import: String -> Bool
+ordinary-import name =
+  let shown = display-global-name name
+  in not (string-starts-with "effect/" shown) && shown /= "data/mutable.run-mut"
+
+-- A published constructor is the checked one: the same tag and field
+-- count, in a uniform two-constructor data type.
+checked-arm: Writer -> SumArm -> Bool
+checked-arm w arm = case constructor (arm.ctor) (writer-program w) of
+  Some (owner, tag, c) ->
+    tag == arm.tag && list-length (core-constructor-fields c) == list-length (arm.fields) && (case data-declaration owner (writer-program w) of
+      Some d -> (case core-data-layout d of
+        UniformData -> list-length (core-data-constructors d) == 2
+        other -> False)
+      None -> False)
+  None -> False
+
+-- The imported unit a saturated call reaches, when it publishes its
+-- result unboxed. The unit stays the authority on what the call is: the
+-- contract is taken only where the owned call would have been admitted
+-- (the provider's word ABI agrees with the checked scheme), the unit has
+-- no instruction-set variants to choose between, and both constructors
+-- are the checked ones.
+imported-sum-unit: Writer -> String -> List UType -> Nat -> Nat -> Option (RuntimeUnit, SumResult)
+imported-sum-unit w name actuals evidence-count argument-count = case ((writer-program w).object, external-binding name (writer-program w)) of
+  (Some provider, Some binding) -> (case scheme-classes (w.context) (scheme-params (checked-scheme binding)) actuals of
+    Some codes ->
+      let sc = concrete-scheme (checked-scheme binding) actuals
+          variant = (case checked-conditional-target binding of
+            Some (owner, dictionary, slot) -> object-conditional-unit owner dictionary slot name codes provider
+            None -> object-variant name codes provider)
+      in (case variant of
+        Some unit -> (case unit.sum-result of
+          Some sum ->
+            if list-length (scheme-requirements sc) == evidence-count
+              && list-length (unit.params) == evidence-count + argument-count
+              && external-call-compatible w unit sc
+              && external-prim-isa-mask (program-arch (writer-program w)) (unit.symbol) == 0
+              && checked-arm w (sum.low) && checked-arm w (sum.high)
+            then Some (unit, sum) else None
+          None -> None)
+        None -> None)
+    None -> None)
+  other -> None
+
+-- Each field binder's checked class is the class the provider published
+-- for that word. An arm that binds no field (a wildcard alternative)
+-- reads none, and the published classes alone say what to release.
+fields-agree: Writer -> CorePattern -> List Nat -> Bool
+fields-agree w fields classes = case fields of
+  CPField _ (CPProof _ _ _ _) rest -> fields-agree w rest classes
+  CPField _ first rest -> (case classes of
+    code : more -> (case binder-type first of
+      Some ty -> (case word-class (w.context) ty of
+        Some actual -> actual == code && fields-agree w rest more
+        None -> False)
+      None -> False)
+    [] -> False)
+  other -> True
+
+binder-type: CorePattern -> Option UType
+binder-type pattern = case pattern of
+  CPWild _ ty -> Some ty
+  CPVar _ ty _ _ -> Some ty
+  CPAs _ ty _ _ _ -> Some ty
+  other -> None
+
+-- The call itself, and what its two arms bind. Evidence and arguments are
+-- evaluated in the owned call's order and passed owned, exactly as the
+-- unit's own symbol takes them. An alternative guarded by a row keeps the
+-- allocating path, since a failed guard must reach the alternatives after
+-- it. The result is the aggregate's type and value, the low arm's tag, and
+-- each arm's published classes, field patterns and body.
+imported-sum-call: ExprHooks -> (List CoreDefinition -> List Local -> Writer -> List CoreEvidence -> (Writer, List String)) -> List CoreDefinition -> List Local -> Writer -> CoreTerm -> CoreTerm -> Option (Writer, String, String, Nat, (List Nat, CorePattern, CoreTerm), (List Nat, CorePattern, CoreTerm))
+imported-sum-call hooks evidences definitions locals w value alternatives = case spine value [] of
+  Some (name, actuals, evidence, args) -> if not (ordinary-import name) || args-have-frame-borrowed locals args then None else
+    (case imported-sum-unit w name actuals (list-length evidence) (list-length args) of
+      Some (unit, sum) -> (case (fold-alternatives alternatives (sum.low.ctor) (list-length (sum.low.fields)), fold-alternatives alternatives (sum.high.ctor) (list-length (sum.high.fields))) of
+        (FoldCase f0 b0, FoldCase f1 b1) ->
+          if row-guarded b0 || row-guarded b1 || not (fields-agree w f0 (sum.low.fields)) || not (fields-agree w f1 (sum.high.fields)) then None else
+          (case evidences definitions locals (request-demand (ExternalSumDemand unit) w) evidence of
+            (supplied, givens) -> case hooks.hook-exprs definitions locals supplied args of
+              (evaluated, words) ->
+                let agg-ty = csr-agg-type (sum.words)
+                in case typed-call evaluated agg-ty (llvm-object-symbol (sum.entry)) (typed-values (external-param-types (unit.params)) (givens <> words)) of
+                  (called, agg) -> Some (called, agg-ty, agg, sum.low.tag, (sum.low.fields, f0, b0), (sum.high.fields, f1, b1)))
+        other -> None)
+      None -> None)
+  None -> None
+
+-- The case as a value: both arms are lowered as expressions and joined.
+fold-imported-sum-case: ExprHooks -> (List CoreDefinition -> List Local -> Writer -> List CoreEvidence -> (Writer, List String)) -> List CoreDefinition -> List Local -> Writer -> CoreTerm -> CoreTerm -> Option (Writer, String)
+fold-imported-sum-case hooks evidences definitions locals w value alternatives = case imported-sum-call hooks evidences definitions locals w value alternatives of
+  Some (called, agg-ty, agg, tag, low, high) -> Some (sum-arms hooks definitions locals called agg-ty agg tag low high)
+  None -> None
+
+-- The case in tail position: each arm ends the function, so nothing joins.
+-- `arm` lowers a body given the locals and the owned roots its fields add;
+-- the roots are what the tail lowering releases before it leaves.
+tail-fold-imported-sum-case: ExprHooks -> (List CoreDefinition -> List Local -> Writer -> List CoreEvidence -> (Writer, List String)) -> (List Local -> List Local -> Writer -> CoreTerm -> Writer) -> List CoreDefinition -> List Local -> Writer -> CoreTerm -> CoreTerm -> Option Writer
+tail-fold-imported-sum-case hooks evidences arm definitions locals w value alternatives = case imported-sum-call hooks evidences definitions locals w value alternatives of
+  Some (called, agg-ty, agg, tag, (classes0, f0, b0), (classes1, f1, b1)) ->
+    let (w1, tagv) = fresh called "%csrtag"
+        (w2, is0) = fresh w1 "%csris0"
+        (w3, l0) = fresh w2 "tcsra."
+        (w4, l1) = fresh w3 "tcsrb."
+        branched = line-label (insn6 (insn6 (insn-parts w4 ["  ", tagv, " = extractvalue ", agg-ty, " ", agg, ", 0"]) "  " is0 " = icmp eq i8 " tagv ", " (nat-to-string tag)) "  br i1 " is0 ", label %" l0 ", label %" l1) l0
+    in case csr-emit-extract-words branched agg-ty agg (list-length classes0) 0 of
+      (e0, w0s) ->
+        let done0 = arm (fold-field-locals f0 w0s) (fold-field-roots f0 w0s) e0 b0
+        in case csr-emit-extract-words (line-label done0 l1) agg-ty agg (list-length classes1) 0 of
+          (e1, w1s) -> Some (arm (fold-field-locals f1 w1s) (fold-field-roots f1 w1s) e1 b1)
+  None -> None

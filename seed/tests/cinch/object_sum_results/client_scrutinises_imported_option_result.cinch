@@ -15,7 +15,13 @@ quotient x y = case checked-div-u64 x y of
   Some q -> q
   None -> 40
 
+-- The same case as an operand rather than a function's result.
+bumped: U64 -> U64 -> U64
+bumped x y = wrapping-add-u64 1 (case checked-div-u64 x y of
+  Some q -> q
+  None -> 40)
+
 main: Unit -> Int
 main u = if sum-rems 0 14 0 == 42
-  then (if wrapping-add-u64 (quotient 42 0) (quotient 14 7) == 42 then 42 else 2)
+  then (if wrapping-add-u64 (quotient 42 0) (bumped 7 7) == 42 then 42 else 2)
   else 1

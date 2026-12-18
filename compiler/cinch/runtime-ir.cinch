@@ -39,11 +39,11 @@ import data/hash-map (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup)
 import data/list (any, find)
 import data/option (map-option)
 import function/combinators (identity)
-import cinch/runtime-ir/plan (NoInline, ProgramInfo, RuntimeContext, TargetCaps, WorkerQueue, Writer, argument-words, arguments, assemble-ir-module, base, call, cat, constructor, data-declaration, definition-context, definition-parameters, definition-value-dependencies, display-global-name, empty-queue, entry-with-alloc, function-open, given-types, head, index-data, insn2, insn4, is-val-class, is-wasm-arch, join, line, list-is-singleton, list-null, named, program-borrow-modes, proof-stage-arities, refuse, render-globals, runtime-givens, runtime-source-set-trace, specialized-name, symbol, target-caps-of-profile, target-caps-of-wasm, value-llvm, value-parameters, word-class, worker-definition, worker-open, writer-program)
+import cinch/runtime-ir/plan (NoInline, ProgramInfo, RuntimeContext, TargetCaps, WorkerQueue, Writer, argument-words, arguments, assemble-ir-module, base, call, cat, constructor, data-declaration, definition-context, definition-parameters, definition-value-dependencies, value-llvms, display-global-name, empty-queue, entry-with-alloc, function-open, given-types, head, index-data, insn2, insn4, is-val-class, is-wasm-arch, join, line, list-is-singleton, list-null, named, program-borrow-modes, proof-stage-arities, refuse, render-globals, runtime-givens, runtime-source-set-trace, specialized-name, symbol, target-caps-of-profile, target-caps-of-wasm, value-llvm, value-parameters, word-class, worker-definition, worker-open, writer-program)
 import category/foldable (foldr)
 import cinch/soa/table (any-flag, or-flag-lists)
 import cinch/runtime-ir/llvm (class-owner, class-vector, constructor-supported, data-descriptor, description-escaped, description-field, has-strict-values, is-immortal-enum-type, library-monomorphic-instance, repr-param-count, same-classes, storage-fields, val-code, wide-code)
-import cinch/runtime-ir/foreign (program-frame-borrows)
+import cinch/runtime-ir/foreign (CsrArm, CsrPlan, csr-agg-type, csr-plan, program-frame-borrows)
 import cinch/runtime-ir/ownership (builtin-known, constructor-call-context, is-string-type, native-classes, symbol-for-dictionary, typed-arguments, typed-call, typed-values)
 import cinch/runtime-ir/array (dictionary-map, call-fastcc, class-llvm, class-method-slots, default-own, external-param-types, pattern-types, program-consumed-params, value-field-types, value-types)
 import cinch/runtime-ir/alloc (closure, demand-worker, request-demand)
@@ -96,11 +96,14 @@ library-lss-json sum = JObj "called_params" (library-bools (sum.called-params))
   (JObj "ret_closed" (JBool (sum.ret-closed))
     (JObj "ret_params" (library-nats (sum.ret-params))
       (JObj "ret_targets" (library-lss-targets (sum.ret-targets)) JObjEnd)))
-library-unit: String -> List Nat -> Nat -> Option (List Bool) -> Option (List Bool) -> Option LssUnitSummary -> Json
-library-unit name params result lent non-esc lss-opt =
+library-unit: String -> List Nat -> Nat -> Option (List Bool) -> Option (List Bool) -> Option LssUnitSummary -> Option Json -> Json
+library-unit name params result lent non-esc lss-opt sum-opt =
+  let tail-sum = (case sum-opt of
+        Some sum -> JObj "sum_result" sum JObjEnd
+        None -> JObjEnd) in
   let tail-ne = (case non-esc of
-        Some ne | library-any-true ne -> JObj "non_escape" (library-bools ne) JObjEnd
-        other -> JObjEnd) in
+        Some ne | library-any-true ne -> JObj "non_escape" (library-bools ne) tail-sum
+        other -> tail-sum) in
   let tail-lss = (case lss-opt of
         Some lss-sum -> JObj "lss" (library-lss-json lss-sum) tail-ne
         None -> tail-ne) in
@@ -127,8 +130,32 @@ library-lent-mask w name classes params result =
             Some mask | list-length mask == list-length params && any-borrowed mask -> Some mask
             other -> None)
         other -> None
+-- | The constructed-sum plan a root may publish as its unboxed-result entry.
+-- The entry shares the public bridge's word parameters, so a root with
+-- value dependencies, givens, staged clauses or a non-word parameter keeps
+-- only its boxed entry. This is an ABI fact about the object, like the lent
+-- entry: it exposes no body and holds under every `LoweringScope`.
+library-sum-plan: Writer -> String -> List Nat -> List Nat -> Nat -> Option CsrPlan
+library-sum-plan w name classes params result =
+  if wide-code (result : params) || val-code (result : params) then None
+  else case worker-definition name w of
+    None -> None
+    Some d ->
+      if not (list-null (definition-value-dependencies w d)) || not (list-null (runtime-givens w d)) || not (list-null (opening-value-types (d.openings))) then None
+      else case (d.clauses, definition-context d classes w) of
+        ((CoreClause _ pats _) : _, Some context) | list-is-singleton (proof-stage-arities pats 0) && not (any (\ty -> not (ty == "i64")) (value-llvms context (pattern-types (definition-parameters d)))) ->
+          csr-plan w d classes
+        other -> None
+library-sum-arm: CsrArm -> Option Json
+library-sum-arm arm = case export-global (arm.csr-ctor) of
+  Ok ctor -> Some (JObj "constructor" (JStr ctor) (JObj "tag" (JNum (nat-to-int (arm.csr-tag))) (JObj "fields" (library-classes (arm.csr-classes)) JObjEnd)))
+  Err _ -> None
+library-sum-result: String -> CsrPlan -> Option Json
+library-sum-result public plan = case (library-sum-arm (plan.arm0), library-sum-arm (plan.arm1)) of
+  (Some low, Some high) -> Some (JObj "entry" (JStr (cat [public, "#cc"])) (JObj "words" (JNum (nat-to-int (plan.csr-words))) (JObj "arms" (JArr low (JArr high JArrEnd)) JObjEnd)))
+  other -> None
 library-symbol-conflict: String -> String -> Bool
-library-symbol-conflict a b = a == b || a == cat [b, ".object-closure"] || cat [a, ".object-closure"] == b
+library-symbol-conflict a b = a == b || a == cat [b, ".object-closure"] || cat [a, ".object-closure"] == b || a == cat [b, "#cc"] || cat [a, "#cc"] == b
 library-root-seen: String -> List Nat -> String -> List (String, List Nat, String) -> Option Bool
 library-root-seen name classes public seen = case seen of
   [] -> None
@@ -144,15 +171,23 @@ library-typed-prefix name index = let prefix = string-to-bytes "cinch.typed." in
     index < bytes-len name && bytes-get name index == bytes-get prefix index && library-typed-prefix name (index + 1)
 library-selected-roots: List (String, List Nat, String) -> List (String, List Nat)
 library-selected-roots roots = case roots of [] -> []; (name, classes, public) : rest -> (name, classes) : (library-selected-roots rest)
-library-bridge: String -> String -> List Nat -> Nat -> Option (String, List Nat, List Bool) -> Writer -> Writer
-library-bridge public worker params result lent-opt w =
+library-bridge: String -> String -> List Nat -> Nat -> Option (String, List Nat, List Bool) -> Option (String, List Nat, Nat) -> Writer -> Writer
+library-bridge public worker params result lent-opt sum-opt w =
   let ret-llvm = class-llvm result
       arguments = value-parameters (list-length params) 0
       arg-pairs = typed-values (external-param-types params) arguments
       started = line (line w (cat ["define ", ret-llvm, " ", llvm-object-symbol public, "(", join (typed-arguments arg-pairs), ")", worker-open w])) "entry:"
   in case typed-call started ret-llvm (symbol worker) arg-pairs of
     (called, value) ->
-      let returned = line (insn4 called "  ret " ret-llvm " " value) "}" in
+      let boxed = line (insn4 called "  ret " ret-llvm " " value) "}" in
+      let returned = (case sum-opt of
+        None -> boxed
+        Some (def-name, classes, words) ->
+          let agg-ty = csr-agg-type words
+              demanded = request-demand (CsrDemand def-name classes) boxed
+              shead = line (line demanded (cat ["define ", agg-ty, " ", llvm-object-symbol (cat [public, "#cc"]), "(", join (typed-arguments arg-pairs), ")", worker-open demanded])) "entry:"
+          in case typed-call shead agg-ty (symbol (cat [worker, "#csr"])) arg-pairs of
+            (scalled, sval) -> line (insn4 scalled "  ret " agg-ty " " sval) "}") in
       let with-lent = (case lent-opt of
         None -> returned
         Some (def-name, classes, modes) ->
@@ -195,9 +230,12 @@ library-bridges lss-map definitions roots seen w = case roots of
             let lent-bridge = (case lent-mask of Some modes -> Some (name, classes, modes); None -> None) in
             let non-esc = case classes of [] -> library-unit-non-escape (writer-program w) worker (list-length params); other -> None in
             let lss-opt = case classes of [] -> hash-map-lookup public lss-map; other -> None in
-            let bridged = library-bridge public worker params result lent-bridge w in
+            let sum-plan = library-sum-plan w name classes params result in
+            let sum-row = (case sum-plan of Some plan -> library-sum-result public plan; None -> None) in
+            let sum-bridge = (case (sum-plan, sum-row) of (Some plan, Some row) -> Some (name, classes, plan.csr-words); other -> None) in
+            let bridged = library-bridge public worker params result lent-bridge sum-bridge w in
             case library-bridges lss-map definitions rest ((name, classes, public) : seen) bridged of
-              (done, units) -> (done, JArr (library-unit public params result lent-mask non-esc lss-opt) units)
+              (done, units) -> (done, JArr (library-unit public params result lent-mask non-esc lss-opt sum-row) units)
 -- Filter default library roots to exported definitions using the resolved
 -- module export contexts retained on `Elaboration.contexts` (`cinch/resolve`
 -- erases `DExport` declarations from `checked.surface`), avoiding emitting
@@ -303,7 +341,7 @@ library-dictionary-bridges instances w units = case instances of
             let returned = line (insn2 called "  ret i64 " value) "}"
                 accessor = line (line (line returned (cat ["define i64 ", llvm-object-symbol (pub-mk <> ".object-closure"), "()", worker-open returned])) "entry:") "  unreachable"
                 w2 = line accessor "}"
-            in library-dictionary-bridges rest w2 (JArr (library-unit pub-mk [] 1 None None None) units)
+            in library-dictionary-bridges rest w2 (JArr (library-unit pub-mk [] 1 None None None None) units)
 library-default-instance-fields: Writer -> String -> List CoreClassMethod -> List CoreDictionaryField -> List (String, List Nat, String) -> List (String, List Nat, String)
 library-default-instance-fields w identity methods fields more = case (methods, fields) of
   (member : rest, implementation : tail) ->

@@ -26,6 +26,26 @@ fn unit_row(object: &Path, symbol: &str) -> serde_json::Value {
         .clone()
 }
 
+/// The self-hosted emitter writes symbol bytes as `\XX` escapes.
+fn decode_llvm_escapes(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' && i + 2 < bytes.len() {
+            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).ok().and_then(|pair| u8::from_str_radix(pair, 16).ok());
+            if let Some(byte) = hex.filter(|byte| byte.is_ascii_graphic() || *byte == b' ') {
+                out.push(byte as char);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i] as char);
+        i += 1;
+    }
+    out
+}
+
 /// The body of the LLVM function whose definition line names `symbol`.
 fn function_body<'a>(ir: &'a str, symbol: &str) -> &'a str {
     let needle = format!("@\"{symbol}\"(");
@@ -59,7 +79,7 @@ fn library_publishes_unboxed_sum_result_entry() {
     assert!(constructor(some).ends_with(".Some"), "{row}");
     assert_eq!(some["fields"], serde_json::json!(["R"]), "{row}");
     // The published entry is a defined external symbol of the object.
-    let ir = std::fs::read_to_string(object.with_extension("ll")).expect("object IR");
+    let ir = decode_llvm_escapes(&std::fs::read_to_string(object.with_extension("ll")).expect("object IR"));
     let entry = function_body(&ir, "Library.checked-pred#cc");
     assert!(entry.lines().next().unwrap().contains("{ i8, i64 }"), "{entry}");
     common::cleanup(&dir);
@@ -85,19 +105,30 @@ fn generic_unit_calls_a_dictionary_method_with_one_saturated_apply() {
     common::cleanup(&dir);
 }
 
-#[test]
-fn client_scrutinises_imported_option_result() {
-    let source = common::cinch_corpus::source("object_sum_results", "client_scrutinises_imported_option_result");
-    let dir = common::project("object_sum_result_client", &[("Main.cinch", source)]);
+/// Build a client of the base library and run it under the leak checker.
+fn run_client(case: &str, expected: i32) {
+    let source = common::cinch_corpus::source("object_sum_results", case);
+    let dir = common::project(case, &[("Main.cinch", source)]);
     let bin = dir.join("prog");
     common::drive(Mode::Build, &dir, "Main.cinch", Some(bin.clone())).expect("build");
     let output = Command::new(&bin)
+        .env("CINCH_RC_DEBUG", "1")
         .env("CINCH_LEAK_CHECK", "1")
         .env("CINCH_HEAP_LIMIT", "64M")
         .output()
         .expect("run");
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(output.status.code(), Some(42), "{stderr}");
+    assert_eq!(output.status.code(), Some(expected), "{stderr}");
     assert!(stderr.contains("live=0") && stderr.contains("leaked=0"), "{stderr}");
     common::cleanup(&dir);
+}
+
+#[test]
+fn client_scrutinises_imported_option_result() {
+    run_client("client_scrutinises_imported_option_result", 42);
+}
+
+#[test]
+fn client_owns_counted_payload_of_imported_option_result() {
+    run_client("client_owns_counted_payload_of_imported_option_result", 0);
 }

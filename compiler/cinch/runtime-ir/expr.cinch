@@ -38,6 +38,7 @@ import cinch/runtime-ir/foreign (apply-values, class-vectors, dup-capture-pairs,
 import cinch/runtime-ir/alloc (ExprHooks, allocate, allocate-typed, borrowed-operand, bundled-let, captures-from-patterns, closure, closure-with, decimal, demand-worker, emit-load-at, emit-memcmp-eq, eval-borrow-args, foreign-result-word, fresh-scoped, fuse-scoped-call, given-uses, inline-int-mul, inline-nat-mul, request-demand, self-context-uses, self-values-used, shaped-allocation, simple-word-let, specialize-local, static-closure-with, store-typed-slots, string-literal, symbol-literal)
 import cinch/runtime-ir/ev (emit-let, ev-external-allocator, ev-external-arena-abort, ev-external-arena-run, ev-external-catch, ev-external-reader, ev-external-run-mut, ev-external-try-throw, ev-handle, ev-perform, eval-let-body, handler-fields, subst-given-term, try-sink-partial-escape)
 import cinch/runtime-ir/prim (allocate-constructor-fields, array-call, builtin-call, flatten-unpacked-terms, fuse-array-case, memo-scope, mvar-call, primitive, store-value-fields)
+import cinch/runtime-ir/sum-result (fold-imported-sum-case)
 import cinch/runtime-ir/match (branch, case-value-mode, case-value-mode-u, decision-constructor, decision-expression, fold-known-case, inline-call, knot-expression, late-case, poly-components, poly-project, tuple)
 
 export checked-binary, app-stub, apply-terms, apply-terms-class, dictionary-worker, evidences, expr-hooks, expression, expressions, external-dict-worker, external-lent-worker, external-worker, recursive-locals
@@ -55,6 +56,13 @@ expr-hooks _ = ExprHooks {
   hook-eval-let-body = \defs locals w id ty val body -> eval-let-body (expr-hooks ()) defs locals w id ty val body,
   hook-simple-word-let = \defs w term -> simple-word-let defs w term
 }
+-- A case that never needs its scrutinee's block: the scrutinee is a
+-- construction or a call of this program whose result arrives in
+-- registers, or a call of an imported unit that publishes the same.
+fold-case: List CoreDefinition -> List Local -> Writer -> CoreTerm -> CoreTerm -> Option (Writer, String)
+fold-case definitions locals w value alternatives = case (fold-known-case (expr-hooks ())) definitions locals w value alternatives of
+  Some folded -> Some folded
+  None -> (fold-imported-sum-case (expr-hooks ())) evidences definitions locals w value alternatives
 expression: List CoreDefinition -> List Local -> Writer -> CoreTerm -> (Writer, String)
 expression definitions locals w term = case w.globals.source-trace of
   None -> expression-inner definitions locals w term
@@ -181,7 +189,7 @@ expression-inner definitions locals w input = let term = late-case locals w inpu
     if ev-in-ev-function locals && term-can-yield value then
       let fid = ev-fresh-id locals term in
       expression definitions locals w (CLet sp ty fid "#evs" (mono (core-type value)) value (CCase sp ty (CLocal sp (core-type value) fid "#evs" []) alternatives))
-    else case (fold-known-case (expr-hooks ())) definitions locals w value alternatives of
+    else case fold-case definitions locals w value alternatives of
       Some folded -> folded
       None -> case (fuse-array-case (expr-hooks ())) definitions locals w sp value alternatives of
         Some fused -> fused
@@ -922,10 +930,10 @@ external-call-unit definitions locals w sp unit sc givens args =
                 let eff-unit = if ext-isa == 0 then unit else (case local-isa-scope locals of
                   Some (cm, True) | isa-mask-covers cm ext-isa ->
                     let sym = cat [unit.symbol, "$isa_", nat-to-hex ext-isa] in
-                    RuntimeUnit sym (cat [sym, ".object-closure"]) (unit.params) (unit.result) None (unit.non-escape)
+                    RuntimeUnit sym (cat [sym, ".object-closure"]) (unit.params) (unit.result) None (unit.non-escape) None
                   Some (cm, False) ->
                     let sym = cat [unit.symbol, "$base"] in
-                    RuntimeUnit sym (cat [sym, ".object-closure"]) (unit.params) (unit.result) None (unit.non-escape)
+                    RuntimeUnit sym (cat [sym, ".object-closure"]) (unit.params) (unit.result) None (unit.non-escape) None
                   other -> unit) in
                 let is-isa-probe = ext-isa /= 0 && (unit.symbol == "prim/wide.cpu-has-aes" || unit.symbol == "prim/wide.cpu-has-clmul" || unit.symbol == "prim/wide.cpu-has-sha2" || unit.symbol == "prim/wide.cpu-has-sha3" || unit.symbol == "prim/wide.cpu-has-sha512" || unit.symbol == "prim/wide.cpu-has-sve" || unit.symbol == "prim/wide.cpu-has-sve2" || unit.symbol == "prim/wide.cpu-has-sme" || unit.symbol == "prim/wide.cpu-has-sme2" || unit.symbol == "prim/wide.cpu-has-sme-fa64" || unit.symbol == "prim/wide.cpu-has-avx2" || unit.symbol == "prim/wide.cpu-has-avx512" || unit.symbol == "prim/wide.cpu-has-vaes" || unit.symbol == "prim/wide.cpu-has-vpclmul" || unit.symbol == "prim/wide.cpu-has-shani") in
                 let probe-const = if not is-isa-probe then None else (case local-isa-scope locals of
