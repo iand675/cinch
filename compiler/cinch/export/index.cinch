@@ -1,7 +1,7 @@
 
 import cinch/builtin (total-primitive)
 import algebra/semigroup
-import cinch/ast (Decl, TypeExpr, decl-name, DClass, DInstance, DExternal, DRefine, DRecord, DCodata, DLaw, DCapability, DDataMult, DInlineHint, DMutateAttr, MkMutateAttrSpec, MutatePluginKind, decls-of, TName, TApp, TArg, TArgsEnd)
+import cinch/ast (Decl, TypeExpr, decl-name, is-safety-bound-hint, DClass, DInstance, DExternal, DRefine, DRecord, DCodata, DLaw, DCapability, DDataMult, DInlineHint, DMutateAttr, MkMutateAttrSpec, MutatePluginKind, decls-of, TName, TApp, TArg, TArgsEnd)
 import cinch/ast/codec (source-clauses-document, source-law-document, portable-law-syntax, qualify-default-clauses)
 import cinch/elaboration (guarded-members, source-method-symbol, source-conditional-head, Elaboration, elaboration-bindings, elaboration-core, elaboration-data, elaboration-effects, elaboration-classes, elaboration-declarations, CheckedBinding, checked-name, checked-scheme, checked-role, checked-method-matches, checked-body-binding, checked-foreign-plan, checked-intrinsic-symbol, source-class-default-symbol, source-class-default-clauses, portable-default-export-lookup)
 import cinch/unpack (unpacked-abi)
@@ -1085,6 +1085,7 @@ foreign-drop-prefix prefix full = case prefix of
 is-safety-fact-hint: String -> Bool
 is-safety-fact-hint hint =
   hint == "no-alloc" || hint == "alloc=in-place" || hint == "alloc=once" || hint == "no-raw-ptr"
+    || is-safety-bound-hint hint
     || (case foreign-drop-prefix (unpack "alloc=bounded(") (unpack hint) of Some _ -> True; None -> False)
 native-declaration-name: Decl -> Option String
 native-declaration-name declaration = case declaration of

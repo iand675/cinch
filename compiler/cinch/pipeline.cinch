@@ -272,9 +272,9 @@ serialize-exported: forall r. CheckedProgram -> TargetProfile -> String -> List 
 serialize-exported checked profile entry admitted replaced exported =
   let hashed = case exported of Err msg -> Err msg; Ok rows -> Ok (map object-package-row rows) in
   serialize-exported-hashed checked profile entry admitted (map object-package-row replaced) hashed
-write-build-artifacts: forall r. List (String, List String) -> Json -> Json -> List (String, String) -> TargetProfile -> String -> List LoadedInterface -> List (String, Json) -> [IO r] Result String Unit
-write-build-artifacts generated primitives temporal repr-sites profile entry interfaces rows =
-  write-build-artifacts-hashed generated primitives temporal repr-sites profile entry interfaces (map object-package-row rows)
+write-build-artifacts: forall r. List (String, List String) -> Json -> Json -> Json -> List (String, String) -> TargetProfile -> String -> List LoadedInterface -> List (String, Json) -> [IO r] Result String Unit
+write-build-artifacts generated primitives temporal safety repr-sites profile entry interfaces rows =
+  write-build-artifacts-hashed generated primitives temporal safety repr-sites profile entry interfaces (map object-package-row rows)
 complete-build-interfaces: List LoadedInterface -> List (String, Json) -> List (String, String, Json)
 complete-build-interfaces interfaces rows =
   complete-build-interfaces-hashed interfaces (map object-package-row rows)

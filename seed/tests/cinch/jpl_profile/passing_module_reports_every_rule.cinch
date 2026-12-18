@@ -1,0 +1,31 @@
+#![profile "jpl"]
+-- expect: check
+export main, classify, bounded
+
+classify: Nat -> Nat
+classify x = case decide (x < 5) of
+  Yes _ -> case decide (x < 3) of
+    Yes _ -> 1
+    No _ -> 2
+  No _ -> 3
+
+#[max-complexity(4)]
+#[max-lines(8)]
+#[assert-min(2)]
+bounded: Nat -> Nat
+bounded x = case decide (x < 7) of
+  Yes _ -> case decide (x < 2) of
+    Yes _ -> 1
+    No _ -> 2
+  No _ -> 3
+
+helper: Int -> Int
+helper x = if x == 0 then 1 else x
+
+main: Int
+main = case 2 + 2 of
+  n -> case decide (n < 5) of
+    Yes _ -> case decide (n < 3) of
+      Yes _ -> 1
+      No _ -> 0
+    No _ -> 0

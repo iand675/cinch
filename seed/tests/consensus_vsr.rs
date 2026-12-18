@@ -95,9 +95,9 @@ fn build_and_run_leak_checked(tag: &str, src: &str, expected_code: i32) -> (Stri
 fn consensus_vsr_manifest_abi_no_alloc_and_jpl_cleanliness() {
     let pkg = Package::parse(STDLIB_PKG).expect("parse packages/stdlib/package.toml");
     for (name, rel_path) in [
-        ("Consensus.Vsr.Protocol", "Consensus/Vsr/Protocol.cinch"),
-        ("Consensus.Vsr.Replica", "Consensus/Vsr/Replica.cinch"),
-        ("Consensus.Vsr.Spec", "Consensus/Vsr/Spec.cinch"),
+        ("consensus/vsr/protocol", "consensus/vsr/protocol.cinch"),
+        ("consensus/vsr/replica", "consensus/vsr/replica.cinch"),
+        ("consensus/vsr/spec", "consensus/vsr/spec.cinch"),
     ] {
         let entry = pkg
             .modules
@@ -158,8 +158,8 @@ fn consensus_vsr_manifest_abi_no_alloc_and_jpl_cleanliness() {
         );
     };
 
-    let proto = iface_of("Consensus.Vsr.Protocol");
-    let repl = iface_of("Consensus.Vsr.Replica");
+    let proto = iface_of("consensus/vsr/protocol");
+    let repl = iface_of("consensus/vsr/replica");
     let main_i = iface_of("Main");
 
     // Exact 64-byte VsrHeader ABI layout

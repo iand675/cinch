@@ -1,0 +1,14 @@
+#![profile "jpl"]
+-- expect: refuse "the `jpl` profile admits no allocation outside initialization" "the constructor `Cons` is constructed here"
+export main
+
+wrap: Nat -> List Nat -> List Nat
+wrap x xs = if x < 3 then Cons x xs else xs
+
+main: Int
+main = case 2 + 2 of
+  n -> case decide (n < 5) of
+    Yes _ -> case decide (n < 3) of
+      Yes _ -> 1
+      No _ -> 0
+    No _ -> 0

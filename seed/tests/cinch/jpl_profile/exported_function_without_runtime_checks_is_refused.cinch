@@ -1,0 +1,14 @@
+#![profile "jpl"]
+-- expect: refuse "the `jpl` profile mandates 2 runtime checks on exported functions" "the body has 0 runtime `decide` check(s)"
+export main, thin
+
+thin: Int -> Int
+thin x = x + 1
+
+main: Int
+main = case 2 + 2 of
+  n -> case decide (n < 5) of
+    Yes _ -> case decide (n < 3) of
+      Yes _ -> 1
+      No _ -> 0
+    No _ -> 0

@@ -1,6 +1,7 @@
 
 import cinch/ast
 import cinch/ast/codec (source-expression-children)
+import cinch/safety/jpl (Violation, type-has-raw-ptr, violations as profile-violations)
 import cinch/type/syntax (IntrinsicOrigin, KType, Kind, Store, UApp, UArg, UCon, UForall, UFun, UFunEff, UIndex, UPi, UProofFun, URefine, URequire, USigma, UTuple, UType, UUsageArrow, add-error, store-error-count, type-text)
 import cinch/type/subst (borrow-type-parts, fresh-meta, normalize, refinement-view, store-errors, unify)
 import cinch/type (Scheme, add-diagnostics, mono, scheme-body, store-collect-goals, store-current-decl, store-intrinsic-origins, store-pattern-warnings, store-proof-goals, with-current-decl)
@@ -326,22 +327,6 @@ check-boxed-evidences datas evs st = foldl (\st first -> check-boxed-evidence da
 #[diverges]
 check-value-terms: Span -> Nat -> Bool -> Bool -> List CoreData -> List CoreTerm -> Store -> Store
 check-value-terms def-sp word-bits no-alloc no-raw-ptr datas terms st = foldl (\st first -> check-value-term def-sp word-bits no-alloc no-raw-ptr datas first st) st terms
-
-type-has-raw-ptr: UType -> Bool
-type-has-raw-ptr ty = case ty of
-  UApp (UCon name kind) pointee -> name == "RawPtr" || type-has-raw-ptr pointee
-  UApp f x -> type-has-raw-ptr f || type-has-raw-ptr x
-  UFun a b -> type-has-raw-ptr a || type-has-raw-ptr b
-  UFunEff a row b -> type-has-raw-ptr a || type-has-raw-ptr b
-  UPi id name a row b -> type-has-raw-ptr a || type-has-raw-ptr b
-  UProofFun pred row b -> type-has-raw-ptr b
-  UUsageArrow u arrow -> type-has-raw-ptr arrow
-  UForall qs body -> type-has-raw-ptr body
-  UTuple fields -> type-has-raw-ptr fields
-  UArg first rest -> type-has-raw-ptr first || type-has-raw-ptr rest
-  USigma id name a b -> type-has-raw-ptr a || type-has-raw-ptr b
-  URefine id name base pred -> type-has-raw-ptr base
-  other -> False
 
 #[diverges]
 check-value-term: Span -> Nat -> Bool -> Bool -> List CoreData -> CoreTerm -> Store -> Store
@@ -901,9 +886,16 @@ check-global-allocator-rules ds defs st =
               else add-error main-sp ("`#[global-allocator(\"pool\")]` requires `" <> main-name <> "` to carry a verified allocation bound (`#[no-alloc]`, `#[alloc(\"in-place\")]`, `#[alloc(\"once\")]`, or `#[alloc(\"bounded(n)\")]`), or specify an explicit capacity with `#[global-allocator(\"pool(N)\")]`") s3)
     other -> s3
 
-check-value-rules: Nat -> List Decl -> List CoreData -> List CoreDefinition -> Store -> Store
-check-value-rules word-bits ds datas core st =
-  check-global-allocator-rules ds core (check-value-defs word-bits ds datas core st)
+-- The `jpl` profile's per-definition rules and the definitions' own
+-- bounds (`cinch/safety/jpl`): each definition that breaks a rule is
+-- refused with the diagnostic naming the rule.
+check-profile-rules: Bool -> List Decl -> List CoreData -> List CoreDefinition -> Store -> Store
+check-profile-rules target ds datas core st =
+  foldl (\checked broken -> add-error broken.span broken.message checked) st (profile-violations target ds datas core)
+
+check-value-rules: Bool -> Nat -> List Decl -> List CoreData -> List CoreDefinition -> Store -> Store
+check-value-rules target word-bits ds datas core st =
+  check-profile-rules target ds datas core (check-global-allocator-rules ds core (check-value-defs word-bits ds datas core st))
 
 finish-module-context-native-inner: Bool -> CompileTuning -> ElaborationImports -> Bool -> String -> PreparedModule -> (Elaboration, List McMachineReport, Option (Nat, String))
 finish-module-context-native-inner inspect-models tuning imports retain home (PreparedModule unkinded original-declarations original-specs original-clauses original-classes method-kinds method-store refinements repr-specs) =
@@ -939,7 +931,7 @@ finish-module-context-native-inner inspect-models tuning imports retain home (Pr
   let (runtime-data, sd) = case store-errors nominal-store of [] -> complete-runtime-data ds classes linked-kinds nominal-data nominal-store; other -> (nominal-data, nominal-store) in
   let (usage, usage-store) = case store-errors sd of [] -> collect-usage nominals distinct read-usage ds (\name -> context-kind name linked-kinds) sd; other -> ([], sd) in
   let (datas, raw-layout-store) = case store-errors usage-store of [] -> check-unpacked-records ds (check-layouts-for word-bits ds runtime-data usage usage-store); other -> (runtime-data, usage-store) in
-  let layout-store = case store-errors raw-layout-store of [] -> check-value-rules word-bits ds datas core raw-layout-store; other -> raw-layout-store in
+  let layout-store = case store-errors raw-layout-store of [] -> check-value-rules tuning.jpl word-bits ds datas core raw-layout-store; other -> raw-layout-store in
   let sampler = LawSampling (LawEnvironment instances (env-body-context env) (core <> native-primitive-definitions env)) datas in
   let (source-laws, source-sampled) = case store-errors layout-store of
         [] -> check-law-instances classes linked-kinds families env sampler instances ds layout-store

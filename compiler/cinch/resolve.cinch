@@ -1,5 +1,6 @@
 
 import cinch/ast
+import cinch/ast/codec (source-expression-children)
 import cinch/resolve/slots (lower-slots)
 import cinch/parse/shapes (carrier-name)
 import cinch/resolve/shapes (resolve-shapes, structural-contracts)
@@ -18,7 +19,7 @@ import text/lex/token (Span)
 import text/scan (string-drop, string-starts-with, string-strip)
 import cinch/document
 import data/hash-map (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup)
-import data/list (any, find-map, foldl, reverse)
+import data/list (any, filter-map, find-map, foldl, reverse)
 import data/machine (checked-u64-to-i64)
 import data/nat (nat-from-i64)
 import algebra/semigroup
@@ -629,6 +630,25 @@ extend-generated bindings index = case bindings of
   [] -> index
   entry : rest -> hash-map-insert (entry.name) entry (extend-generated rest index)
 
+-- Renaming erases the boundaries macro expansion leaves in a term. The
+-- `#[no-macros]` rule and the `jpl` profile need to know afterwards that
+-- a definition holds expanded code, so the definition is marked first.
+#[diverges]
+holds-expansion: Expr -> Bool
+holds-expansion expression = case expression of
+  ETemplateScope _ _ _ -> True
+  EArgumentScope _ _ -> True
+  EMacroCall _ _ _ -> True
+  other -> any holds-expansion (source-expression-children other)
+
+-- The definitions a `meta rule` inserted, or a declaration macro generated,
+-- carry the same mark.
+mark-generated: Span -> (List Decl, List Diagnostic) -> (List Decl, List Diagnostic)
+mark-generated site (generated, errors) =
+  (generated <> filter-map (\declaration -> case declaration of
+      DFun _ name _ -> Some (DInlineHint site name (Ok macro-expansion-hint))
+      _ -> None) generated, errors)
+
 #[diverges]
 rename-decl: String -> Visible -> List Decl -> HashMap String (List String) -> Decl -> (List Decl, List Diagnostic)
 rename-decl home visible declarations methods d = case d of
@@ -636,7 +656,10 @@ rename-decl home visible declarations methods d = case d of
     ([DExternal s (global-name home name) category (Some (rename-type visible [] ty)) metadata], [])
   DSig s name ty -> ([DSig s (global-name home name) (rename-type visible [] ty)], [])
   DFun s name clauses -> case rename-member-clauses visible (method-locals name methods) clauses of
-    (body, errors) -> ([DFun s (global-name home name) body], errors)
+    (body, errors) ->
+      if any (\(_, expression) -> holds-expansion expression) clauses then
+        ([DFun s (global-name home name) body, DInlineHint s (global-name home name) (Ok macro-expansion-hint)], errors)
+      else ([DFun s (global-name home name) body], errors)
   DData s name params ctors | reserved-primitive-name name -> ([], fail s (reserved-primitive-message name))
   DRecord s name params fields | reserved-scalar-name name -> ([], fail s (reserved-primitive-message name))
   DRefine s name params binder predicate | reserved-primitive-name name -> ([], fail s (reserved-primitive-message name))
@@ -748,10 +771,10 @@ rename-decl home visible declarations methods d = case d of
             let combined = declared <> order <> ins-order
                 merged-index = extend-generated (declared <> order) ins-index
                 scoped = LexicalScope home False combined merged-index (aliases <> ins-aliases)
-            in rename-decls home (Visible scoped homes NoCaller scopes abstracts) group
+            in mark-generated s (rename-decls home (Visible scoped homes NoCaller scopes abstracts) group)
           else
             let scoped = LexicalScope origin captured (declared <> order) (extend-generated declared index) aliases in
-            rename-decls home (Visible scoped homes (CallerScope insertion [] caller) scopes abstracts) group)
+            mark-generated s (rename-decls home (Visible scoped homes (CallerScope insertion [] caller) scopes abstracts) group))
   DMacroBinding s name -> ([], [])
   DMacro s body -> ([], fail s "a macro declaration requires compile-time expansion")
   DStage s body -> ([], fail s "a stage declaration requires compile-time checking")

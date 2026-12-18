@@ -120,7 +120,31 @@ inline-attribute text =
       else Err "`#[recurrence]` requires the machine or definition it contracts")
   else if family == "unroll" then Some (family, parsed-unroll arg)
   else if string-strip text == "unroll disable" then Some ("unroll", Ok "0")
-  else None
+  else if family == "no-macros" then
+    Some (family, if open == end then Ok "no-macros" else Err "`#[no-macros]` takes no arguments")
+  else safety-bound-attribute (string-strip text) family arg
+
+-- A definition's own safety bounds (attribute annotations specification
+-- section 10): `#[max-complexity n]`, `#[max-lines n]` and
+-- `#[assert-min n]`, written with the bound in parentheses or after a
+-- space. Each parses to the contract fact it records.
+safety-bound-attribute: String -> String -> String -> Option (String, Result String String)
+safety-bound-attribute stripped family arg =
+  find-map (\(attribute, prefix) ->
+      if family == attribute then Some (attribute, parsed-safety-bound attribute prefix arg)
+      else if string-starts-with (attribute <> " ") stripped then
+        Some (attribute, parsed-safety-bound attribute prefix (string-drop (parse-pat-nat-to-u64 (string-length attribute)) stripped))
+      else None)
+    [("max-complexity", "complexity<="), ("max-lines", "lines<="), ("assert-min", "assert-min=")]
+
+parsed-safety-bound: String -> String -> String -> Result String String
+parsed-safety-bound attribute prefix raw =
+  let bound = string-strip raw
+      refusal = "`#[" <> attribute <> "]` takes one non-negative integer literal"
+  in if string-length bound == 0 then Err refusal
+    else case alloc-bound-digits (unpack bound) 0 of
+      Ok digits -> Ok (prefix <> digits)
+      Err _ -> Err ("`" <> bound <> "` is not a bound: " <> refusal)
 
 is-temporal-target-char: Char -> Bool
 is-temporal-target-char ch =
@@ -225,6 +249,10 @@ prior-function-hint-matches name family d = case d of
       Ok value | string-starts-with "alloc=" value -> "alloc"
       Ok value | string-starts-with "global-allocator=" value -> "global-allocator"
       Ok value | string-starts-with "specialize=" value -> "specialize"
+      Ok value | string-starts-with "complexity<=" value -> "max-complexity"
+      Ok value | string-starts-with "lines<=" value -> "max-lines"
+      Ok value | string-starts-with "assert-min=" value -> "assert-min"
+      Ok "no-macros" -> "no-macros"
       Ok value | string-starts-with "allow:" value -> "allow"
       Ok value | string-starts-with "deny:" value -> "deny"
       other -> "inline") in
@@ -289,6 +317,7 @@ attach-hints-for-decl decl name hints prior = case hints of
          else if category == "specialize" then Err "two `specialize` attributes on one construct"
          else if category == "alloc" || category == "no-alloc" then Err ("two `" <> category <> "` attributes on one construct")
          else if category == "diverges" || category == "decreases" || category == "recurrence" then Err ("two `" <> category <> "` attributes on one construct")
+         else if category == "max-complexity" || category == "max-lines" || category == "assert-min" || category == "no-macros" then Err ("two `" <> category <> "` attributes on one construct")
          else Err "one function carries one inline hint")
         else value) in
     (if family == "unroll" then DUnrollHint sp name hint else DInlineHint sp name hint) : (attach-hints-for-decl decl name rest prior)

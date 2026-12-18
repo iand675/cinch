@@ -29,7 +29,7 @@ import cinch/contracts (interface-headers, interface-fixity-headers)
 import cinch/resolve (resolve-program, resolve-program-with, resolve-admitted-signature-overlays, prepare-admitted-resolution, resolve-overlay-with, unshadowed-interfaces)
 import cinch/stage (expand-stages-with-report, explain-expansion-errors)
 import cinch/report (Diagnostic, render-diagnostics, render-source-diagnostics)
-import cinch/export (export-interfaces-aliased, export-interfaces-aliased-hashed, interface-hash, build-generated-manifest-hashed, attach-specialization-sites, checked-primitive-rows, checked-temporal-rows, checked-proof-cache-entries)
+import cinch/export (export-interfaces-aliased, export-interfaces-aliased-hashed, interface-hash, build-generated-manifest-hashed, attach-specialization-sites, checked-primitive-rows, checked-temporal-rows, checked-safety-rows, checked-proof-cache-entries)
 import cinch/interface (sha256-hex)
 import cinch/target-literals (target-literal-errors)
 import cinch/meta/driver (collect-snapshot-paths, has-meta-work, run-meta-program)
@@ -764,7 +764,7 @@ after-object-client-hashed-tuned-with-view tuning profile inlining debug reclaim
             Ok rows -> case write-interface-output-hashed ir (Ok rows) of
               0 -> case write-runtime-module ir (emit-specialized-client tuning view recheck emit-ir checked) of
                 0 -> (case fs-write (build-manifest-path ir)
-                    (canonical-bytes (attach-specialization-sites (elaboration-repr-sites (checked.elaboration)) (build-generated-manifest-hashed (checked.generated) (checked-primitive-rows checked) (checked-temporal-rows checked) entry (manifest-target profile) admitted rows))) of
+                    (canonical-bytes (attach-specialization-sites (elaboration-repr-sites (checked.elaboration)) (build-generated-manifest-hashed (checked.generated) (checked-primitive-rows checked) (checked-temporal-rows checked) (checked-safety-rows checked) entry (manifest-target profile) admitted rows))) of
                   Ok written -> pipeline-ok
                   Err error -> write-failure ir "bootstrap.export: cannot write build manifest" pipeline-write-failed)
                 code -> code
@@ -1048,7 +1048,7 @@ after-parse-with-tuned tuning inlining reclaim profile mode admitted name src ou
         Err message -> write-failure ir (source-overlay-error profile src view interfaces message) pipeline-check-refused
         Ok (remaining, effective, replaced) -> case (remaining.modules, replaced) of
           ([], first : rest) -> (case mode of
-            CheckOnly -> case serialize-artifacts [] JArrEnd (JObj "contracts" JArrEnd JObjEnd) [] profile (path-stem (path-from-string name)) effective replaced of
+            CheckOnly -> case serialize-artifacts [] JArrEnd (JObj "contracts" JArrEnd JObjEnd) JNull [] profile (path-stem (path-from-string name)) effective replaced of
               done -> write-interface-output ir (Ok [])
             other -> write-interface-output ir (Ok []))
           (other, []) -> after-check-artifacts-tuned tuning profile inlining reclaim mode name src effective []
@@ -1169,15 +1169,15 @@ serialize-exported-hashed checked profile entry admitted replaced exported =
     _ -> case write-proof-cache-entries profile (checked-proof-cache-entries checked) of
       _ -> case exported of
         Err message -> ()
-        Ok rows -> serialize-artifacts-hashed (checked.generated) (checked-primitive-rows checked) (checked-temporal-rows checked) (elaboration-repr-sites (checked.elaboration)) profile entry admitted (replaced <> rows)
+        Ok rows -> serialize-artifacts-hashed (checked.generated) (checked-primitive-rows checked) (checked-temporal-rows checked) (checked-safety-rows checked) (elaboration-repr-sites (checked.elaboration)) profile entry admitted (replaced <> rows)
 
-serialize-artifacts: forall r. List (String, List String) -> Json -> Json -> List (String, String) -> TargetProfile -> String -> List LoadedInterface -> List (String, Json) -> [IO r] Unit
-serialize-artifacts generated primitives temporal repr-sites profile entry admitted rows =
-  serialize-artifacts-hashed generated primitives temporal repr-sites profile entry admitted (map object-package-row rows)
-serialize-artifacts-hashed: forall r. List (String, List String) -> Json -> Json -> List (String, String) -> TargetProfile -> String -> List LoadedInterface -> List (String, String, Json) -> [IO r] Unit
-serialize-artifacts-hashed generated primitives temporal repr-sites profile entry admitted rows = do
+serialize-artifacts: forall r. List (String, List String) -> Json -> Json -> Json -> List (String, String) -> TargetProfile -> String -> List LoadedInterface -> List (String, Json) -> [IO r] Unit
+serialize-artifacts generated primitives temporal safety repr-sites profile entry admitted rows =
+  serialize-artifacts-hashed generated primitives temporal safety repr-sites profile entry admitted (map object-package-row rows)
+serialize-artifacts-hashed: forall r. List (String, List String) -> Json -> Json -> Json -> List (String, String) -> TargetProfile -> String -> List LoadedInterface -> List (String, String, Json) -> [IO r] Unit
+serialize-artifacts-hashed generated primitives temporal safety repr-sites profile entry admitted rows = do
   arena <- arena-new arena-first-chunk
-  written <- ignore-artifact-outcome (write-build-artifacts-hashed generated primitives temporal repr-sites profile entry admitted rows)
+  written <- ignore-artifact-outcome (write-build-artifacts-hashed generated primitives temporal safety repr-sites profile entry admitted rows)
   _ <- arena-leave arena
   written
 
@@ -1189,14 +1189,14 @@ ignore-artifact-outcome outcome = case outcome of
   Err message -> ()
   Ok done -> ()
 
-write-build-artifacts-hashed: forall r. List (String, List String) -> Json -> Json -> List (String, String) -> TargetProfile -> String -> List LoadedInterface -> List (String, String, Json) -> [IO r] Result String Unit
-write-build-artifacts-hashed generated primitives temporal repr-sites profile entry interfaces rows =
+write-build-artifacts-hashed: forall r. List (String, List String) -> Json -> Json -> Json -> List (String, String) -> TargetProfile -> String -> List LoadedInterface -> List (String, String, Json) -> [IO r] Result String Unit
+write-build-artifacts-hashed generated primitives temporal safety repr-sites profile entry interfaces rows =
   case process-run (command (path-from-string "mkdir") ["-p", "build"]) "" of
     Ok (0, output) -> (case write-interface-package (path-from-string ("build/" <> entry <> ".cpk"))
         (complete-build-interfaces-hashed interfaces rows) of
       Err message -> Err message
       Ok done -> case fs-write (path-from-string (string-concat "build/" (string-concat entry ".manifest.json")))
-          (canonical-bytes (attach-specialization-sites repr-sites (build-generated-manifest-hashed generated primitives temporal entry (manifest-target profile) interfaces rows))) of
+          (canonical-bytes (attach-specialization-sites repr-sites (build-generated-manifest-hashed generated primitives temporal safety entry (manifest-target profile) interfaces rows))) of
         Ok written -> Ok ()
         Err error -> Err "cannot write build manifest")
     other -> Err "cannot create the build directory"

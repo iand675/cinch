@@ -1,0 +1,17 @@
+#![profile "jpl"]
+-- expect: refuse "`#[assert-min 1]` is looser than the `jpl` profile's rule (2 runtime checks on exported functions)" "never looser"
+export main, loose
+
+#[assert-min(1)]
+loose: Nat -> Nat
+loose x = case decide (x < 5) of
+  Yes _ -> 1
+  No _ -> 2
+
+main: Int
+main = case 2 + 2 of
+  n -> case decide (n < 5) of
+    Yes _ -> case decide (n < 3) of
+      Yes _ -> 1
+      No _ -> 0
+    No _ -> 0

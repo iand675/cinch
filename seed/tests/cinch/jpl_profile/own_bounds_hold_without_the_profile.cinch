@@ -1,0 +1,14 @@
+-- expect: refuse "`#[max-complexity 2]` on Main.two asserts the bounded-complexity rule (JPL rule 4)"
+export main
+
+#[max-complexity(2)]
+two: Int -> Int
+two x = if x == 0 then 1 else if x == 1 then 2 else 3
+
+main: Int
+main = case 2 + 2 of
+  n -> case decide (n < 5) of
+    Yes _ -> case decide (n < 3) of
+      Yes _ -> 1
+      No _ -> 0
+    No _ -> 0

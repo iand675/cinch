@@ -1,0 +1,15 @@
+#![profile "jpl"]
+-- expect: refuse "`#[max-complexity 20]` is looser than the `jpl` profile's rule (complexity 10)" "never looser"
+export main
+
+#[max-complexity(20)]
+loose: Int -> Int
+loose x = x + 1
+
+main: Int
+main = case 2 + 2 of
+  n -> case decide (n < 5) of
+    Yes _ -> case decide (n < 3) of
+      Yes _ -> 1
+      No _ -> 0
+    No _ -> 0

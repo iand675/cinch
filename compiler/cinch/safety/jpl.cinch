@@ -1,0 +1,694 @@
+-- The `jpl` profile's per-definition rules (attribute annotations
+-- specification section 10; decision D114) and the per-definition bounds a
+-- definition may state for itself: `#[max-complexity n]`, `#[max-lines n]`,
+-- `#[assert-min n]` and `#[no-macros]`.
+--
+-- This module is the one statement of those rules. The checker
+-- (`cinch/infer`) asks it for the first violation of each definition and
+-- refuses the module on one; the manifest writer (`cinch/export`) asks it
+-- for the rows of the definitions that passed. Both read the same
+-- `Subject`, so a row is never reported for a rule the checker did not
+-- hold the definition to.
+--
+-- A definition is judged in three steps, each a pure function:
+--
+--   claims   the definition's own attributes, read from its hints;
+--   measure  what its body contains, read from the resolved source;
+--   verdict  the first rule broken, or the rows of the rules that hold.
+--
+-- The rule numbers, the order the rules are tried in, and the wording of
+-- every diagnostic and row follow the seed (`seed/src/check_decls.rs`,
+-- `verify_definition_safety` and `verify_safety_groups`).
+--
+-- What is measured here and what is not:
+--
+--   * Branches, source lines, runtime `decide` checks, allocation sites and
+--     macro provenance are read from the resolved surface syntax, as the
+--     seed reads them.
+--   * The recursion rule (`jpl recursion`) is not stated here: its proofs
+--     (structural, size-change, tail marks) belong to the termination
+--     checker.
+--   * Instance methods and class defaults are not subjects: the rules
+--     reach the module's top-level definitions.
+
+import algebra/semigroup
+import data/bool
+import data/char (char-code)
+import data/hash-map (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup)
+import data/list (any, filter-map, foldl, list-length, map, reverse)
+import data/machine (checked-u64-to-i64)
+import data/nat (nat-from-i64)
+import data/option (Option, Some, None)
+import data/string (pack, string-concat-all, unpack)
+import text/lex/token (Span, span-line)
+import text/scan (string-contains, string-drop, string-starts-with)
+import text/show (nat-to-string)
+import cinch/ast (is-operator-name, Decl, DFun, DInlineHint, DModuleProfile, DSource, Expr, Pat
+  , EVar, ECon, EFamilyCon, ERecord, EProject, ETuple, EList, ERange, EMap, EApp, ELam, ELetRec, ELocalStrict, ELocalMemo
+  , EIf, ECase, EGuarded, EHandlerClause, EAlt, EAltsEnd, EMacroCall
+  , PCon, PFamilyCon, PRecord, PRecordField, PTuple, PList, PCons, PAs, PAnn, PArg
+  , expr-span, exprs-of, pat-span)
+import cinch/ast/codec (source-expression-children)
+import cinch/core/ops (CoreDefinition)
+import cinch/core/syntax (CoreConstructor, CoreData, CStructData, NicheData, PolyNicheData, TransparentData, UnboxedData, UniformData, UnpackedRecord, ValueData, core-data-constructors, core-data-layout)
+import cinch/document (Json, JArr, JObj, JStr)
+import cinch/export-type (diagnostic-member-name, export-global)
+import cinch/parallel (parse-nat-word)
+import cinch/type (scheme-body)
+import cinch/type/syntax (UApp, UArg, UCon, UForall, UFun, UFunEff, UPi, UProofFun, URefine, USigma, UTuple, UType, UUsageArrow)
+
+export Violation (..), Row (..), Report (..)
+export complexity-limit, lines-limit, assert-floor
+export type-has-raw-ptr
+export violations, report
+
+-- ------------------------------------------------------------------ rules
+
+-- The profile's numbers (decision D114): complexity 10, 60 source lines,
+-- two runtime checks on every exported function.
+complexity-limit: Nat
+complexity-limit = 10
+
+lines-limit: Nat
+lines-limit = 60
+
+assert-floor: Nat
+assert-floor = 2
+
+-- A rule a definition broke: where, and the diagnostic naming the rule.
+data Violation = {
+  span: Span,
+  message: String,
+}
+
+-- One verified assertion: the definition, the assertion as the manifest
+-- spells it (`jpl <rule>` for a rule the profile mandated), and its result.
+data Row = {
+  definition: String,
+  attribute: String,
+  result: String,
+}
+
+-- The rows of a checked program, and the profile's whole-program summary:
+-- the profiled modules, the definitions held to the profile, and the
+-- assertions the profile verified on them.
+data Report = {
+  rows: List Row,
+  modules: List String,
+  definitions: Nat,
+  assertions: Nat,
+}
+
+-- ----------------------------------------------------------------- claims
+
+-- What a definition says about its own allocation.
+data Allocation
+  | Unclaimed: Allocation
+  | Once: Allocation
+  | InPlace: Allocation
+  | Bounded: Nat -> Allocation
+
+-- A definition's own attributes, each with the span of the attribute so a
+-- violation of the definition's own claim points at the claim.
+data Claims = {
+  complexity: Option (Nat, Span),
+  lines: Option (Nat, Span),
+  asserts: Option (Nat, Span),
+  no-macros: Option Span,
+  expanded: Option Span,
+  no-raw-ptr: Bool,
+  no-alloc: Bool,
+  deny-warnings: Bool,
+  allocation: Allocation,
+}
+
+no-claims: Claims
+no-claims = Claims None None None None None False False False Unclaimed
+
+bound-of: Span -> String -> String -> Option (Nat, Span)
+bound-of at prefix hint =
+  if string-starts-with prefix hint then
+    (case parse-nat-word (string-drop (prefix-length prefix) hint) of
+      Some n -> Some (n, at)
+      None -> None)
+  else None
+
+-- The three bound spellings have fixed prefixes.
+prefix-length: String -> U64
+prefix-length prefix = case prefix of
+  "complexity<=" -> 12
+  "lines<=" -> 7
+  _ -> 11
+
+allocation-of: String -> Option Allocation
+allocation-of hint = case hint of
+  "alloc=once" -> Some Once
+  "alloc=in-place" -> Some InPlace
+  _ ->
+    if string-starts-with "alloc=bounded(" hint then
+      (case parse-nat-word (pack (digits-of (unpack (string-drop 14 hint)))) of
+        Some n -> Some (Bounded n)
+        None -> None)
+    else None
+
+digits-of: List Char -> List Char
+digits-of chars = case chars of
+  [] -> []
+  c : rest -> if char-code c == 41 then [] else c : digits-of rest
+
+claim: Claims -> (Span, String) -> Claims
+claim (Claims complexity lines asserts no-macros expanded no-raw-ptr no-alloc deny-warnings allocation) (at, hint) =
+  case hint of
+    "no-macros" -> Claims complexity lines asserts (Some at) expanded no-raw-ptr no-alloc deny-warnings allocation
+    -- `cinch/ast.macro-expansion-hint`, left by name resolution.
+    "macro-expansion" -> Claims complexity lines asserts no-macros (Some at) no-raw-ptr no-alloc deny-warnings allocation
+    "no-raw-ptr" -> Claims complexity lines asserts no-macros expanded True no-alloc deny-warnings allocation
+    "no-alloc" -> Claims complexity lines asserts no-macros expanded no-raw-ptr True deny-warnings allocation
+    "deny-warnings" -> Claims complexity lines asserts no-macros expanded no-raw-ptr no-alloc True allocation
+    _ -> case (bound-of at "complexity<=" hint, bound-of at "lines<=" hint, bound-of at "assert-min=" hint, allocation-of hint) of
+      (Some bound, _, _, _) -> Claims (Some bound) lines asserts no-macros expanded no-raw-ptr no-alloc deny-warnings allocation
+      (_, Some bound, _, _) -> Claims complexity (Some bound) asserts no-macros expanded no-raw-ptr no-alloc deny-warnings allocation
+      (_, _, Some bound, _) -> Claims complexity lines (Some bound) no-macros expanded no-raw-ptr no-alloc deny-warnings allocation
+      (_, _, _, Some stated) -> Claims complexity lines asserts no-macros expanded no-raw-ptr no-alloc deny-warnings stated
+      _ -> Claims complexity lines asserts no-macros expanded no-raw-ptr no-alloc deny-warnings allocation
+
+-- Does the definition state anything this module verifies on its own
+-- account (outside the profile)?
+states-bound: Claims -> Bool
+states-bound claims = case (claims.complexity, claims.lines, claims.asserts, claims.no-macros) of
+  (None, None, None, None) -> False
+  _ -> True
+
+-- ---------------------------------------------------------------- measure
+
+-- One allocation site: where, what is constructed, and whether it sits
+-- under a closure (so it runs whenever the closure runs).
+data Site = {
+  at: Span,
+  what: String,
+  hoisted: Bool,
+}
+
+-- What one definition's body contains. Lines are the first and last source
+-- line any of the body's syntax starts on (zero when it has none). Sites
+-- are kept newest first while the body is walked.
+data Measure = {
+  branches: Nat,
+  first-line: Nat,
+  last-line: Nat,
+  decides: Nat,
+  sites: List Site,
+  expansion: Option Span,
+}
+
+empty-measure: Measure
+empty-measure = Measure 0 0 0 0 [] None
+
+line-of: Span -> Nat
+line-of at = case checked-u64-to-i64 (span-line at) of
+  Some line -> if 0 <= line then nat-from-i64 line else 0
+  None -> 0
+
+note-line: Span -> Measure -> Measure
+note-line at (Measure branches first last decides sites expansion) =
+  let line = line-of at in
+  if line == 0 then Measure branches first last decides sites expansion
+  else Measure branches (if first == 0 || line < first then line else first) (if line > last then line else last) decides sites expansion
+
+add-branches: Nat -> Measure -> Measure
+add-branches count (Measure branches first last decides sites expansion) =
+  Measure (branches + count) first last decides sites expansion
+
+add-decide: Measure -> Measure
+add-decide (Measure branches first last decides sites expansion) =
+  Measure branches first last (decides + 1) sites expansion
+
+add-site: Span -> String -> Bool -> Measure -> Measure
+add-site at what hoisted (Measure branches first last decides sites expansion) =
+  Measure branches first last decides (Site at what hoisted : sites) expansion
+
+add-expansion: Span -> Measure -> Measure
+add-expansion at (Measure branches first last decides sites expansion) =
+  Measure branches first last decides sites (case expansion of Some earlier -> Some earlier; None -> Some at)
+
+-- The body's source lines: its first to its last line, inclusive.
+source-lines: Measure -> Nat
+source-lines (Measure _ first last _ _ _) =
+  if first == 0 then 0
+  else if first <= last then last - first + 1
+  else 0
+
+-- Cyclomatic complexity: decision branches plus one.
+complexity-of: Measure -> Nat
+complexity-of measure = measure.branches + 1
+
+-- The constructors whose values are not heap objects (`#[repr(value)]`,
+-- unboxed, transparent and niche layouts): constructing one is not an
+-- allocation site.
+unallocated-constructors: List CoreData -> HashMap String Bool
+unallocated-constructors datas = foldl (\known declared ->
+    if layout-unallocated declared then
+      foldl (\names constructor -> hash-map-insert (constructor: CoreConstructor).constructor-name True names) known (core-data-constructors declared)
+    else known) hash-map-empty datas
+
+layout-unallocated: CoreData -> Bool
+layout-unallocated declared = case core-data-layout declared of
+  ValueData _ _ _ _ -> True
+  UnboxedData _ _ _ _ -> True
+  TransparentData _ _ _ -> True
+  NicheData _ _ -> True
+  PolyNicheData _ _ -> True
+  UniformData -> False
+  UnpackedRecord _ -> False
+  CStructData _ _ _ _ -> False
+
+allocates: HashMap String Bool -> String -> Bool
+allocates unallocated name = case hash-map-lookup name unallocated of
+  Some _ -> False
+  None -> True
+
+-- A `decide` whose proposition names no local variable is settled when
+-- the module is checked; it is not a runtime check (proof obligations do
+-- not count toward `#[assert-min]`). Resolution spells every global with
+-- its owner, so a name without a dot is a local.
+#[diverges]
+names-variable: Expr -> Bool
+names-variable expression = case expression of
+  EVar _ name -> not (string-contains "." name) && not (is-operator-name name)
+  other -> any names-variable (source-expression-children other)
+
+#[diverges]
+measure-pattern: Measure -> Pat -> Measure
+measure-pattern measure pattern =
+  foldl measure-pattern (note-line (pat-span pattern) measure) (pattern-children pattern)
+
+pattern-children: Pat -> List Pat
+pattern-children pattern = case pattern of
+  PCon _ _ arguments -> [arguments]
+  PFamilyCon _ _ _ arguments -> [arguments]
+  PRecord _ _ fields -> [fields]
+  PRecordField _ _ value rest -> [value, rest]
+  PTuple _ items -> [items]
+  PList _ items -> [items]
+  PCons _ head tail -> [head, tail]
+  PAs _ _ inner -> [inner]
+  PAnn _ inner _ -> [inner]
+  PArg _ first rest -> [first, rest]
+  _ -> []
+
+-- The patterns an expression node binds with.
+bound-patterns: Expr -> List Pat
+bound-patterns expression = case expression of
+  ELam _ patterns _ -> patterns
+  EAlt _ pattern _ _ -> [pattern]
+  ELocalStrict _ pattern _ _ -> [pattern]
+  EHandlerClause _ _ patterns _ _ _ -> patterns
+  _ -> []
+
+guarded-alternatives: Expr -> Nat
+guarded-alternatives alternatives = case alternatives of
+  EAlt _ _ (EGuarded _ _ _) rest -> 1 + guarded-alternatives rest
+  EAlt _ _ _ rest -> guarded-alternatives rest
+  _ -> 0
+
+alternative-count: Expr -> Nat
+alternative-count alternatives = case alternatives of
+  EAlt _ _ _ rest -> 1 + alternative-count rest
+  _ -> 0
+
+-- The decision branches a node contributes: one per `if`, one per `case`
+-- alternative beyond the first, one per guarded alternative.
+branches-at: Expr -> Nat
+branches-at expression = case expression of
+  EIf _ _ _ _ -> 1
+  ECase _ _ alternatives ->
+    let count = alternative-count alternatives in
+    (if 1 <= count then count - 1 else 0) + guarded-alternatives alternatives
+  _ -> 0
+
+-- The allocation site a node is, if it is one.
+site-at: HashMap String Bool -> Expr -> Option String
+site-at unallocated expression = case expression of
+  ECon _ name arguments ->
+    (case exprs-of arguments of
+      [] -> None
+      _ -> if allocates unallocated name then Some (string-concat-all ["the constructor `", diagnostic-member-name name, "`"]) else None)
+  EFamilyCon _ name _ arguments ->
+    (case exprs-of arguments of
+      [] -> None
+      _ -> Some (string-concat-all ["the constructor `", diagnostic-member-name name, "`"]))
+  ERecord _ name _ ->
+    if allocates unallocated name then Some (string-concat-all ["the record construction of `", diagnostic-member-name name, "`"]) else None
+  ETuple _ items -> if list-length (exprs-of items) < 2 then None else Some "a tuple construction"
+  EList _ _ -> Some "a list construction (a `Bytes` buffer or cons cells)"
+  ERange _ _ -> Some "a range construction (a `Bytes` buffer or cons cells)"
+  EMap _ _ -> Some "a map construction"
+  ELam _ _ _ -> Some "a closure (a lambda)"
+  ELetRec _ _ _ -> Some "a `letrec` fixpoint box"
+  ELocalMemo _ _ _ _ -> Some "a `delay` thunk (a memo binding)"
+  EApp _ (EVar _ "b.mutBorrow") (EProject _ _ _) -> None
+  EApp _ (EVar _ "b.mutBorrow") _ -> Some "a `Mut` cell (the `mutBorrow` introduction)"
+  _ -> None
+
+-- Does the node's body run as a closure, later than the definition's own
+-- call?
+opens-closure: Expr -> Bool
+opens-closure expression = case expression of
+  ELam _ _ _ -> True
+  ELocalMemo _ _ _ _ -> True
+  _ -> False
+
+is-runtime-decide: Expr -> Bool
+is-runtime-decide expression = case expression of
+  EApp _ (EVar _ "b.decide") proposition -> names-variable proposition
+  _ -> False
+
+#[diverges]
+measure-expression: HashMap String Bool -> Bool -> Measure -> Expr -> Measure
+measure-expression unallocated hoisted measure expression =
+  let at = expr-span expression
+      noted = add-branches (branches-at expression) (note-line at measure)
+      decided = if is-runtime-decide expression then add-decide noted else noted
+      sited = (case site-at unallocated expression of
+        Some what -> add-site at what hoisted decided
+        None -> decided)
+      expanded = (case expression of
+        EMacroCall _ _ _ -> add-expansion at sited
+        _ -> sited)
+      bound = foldl measure-pattern expanded (bound-patterns expression)
+  in foldl (measure-expression unallocated (hoisted || opens-closure expression)) bound (source-expression-children expression)
+
+measure-clauses: HashMap String Bool -> List (List Pat, Expr) -> Measure
+measure-clauses unallocated clauses =
+  let walked = foldl (\measure (_, body) -> measure-expression unallocated False measure body) empty-measure clauses in
+  case walked of
+    Measure branches first last decides sites expansion -> Measure branches first last decides (reverse sites) expansion
+
+-- Does the type carry a raw pointer?
+type-has-raw-ptr: UType -> Bool
+type-has-raw-ptr ty = case ty of
+  UApp (UCon name kind) pointee -> name == "RawPtr" || type-has-raw-ptr pointee
+  UApp f x -> type-has-raw-ptr f || type-has-raw-ptr x
+  UFun a b -> type-has-raw-ptr a || type-has-raw-ptr b
+  UFunEff a row b -> type-has-raw-ptr a || type-has-raw-ptr b
+  UPi id name a row b -> type-has-raw-ptr a || type-has-raw-ptr b
+  UProofFun pred row b -> type-has-raw-ptr b
+  UUsageArrow u arrow -> type-has-raw-ptr arrow
+  UForall qs body -> type-has-raw-ptr body
+  UTuple fields -> type-has-raw-ptr fields
+  UArg first rest -> type-has-raw-ptr first || type-has-raw-ptr rest
+  USigma id name a b -> type-has-raw-ptr a || type-has-raw-ptr b
+  URefine id name base pred -> type-has-raw-ptr base
+  other -> False
+
+-- ---------------------------------------------------------------- subject
+
+-- One definition as the rules see it.
+data Subject = {
+  display: String,
+  owner: String,
+  span: Span,
+  exported: Bool,
+  profiled: Bool,
+  claims: Claims,
+  measure: Measure,
+  pointer-signature: Bool,
+}
+
+-- What the rules read of a module (or of a checked program): the modules
+-- under the profile, the exported symbols, each definition's own
+-- attributes, the constructors that do not allocate, and each definition's
+-- checked signature.
+data Scope = {
+  target: Bool,
+  profiled-modules: HashMap String Bool,
+  exported-symbols: HashMap String Bool,
+  definition-claims: HashMap String Claims,
+  unallocated: HashMap String Bool,
+  signatures: HashMap String Bool,
+}
+
+exported-row-symbols: HashMap String Bool -> Json -> HashMap String Bool
+exported-row-symbols known rows = case rows of
+  JArr row rest -> exported-row-symbols (case symbol-of row of Some symbol -> hash-map-insert symbol True known; None -> known) rest
+  _ -> known
+
+symbol-of: Json -> Option String
+symbol-of row = case row of
+  JObj "symbol" (JStr symbol) _ -> Some symbol
+  JObj _ _ rest -> symbol-of rest
+  _ -> None
+
+exports-of: Json -> Json
+exports-of context = case context of
+  JObj "exports" rows _ -> rows
+  JObj _ _ rest -> exports-of rest
+  other -> other
+
+scope-declaration: Scope -> Decl -> Scope
+scope-declaration (Scope target profiled exported claimed unallocated signatures) declaration = case declaration of
+  DModuleProfile _ tag ->
+    if string-starts-with "mod-jpl:" tag then Scope target (hash-map-insert (string-drop 8 tag) True profiled) exported claimed unallocated signatures
+    else Scope target profiled exported claimed unallocated signatures
+  DSource _ _ context -> Scope target profiled (exported-row-symbols exported (exports-of context)) claimed unallocated signatures
+  DInlineHint at name (Ok hint) ->
+    let prior = (case hash-map-lookup name claimed of Some stated -> stated; None -> no-claims) in
+    Scope target profiled exported (hash-map-insert name (claim prior (at, hint)) claimed) unallocated signatures
+  _ -> Scope target profiled exported claimed unallocated signatures
+
+scope-of: Bool -> List Decl -> List CoreData -> List CoreDefinition -> Scope
+scope-of target declarations datas definitions =
+  let signatures = foldl (\known definition -> hash-map-insert definition.name (type-has-raw-ptr (scheme-body definition.scheme)) known) hash-map-empty definitions in
+  foldl scope-declaration (Scope target hash-map-empty hash-map-empty hash-map-empty (unallocated-constructors datas) signatures) declarations
+
+-- The module a definition's display name belongs to: everything before
+-- its last dot.
+owner-of: String -> String
+owner-of display = pack (reverse (after-last-dot (reverse (unpack display))))
+
+after-last-dot: List Char -> List Char
+after-last-dot reversed = case reversed of
+  [] -> []
+  c : rest -> if char-code c == 46 then rest else after-last-dot rest
+
+subject-of: Scope -> Span -> String -> List (List Pat, Expr) -> Subject
+subject-of scope at name clauses =
+  let display = (case export-global name of Ok identity -> identity; Err _ -> name)
+      owner = owner-of display
+      claims = (case hash-map-lookup name scope.definition-claims of Some stated -> stated; None -> no-claims)
+  in Subject display owner at
+    (case hash-map-lookup name scope.exported-symbols of Some _ -> True; None -> False)
+    (scope.target || (case hash-map-lookup owner scope.profiled-modules of Some _ -> True; None -> False))
+    claims
+    (measure-clauses scope.unallocated clauses)
+    (case hash-map-lookup name scope.signatures of Some pointer -> pointer; None -> False)
+
+-- The module's top-level definitions, in source order. The rules hold a
+-- definition only where the profile is in force or the definition states
+-- a bound of its own.
+subjects: Scope -> List Decl -> List Subject
+subjects scope declarations = filter-map (\declaration -> case declaration of
+    DFun at name clauses ->
+      let subject = subject-of scope at name clauses in
+      if subject.profiled || states-bound subject.claims then Some subject else None
+    _ -> None) declarations
+
+-- ---------------------------------------------------------------- verdict
+
+text: Nat -> String
+text = nat-to-string
+
+never-looser: String
+never-looser = ": a definition's own attributes may be stricter than the profile, never looser (attribute annotations specification section 10; decision D114)"
+
+-- `#[max-complexity n]` (JPL rule 4): branches + 1.
+complexity-violation: Subject -> Option Violation
+complexity-violation subject =
+  let measured = complexity-of subject.measure in
+  case subject.claims.complexity of
+    Some (bound, at) ->
+      if subject.profiled && bound > complexity-limit then
+        Some (Violation at (string-concat-all ["`#[max-complexity ", text bound, "]` is looser than the `jpl` profile's rule (complexity ", text complexity-limit, ")", never-looser]))
+      else if measured > bound then
+        Some (Violation at (string-concat-all ["`#[max-complexity ", text bound, "]` on ", subject.display, " asserts the bounded-complexity rule (JPL rule 4): the body's cyclomatic complexity (branches + 1) is ", text measured, ", above ", text bound]))
+      else None
+    None ->
+      if subject.profiled && measured > complexity-limit then
+        Some (Violation subject.span (string-concat-all ["the `jpl` profile mandates complexity ", text complexity-limit, " for every definition (decision D114): the body's cyclomatic complexity (branches + 1) is ", text measured, ", above ", text complexity-limit]))
+      else None
+
+-- `#[max-lines n]` (JPL rule 4): body source lines.
+lines-violation: Subject -> Option Violation
+lines-violation subject =
+  let measured = source-lines subject.measure in
+  case subject.claims.lines of
+    Some (bound, at) ->
+      if subject.profiled && bound > lines-limit then
+        Some (Violation at (string-concat-all ["`#[max-lines ", text bound, "]` is looser than the `jpl` profile's rule (lines ", text lines-limit, ")", never-looser]))
+      else if measured > bound then
+        Some (Violation at (string-concat-all ["`#[max-lines ", text bound, "]` on ", subject.display, " asserts the small-functions rule (JPL rule 4): the body spans ", text measured, " source lines, above ", text bound]))
+      else None
+    None ->
+      if subject.profiled && measured > lines-limit then
+        Some (Violation subject.span (string-concat-all ["the `jpl` profile mandates at most ", text lines-limit, " source lines (decision D114): the body spans ", text measured, " source lines, above ", text lines-limit]))
+      else None
+
+-- `#[assert-min n]` (JPL rule 5): runtime checks in the body. The profile
+-- mandates its floor on exported functions only.
+asserts-violation: Subject -> Option Violation
+asserts-violation subject =
+  let measured = subject.measure.decides
+      mandated = subject.profiled && subject.exported
+  in case subject.claims.asserts of
+    Some (bound, at) ->
+      if mandated && bound < assert-floor then
+        Some (Violation at (string-concat-all ["`#[assert-min ", text bound, "]` is looser than the `jpl` profile's rule (", text assert-floor, " runtime checks on exported functions)", never-looser]))
+      else if measured < bound then
+        Some (Violation at (string-concat-all ["`#[assert-min ", text bound, "]` on ", subject.display, " asserts the runtime-assertion rule (JPL rule 5): the body has ", text measured, " runtime `decide` check(s) (proof obligations do not count), below ", text bound]))
+      else None
+    None ->
+      if mandated && measured < assert-floor then
+        Some (Violation subject.span (string-concat-all ["the `jpl` profile mandates ", text assert-floor, " runtime checks on exported functions (decision D114): the body has ", text measured, " runtime `decide` check(s) (proof obligations do not count), below ", text assert-floor]))
+      else None
+
+-- `#[no-macros]` (JPL rule 8): no expansion inside the definition.
+macros-violation: Subject -> Option Violation
+macros-violation subject =
+  let site = (case subject.claims.expanded of Some at -> Some at; None -> subject.measure.expansion) in
+  case (site, subject.claims.no-macros) of
+    (Some _, Some at) ->
+      Some (Violation at (string-concat-all ["`#[no-macros]` on ", subject.display, " asserts the preprocessor rule (JPL rule 8): a macro expansion occurred at this site"]))
+    (Some at, None) ->
+      if subject.profiled then
+        Some (Violation at "the `jpl` profile forbids macro expansion inside a definition (decision D114): a macro expansion occurred at this site")
+      else None
+    _ -> None
+
+-- `#[no-raw-ptr]` (JPL rule 9), as the profile mandates it. A definition's
+-- own `#[no-raw-ptr]` is verified where its body is checked.
+pointer-violation: Subject -> Option Violation
+pointer-violation subject =
+  if subject.profiled && not subject.claims.no-raw-ptr && subject.pointer-signature then
+    Some (Violation subject.span "the `jpl` profile forbids raw pointers and opaque types (decision D114): RawPtr appears in the signature")
+  else None
+
+-- The allocation sites a profiled definition may run per call: one under
+-- `#[alloc "once"]` (the initialization pattern), none otherwise. In-place
+-- and `bounded(0)` definitions answer to their own verifiers.
+allocation-cap: Subject -> Option (Nat, String)
+allocation-cap subject =
+  if not subject.profiled then None
+  else case subject.claims.allocation of
+    Once -> Some (1, string-concat-all ["`#[alloc \"once\"]` on ", subject.display, " asserts the initialization pattern (JPL rule 3)"])
+    InPlace -> None
+    Bounded 0 -> None
+    Bounded _ -> Some (0, "the `jpl` profile admits no allocation outside initialization (decision D114)")
+    Unclaimed -> Some (0, "the `jpl` profile admits no allocation outside initialization (decision D114)")
+
+allocation-violation: Subject -> Option Violation
+allocation-violation subject = case allocation-cap subject of
+  None -> None
+  Some (cap, who) -> over-cap cap who 0 subject.measure.sites
+
+over-cap: Nat -> String -> Nat -> List Site -> Option Violation
+over-cap cap who seen sites = case sites of
+  [] -> None
+  site : rest ->
+    if site.hoisted then
+      Some (Violation site.at (string-concat-all [who, ": ", site.what, " is constructed under a closure here: the site runs whenever the closure runs"]))
+    else if seen + 1 > cap then
+      Some (Violation site.at (string-concat-all [who, ": ", site.what, " is constructed here", (if seen > 0 then " as well" else ""), ": ",
+        (if cap == 0 then "no allocation site may run per call" else string-concat-all ["at most ", text cap, " allocation site(s) run per call"])]))
+    else over-cap cap who (seen + 1) rest
+
+-- The rules, in the order the seed tries them: the first one broken is
+-- the definition's diagnostic.
+rules: List (Subject -> Option Violation)
+rules = [complexity-violation, lines-violation, asserts-violation, macros-violation, pointer-violation, allocation-violation]
+
+violation: Subject -> Option Violation
+violation subject = foldl (\found rule -> case found of
+    Some broken -> Some broken
+    None -> rule subject) None rules
+
+-- ------------------------------------------------------------------- rows
+
+-- The rows of the definition's own bounds, as the seed reports a satisfied
+-- attribute.
+own-rows: Subject -> List (String, String)
+own-rows subject =
+  let measure = subject.measure in
+  (case subject.claims.asserts of
+    Some (bound, _) -> [(string-concat-all ["assert-min=", text bound], string-concat-all ["verified (", text measure.decides, " runtime `decide` check(s) >= ", text bound, ")"])]
+    None -> [])
+  <> (case subject.claims.complexity of
+    Some (bound, _) -> [(string-concat-all ["complexity<=", text bound], string-concat-all ["verified (cyclomatic complexity ", text (complexity-of measure), " <= ", text bound, ")"])]
+    None -> [])
+  <> (case subject.claims.lines of
+    Some (bound, _) -> [(string-concat-all ["lines<=", text bound], string-concat-all ["verified (", text (source-lines measure), " source line(s) <= ", text bound, ")"])]
+    None -> [])
+  <> (case subject.claims.no-macros of
+    Some _ -> [("no-macros", "verified (no macro expansion inside the definition)")]
+    None -> [])
+
+-- The profile's mandated set at the rule numbers (decision D114): a rule a
+-- stricter attribute of the definition already covers reports under that
+-- attribute, not under the profile.
+profile-rows: Subject -> List (String, String)
+profile-rows subject =
+  let measure = subject.measure
+      claims = subject.claims
+  in (case claims.complexity of
+    None -> [(string-concat-all ["jpl complexity<=", text complexity-limit], string-concat-all ["verified (cyclomatic complexity ", text (complexity-of measure), ")"])]
+    Some _ -> [])
+  <> (case claims.lines of
+    None -> [(string-concat-all ["jpl lines<=", text lines-limit], string-concat-all ["verified (", text (source-lines measure), " source lines)"])]
+    Some _ -> [])
+  <> (case claims.asserts of
+    None | subject.exported -> [(string-concat-all ["jpl assert-min=", text assert-floor], string-concat-all ["verified (", text measure.decides, " runtime `decide` checks)"])]
+    _ -> [])
+  <> (case claims.allocation of
+    Unclaimed | not claims.no-alloc -> [("jpl alloc=none", string-concat-all ["verified (", text (list-length measure.sites), " allocation site(s))"])]
+    Bounded n | n > 0 && not claims.no-alloc -> [("jpl alloc=none", string-concat-all ["verified (", text (list-length measure.sites), " allocation site(s))"])]
+    _ -> [])
+  <> (case claims.no-macros of
+    None -> [("jpl no-macros", "verified (no macro expansion inside the definition)")]
+    Some _ -> [])
+  <> (if claims.no-raw-ptr then [] else [("jpl no-raw-ptr", "verified (no raw pointer or opaque type in the signature, no foreign pointer operation in the body)")])
+  <> (if claims.deny-warnings then [] else [("jpl deny-warnings", "verified (warnings in scope are compile errors)")])
+
+rows-of: Subject -> List Row
+rows-of subject =
+  map (\(attribute, result) -> Row subject.display attribute result)
+    (own-rows subject <> (if subject.profiled then profile-rows subject else []))
+
+-- ------------------------------------------------------------ entry points
+
+-- Every rule a module's definitions break, in source order: one diagnostic
+-- per definition, naming the first rule it breaks. `target` is the `jpl`
+-- target profile, which holds every definition to the rules.
+violations: Bool -> List Decl -> List CoreData -> List CoreDefinition -> List Violation
+violations target declarations datas definitions =
+  filter-map violation (subjects (scope-of target declarations datas definitions) declarations)
+
+insert-module: String -> List String -> List String
+insert-module name sorted = case sorted of
+  [] -> [name]
+  first : rest ->
+    if name == first then sorted
+    else if name < first then name : sorted
+    else first : insert-module name rest
+
+-- The rows of a checked program and the profile's summary. A definition
+-- that breaks a rule has no rows; a checked program has none.
+report: Bool -> List Decl -> List CoreData -> List CoreDefinition -> Report
+report target declarations datas definitions =
+  foldl (\(Report rows modules counted asserted) subject -> case violation subject of
+      Some _ -> Report rows modules counted asserted
+      None ->
+        let found = rows-of subject in
+        if subject.profiled then
+          Report (rows <> found) (insert-module subject.owner modules) (counted + 1) (asserted + list-length found)
+        else Report (rows <> found) modules counted asserted)
+    (Report [] [] 0 0)
+    (subjects (scope-of target declarations datas definitions) declarations)

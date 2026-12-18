@@ -1,0 +1,19 @@
+#![profile "jpl"]
+-- expect: refuse "`#[assert-min 3]` on Main.checked asserts the runtime-assertion rule (JPL rule 5)" "the body has 2 runtime `decide` check(s)"
+export main
+
+#[assert-min(3)]
+checked: Nat -> Nat
+checked x = case decide (x < 5) of
+  Yes _ -> case decide (x < 3) of
+    Yes _ -> 1
+    No _ -> 2
+  No _ -> 3
+
+main: Int
+main = case 2 + 2 of
+  n -> case decide (n < 5) of
+    Yes _ -> case decide (n < 3) of
+      Yes _ -> 1
+      No _ -> 0
+    No _ -> 0

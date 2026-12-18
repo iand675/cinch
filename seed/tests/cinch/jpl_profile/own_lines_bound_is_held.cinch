@@ -1,0 +1,18 @@
+#![profile "jpl"]
+-- expect: refuse "`#[max-lines 2]` on Main.tall asserts the small-functions rule (JPL rule 4)" "the body spans 3 source lines, above 2"
+export main
+
+#[max-lines(2)]
+tall: Int -> Int
+tall x =
+  let a = x + 1 in
+  let b = a + 1 in
+  b
+
+main: Int
+main = case 2 + 2 of
+  n -> case decide (n < 5) of
+    Yes _ -> case decide (n < 3) of
+      Yes _ -> 1
+      No _ -> 0
+    No _ -> 0

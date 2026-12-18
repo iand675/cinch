@@ -37,6 +37,7 @@ import data/bytes (bytes-get, bytes-len)
 import data/hash-map (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup)
 import data/string (string-from-bytes, string-to-bytes, empty-string)
 import text/show (nat-to-string)
+import text/scan (string-starts-with)
 import algebra/semigroup
 import data/list (filter, filter-map, foldl, foldr, last, map)
 
@@ -1121,6 +1122,24 @@ data Module = {
   decls: Decl,
 
 }
+-- The hints a definition's own safety bounds parse to (attribute
+-- annotations specification section 10): `#[max-complexity n]`,
+-- `#[max-lines n]`, `#[assert-min n]` and `#[no-macros]`, spelled as the
+-- contract facts they record. They are assertions about the definition,
+-- verified by `cinch/safety/jpl`; no code generator reads them.
+is-safety-bound-hint: String -> Bool
+is-safety-bound-hint hint =
+  hint == "no-macros"
+    || string-starts-with "complexity<=" hint
+    || string-starts-with "lines<=" hint
+    || string-starts-with "assert-min=" hint
+
+-- The mark name resolution leaves on a definition that macro expansion
+-- produced or whose body holds expanded code. Resolution erases the
+-- expansion boundaries, so this hint is the provenance that survives it.
+macro-expansion-hint: String
+macro-expansion-hint = "macro-expansion"
+
 -- The module's declarations, flattened out of its spine.
 declaration-inline-hints: List Decl -> List (String, String)
 declaration-inline-hints ds = filter-map (\d -> case d of DInlineHint sp name (Ok hint) -> Some (name, hint); other -> None) ds

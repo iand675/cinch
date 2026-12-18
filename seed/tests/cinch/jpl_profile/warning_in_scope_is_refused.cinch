@@ -1,0 +1,17 @@
+#![profile "jpl"]
+-- expect: refuse "denied by `#[deny-warnings]`"
+export main
+
+pick: Bool -> Int
+pick b = case b of
+  True -> 1
+  False -> 2
+  _ -> 3
+
+main: Int
+main = case 2 + 2 of
+  n -> case decide (n < 5) of
+    Yes _ -> case decide (n < 3) of
+      Yes _ -> 1
+      No _ -> 0
+    No _ -> 0
