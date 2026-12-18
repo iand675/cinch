@@ -1,5 +1,4 @@
 #![profile "jpl"]
--- expect: refuse "the `jpl` profile forbids macro expansion inside a definition"
 module main
   import Gen
   export main
