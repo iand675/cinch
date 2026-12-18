@@ -893,9 +893,9 @@ check-profile-rules: Bool -> List Decl -> List CoreData -> List CoreDefinition -
 check-profile-rules target ds datas core st =
   foldl (\checked (Violation at message) -> add-error at message checked) st (profile-violations target ds datas core)
 
-check-value-rules: Bool -> Nat -> List Decl -> List CoreData -> List CoreDefinition -> Store -> Store
-check-value-rules target word-bits ds datas core st =
-  check-profile-rules target ds datas core (check-global-allocator-rules ds core (check-value-defs word-bits ds datas core st))
+check-value-rules: Nat -> List Decl -> List CoreData -> List CoreDefinition -> Store -> Store
+check-value-rules word-bits ds datas core st =
+  check-global-allocator-rules ds core (check-value-defs word-bits ds datas core st)
 
 finish-module-context-native-inner: Bool -> CompileTuning -> ElaborationImports -> Bool -> String -> PreparedModule -> (Elaboration, List McMachineReport, Option (Nat, String))
 finish-module-context-native-inner inspect-models tuning imports retain home (PreparedModule unkinded original-declarations original-specs original-clauses original-classes method-kinds method-store refinements repr-specs) =
@@ -931,7 +931,7 @@ finish-module-context-native-inner inspect-models tuning imports retain home (Pr
   let (runtime-data, sd) = case store-errors nominal-store of [] -> complete-runtime-data ds classes linked-kinds nominal-data nominal-store; other -> (nominal-data, nominal-store) in
   let (usage, usage-store) = case store-errors sd of [] -> collect-usage nominals distinct read-usage ds (\name -> context-kind name linked-kinds) sd; other -> ([], sd) in
   let (datas, raw-layout-store) = case store-errors usage-store of [] -> check-unpacked-records ds (check-layouts-for word-bits ds runtime-data usage usage-store); other -> (runtime-data, usage-store) in
-  let layout-store = case store-errors raw-layout-store of [] -> check-value-rules tuning.jpl word-bits ds datas core raw-layout-store; other -> raw-layout-store in
+  let layout-store = case store-errors raw-layout-store of [] -> check-value-rules word-bits ds datas core raw-layout-store; other -> raw-layout-store in
   let sampler = LawSampling (LawEnvironment instances (env-body-context env) (core <> native-primitive-definitions env)) datas in
   let (source-laws, source-sampled) = case store-errors layout-store of
         [] -> check-law-instances classes linked-kinds families env sampler instances ds layout-store
@@ -968,9 +968,14 @@ finish-module-context-native-inner inspect-models tuning imports retain home (Pr
   let (redundant-div-rows, term-store) = case store-errors verified of
         [] -> check-termination-and-redundant-diverges tuning home ds datas specs core todo-store
         other -> ([], todo-store) in
-  let (redundant-pat-rows, pat-store) = case store-errors verified of
+  let (redundant-pat-rows, lint-store) = case store-errors verified of
         [] -> check-redundant-patterns tuning home ds term-store
         other -> ([], term-store) in
+  -- The `jpl` profile's rules judge a module that already checks: a denied
+  -- warning or an unproved termination is the diagnostic, as in the seed.
+  let pat-store = case store-errors lint-store of
+        [] -> check-profile-rules tuning.jpl ds datas core lint-store
+        other -> lint-store in
   let retained-classes = (case (retain, store-error-count pat-store) of
     (True, 0) -> checked-imported-classes ordered-classes rows classes linked-kinds descriptions (reference-index (map (\r -> (r: CoreClass).name) descriptions))
     (True, other) -> descriptions
