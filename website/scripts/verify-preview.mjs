@@ -106,7 +106,14 @@ if (catalogue.offline) {
 const downloads = readText(fileAt('downloads/index.html'));
 assert(!downloads.toLowerCase().includes('sample bundle'), 'downloads must not advertise sample bundles');
 assert(downloads.includes('nightly-snapshot') && downloads.includes('data-nightly-downloads'));
+assert(
+  downloads.includes("--proto '=https' --tlsv1.2 -fsSL https://cinch.systems/install.sh") ||
+    downloads.includes("--proto &#39;=https&#39; --tlsv1.2 -fsSL https://cinch.systems/install.sh"),
+  'downloads must advertise the HTTPS/TLS 1.2 one-line installer',
+);
 assert(downloads.includes('chmod +x'), 'nightly binaries need executable instructions');
+assert(existsSync(fileAt('install.sh')), 'public install.sh must be published at site root');
+assert(page(fileAt('downloads/index.html')).links.includes('/install.sh'));
 assert(page(fileAt('downloads/index.html')).links.includes('https://github.com/iand675/cinch/releases'));
 const archives = fileAt('downloads/files');
 assert(!existsSync(archives) || !readdirSync(archives).some((name) => name.endsWith('.zip')), 'sample archives must not be published');

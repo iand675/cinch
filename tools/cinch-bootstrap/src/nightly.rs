@@ -649,12 +649,18 @@ pub fn prepare<G: GhRunner>(
     .map_err(|e| format!("write identity.json: {e}"))?;
     let notes = format!(
         "Native compiler distributions built from {revision}.\n\n\
+         Install the latest nightly on macOS (Apple Silicon) or Linux (x86-64 / ARM64):\n\n\
+         ```sh\n\
+         curl --proto '=https' --tlsv1.2 -fsSL https://cinch.systems/install.sh | sh\n\
+         ```\n\n\
          All three platforms passed the bootstrap fixed point, stage smokes, \
          interface consumption and changed-source checks.\n\n\
-         Download the native Stage 3 executable for your platform and make it executable \
-         with chmod +x. See README.md for usage. Each binary has a SHA-256 sidecar; \
-         SHA256SUMS covers all three. Linux binaries are statically linked; \
-         macOS uses only system libraries.\n\n\
+         For manual installation, download the native Stage 3 executable for your platform, \
+         verify its `.sha256` sidecar (or `SHA256SUMS`), and make it executable with `chmod +x`. \
+         See `README.md` for usage. Linux binaries are statically linked; \
+         macOS uses only system libraries. If you download `cinch-aarch64-darwin` in a web \
+         browser on macOS instead of using the installer above, clear browser quarantine \
+         before running it: `xattr -d com.apple.quarantine cinch-aarch64-darwin`.\n\n\
          Build: https://github.com/{repo}/actions/runs/{run_id}\n"
     );
     fs::write(directory.join("notes.md"), notes)

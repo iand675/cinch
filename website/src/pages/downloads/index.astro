@@ -10,9 +10,29 @@ const selected = nightly?.artifacts[0];
 <PlatformLayout title="Downloads" description="Download the latest checked Cinch nightly compiler for Linux or macOS, with checksums and source." section="downloads" sample={false}>
   <section class="platform-banner downloads-banner"><h1>Get Cinch.</h1></section>
   <section class="platform-content downloads-content" data-nightly-downloads>
-    <div class="download-controls"><div><span class="section-rule mono">01 / NIGHTLY BUILDS</span><p>Native compiler builds from the latest successful nightly release.</p><p>Linux x86-64, Linux ARM64, and Apple Silicon macOS.</p></div><a href={project.releases}>All releases ↗</a></div>
+    <section class="quick-install" id="quick-install">
+      <div class="download-controls">
+        <div>
+          <span class="section-rule mono">01 / QUICK INSTALL</span>
+          <h2>Install with one command.</h2>
+          <p>Detects Apple Silicon macOS or Linux (x86-64, ARM64), downloads the latest checked Stage 3 nightly, verifies its SHA-256 checksum, and installs <code>cinch</code> into <code>~/.local/bin</code>.</p>
+          <p>On macOS, downloading from the terminal avoids browser quarantine (<code>com.apple.quarantine</code>), so <code>cinch</code> runs without a Gatekeeper warning.</p>
+        </div>
+        <a href={project.releases}>All releases ↗</a>
+      </div>
+      <div class="quick-install-well">
+        <pre><code data-quick-install>curl --proto '=https' --tlsv1.2 -fsSL https://cinch.systems/install.sh | sh</code></pre>
+        <div class="checksum-actions quick-install-actions">
+          <button type="button" data-copy-quick-install>Copy command</button>
+          <a href="/install.sh">Inspect install.sh ↗</a>
+          <span class="copy-status mono" aria-live="polite" data-quick-copy-status></span>
+        </div>
+      </div>
+      <p class="quick-install-note">Pass <code>--dir PATH</code> to choose another install directory or <code>--tag TAG</code> to pin a release, for example <code>curl --proto '=https' --tlsv1.2 -fsSL https://cinch.systems/install.sh | sh -s -- --dir /usr/local/bin</code>.</p>
+    </section>
+    <div class="download-controls manual-downloads-head"><div><span class="section-rule mono">02 / MANUAL DOWNLOAD</span><p>Native Stage 3 compiler binaries from the latest successful nightly release.</p><p>Linux x86-64, Linux ARM64, and Apple Silicon macOS.</p></div></div>
     <p role="status" aria-live="polite" data-release-status>{nightly ? `Published ${new Date(nightly.publishedAt).toLocaleDateString('en-GB', {timeZone: 'UTC'})}. Checking for newer builds…` : 'Checking for the latest nightly release…'}</p>
-    <fieldset class="platform-choices"><legend class="section-rule mono">02 / YOUR SYSTEM</legend><div>{targets.map((target, index) => <label class="platform-choice"><input type="radio" name="platform" value={target.id} checked={index === 0}/><span class="platform-symbol" aria-hidden="true">{target.name[0]}</span><span><strong>{target.name}</strong><small>{target.architecture}</small></span><i aria-hidden="true"></i></label>)}</div></fieldset>
+    <fieldset class="platform-choices"><legend class="section-rule mono">YOUR SYSTEM</legend><div>{targets.map((target, index) => <label class="platform-choice"><input type="radio" name="platform" value={target.id} checked={index === 0}/><span class="platform-symbol" aria-hidden="true">{target.name[0]}</span><span><strong>{target.name}</strong><small>{target.architecture}</small></span><i aria-hidden="true"></i></label>)}</div></fieldset>
     <div class="download-body" data-release-body hidden={!nightly}>
       <article class="download-plate">
         <div class="download-plate-top mono"><span>Nightly compiler</span><span>NATIVE BINARY</span></div>
@@ -30,10 +50,10 @@ const selected = nightly?.artifacts[0];
       </aside>
     </div>
     <noscript><p>Enable JavaScript to check for newer nightlies, or <a href={project.releases}>browse releases on GitHub</a>.</p></noscript>
-    <section class="source-build" id="install"><div class="section-rule mono">04 / RUN THE COMPILER</div><div><h2>Use a nightly.</h2><div><p>Download the executable for your system, verify its checksum, and make it executable. The compiler runs directly on your machine.</p><p>These development builds contain the checked Stage 3 compiler. Linux binaries are statically linked; macOS binaries use system libraries. Linking generated programs also needs Clang 20.</p></div></div><pre><code data-install-command>{selected ? `chmod +x ${selected.filename}
+    <section class="source-build" id="install"><div class="section-rule mono">04 / RUN A MANUAL DOWNLOAD</div><div><h2>Use the binary directly.</h2><div><p>Download the executable for your system, verify its checksum, and make it executable. The compiler runs directly on your machine.</p><p>These development builds contain the checked Stage 3 compiler. Linux binaries are statically linked; macOS binaries use system libraries. Linking generated programs also needs Clang 20.</p></div></div><pre><code data-install-command>{selected ? `${selected.target.os === 'macos' ? `xattr -d com.apple.quarantine ${selected.filename}\n` : ''}chmod +x ${selected.filename}
 ./${selected.filename} --check Main.cinch check
 ./${selected.filename} --emit-ir-only Main.cinch program.ll` : `chmod +x cinch-SYSTEM
-./cinch-SYSTEM --check Main.cinch check`}</code></pre><p>A named refusal writes <code>check.diagnostics</code>. Release notes and build metadata identify the exact source revision.</p></section>
+./cinch-SYSTEM --check Main.cinch check`}</code></pre><p class="source-note">On macOS, browsers attach <code>com.apple.quarantine</code> to downloaded executables, which causes Gatekeeper to refuse unnotarized binaries. Run the <code>xattr</code> command above after a browser download, or use the terminal installer at the top of this page. A named refusal writes <code>check.diagnostics</code>.</p></section>
     <section class="source-build" id="source"><div class="section-rule mono">05 / SOURCE CODE</div><div><h2>Build from source.</h2><div><p>The repository contains the compiler, runtime, base library, examples, and language documentation.</p><p>The bootstrap checks the fixed point, stage smokes, interface consumption, and changed-source behavior before a nightly release is published.</p><div class="source-actions"><a href={project.sourceArchive}>Download source archive ↗</a><a href={project.repository}>Open GitHub ↗</a><a href={project.releases}>GitHub releases ↗</a><a href="/telemetry/">Bootstrap telemetry →</a></div></div></div><pre><code>{`git clone https://github.com/iand675/cinch.git
 cd cinch
 tooling/bootstrap.sh check`}</code></pre></section>
@@ -65,7 +85,8 @@ function update() {
   field<HTMLAnchorElement>('[data-revision-link]').href = `${project.repository}/commit/${release.revision}`;
   text('[data-revision]', release.revision.slice(0, 12));
   text('[data-verify-command]', `${selected.target.os === 'macos' ? 'shasum -a 256' : 'sha256sum'} -c ${selected.filename}.sha256`);
-  text('[data-install-command]', `chmod +x ${selected.filename}\n./${selected.filename} --check Main.cinch check\n./${selected.filename} --emit-ir-only Main.cinch program.ll`);
+  const macosQuarantine = selected.target.os === 'macos' ? `xattr -d com.apple.quarantine ${selected.filename}\n` : '';
+  text('[data-install-command]', `${macosQuarantine}chmod +x ${selected.filename}\n./${selected.filename} --check Main.cinch check\n./${selected.filename} --emit-ir-only Main.cinch program.ll`);
   text('[data-copy-status]', '');
 }
 root.querySelectorAll<HTMLInputElement>('input[name="platform"]').forEach(input => input.addEventListener('change', () => {
@@ -73,6 +94,11 @@ root.querySelectorAll<HTMLInputElement>('input[name="platform"]').forEach(input 
   const url = new URL(location.href); url.searchParams.set('platform', target); history.replaceState(null, '', url);
   update();
 }));
+field<HTMLButtonElement>('[data-copy-quick-install]').addEventListener('click', async () => {
+  const command = field<HTMLElement>('[data-quick-install]').textContent ?? '';
+  try { await navigator.clipboard.writeText(command); text('[data-quick-copy-status]', 'Copied.'); }
+  catch { text('[data-quick-copy-status]', 'Select and copy the command above.'); }
+});
 field<HTMLButtonElement>('[data-copy-checksum]').addEventListener('click', async () => {
   try { await navigator.clipboard.writeText(field<HTMLTextAreaElement>('#archive-hash').value); text('[data-copy-status]', 'Copied.'); }
   catch { field<HTMLTextAreaElement>('#archive-hash').select(); text('[data-copy-status]', 'Select and copy the checksum.'); }
@@ -96,7 +122,14 @@ void refresh();
 </script>
 <style>
   [data-release-body][hidden] { display: none; }
-  .download-controls p { margin: .6rem 0; max-width: 45rem; }
+  .quick-install { padding-bottom: 3rem; margin-bottom: 3rem; border-bottom: 3px double var(--platform-rule); }
+  .quick-install h2 { margin: .6rem 0 1rem; }
+  .quick-install-well pre { margin: 1.5rem 0 0; padding: 1.4rem 1.6rem; background: #252c20; color: #eee1c1; border: 1px solid #6d7457; border-radius: 4px 30px 4px 4px; font-size: .92rem; line-height: 1.8; overflow: auto; color-scheme: dark; }
+  .quick-install-actions { flex-wrap: wrap; }
+  .quick-install-actions .copy-status { display: inline; margin-top: 0; min-height: 0; }
+  .quick-install-note { margin-top: 1.2rem; color: var(--platform-muted); font-size: var(--small); max-width: 72ch; }
+  .manual-downloads-head { margin-bottom: 1.4rem; }
+  .download-controls p { margin: .6rem 0; max-width: 48rem; }
   [data-release-status] { color: var(--platform-muted); margin-bottom: 2rem; }
   .download-plate h2 { font-size: clamp(1.6rem, 2.7vw, 2.8rem); }
   .nightly-details { font-size: .8rem; line-height: 1.8; overflow-wrap: anywhere; margin-top: 1.5rem; }

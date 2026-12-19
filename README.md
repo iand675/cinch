@@ -44,7 +44,15 @@ ratio n d = case non-zero-nat d of
 
 ## Get started
 
-Standalone nightly binaries for Linux (x86-64, ARM64) and Apple Silicon macOS are available on the [downloads page](https://cinch.systems/downloads/).
+### Install a nightly binary
+
+Install the latest checked Stage 3 compiler on Apple Silicon macOS or Linux (x86-64, ARM64):
+
+```sh
+curl --proto '=https' --tlsv1.2 -fsSL https://cinch.systems/install.sh | sh
+```
+
+This verifies the SHA-256 checksum, installs `cinch` to `~/.local/bin/cinch`, and avoids macOS browser quarantine. Manual downloads and checksums are also available on the [downloads page](https://cinch.systems/downloads/).
 
 ### Full bootstrapped build
 

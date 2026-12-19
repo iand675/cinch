@@ -15,6 +15,7 @@ on:
       - "library/**"
       - "packages/stdlib/**/*.cinch"
       - "tooling/editors/vscode/syntaxes/cinch.tmLanguage.json"
+      - "tooling/tests/test_install_sh.sh"
       - ".github/workflows/website.yml"
   pull_request:
     paths:
@@ -29,6 +30,7 @@ on:
       - "library/**"
       - "packages/stdlib/**/*.cinch"
       - "tooling/editors/vscode/syntaxes/cinch.tmLanguage.json"
+      - "tooling/tests/test_install_sh.sh"
       - ".github/workflows/website.yml"
   workflow_dispatch:
 
@@ -53,6 +55,8 @@ jobs:
           persist-credentials: false
       - name: Verify Vercel ignore-step logic
         run: bash scripts/test-vercel-ignore.sh
+      - name: Verify public install.sh script
+        run: sh ../tooling/tests/test_install_sh.sh
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version-file: website/.node-version

@@ -296,6 +296,8 @@ fn test_prepare_uses_source_build_identity_after_midnight() {
     );
     let notes = fs::read_to_string(temp.path().join("first/notes.md")).unwrap();
     assert!(notes.contains("/actions/runs/42"));
+    assert!(notes.contains("curl --proto '=https' --tlsv1.2 -fsSL https://cinch.systems/install.sh | sh"));
+    assert!(notes.contains("xattr -d com.apple.quarantine cinch-aarch64-darwin"));
     let release = temp.path().join("first/release");
     assert_eq!(fs::read_dir(&release).unwrap().count(), 11);
     assert_eq!(
