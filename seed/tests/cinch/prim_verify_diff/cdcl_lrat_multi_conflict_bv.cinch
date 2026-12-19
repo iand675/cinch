@@ -1,0 +1,35 @@
+-- expect: check
+import data/machine
+
+spec mul6-comm-spec: U8 -> U8 -> U8
+mul6-comm-spec a b = wrapping-mul-u8 (bit-and-u8 b 63) (bit-and-u8 a 63)
+
+prim mul6-comm: U8 -> U8 -> U8 spec mul6-comm-spec
+  llvm {
+    %a = and i8 %0, 63
+    %b = and i8 %1, 63
+    %r = mul i8 %a, %b
+    ret i8 %r
+  } justify verify
+
+spec mul8-comm-spec: U8 -> U8 -> U8
+mul8-comm-spec a b = wrapping-mul-u8 b a
+
+prim mul8-comm: U8 -> U8 -> U8 spec mul8-comm-spec
+  llvm {
+    %r = mul i8 %0, %1
+    ret i8 %r
+  } justify verify
+
+spec add-sub32-spec: U32 -> U32 -> U32
+add-sub32-spec a _ = a
+
+prim add-sub32: U32 -> U32 -> U32 spec add-sub32-spec
+  llvm {
+    %s = add i32 %0, %1
+    %r = sub i32 %s, %1
+    ret i32 %r
+  } justify verify
+
+main: Int
+main = if eq-u8 (mul6-comm 7 9) 63 && eq-u8 (mul8-comm 11 13) 143 && eq-u32 (add-sub32 12345 6789) 12345 then 0 else 1

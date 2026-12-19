@@ -1419,6 +1419,7 @@ impl VarHeap {
     }
 }
 
+#[cfg(test)]
 /// Luby restart sequence (Luby, Sinclair, Zuckerman, IPL 1993), 1-indexed:
 /// `1, 1, 2, 1, 1, 2, 4, 1, 1, 2, 1, 1, 2, 4, 8, ...`
 fn luby(mut i: usize) -> usize {
@@ -1437,12 +1438,55 @@ fn luby(mut i: usize) -> usize {
     }
 }
 
+/// Per-clause Glucose metadata (Audemard & Simon, IJCAI 2009).
+#[derive(Clone, Copy)]
+struct ClauseMeta {
+    lbd: u32,
+    learned: bool,
+    dead: bool,
+}
+
+/// Compute Literal Block Distance (number of distinct nonzero decision levels)
+/// in O(lits.len()) using a stamp-array (zero allocations).
+#[inline]
+fn compute_lbd(
+    lits: &[i32],
+    level: &[usize],
+    lbd_seen: &mut [u32],
+    lbd_stamp: &mut u32,
+) -> u32 {
+    *lbd_stamp = lbd_stamp.wrapping_add(1);
+    if *lbd_stamp == 0 {
+        lbd_seen.fill(0);
+        *lbd_stamp = 1;
+    }
+    let stamp = *lbd_stamp;
+    let mut lbd = 0u32;
+    for &lit in lits {
+        let lv = level[lit.unsigned_abs() as usize];
+        if lv > 0 && lbd_seen[lv] != stamp {
+            lbd_seen[lv] = stamp;
+            lbd += 1;
+        }
+    }
+    lbd
+}
+
 /// CDCL SAT solver with blocking-literal 2WL, binary-heap VSIDS, phase saving
-/// (Pipatsrisawat & Darwiche 2007), Luby restarts, and Sörensson-Biere (SAT 2009)
-/// recursive 1-UIP learned clause minimization preserving exact LRAT RUP hints.
+/// (Pipatsrisawat & Darwiche 2007), Glucose LBD scoring & EMA dynamic restarts
+/// (Audemard & Simon, IJCAI 2009; Biere & Fröhlich, POS 2015), learned-clause
+/// database reduction with LRAT `d` deletion emission, and Sörensson-Biere
+/// (SAT 2009) recursive 1-UIP learned clause minimization preserving exact
+/// LRAT RUP hints.
 struct CdclSolver {
     /// Clauses indexed by 0-based slot; each clause has 1-based LRAT `id = slot + 1`.
     clauses: Vec<Vec<i32>>,
+    /// Per-clause LBD, learned flag, and deletion status.
+    meta: Vec<ClauseMeta>,
+    /// Number of initial original clauses (never deleted by `reduce_db`).
+    orig_clauses: usize,
+    /// Number of currently live learned clauses of length > 2.
+    learned_active: usize,
     /// Two-watched literals with cached blocking literal per watch entry.
     watches: Vec<Vec<Watch>>,
     /// Assignment per 1-based variable: 0 = unassigned, 1 = true, -1 = false.
@@ -1461,11 +1505,14 @@ struct CdclSolver {
     var_inc: f64,
     var_heap: VarHeap,
     next_id: usize,
+    last_lrat_id: usize,
     lrat_lines: Vec<String>,
-    // Reusable scratch buffers for 1-UIP analysis & recursive clause minimization.
+    // Reusable scratch buffers for 1-UIP analysis, recursive clause minimization, and LBD.
     seen: Vec<bool>,
     min_state: Vec<u8>,
     in_minimized: Vec<bool>,
+    lbd_seen: Vec<u32>,
+    lbd_stamp: u32,
 }
 
 impl CdclSolver {
@@ -1479,6 +1526,9 @@ impl CdclSolver {
         let n = cnf.num_vars;
         Self {
             clauses: Vec::with_capacity(cnf.clauses.len() + 256),
+            meta: Vec::with_capacity(cnf.clauses.len() + 256),
+            orig_clauses: 0,
+            learned_active: 0,
             watches: vec![Vec::new(); (n + 1) * 2],
             assign: vec![0; n + 1],
             saved_phase: vec![-1; n + 1],
@@ -1492,10 +1542,13 @@ impl CdclSolver {
             var_inc: 1.0,
             var_heap: VarHeap::new(n),
             next_id: 1,
+            last_lrat_id: 0,
             lrat_lines: Vec::new(),
             seen: vec![false; n + 1],
             min_state: vec![0; n + 1],
             in_minimized: vec![false; n + 1],
+            lbd_seen: vec![0; n + 1],
+            lbd_stamp: 0,
         }
     }
 
@@ -1525,7 +1578,7 @@ impl CdclSolver {
         self.trail.push(lit);
     }
 
-    fn add_clause_internal(&mut self, lits: Vec<i32>) -> usize {
+    fn add_clause_internal(&mut self, lits: Vec<i32>, learned: bool, lbd: u32) -> usize {
         let id = self.next_id;
         self.next_id += 1;
         let slot = self.clauses.len();
@@ -1536,7 +1589,11 @@ impl CdclSolver {
             self.watches[Self::lit_idx(l0)].push(Watch { slot, blocker: l1 });
             self.watches[Self::lit_idx(l1)].push(Watch { slot, blocker: l0 });
         }
+        if learned && lits.len() > 2 {
+            self.learned_active += 1;
+        }
         self.clauses.push(lits);
+        self.meta.push(ClauseMeta { lbd, learned, dead: false });
         id
     }
 
@@ -1602,6 +1659,20 @@ impl CdclSolver {
                     break;
                 } else {
                     self.enqueue(first, Some(cid));
+                    // On-the-fly LBD promotion (Audemard & Simon 2009): if a learned clause
+                    // propagates under fewer distinct decision levels, keep its tighter LBD.
+                    let meta = &mut self.meta[slot];
+                    if meta.learned && meta.lbd > 2 {
+                        let new_lbd = compute_lbd(
+                            &self.clauses[slot],
+                            &self.level,
+                            &mut self.lbd_seen,
+                            &mut self.lbd_stamp,
+                        );
+                        if new_lbd < meta.lbd {
+                            meta.lbd = new_lbd;
+                        }
+                    }
                 }
             }
             ws.truncate(j);
@@ -1906,6 +1977,55 @@ impl CdclSolver {
             let _ = write!(line, " {h}");
         }
         line.push_str(" 0");
+        self.last_lrat_id = id;
+        self.lrat_lines.push(line);
+    }
+
+    /// Reduce the learned-clause database by deleting the worst half of non-glue,
+    /// non-binary, non-pinned learned clauses sorted by `(lbd, len)` descending,
+    /// sweeping detached 2WL watches, and logging an LRAT `d` deletion line.
+    fn reduce_db(&mut self) {
+        if self.last_lrat_id == 0 {
+            return;
+        }
+        let num_slots = self.clauses.len();
+        let mut pinned = vec![false; num_slots];
+        for &p in &self.trail {
+            let v = p.unsigned_abs() as usize;
+            if let Some(rid) = self.reason[v] {
+                pinned[rid - 1] = true;
+            }
+        }
+        let mut candidates: Vec<(u32, usize, usize)> = Vec::with_capacity(self.learned_active);
+        for (slot, (cl, meta)) in self.clauses.iter().zip(self.meta.iter()).enumerate() {
+            if meta.learned && !meta.dead && !pinned[slot] && cl.len() > 2 && meta.lbd > 2 {
+                candidates.push((meta.lbd, cl.len(), slot));
+            }
+        }
+        let drop_count = candidates.len() / 2;
+        if drop_count == 0 {
+            return;
+        }
+        candidates.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+
+        let mut deleted_ids: Vec<usize> = Vec::with_capacity(drop_count);
+        for &(_, _, slot) in &candidates[..drop_count] {
+            self.meta[slot].dead = true;
+            self.clauses[slot] = Vec::new();
+            self.learned_active -= 1;
+            deleted_ids.push(slot + 1);
+        }
+        for ws in &mut self.watches {
+            ws.retain(|w| !self.meta[w.slot].dead);
+        }
+
+        use std::fmt::Write as _;
+        let mut line = String::with_capacity(16 + deleted_ids.len() * 7);
+        let _ = write!(line, "{} d", self.last_lrat_id);
+        for id in deleted_ids {
+            let _ = write!(line, " {id}");
+        }
+        line.push_str(" 0");
         self.lrat_lines.push(line);
     }
 
@@ -1935,18 +2055,28 @@ impl CdclSolver {
 }
 
 fn solve_cdcl_lrat(cnf: &CnfFormula, max_conflicts: usize) -> SatOutcome {
+    solve_cdcl_lrat_with_reduce(cnf, max_conflicts, 2000)
+}
+
+fn solve_cdcl_lrat_with_reduce(
+    cnf: &CnfFormula,
+    max_conflicts: usize,
+    initial_reduce_limit: usize,
+) -> SatOutcome {
     let mut s = CdclSolver::new(cnf);
     let mut unit_queue: Vec<(i32, usize)> = Vec::new();
     let mut immediate_empty: Option<usize> = None;
 
     for cl in &cnf.clauses {
-        let id = s.add_clause_internal(cl.clone());
+        let id = s.add_clause_internal(cl.clone(), false, 0);
         match cl.len() {
             0 => immediate_empty = Some(id),
             1 => unit_queue.push((cl[0], id)),
             _ => {}
         }
     }
+    s.orig_clauses = s.clauses.len();
+    s.last_lrat_id = s.orig_clauses;
 
     if let Some(eid) = immediate_empty {
         let out_id = s.next_id;
@@ -1964,11 +2094,17 @@ fn solve_cdcl_lrat(cnf: &CnfFormula, max_conflicts: usize) -> SatOutcome {
         }
     }
 
-    const LUBY_BASE: usize = 64;
+    // Glucose EMA dynamic restarts (Biere & Fröhlich 2015 / Audemard & Simon 2009)
+    // paired with progressive learned-clause database reduction.
+    const FAST_ALPHA: f64 = 1.0 / 32.0;
+    const SLOW_ALPHA: f64 = 1.0 / 8192.0;
+    const MIN_CONFLICTS_BETWEEN_RESTARTS: usize = 32;
     let mut conflicts = 0usize;
-    let mut restart_idx = 1usize;
-    let mut restart_limit = luby(restart_idx) * LUBY_BASE;
     let mut since_restart = 0usize;
+    let mut fast_lbd_ema = 0.0f64;
+    let mut slow_lbd_ema = 0.0f64;
+    let mut reduce_limit = initial_reduce_limit.max(1);
+    let mut reduce_inc = 500usize;
 
     loop {
         if let Some(conf_id) = s.propagate() {
@@ -1983,17 +2119,34 @@ fn solve_cdcl_lrat(cnf: &CnfFormula, max_conflicts: usize) -> SatOutcome {
                 ));
             }
             let (learned, bt_level, hints) = s.analyze(conf_id);
+            let lbd = compute_lbd(&learned, &s.level, &mut s.lbd_seen, &mut s.lbd_stamp);
+            let lbd_f = lbd as f64;
+            if conflicts == 1 {
+                fast_lbd_ema = lbd_f;
+                slow_lbd_ema = lbd_f;
+            } else {
+                fast_lbd_ema += FAST_ALPHA * (lbd_f - fast_lbd_ema);
+                slow_lbd_ema += SLOW_ALPHA * (lbd_f - slow_lbd_ema);
+            }
             let asserting = learned[0];
-            let new_id = s.add_clause_internal(learned.clone());
+            let new_id = s.add_clause_internal(learned.clone(), true, lbd);
             s.log_lrat_add(new_id, &learned, &hints);
             s.backtrack(bt_level);
             s.enqueue(asserting, Some(new_id));
         } else {
-            if since_restart >= restart_limit {
+            if s.learned_active >= reduce_limit {
+                s.reduce_db();
+                reduce_limit += reduce_inc;
+                reduce_inc += 250;
+            }
+            if s.decision_level() > 0
+                && conflicts >= 64
+                && since_restart >= MIN_CONFLICTS_BETWEEN_RESTARTS
+                && fast_lbd_ema * 0.8 > slow_lbd_ema
+            {
                 s.backtrack(0);
                 since_restart = 0;
-                restart_idx += 1;
-                restart_limit = luby(restart_idx) * LUBY_BASE;
+                fast_lbd_ema = slow_lbd_ema;
             }
             match s.pick_branch_var() {
                 None => return SatOutcome::Sat(s.assign),
@@ -2656,5 +2809,39 @@ mod tests {
         // Referencing deleted clause 1 after `5 d 1 2 0` MUST be rejected!
         let uses_deleted = "5 2 0 1 2 0\n5 d 1 2 0\n6 0 1 3 4 0\n";
         assert!(verify_lrat(&cnf, uses_deleted).is_err());
+    }
+
+    #[test]
+    fn cdcl_ema_restarts_and_reduce_db_emit_valid_lrat_deletions_on_pigeonhole() {
+        // PHP(5, 4): 5 pigeons into 4 holes -> 20 variables, unsatisfiable after multi-conflict CDCL.
+        let pigeons = 5usize;
+        let holes = 4usize;
+        let var = |p: usize, h: usize| -> i32 { (p * holes + h + 1) as i32 };
+        let mut clauses = Vec::new();
+        for p in 0..pigeons {
+            clauses.push((0..holes).map(|h| var(p, h)).collect());
+        }
+        for h in 0..holes {
+            for p1 in 0..pigeons {
+                for p2 in (p1 + 1)..pigeons {
+                    clauses.push(vec![-var(p1, h), -var(p2, h)]);
+                }
+            }
+        }
+        let cnf = CnfFormula {
+            num_vars: pigeons * holes,
+            clauses,
+            param_bits: Vec::new(),
+        };
+        let lrat = match solve_cdcl_lrat_with_reduce(&cnf, 10_000, 16) {
+            SatOutcome::Unsat(proof) => proof,
+            SatOutcome::Sat(_) => panic!("PHP(5,4) must be UNSAT, got SAT"),
+            SatOutcome::Unknown(msg) => panic!("PHP(5,4) must be UNSAT, got Unknown: {msg}"),
+        };
+        assert!(
+            lrat.lines().any(|line| line.split_whitespace().nth(1) == Some("d")),
+            "expected at least one LRAT deletion line under low reduce limit"
+        );
+        verify_lrat(&cnf, &lrat).expect("LRAT proof with EMA restarts and reduce_db deletions must verify");
     }
 }

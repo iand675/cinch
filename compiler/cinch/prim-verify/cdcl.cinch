@@ -1,0 +1,1702 @@
+-- | Upgraded 1-UIP CDCL SAT Solver and Independent LRAT Proof Verifier.
+--
+-- Implements:
+-- - Region-scoped (`[Mut r]`) unboxed `U64` dense vectors backed by `Bytes`
+--   and a flat CSR clause arena (`s-cdata`/`s-coff`) for zero-copy O(1)
+--   reads and in-place mutations (`bytes-store-le64`) without COW cloning
+-- - Blocking-literal 2-Watched Literals (Chu, Harwood & Stuckey, JSAT/CP 2009)
+--   with packed 64-bit `(slot << 32) | blocker` watch entries
+-- - Binary max-heap VSIDS with exponential activity growth (Chaff/MiniSat)
+-- - Sörensson-Biere recursive 1-UIP learned-clause minimization (SAT 2009)
+--   emitting trail-ordered level-0 + minimization antecedent + resolved LRAT hints
+-- - Glucose LBD scoring, on-the-fly LBD promotion, and fixed-point EMA dynamic
+--   restarts (Audemard & Simon, IJCAI 2009; Biere & Fröhlich, POS 2015)
+-- - Progressive learned-clause database reduction (`reduce-db`) with trail-reason
+--   pinning and LRAT `d` deletion emission (Cruz-Filipe et al., CADE 2017)
+-- - Independent `verify-lrat` kernel with O(1)-reset undo trail and `LratDel` support
+
+import data/bool
+import data/bytes (bytes-copy-range, bytes-len, bytes-load-le64, bytes-new, bytes-store-le64)
+import data/int
+import data/list (Cons, List, Nil, reverse)
+import data/machine (bit-and-u64, bit-or-u64, bit-xor-u64, div-u64, eq-u64, ge-u64, gt-u64, le-u64, lt-u64, mask-i64, ne-u64, wrapping-add-u64, wrapping-mul-u64, wrapping-shl-u64, wrapping-shr-u64, wrapping-sub-u64, wrapping-u64-to-i64, wrapping-u64-to-u32)
+import data/nat (nat-from-i64, nat-to-int, saturating-sub)
+import data/option (None, Option, Some)
+import data/result (Err, Ok, Result)
+import data/string (string-concat, string-concat-all)
+import text/scan (string-split-on, string-strip, string-words)
+import text/show (int-to-string, nat-to-string)
+import cinch/prim-verify/llvm-sem (lit-neg, lit-pos, lit-var)
+import cinch/prim-verify/types (NatMap, nat-u64, nm-delete, nm-empty, nm-insert, nm-lookup, parse-nat-str)
+
+export LratAdd, LratDel, LratStep (..), SatModel, SatResult (..), SatUnknown, SatUnsat
+export eval-lit, join-int, parse-lrat-steps, prove-cnf-lrat, serialize-lrat-steps, verify-lrat, verify-lrat-text
+
+foreign import ccall "cinch.runtime.runMut" prim-run-mut: forall (r: Region) a. (Unit -> [Mut r] a) -> a
+foreign import ccall "cinch.runtime.slotsNew" wslots-new: forall a. U64 -> Array a
+foreign import ccall "cinch.runtime.slotsRead" wslots-read: forall a. Array a -> U64 -> a
+foreign import ccall "cinch.runtime.slotsWrite" wslots-write: forall a. Array a -> U64 -> a -> Unit
+
+data MutWatches (r: Region)
+  | MkWatches: Array Bytes -> MutWatches r
+
+data MutBox (r: Region) a
+  | MkBox: Array a -> MutBox r a
+
+box-new: forall (r: Region) a. a -> [Mut r] MutBox r a
+box-new x =
+  let c = wslots-new 1
+      w = wslots-write c 0 x
+  in MkBox c
+
+box-read: forall (r: Region) a. MutBox r a -> [Mut r] a
+box-read v = case v of
+  MkBox c -> wslots-read c 0
+
+box-write: forall (r: Region) a. MutBox r a -> a -> [Mut r] Unit
+box-write v x = case v of
+  MkBox c -> wslots-write c 0 x
+
+-- ==========================================================================
+-- 1. Unboxed In-Place `U64` Buffers & Growable Vectors (`[Mut r]`)
+-- ==========================================================================
+-- Layout of every `Bytes` U64 vector:
+--   slot 0 (`offset 0..8`): current length `n` (in U64 words)
+--   slot i+1 (`offset (i+1)*8`): element `i`
+
+u64-to-nat: U64 -> Nat
+u64-to-nat w = nat-from-i64 (mask-i64 (wrapping-u64-to-i64 w) 9223372036854775807)
+
+fb-alloc: U64 -> Bytes
+fb-alloc cap =
+  let alloc-bytes = wrapping-shl-u64 (wrapping-add-u64 cap 1) 3
+  in bytes-new (u64-to-nat alloc-bytes)
+
+#[diverges]
+fb-fill-zero-checked: Bytes -> U64 -> U64 -> U64 -> Unit
+fb-fill-zero-checked b i n val =
+  if ge-u64 i n then ()
+  else
+    let off = u64-to-nat (wrapping-shl-u64 (wrapping-add-u64 i 1) 3)
+        d = if off + 8 <= bytes-len b then bytes-store-le64 b off val else ()
+    in fb-fill-zero-checked b (wrapping-add-u64 i 1) n val
+
+fb-replicate: U64 -> U64 -> Bytes
+fb-replicate n val =
+  let b = fb-alloc n
+      d = if 8 <= bytes-len b then bytes-store-le64 b 0 n else ()
+  in if eq-u64 val 0 then b
+     else let _ = fb-fill-zero-checked b 0 n val in b
+
+fb-len: Bytes -> U64
+fb-len b = if 8 <= bytes-len b then bytes-load-le64 b 0 else 0
+
+fb-get: Bytes -> U64 -> U64
+fb-get b i =
+  let off = u64-to-nat (wrapping-shl-u64 (wrapping-add-u64 i 1) 3) in
+  if off + 8 <= bytes-len b then bytes-load-le64 b off else 0
+
+fb-set: forall (r: Region). Bytes -> U64 -> U64 -> [Mut r] Unit
+fb-set b i v =
+  let off = u64-to-nat (wrapping-shl-u64 (wrapping-add-u64 i 1) 3) in
+  if off + 8 <= bytes-len b then bytes-store-le64 b off v else ()
+
+fb-set-len: forall (r: Region). Bytes -> U64 -> [Mut r] Unit
+fb-set-len b n =
+  if 8 <= bytes-len b then bytes-store-le64 b 0 n else ()
+
+fb-swap: forall (r: Region). Bytes -> U64 -> U64 -> [Mut r] Unit
+fb-swap b i j =
+  if eq-u64 i j then ()
+  else
+    let oi = u64-to-nat (wrapping-shl-u64 (wrapping-add-u64 i 1) 3)
+        oj = u64-to-nat (wrapping-shl-u64 (wrapping-add-u64 j 1) 3)
+    in if oi + 8 <= bytes-len b && oj + 8 <= bytes-len b then do
+         let ai = bytes-load-le64 b oi
+         let aj = bytes-load-le64 b oj
+         let _ = bytes-store-le64 b oi aj
+         bytes-store-le64 b oj ai
+       else ()
+
+fb-push: forall (r: Region). Bytes -> U64 -> [Mut r] Unit
+fb-push b val = do
+  let n = fb-len b
+  _ <- fb-set b n val
+  fb-set-len b (wrapping-add-u64 n 1)
+
+mv-new: forall (r: Region). U64 -> [Mut r] MutBox r Bytes
+mv-new cap = box-new (fb-alloc cap)
+
+mv-len: forall (r: Region). MutBox r Bytes -> [Mut r] U64
+mv-len v = do
+  b <- box-read v
+  fb-len b
+
+mv-get: forall (r: Region). MutBox r Bytes -> U64 -> [Mut r] U64
+mv-get v i = do
+  b <- box-read v
+  fb-get b i
+
+mv-set: forall (r: Region). MutBox r Bytes -> U64 -> U64 -> [Mut r] Unit
+mv-set v i val = do
+  b <- box-read v
+  fb-set b i val
+
+mv-set-len: forall (r: Region). MutBox r Bytes -> U64 -> [Mut r] Unit
+mv-set-len v n = do
+  b <- box-read v
+  fb-set-len b n
+
+mv-swap: forall (r: Region). MutBox r Bytes -> U64 -> U64 -> [Mut r] Unit
+mv-swap v i j = do
+  b <- box-read v
+  fb-swap b i j
+
+mv-grow-for: forall (r: Region). MutBox r Bytes -> Bytes -> U64 -> [Mut r] Bytes
+mv-grow-for v b need-elems = do
+  let blen = bytes-len b
+      old-len = fb-len b
+      old-cap = wrapping-sub-u64 (wrapping-shr-u64 (nat-u64 blen) 3) 1
+      doubled = if lt-u64 old-cap 4 then (4: U64) else wrapping-add-u64 old-cap old-cap
+      new-cap = if lt-u64 doubled need-elems then need-elems else doubled
+      nb = fb-alloc new-cap
+      copy-n = u64-to-nat (wrapping-shl-u64 (wrapping-add-u64 old-len 1) 3)
+      _ = if copy-n <= bytes-len nb && copy-n <= blen then bytes-copy-range nb b 0 0 copy-n else ()
+  _ <- box-write v nb
+  nb
+
+mv-push: forall (r: Region). MutBox r Bytes -> U64 -> [Mut r] Unit
+mv-push v val = do
+  b0 <- box-read v
+  let n = fb-len b0
+      next-len = wrapping-add-u64 n 1
+      off = u64-to-nat (wrapping-shl-u64 next-len 3)
+  b <- if off + 8 <= bytes-len b0 then box-read v else mv-grow-for v b0 next-len
+  _ <- fb-set b n val
+  fb-set-len b next-len
+
+mv-ensure-len-room: forall (r: Region). MutBox r Bytes -> Bytes -> U64 -> U64 -> [Mut r] Bytes
+mv-ensure-len-room v b0 len target =
+  let need-n = u64-to-nat (wrapping-shl-u64 (wrapping-add-u64 target 1) 3) in
+  if need-n <= bytes-len b0 then
+    let _ = fb-fill-zero-checked b0 len target 0 in
+    box-read v
+  else mv-grow-for v b0 target
+
+mv-ensure-len: forall (r: Region). MutBox r Bytes -> U64 -> [Mut r] Unit
+mv-ensure-len v target = do
+  b0 <- box-read v
+  let len = fb-len b0
+  (if ge-u64 len target then ()
+   else do
+     b <- mv-ensure-len-room v b0 len target
+     fb-set-len b target)
+
+-- ==========================================================================
+-- 2. LRAT Types, Parser, Serializer, and Independent Kernel (`cinch-kernel-lrat@1`)
+-- ==========================================================================
+
+data LratStep
+  | LratAdd: Nat -> List Int -> List Nat -> LratStep
+  | LratDel: Nat -> List Nat -> LratStep
+
+data SatResult
+  | SatUnsat: List LratStep -> SatResult
+  | SatModel: NatMap Int -> SatResult
+  | SatUnknown: String -> SatResult
+
+data ClauseEval
+  | CETrue: ClauseEval
+  | CEConflict: ClauseEval
+  | CEUnit: Int -> ClauseEval
+  | CEUnresolved: ClauseEval
+
+eval-lit: Int -> NatMap Int -> Int
+eval-lit l m = case nm-lookup (lit-var l) m of
+  None -> 0
+  Some v -> if lit-pos l then v else (0 - v)
+
+join-int: List Int -> String
+join-int xs = case xs of
+  Nil -> ""
+  Cons h Nil -> int-to-string h
+  Cons h t -> string-concat-all [int-to-string h, " ", join-int t]
+
+join-nat: List Nat -> String
+join-nat xs = case xs of
+  Nil -> ""
+  Cons h Nil -> nat-to-string h
+  Cons h t -> string-concat-all [nat-to-string h, " ", join-nat t]
+
+serialize-lrat-loop: List LratStep -> List String -> String
+serialize-lrat-loop steps acc = case steps of
+  Nil -> string-concat-all (reverse acc)
+  Cons step rest ->
+    let line = case step of
+          LratAdd cid lits hints ->
+            string-concat-all [nat-to-string cid, " ", join-int lits, " 0 ", join-nat hints, " 0\n"]
+          LratDel cid dels ->
+            string-concat-all [nat-to-string cid, " d ", join-nat dels, " 0\n"]
+    in serialize-lrat-loop rest (Cons line acc)
+
+serialize-lrat-steps: List LratStep -> String
+serialize-lrat-steps steps = serialize-lrat-loop steps Nil
+
+parse-lrat-lits: List String -> Result String (List Int, List String)
+parse-lrat-lits ws = case ws of
+  Nil -> Err "LRAT line missing 0 terminator after literals"
+  Cons "0" rest -> Ok (Nil, rest)
+  Cons w rest -> parse-lrat-lit-word w rest
+
+parse-lrat-lit-word: String -> List String -> Result String (List Int, List String)
+parse-lrat-lit-word w rest =
+  let parsed = case parse-nat-str w of
+        Some n -> if n == 0 then None else Some (nat-to-int n)
+        None ->
+          let parts = string-split-on "-" w in
+          case parts of
+            Cons "" (Cons mag Nil) ->
+              (case parse-nat-str mag of
+                Some m -> if m == 0 then None else Some (0 - nat-to-int m)
+                None -> None)
+            other -> None
+  in case parsed of
+    None -> Err (string-concat "invalid LRAT literal " w)
+    Some l -> case parse-lrat-lits rest of
+      Err e -> Err e
+      Ok (more, tail) -> Ok (Cons l more, tail)
+
+parse-lrat-hints: List String -> Result String (List Nat)
+parse-lrat-hints ws = case ws of
+  Nil -> Err "LRAT line missing 0 terminator after hints"
+  Cons "0" rest -> Ok Nil
+  Cons w rest -> case parse-nat-str w of
+    None -> Err (string-concat "invalid LRAT hint id " w)
+    Some hid -> case parse-lrat-hints rest of
+      Err e -> Err e
+      Ok more -> Ok (Cons hid more)
+
+parse-lrat-lines: List String -> List LratStep -> Result String (List LratStep)
+parse-lrat-lines lines acc = case lines of
+  Nil -> Ok (reverse acc)
+  Cons raw rest ->
+    let ws = string-words (string-strip raw) in
+    case ws of
+      Nil -> parse-lrat-lines rest acc
+      Cons cid-str tail ->
+        (case parse-nat-str cid-str of
+          None -> Err (string-concat "invalid LRAT clause id " cid-str)
+          Some cid ->
+            (case tail of
+              Cons "d" del-rest ->
+                (case parse-lrat-hints del-rest of
+                  Err e -> Err e
+                  Ok dels -> parse-lrat-lines rest (Cons (LratDel cid dels) acc))
+              other ->
+                (case parse-lrat-lits tail of
+                  Err e -> Err e
+                  Ok (lits, after-lits) ->
+                    (case parse-lrat-hints after-lits of
+                      Err e -> Err e
+                      Ok hints -> parse-lrat-lines rest (Cons (LratAdd cid lits hints) acc)))))
+
+parse-lrat-steps: String -> Result String (List LratStep)
+parse-lrat-steps txt = parse-lrat-lines (string-split-on "\n" txt) Nil
+
+-- O(1)-reset undo-trail LRAT verification kernel (Cruz-Filipe et al. CADE 2017).
+build-clause-db: List (Nat, List Int) -> NatMap (List Int) -> NatMap (List Int)
+build-clause-db cs db = case cs of
+  Nil -> db
+  Cons (cid, lits) rest -> build-clause-db rest (nm-insert cid lits db)
+
+delete-cids: List Nat -> NatMap (List Int) -> NatMap (List Int)
+delete-cids ids db = case ids of
+  Nil -> db
+  Cons cid rest -> delete-cids rest (nm-delete cid db)
+
+v-assign-get: Bytes -> Int -> Int
+v-assign-get assign l =
+  let v = nat-u64 (lit-var l)
+      cur = fb-get assign v
+  in if eq-u64 cur 0 then 0
+     else if lit-pos l then (if eq-u64 cur 1 then 1 else -1)
+     else (if eq-u64 cur 2 then 1 else -1)
+
+v-assign-set: forall (r: Region). Int -> MutBox r Bytes -> MutBox r Bytes -> [Mut r] Unit
+v-assign-set l assign-v undo-v = do
+  let v = nat-u64 (lit-var l)
+  _ <- mv-ensure-len assign-v (wrapping-add-u64 v 1)
+  old <- mv-get assign-v v
+  _ <- if eq-u64 old 0 then mv-push undo-v v else ()
+  let code = if lit-pos l then (1: U64) else 2
+  mv-set assign-v v code
+
+v-assume-negated: forall (r: Region). List Int -> MutBox r Bytes -> MutBox r Bytes -> [Mut r] Unit
+v-assume-negated lits assign-v undo-v = case lits of
+  Nil -> ()
+  Cons l rest -> do
+    _ <- v-assign-set (lit-neg l) assign-v undo-v
+    v-assume-negated rest assign-v undo-v
+
+#[diverges]
+v-reset-undo-loop: forall (r: Region). Bytes -> Bytes -> U64 -> [Mut r] Unit
+v-reset-undo-loop assign undo n =
+  if eq-u64 n 0 then ()
+  else do
+    let n1 = wrapping-sub-u64 n 1
+        v = fb-get undo n1
+    _ <- fb-set assign v 0
+    v-reset-undo-loop assign undo n1
+
+v-reset-undo: forall (r: Region). MutBox r Bytes -> MutBox r Bytes -> [Mut r] Unit
+v-reset-undo assign-v undo-v = do
+  a <- box-read assign-v
+  u <- box-read undo-v
+  let n = fb-len u
+  _ <- v-reset-undo-loop a u n
+  fb-set-len u 0
+
+v-eval-clause: List Int -> Bytes -> Option Int -> ClauseEval
+v-eval-clause lits assign unassigned = case lits of
+  Nil -> case unassigned of
+    None -> CEConflict
+    Some u -> CEUnit u
+  Cons l rest ->
+    let v = v-assign-get assign l in
+    if v == 1 then CETrue
+    else if v == -1 then v-eval-clause rest assign unassigned
+    else case unassigned of
+      None -> v-eval-clause rest assign (Some l)
+      Some prev -> CEUnresolved
+
+check-rup-hints: forall (r: Region). NatMap (List Int) -> List Nat -> MutBox r Bytes -> MutBox r Bytes -> [Mut r] Result String Unit
+check-rup-hints db hints assign-v undo-v = case hints of
+  Nil -> Err "LRAT RUP hint list ended without reaching a conflict"
+  Cons hid rest -> case nm-lookup hid db of
+    None -> Err (string-concat "LRAT references unknown clause id " (nat-to-string hid))
+    Some clause -> do
+      assign <- box-read assign-v
+      case v-eval-clause clause assign None of
+        CEConflict -> Ok ()
+        CEUnit u -> do
+          _ <- v-assign-set u assign-v undo-v
+          check-rup-hints db rest assign-v undo-v
+        CETrue -> Err (string-concat "LRAT hint clause already satisfied: " (nat-to-string hid))
+        CEUnresolved -> Err (string-concat "LRAT hint clause is not unit: " (nat-to-string hid))
+
+verify-lrat-steps: forall (r: Region). NatMap (List Int) -> List LratStep -> Bool -> MutBox r Bytes -> MutBox r Bytes -> [Mut r] Result String Unit
+verify-lrat-steps db steps derived-empty assign-v undo-v = case steps of
+  Nil -> if derived-empty then Ok () else Err "LRAT proof did not derive the empty clause"
+  Cons step rest -> case step of
+    LratDel cid dels -> verify-lrat-steps (delete-cids dels db) rest derived-empty assign-v undo-v
+    LratAdd cid lits hints -> do
+      _ <- v-assume-negated lits assign-v undo-v
+      res <- check-rup-hints db hints assign-v undo-v
+      case res of
+        Err e -> Err e
+        Ok _ -> do
+          _ <- v-reset-undo assign-v undo-v
+          let is-empty = case lits of Nil -> True; other -> False
+          verify-lrat-steps (nm-insert cid lits db) rest (derived-empty || is-empty) assign-v undo-v
+
+verify-lrat: Nat -> List (Nat, List Int) -> List LratStep -> Result String Unit
+verify-lrat max-var orig-clauses steps =
+  let db = build-clause-db orig-clauses nm-empty
+      n = wrapping-add-u64 (nat-u64 max-var) 2
+  in prim-run-mut (\_ -> do
+       av <- box-new (fb-replicate n 0)
+       uv <- mv-new 64
+       verify-lrat-steps db steps False av uv)
+
+verify-lrat-text: Nat -> List (Nat, List Int) -> String -> Result String Unit
+verify-lrat-text max-var orig-clauses lrat-txt =
+  case parse-lrat-steps lrat-txt of
+    Err e -> Err e
+    Ok steps -> verify-lrat max-var orig-clauses steps
+
+-- ==========================================================================
+-- 3. Bit Packing, Literal Encoding & Mutable Solver State (`[Mut r]`)
+-- ==========================================================================
+
+lit-encode: Int -> U64
+lit-encode l =
+  let v = nat-u64 (lit-var l)
+      v2 = wrapping-add-u64 v v
+  in if lit-pos l then v2 else wrapping-add-u64 v2 1
+
+code-var: U64 -> U64
+code-var c = wrapping-shr-u64 c 1
+
+code-neg: U64 -> U64
+code-neg c = bit-xor-u64 c 1
+
+code-sign: U64 -> U64
+code-sign c = bit-and-u64 c 1
+
+code-to-int: U64 -> Int
+code-to-int c =
+  let n = u64-to-nat (code-var c)
+      iv = nat-to-int n
+  in if eq-u64 (code-sign c) 0 then iv else (0 - iv)
+
+val-code: Bytes -> U64 -> U64
+val-code assign c =
+  let v = code-var c
+      a = fb-get assign v
+  in if eq-u64 a 0 then 0
+     else if eq-u64 a (wrapping-add-u64 (code-sign c) 1) then 1
+     else 2
+
+pack-watch: U64 -> U64 -> U64
+pack-watch slot blocker =
+  bit-or-u64 (wrapping-shl-u64 slot 32) (bit-and-u64 blocker 4294967295)
+
+watch-slot: U64 -> U64
+watch-slot entry = wrapping-shr-u64 entry 32
+
+watch-blocker: U64 -> U64
+watch-blocker entry = bit-and-u64 entry 4294967295
+
+pack-u32-pair: U64 -> U64 -> U64
+pack-u32-pair hi lo =
+  bit-or-u64 (wrapping-shl-u64 hi 32) (bit-and-u64 lo 4294967295)
+
+pair-hi: U64 -> U64
+pair-hi w = wrapping-shr-u64 w 32
+
+pair-lo: U64 -> U64
+pair-lo w = bit-and-u64 w 4294967295
+
+clamp16: U64 -> U64
+clamp16 w = if gt-u64 w 65535 then 65535 else w
+
+pack-reduce-key: U64 -> U64 -> U64 -> U64
+pack-reduce-key lbd len slot =
+  let hi = bit-or-u64 (wrapping-shl-u64 (clamp16 lbd) 16) (clamp16 len) in
+  bit-or-u64 (wrapping-shl-u64 hi 32) (bit-and-u64 slot 4294967295)
+
+flag-learned: U64
+flag-learned = 1
+
+flag-dead: U64
+flag-dead = 2
+
+-- Scalar slots inside `ms-sc`:
+sc-qhead: U64
+sc-qhead = 0
+sc-vinc: U64
+sc-vinc = 1
+sc-sgen: U64
+sc-sgen = 2
+sc-hstamp: U64
+sc-hstamp = 3
+sc-lstamp: U64
+sc-lstamp = 4
+sc-lactive: U64
+sc-lactive = 5
+sc-next-id: U64
+sc-next-id = 6
+sc-last-id: U64
+sc-last-id = 7
+sc-conflicts: U64
+sc-conflicts = 8
+sc-since-rst: U64
+sc-since-rst = 9
+sc-fast-ema: U64
+sc-fast-ema = 10
+sc-slow-ema: U64
+sc-slow-ema = 11
+sc-red-lim: U64
+sc-red-lim = 12
+sc-red-inc: U64
+sc-red-inc = 13
+
+-- `SolverState r`: all fixed-var arrays held as direct `Bytes` (mutated in
+-- place without COW), CSR clause arena (`cdata`/`coff`), watch lists,
+-- growable clause metadata, reusable conflict scratchpans, and scalars.
+data SolverState (r: Region)
+  | MkSolver:
+      U64 ->
+      Bytes -> Bytes -> Bytes -> Bytes -> Bytes -> Bytes -> Bytes ->
+      Bytes -> Bytes -> Bytes -> Bytes -> Bytes -> Bytes -> Bytes -> Bytes ->
+      MutBox r Bytes -> MutBox r Bytes -> MutBox r Bytes -> MutBox r Bytes -> MutBox r Bytes -> MutBox r Bytes ->
+      MutWatches r ->
+      MutBox r Bytes -> MutBox r Bytes -> MutBox r Bytes -> MutBox r Bytes -> MutBox r Bytes -> MutBox r Bytes -> MutBox r Bytes -> MutBox r Bytes -> MutBox r Bytes ->
+      Bytes -> MutBox r (List LratStep) -> SolverState r
+
+s-nv: forall (r: Region). SolverState r -> U64
+s-nv s = case s of MkSolver nv _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ -> nv
+
+s-assign: forall (r: Region). SolverState r -> Bytes
+s-assign s = case s of MkSolver _ x _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ -> x
+
+s-level: forall (r: Region). SolverState r -> Bytes
+s-level s = case s of MkSolver _ _ x _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ -> x
+
+s-reason: forall (r: Region). SolverState r -> Bytes
+s-reason s = case s of MkSolver _ _ _ x _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ -> x
+
+s-tpos: forall (r: Region). SolverState r -> Bytes
+s-tpos s = case s of MkSolver _ _ _ _ x _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ -> x
+
+s-saved: forall (r: Region). SolverState r -> Bytes
+s-saved s = case s of MkSolver _ _ _ _ _ x _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ -> x
+
+s-trail: forall (r: Region). SolverState r -> Bytes
+s-trail s = case s of MkSolver _ _ _ _ _ _ x _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ -> x
+
+s-tlim: forall (r: Region). SolverState r -> Bytes
+s-tlim s = case s of MkSolver _ _ _ _ _ _ _ x _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ -> x
+
+s-act: forall (r: Region). SolverState r -> Bytes
+s-act s = case s of MkSolver _ _ _ _ _ _ _ _ x _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ -> x
+
+s-heap: forall (r: Region). SolverState r -> Bytes
+s-heap s = case s of MkSolver _ _ _ _ _ _ _ _ _ x _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ -> x
+
+s-hpos: forall (r: Region). SolverState r -> Bytes
+s-hpos s = case s of MkSolver _ _ _ _ _ _ _ _ _ _ x _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ -> x
+
+s-seen: forall (r: Region). SolverState r -> Bytes
+s-seen s = case s of MkSolver _ _ _ _ _ _ _ _ _ _ _ x _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ -> x
+
+s-mstate: forall (r: Region). SolverState r -> Bytes
+s-mstate s = case s of MkSolver _ _ _ _ _ _ _ _ _ _ _ _ x _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ -> x
+
+s-inmin: forall (r: Region). SolverState r -> Bytes
+s-inmin s = case s of MkSolver _ _ _ _ _ _ _ _ _ _ _ _ _ x _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ -> x
+
+s-lseen: forall (r: Region). SolverState r -> Bytes
+s-lseen s = case s of MkSolver _ _ _ _ _ _ _ _ _ _ _ _ _ _ x _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ -> x
+
+s-svar: forall (r: Region). SolverState r -> Bytes
+s-svar s = case s of MkSolver _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ x _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ -> x
+
+s-cdata: forall (r: Region). SolverState r -> MutBox r Bytes
+s-cdata s = case s of MkSolver _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ x _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ -> x
+
+s-coff: forall (r: Region). SolverState r -> MutBox r Bytes
+s-coff s = case s of MkSolver _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ x _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ -> x
+
+s-clids: forall (r: Region). SolverState r -> MutBox r Bytes
+s-clids s = case s of MkSolver _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ x _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ -> x
+
+s-clbd: forall (r: Region). SolverState r -> MutBox r Bytes
+s-clbd s = case s of MkSolver _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ x _ _ _ _ _ _ _ _ _ _ _ _ _ _ -> x
+
+s-cflags: forall (r: Region). SolverState r -> MutBox r Bytes
+s-cflags s = case s of MkSolver _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ x _ _ _ _ _ _ _ _ _ _ _ _ _ -> x
+
+s-hseen: forall (r: Region). SolverState r -> MutBox r Bytes
+s-hseen s = case s of MkSolver _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ x _ _ _ _ _ _ _ _ _ _ _ _ -> x
+
+s-watches: forall (r: Region). SolverState r -> MutWatches r
+s-watches s = case s of MkSolver _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ x _ _ _ _ _ _ _ _ _ _ _ -> x
+
+s-lrn: forall (r: Region). SolverState r -> MutBox r Bytes
+s-lrn s = case s of MkSolver _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ x _ _ _ _ _ _ _ _ _ _ -> x
+
+s-stouched: forall (r: Region). SolverState r -> MutBox r Bytes
+s-stouched s = case s of MkSolver _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ x _ _ _ _ _ _ _ _ _ -> x
+
+s-l0vars: forall (r: Region). SolverState r -> MutBox r Bytes
+s-l0vars s = case s of MkSolver _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ x _ _ _ _ _ _ _ _ -> x
+
+s-resslots: forall (r: Region). SolverState r -> MutBox r Bytes
+s-resslots s = case s of MkSolver _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ x _ _ _ _ _ _ _ -> x
+
+s-mtouched: forall (r: Region). SolverState r -> MutBox r Bytes
+s-mtouched s = case s of MkSolver _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ x _ _ _ _ _ _ -> x
+
+s-dropped: forall (r: Region). SolverState r -> MutBox r Bytes
+s-dropped s = case s of MkSolver _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ x _ _ _ _ _ -> x
+
+s-minreasons: forall (r: Region). SolverState r -> MutBox r Bytes
+s-minreasons s = case s of MkSolver _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ x _ _ _ _ -> x
+
+s-l0pairs: forall (r: Region). SolverState r -> MutBox r Bytes
+s-l0pairs s = case s of MkSolver _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ x _ _ _ -> x
+
+s-dfs: forall (r: Region). SolverState r -> MutBox r Bytes
+s-dfs s = case s of MkSolver _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ x _ _ -> x
+
+s-sc: forall (r: Region). SolverState r -> Bytes
+s-sc s = case s of MkSolver _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ x _ -> x
+
+s-lrat: forall (r: Region). SolverState r -> MutBox r (List LratStep)
+s-lrat s = case s of MkSolver _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ x -> x
+
+-- In-place binary heapsort on `Bytes` U64 vector (ascending).
+#[diverges]
+sort-sift-down: forall (r: Region). Bytes -> U64 -> U64 -> [Mut r] Unit
+sort-sift-down xs i n =
+  let left = wrapping-add-u64 (wrapping-add-u64 i i) 1 in
+  if ge-u64 left n then ()
+  else
+    let right = wrapping-add-u64 left 1
+        lv = fb-get xs left
+        best = if lt-u64 right n && gt-u64 (fb-get xs right) lv then right else left
+        bv = fb-get xs best
+        iv = fb-get xs i
+    in if gt-u64 bv iv then do
+         _ <- fb-swap xs i best
+         sort-sift-down xs best n
+       else ()
+
+#[diverges]
+sort-heapify: forall (r: Region). Bytes -> U64 -> U64 -> [Mut r] Unit
+sort-heapify xs i n = do
+  _ <- sort-sift-down xs i n
+  (if eq-u64 i 0 then ()
+   else sort-heapify xs (wrapping-sub-u64 i 1) n)
+
+#[diverges]
+sort-pop-loop: forall (r: Region). Bytes -> U64 -> [Mut r] Unit
+sort-pop-loop xs end =
+  if le-u64 end 1 then ()
+  else do
+    let last = wrapping-sub-u64 end 1
+    _ <- fb-swap xs 0 last
+    _ <- sort-sift-down xs 0 last
+    sort-pop-loop xs last
+
+sort-mut-uvec: forall (r: Region). MutBox r Bytes -> [Mut r] Unit
+sort-mut-uvec v = do
+  xs <- box-read v
+  let n = fb-len xs
+  (if le-u64 n 1 then ()
+   else do
+     let start = wrapping-shr-u64 (wrapping-sub-u64 n 2) 1
+     _ <- sort-heapify xs start n
+     sort-pop-loop xs n)
+
+push-watch-arr: forall (r: Region). Array Bytes -> U64 -> U64 -> [Mut r] Unit
+push-watch-arr arr widx entry =
+  let b0 = wslots-read arr widx
+      n = fb-len b0
+      next-len = wrapping-add-u64 n 1
+      off = u64-to-nat (wrapping-shl-u64 next-len 3)
+  in if off + 8 <= bytes-len b0 then do
+       _ <- fb-set b0 n entry
+       fb-set-len b0 next-len
+     else do
+       let blen = bytes-len b0
+           old-cap = wrapping-sub-u64 (wrapping-shr-u64 (nat-u64 blen) 3) 1
+           doubled = if lt-u64 old-cap 4 then (4: U64) else wrapping-add-u64 old-cap old-cap
+           new-cap = if lt-u64 doubled next-len then next-len else doubled
+           nb = fb-alloc new-cap
+           copy-n = u64-to-nat (wrapping-shl-u64 next-len 3)
+           _ = if copy-n <= bytes-len nb && copy-n <= blen then bytes-copy-range nb b0 0 0 copy-n else ()
+       _ <- fb-set nb n entry
+       _ <- fb-set-len nb next-len
+       let written = wslots-write arr widx nb
+       written
+
+push-watch: forall (r: Region). MutWatches r -> U64 -> U64 -> [Mut r] Unit
+push-watch ws widx entry = case ws of
+  MkWatches arr -> push-watch-arr arr widx entry
+
+-- ==========================================================================
+-- 4. Binary Max-Heap VSIDS
+-- ==========================================================================
+
+#[diverges]
+heap-sift-up: forall (r: Region). Bytes -> Bytes -> Bytes -> U64 -> [Mut r] Unit
+heap-sift-up act heap hpos idx =
+  if eq-u64 idx 0 then ()
+  else
+    let parent = wrapping-shr-u64 (wrapping-sub-u64 idx 1) 1
+        v = fb-get heap idx
+        pv = fb-get heap parent
+    in if gt-u64 (fb-get act v) (fb-get act pv) then do
+         _ <- fb-swap heap idx parent
+         _ <- fb-set hpos pv (wrapping-add-u64 idx 1)
+         _ <- fb-set hpos v (wrapping-add-u64 parent 1)
+         heap-sift-up act heap hpos parent
+       else ()
+
+#[diverges]
+heap-sift-down: forall (r: Region). Bytes -> Bytes -> Bytes -> U64 -> [Mut r] Unit
+heap-sift-down act heap hpos idx =
+  let n = fb-len heap
+      left = wrapping-add-u64 (wrapping-add-u64 idx idx) 1
+  in if ge-u64 left n then ()
+     else
+       let right = wrapping-add-u64 left 1
+           lv = fb-get heap left
+           best = if lt-u64 right n && gt-u64 (fb-get act (fb-get heap right)) (fb-get act lv) then right else left
+           bv = fb-get heap best
+           v = fb-get heap idx
+       in if gt-u64 (fb-get act bv) (fb-get act v) then do
+            _ <- fb-swap heap idx best
+            _ <- fb-set hpos bv (wrapping-add-u64 idx 1)
+            _ <- fb-set hpos v (wrapping-add-u64 best 1)
+            heap-sift-down act heap hpos best
+          else ()
+
+heap-insert: forall (r: Region). SolverState r -> U64 -> [Mut r] Unit
+heap-insert s v =
+  let hpos = s-hpos s
+      heap = s-heap s
+  in if ne-u64 (fb-get hpos v) 0 then ()
+     else do
+       let pos = fb-len heap
+       _ <- fb-push heap v
+       _ <- fb-set hpos v (wrapping-add-u64 pos 1)
+       heap-sift-up (s-act s) heap hpos pos
+
+heap-pop-max: forall (r: Region). SolverState r -> [Mut r] Option U64
+heap-pop-max s =
+  let act = s-act s
+      heap = s-heap s
+      hpos = s-hpos s
+      n = fb-len heap
+  in if eq-u64 n 0 then None
+     else if eq-u64 n 1 then do
+       let v = fb-get heap 0
+       _ <- fb-set-len heap 0
+       _ <- fb-set hpos v 0
+       Some v
+     else do
+       let top = fb-get heap 0
+           n1 = wrapping-sub-u64 n 1
+           last-v = fb-get heap n1
+       _ <- fb-set heap 0 last-v
+       _ <- fb-set-len heap n1
+       _ <- fb-set hpos top 0
+       _ <- fb-set hpos last-v 1
+       _ <- heap-sift-down act heap hpos 0
+       Some top
+
+#[diverges]
+rescale-act-loop: forall (r: Region). Bytes -> U64 -> U64 -> [Mut r] Unit
+rescale-act-loop act i n =
+  if ge-u64 i n then ()
+  else do
+    _ <- fb-set act i (wrapping-shr-u64 (fb-get act i) 30)
+    rescale-act-loop act (wrapping-add-u64 i 1) n
+
+vsids-bump: forall (r: Region). SolverState r -> U64 -> [Mut r] Unit
+vsids-bump s v = do
+  let act = s-act s
+      hpos = s-hpos s
+      sc = s-sc s
+      vinc = fb-get sc sc-vinc
+      next-val = wrapping-add-u64 (fb-get act v) vinc
+  _ <- fb-set act v next-val
+  let hp = fb-get hpos v
+  _ <- (if gt-u64 hp 0 then heap-sift-up act (s-heap s) hpos (wrapping-sub-u64 hp 1) else ())
+  (if ge-u64 next-val 72057594037927936 then do
+     _ <- rescale-act-loop act 0 (fb-len act)
+     let vi2 = wrapping-shr-u64 vinc 30
+         vi3 = if lt-u64 vi2 1024 then (1024: U64) else vi2
+     fb-set sc sc-vinc vi3
+   else ())
+
+-- ==========================================================================
+-- 5. LBD Calculation & Trail Enqueue
+-- ==========================================================================
+
+#[diverges]
+lbd-loop: forall (r: Region). Bytes -> U64 -> U64 -> Bytes -> Bytes -> U64 -> U64 -> [Mut r] U64
+lbd-loop cdata i end level lbd-seen stamp count =
+  if ge-u64 i end then count
+  else
+    let lv = fb-get level (code-var (fb-get cdata i)) in
+    if gt-u64 lv 0 && ne-u64 (fb-get lbd-seen lv) stamp then do
+      _ <- fb-set lbd-seen lv stamp
+      lbd-loop cdata (wrapping-add-u64 i 1) end level lbd-seen stamp (wrapping-add-u64 count 1)
+    else lbd-loop cdata (wrapping-add-u64 i 1) end level lbd-seen stamp count
+
+compute-lbd-slice: forall (r: Region). SolverState r -> Bytes -> U64 -> U64 -> [Mut r] U64
+compute-lbd-slice s buf start len = do
+  let sc = s-sc s
+      stamp = wrapping-add-u64 (fb-get sc sc-lstamp) 1
+  _ <- fb-set sc sc-lstamp stamp
+  raw <- lbd-loop buf start (wrapping-add-u64 start len) (s-level s) (s-lseen s) stamp 0
+  if eq-u64 raw 0 then (1: U64) else raw
+
+enqueue-lit: forall (r: Region). SolverState r -> U64 -> U64 -> U64 -> [Mut r] Unit
+enqueue-lit s lcode cur-lvl r-enc = do
+  let v = code-var lcode
+      trail = s-trail s
+      tp = fb-len trail
+  _ <- fb-set (s-assign s) v (wrapping-add-u64 (code-sign lcode) 1)
+  _ <- fb-set (s-level s) v cur-lvl
+  _ <- fb-set (s-reason s) v r-enc
+  _ <- fb-set (s-tpos s) v tp
+  fb-push trail lcode
+
+-- ==========================================================================
+-- 6. Blocking-Literal 2-Watched Literals BCP (CSR In-Place)
+-- ==========================================================================
+
+#[diverges]
+find-non-false-watch: Bytes -> U64 -> U64 -> U64 -> Bytes -> U64
+find-non-false-watch cdata base k cl-len assign =
+  if ge-u64 k cl-len then cl-len
+  else
+    let lit = fb-get cdata (wrapping-add-u64 base k) in
+    if ne-u64 (val-code assign lit) 2 then k
+    else find-non-false-watch cdata base (wrapping-add-u64 k 1) cl-len assign
+
+#[diverges]
+copy-remaining-watches: forall (r: Region). Bytes -> U64 -> U64 -> U64 -> [Mut r] Unit
+copy-remaining-watches ws i j n =
+  if ge-u64 i n then fb-set-len ws j
+  else do
+    _ <- fb-set ws j (fb-get ws i)
+    copy-remaining-watches ws (wrapping-add-u64 i 1) (wrapping-add-u64 j 1) n
+
+update-clause-lbd: forall (r: Region). SolverState r -> U64 -> Bytes -> U64 -> U64 -> [Mut r] Unit
+update-clause-lbd s slot cdata base cl-len = do
+  cflags <- box-read (s-cflags s)
+  clbd <- box-read (s-clbd s)
+  let flags = fb-get cflags slot
+      old-lbd = fb-get clbd slot
+  (if ne-u64 (bit-and-u64 flags flag-learned) 0 && gt-u64 old-lbd 2 then do
+     new-lbd <- compute-lbd-slice s cdata base cl-len
+     (if lt-u64 new-lbd old-lbd then fb-set clbd slot new-lbd else ())
+   else ())
+
+scan-watch-replace: forall (r: Region). SolverState r -> Bytes -> Bytes -> Bytes -> Bytes -> Bytes -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> Bool -> [Mut r] Option U64
+scan-watch-replace s ws assign cdata coff cflags i j n fl cur-lvl slot base cl-len first needs-swap = do
+  _ <- (if needs-swap then do
+          _ <- fb-set cdata base first
+          fb-set cdata (wrapping-add-u64 base 1) fl
+        else ())
+  let k-found = find-non-false-watch cdata base 2 cl-len assign
+  (if lt-u64 k-found cl-len then do
+     let new-w = fb-get cdata (wrapping-add-u64 base k-found)
+         bi1 = wrapping-add-u64 base 1
+         bik = wrapping-add-u64 base k-found
+     _ <- fb-set cdata bi1 new-w
+     _ <- fb-set cdata bik fl
+     _ <- push-watch (s-watches s) new-w (pack-watch slot first)
+     scan-watch-list s ws assign cdata coff cflags (wrapping-add-u64 i 1) j n fl cur-lvl
+   else do
+     _ <- fb-set ws j (pack-watch slot first)
+     let j1 = wrapping-add-u64 j 1
+     (if eq-u64 (val-code assign first) 2 then do
+        _ <- copy-remaining-watches ws (wrapping-add-u64 i 1) j1 n
+        Some slot
+      else do
+        _ <- enqueue-lit s first cur-lvl (wrapping-add-u64 slot 1)
+        _ <- update-clause-lbd s slot cdata base cl-len
+        scan-watch-list s ws assign cdata coff cflags (wrapping-add-u64 i 1) j1 n fl cur-lvl))
+
+#[diverges]
+scan-watch-list: forall (r: Region). SolverState r -> Bytes -> Bytes -> Bytes -> Bytes -> Bytes -> U64 -> U64 -> U64 -> U64 -> U64 -> [Mut r] Option U64
+scan-watch-list s ws assign cdata coff cflags i j n fl cur-lvl =
+  if ge-u64 i n then do
+    _ <- fb-set-len ws j
+    None
+  else
+    let entry = fb-get ws i
+        slot = watch-slot entry
+        blocker = watch-blocker entry
+    in if ne-u64 (bit-and-u64 (fb-get cflags slot) flag-dead) 0 then
+         scan-watch-list s ws assign cdata coff cflags (wrapping-add-u64 i 1) j n fl cur-lvl
+       else if eq-u64 (val-code assign blocker) 1 then do
+         _ <- (if ne-u64 i j then fb-set ws j entry else ())
+         scan-watch-list s ws assign cdata coff cflags (wrapping-add-u64 i 1) (wrapping-add-u64 j 1) n fl cur-lvl
+       else
+         let off = fb-get coff slot
+             cl-len = fb-get cdata off
+             base = wrapping-add-u64 off 1
+             c0 = fb-get cdata base
+             c1 = fb-get cdata (wrapping-add-u64 base 1)
+             needs-swap = eq-u64 c0 fl
+             first = if needs-swap then c1 else c0
+         in if eq-u64 (val-code assign first) 1 then do
+              _ <- fb-set ws j (pack-watch slot first)
+              scan-watch-list s ws assign cdata coff cflags (wrapping-add-u64 i 1) (wrapping-add-u64 j 1) n fl cur-lvl
+            else scan-watch-replace s ws assign cdata coff cflags i j n fl cur-lvl slot base cl-len first needs-swap
+
+#[diverges]
+bcp-loop: forall (r: Region). SolverState r -> U64 -> [Mut r] Option U64
+bcp-loop s cur-lvl = do
+  let trail = s-trail s
+      sc = s-sc s
+      qh = fb-get sc sc-qhead
+  (if ge-u64 qh (fb-len trail) then None
+   else do
+     let p = fb-get trail qh
+         fl = code-neg p
+     _ <- fb-set sc sc-qhead (wrapping-add-u64 qh 1)
+     let ws = case s-watches s of MkWatches arr -> wslots-read arr fl
+         w-len = fb-len ws
+     (if eq-u64 w-len 0 then bcp-loop s cur-lvl
+      else do
+        cdata <- box-read (s-cdata s)
+        coff <- box-read (s-coff s)
+        cflags <- box-read (s-cflags s)
+        conf <- scan-watch-list s ws (s-assign s) cdata coff cflags 0 0 w-len fl cur-lvl
+        case conf of
+          Some cslot -> do
+            _ <- fb-set sc sc-qhead (fb-len trail)
+            Some cslot
+          None -> bcp-loop s cur-lvl))
+
+-- ==========================================================================
+-- 7. 1-UIP Conflict Analysis + Sörensson-Biere Minimization + LRAT Hints
+-- ==========================================================================
+
+#[diverges]
+push-clause-lvl0: forall (r: Region). Bytes -> U64 -> U64 -> U64 -> U64 -> Bytes -> MutBox r Bytes -> [Mut r] Unit
+push-clause-lvl0 cdata base k cl-len skip level stack =
+  if ge-u64 k cl-len then ()
+  else do
+    let u = code-var (fb-get cdata (wrapping-add-u64 base k))
+    _ <- if ne-u64 u skip && eq-u64 (fb-get level u) 0 then mv-push stack u else ()
+    push-clause-lvl0 cdata base (wrapping-add-u64 k 1) cl-len skip level stack
+
+#[diverges]
+collect-lvl0-dfs: forall (r: Region). SolverState r -> U64 -> [Mut r] Unit
+collect-lvl0-dfs s gen = do
+  let stack = s-l0vars s
+  sn <- mv-len stack
+  (if eq-u64 sn 0 then ()
+   else do
+     let sn1 = wrapping-sub-u64 sn 1
+     v <- mv-get stack sn1
+     _ <- mv-set-len stack sn1
+     let svar = s-svar s
+     (if eq-u64 (fb-get svar v) gen then collect-lvl0-dfs s gen
+      else do
+        _ <- fb-set svar v gen
+        let r-enc = fb-get (s-reason s) v
+        (if eq-u64 r-enc 0 then collect-lvl0-dfs s gen
+         else do
+           let rslot = wrapping-sub-u64 r-enc 1
+           _ <- mv-push (s-l0pairs s) (pack-u32-pair (fb-get (s-tpos s) v) rslot)
+           cdata <- box-read (s-cdata s)
+           coff <- box-read (s-coff s)
+           let off = fb-get coff rslot
+           _ <- push-clause-lvl0 cdata (wrapping-add-u64 off 1) 0 (fb-get cdata off) v (s-level s) stack
+           collect-lvl0-dfs s gen)))
+
+#[diverges]
+emit-ordered-slots: forall (r: Region). Bytes -> U64 -> U64 -> Bytes -> Bytes -> U64 -> List Nat -> [Mut r] List Nat
+emit-ordered-slots sorted i n clids hseen hstamp acc =
+  if ge-u64 i n then acc
+  else
+    let slot = pair-lo (fb-get sorted i) in
+    if eq-u64 (fb-get hseen slot) hstamp then
+      emit-ordered-slots sorted (wrapping-add-u64 i 1) n clids hseen hstamp acc
+    else do
+      _ <- fb-set hseen slot hstamp
+      let cid = u64-to-nat (fb-get clids slot)
+      emit-ordered-slots sorted (wrapping-add-u64 i 1) n clids hseen hstamp (Cons cid acc)
+
+#[diverges]
+emit-rev-slots: forall (r: Region). Bytes -> U64 -> Bytes -> Bytes -> U64 -> List Nat -> [Mut r] List Nat
+emit-rev-slots slots i clids hseen hstamp acc =
+  if eq-u64 i 0 then acc
+  else
+    let i1 = wrapping-sub-u64 i 1
+        slot = fb-get slots i1
+    in if eq-u64 (fb-get hseen slot) hstamp then
+         emit-rev-slots slots i1 clids hseen hstamp acc
+       else do
+         _ <- fb-set hseen slot hstamp
+         let cid = u64-to-nat (fb-get clids slot)
+         emit-rev-slots slots i1 clids hseen hstamp (Cons cid acc)
+
+#[diverges]
+push-clause-vars: forall (r: Region). Bytes -> U64 -> U64 -> U64 -> MutBox r Bytes -> [Mut r] Unit
+push-clause-vars cdata base k cl-len stack =
+  if ge-u64 k cl-len then ()
+  else do
+    _ <- mv-push stack (code-var (fb-get cdata (wrapping-add-u64 base k)))
+    push-clause-vars cdata base (wrapping-add-u64 k 1) cl-len stack
+
+emit-lvl0-conflict-hints: forall (r: Region). SolverState r -> U64 -> [Mut r] List Nat
+emit-lvl0-conflict-hints s conf-slot = do
+  let sc = s-sc s
+      gen = wrapping-add-u64 (fb-get sc sc-sgen) 1
+      hst = wrapping-add-u64 (fb-get sc sc-hstamp) 1
+  _ <- fb-set sc sc-sgen gen
+  _ <- fb-set sc sc-hstamp hst
+  _ <- mv-set-len (s-l0vars s) 0
+  _ <- mv-set-len (s-l0pairs s) 0
+  cdata <- box-read (s-cdata s)
+  coff <- box-read (s-coff s)
+  let off = fb-get coff conf-slot
+      cl-len = fb-get cdata off
+  _ <- push-clause-vars cdata (wrapping-add-u64 off 1) 0 cl-len (s-l0vars s)
+  _ <- collect-lvl0-dfs s gen
+  _ <- sort-mut-uvec (s-l0pairs s)
+  l0p <- box-read (s-l0pairs s)
+  clids <- box-read (s-clids s)
+  _ <- mv-ensure-len (s-hseen s) (mv-len (s-coff s))
+  hseen <- box-read (s-hseen s)
+  rev1 <- emit-ordered-slots l0p 0 (fb-len l0p) clids hseen hst Nil
+  let rev2 = if eq-u64 (fb-get hseen conf-slot) hst then rev1
+             else Cons (u64-to-nat (fb-get clids conf-slot)) rev1
+  reverse rev2
+
+#[diverges]
+uip-scan-clause: forall (r: Region). SolverState r -> Bytes -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> [Mut r] U64
+uip-scan-clause s cdata base k cl-len skip-var cur-lvl counter =
+  if ge-u64 k cl-len then counter
+  else
+    let lit = fb-get cdata (wrapping-add-u64 base k)
+        v = code-var lit
+        seen = s-seen s
+    in if eq-u64 v skip-var || ne-u64 (fb-get seen v) 0 then
+         uip-scan-clause s cdata base (wrapping-add-u64 k 1) cl-len skip-var cur-lvl counter
+       else do
+         _ <- fb-set seen v 1
+         _ <- mv-push (s-stouched s) v
+         _ <- vsids-bump s v
+         let lv = fb-get (s-level s) v
+         (if eq-u64 lv cur-lvl then
+            uip-scan-clause s cdata base (wrapping-add-u64 k 1) cl-len skip-var cur-lvl (wrapping-add-u64 counter 1)
+          else if gt-u64 lv 0 then do
+            _ <- mv-push (s-lrn s) lit
+            uip-scan-clause s cdata base (wrapping-add-u64 k 1) cl-len skip-var cur-lvl counter
+          else do
+            _ <- mv-push (s-l0vars s) v
+            uip-scan-clause s cdata base (wrapping-add-u64 k 1) cl-len skip-var cur-lvl counter)
+
+#[diverges]
+walk-trail-seen: Bytes -> U64 -> Bytes -> (U64, U64)
+walk-trail-seen trail tidx seen =
+  let tidx1 = wrapping-sub-u64 tidx 1
+      p = fb-get trail tidx1
+  in if ne-u64 (fb-get seen (code-var p)) 0 then (p, tidx1)
+     else walk-trail-seen trail tidx1 seen
+
+#[diverges]
+uip-resolve-loop: forall (r: Region). SolverState r -> U64 -> U64 -> U64 -> U64 -> U64 -> [Mut r] Unit
+uip-resolve-loop s cur-slot tidx skip-var cur-lvl counter = do
+  _ <- mv-push (s-resslots s) cur-slot
+  cdata <- box-read (s-cdata s)
+  coff <- box-read (s-coff s)
+  let off = fb-get coff cur-slot
+      cl-len = fb-get cdata off
+  cnt1 <- uip-scan-clause s cdata (wrapping-add-u64 off 1) 0 cl-len skip-var cur-lvl counter
+  let (p, tidx1) = walk-trail-seen (s-trail s) tidx (s-seen s)
+      pv = code-var p
+      cnt2 = wrapping-sub-u64 cnt1 1
+  (if eq-u64 cnt2 0 then mv-set (s-lrn s) 0 (code-neg p)
+   else do
+     let next-slot = wrapping-sub-u64 (fb-get (s-reason s) pv) 1
+     uip-resolve-loop s next-slot tidx1 pv cur-lvl cnt2)
+
+#[diverges]
+mark-non-redundant: forall (r: Region). SolverState r -> U64 -> [Mut r] Unit
+mark-non-redundant s i =
+  if eq-u64 i 0 then ()
+  else do
+    let i1 = wrapping-sub-u64 i 1
+    top <- mv-get (s-dfs s) i1
+    let pv = pair-hi top
+        mstate = s-mstate s
+    _ <- if eq-u64 (fb-get mstate pv) 0 then do
+           _ <- fb-set mstate pv 2
+           mv-push (s-mtouched s) pv
+         else ()
+    mark-non-redundant s i1
+
+#[diverges]
+is-lit-redundant-dfs: forall (r: Region). SolverState r -> U64 -> U64 -> Bytes -> Bytes -> [Mut r] Bool
+is-lit-redundant-dfs s cur-lvl abs-lvls cdata coff = do
+  let stack = s-dfs s
+  sn <- mv-len stack
+  (if eq-u64 sn 0 then True
+   else do
+     let sn1 = wrapping-sub-u64 sn 1
+     top <- mv-get stack sn1
+     let v-cur = pair-hi top
+         idx = pair-lo top
+         rid = wrapping-sub-u64 (fb-get (s-reason s) v-cur) 1
+         off = fb-get coff rid
+         cl-len = fb-get cdata off
+         mstate = s-mstate s
+     (if ge-u64 idx cl-len then do
+        _ <- mv-set-len stack sn1
+        _ <- fb-set mstate v-cur 1
+        _ <- mv-push (s-mtouched s) v-cur
+        is-lit-redundant-dfs s cur-lvl abs-lvls cdata coff
+      else
+        let u = code-var (fb-get cdata (wrapping-add-u64 (wrapping-add-u64 off 1) idx))
+            next-top = pack-u32-pair v-cur (wrapping-add-u64 idx 1)
+            ulv = fb-get (s-level s) u
+        in if eq-u64 u v-cur || eq-u64 ulv 0 || (ne-u64 (fb-get (s-seen s) u) 0 && lt-u64 ulv cur-lvl) || eq-u64 (fb-get mstate u) 1 then do
+             _ <- mv-set stack sn1 next-top
+             is-lit-redundant-dfs s cur-lvl abs-lvls cdata coff
+           else
+             let msu = fb-get mstate u
+                 bit = wrapping-shl-u64 1 (wrapping-u64-to-u32 (bit-and-u64 ulv 63))
+                 unrem = eq-u64 msu 2 || eq-u64 (fb-get (s-reason s) u) 0 || eq-u64 (bit-and-u64 abs-lvls bit) 0
+             in if unrem then do
+                  _ <- (if eq-u64 msu 0 then do
+                          _ <- fb-set mstate u 2
+                          mv-push (s-mtouched s) u
+                        else ())
+                  _ <- mark-non-redundant s sn
+                  False
+                else do
+                  _ <- mv-set stack sn1 next-top
+                  _ <- mv-push stack (pack-u32-pair u 0)
+                  is-lit-redundant-dfs s cur-lvl abs-lvls cdata coff))
+
+is-lit-redundant: forall (r: Region). SolverState r -> U64 -> U64 -> U64 -> Bytes -> Bytes -> [Mut r] Bool
+is-lit-redundant s start cur-lvl abs-lvls cdata coff =
+  let mstate = s-mstate s
+      ms = fb-get mstate start
+  in if ne-u64 ms 0 then eq-u64 ms 1
+     else if eq-u64 (fb-get (s-reason s) start) 0 then do
+       _ <- fb-set mstate start 2
+       _ <- mv-push (s-mtouched s) start
+       False
+     else do
+       _ <- mv-set-len (s-dfs s) 0
+       _ <- mv-push (s-dfs s) (pack-u32-pair start 0)
+       is-lit-redundant-dfs s cur-lvl abs-lvls cdata coff
+
+#[diverges]
+compute-abstract-levels: Bytes -> U64 -> U64 -> Bytes -> U64 -> U64
+compute-abstract-levels lrn i n level acc =
+  if ge-u64 i n then acc
+  else
+    let lv = fb-get level (code-var (fb-get lrn i))
+        bit = wrapping-shl-u64 1 (wrapping-u64-to-u32 (bit-and-u64 lv 63))
+    in compute-abstract-levels lrn (wrapping-add-u64 i 1) n level (bit-or-u64 acc bit)
+
+#[diverges]
+minimize-in-place: forall (r: Region). SolverState r -> Bytes -> U64 -> U64 -> U64 -> U64 -> U64 -> Bytes -> Bytes -> [Mut r] U64
+minimize-in-place s lrn i j n cur-lvl abs-lvls cdata coff =
+  if ge-u64 i n then j
+  else do
+    let lit = fb-get lrn i
+        v = code-var lit
+    red <- is-lit-redundant s v cur-lvl abs-lvls cdata coff
+    (if red then do
+       _ <- mv-push (s-dropped s) v
+       minimize-in-place s lrn (wrapping-add-u64 i 1) j n cur-lvl abs-lvls cdata coff
+     else do
+       _ <- (if ne-u64 i j then fb-set lrn j lit else ())
+       minimize-in-place s lrn (wrapping-add-u64 i 1) (wrapping-add-u64 j 1) n cur-lvl abs-lvls cdata coff)
+
+#[diverges]
+mark-in-min: forall (r: Region). Bytes -> U64 -> U64 -> Bytes -> U64 -> [Mut r] Unit
+mark-in-min lrn i n inmin flag =
+  if ge-u64 i n then ()
+  else do
+    _ <- fb-set inmin (code-var (fb-get lrn i)) flag
+    mark-in-min lrn (wrapping-add-u64 i 1) n inmin flag
+
+#[diverges]
+push-drop-clause-vars: forall (r: Region). Bytes -> U64 -> U64 -> U64 -> U64 -> Bytes -> MutBox r Bytes -> [Mut r] Unit
+push-drop-clause-vars cdata base k cl-len skip inmin stack =
+  if ge-u64 k cl-len then ()
+  else do
+    let u = code-var (fb-get cdata (wrapping-add-u64 base k))
+    _ <- if ne-u64 u skip && eq-u64 (fb-get inmin u) 0 then mv-push stack u else ()
+    push-drop-clause-vars cdata base (wrapping-add-u64 k 1) cl-len skip inmin stack
+
+#[diverges]
+collect-min-reasons-dfs: forall (r: Region). SolverState r -> U64 -> [Mut r] Unit
+collect-min-reasons-dfs s gen = do
+  let stack = s-dropped s
+  sn <- mv-len stack
+  (if eq-u64 sn 0 then ()
+   else do
+     let sn1 = wrapping-sub-u64 sn 1
+     w <- mv-get stack sn1
+     _ <- mv-set-len stack sn1
+     let inmin = s-inmin s
+         svar = s-svar s
+     (if ne-u64 (fb-get inmin w) 0 || eq-u64 (fb-get svar w) gen then
+        collect-min-reasons-dfs s gen
+      else do
+        _ <- fb-set svar w gen
+        (if eq-u64 (fb-get (s-level s) w) 0 then do
+           _ <- mv-push (s-l0vars s) w
+           collect-min-reasons-dfs s gen
+         else do
+           let rslot = wrapping-sub-u64 (fb-get (s-reason s) w) 1
+           _ <- mv-push (s-minreasons s) (pack-u32-pair (fb-get (s-tpos s) w) rslot)
+           cdata <- box-read (s-cdata s)
+           coff <- box-read (s-coff s)
+           let off = fb-get coff rslot
+           _ <- push-drop-clause-vars cdata (wrapping-add-u64 off 1) 0 (fb-get cdata off) w inmin stack
+           collect-min-reasons-dfs s gen)))
+
+#[diverges]
+clear-touched-loop: forall (r: Region). Bytes -> Bytes -> U64 -> [Mut r] Unit
+clear-touched-loop arr touched n =
+  if eq-u64 n 0 then ()
+  else do
+    let n1 = wrapping-sub-u64 n 1
+    _ <- fb-set arr (fb-get touched n1) 0
+    clear-touched-loop arr touched n1
+
+#[diverges]
+find-max-level-idx: Bytes -> U64 -> U64 -> Bytes -> U64 -> U64 -> (U64, U64)
+find-max-level-idx cl i n level best-idx best-lv =
+  if ge-u64 i n then (best-idx, best-lv)
+  else
+    let lv = fb-get level (code-var (fb-get cl i)) in
+    if gt-u64 lv best-lv then find-max-level-idx cl (wrapping-add-u64 i 1) n level i lv
+    else find-max-level-idx cl (wrapping-add-u64 i 1) n level best-idx best-lv
+
+analyze-conflict: forall (r: Region). SolverState r -> U64 -> U64 -> [Mut r] (U64, List Nat)
+analyze-conflict s conf-slot cur-lvl = do
+  _ <- mv-set-len (s-lrn s) 0
+  _ <- mv-push (s-lrn s) 0
+  _ <- mv-set-len (s-stouched s) 0
+  _ <- mv-set-len (s-l0vars s) 0
+  _ <- mv-set-len (s-resslots s) 0
+  _ <- mv-set-len (s-mtouched s) 0
+  _ <- mv-set-len (s-dropped s) 0
+  _ <- mv-set-len (s-minreasons s) 0
+  _ <- mv-set-len (s-l0pairs s) 0
+  let skip0 = wrapping-add-u64 (s-nv s) 10
+  _ <- uip-resolve-loop s conf-slot (fb-len (s-trail s)) skip0 cur-lvl 0
+  lrn0 <- box-read (s-lrn s)
+  let lrn-len = fb-len lrn0
+      abs-lvls = compute-abstract-levels lrn0 1 lrn-len (s-level s) 0
+  cdata <- box-read (s-cdata s)
+  coff <- box-read (s-coff s)
+  min-len <- minimize-in-place s lrn0 1 1 lrn-len cur-lvl abs-lvls cdata coff
+  _ <- fb-set-len lrn0 min-len
+  ndrop <- mv-len (s-dropped s)
+  let sc = s-sc s
+      gen-drop = wrapping-add-u64 (fb-get sc sc-sgen) 1
+  _ <- if gt-u64 ndrop 0 then do
+         _ <- mark-in-min lrn0 0 min-len (s-inmin s) 1
+         _ <- collect-min-reasons-dfs s gen-drop
+         mark-in-min lrn0 0 min-len (s-inmin s) 0
+       else ()
+  stouch <- box-read (s-stouched s)
+  mtouch <- box-read (s-mtouched s)
+  _ <- clear-touched-loop (s-seen s) stouch (fb-len stouch)
+  _ <- clear-touched-loop (s-mstate s) mtouch (fb-len mtouch)
+  bt-lvl <- if gt-u64 min-len 1 then do
+              let (bidx, blv) = find-max-level-idx lrn0 1 min-len (s-level s) 1 0
+              _ <- fb-swap lrn0 1 bidx
+              blv
+            else (0: U64)
+  let gen-l0 = wrapping-add-u64 gen-drop 1
+      hst = wrapping-add-u64 (fb-get sc sc-hstamp) 1
+  _ <- fb-set sc sc-sgen gen-l0
+  _ <- fb-set sc sc-hstamp hst
+  _ <- collect-lvl0-dfs s gen-l0
+  _ <- sort-mut-uvec (s-l0pairs s)
+  _ <- sort-mut-uvec (s-minreasons s)
+  clids <- box-read (s-clids s)
+  _ <- mv-ensure-len (s-hseen s) (mv-len (s-coff s))
+  hseen <- box-read (s-hseen s)
+  l0p <- box-read (s-l0pairs s)
+  mr <- box-read (s-minreasons s)
+  rs <- box-read (s-resslots s)
+  hacc1 <- emit-ordered-slots l0p 0 (fb-len l0p) clids hseen hst Nil
+  hacc2 <- emit-ordered-slots mr 0 (fb-len mr) clids hseen hst hacc1
+  hacc3 <- emit-rev-slots rs (fb-len rs) clids hseen hst hacc2
+  let vi1 = fb-get sc sc-vinc
+      vi2 = div-u64 (wrapping-mul-u64 vi1 20) 19
+      vi3 = if eq-u64 vi2 vi1 then wrapping-add-u64 vi1 1 else vi2
+  _ <- fb-set sc sc-vinc vi3
+  (bt-lvl, reverse hacc3)
+
+-- ==========================================================================
+-- 8. Backtrack, CSR Clause Insertion, `reduce-db`, & Main Solver Loop
+-- ==========================================================================
+
+#[diverges]
+pop-trail-until: forall (r: Region). SolverState r -> U64 -> U64 -> [Mut r] Unit
+pop-trail-until s target-len tlen =
+  if le-u64 tlen target-len then fb-set-len (s-trail s) tlen
+  else do
+    let tlen1 = wrapping-sub-u64 tlen 1
+        lit = fb-get (s-trail s) tlen1
+        v = code-var lit
+    _ <- fb-set (s-assign s) v 0
+    _ <- fb-set (s-reason s) v 0
+    _ <- fb-set (s-saved s) v (wrapping-add-u64 (code-sign lit) 1)
+    _ <- heap-insert s v
+    pop-trail-until s target-len tlen1
+
+backtrack-solver: forall (r: Region). SolverState r -> U64 -> [Mut r] Unit
+backtrack-solver s bt-lvl = do
+  let tlim = s-tlim s
+      cur-lvl = fb-len tlim
+  (if ge-u64 bt-lvl cur-lvl then ()
+   else do
+     let target-len = fb-get tlim bt-lvl
+     _ <- fb-set-len tlim bt-lvl
+     pop-trail-until s target-len (fb-len (s-trail s)))
+
+#[diverges]
+clause-to-ints: Bytes -> U64 -> List Int -> List Int
+clause-to-ints cl i acc =
+  if eq-u64 i 0 then acc
+  else
+    let i1 = wrapping-sub-u64 i 1 in
+    clause-to-ints cl i1 (Cons (code-to-int (fb-get cl i1)) acc)
+
+csr-append-clause: forall (r: Region). SolverState r -> Bytes -> [Mut r] U64
+csr-append-clause s cl-buf = do
+  let cl-len = fb-len cl-buf
+      need-words = wrapping-add-u64 cl-len 1
+  cd0 <- box-read (s-cdata s)
+  let off = fb-len cd0
+      new-total = wrapping-add-u64 off need-words
+      need-bytes = u64-to-nat (wrapping-shl-u64 (wrapping-add-u64 new-total 1) 3)
+  cd <- if need-bytes <= bytes-len cd0 then box-read (s-cdata s) else mv-grow-for (s-cdata s) cd0 new-total
+  let dst-byte-off = u64-to-nat (wrapping-shl-u64 (wrapping-add-u64 off 1) 3)
+      copy-bytes = u64-to-nat (wrapping-shl-u64 need-words 3)
+      _ = if dst-byte-off + copy-bytes <= bytes-len cd && copy-bytes <= bytes-len cl-buf then
+            bytes-copy-range cd cl-buf dst-byte-off 0 copy-bytes
+          else ()
+  _ <- fb-set-len cd new-total
+  off
+
+add-clause-buf: forall (r: Region). SolverState r -> Bytes -> Nat -> Bool -> U64 -> [Mut r] U64
+add-clause-buf s cl-buf lrat-id is-learned lbd = do
+  slot <- mv-len (s-coff s)
+  let cl-len = fb-len cl-buf
+  off <- csr-append-clause s cl-buf
+  _ <- mv-push (s-coff s) off
+  _ <- mv-push (s-clids s) (nat-u64 lrat-id)
+  _ <- mv-push (s-clbd s) lbd
+  _ <- mv-push (s-cflags s) (if is-learned then flag-learned else 0)
+  _ <- mv-push (s-hseen s) 0
+  _ <- if ge-u64 cl-len 2 then do
+         let c0 = fb-get cl-buf 0
+             c1 = fb-get cl-buf 1
+         _ <- push-watch (s-watches s) c0 (pack-watch slot c1)
+         push-watch (s-watches s) c1 (pack-watch slot c0)
+       else ()
+  _ <- if is-learned then
+         let sc = s-sc s in
+         fb-set sc sc-lactive (wrapping-add-u64 (fb-get sc sc-lactive) 1)
+       else ()
+  slot
+
+#[diverges]
+mark-trail-reasons: forall (r: Region). Bytes -> U64 -> U64 -> Bytes -> Bytes -> U64 -> [Mut r] Unit
+mark-trail-reasons trail i n reason pin-seen gen =
+  if ge-u64 i n then ()
+  else do
+    let r = fb-get reason (code-var (fb-get trail i))
+    _ <- if gt-u64 r 0 then fb-set pin-seen (wrapping-sub-u64 r 1) gen else ()
+    mark-trail-reasons trail (wrapping-add-u64 i 1) n reason pin-seen gen
+
+#[diverges]
+collect-reduce-cands: forall (r: Region). U64 -> U64 -> Bytes -> Bytes -> Bytes -> Bytes -> Bytes -> U64 -> MutBox r Bytes -> [Mut r] Unit
+collect-reduce-cands slot n cdata coff clbd cflags pin-seen gen cands =
+  if ge-u64 slot n then ()
+  else do
+    let flags = fb-get cflags slot
+        lbd = fb-get clbd slot
+        cl-len = fb-get cdata (fb-get coff slot)
+    _ <- if eq-u64 flags flag-learned && gt-u64 cl-len 2 && gt-u64 lbd 2 && ne-u64 (fb-get pin-seen slot) gen then
+           mv-push cands (pack-reduce-key lbd cl-len slot)
+         else ()
+    collect-reduce-cands (wrapping-add-u64 slot 1) n cdata coff clbd cflags pin-seen gen cands
+
+#[diverges]
+mark-dead-clauses: forall (r: Region). Bytes -> U64 -> U64 -> Bytes -> Bytes -> Bytes -> U64 -> List Nat -> [Mut r] (U64, List Nat)
+mark-dead-clauses cands i n clids cflags sc lactive del-ids =
+  if ge-u64 i n then (lactive, del-ids)
+  else do
+    let slot = pair-lo (fb-get cands i)
+    _ <- fb-set cflags slot (bit-or-u64 (fb-get cflags slot) flag-dead)
+    let cid = u64-to-nat (fb-get clids slot)
+    mark-dead-clauses cands (wrapping-add-u64 i 1) n clids cflags sc (wrapping-sub-u64 lactive 1) (Cons cid del-ids)
+
+#[diverges]
+compact-watch-list: forall (r: Region). Bytes -> U64 -> U64 -> U64 -> Bytes -> [Mut r] Unit
+compact-watch-list wl i j n cflags =
+  if ge-u64 i n then fb-set-len wl j
+  else
+    let entry = fb-get wl i in
+    if ne-u64 (bit-and-u64 (fb-get cflags (watch-slot entry)) flag-dead) 0 then
+      compact-watch-list wl (wrapping-add-u64 i 1) j n cflags
+    else do
+      _ <- if ne-u64 i j then fb-set wl j entry else ()
+      compact-watch-list wl (wrapping-add-u64 i 1) (wrapping-add-u64 j 1) n cflags
+
+#[diverges]
+compact-all-watches-arr: forall (r: Region). Array Bytes -> U64 -> U64 -> Bytes -> [Mut r] Unit
+compact-all-watches-arr arr idx n-ws cflags =
+  if ge-u64 idx n-ws then ()
+  else do
+    let wl = wslots-read arr idx
+        n = fb-len wl
+    _ <- (if eq-u64 n 0 then () else compact-watch-list wl 0 0 n cflags)
+    compact-all-watches-arr arr (wrapping-add-u64 idx 1) n-ws cflags
+
+compact-all-watches: forall (r: Region). MutWatches r -> U64 -> U64 -> Bytes -> [Mut r] Unit
+compact-all-watches ws idx n-ws cflags = case ws of
+  MkWatches arr -> compact-all-watches-arr arr idx n-ws cflags
+
+reduce-db: forall (r: Region). SolverState r -> [Mut r] Unit
+reduce-db s = do
+  n-cs <- mv-len (s-coff s)
+  let sc = s-sc s
+      pin-gen = wrapping-add-u64 (fb-get sc sc-hstamp) 1
+  _ <- fb-set sc sc-hstamp pin-gen
+  _ <- mv-ensure-len (s-hseen s) n-cs
+  hseen <- box-read (s-hseen s)
+  _ <- mark-trail-reasons (s-trail s) 0 (fb-len (s-trail s)) (s-reason s) hseen pin-gen
+  cands <- mv-new 512
+  cdata <- box-read (s-cdata s)
+  coff <- box-read (s-coff s)
+  clbd <- box-read (s-clbd s)
+  cflags <- box-read (s-cflags s)
+  _ <- collect-reduce-cands 0 n-cs cdata coff clbd cflags hseen pin-gen cands
+  nc <- mv-len cands
+  (if le-u64 nc 1 then ()
+   else do
+     _ <- sort-mut-uvec cands
+     cbuf <- box-read cands
+     clids <- box-read (s-clids s)
+     let keep = wrapping-shr-u64 nc 1
+     (la1, del-ids) <- mark-dead-clauses cbuf keep nc clids cflags sc (fb-get sc sc-lactive) Nil
+     _ <- fb-set sc sc-lactive la1
+     _ <- compact-all-watches (s-watches s) 0 (wrapping-shl-u64 (s-nv s) 1) cflags
+     let last-id = u64-to-nat (fb-get sc sc-last-id)
+     lacc <- box-read (s-lrat s)
+     box-write (s-lrat s) (Cons (LratDel last-id (reverse del-ids)) lacc))
+
+#[diverges]
+pick-branch-var: forall (r: Region). SolverState r -> [Mut r] Option U64
+pick-branch-var s = do
+  v-opt <- heap-pop-max s
+  case v-opt of
+    None -> None
+    Some v ->
+      if eq-u64 (fb-get (s-assign s) v) 0 then Some v
+      else pick-branch-var s
+
+#[diverges]
+extract-model: Bytes -> U64 -> U64 -> NatMap Int -> NatMap Int
+extract-model assign v n acc =
+  if ge-u64 v n then acc
+  else
+    let code = fb-get assign v
+        acc1 = if eq-u64 code 0 then acc
+               else
+                 let vn = u64-to-nat v
+                     val = if eq-u64 code 1 then 1 else -1
+                 in nm-insert vn val acc
+    in extract-model assign (wrapping-add-u64 v 1) n acc1
+
+ema-step: U64 -> U64 -> U64 -> U64
+ema-step cur sample shift =
+  if ge-u64 sample cur then
+    wrapping-add-u64 cur (wrapping-shr-u64 (wrapping-sub-u64 sample cur) (wrapping-u64-to-u32 shift))
+  else
+    wrapping-sub-u64 cur (wrapping-shr-u64 (wrapping-sub-u64 cur sample) (wrapping-u64-to-u32 shift))
+
+#[diverges]
+sat-loop: forall (r: Region). SolverState r -> U64 -> [Mut r] SatResult
+sat-loop s budget = do
+  let sc = s-sc s
+      conflicts = fb-get sc sc-conflicts
+  (if ge-u64 conflicts budget then
+     SatUnknown "SAT conflict budget exhausted; plug an external solver"
+   else do
+     let cur-lvl = fb-len (s-tlim s)
+     conf-opt <- bcp-loop s cur-lvl
+     case conf-opt of
+       Some conf-slot ->
+         (if eq-u64 cur-lvl 0 then do
+            l0-hints <- emit-lvl0-conflict-hints s conf-slot
+            lacc <- box-read (s-lrat s)
+            let nid = u64-to-nat (fb-get sc sc-next-id)
+            SatUnsat (reverse (Cons (LratAdd nid Nil l0-hints) lacc))
+          else do
+            let c1 = wrapping-add-u64 conflicts 1
+                sr1 = wrapping-add-u64 (fb-get sc sc-since-rst) 1
+            _ <- fb-set sc sc-conflicts c1
+            _ <- fb-set sc sc-since-rst sr1
+            (bt-lvl, hints) <- analyze-conflict s conf-slot cur-lvl
+            lrn <- box-read (s-lrn s)
+            let lrn-len = fb-len lrn
+                learned-lits = clause-to-ints lrn lrn-len Nil
+                new-id-w = fb-get sc sc-next-id
+                new-id = u64-to-nat new-id-w
+            lacc <- box-read (s-lrat s)
+            _ <- box-write (s-lrat s) (Cons (LratAdd new-id learned-lits hints) lacc)
+            lbd <- compute-lbd-slice s lrn 0 lrn-len
+            let sample = wrapping-shl-u64 lbd 10
+                fe1 = if eq-u64 c1 1 then sample else ema-step (fb-get sc sc-fast-ema) sample 5
+                se1 = if eq-u64 c1 1 then sample else ema-step (fb-get sc sc-slow-ema) sample 13
+            _ <- fb-set sc sc-fast-ema fe1
+            _ <- fb-set sc sc-slow-ema se1
+            let asserting = if gt-u64 lrn-len 0 then fb-get lrn 0 else 0
+            new-slot <- add-clause-buf s lrn new-id True lbd
+            _ <- backtrack-solver s bt-lvl
+            (if eq-u64 lrn-len 0 then do
+               lacc1 <- box-read (s-lrat s)
+               SatUnsat (reverse lacc1)
+             else do
+               _ <- fb-set sc sc-next-id (wrapping-add-u64 new-id-w 1)
+               _ <- fb-set sc sc-last-id new-id-w
+               _ <- fb-set sc sc-qhead (fb-len (s-trail s))
+               _ <- enqueue-lit s asserting bt-lvl (wrapping-add-u64 new-slot 1)
+               sat-loop s budget))
+       None -> do
+         let lactive = fb-get sc sc-lactive
+             red-lim = fb-get sc sc-red-lim
+         _ <- (if ge-u64 lactive red-lim then do
+                 let red-inc = fb-get sc sc-red-inc
+                 _ <- reduce-db s
+                 _ <- fb-set sc sc-red-lim (wrapping-add-u64 red-lim red-inc)
+                 fb-set sc sc-red-inc (wrapping-add-u64 red-inc 250)
+               else ())
+         let cur-lvl1 = fb-len (s-tlim s)
+             since-rst = fb-get sc sc-since-rst
+             fe = fb-get sc sc-fast-ema
+             se = fb-get sc sc-slow-ema
+         _ <- (if gt-u64 cur-lvl1 0 && ge-u64 conflicts 64 && ge-u64 since-rst 32 && gt-u64 (wrapping-mul-u64 fe 4) (wrapping-mul-u64 se 5) then do
+                 _ <- backtrack-solver s 0
+                 _ <- fb-set sc sc-qhead (fb-len (s-trail s))
+                 _ <- fb-set sc sc-since-rst 0
+                 fb-set sc sc-fast-ema se
+               else ())
+         dopt <- pick-branch-var s
+         case dopt of
+           None -> SatModel (extract-model (s-assign s) 1 (s-nv s) nm-empty)
+           Some dec-var -> do
+             let tlim = s-tlim s
+                 trail = s-trail s
+             _ <- fb-push tlim (fb-len trail)
+             let pol = fb-get (s-saved s) dec-var
+                 v2 = wrapping-add-u64 dec-var dec-var
+                 dec-lit = if eq-u64 pol 1 then v2 else wrapping-add-u64 v2 1
+             _ <- enqueue-lit s dec-lit (fb-len tlim) 0
+             sat-loop s budget)
+
+-- ==========================================================================
+-- 9. Clause Initialization & Top-Level Entry Point (`prove-cnf-lrat`)
+-- ==========================================================================
+
+scan-max-var: List (Nat, List Int) -> U64 -> U64
+scan-max-var cs best = case cs of
+  Nil -> best
+  Cons (_, lits) rest -> scan-max-var rest (scan-max-var-lits lits best)
+
+scan-max-var-lits: List Int -> U64 -> U64
+scan-max-var-lits lits best = case lits of
+  Nil -> best
+  Cons l rest ->
+    let v = nat-u64 (lit-var l) in
+    scan-max-var-lits rest (if gt-u64 v best then v else best)
+
+#[diverges]
+dedup-lits-list: forall (r: Region). List Int -> Bytes -> U64 -> MutBox r Bytes -> [Mut r] Bool
+dedup-lits-list lits lseen gen out-v = case lits of
+  Nil -> False
+  Cons l rest ->
+    let lc = lit-encode l in
+    if eq-u64 (fb-get lseen (code-neg lc)) gen then True
+    else if eq-u64 (fb-get lseen lc) gen then dedup-lits-list rest lseen gen out-v
+    else do
+      _ <- fb-set lseen lc gen
+      _ <- mv-push out-v lc
+      dedup-lits-list rest lseen gen out-v
+
+#[diverges]
+mark-active-vars: forall (r: Region). Bytes -> U64 -> U64 -> Bytes -> [Mut r] Unit
+mark-active-vars cl i n active =
+  if ge-u64 i n then ()
+  else do
+    _ <- fb-set active (code-var (fb-get cl i)) 1
+    mark-active-vars cl (wrapping-add-u64 i 1) n active
+
+#[diverges]
+init-heap-active: forall (r: Region). SolverState r -> U64 -> Bytes -> [Mut r] Unit
+init-heap-active s v active =
+  if ge-u64 v (s-nv s) then ()
+  else do
+    _ <- if ne-u64 (fb-get active v) 0 then heap-insert s v else ()
+    init-heap-active s (wrapping-add-u64 v 1) active
+
+#[diverges]
+fill-empty-watches: Array Bytes -> U64 -> U64 -> Unit
+fill-empty-watches arr i n =
+  if ge-u64 i n then ()
+  else
+    let _ = wslots-write arr i (fb-alloc 0) in
+    fill-empty-watches arr (wrapping-add-u64 i 1) n
+
+#[diverges]
+init-clauses-loop: forall (r: Region). SolverState r -> List (Nat, List Int) -> Bytes -> Bytes -> U64 -> MutBox r Bytes -> [Mut r] Option U64
+init-clauses-loop s cs active lit-seen gen tmp-cl = case cs of
+  Nil -> None
+  Cons (cid, lits) rest -> do
+    let gen1 = wrapping-add-u64 gen 1
+    _ <- mv-set-len tmp-cl 0
+    is-taut <- dedup-lits-list lits lit-seen gen1 tmp-cl
+    cl <- box-read tmp-cl
+    let cl-len = fb-len cl
+    _ <- mark-active-vars cl 0 cl-len active
+    slot <- add-clause-buf s cl cid False 0
+    (if is-taut then init-clauses-loop s rest active lit-seen gen1 tmp-cl
+     else if eq-u64 cl-len 0 then Some slot
+     else if eq-u64 cl-len 1 then
+       let l0 = fb-get cl 0
+           vc = val-code (s-assign s) l0
+       in if eq-u64 vc 2 then Some slot
+          else if eq-u64 vc 1 then init-clauses-loop s rest active lit-seen gen1 tmp-cl
+          else do
+            _ <- enqueue-lit s l0 0 (wrapping-add-u64 slot 1)
+            init-clauses-loop s rest active lit-seen gen1 tmp-cl
+     else init-clauses-loop s rest active lit-seen gen1 tmp-cl)
+
+init-solver-state: forall (r: Region). U64 -> Nat -> [Mut r] SolverState r
+init-solver-state nv1 next-cid = do
+  let n-lits = wrapping-add-u64 nv1 nv1
+      warr = wslots-new n-lits
+      _ = fill-empty-watches warr 0 n-lits
+      watches = MkWatches warr
+  cdata <- mv-new 1024
+  coff <- mv-new 256
+  clids <- mv-new 256
+  clbd <- mv-new 256
+  cflags <- mv-new 256
+  hseen <- mv-new 256
+  lrn <- mv-new 32
+  stouched <- mv-new 32
+  l0vars <- mv-new 16
+  resslots <- mv-new 32
+  mtouched <- mv-new 32
+  dropped <- mv-new 16
+  minreasons <- mv-new 16
+  l0pairs <- mv-new 16
+  dfs <- mv-new 32
+  let sc = fb-replicate 16 0
+  _ <- fb-set sc sc-vinc 1024
+  _ <- fb-set sc sc-next-id (nat-u64 next-cid)
+  _ <- fb-set sc sc-last-id (nat-u64 (saturating-sub next-cid 1))
+  _ <- fb-set sc sc-red-lim 2000
+  _ <- fb-set sc sc-red-inc 500
+  lrat <- box-new Nil
+  MkSolver nv1 (fb-replicate nv1 0) (fb-replicate nv1 0) (fb-replicate nv1 0) (fb-replicate nv1 0) (fb-replicate nv1 2) (fb-alloc nv1) (fb-alloc nv1) (fb-replicate nv1 0) (fb-alloc nv1) (fb-replicate nv1 0) (fb-replicate nv1 0) (fb-replicate nv1 0) (fb-replicate nv1 0) (fb-replicate nv1 0) (fb-replicate nv1 0) cdata coff clids clbd cflags hseen watches lrn stouched l0vars resslots mtouched dropped minreasons l0pairs dfs sc lrat
+
+prove-cnf-lrat: Nat -> Nat -> List (Nat, List Int) -> SatResult
+prove-cnf-lrat max-var next-cid cs =
+  let mv = scan-max-var cs (nat-u64 max-var)
+      nv1 = wrapping-add-u64 mv 2
+      n-lits = wrapping-add-u64 nv1 nv1
+  in prim-run-mut (\_ -> do
+       s <- init-solver-state nv1 next-cid
+       let active = fb-replicate nv1 0
+           lit-seen = fb-replicate n-lits 0
+       tmp-cl <- mv-new 8
+       conf <- init-clauses-loop s cs active lit-seen 0 tmp-cl
+       case conf of
+         Some cslot -> do
+           l0-hints <- emit-lvl0-conflict-hints s cslot
+           SatUnsat [LratAdd next-cid Nil l0-hints]
+         None -> do
+           _ <- init-heap-active s 1 active
+           sat-loop s 65536)

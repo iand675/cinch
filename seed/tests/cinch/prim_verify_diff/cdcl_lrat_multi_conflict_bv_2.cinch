@@ -1,0 +1,16 @@
+-- expect: refuse "failed formal verification"
+import data/machine
+
+spec mul6-bad-spec: U8 -> U8 -> U8
+mul6-bad-spec a b = wrapping-mul-u8 (bit-and-u8 b 63) (bit-and-u8 a 63)
+
+prim mul6-bad: U8 -> U8 -> U8 spec mul6-bad-spec
+  llvm {
+    %a = and i8 %0, 31
+    %b = and i8 %1, 63
+    %r = mul i8 %a, %b
+    ret i8 %r
+  } justify verify
+
+main: Int
+main = 0

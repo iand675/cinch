@@ -1235,3 +1235,43 @@ fn arm_aes_intrinsics_preserve_key_order_and_lrat_equivalence() {
         assert!(String::from_utf8_lossy(&out.stderr).contains("cinch-leak: live=0 immortal=0 leaked=0"));
     }
 }
+
+#[test]
+fn cdcl_lrat_multi_conflict_bv_verification_and_refusal() {
+    let ok_src = common::cinch_corpus::source("prim_verify_diff", "cdcl_lrat_multi_conflict_bv");
+    common::source_frontend::check_sources(&ok_src, "cdcl_lrat_multi_conflict_bv.cinch")
+        .expect("multi-conflict BV identities must verify through selected frontend");
+
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("Main.cinch"), &ok_src).unwrap();
+    let exe = dir.path().join("cdcl-bv-ok");
+    common::drive_with_profile(
+        cinch::driver::Mode::Build,
+        cinch::check::StageMode::Refresh,
+        dir.path(),
+        "Main.cinch",
+        Some(exe.clone()),
+        &cinch::core::TargetProfile::native(),
+    )
+    .expect("building verified multi-conflict BV program through selected frontend");
+    let out = Command::new(exe)
+        .env("CINCH_LEAK_CHECK", "1")
+        .env("CINCH_HEAP_LIMIT", "256M")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("cinch-leak: live=0 immortal=0 leaked=0"),
+        "stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let bad_src = common::cinch_corpus::source("prim_verify_diff", "cdcl_lrat_multi_conflict_bv_2");
+    let err = common::source_frontend::check_sources(&bad_src, "cdcl_lrat_multi_conflict_bv_2.cinch")
+        .expect_err("unsound masked multiplication must be disproved with counterexample");
+    let lower = err.to_lowercase();
+    assert!(
+        lower.contains("counterexample") || lower.contains("falsified"),
+        "unexpected err: {err}"
+    );
+}
