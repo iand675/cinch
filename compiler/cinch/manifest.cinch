@@ -43,7 +43,7 @@
 
 import data/bool
 import data/bytes
-import data/char (char-code)
+import data/char (char-code, is-ascii-alpha-numeric, is-ascii-space)
 import data/json
 import data/list
 import data/nat
@@ -58,6 +58,8 @@ export manifest-survey, manifest-parses, manifest-canonical
 export PackageFacts (..), manifest-package-facts
 export manifest-bytes-equal, content-identity
 export manifest-field, manifest-items
+export manifest-license, manifest-license-file
+export valid-spdx-expression, valid-license-file-path
 export manifest-reorder, manifest-add-key
 
 -- What one manifest round trip checks, computed from a single parse:
@@ -839,3 +841,114 @@ manifest-package-facts src = case parse-json "manifest" src of
   Failed b -> case parse-toml-manifest src of
     Some v -> package-facts-of v
     None -> PackageFacts False None None None None
+
+-- ----------------------------------------------------------- licensing
+
+manifest-license: Json -> Option String
+manifest-license doc = case manifest-field "license" doc of
+  Some (JStr s) -> Some s
+  _ -> None
+
+manifest-license-file: Json -> Option String
+manifest-license-file doc = case manifest-field "license-file" doc of
+  Some (JStr s) -> Some s
+  _ -> None
+
+spdx-id-char: Char -> Bool
+spdx-id-char c = is-ascii-alpha-numeric c || c == '-' || c == '.'
+
+spdx-take-id: List Char -> List Char -> (String, List Char)
+spdx-take-id cs acc = case cs of
+  c : rest ->
+    if spdx-id-char c then spdx-take-id rest (c : acc)
+    else (pack (rev-chars acc []), cs)
+  [] -> (pack (rev-chars acc []), [])
+
+spdx-cons-opt: String -> Option (List String) -> Option (List String)
+spdx-cons-opt tok m = case m of
+  Some ts -> Some (tok : ts)
+  None -> None
+
+spdx-tokenize-f: Nat -> List Char -> Option (List String)
+spdx-tokenize-f fuel cs =
+  if fuel == 0 then None
+  else case cs of
+    [] -> Some []
+    '(' : rest -> spdx-cons-opt "(" (spdx-tokenize-f (fuel - 1) rest)
+    ')' : rest -> spdx-cons-opt ")" (spdx-tokenize-f (fuel - 1) rest)
+    '+' : rest -> spdx-cons-opt "+" (spdx-tokenize-f (fuel - 1) rest)
+    c : rest ->
+      if is-ascii-space c then spdx-tokenize-f (fuel - 1) rest
+      else if spdx-id-char c then
+        case spdx-take-id rest [c] of
+          (tok, after) -> spdx-cons-opt tok (spdx-tokenize-f (fuel - 1) after)
+      else None
+
+spdx-tokenize: List Char -> Option (List String)
+spdx-tokenize cs = spdx-tokenize-f (list-length cs + 1) cs
+
+spdx-is-id: String -> Bool
+spdx-is-id tok =
+  if tok == "AND" || tok == "OR" || tok == "WITH" || tok == "(" || tok == ")" || tok == "+" then False
+  else case unpack tok of
+    c : _ -> is-ascii-alpha-numeric c
+    [] -> False
+
+spdx-parse-or: Nat -> List String -> Option (List String)
+spdx-parse-or fuel ts =
+  if fuel == 0 then None
+  else case spdx-parse-and (fuel - 1) ts of
+    Some ("OR" : rest) -> spdx-parse-or (fuel - 1) rest
+    other -> other
+
+spdx-parse-and: Nat -> List String -> Option (List String)
+spdx-parse-and fuel ts =
+  if fuel == 0 then None
+  else case spdx-parse-atom (fuel - 1) ts of
+    Some ("AND" : rest) -> spdx-parse-and (fuel - 1) rest
+    other -> other
+
+spdx-parse-atom: Nat -> List String -> Option (List String)
+spdx-parse-atom fuel ts =
+  if fuel == 0 then None
+  else case ts of
+    "(" : rest -> case spdx-parse-or (fuel - 1) rest of
+      Some (")" : after) -> Some after
+      _ -> None
+    tok : rest ->
+      if not (spdx-is-id tok) then None
+      else
+        let after-plus = case rest of
+              "+" : r -> r
+              _ -> rest
+        in case after-plus of
+          "WITH" : exc : r -> if spdx-is-id exc then Some r else None
+          "WITH" : _ -> None
+          _ -> Some after-plus
+    [] -> None
+
+valid-spdx-expression: String -> Bool
+valid-spdx-expression expr = case spdx-tokenize (unpack expr) of
+  Some [] -> False
+  Some ts -> case spdx-parse-or (list-length ts * 3 + 3) ts of
+    Some [] -> True
+    _ -> False
+  None -> False
+
+license-file-segments-ok: List Char -> List Char -> Bool
+license-file-segments-ok cs seg = case cs of
+  [] -> let s = pack (rev-chars seg [])
+        in not (s == "" || s == "." || s == "..")
+  '/' : rest ->
+    let s = pack (rev-chars seg [])
+    in if s == "" || s == "." || s == ".." then False
+       else license-file-segments-ok rest []
+  '\\' : _ -> False
+  c : rest -> license-file-segments-ok rest (c : seg)
+
+valid-license-file-path: String -> Bool
+valid-license-file-path p = case unpack p of
+  [] -> False
+  '/' : _ -> False
+  '\\' : _ -> False
+  cs -> license-file-segments-ok cs []

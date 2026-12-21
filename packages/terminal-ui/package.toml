@@ -1,6 +1,7 @@
 schema = 2
 name = "cinch/terminal-ui"
 version = "0.2.0"
+license = "Apache-2.0 WITH LLVM-exception"
 
 modules = [
   { name = "terminal-ui/color", path = "src/terminal-ui/color.cinch" },

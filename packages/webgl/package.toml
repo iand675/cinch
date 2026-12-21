@@ -1,6 +1,7 @@
 schema = 2
 name = "cinch/webgl"
 version = "0.1.0"
+license = "Apache-2.0 WITH LLVM-exception"
 
 modules = [
   { path = "src/webgl.cinch" },

@@ -326,6 +326,10 @@ pub fn base_module_display(name: &str) -> String {
 pub struct Package {
     pub name: String,
     pub version: String,
+    /// Optional SPDX 2.x license expression (`license = "..."`).
+    pub license: Option<String>,
+    /// Optional package-relative license file path (`license-file = "..."`).
+    pub license_file: Option<PathBuf>,
     /// The manifest's schema number: 1 for a fixed module list, 2 when
     /// the manifest carries `select` conditions, a `prelude` setting, or
     /// a `link` block.
@@ -380,6 +384,21 @@ impl Package {
         };
         let name = str_of(field("name")?, "name")?;
         let version = str_of(field("version")?, "version")?;
+        let license = match obj.get("license") {
+            None => None,
+            Some(v) => {
+                let expr = str_of(v, "license")?;
+                crate::manifest::validate_spdx_expression(&expr)?;
+                Some(expr)
+            }
+        };
+        let license_file = match obj.get("license-file") {
+            None => None,
+            Some(v) => {
+                let raw = str_of(v, "license-file")?;
+                Some(crate::manifest::validate_license_file_path(&raw)?)
+            }
+        };
         let mut modules: Vec<PackageModule> = Vec::new();
         for m in field("modules")?.as_array().map_err(wrap)? {
             modules.push(parse_module(m)?);
@@ -492,6 +511,8 @@ impl Package {
         Ok(Package {
             name,
             version,
+            license,
+            license_file,
             schema,
             modules,
             prelude,

@@ -245,10 +245,16 @@ function renderPackage(store, name) {
       </tr>`;
     })
     .join('');
+  const licenseLine = manifest.license
+    ? `<p>License: <code>${escapeHtml(manifest.license)}</code></p>`
+    : manifest['license-file']
+      ? `<p>License file: <code>${escapeHtml(manifest['license-file'])}</code></p>`
+      : '';
   return page(
     name,
     `<h1>${escapeHtml(name)}</h1>
      <p>Public package with ${manifest.modules.length} module${manifest.modules.length === 1 ? '' : 's'}.</p>
+     ${licenseLine}
      <table><thead><tr><th>Version</th><th>Status</th><th>Artifact</th></tr></thead><tbody>${versions}</tbody></table>
      <h2>Install</h2>
      <pre><code>cinch pkg add ${escapeHtml(name)}@${escapeHtml(rows[0].version)}</code></pre>

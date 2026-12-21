@@ -18,6 +18,163 @@ pub const PACKAGE_MANIFEST: &str = "package.toml";
 /// Multi-package / workspace manifest filename.
 pub const WORKSPACE_MANIFEST: &str = "packages.toml";
 
+/// Validate a `package.toml` `license` field as an SPDX 2.x license expression
+/// (e.g. `"Apache-2.0 WITH LLVM-exception"`, `"MIT OR Apache-2.0"`,
+/// `"(MIT OR Apache-2.0) AND BSD-3-Clause"`).
+pub fn validate_spdx_expression(expr: &str) -> Result<()> {
+    let tokens = tokenize_spdx(expr)?;
+    if tokens.is_empty() {
+        return Err(Error::plain(
+            "package manifest: `license` must be a non-empty SPDX license expression",
+        ));
+    }
+    let mut pos = 0;
+    parse_spdx_or(&tokens, &mut pos, expr)?;
+    if pos != tokens.len() {
+        return Err(Error::plain(format!(
+            "package manifest: invalid SPDX `license` expression `{expr}`: unexpected token `{}`",
+            tokens[pos]
+        )));
+    }
+    Ok(())
+}
+
+/// Validate a `package.toml` `license-file` field as a normalized
+/// package-relative path (no leading `/`, no `\`, no `.` / `..` / empty segments).
+pub fn validate_license_file_path(path: &str) -> Result<PathBuf> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err(Error::plain(
+            "package manifest: `license-file` must not be empty",
+        ));
+    }
+    if trimmed.starts_with('/') || trimmed.starts_with('\\') || trimmed.contains('\\') {
+        return Err(Error::plain(format!(
+            "package manifest: `license-file` `{trimmed}` must be a package-relative path"
+        )));
+    }
+    if trimmed
+        .split('/')
+        .any(|seg| seg.is_empty() || seg == "." || seg == "..")
+    {
+        return Err(Error::plain(format!(
+            "package manifest: `license-file` `{trimmed}` must not contain `.`, `..`, or empty segments"
+        )));
+    }
+    let mut normalized = PathBuf::new();
+    for comp in Path::new(trimmed).components() {
+        match comp {
+            Component::Normal(seg) => normalized.push(seg),
+            _ => {
+                return Err(Error::plain(format!(
+                    "package manifest: `license-file` `{trimmed}` must be a normalized relative path"
+                )));
+            }
+        }
+    }
+    Ok(normalized)
+}
+
+fn tokenize_spdx(expr: &str) -> Result<Vec<String>> {
+    let mut out = Vec::new();
+    let bytes = expr.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b.is_ascii_whitespace() {
+            i += 1;
+        } else if b == b'(' || b == b')' || b == b'+' {
+            out.push((b as char).to_string());
+            i += 1;
+        } else if b.is_ascii_alphanumeric() || b == b'-' || b == b'.' {
+            let start = i;
+            while i < bytes.len()
+                && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'-' || bytes[i] == b'.')
+            {
+                i += 1;
+            }
+            out.push(expr[start..i].to_string());
+        } else {
+            return Err(Error::plain(format!(
+                "package manifest: invalid character `{}` in SPDX `license` expression `{expr}`",
+                expr[i..].chars().next().unwrap_or('?')
+            )));
+        }
+    }
+    Ok(out)
+}
+
+fn is_spdx_id(tok: &str) -> bool {
+    !matches!(tok, "AND" | "OR" | "WITH" | "(" | ")" | "+")
+        && tok
+            .as_bytes()
+            .first()
+            .is_some_and(|b| b.is_ascii_alphanumeric())
+}
+
+fn parse_spdx_or(tokens: &[String], pos: &mut usize, raw: &str) -> Result<()> {
+    parse_spdx_and(tokens, pos, raw)?;
+    while tokens.get(*pos).map(String::as_str) == Some("OR") {
+        *pos += 1;
+        parse_spdx_and(tokens, pos, raw)?;
+    }
+    Ok(())
+}
+
+fn parse_spdx_and(tokens: &[String], pos: &mut usize, raw: &str) -> Result<()> {
+    parse_spdx_atom(tokens, pos, raw)?;
+    while tokens.get(*pos).map(String::as_str) == Some("AND") {
+        *pos += 1;
+        parse_spdx_atom(tokens, pos, raw)?;
+    }
+    Ok(())
+}
+
+fn parse_spdx_atom(tokens: &[String], pos: &mut usize, raw: &str) -> Result<()> {
+    let Some(tok) = tokens.get(*pos).map(String::as_str) else {
+        return Err(Error::plain(format!(
+            "package manifest: unexpected end of SPDX `license` expression `{raw}`"
+        )));
+    };
+    if tok == "(" {
+        *pos += 1;
+        parse_spdx_or(tokens, pos, raw)?;
+        if tokens.get(*pos).map(String::as_str) != Some(")") {
+            return Err(Error::plain(format!(
+                "package manifest: unclosed `(` in SPDX `license` expression `{raw}`"
+            )));
+        }
+        *pos += 1;
+        return Ok(());
+    }
+    if !is_spdx_id(tok) {
+        return Err(Error::plain(format!(
+            "package manifest: expected license identifier in SPDX `license` expression `{raw}`, found `{tok}`"
+        )));
+    }
+    *pos += 1;
+    if tokens.get(*pos).map(String::as_str) == Some("+") {
+        *pos += 1;
+    }
+    if tokens.get(*pos).map(String::as_str) == Some("WITH") {
+        *pos += 1;
+        match tokens.get(*pos).map(String::as_str) {
+            Some(exc) if is_spdx_id(exc) => *pos += 1,
+            Some(other) => {
+                return Err(Error::plain(format!(
+                    "package manifest: expected exception identifier after `WITH` in SPDX `license` expression `{raw}`, found `{other}`"
+                )));
+            }
+            None => {
+                return Err(Error::plain(format!(
+                    "package manifest: expected exception identifier after `WITH` in SPDX `license` expression `{raw}`"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Parse a TOML package manifest into its normalized `serde_json::Value`
 /// representation.
 ///
@@ -873,5 +1030,71 @@ mod tests {
             .unwrap();
         assert_eq!(member["dependencies"][0]["source"], "path");
         assert_eq!(member["dependencies"][0]["path"], "../../libs/shared");
+    }
+
+    #[test]
+    fn spdx_and_license_file_validation() {
+        for valid in [
+            "MIT",
+            "Apache-2.0 WITH LLVM-exception",
+            "MIT OR Apache-2.0",
+            "(MIT OR Apache-2.0) AND BSD-3-Clause",
+            "GPL-3.0-or-later WITH GCC-exception-3.1",
+            "GPL-2.0+",
+            "LicenseRef-Custom-1.0",
+        ] {
+            validate_spdx_expression(valid)
+                .unwrap_or_else(|e| panic!("expected `{valid}` to be valid SPDX: {e}"));
+        }
+
+        for invalid in [
+            "",
+            "   ",
+            "MIT Apache-2.0",
+            "MIT / Apache-2.0",
+            "MIT OR",
+            "AND MIT",
+            "(MIT",
+            "MIT)",
+            "Apache-2.0 WITH",
+            "Apache-2.0 WITH OR",
+            "-leading-dash",
+        ] {
+            assert!(
+                validate_spdx_expression(invalid).is_err(),
+                "expected `{invalid}` to fail SPDX validation"
+            );
+        }
+
+        assert_eq!(
+            validate_license_file_path("LICENSE").unwrap(),
+            PathBuf::from("LICENSE")
+        );
+        assert_eq!(
+            validate_license_file_path("legal/LICENSE.txt").unwrap(),
+            PathBuf::from("legal/LICENSE.txt")
+        );
+        for bad in ["", "/etc/passwd", "../LICENSE", "./LICENSE", "a//b", "a\\b"] {
+            assert!(
+                validate_license_file_path(bad).is_err(),
+                "expected `{bad}` to fail license-file validation"
+            );
+        }
+
+        let pkg = crate::driver::Package::parse(
+            "schema = 2\nname = \"acme/demo\"\nversion = \"0.1.0\"\nlicense = \"Apache-2.0 WITH LLVM-exception\"\nlicense-file = \"LICENSE\"\nmodules = [{ path = \"main.cinch\" }]\n",
+        )
+        .unwrap();
+        assert_eq!(pkg.license.as_deref(), Some("Apache-2.0 WITH LLVM-exception"));
+        assert_eq!(pkg.license_file, Some(PathBuf::from("LICENSE")));
+
+        assert!(crate::driver::Package::parse(
+            "schema = 2\nname = \"acme/bad\"\nversion = \"0.1.0\"\nlicense = \"MIT / Apache-2.0\"\nmodules = [{ path = \"main.cinch\" }]\n",
+        )
+        .is_err());
+        assert!(crate::driver::Package::parse(
+            "schema = 2\nname = \"acme/bad\"\nversion = \"0.1.0\"\nlicense-file = \"../LICENSE\"\nmodules = [{ path = \"main.cinch\" }]\n",
+        )
+        .is_err());
     }
 }

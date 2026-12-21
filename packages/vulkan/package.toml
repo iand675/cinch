@@ -1,6 +1,7 @@
 schema = 2
 name = "cinch/vulkan"
 version = "1.3.0"
+license = "Apache-2.0 WITH LLVM-exception"
 
 modules = [
   { name = "vulkan/types", path = "src/vulkan/types.cinch" },

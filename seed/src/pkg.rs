@@ -3070,6 +3070,21 @@ fn read_manifest(project: &Path) -> Result<Value> {
 
 fn manifest_files(project: &Path, manifest: &Value) -> Result<BTreeMap<String, Vec<u8>>> {
     validate_manifest_meta_plugins(manifest)?;
+    if let Some(license_val) = manifest.get("license") {
+        let expr = license_val
+            .as_str()
+            .ok_or_else(|| Error::plain("package manifest: `license` must be a string"))?;
+        crate::manifest::validate_spdx_expression(expr)?;
+    }
+    let license_file = match manifest.get("license-file") {
+        None => None,
+        Some(v) => {
+            let raw = v
+                .as_str()
+                .ok_or_else(|| Error::plain("package manifest: `license-file` must be a string"))?;
+            Some(crate::manifest::validate_license_file_path(raw)?)
+        }
+    };
     let modules = manifest
         .get("modules")
         .and_then(Value::as_array)
@@ -3099,6 +3114,12 @@ fn manifest_files(project: &Path, manifest: &Value) -> Result<BTreeMap<String, V
         let bytes = std::fs::read(&path)
             .map_err(|e| Error::plain(format!("module {name}: {}: {e}", path.display())))?;
         files.insert(relative.display().to_string(), bytes);
+    }
+    if let Some(rel) = license_file {
+        let path = project.join(&rel);
+        let bytes = std::fs::read(&path)
+            .map_err(|e| Error::plain(format!("license-file {}: {e}", path.display())))?;
+        files.insert(rel.display().to_string(), bytes);
     }
     Ok(files)
 }
@@ -3184,6 +3205,14 @@ fn publish(project: &Path, registry: &str, token: &str, visibility: &str) -> Res
         .and_then(Value::as_str)
         .ok_or_else(|| Error::plain("manifest has no version"))?;
     semver_key(version)?;
+    if visibility == "public"
+        && manifest.get("license").is_none()
+        && manifest.get("license-file").is_none()
+    {
+        return Err(Error::plain(
+            "public packages must declare `license` (SPDX expression) or `license-file` in package.toml",
+        ));
+    }
     let files = manifest_files(project, &manifest)?;
     let package_id = package_identity(&manifest, &files)?;
     let encoded: BTreeMap<String, String> = files
