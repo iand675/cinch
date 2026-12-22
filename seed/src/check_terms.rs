@@ -3916,14 +3916,27 @@ impl Checker {
                         return Err(Error::at(n.span, message));
                     }
                 }
-                let mut missing = names
+                // Like GHC's -Wmissing-fields, report every omitted initializer at once.
+                // https://downloads.haskell.org/ghc/latest/docs/users_guide/using-warnings.html#ghc-flag--Wmissing-fields
+                let missing: Vec<_> = names
                     .iter()
-                    .filter(|f| !assigned.contains_key(f.as_str()));
-                if let Some(f) = missing.next() {
-                    return Err(Error::at(
-                        *span,
-                        format!("record construction is missing field {f}"),
-                    ));
+                    .map(String::as_str)
+                    .filter(|name| !assigned.contains_key(*name))
+                    .collect();
+                match missing.as_slice() {
+                    [] => {}
+                    [name] => {
+                        return Err(Error::at(
+                            *span,
+                            format!("record construction is missing field {name}"),
+                        ));
+                    }
+                    _ => {
+                        return Err(Error::at(
+                            *span,
+                            format!("record construction is missing fields: {}", missing.join(", ")),
+                        ));
+                    }
                 }
                 let codata = self
                     .codata_types

@@ -133,3 +133,22 @@ fn construction_suggests_up_to_three_unwritten_fields_one_edit_away() {
     }
     assert_eq!(common::source_frontend::run_source(source("field_typo_corrected")), Ok(0));
 }
+
+#[test]
+fn construction_reports_omissions_together() {
+    let source = |case| common::cinch_corpus::source("record_fields", case);
+    for (case, expected) in [
+        ("missing_initializers", "record construction is missing fields: zoned, active, category"),
+        ("missing_initializers_2", "record construction is missing field active"),
+        ("missing_initializers_3", "duplicate record field"),
+        ("missing_initializers_4", "did you mean `count`?"),
+    ] {
+        let diagnostic =
+            common::source_frontend::check_sources(source(case), "Main.cinch").unwrap_err();
+        assert!(diagnostic.contains(expected), "{case}: {diagnostic}");
+        if case == "missing_initializers_3" || case == "missing_initializers_4" {
+            assert!(!diagnostic.contains("missing field"), "{case}: {diagnostic}");
+        }
+    }
+    assert_eq!(common::source_frontend::run_source(source("field_typo_corrected")), Ok(0));
+}

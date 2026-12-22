@@ -1,0 +1,7 @@
+-- expect: refuse "record construction is missing field active"
+data Entry = { count: Nat, active: Bool }
+
+main: Int
+main =
+  let entry = Entry { count = 2 } in
+  if entry.active then 0 else 1

@@ -45,7 +45,7 @@ import cinch/elaboration (MkProofDefinition, MkRefinedLocal, MkSimpLemma)
 import cinch/elaboration (MkSyntaxBinding, MkValueBinding)
 import cinch/elaboration (checked-method-matches, checked-name)
 import cinch/elaboration (checked-role, checked-scheme, conditional-role)
-import data/list (any, elem, find, map)
+import data/list (any, elem, filter, find, map)
 import data/option (map-option)
 
 import cinch/elaboration (lookup-binding)
@@ -1110,6 +1110,13 @@ record-construction-error declared labels = case find-field-error declared label
           let quoted = map (\candidate -> "`" <> candidate <> "`") candidates in
           message <> " (did you mean one of " <> string-join ", " quoted <> "?)"
       _ -> message)
+  Some (MissingField name) ->
+    -- Like GHC's -Wmissing-fields, report every omitted initializer at once.
+    -- https://downloads.haskell.org/ghc/latest/docs/users_guide/using-warnings.html#ghc-flag--Wmissing-fields
+    let missing = filter (\field -> not (elem field labels)) declared in
+    Some (case missing of
+      _ : _ : _ -> "record construction is missing fields: " <> string-join ", " missing
+      _ -> "record construction is missing field " <> name)
   Some error -> Some (render-field-error error)
   None -> None
 

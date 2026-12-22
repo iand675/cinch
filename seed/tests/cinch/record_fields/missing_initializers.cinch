@@ -1,0 +1,7 @@
+-- expect: refuse "record construction is missing fields: zoned, active, category"
+data Entry = { zoned: Nat, count: Nat, active: Bool, category: Nat, rank: Nat }
+
+main: Int
+main =
+  let entry = Entry { rank = 1, count = 2 } in
+  if entry.active then 0 else 1

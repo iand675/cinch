@@ -1,0 +1,7 @@
+-- expect: refuse "duplicate record field"
+data Entry = { count: Nat, active: Bool, rank: Nat }
+
+main: Int
+main =
+  let entry = Entry { count = 1, count = 2 } in
+  if entry.active then 0 else 1
