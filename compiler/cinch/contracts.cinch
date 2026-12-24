@@ -493,10 +493,19 @@ external-type: Span -> String -> String -> Json -> (Option TypeExpr, list/List D
 external-type s name kind metadata =
   if kind == "value" || kind == "constructor" || kind == "method" then case resolved-text metadata of
     Some text -> case parse-scheme name (to-bytes text) of
-      Parsed ty [] -> case qualify-resolved metadata ty of (resolved, errors) -> (Some resolved, errors)
+      Parsed ty [] -> case qualify-resolved metadata ty of (resolved, errors) -> (Some resolved, imported-scheme-errors s name errors)
       other -> (None, [Diagnostic "bootstrap.resolve" s (string/concat "cannot parse resolved scheme for " name)])
     None -> display-type s name kind metadata
   else display-type s name kind metadata
+
+-- | A refusal inside an imported scheme is reported where the importer names it, with the
+-- imported identity: the scheme's own spans count from the start of its interface text,
+-- not from any line of the importing file.
+imported-scheme-errors: Span -> String -> list/List Diagnostic -> list/List Diagnostic
+imported-scheme-errors s name errors = case errors of
+  [] -> []
+  error : rest -> case error of
+    Diagnostic rung span message -> Diagnostic rung s (string/concat "imported scheme of " (string/concat name (string/concat ": " message))) : imported-scheme-errors s name rest
 
 -- A kernel scheme's `List`, `Option` and `Result` name the prelude's
 -- defining identities, not a bare alias: the kernel owns those families,

@@ -862,6 +862,9 @@ qualify refs locals ty = case ty of
   TVia s base inst -> case qualify refs locals base of
     (inner, errors) -> (TVia s inner (interface-global inst), errors)
   TRow _ _ _ -> qualify-row refs locals ty
+  -- A proposition standing as a type (a constructor's proof field `(h: p + 4 <= n)`) is
+  -- read by the predicate qualifier, which admits the same operators the checker does.
+  TInfix s op a b -> qualify-predicate refs locals ty
   other -> fail (type-expr-span ty) "resolved scheme needs dictionary, effect or dependent elaboration"
 -- Predicate application heads are contracts, never implicit binders.
 -- The predicate qualifier separately checks the admitted vocabulary.
