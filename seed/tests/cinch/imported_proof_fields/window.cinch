@@ -1,0 +1,14 @@
+import data/core
+import data/bytes as bytes
+
+export Window (..), open
+
+-- | A position in an `n`-byte buffer with 4 readable bytes at it; the bound is the
+-- constructor's erased proof field.
+data Window (n: Nat)
+  | Window: (p: Nat) -> (h: p + 4 <= n) -> Window n
+
+open: (b: Bytes) -> Nat -> Option (Window (bytes/len b))
+open b p = case decide (p + 4 <= bytes/len b) of
+  Yes w -> Some (Window p w)
+  No _ -> None

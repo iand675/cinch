@@ -1,0 +1,16 @@
+import data/core
+import data/machine
+import data/bytes as bytes
+import fixture/window
+
+-- | The load's precondition comes from the matched proof field, with no test here.
+read: (b: Bytes) -> Window (bytes/len b) -> I64
+read b w = case w of
+  Window p h -> u32-to-i64 (bytes/load-le32 b p)
+
+main: Int
+main =
+  let b = bytes/new 16 in
+  case open b 8 of
+    Some w -> if eq-i64 (read b w) 0 then 0 else 1
+    None -> 2
