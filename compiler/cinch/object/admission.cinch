@@ -4,17 +4,18 @@ import cinch/document
 import cinch/infer/alloc (scalar-interface-contract-matches)
 import cinch/interface (fnv-source-hash, sha256-hex)
 import cinch/load (
-  LoadedInterface, load-object-interface-sources, load-object-interfaces-with-known
-)
-import cinch/load (
-  ValidatedInterfaces, known-contract-end, load-referenced-object-interfaces,
+  LoadedInterface, ValidatedInterfaces, contract-nominals, known-contract-end,
+  load-interface-from-document, load-object-interface-sources, load-object-interfaces-with-known,
+  load-referenced-object-interfaces, load-validated-package-contracts,
   validated-interface-references-match, validated-interface-sources-match
 )
-import cinch/load (load-validated-package-contracts)
 import cinch/object (RuntimeObject, byte-at, field, runtime-inventory)
 import cinch/package (
   PackageSnapshot, authenticated-snapshot-abi, decode-package-snapshot, packaged-abi,
   read-package-source
+)
+import cinch/package/lazy (
+  PackageDirectory, decode-snapshot-for-source, package-dir-count, package-dir-hash-of
 )
 import cinch/runtime-abi (runtime-abi-int)
 import cinch/runtime-artifact (SelectedRuntimeArtifact, read-selected-runtime-artifact)
@@ -30,6 +31,7 @@ import data/hash-map (HashMap, empty)
 import data/hash-map as hash-map
 import data/list (any, foldl)
 import data/list as list
+import data/machine (eq-u64, wrapping-add-u64)
 import data/nat (to-i64)
 import data/path (from-string)
 import data/string as string
@@ -38,6 +40,7 @@ import effect/sequencing (OptionSequencing, ResultSequencing)
 import text/json (space-end, value-end)
 import text/lex (bytes-slice)
 import text/parse (Outcome, Parsed)
+import text/scan (string-contains)
 
 export parse-runtime-object, read-runtime-object
 export read-runtime-object-document, read-runtime-object-mode, admit-runtime-object-mode
@@ -45,8 +48,9 @@ export admit-runtime-object-view
 export RuntimeObjectConfig (..), read-runtime-object-config, runtime-object-input-files,
   admit-runtime-object
 export read-object-runtime-artifact
-export admit-runtime-object-package-client
-export PackedClient (..), read-packed-client, packed-client-key, admit-packed-client
+export admit-runtime-object-package-client, admit-runtime-object-package-client-lazy
+export PackedClient (..), read-packed-client, packed-client-key, admit-packed-client,
+  admit-packed-client-for-source
 
 -- The contracts the object carries, as the documents it already parsed:
 -- canonicalising each one and parsing it back derived nothing the document
@@ -159,6 +163,7 @@ data ObjectContracts
   | EmbeddedContracts: ObjectContracts
   | CarvedContracts: ValidatedInterfaces -> Bytes -> list/List (Nat, Nat, Nat) -> ObjectContracts
   | ReferencedContracts: ValidatedInterfaces -> ObjectContracts
+  | DirectoryContracts: PackageDirectory -> ValidatedInterfaces -> ObjectContracts
 parse-runtime-object-contracts: Bool -> String -> list/List LoadedInterface -> Bytes -> Json -> ObjectContracts -> Result String RuntimeObject
 parse-runtime-object-contracts reclaim expected-triple interfaces code doc contracts =
   if bool/not (case (field "schema" doc, field "runtime_abi" doc, field "word_size" doc, field "endian" doc, field "reclaim" doc, field "target" doc, field "self_describing" doc) of
@@ -194,6 +199,11 @@ object-contracts-match interfaces doc contracts = case contracts of
         else (case load-referenced-object-interfaces validated refs of
           Some actual -> Ok (matching-interfaces interfaces actual)
           None -> Ok False))
+    other -> Err "runtime object contains both interface references and embedded public contracts")
+  DirectoryContracts pd validated -> (case field "interfaces" doc of
+    JNull -> (case referenced-interface-rows (field "interface_refs" doc) (field "private_interfaces" doc) of
+      Err message -> Err message
+      Ok refs -> Ok (directory-references-match pd validated refs))
     other -> Err "runtime object contains both interface references and embedded public contracts")
 
 referenced-interface-rows: Json -> Json -> Result String (list/List (String, String, Option Json))
@@ -428,6 +438,137 @@ admit-packed-client packed reclaim = case packed of
           Ok artifact -> case parse-runtime-abi (Some checked) reclaim triple (checked.interfaces-members) file code artifact of
             Err message -> Err ("bootstrap.object: " <> message)
             Ok (provider, document, path, bytes) -> Ok (checked, provider, document)
+
+has-json-key: String -> Json -> Bool
+has-json-key wanted row = case row of
+  JObj k _ rest -> if k == wanted then True else has-json-key wanted rest
+  _ -> False
+
+plain-private-values: Json -> Bool
+plain-private-values rows = case rows of
+  JArr row rest ->
+    bool/not (has-json-key "keyed_ordering" row)
+      && (case field "total_body" row of JNull -> True; _ -> False)
+      && plain-private-values rest
+  JArrEnd -> True
+  _ -> False
+
+imports-in-directory: list/List (String, String) -> PackageDirectory -> Bool
+imports-in-directory refs pd = case refs of
+  [] -> True
+  (name, hash) : rest -> case package-dir-hash-of name pd of
+    Some expected -> hash == expected && imports-in-directory rest pd
+    None -> False
+
+standalone-private-interface: LoadedInterface -> PackageDirectory -> Bool
+standalone-private-interface member pd =
+  let
+    name = member.name
+    doc = member.doc
+    exports = field "exports" doc
+  in case (field "types" exports, field "signatures" exports, field "instances" exports, contract-nominals doc) of
+    (JArrEnd, JArrEnd, JArrEnd, []) ->
+      bool/not (string-contains "." name)
+        && imports-in-directory (member.imports) pd
+        && plain-private-values (field "values" exports)
+    _ -> False
+
+match-directory-refs-loop:
+  PackageDirectory ->
+  HashMap String LoadedInterface ->
+  list/List LoadedInterface ->
+  list/List (String, String, Option Json) ->
+  HashMap String Unit ->
+  Bool ->
+  Bool
+match-directory-refs-loop pd loaded-by-name ordered-loaded refs seen allow-extra = case refs of
+  [] -> (case ordered-loaded of [] -> bool/not allow-extra; _ -> False)
+  (name, hash, payload) : rest ->
+    case hash-map/lookup name seen of
+      Some _ -> False
+      None ->
+        let seen1 = hash-map/insert name () seen in
+        case package-dir-hash-of name pd of
+          Some expected ->
+            case payload of
+              Some _ -> False
+              None ->
+                if hash /= expected then False
+                else case hash-map/lookup name loaded-by-name of
+                  None -> match-directory-refs-loop pd loaded-by-name ordered-loaded rest seen1 allow-extra
+                  Some member ->
+                    case ordered-loaded of
+                      head : tail | head.name == name && member.hash == hash ->
+                        match-directory-refs-loop pd loaded-by-name tail rest seen1 allow-extra
+                      _ -> False
+          None ->
+            if bool/not allow-extra then False
+            else case payload of
+              None -> False
+              Some priv-doc ->
+                case load-interface-from-document name hash priv-doc of
+                  Err _ -> False
+                  Ok priv-member ->
+                    standalone-private-interface priv-member pd
+                      && match-directory-refs-loop pd loaded-by-name ordered-loaded rest seen1 False
+
+directory-references-match: PackageDirectory -> ValidatedInterfaces -> list/List (String, String, Option Json) -> Bool
+directory-references-match pd validated refs =
+  let
+    dir-count = package-dir-count pd
+    ref-count = nat-to-u64-clamped (list/length-nat refs)
+    extra = eq-u64 ref-count (wrapping-add-u64 dir-count 1)
+  in if bool/not (extra || eq-u64 ref-count dir-count) then False
+     else match-directory-refs-loop pd (validated.indexed) (validated.interfaces-members) refs empty extra
+
+admit-packed-client-for-source:
+  (String -> Bool) ->
+  Bytes ->
+  PackedClient ->
+  Bool ->
+  [IO] Result String (ValidatedInterfaces, Option PackageDirectory, RuntimeObject, Json)
+admit-packed-client-for-source is-embedded src packed reclaim = case packed of
+  PackedClient triple file object-hash package-hash code package ->
+    case decode-snapshot-for-source True True is-embedded src package of
+      Err message -> Err ("bootstrap.interfaces: " <> message)
+      Ok (rows, None, package-snapshot) ->
+        case load-validated-package-contracts rows of
+          Err message -> Err ("bootstrap.interfaces: " <> message)
+          Ok checked -> case authenticated-snapshot-abi package-hash package-snapshot of
+            Err message -> Err ("bootstrap.object: " <> message)
+            Ok artifact -> case parse-runtime-abi (Some checked) reclaim triple (checked.interfaces-members) file code artifact of
+              Err message -> Err ("bootstrap.object: " <> message)
+              Ok (provider, document, _, _) -> Ok (checked, None, provider, document)
+      Ok (rows, Some pd, package-snapshot) ->
+        case load-validated-package-contracts rows of
+          Err message -> Err ("bootstrap.interfaces: " <> message)
+          Ok checked -> case authenticated-snapshot-abi package-hash package-snapshot of
+            Err message -> Err ("bootstrap.object: " <> message)
+            Ok artifact ->
+              case parsed-runtime-interface reclaim triple (checked.interfaces-members) file code artifact (DirectoryContracts pd checked) of
+                Ok (provider, document, _, _) -> Ok (checked, Some pd, provider, document)
+                Err _ ->
+                  case admit-packed-client packed reclaim of
+                    Err msg -> Err msg
+                    Ok (full-checked, provider, document) -> Ok (full-checked, None, provider, document)
+
+admit-runtime-object-package-client-lazy:
+  Bool ->
+  PackageDirectory ->
+  ValidatedInterfaces ->
+  RuntimeObjectConfig ->
+  PackageSnapshot ->
+  [IO] Result String (RuntimeObject, Json, String, Bytes)
+admit-runtime-object-package-client-lazy reclaim pd validated configuration package-snapshot = case configuration of
+  RuntimeObjectConfig expected-triple object-file _ object-hash metadata-hash _ ->
+    case read (from-string object-file) of
+      Err _ -> Err "cannot read runtime object artifacts"
+      Ok code ->
+        if sha256-hex code /= object-hash then Err "runtime object artifact digest mismatch"
+        else case authenticated-snapshot-abi metadata-hash package-snapshot of
+          Err message -> Err message
+          Ok artifact ->
+            parsed-runtime-interface reclaim expected-triple (validated.interfaces-members) object-file code artifact (DirectoryContracts pd validated)
 
 admit-runtime-object: list/List LoadedInterface -> RuntimeObjectConfig -> [IO] Result String (RuntimeObject, Json, String, Bytes)
 admit-runtime-object = admit-runtime-object-mode True

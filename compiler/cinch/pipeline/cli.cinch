@@ -9,7 +9,6 @@ import cinch/check (
 )
 import cinch/contracts (interface-fixity-headers, interface-headers)
 import cinch/core-body (dense-claims-verified)
-import cinch/core/ops (CoreDefinition)
 import cinch/core/text (render-core-text)
 import cinch/document
 import cinch/partial-eval/worker-proof (proof-document, replay-document)
@@ -25,7 +24,6 @@ import cinch/export (
   checked-proof-cache-entries, checked-temporal-rows, export-interfaces-aliased,
   export-interfaces-aliased-hashed, interface-hash
 )
-import cinch/export-type (export-global)
 import cinch/incremental (
   IncrementalSession, PlanBodyOnly, PlanFullRebuild, PlanReuseIr, empty-incremental-session,
   index-body-count, invalidate-incremental-session, plan-incremental-build,
@@ -35,11 +33,8 @@ import cinch/incremental (
 import cinch/infer/body (ContractCache, empty-contract-cache)
 import cinch/inputs (
   InterfaceInputs, embedded-library-home, interface-input-files, load-client-interface-inputs,
-  read-client-interfaces, read-interface-inputs
-)
-import cinch/instance (
-  CoreClass, CoreClassContext, CoreClassMethod, CoreDictionaryField, CoreInstance,
-  class-method-name, class-method-slot
+  load-client-interface-inputs-for-source, read-client-interfaces,
+  read-client-interfaces-for-source, read-interface-inputs
 )
 import cinch/interface (sha256-hex)
 import cinch/ir (emit-checked-diagnostics, emit-checked-program)
@@ -58,10 +53,11 @@ import cinch/mutate (
 import cinch/mutate (collect-mutation-entries, prepare-mutation-baseline)
 import cinch/object (RuntimeObject)
 import cinch/object/admission (
-  RuntimeObjectConfig, admit-runtime-object-package-client, admit-runtime-object-view,
-  read-runtime-object-config, runtime-object-input-files
+  RuntimeObjectConfig, admit-runtime-object-package-client, admit-runtime-object-package-client-lazy,
+  admit-runtime-object-view, read-runtime-object-config, runtime-object-input-files
 )
 import cinch/package-write (encode-interface-package)
+import cinch/package/lazy (PackageDirectory, package-dir-has-module)
 import cinch/parallel (
   CompileTuning, apply-worker-budget, default-tuning, parse-compile-strategy, parse-nat-word,
   tuning-is-latency, tuning-is-release, tuning-lowering-scope, tuning-with-deny-todo,
@@ -90,8 +86,6 @@ import cinch/target (
   TargetProfile, selection-arch, target-ir-header, target-profile, target-view-program
 )
 import cinch/target-literals (target-literal-errors)
-import cinch/type (Scheme, scheme-body)
-import cinch/type/syntax (UApp, UCon, UType)
 import data/bool as bool
 import data/bytes (compare, len)
 import data/bytes-builder (BytesBuilder, push-bytes, with-capacity)
@@ -148,7 +142,7 @@ export emit-object-client-using, emit-object-client-using-tuned, emit-proof-todo
 export emit-source-interfaces-tuned, emit-target-program-tuned, failure-output, finish-check
 export four-words, has-signature-overlay, ignore-artifact-outcome, incremental-target-key
 export interface-output-conflict, interface-output-path, invalidate-interface-package,
-  load-object-client, load-object-view
+  lazy-parse-needs-reload, load-object-client, load-object-view
 export manifest-target, matched-object-overlays, object-field, object-input-overlaps,
   object-package-row
 export object-path-member, object-paths-distinct, object-set, object-source-conflict
@@ -365,11 +359,20 @@ compile-manifest-profile-mode-tuned tuning inlining reclaim selection mode manif
               Ok ready -> emit-source-interfaces-bytes-tuned tuning profile interfaces source src ir
     other -> case read-compiler-source (from-string source) "bootstrap.object: cannot read source" of
       Err (reason, code) -> write-failure ir reason code
-      Ok src -> case read-client-interfaces (mode == IrOnly || mode == TypesOnly || mode == WorkerProofs True || mode == WorkerProofs False || mode == BodiesOnly || mode == EmitCore) manifest of
-        Err message -> write-failure ir (concat "bootstrap.interfaces: " message) pipeline-interface-failed
-        Ok admitted ->
-          let interfaces = admitted.interfaces-members in
-          after-parse-with-tuned tuning (effective-inlining tuning inlining) reclaim profile mode admitted source src (parse-for-tuning tuning source src (module-name-index (interface-fixity-headers interfaces))) ir exe report
+      Ok src ->
+        let ir-view = mode == IrOnly || mode == TypesOnly || mode == WorkerProofs True || mode == WorkerProofs False || mode == BodiesOnly || mode == EmitCore || (case mode of EmitCoreAt _ -> True; _ -> False)
+        in if bool/not ir-view then case read-client-interfaces False manifest of
+          Err message -> write-failure ir (concat "bootstrap.interfaces: " message) pipeline-interface-failed
+          Ok admitted -> after-parse-with-tuned tuning (effective-inlining tuning inlining) reclaim profile mode admitted source src (parse-for-tuning tuning source src (module-name-index (interface-fixity-headers (admitted.interfaces-members)))) ir exe report
+        else case read-client-interfaces-for-source True src manifest of
+          Err message -> write-failure ir (concat "bootstrap.interfaces: " message) pipeline-interface-failed
+          Ok (admitted0, maybe-pd) ->
+            let parsed0 = parse-for-tuning tuning source src (module-name-index (interface-fixity-headers (admitted0.interfaces-members))) in
+            if bool/not (lazy-parse-needs-reload maybe-pd admitted0 parsed0) then
+              after-parse-with-tuned tuning (effective-inlining tuning inlining) reclaim profile mode admitted0 source src parsed0 ir exe report
+            else case read-client-interfaces True manifest of
+              Err message -> write-failure ir (concat "bootstrap.interfaces: " message) pipeline-interface-failed
+              Ok full -> after-parse-with-tuned tuning (effective-inlining tuning inlining) reclaim profile mode full source src (parse-for-tuning tuning source src (module-name-index (interface-fixity-headers (full.interfaces-members)))) ir exe report
 
 -- `debug` selects debug counting (`--rc-debug`): the emitted program's
 -- count operations call the runtime's checked out-of-line entries.
@@ -407,7 +410,7 @@ emit-admitted-object-client-tuned tuning inlining debug reclaim profile mode man
   Err (reason, code) -> write-failure ir reason code
   Ok src -> do
     arena <- arena-new phase-arena-first-chunk
-    status <- case load-object-view mode reclaim (read-interface-inputs manifest) (read-runtime-object-config object-config) of
+    status <- case (if mode == IrOnly then load-object-view-for-source src reclaim (read-interface-inputs manifest) (read-runtime-object-config object-config) else load-object-view mode reclaim (read-interface-inputs manifest) (read-runtime-object-config object-config)) of
       Err message -> write-failure ir message pipeline-interface-failed
       Ok (checked, provider, metadata, object-path, code) ->
         if bool/not (provider-matches-profile metadata profile) then
@@ -415,6 +418,18 @@ emit-admitted-object-client-tuned tuning inlining debug reclaim profile mode man
         else emit-object-client-bytes-tuned tuning inlining debug reclaim profile mode checked provider source src ir
     _ <- arena-leave arena
     status
+
+load-object-view-for-source: Bytes -> Bool -> Result String InterfaceInputs -> Result String RuntimeObjectConfig -> [IO] Result String (ValidatedInterfaces, RuntimeObject, Json, String, Bytes)
+load-object-view-for-source src reclaim references configuration = case (references, configuration) of
+  (Err message, _) -> Err ("bootstrap.interfaces: " <> message)
+  (Ok inputs, Ok cfg) -> case load-client-interface-inputs-for-source True src inputs (Some (cfg.object-metadata-file)) of
+    Err message -> Err ("bootstrap.interfaces: " <> message)
+    Ok (checked, maybe-pd, Some snap) ->
+      case (case maybe-pd of Some pd -> admit-runtime-object-package-client-lazy reclaim pd checked cfg snap; None -> admit-runtime-object-package-client reclaim checked cfg snap) of
+        Ok (provider, metadata, path, code) -> Ok (checked, provider, metadata, path, code)
+        Err _ -> load-object-view IrOnly reclaim (Ok inputs) (Ok cfg)
+    Ok _ -> load-object-view IrOnly reclaim (Ok inputs) (Ok cfg)
+  (Ok inputs, Err _) -> load-object-view IrOnly reclaim (Ok inputs) configuration
 
 load-object-client: Bool -> Result String InterfaceInputs -> Result String RuntimeObjectConfig -> [IO] Result String (ValidatedInterfaces, RuntimeObject, Json, String, Bytes)
 load-object-client reclaim references configuration = load-object-view EmitOnly reclaim references configuration
@@ -746,11 +761,13 @@ publish-object-client-tuned tuning inlining debug reclaim profile manifest objec
           Err message -> pipeline-write-failed
           Ok ready -> (case write output (to-bytes "") of
             Err error -> pipeline-write-failed
-            Ok cleared -> case load-object-client reclaim references configuration of
-              Err message -> write-failure ir message pipeline-interface-failed
-              Ok (checked, provider, metadata, object-path, code) ->
-                if bool/not (provider-matches-profile metadata profile) then write-failure ir "bootstrap.object: runtime object target mismatch" pipeline-interface-failed else
-                  emit-object-client-tuned tuning inlining debug reclaim profile EmitWithInterfaces checked provider source ir))
+            Ok cleared -> case read-compiler-source (from-string source) "bootstrap.object: cannot read source" of
+              Err (reason, code) -> write-failure ir reason code
+              Ok src -> case load-object-client reclaim references configuration of
+                Err message -> write-failure ir message pipeline-interface-failed
+                Ok (checked, provider, metadata, object-path, code) ->
+                  if bool/not (provider-matches-profile metadata profile) then write-failure ir "bootstrap.object: runtime object target mismatch" pipeline-interface-failed else
+                    emit-object-client-bytes-tuned tuning inlining debug reclaim profile EmitWithInterfaces checked provider source src ir))
   _ <- arena-leave arena
   status
 
@@ -856,7 +873,7 @@ emit-object-client-using-bytes-tuned tuning inlining debug reclaim profile mode 
       Ok view -> case check src view of
         Err message -> write-failure ir message pipeline-check-refused
         Ok checked -> case mode of
-          IrOnly -> write-runtime-module ir (emit-specialized-client tuning view (\next-view -> check src next-view) (\c -> emit-target-program-tuned tuning profile inlining debug reclaim c (Some provider)) checked)
+          IrOnly -> write-runtime-module ir (emit-specialized-client tuning (Some provider) view (\next-view -> check src next-view) (\c -> emit-target-program-tuned tuning profile inlining debug reclaim c (Some provider)) checked)
           other -> let admitted = unshadowed-interfaces (view.modules) interfaces in
             let entry = stem (from-string source)
                 exported = export-interfaces-aliased-hashed checked admitted src
@@ -899,7 +916,7 @@ after-object-client-hashed-tuned-with-view tuning profile inlining debug reclaim
         _ ->
           case exported of
             Err message -> if publish then write-failure ir ("bootstrap.export: " <> message) pipeline-emit-refused
-              else write-runtime-module ir (emit-specialized-client tuning view recheck emit-ir checked)
+              else write-runtime-module ir (emit-specialized-client tuning (Some provider) view recheck emit-ir checked)
             Ok rows ->
               -- The build directory and client package carry the same manifest.
               -- Render it once, outside the temporary package-writing arena.
@@ -908,7 +925,7 @@ after-object-client-hashed-tuned-with-view tuning profile inlining debug reclaim
                     else to-bytes "" in
               case (if save-build then save-build-artifacts entry admitted rows manifest else ()) of
                 _ -> case (if publish then write-interface-output-hashed ir (Ok rows) else pipeline-ok) of
-                  0 -> case write-runtime-module ir (emit-specialized-client tuning view recheck emit-ir checked) of
+                  0 -> case write-runtime-module ir (emit-specialized-client tuning (Some provider) view recheck emit-ir checked) of
                     0 -> if bool/not publish then pipeline-ok else (case write (build-manifest-path ir) manifest of
                       Ok written -> pipeline-ok
                       Err error -> write-failure ir "bootstrap.export: cannot write build manifest" pipeline-write-failed)
@@ -1229,6 +1246,11 @@ narrow-for-program prog admitted =
   if program-has-stage-or-macro prog then admitted
   else narrow-validated-interfaces ("prelude" : module-interface-roots (prog.modules) []) admitted
 
+lazy-parse-needs-reload: Option PackageDirectory -> ValidatedInterfaces -> Outcome Program -> Bool
+lazy-parse-needs-reload maybe-pd admitted outcome = case (maybe-pd, outcome) of
+  (Some pd, Parsed prog []) -> program-has-stage-or-macro prog || any (\r -> package-dir-has-module r pd && (case hash-map/lookup r (admitted.indexed) of None -> True; Some _ -> False)) ("prelude" : module-interface-roots (prog.modules) [])
+  _ -> False
+
 after-parse-with-tuned: CompileTuning -> Bool -> Bool -> TargetProfile -> PipelineMode -> ValidatedInterfaces -> String -> Bytes -> Outcome Program -> Path -> Path -> Path -> [IO] Int
 after-parse-with-tuned tuning inlining reclaim profile mode admitted name src outcome ir exe report = case outcome of
   Failed bundle -> write-failure ir (render-bundle bundle) pipeline-parse-failed
@@ -1470,59 +1492,13 @@ finish-check ir = case write (refusal-path ir) (to-bytes "") of
   Ok written -> pipeline-ok
   Err e -> pipeline-write-failed
 
-after-check-tuned: CompileTuning -> TargetProfile -> Bool -> Bool -> PipelineMode -> Bytes -> Result (list/List Diagnostic) CheckedProgram -> Path -> Path -> Path -> [IO] Int
-core-unit-readable: String -> String
-core-unit-readable s = case export-global s of
-  Ok clean -> clean
-  Err _ -> s
-
-core-head-raw: UType -> String
-core-head-raw ty = case ty of
-  UCon name _ -> name
-  UApp f _ -> core-head-raw f
-  _ -> "-"
-
-core-find-method-name: String -> Nat -> list/List CoreClass -> String
-core-find-method-name owner slot classes = case classes of
-  [] -> "method_" <> nat-to-string slot
-  cls : rest ->
-    if cls.name == owner then core-find-slot-name slot (cls.methods)
-    else core-find-method-name owner slot rest
-
-core-find-slot-name: Nat -> list/List CoreClassMethod -> String
-core-find-slot-name slot ms = case ms of
-  [] -> "method_" <> nat-to-string slot
-  m : rest -> if class-method-slot m == slot then class-method-name m else core-find-slot-name slot rest
-
-emit-core-fields: String -> String -> list/List CoreClass -> list/List CoreDictionaryField -> String
-emit-core-fields inst-name owner classes fields = case fields of
-  [] -> ""
-  fld : rest ->
-    let mname = core-find-method-name owner (fld.field-slot) classes in
-    "unit " <> inst-name <> "." <> mname <> " :: -\n" <> emit-core-fields inst-name owner classes rest
-
-emit-core-instances: list/List CoreClass -> list/List CoreInstance -> String
-emit-core-instances classes insts = case insts of
-  [] -> ""
-  inst : rest ->
-    let iname = core-unit-readable (inst.name)
-        cls-raw = core-head-raw (scheme-body (inst.scheme))
-        cname = core-unit-readable cls-raw
-    in "unit " <> iname <> " :: " <> cname <> "\n"
-      <> emit-core-fields iname cls-raw classes (inst.fields)
-      <> emit-core-instances classes rest
-
-emit-core-defs: list/List CoreDefinition -> String
-emit-core-defs defs = case defs of
-  [] -> ""
-  def : rest -> "unit " <> core-unit-readable (def.name) <> " :: -\n" <> emit-core-defs rest
-
 emit-core-summary: String -> TargetProfile -> Bytes -> CheckedProgram -> String
 emit-core-summary stage profile src prog =
   let elab = prog.elaboration
       classes = (elaboration-class-context elab).classes
   in render-core-text "Main" stage profile.triple src classes (elaboration-instances elab) (elaboration-core elab)
 
+after-check-tuned: CompileTuning -> TargetProfile -> Bool -> Bool -> PipelineMode -> Bytes -> Result (list/List Diagnostic) CheckedProgram -> Path -> Path -> Path -> [IO] Int
 after-check-tuned tuning profile inlining reclaim mode src result ir exe report = case result of
   Ok prog ->
     case emit-redundant-diverges-warnings (elaboration-redundant-diverges (prog.elaboration)) of
@@ -1602,61 +1578,63 @@ write-runtime-module-with-stats ir result = case result of
 compile-project-object-ir-tuned: CompileTuning -> Bool -> Bool -> Result String TargetProfile -> String -> String -> list/List String -> String -> Path -> [IO] Int
 compile-project-object-ir-tuned tuning inlining reclaim selection manifest object-config search-roots source ir = case selection of
   Err message -> write-failure ir message pipeline-bad-args
-  Ok profile -> do
-    arena <- arena-new phase-arena-first-chunk
-    status <- case load-object-client reclaim (read-interface-inputs manifest) (read-runtime-object-config object-config) of
-      Err message -> write-failure ir message pipeline-interface-failed
-      Ok (checked, provider, metadata, _, _) ->
-        if bool/not (provider-matches-profile metadata profile) then
-          write-failure ir "bootstrap.object: runtime object target mismatch" pipeline-interface-failed
-        else
-          let interfaces = checked.interfaces-members
-              headers = module-name-index (interface-fixity-headers interfaces)
-              known = index-interface-names interfaces
-              roots = dirname (from-string source) : search-roots
-              parse = \name bytes -> parse-for-tuning tuning name bytes headers
-          in do
-            loaded <- load-project-program source roots known parse
-            case loaded of
-              Err (msg, code) -> write-failure ir msg code
-              Ok (src, program) -> case target-view-program profile program of
-                Err msg -> write-failure ir msg pipeline-check-refused
-                Ok raw-view ->
-                  let (view, _, meta-errs) = if has-meta-work raw-view then run-meta-program raw-view empty else (raw-view, [], [])
-                  in case meta-errs of
-                    _ : _ -> write-failure ir (render-source-diagnostics src meta-errs) pipeline-check-refused
-                    [] -> case check-object-client-tuned tuning profile src view checked of
-                      Err msg -> write-failure ir msg pipeline-check-refused
-                      Ok prog -> do
-                        _ <- emit-redundant-diverges-warnings (elaboration-redundant-diverges (prog.elaboration))
-                        _ <- emit-redundant-pattern-warnings (elaboration-redundant-patterns (prog.elaboration))
-                        write-runtime-module ir (emit-target-program-tuned tuning profile (effective-inlining tuning inlining) False reclaim prog (Some provider))
-    _ <- arena-leave arena
-    status
+  Ok profile -> case read (from-string source) of
+    Err _ -> write-failure ir ("cannot read source: " <> source) pipeline-read-failed
+    Ok _ -> do
+      arena <- arena-new phase-arena-first-chunk
+      status <- case load-object-client reclaim (read-interface-inputs manifest) (read-runtime-object-config object-config) of
+        Err message -> write-failure ir message pipeline-interface-failed
+        Ok (checked, provider, metadata, _, _) ->
+          if bool/not (provider-matches-profile metadata profile) then
+            write-failure ir "bootstrap.object: runtime object target mismatch" pipeline-interface-failed
+          else
+            let interfaces = checked.interfaces-members
+                headers = module-name-index (interface-fixity-headers interfaces)
+                known = index-interface-names interfaces
+                roots = dirname (from-string source) : search-roots
+                parse = \name bytes -> parse-for-tuning tuning name bytes headers
+            in do
+              loaded <- load-project-program source roots known parse
+              case loaded of
+                Err (msg, code) -> write-failure ir msg code
+                Ok (src, program) -> case target-view-program profile program of
+                  Err msg -> write-failure ir msg pipeline-check-refused
+                  Ok raw-view ->
+                    let (view, _, meta-errs) = if has-meta-work raw-view then run-meta-program raw-view empty else (raw-view, [], [])
+                    in case meta-errs of
+                      _ : _ -> write-failure ir (render-source-diagnostics src meta-errs) pipeline-check-refused
+                      [] -> case check-object-client-tuned tuning profile src view checked of
+                        Err msg -> write-failure ir msg pipeline-check-refused
+                        Ok prog -> do
+                          _ <- emit-redundant-diverges-warnings (elaboration-redundant-diverges (prog.elaboration))
+                          _ <- emit-redundant-pattern-warnings (elaboration-redundant-patterns (prog.elaboration))
+                          write-runtime-module ir (emit-target-program-tuned tuning profile (effective-inlining tuning inlining) False reclaim prog (Some provider))
+      _ <- arena-leave arena
+      status
 
 compile-object-lss-stats-tuned: CompileTuning -> Bool -> Bool -> Bool -> Result String TargetProfile -> PipelineMode -> String -> String -> String -> Path -> [IO] Int
 compile-object-lss-stats-tuned tuning inlining debug reclaim selection mode manifest object-config source ir = case selection of
   Err message -> write-failure ir message pipeline-bad-args
-  Ok profile -> do
-    arena <- arena-new phase-arena-first-chunk
-    status <- case load-object-client reclaim (read-interface-inputs manifest) (read-runtime-object-config object-config) of
-      Err message -> write-failure ir message pipeline-interface-failed
-      Ok (checked, provider, metadata, _, _) ->
-        if bool/not (provider-matches-profile metadata profile) then
-          write-failure ir "bootstrap.object: runtime object target mismatch" pipeline-interface-failed
-        else
-          let interfaces = checked.interfaces-members
-              headers = module-name-index (interface-fixity-headers interfaces)
-          in case read-compiler-source (from-string source) "bootstrap.object: cannot read source" of
-            Err (reason, code) -> write-failure ir reason code
-            Ok src -> case checked-object-bytes profile (\name bytes -> parse-for-tuning tuning name bytes headers) (\bytes program -> check-object-client-tuned tuning profile bytes program checked) source src of
+  Ok profile -> case read-compiler-source (from-string source) "bootstrap.object: cannot read source" of
+    Err (reason, code) -> write-failure ir reason code
+    Ok src -> do
+      arena <- arena-new phase-arena-first-chunk
+      status <- case load-object-view-for-source src reclaim (read-interface-inputs manifest) (read-runtime-object-config object-config) of
+        Err message -> write-failure ir message pipeline-interface-failed
+        Ok (checked, provider, metadata, _, _) ->
+          if bool/not (provider-matches-profile metadata profile) then
+            write-failure ir "bootstrap.object: runtime object target mismatch" pipeline-interface-failed
+          else
+            let interfaces = checked.interfaces-members
+                headers = module-name-index (interface-fixity-headers interfaces)
+            in case checked-object-bytes profile (\name bytes -> parse-for-tuning tuning name bytes headers) (\bytes program -> check-object-client-tuned tuning profile bytes program checked) source src of
               Err (message, code) -> write-failure ir message code
               Ok (view, prog) -> do
                 _ <- emit-redundant-diverges-warnings (elaboration-redundant-diverges (prog.elaboration))
                 _ <- emit-redundant-pattern-warnings (elaboration-redundant-patterns (prog.elaboration))
-                write-runtime-module-with-stats ir (emit-specialized-client tuning view (\next-view -> check-object-client-tuned tuning profile src next-view checked) (\c -> emit-runtime-program-for-profile-tuned-with-stats tuning profile (effective-inlining tuning inlining) debug reclaim c (Some provider)) prog)
-    _ <- arena-leave arena
-    status
+                write-runtime-module-with-stats ir (emit-specialized-client tuning (Some provider) view (\next-view -> check-object-client-tuned tuning profile src next-view checked) (\c -> emit-runtime-program-for-profile-tuned-with-stats tuning profile (effective-inlining tuning inlining) debug reclaim c (Some provider)) prog)
+      _ <- arena-leave arena
+      status
 
 compile-source-lss-stats-tuned: CompileTuning -> Bool -> Bool -> Result String TargetProfile -> String -> Path -> [IO] Int
 compile-source-lss-stats-tuned tuning inlining reclaim selection source ir = case selection of
@@ -1871,7 +1849,7 @@ run-qcc-emit ctx st sc src =
     Ok (view, checked) ->
       let recheck = \next-view -> check-object-client-tuned (ctx.qcc-tuning) (ctx.qcc-profile) src-bytes next-view (ctx.qcc-admitted)
           emit-ir = \c -> emit-target-program-tuned (ctx.qcc-tuning) (ctx.qcc-profile) (ctx.qcc-inlining) (ctx.qcc-debug) (ctx.qcc-reclaim) c (Some (ctx.qcc-provider))
-      in case emit-specialized-client (ctx.qcc-tuning) view recheck emit-ir checked of
+      in case emit-specialized-client (ctx.qcc-tuning) (Some (ctx.qcc-provider)) view recheck emit-ir checked of
         Err errors ->
           let msg = render-diagnostics errors in
           (QueryClientState (st1.qcs-checked) (st1.qcs-emitted) (Some (msg, pipeline-emit-refused)), Err msg)
@@ -1928,7 +1906,7 @@ emit-object-client-query-cached-core cfg-epoch tuning profile inlining debug rec
                     Ok (view, checked) ->
                       let recheck = \next-view -> check-object-client-tuned tuning profile src-bytes next-view admitted
                           emit-ir = \c -> emit-target-program-tuned tuning profile inlining debug reclaim c (Some provider)
-                      in case emit-specialized-client tuning view recheck emit-ir checked of
+                      in case emit-specialized-client tuning (Some provider) view recheck emit-ir checked of
                         Err errors -> (failure-output (render-diagnostics errors) pipeline-emit-refused, False)
                         Ok ir-text -> (RuntimeOutput (to-bytes ir-text) (to-bytes "") pipeline-ok, False)
     Err msg ->

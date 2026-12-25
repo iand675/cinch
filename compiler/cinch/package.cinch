@@ -6,7 +6,8 @@
 import cinch/body-scope (BodyScope, body-scope-from-list, body-slot-u32, push-body-slot)
 import cinch/document
 import cinch/interface (
-  fnv-byte, fnv-json-string, fnv-json-value, iface-hash-document, sha256-hex, u64-decimal
+  contract-document, fnv-byte, fnv-json-string, fnv-json-value, fnv-ordered-json, sha256-hex,
+  u64-decimal
 )
 import cinch/package-hash (HashSummary, apply-summary, compose-hashes, summarize-row)
 import cinch/packed-body (
@@ -46,6 +47,10 @@ export read-ir-snapshot, decode-snapshot
 export PackageSnapshot (..), read-package-source, decode-package-snapshot, read-package-snapshot,
   authenticated-snapshot-abi
 export PackedBodyTable (..), packed-definition-for
+export FlatBodies (..), Package (..), StringTable (..), Definitions (..)
+export load-word, word-i64, word-u64, row-span, div-module-stride, package-header, string-table, text-at
+export read-package-definitions, read-hashed-document, retain-body-table, document-is-schema-twelve,
+  attach-package-bodies
 
 foreign import ccall "cinch.runtime.packageText" package-text: Bytes -> I64 -> I64 -> Result I64 String
 foreign import ccall "cinch.runtime.mapPackageBytes" map-package-bytes: I64 -> I64 -> Result I64 Bytes
@@ -1323,7 +1328,7 @@ read-rows ir-only source address raw table strings documents definitions base co
             Ok region -> case read-hashed-document ir-only address strings definitions region (Some table) of
               Err message -> Err message
               Ok (document, computed, decoded) ->
-                let resolved-hash = if document-is-schema-twelve document then iface-hash-document document else u64-decimal computed in
+                let resolved-hash = if document-is-schema-twelve document then fnv-ordered-json (contract-document document) else u64-decimal computed in
                 read-rows ir-only source address raw table strings documents decoded base count (wrapping-add-u64 index 1)
                   ((PackageContract name digest document resolved-hash None) : items))
 

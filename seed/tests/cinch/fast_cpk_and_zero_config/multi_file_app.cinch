@@ -1,0 +1,4 @@
+import helper/double (double-it)
+
+main: Int
+main = if double-it 21 == 42 then 0 else 1

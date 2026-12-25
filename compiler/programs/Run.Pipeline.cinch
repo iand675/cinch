@@ -18,6 +18,9 @@
 -- to the runtime's checked out-of-line entries.
 
 import algebra/semigroup
+import cinch/base-artifact (
+  BaseArtifact, discover-base-artifact, discover-base-interfaces, run-base-artifact-cli
+)
 import cinch/bench-runner (parse-bench-cli-args)
 import cinch/cli/hierarchy (
   CliBadArgs, CliPreOutcome, CliReady, CliShowHelp, CliShowVersion, cli-root-help,
@@ -61,6 +64,10 @@ import cinch/pipeline/cli (
 import cinch/pipeline/serve-daemon (run-serve-daemon-cli)
 import cinch/pipeline/serve-object (serve-object-worker-tuned)
 import cinch/pipeline/timing (time-check-types)
+import cinch/pipeline/user-cli (
+  is-legacy-bootstrap-link, run-user-build-or-run-cli, run-user-check-cli, run-user-emit-ir-cli,
+  run-user-emit-object-cli
+)
 import cinch/pkg/cli (run-pkg-cli)
 import cinch/prim-verify/cli (run-verify-prims-cli)
 import cinch/refactor/cli (
@@ -194,6 +201,9 @@ pipeline-specs =
   , ValueSpec "warn-lint"
   , ValueSpec "deny-lint"
   , ValueSpec "allow-lint"
+  , FlagSpec "shared"
+  , ValueSpec "native-object"
+  , ValueSpec "runtime-archive"
   ]
 
 -- A caller can check conditional source against an explicit platform and
@@ -294,6 +304,9 @@ data Subcommand
   | SubFmt: core/List String -> Subcommand
   | SubLint: core/List String -> Subcommand
   | SubCheckOne: core/List String -> Subcommand
+  | SubBaseArtifact: core/List String -> Subcommand
+  | SubEmitIr: core/List String -> Subcommand
+  | SubEmitObject: core/List String -> Subcommand
 
 has-fast-flag: core/List String -> Bool
 has-fast-flag ws = case ws of
@@ -387,6 +400,11 @@ split-cli ws acc check-plat = case ws of
     "fmt" -> Some (reverse acc, check-plat, SubFmt rest)
     "lint" -> Some (reverse acc, check-plat, SubLint rest)
     "check-one" -> Some (reverse acc, check-plat, SubCheckOne rest)
+    "base-artifact" -> Some (reverse acc, check-plat, SubBaseArtifact rest)
+    "emit-ir" -> Some (reverse acc, check-plat, SubEmitIr rest)
+    "emit-object" -> Some (reverse acc, check-plat, SubEmitObject rest)
+    "--native-object" -> take-value w rest acc check-plat
+    "--runtime-archive" -> take-value w rest acc check-plat
     "--warn-lint" -> take-value w rest acc check-plat
     "--deny-lint" -> take-value w rest acc check-plat
     "--allow-lint" -> take-value w rest acc check-plat
@@ -603,7 +621,18 @@ apply-option opt opts = case opt-name opt of
   "warn-lint" -> Some opts
   "deny-lint" -> Some opts
   "allow-lint" -> Some opts
+  "shared" -> Some opts
+  "native-object" -> Some opts
+  "runtime-archive" -> Some opts
   _ -> None
+
+extract-user-c-flags: core/List String -> core/List String -> core/List String
+extract-user-c-flags ws acc = case ws of
+  [] -> reverse acc
+  "--shared" : rest -> extract-user-c-flags rest ("--shared" : acc)
+  "--native-object" : v : rest -> extract-user-c-flags rest (v : "--native-object" : acc)
+  "--runtime-archive" : v : rest -> extract-user-c-flags rest (v : "--runtime-archive" : acc)
+  _ : rest -> extract-user-c-flags rest acc
 
 apply-options: core/List OptVal -> CliOptions -> Option CliOptions
 apply-options list opts = case list of
@@ -772,9 +801,13 @@ run-ready-words norm-ws = case norm-ws of
                 let tuning = tuning-with-proof-cache cached-proofs (resolve-tuning opts)
                 _ <- apply-worker-budget (tuning.workers)
                 case sub of
-                  SubLink is-run rest -> case (opts.roots, opts.mode-selected, opts.manifest, opts.object-config) of
-                    (None, False, Some contracts, Some provider) ->
-                      link-words tuning is-run opts.inlining opts.rc-debug opts.reclaim wanted contracts provider rest
+                  SubLink is-run rest -> case (opts.roots, opts.mode-selected) of
+                    (None, False) ->
+                      case (opts.manifest, opts.object-config) of
+                        (Some contracts, Some provider) | is-legacy-bootstrap-link opts.manifest opts.object-config rest ->
+                          link-words tuning is-run opts.inlining opts.rc-debug opts.reclaim wanted contracts provider rest
+                        _ ->
+                          run-user-build-or-run-cli is-run tuning opts.inlining opts.rc-debug opts.reclaim wanted opts.manifest opts.object-config (extract-user-c-flags flag-words [] <> rest)
                     _ -> bad-args-with bad-args-msg
                   SubTest rest -> case (opts.roots, opts.mode-selected) of
                     (None, False) ->
@@ -823,19 +856,14 @@ run-ready-words norm-ws = case norm-ws of
                     _ -> run-fix-cli rest
                   SubFmt rest -> run-fmt-cli rest
                   SubLint rest -> run-lint-cli (extract-lint-flags flag-words [] <> rest)
-                  SubCheckOne rest -> case rest of
-                    [source] -> do
-                      default-inputs <- resolve-default-base opts.manifest opts.object-config
-                      let diag-p = from-string "/tmp/cinch-check-one"
-                      rc <- case default-inputs of
-                        (Some m, _) -> compile-manifest-profile-mode-tuned tuning opts.inlining opts.reclaim wanted TypesOnly m source diag-p diag-p diag-p
-                        (None, _) -> compile-source-profile-mode-tuned tuning opts.inlining opts.reclaim wanted TypesOnly source diag-p diag-p diag-p
-                      case rc == 0 && has-lint-flags? flag-words of
-                        True ->
-                          let lint-flags = extract-lint-flags flag-words []
-                          in run-lint-cli (lint-flags <> [source])
-                        False -> rc
-                    _ -> bad-args-with bad-args-msg
+                  SubCheckOne rest ->
+                    run-user-check-cli tuning opts.inlining opts.reclaim wanted opts.manifest (has-lint-flags? flag-words) (extract-lint-flags flag-words []) rest
+                  SubBaseArtifact rest ->
+                    run-base-artifact-cli rest
+                  SubEmitIr rest ->
+                    run-user-emit-ir-cli tuning opts.inlining opts.rc-debug opts.reclaim wanted opts.manifest opts.object-config (extract-user-c-flags flag-words [] <> rest)
+                  SubEmitObject rest ->
+                    run-user-emit-object-cli tuning opts.inlining opts.rc-debug opts.reclaim wanted opts.manifest opts.object-config (extract-user-c-flags flag-words [] <> rest)
                   SubMeta rest ->
                     run-meta-cli rest
                   SubServeDaemon rest ->
@@ -1249,28 +1277,14 @@ first-existing-path paths = case paths of
 
 resolve-default-base: Option String -> Option String -> [IO] (Option String, Option String)
 resolve-default-base explicit-m explicit-o = do
-  env-m <- env/lookup "CINCH_INTERFACES"
-  env-test-m <- env/lookup "CINCH_TEST_INTERFACES"
-  env-o <- env/lookup "CINCH_OBJECTS"
-  let m-opt = case explicit-m of
-        Some m -> Some m
-        None -> case env-m of
-          Ok (Some m) | m /= "" -> Some m
-          _ -> case env-test-m of
-            Ok (Some m) | m /= "" -> Some m
-            _ -> None
-  final-m <- case m-opt of
-    Some m -> Some m
-    None -> first-existing-path ["build/bootstrap/stage3/base.cpk", "../build/bootstrap/stage3/base.cpk"]
-  let o-opt = case explicit-o of
-        Some o -> Some o
-        None -> case env-o of
-          Ok (Some o) | o /= "" -> Some o
-          _ -> None
-  final-o <- case o-opt of
-    Some o -> Some o
-    None -> first-existing-path ["build/bootstrap/stage3/serve-base-objects.json", "../build/bootstrap/stage3/serve-base-objects.json"]
-  (final-m, final-o)
+  ba-res <- discover-base-artifact host-profile explicit-m explicit-o None
+  case ba-res of
+    Ok ba -> (Some (ba.ba-interfaces), Some (ba.ba-objects-config))
+    Err _ -> do
+      m-res <- discover-base-interfaces host-profile explicit-m
+      case m-res of
+        Ok (Some m) -> (Some m, explicit-o)
+        _ -> (explicit-m, explicit-o)
 
 emit-hotpatch-ir: CompileTuning -> CliOptions -> Result String TargetProfile -> (Option String, Option String) -> String -> String -> [IO] Int
 emit-hotpatch-ir tuning opts wanted default-inputs src ir-out =

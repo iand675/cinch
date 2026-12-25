@@ -1,0 +1,893 @@
+-- Demand-driven indexed CINCHPK1 / CINCHPK4 package reader (#294, #161).
+--
+-- Verifies the 88-byte container header, all 9 section bounds/alignments, the
+-- string-table descriptor bounds, the shared packed total-body table, and the
+-- M-row module directory up front in O(M) zero-Nat machine-word scans, then
+-- computes the exact transitive import closure from the client source's root
+-- candidates and materializes only the reachable strings and contracts.
+
+import algebra/semigroup ((<>))
+import cinch/document (Json)
+import cinch/interface (contract-document, fnv-ordered-json, u64-decimal)
+import cinch/package (
+  Definitions, FlatBodies, Package, PackageContract, PackageSnapshot, StringTable,
+  attach-package-bodies, decode-snapshot, div-module-stride, document-is-schema-twelve, load-word,
+  package-header, read-hashed-document, read-package-definitions, read-package-source,
+  retain-body-table, row-span, string-table, text-at, word-i64, word-u64
+)
+import cinch/packed-body (Region, hold-package-source)
+import cinch/soa/table (DenseBitSet, bitset-empty, bitset-set, bitset-test)
+import data/array-list (
+  ArrayList, arraylist-get, arraylist-length, arraylist-push, arraylist-replicate, arraylist-set,
+  arraylist-with-capacity
+)
+import data/bool as bool
+import data/bytes (bytes-data, get-u8-at, len-i64)
+import data/hash-map (HashMap, empty)
+import data/hash-map as hash-map
+import data/list (reverse)
+import data/list as list
+import data/machine (
+  bit-and-u64, bit-or-u64, eq-i64, eq-u32, eq-u64, eq-u8, ge-i64, ge-u64, ge-u8, gt-i64, gt-u32,
+  gt-u64, le-i64, le-u64, le-u8, lt-i64, lt-u64, ne-u32, ne-u64, u32-to-i64, u32-to-u64,
+  wrapping-add-i64, wrapping-add-u32, wrapping-add-u64, wrapping-i64-to-u64, wrapping-mul-i64,
+  wrapping-mul-u64, wrapping-shl-i64, wrapping-shl-u64, wrapping-shr-i64, wrapping-shr-u64,
+  wrapping-sub-i64, wrapping-sub-u32, wrapping-sub-u64, wrapping-u64-to-i64, wrapping-u64-to-u32
+)
+import data/option (None, Option, Some)
+import data/result (Err, Ok, Result)
+
+export PackageDirEntry (..), PackageDirectory (..)
+export open-package-directory, package-dir-has-module, package-dir-hash-of, package-dir-count
+export scan-source-root-candidates, decode-snapshot-for-source, read-snapshot-for-source
+
+foreign import ccall "cinch.runtime.packageText" slice-utf8: Bytes -> I64 -> I64 -> Result I64 String
+
+data PackageDirEntry = {
+  pde-name: String,
+  pde-digest: String,
+  pde-region: Region,
+}
+
+data PackageDirectory = {
+  pd-source: Bytes,
+  pd-table: StringTable,
+  pd-needed: U64,
+  pd-bodies: FlatBodies,
+  pd-abi: Region,
+  pd-entries: ArrayList PackageDirEntry,
+  pd-by-name: HashMap String U64,
+}
+
+package-dir-count: PackageDirectory -> U64
+package-dir-count pd = arraylist-length (pd.pd-entries)
+
+package-dir-has-module: String -> PackageDirectory -> Bool
+package-dir-has-module name pd = case hash-map/lookup name (pd.pd-by-name) of
+  Some _ -> True
+  None -> False
+
+package-dir-hash-of: String -> PackageDirectory -> Option String
+package-dir-hash-of name pd = case hash-map/lookup name (pd.pd-by-name) of
+  None -> None
+  Some idx -> case arraylist-get (pd.pd-entries) idx of
+    Some entry -> Some (entry.pde-digest)
+    None -> None
+
+-- ------------------------------------------ zero-Nat source root pre-scanner
+
+data ScanExpect
+  | ExpectNone: ScanExpect
+  | ExpectImport: ScanExpect
+  | ExpectModule: ScanExpect
+
+byte-at-u8: Bytes -> I64 -> U8
+byte-at-u8 src pos =
+  if 0 <= pos && pos < len-i64 src then get-u8-at src pos else 0
+
+is-ident-byte: U8 -> Bool
+is-ident-byte b =
+  (ge-u8 b 97 && le-u8 b 122)
+    || (ge-u8 b 65 && le-u8 b 90)
+    || (ge-u8 b 48 && le-u8 b 57)
+    || eq-u8 b 95
+    || eq-u8 b 45
+    || eq-u8 b 47
+    || eq-u8 b 46
+
+#[decreases(rem)]
+skip-line-end: U64 -> Bytes -> I64 -> I64 -> I64
+skip-line-end rem src pos total =
+  if gt-u64 rem 0 && ge-i64 pos 0 && lt-i64 pos total then
+    let b = byte-at-u8 src pos in
+    if eq-u8 b 10 then wrapping-add-i64 pos 1
+    else skip-line-end (wrapping-sub-u64 rem 1) src (wrapping-add-i64 pos 1) total
+  else pos
+
+#[decreases(rem)]
+skip-block-rem: U64 -> Bytes -> I64 -> I64 -> U32 -> I64
+skip-block-rem rem src pos total depth =
+  if gt-u64 rem 0 && gt-u32 depth 0 && ge-i64 pos 0 && lt-i64 pos total then
+    let
+      next-rem = wrapping-sub-u64 rem 1
+      b0 = byte-at-u8 src pos
+      pos1 = wrapping-add-i64 pos 1
+    in if eq-u8 b0 123 && ge-i64 pos1 0 && lt-i64 pos1 total && eq-u8 (byte-at-u8 src pos1) 45 then
+      skip-block-rem next-rem src (wrapping-add-i64 pos 2) total (wrapping-add-u32 depth 1)
+    else if eq-u8 b0 45 && ge-i64 pos1 0 && lt-i64 pos1 total && eq-u8 (byte-at-u8 src pos1) 125 then
+      skip-block-rem next-rem src (wrapping-add-i64 pos 2) total (wrapping-sub-u32 depth 1)
+    else skip-block-rem next-rem src pos1 total depth
+  else pos
+
+#[decreases(rem)]
+skip-quoted-rem: U64 -> Bytes -> I64 -> I64 -> U8 -> I64
+skip-quoted-rem rem src pos total quote =
+  if gt-u64 rem 0 && ge-i64 pos 0 && lt-i64 pos total then
+    let
+      next-rem = wrapping-sub-u64 rem 1
+      b = byte-at-u8 src pos
+      pos1 = wrapping-add-i64 pos 1
+    in if eq-u8 b quote then pos1
+    else if eq-u8 b 92 then skip-quoted-rem next-rem src (wrapping-add-i64 pos 2) total quote
+    else skip-quoted-rem next-rem src pos1 total quote
+  else pos
+
+#[decreases(rem)]
+scan-ident-end: U64 -> Bytes -> I64 -> I64 -> I64
+scan-ident-end rem src pos total =
+  if gt-u64 rem 0 && ge-i64 pos 0 && lt-i64 pos total then
+    if is-ident-byte (byte-at-u8 src pos) then
+      scan-ident-end (wrapping-sub-u64 rem 1) src (wrapping-add-i64 pos 1) total
+    else pos
+  else pos
+
+is-full-package-keyword: String -> Bool
+is-full-package-keyword tok =
+  tok == "stage"
+    || tok == "macro"
+    || tok == "syntax"
+    || tok == "compile_fail"
+    || tok == "check_mutations"
+    || tok == "mutate"
+
+has-source-section-marker: Bytes -> I64 -> I64 -> Bool
+has-source-section-marker src pos total =
+  if ge-i64 pos 0 && le-i64 (wrapping-add-i64 pos 11) total then
+    case slice-utf8 src pos 11 of
+      Ok s -> s == "-- source: "
+      Err _ -> False
+  else False
+
+#[decreases(rem)]
+scan-roots-loop:
+  U64 ->
+  (String -> Bool) ->
+  Bytes ->
+  I64 ->
+  I64 ->
+  ScanExpect ->
+  Option String ->
+  Bool ->
+  list/List String ->
+  (Bool, list/List String)
+scan-roots-loop rem is-embedded src pos total expect cur-mod needs-full roots =
+  if gt-u64 rem 0 && ge-i64 pos 0 && lt-i64 pos total then
+    let
+      next-rem = wrapping-sub-u64 rem 1
+      b0 = byte-at-u8 src pos
+      pos1 = wrapping-add-i64 pos 1
+    in if eq-u8 b0 34 || eq-u8 b0 39 then
+      scan-roots-loop next-rem is-embedded src (skip-quoted-rem next-rem src pos1 total b0) total expect cur-mod needs-full roots
+    else if eq-u8 b0 45 && ge-i64 pos1 0 && lt-i64 pos1 total && eq-u8 (byte-at-u8 src pos1) 45 then
+      let full1 = needs-full || has-source-section-marker src pos total in
+      scan-roots-loop next-rem is-embedded src (skip-line-end next-rem src (wrapping-add-i64 pos 2) total) total expect cur-mod full1 roots
+    else if eq-u8 b0 123 && ge-i64 pos1 0 && lt-i64 pos1 total && eq-u8 (byte-at-u8 src pos1) 45 then
+      scan-roots-loop next-rem is-embedded src (skip-block-rem next-rem src (wrapping-add-i64 pos 2) total 1) total expect cur-mod needs-full roots
+    else if is-ident-byte b0 then
+      let
+        end = scan-ident-end next-rem src pos1 total
+        width = wrapping-sub-i64 end pos
+      in case slice-utf8 src pos width of
+        Err _ -> scan-roots-loop next-rem is-embedded src end total ExpectNone cur-mod True roots
+        Ok tok ->
+          let full1 = needs-full || is-full-package-keyword tok in
+          case expect of
+            ExpectImport ->
+              if tok == "qualified" || tok == "replaceable" || tok == "specialized" || tok == "stage" then
+                scan-roots-loop next-rem is-embedded src end total ExpectImport cur-mod full1 roots
+              else
+                scan-roots-loop next-rem is-embedded src end total ExpectNone cur-mod full1 (tok : roots)
+            ExpectModule ->
+              let
+                full2 = full1 || is-embedded tok
+                roots1 = case cur-mod of
+                  Some parent | parent /= "" && parent /= "Main" ->
+                    let nested = parent <> "/" <> tok in
+                    nested : tok : roots
+                  _ -> tok : roots
+                next-mod = case cur-mod of
+                  None -> Some tok
+                  Some p -> Some p
+              in scan-roots-loop next-rem is-embedded src end total ExpectNone next-mod full2 roots1
+            ExpectNone ->
+              if tok == "import" then
+                scan-roots-loop next-rem is-embedded src end total ExpectImport cur-mod full1 roots
+              else if tok == "module" then
+                scan-roots-loop next-rem is-embedded src end total ExpectModule cur-mod full1 roots
+              else
+                scan-roots-loop next-rem is-embedded src end total ExpectNone cur-mod full1 roots
+    else if eq-u8 b0 32 || eq-u8 b0 9 || eq-u8 b0 13 || eq-u8 b0 10 then
+      scan-roots-loop next-rem is-embedded src pos1 total expect cur-mod needs-full roots
+    else
+      scan-roots-loop next-rem is-embedded src pos1 total ExpectNone cur-mod needs-full roots
+  else (needs-full, "prelude" : "Prelude" : roots)
+
+-- | Conservative zero-Nat pre-scan returning `(needs_full_package, candidate_root_modules)`.
+scan-source-root-candidates: (String -> Bool) -> Bytes -> (Bool, list/List String)
+scan-source-root-candidates is-embedded src =
+  let
+    total = len-i64 src
+    budget = wrapping-add-u64 (if ge-i64 total 0 then wrapping-i64-to-u64 total else 0) 4
+  in scan-roots-loop budget is-embedded src 0 total ExpectNone None False []
+
+-- ----------------------------------- header, string spans & directory index
+
+#[decreases(rem)]
+verify-string-spans-loop: U64 -> I64 -> I64 -> I64 -> U64 -> U64 -> Result String Unit
+verify-string-spans-loop rem address str-base raw-len idx count =
+  if gt-u64 rem 0 && lt-u64 idx count then
+    let
+      at = wrapping-add-i64 str-base (wrapping-shl-i64 (wrapping-u64-to-i64 idx) 3)
+      off = word-i64 address at
+      sz = word-i64 address (wrapping-add-i64 at 4)
+    in if ge-i64 off 0 && ge-i64 sz 0 && le-i64 (wrapping-add-i64 off sz) raw-len then
+      verify-string-spans-loop (wrapping-sub-u64 rem 1) address str-base raw-len (wrapping-add-u64 idx 1) count
+    else Err "package span outside its section"
+  else Ok ()
+
+string-by-id: Bytes -> I64 -> StringTable -> U64 -> U64 -> Result String String
+string-by-id source address (StringTable str-base count raw) limit-count id =
+  if ge-u64 id limit-count || ge-u64 id count then Err "text outside package string table"
+  else
+    let at = wrapping-add-i64 str-base (wrapping-shl-i64 (wrapping-u64-to-i64 id) 3) in
+    text-at source address raw at
+
+#[decreases(rem)]
+read-dir-entries-loop:
+  U64 ->
+  Bytes ->
+  I64 ->
+  Region ->
+  Region ->
+  I64 ->
+  U64 ->
+  U64 ->
+  DenseBitSet ->
+  ArrayList PackageDirEntry ->
+  HashMap String U64 ->
+  Result String (ArrayList PackageDirEntry, HashMap String U64)
+read-dir-entries-loop rem source address raw documents mod-base count idx seen-ranks entries by-name =
+  if ge-u64 idx count then Ok (entries, by-name)
+  else if eq-u64 rem 0 then Err "interface package directory limit exceeded"
+  else
+    let
+      next-rem = wrapping-sub-u64 rem 1
+      dir-off = wrapping-add-i64 mod-base (wrapping-add-i64 (wrapping-mul-i64 (wrapping-u64-to-i64 idx) 36) 32)
+      id = word-u64 address dir-off
+    in if ge-u64 id count || bitset-test seen-ranks id then Err "invalid package manifest index"
+    else
+      let row = wrapping-add-i64 mod-base (wrapping-mul-i64 (wrapping-u64-to-i64 id) 36) in
+      case text-at source address raw row of
+        Err msg -> Err msg
+        Ok name -> case hash-map/lookup name by-name of
+          Some _ -> Err ("duplicate interface module: " <> name)
+          None -> case text-at source address raw (wrapping-add-i64 row 8) of
+            Err msg -> Err msg
+            Ok digest -> case row-span address documents (wrapping-add-i64 row 24) of
+              Err msg -> Err msg
+              Ok region ->
+                let
+                  entry = PackageDirEntry name digest region
+                  entries1 = arraylist-push entries entry
+                  by-name1 = hash-map/insert name idx by-name
+                  ranks1 = bitset-set seen-ranks id
+                in read-dir-entries-loop next-rem source address raw documents mod-base count (wrapping-add-u64 idx 1) ranks1 entries1 by-name1
+
+open-package-directory-inner: Bytes -> Result String PackageDirectory
+open-package-directory-inner source =
+  let
+    address = bytes-data source
+    size = len-i64 source
+  in case package-header address size of
+    Err msg -> Err msg
+    Ok (Package strings (Region mod-base mod-size) bodies documents abi) ->
+      case string-table address strings of
+        Err msg -> Err msg
+        Ok (StringTable str-base str-count raw) ->
+          if gt-i64 (abi.length) 0 && lt-i64 (abi.length) 4 then Err "truncated structured ABI header"
+          else
+            let needed = if eq-i64 (abi.length) 0 then str-count else word-u64 address (abi.start) in
+            if gt-u64 needed str-count then Err "invalid structured ABI string boundary"
+            else
+              let str-budget = wrapping-add-u64 str-count 2 in
+              case verify-string-spans-loop str-budget address str-base (raw.length) 0 str-count of
+                Err msg -> Err msg
+                Ok () ->
+                  let
+                    mod-count = div-module-stride mod-size
+                    mod-budget = wrapping-add-u64 mod-count 2
+                    table = StringTable str-base str-count raw
+                  in case read-dir-entries-loop mod-budget source address raw documents mod-base mod-count 0 bitset-empty (arraylist-with-capacity mod-count) empty of
+                    Err msg -> Err msg
+                    Ok (entries, by-name) ->
+                      Ok (PackageDirectory source table needed bodies abi entries by-name)
+
+open-package-directory: Bytes -> Result String PackageDirectory
+open-package-directory source = hold-package-source source (open-package-directory-inner source)
+
+-- --------------------------------- binary value skipper & imports extractor
+
+#[decreases(rem)]
+skip-binary-value: U64 -> I64 -> I64 -> I64 -> U32 -> I64
+skip-binary-value rem address at limit depth =
+  if gt-u64 rem 0 && gt-u32 depth 0 && le-i64 (wrapping-add-i64 at 4) limit then
+    let
+      next-rem = wrapping-sub-u64 rem 1
+      tag = load-word address at
+      cursor = wrapping-add-i64 at 4
+    in if eq-u32 tag 0 || eq-u32 tag 1 || eq-u32 tag 2 then cursor
+    else if eq-u32 tag 3 || eq-u32 tag 8 then
+      let next = wrapping-add-i64 cursor 8 in
+      if le-i64 next limit then next else -1
+    else if eq-u32 tag 4 || eq-u32 tag 9 then
+      let next = wrapping-add-i64 cursor 4 in
+      if le-i64 next limit then next else -1
+    else if eq-u32 tag 5 then
+      let next = wrapping-add-i64 cursor 4 in
+      if gt-i64 next limit then -1
+      else skip-binary-array next-rem address (load-word address cursor) next limit (wrapping-sub-u32 depth 1)
+    else if eq-u32 tag 6 then
+      let next = wrapping-add-i64 cursor 4 in
+      if gt-i64 next limit then -1
+      else skip-binary-object next-rem address (load-word address cursor) next limit (wrapping-sub-u32 depth 1)
+    else -1
+  else -1
+
+#[decreases(rem)]
+skip-binary-array: U64 -> I64 -> U32 -> I64 -> I64 -> U32 -> I64
+skip-binary-array rem address left at limit depth =
+  if eq-u32 left 0 then at
+  else if gt-u64 rem 0 then
+    let
+      next-rem = wrapping-sub-u64 rem 1
+      after = skip-binary-value next-rem address at limit depth
+    in if lt-i64 after 0 then -1
+       else skip-binary-array next-rem address (wrapping-sub-u32 left 1) after limit depth
+  else -1
+
+#[decreases(rem)]
+skip-binary-object: U64 -> I64 -> U32 -> I64 -> I64 -> U32 -> I64
+skip-binary-object rem address left at limit depth =
+  if eq-u32 left 0 then at
+  else if gt-u64 rem 0 then
+    let
+      next-rem = wrapping-sub-u64 rem 1
+      val-at = wrapping-add-i64 at 4
+    in if gt-i64 val-at limit then -1
+       else
+         let after = skip-binary-value next-rem address val-at limit depth in
+         if lt-i64 after 0 then -1
+         else skip-binary-object next-rem address (wrapping-sub-u32 left 1) after limit depth
+  else -1
+
+#[decreases(rem)]
+scan-import-fields:
+  U64 ->
+  Bytes ->
+  I64 ->
+  StringTable ->
+  U64 ->
+  U32 ->
+  I64 ->
+  I64 ->
+  Option String ->
+  Option (I64, Option String)
+scan-import-fields rem source address table needed left at limit found =
+  if eq-u32 left 0 then Some (at, found)
+  else if gt-u64 rem 0 && le-i64 (wrapping-add-i64 at 4) limit then
+    let
+      next-rem = wrapping-sub-u64 rem 1
+      key-id = word-u64 address at
+      val-at = wrapping-add-i64 at 4
+    in case string-by-id source address table needed key-id of
+      Err _ -> None
+      Ok key ->
+        if key == "module" && le-i64 (wrapping-add-i64 val-at 8) limit && eq-u32 (load-word address val-at) 4 then
+          let str-id = word-u64 address (wrapping-add-i64 val-at 4) in
+          case string-by-id source address table needed str-id of
+            Err _ -> None
+            Ok mod-name ->
+              scan-import-fields next-rem source address table needed (wrapping-sub-u32 left 1) (wrapping-add-i64 val-at 8) limit (Some mod-name)
+        else
+          let after = skip-binary-value next-rem address val-at limit 250 in
+          if lt-i64 after 0 then None
+          else scan-import-fields next-rem source address table needed (wrapping-sub-u32 left 1) after limit found
+  else None
+
+#[decreases(rem)]
+scan-imports-array:
+  U64 ->
+  Bytes ->
+  I64 ->
+  StringTable ->
+  U64 ->
+  U32 ->
+  I64 ->
+  I64 ->
+  list/List String ->
+  Option (list/List String)
+scan-imports-array rem source address table needed left at limit acc =
+  if eq-u32 left 0 then Some acc
+  else if gt-u64 rem 0 && le-i64 (wrapping-add-i64 at 8) limit then
+    let
+      next-rem = wrapping-sub-u64 rem 1
+      tag = load-word address at
+      fcount = load-word address (wrapping-add-i64 at 4)
+    in if ne-u32 tag 6 then None
+    else case scan-import-fields next-rem source address table needed fcount (wrapping-add-i64 at 8) limit None of
+      None -> None
+      Some (after, Some dep) ->
+        scan-imports-array next-rem source address table needed (wrapping-sub-u32 left 1) after limit (dep : acc)
+      Some (_, None) -> None
+  else None
+
+#[decreases(rem)]
+scan-top-fields-for-imports:
+  U64 ->
+  Bytes ->
+  I64 ->
+  StringTable ->
+  U64 ->
+  U32 ->
+  I64 ->
+  I64 ->
+  Option (list/List String)
+scan-top-fields-for-imports rem source address table needed left at limit =
+  if eq-u32 left 0 then Some []
+  else if gt-u64 rem 0 && le-i64 (wrapping-add-i64 at 4) limit then
+    let
+      next-rem = wrapping-sub-u64 rem 1
+      key-id = word-u64 address at
+      val-at = wrapping-add-i64 at 4
+    in case string-by-id source address table needed key-id of
+      Err _ -> None
+      Ok key ->
+        if key == "imports" then
+          if le-i64 (wrapping-add-i64 val-at 8) limit && eq-u32 (load-word address val-at) 5 then
+            let acount = load-word address (wrapping-add-i64 val-at 4) in
+            scan-imports-array next-rem source address table needed acount (wrapping-add-i64 val-at 8) limit []
+          else None
+        else
+          let after = skip-binary-value next-rem address val-at limit 255 in
+          if lt-i64 after 0 then None
+          else scan-top-fields-for-imports next-rem source address table needed (wrapping-sub-u32 left 1) after limit
+  else None
+
+scan-contract-imports: Bytes -> I64 -> StringTable -> U64 -> Region -> Option (list/List String)
+scan-contract-imports source address table needed (Region start size) =
+  let
+    limit = wrapping-add-i64 start size
+    safe-sz = if ge-i64 size 0 then wrapping-i64-to-u64 size else 0
+    budget = wrapping-add-u64 (wrapping-shr-i64-u64 size) 1024
+  in if le-i64 (wrapping-add-i64 start 8) limit && eq-u32 (load-word address start) 6 then
+    let
+      fcount = load-word address (wrapping-add-i64 start 4)
+      step-budget = wrapping-add-u64 safe-sz budget
+    in scan-top-fields-for-imports step-budget source address table needed fcount (wrapping-add-i64 start 8) limit
+  else None
+
+wrapping-shr-i64-u64: I64 -> U64
+wrapping-shr-i64-u64 sz =
+  if ge-i64 sz 0 then wrapping-i64-to-u64 (wrapping-shr-i64 sz 1) else 0
+
+#[decreases(rem)]
+reachable-closure-loop:
+  U64 ->
+  Bytes ->
+  I64 ->
+  PackageDirectory ->
+  list/List String ->
+  DenseBitSet ->
+  Option DenseBitSet
+reachable-closure-loop rem source address pd pending seen =
+  case pending of
+    [] -> Some seen
+    name : rest ->
+      if eq-u64 rem 0 then None
+      else
+        let next-rem = wrapping-sub-u64 rem 1 in
+        case hash-map/lookup name (pd.pd-by-name) of
+          None -> reachable-closure-loop next-rem source address pd rest seen
+          Some idx ->
+            if bitset-test seen idx then
+              reachable-closure-loop next-rem source address pd rest seen
+            else case arraylist-get (pd.pd-entries) idx of
+              None -> None
+              Some entry ->
+                let seen1 = bitset-set seen idx in
+                case scan-contract-imports source address (pd.pd-table) (pd.pd-needed) (entry.pde-region) of
+                  None -> None
+                  Some deps -> reachable-closure-loop next-rem source address pd (deps <> rest) seen1
+
+-- -------------------------- zero-allocation in-place word bitset collector
+--
+-- Avoid `Option (I64, DenseBitSet)` in the binary walker: a separate wrapper
+-- allocates on every binary value and holds an extra reference across tuple
+-- unpacking, triggering COW copies of the word buffer. `MarkResult` keeps the
+-- `ArrayList U64` uniquely owned (`rc == 1`) and short-circuits already-set
+-- bits with zero writes.
+
+data MarkResult
+  | MarkFail: MarkResult
+  | MarkDone: I64 -> ArrayList U64 -> MarkResult
+
+mark-word-bit: ArrayList U64 -> U64 -> U64 -> ArrayList U64
+mark-word-bit words limit-count id =
+  if ge-u64 id limit-count then words
+  else
+    let
+      wi = wrapping-shr-u64 id 6
+      mask = wrapping-shl-u64 1 (wrapping-u64-to-u32 (bit-and-u64 id 63))
+    in case arraylist-get words wi of
+      None -> words
+      Some old ->
+        if ne-u64 (bit-and-u64 old mask) 0 then words
+        else case arraylist-set words wi (bit-or-u64 old mask) of
+          Some ws -> ws
+          None -> words
+
+test-word-bit: ArrayList U64 -> U64 -> Bool
+test-word-bit words id =
+  let
+    wi = wrapping-shr-u64 id 6
+    mask = wrapping-shl-u64 1 (wrapping-u64-to-u32 (bit-and-u64 id 63))
+  in case arraylist-get words wi of
+    None -> False
+    Some w -> ne-u64 (bit-and-u64 w mask) 0
+
+#[decreases(rem)]
+mark-value-strings: U64 -> I64 -> U64 -> I64 -> I64 -> U32 -> ArrayList U64 -> MarkResult
+mark-value-strings rem address limit-count at limit depth used =
+  if gt-u64 rem 0 && gt-u32 depth 0 && le-i64 (wrapping-add-i64 at 4) limit then
+    let
+      next-rem = wrapping-sub-u64 rem 1
+      tag = load-word address at
+      cursor = wrapping-add-i64 at 4
+    in if eq-u32 tag 0 || eq-u32 tag 1 || eq-u32 tag 2 then MarkDone cursor used
+    else if eq-u32 tag 3 || eq-u32 tag 8 then
+      let next = wrapping-add-i64 cursor 8 in
+      if le-i64 next limit then MarkDone next used else MarkFail
+    else if eq-u32 tag 4 then
+      let next = wrapping-add-i64 cursor 4 in
+      if le-i64 next limit then
+        MarkDone next (mark-word-bit used limit-count (word-u64 address cursor))
+      else MarkFail
+    else if eq-u32 tag 9 then
+      let next = wrapping-add-i64 cursor 4 in
+      if le-i64 next limit then MarkDone next used else MarkFail
+    else if eq-u32 tag 5 then
+      let next = wrapping-add-i64 cursor 4 in
+      if gt-i64 next limit then MarkFail
+      else mark-array-strings next-rem address limit-count (load-word address cursor) next limit (wrapping-sub-u32 depth 1) used
+    else if eq-u32 tag 6 then
+      let next = wrapping-add-i64 cursor 4 in
+      if gt-i64 next limit then MarkFail
+      else mark-object-strings next-rem address limit-count (load-word address cursor) next limit (wrapping-sub-u32 depth 1) used
+    else MarkFail
+  else MarkFail
+
+#[decreases(rem)]
+mark-array-strings: U64 -> I64 -> U64 -> U32 -> I64 -> I64 -> U32 -> ArrayList U64 -> MarkResult
+mark-array-strings rem address limit-count left at limit depth used =
+  if eq-u32 left 0 then MarkDone at used
+  else if gt-u64 rem 0 then
+    let next-rem = wrapping-sub-u64 rem 1 in
+    case mark-value-strings next-rem address limit-count at limit depth used of
+      MarkFail -> MarkFail
+      MarkDone after used1 ->
+        mark-array-strings next-rem address limit-count (wrapping-sub-u32 left 1) after limit depth used1
+  else MarkFail
+
+#[decreases(rem)]
+mark-object-strings: U64 -> I64 -> U64 -> U32 -> I64 -> I64 -> U32 -> ArrayList U64 -> MarkResult
+mark-object-strings rem address limit-count left at limit depth used =
+  if eq-u32 left 0 then MarkDone at used
+  else if gt-u64 rem 0 then
+    let
+      next-rem = wrapping-sub-u64 rem 1
+      val-at = wrapping-add-i64 at 4
+    in if gt-i64 val-at limit then MarkFail
+    else
+      let used1 = mark-word-bit used limit-count (word-u64 address at) in
+      case mark-value-strings next-rem address limit-count val-at limit depth used1 of
+        MarkFail -> MarkFail
+        MarkDone after used2 ->
+          mark-object-strings next-rem address limit-count (wrapping-sub-u32 left 1) after limit depth used2
+  else MarkFail
+
+mark-region-strings: I64 -> U64 -> Region -> ArrayList U64 -> Option (ArrayList U64)
+mark-region-strings address limit-count (Region start size) used =
+  if le-i64 size 0 then Some used
+  else
+    let
+      limit = wrapping-add-i64 start size
+      safe-sz = wrapping-i64-to-u64 size
+      budget = wrapping-add-u64 (wrapping-mul-u64 safe-sz 2) 1024
+    in case mark-value-strings budget address limit-count start limit 256 used of
+      MarkDone _ used1 -> Some used1
+      MarkFail -> None
+
+#[decreases(rem)]
+mark-param-words-loop: U64 -> I64 -> U64 -> I64 -> U64 -> U64 -> ArrayList U64 -> ArrayList U64
+mark-param-words-loop rem address limit-count start idx count used =
+  if gt-u64 rem 0 && lt-u64 idx count then
+    let
+      at = wrapping-add-i64 start (wrapping-shl-i64 (wrapping-u64-to-i64 idx) 2)
+      used1 = mark-word-bit used limit-count (word-u64 address at)
+    in mark-param-words-loop (wrapping-sub-u64 rem 1) address limit-count start (wrapping-add-u64 idx 1) count used1
+  else used
+
+#[decreases(rem)]
+mark-flat-sigs-loop: U64 -> I64 -> U64 -> Region -> Region -> U64 -> U64 -> ArrayList U64 -> ArrayList U64
+mark-flat-sigs-loop rem address limit-count bodies operands idx total used =
+  if gt-u64 rem 0 && lt-u64 idx total then
+    let
+      at = wrapping-add-i64 (bodies.start) (wrapping-shl-i64 (wrapping-u64-to-i64 idx) 5)
+      id-str = word-u64 address at
+      res-str = word-u64 address (wrapping-add-i64 at 4)
+      p-first = u32-to-i64 (load-word address (wrapping-add-i64 at 8))
+      p-count = u32-to-i64 (load-word address (wrapping-add-i64 at 12))
+      p-off = wrapping-shl-i64 p-first 2
+      p-bytes = wrapping-shl-i64 p-count 2
+      used1 = mark-word-bit (mark-word-bit used limit-count id-str) limit-count res-str
+      used2 =
+        if ge-i64 p-off 0 && ge-i64 p-bytes 0 && le-i64 (wrapping-add-i64 p-off p-bytes) (operands.length) then
+          let pcnt = wrapping-i64-to-u64 p-count in
+          mark-param-words-loop (wrapping-add-u64 pcnt 2) address limit-count (wrapping-add-i64 (operands.start) p-off) 0 pcnt used1
+        else used1
+    in mark-flat-sigs-loop (wrapping-sub-u64 rem 1) address limit-count bodies operands (wrapping-add-u64 idx 1) total used2
+  else used
+
+#[decreases(rem)]
+mark-flat-nodes-loop: U64 -> I64 -> U64 -> Region -> U64 -> U64 -> ArrayList U64 -> ArrayList U64
+mark-flat-nodes-loop rem address limit-count nodes idx total used =
+  if gt-u64 rem 0 && lt-u64 idx total then
+    let
+      at = wrapping-add-i64 (nodes.start) (wrapping-shl-i64 (wrapping-u64-to-i64 idx) 4)
+      tag = load-word address at
+      a = u32-to-u64 (load-word address (wrapping-add-i64 at 4))
+      b = u32-to-u64 (load-word address (wrapping-add-i64 at 8))
+      used1 =
+        if eq-u32 tag 1 then mark-word-bit (mark-word-bit used limit-count a) limit-count b
+        else if eq-u32 tag 3 then mark-word-bit used limit-count a
+        else used
+    in mark-flat-nodes-loop (wrapping-sub-u64 rem 1) address limit-count nodes (wrapping-add-u64 idx 1) total used1
+  else used
+
+mark-flat-bodies-strings: I64 -> U64 -> FlatBodies -> ArrayList U64 -> ArrayList U64
+mark-flat-bodies-strings address limit-count flat used = case flat of
+  FlatBodies bodies _ nodes operands ->
+    let
+      sig-total = wrapping-i64-to-u64 (wrapping-shr-i64 (bodies.length) 5)
+      node-total = wrapping-i64-to-u64 (wrapping-shr-i64 (nodes.length) 4)
+      used1 = mark-flat-sigs-loop (wrapping-add-u64 sig-total 2) address limit-count bodies operands 0 sig-total used
+    in mark-flat-nodes-loop (wrapping-add-u64 node-total 2) address limit-count nodes 0 node-total used1
+
+#[decreases(rem)]
+mark-reachable-modules-loop:
+  U64 ->
+  I64 ->
+  U64 ->
+  ArrayList PackageDirEntry ->
+  DenseBitSet ->
+  U64 ->
+  U64 ->
+  ArrayList U64 ->
+  Option (ArrayList U64)
+mark-reachable-modules-loop rem address limit-count entries reachable idx count used =
+  if gt-u64 rem 0 && lt-u64 idx count then
+    let
+      next-opt =
+        if bitset-test reachable idx then
+          case arraylist-get entries idx of
+            Some entry -> mark-region-strings address limit-count (entry.pde-region) used
+            None -> None
+        else Some used
+    in case next-opt of
+      None -> None
+      Some used1 ->
+        mark-reachable-modules-loop (wrapping-sub-u64 rem 1) address limit-count entries reachable (wrapping-add-u64 idx 1) count used1
+  else Some used
+
+#[decreases(rem)]
+build-selective-strings-loop:
+  U64 ->
+  Bytes ->
+  I64 ->
+  Region ->
+  I64 ->
+  ArrayList U64 ->
+  U64 ->
+  U64 ->
+  ArrayList String ->
+  Result String (ArrayList String)
+build-selective-strings-loop rem source address raw str-base used idx count acc =
+  if ge-u64 idx count then Ok acc
+  else if eq-u64 rem 0 then Err "package string materialization limit exceeded"
+  else
+    let next-rem = wrapping-sub-u64 rem 1 in
+    if test-word-bit used idx then
+      let at = wrapping-add-i64 str-base (wrapping-shl-i64 (wrapping-u64-to-i64 idx) 3) in
+      case text-at source address raw at of
+        Err msg -> Err msg
+        Ok s -> build-selective-strings-loop next-rem source address raw str-base used (wrapping-add-u64 idx 1) count (arraylist-push acc s)
+    else
+      build-selective-strings-loop next-rem source address raw str-base used (wrapping-add-u64 idx 1) count (arraylist-push acc "")
+
+-- ----------------------------------- demand-driven contract row materializer
+
+#[decreases(rem)]
+scan-fields-for-schema12: U64 -> I64 -> ArrayList String -> U32 -> I64 -> I64 -> Bool
+scan-fields-for-schema12 rem address texts left at limit =
+  if eq-u32 left 0 then False
+  else if gt-u64 rem 0 && le-i64 (wrapping-add-i64 at 4) limit then
+    let
+      next-rem = wrapping-sub-u64 rem 1
+      key-id = word-u64 address at
+      val-at = wrapping-add-i64 at 4
+    in case arraylist-get texts key-id of
+      None -> False
+      Some key ->
+        if key == "schema" then
+          le-i64 (wrapping-add-i64 val-at 12) limit
+            && eq-u32 (load-word address val-at) 3
+            && eq-u32 (load-word address (wrapping-add-i64 val-at 4)) 12
+            && eq-u32 (load-word address (wrapping-add-i64 val-at 8)) 0
+        else
+          let after = skip-binary-value next-rem address val-at limit 255 in
+          if lt-i64 after 0 then False
+          else scan-fields-for-schema12 next-rem address texts (wrapping-sub-u32 left 1) after limit
+  else False
+
+region-is-schema-twelve: I64 -> ArrayList String -> Region -> Bool
+region-is-schema-twelve address texts (Region start size) =
+  let
+    limit = wrapping-add-i64 start size
+    safe-sz = if ge-i64 size 0 then wrapping-i64-to-u64 size else 0
+    budget = wrapping-add-u64 safe-sz 1024
+  in if le-i64 (wrapping-add-i64 start 8) limit && eq-u32 (load-word address start) 6 then
+    scan-fields-for-schema12 budget address texts (load-word address (wrapping-add-i64 start 4)) (wrapping-add-i64 start 8) limit
+  else False
+
+#[decreases(rem)]
+read-selected-rows-loop:
+  U64 ->
+  Bool ->
+  I64 ->
+  StringTable ->
+  ArrayList String ->
+  ArrayList PackageDirEntry ->
+  DenseBitSet ->
+  Definitions ->
+  U64 ->
+  U64 ->
+  list/List PackageContract ->
+  [IO] Result String (list/List PackageContract, Definitions)
+read-selected-rows-loop rem ir-only address table texts entries reachable defs idx count acc =
+  if ge-u64 idx count then Ok (reverse acc, defs)
+  else if eq-u64 rem 0 then Err "interface package row limit exceeded"
+  else
+    let next-rem = wrapping-sub-u64 rem 1 in
+    if bool/not (bitset-test reachable idx) then
+      read-selected-rows-loop next-rem ir-only address table texts entries reachable defs (wrapping-add-u64 idx 1) count acc
+    else case arraylist-get entries idx of
+      None -> Err "invalid package manifest index"
+      Some entry ->
+        let
+          is-s12 = region-is-schema-twelve address texts (entry.pde-region)
+          digest-table = if is-s12 then None else Some table
+        in case read-hashed-document ir-only address texts defs (entry.pde-region) digest-table of
+          Err msg -> Err msg
+          Ok (doc, computed, defs1) ->
+            let
+              resolved-hash =
+                if is-s12 || document-is-schema-twelve doc then fnv-ordered-json (contract-document doc)
+                else u64-decimal computed
+              row = PackageContract (entry.pde-name) (entry.pde-digest) doc resolved-hash None
+            in read-selected-rows-loop next-rem ir-only address table texts entries reachable defs1 (wrapping-add-u64 idx 1) count (row : acc)
+
+decode-selective-inner:
+  Bool ->
+  Bool ->
+  PackageDirectory ->
+  DenseBitSet ->
+  [IO] Result String (list/List PackageContract, PackageDirectory, PackageSnapshot)
+decode-selective-inner ir-only include-abi pd reachable =
+  let
+    source = pd.pd-source
+    address = bytes-data source
+    needed = pd.pd-needed
+    table = pd.pd-table
+    entries = pd.pd-entries
+    mod-count = arraylist-length entries
+    abi = pd.pd-abi
+    word-count = wrapping-add-u64 (wrapping-shr-u64 needed 6) 1
+    used0 = arraylist-replicate word-count 0
+    used1 = mark-flat-bodies-strings address needed (pd.pd-bodies) used0
+    used3-opt =
+      case mark-reachable-modules-loop (wrapping-add-u64 mod-count 2) address needed entries reachable 0 mod-count used1 of
+        None -> None
+        Some used2 ->
+          if include-abi && gt-i64 (abi.length) 4 then
+            mark-region-strings address needed (Region (wrapping-add-i64 (abi.start) 4) (wrapping-sub-i64 (abi.length) 4)) used2
+          else Some used2
+  in case (table, used3-opt) of
+    (_, None) ->
+      case decode-snapshot ir-only source of
+        Err msg -> Err msg
+        Ok (rows, snap) -> Ok (rows, pd, snap)
+    (StringTable str-base _ raw, Some used3) ->
+      case build-selective-strings-loop (wrapping-add-u64 needed 2) source address raw str-base used3 0 needed (arraylist-with-capacity needed) of
+        Err msg -> Err msg
+        Ok texts ->
+          case read-package-definitions source texts (pd.pd-bodies) of
+            Err msg -> Err msg
+            Ok defs ->
+              case read-selected-rows-loop (wrapping-add-u64 mod-count 2) ir-only address table texts entries reachable defs 0 mod-count [] of
+                Err msg -> Err msg
+                Ok (rows, decoded) ->
+                  let bodies = retain-body-table decoded in
+                  Ok (list/map (attach-package-bodies bodies) rows, pd, PackageSnapshot source table texts abi decoded)
+
+decode-snapshot-for-source:
+  Bool ->
+  Bool ->
+  (String -> Bool) ->
+  Bytes ->
+  Bytes ->
+  [IO] Result String (list/List PackageContract, Option PackageDirectory, PackageSnapshot)
+decode-snapshot-for-source ir-only include-abi is-embedded src-bytes pkg-bytes =
+  case open-package-directory pkg-bytes of
+    Err msg -> Err msg
+    Ok pd ->
+      let (needs-full, roots) = scan-source-root-candidates is-embedded src-bytes in
+      if needs-full then
+        case decode-snapshot ir-only pkg-bytes of
+          Err msg -> Err msg
+          Ok (rows, snap) -> Ok (rows, None, snap)
+      else
+        let
+          mod-count = package-dir-count pd
+          closure-budget = wrapping-add-u64 (wrapping-mul-u64 (wrapping-add-u64 mod-count 4) 16) 256
+          address = bytes-data pkg-bytes
+        in case hold-package-source pkg-bytes (reachable-closure-loop closure-budget pkg-bytes address pd roots bitset-empty) of
+          None ->
+            case decode-snapshot ir-only pkg-bytes of
+              Err msg -> Err msg
+              Ok (rows, snap) -> Ok (rows, None, snap)
+          Some reachable ->
+            case hold-package-source pkg-bytes (decode-selective-inner ir-only include-abi pd reachable) of
+              Err msg -> Err msg
+              Ok (rows, pd1, snap) -> Ok (rows, Some pd1, snap)
+
+read-snapshot-for-source:
+  Bool ->
+  Bool ->
+  (String -> Bool) ->
+  Bytes ->
+  String ->
+  [IO] Result String (list/List PackageContract, Option PackageDirectory, PackageSnapshot)
+read-snapshot-for-source ir-only include-abi is-embedded src-bytes pkg-path =
+  case read-package-source pkg-path of
+    Err msg -> Err msg
+    Ok pkg-bytes -> decode-snapshot-for-source ir-only include-abi is-embedded src-bytes pkg-bytes

@@ -16,7 +16,8 @@ import cinch/elaboration/verify (elaboration-method-scope)
 import cinch/epoch (compiler-epoch)
 import cinch/export (export-object-interfaces, interface-hash)
 import cinch/inputs (
-  InterfaceInputs, interface-package-file, read-interface-inputs, read-validated-interfaces
+  InterfaceInputs, embedded-library-home, interface-package-file, read-interface-inputs,
+  read-validated-interfaces
 )
 import cinch/instantiate (emit-with-on-demand-instantiation, library-roots-requested)
 import cinch/interface (fnv-source-hash, sha256-hex)
@@ -29,7 +30,8 @@ import cinch/mutate (
 import cinch/mutate (prepare-mutation-baseline)
 import cinch/object (RuntimeObject, object-has-unit-symbol, read-object-unit-roots)
 import cinch/object/admission (
-  PackedClient, admit-packed-client, packed-client-key, read-packed-client
+  PackedClient, admit-packed-client, admit-packed-client-for-source, packed-client-key,
+  read-packed-client
 )
 import cinch/object/admission (
   RuntimeObjectConfig, read-runtime-object-config, runtime-object-input-files
@@ -202,11 +204,13 @@ link-source-with-object-tuned tuning inlining debug reclaim profile manifest con
               receipt-name = normalize-path (to-string receipt)
               additional = map normalize-path (runtime-object-input-files settings)
           in if object-path-member receipt-name (paths <> additional) || object-input-overlaps (map normalize-path [to-string ir, to-string (refusal-path ir), executable, object-copy]) additional then pipeline-bad-args
-          else case read-packed-client settings of
-            Err message -> write-failure ir message pipeline-interface-failed
-            Ok packed -> case prepare-packed-build-tuned tuning packed profile use-inline debug reclaim source ir receipt of
-              0 -> finish-native-build-tuned tuning ir executable object-copy runtime (profile.triple) (packed.client-code) clang run
-              code -> code
+          else case fs/metadata (from-string source) of
+            Err _ -> write-failure ir "bootstrap.object: cannot read source" pipeline-read-failed
+            Ok _ -> case read-packed-client settings of
+              Err message -> write-failure ir message pipeline-interface-failed
+              Ok packed -> case prepare-packed-build-tuned tuning packed profile use-inline debug reclaim source ir receipt of
+                0 -> finish-native-build-tuned tuning ir executable object-copy runtime (profile.triple) (packed.client-code) clang run
+                code -> code
         other -> link-uncached-client-tuned tuning use-inline debug reclaim profile references configuration source paths ir executable object-copy runtime clang run)
       other -> link-uncached-client-tuned tuning use-inline debug reclaim profile references configuration source paths ir executable object-copy runtime clang run
 
@@ -215,6 +219,15 @@ link-uncached-client inlining debug reclaim profile references configuration sou
   link-uncached-client-tuned default-tuning inlining debug reclaim profile references configuration source paths ir executable object-copy runtime clang run
 link-uncached-client-tuned: CompileTuning -> Bool -> Bool -> Bool -> TargetProfile -> Result String InterfaceInputs -> Result String RuntimeObjectConfig -> String -> list/List String -> Path -> String -> String -> String -> String -> Option (list/List String) -> [IO] Int
 link-uncached-client-tuned tuning inlining debug reclaim profile references configuration source paths ir executable object-copy runtime clang run =
+  case (references, configuration) of
+    (Ok _, Ok cfg) | not (object-path-member (to-string (normalize (from-string (cfg.object-file)))) paths) ->
+      case fs/metadata (from-string source) of
+        Err _ -> write-failure ir "bootstrap.object: cannot read source" pipeline-read-failed
+        Ok _ -> link-uncached-client-after-source tuning inlining debug reclaim profile references configuration source paths ir executable object-copy runtime clang run
+    _ -> link-uncached-client-after-source tuning inlining debug reclaim profile references configuration source paths ir executable object-copy runtime clang run
+
+link-uncached-client-after-source: CompileTuning -> Bool -> Bool -> Bool -> TargetProfile -> Result String InterfaceInputs -> Result String RuntimeObjectConfig -> String -> list/List String -> Path -> String -> String -> String -> String -> Option (list/List String) -> [IO] Int
+link-uncached-client-after-source tuning inlining debug reclaim profile references configuration source paths ir executable object-copy runtime clang run =
   case load-object-client reclaim references configuration of
     Err message -> write-failure ir message pipeline-interface-failed
     Ok (checked, provider, metadata, object-path, object-bytes) ->
@@ -252,9 +265,9 @@ prepare-packed-build-tuned tuning packed profile inlining debug reclaim source i
             (case refresh-resident-file (refusal-path ir) (to-bytes "") (to-bytes "") of
               Err error -> pipeline-write-failed
               Ok cleared -> pipeline-ok)
-          else case admit-packed-client packed reclaim of
+          else case admit-packed-client-for-source embedded-library-home src packed reclaim of
             Err message -> write-failure ir message pipeline-interface-failed
-            Ok (admitted, provider, metadata) -> if not (provider-matches-profile metadata profile)
+            Ok (admitted, _, provider, metadata) -> if not (provider-matches-profile metadata profile)
               then write-failure ir "bootstrap.object: runtime object target mismatch" pipeline-interface-failed
               else do
                 let cfg-epoch = query-cache-config-epoch tuning profile inlining debug reclaim package-hash object-hash

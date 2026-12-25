@@ -1,0 +1,13 @@
+import demo/factory (apply-twice, make-adder)
+
+inc: Int -> Int
+inc n = n + 1
+
+main: Int
+main =
+  let
+    add5 = make-adder 5
+    a = add5 10
+    b = apply-twice (make-adder 3) 4
+    c = apply-twice inc 7
+  in if a == 15 && b == 10 && c == 9 then 0 else 1

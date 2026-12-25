@@ -1,0 +1,11 @@
+-- expect: check
+export apply-twice, ignore-callback, make-adder
+
+make-adder: Int -> (Int -> Int)
+make-adder k = \x -> x + k
+
+apply-twice: (Int -> Int) -> Int -> Int
+apply-twice f x = f (f x)
+
+ignore-callback: (Int -> Int) -> Int -> Int
+ignore-callback _ x = x + 1

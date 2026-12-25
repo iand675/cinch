@@ -1,0 +1,5 @@
+-- expect: check
+export double-it
+
+double-it: Int -> Int
+double-it x = x + x

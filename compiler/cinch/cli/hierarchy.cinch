@@ -66,13 +66,15 @@ cli-root-help =
 
 native-help: String -> String
 native-help command =
-  "Usage:\n  cinch --interfaces BASE.cpk --objects CONFIG " <> command
+  "Usage:\n"
+  <> "  cinch " <> command <> " <file.cinch>"
+  <> (if command == "run" then " [-- ARGS...]" else " [-o <out>] [--shared] [--native-object <path>]")
+  <> "\n  cinch --interfaces BASE.cpk --objects CONFIG " <> command
   <> " [--clang PATH] RUNTIME PREFIX SOURCE"
   <> (if command == "run" then " [-- ARGS...]" else "")
-  <> "\n\nUse the matching Stage 3 compiler, base.cpk and base-objects.json from a bootstrap build.\n"
-  <> "RUNTIME is libcinchruntime.a beside the library object named in CONFIG.\n"
-  <> "PREFIX selects PREFIX.ll and PREFIX.exe. The standalone nightly only ships the compiler.\n"
-  <> "To check a standalone source without linking, use cinch --check SOURCE PREFIX.\n"
+  <> "\n\nZero-config invocations automatically discover or materialize the matching host\n"
+  <> "base artifact (`base.cpk`, `base.o`, `libcinchruntime.a`).\n"
+  <> "Use `cinch base-artifact [--out DIR]` to inspect or export the base artifact directory.\n"
 
 cli-topic-help: String -> String
 cli-topic-help topic = case topic of
@@ -198,7 +200,8 @@ join-eq parts = case parts of
 
 expand-c-flag: String -> Result String (List String)
 expand-c-flag kv =
-  if kv == "shared" || kv == "shared=on" || kv == "shared=true" then Ok []
+  if kv == "shared" || kv == "shared=on" || kv == "shared=true" then Ok ["--shared"]
+  else if kv == "shared=off" || kv == "shared=false" then Ok []
   else case split-eq kv of
     None -> Err ("cinch: unknown or value-missing -C option `" <> kv <> "` (run 'cinch help -C')\n")
     Some (k, v) -> case k of
@@ -220,8 +223,8 @@ expand-c-flag kv =
       "stack-frame-limit" -> Ok []
       "simplifier-iters" -> Ok []
       "unfoldings" -> Ok []
-      "link-obj" -> Ok []
-      "runtime-archive" -> Ok []
+      "link-obj" -> Ok ["--native-object", v]
+      "runtime-archive" -> Ok ["--runtime-archive", v]
       "allow-raw-link" -> Ok []
       "target-cpu" ->
         if v == "generic" || v == "baseline" then Ok ["--portable-isa"]
@@ -340,6 +343,8 @@ is-leading-value-flag? w =
     , "--warn-lint"
     , "--deny-lint"
     , "--allow-lint"
+    , "--native-object"
+    , "--runtime-archive"
     ]
 
 -- Partition leading global options from `[subcmd, ...rest]` if a subcommand word is present.
@@ -420,19 +425,28 @@ has-both-iface-and-obj?: List String -> Bool
 has-both-iface-and-obj? leading =
   list/elem "--interfaces" leading && list/elem "--objects" leading
 
--- Separate lint flags (`--lint`, `--warn-lint X`, `--deny-lint X`, `--allow-lint X`) from positional check args.
-partition-check-args: List String -> List String -> List String -> Result String (List String, List String)
-partition-check-args ws flags pos = case ws of
-  [] -> Ok (reverse flags, reverse pos)
-  "--lint" : rest -> partition-check-args rest ("--lint" : flags) pos
-  "--warn-lint" : r : rest -> partition-check-args rest (r : "--warn-lint" : flags) pos
-  "--deny-lint" : r : rest -> partition-check-args rest (r : "--deny-lint" : flags) pos
-  "--allow-lint" : r : rest -> partition-check-args rest (r : "--allow-lint" : flags) pos
+-- Separate lint flags (`--lint`, `--warn-lint X`, `--deny-lint X`, `--allow-lint X`)
+-- and user check options (`--format`, `--rebuild`, `--target`) from positional check args.
+partition-check-args: List String -> List String -> List String -> List String -> Result String (List String, List String, List String)
+partition-check-args ws lflags uflags pos = case ws of
+  [] -> Ok (reverse lflags, reverse uflags, reverse pos)
+  "--lint" : rest -> partition-check-args rest ("--lint" : lflags) uflags pos
+  "--warn-lint" : r : rest -> partition-check-args rest (r : "--warn-lint" : lflags) uflags pos
+  "--deny-lint" : r : rest -> partition-check-args rest (r : "--deny-lint" : lflags) uflags pos
+  "--allow-lint" : r : rest -> partition-check-args rest (r : "--allow-lint" : lflags) uflags pos
+  "--rebuild" : rest -> partition-check-args rest lflags ("--rebuild" : uflags) pos
+  "--no-query-cache" : rest -> partition-check-args rest lflags ("--no-query-cache" : uflags) pos
+  "--format" : fmt : rest -> partition-check-args rest lflags (fmt : "--format" : uflags) pos
+  "--format" : [] -> Err "cinch check: --format requires `text` or `sarif`\n"
+  "--target" : t : rest -> partition-check-args rest lflags (t : "--target" : uflags) pos
+  "--target" : [] -> Err "cinch check: --target requires a target triple\n"
   w : rest ->
-    if string-starts-with "-" w then
+    if string-starts-with "--format=" w || string-starts-with "--target=" w then
+      partition-check-args rest lflags (w : uflags) pos
+    else if string-starts-with "-" w then
       Err ("cinch check: unknown option `" <> w <> "` (run 'cinch help check')\n")
     else
-      partition-check-args rest flags (w : pos)
+      partition-check-args rest lflags uflags (w : pos)
 
 is-help-only?: List String -> Bool
 is-help-only? ws = case ws of
@@ -459,12 +473,19 @@ normalize-subcommand leading sub rest = case sub of
       "core-check" : more -> CliReady (leading <> ("core" : "verify" : more))
       "core-diff" : more -> CliReady (leading <> ("core" : "diff" : more))
       "cxx" : more -> CliReady (leading <> ("cxx" : more))
-      "object" : more -> CliReady (leading <> ("--emit-object" : more))
-      "ir" : more -> case norm-two-pos ".ll" more of
-        Err e -> CliBadArgs e
-        Ok two ->
-          let flag = if has-both-iface-and-obj? leading then "--emit-ir" else "--emit-ir-only"
-          in CliReady (leading <> (flag : two))
+      "object" : more -> case more of
+        [a, b, c, d] | bool/not (string-starts-with "-" a) && bool/not (string-starts-with "-" b) && bool/not (string-starts-with "-" c) && bool/not (string-starts-with "-" d) ->
+          CliReady (leading <> ("--emit-object" : more))
+        _ -> CliReady (leading <> ("emit-object" : more))
+      "ir" : more ->
+        if has-both-iface-and-obj? leading then
+          case norm-two-pos ".ll" more of
+            Err e -> CliBadArgs e
+            Ok two -> CliReady (leading <> ("--emit-ir" : two))
+        else case norm-two-pos ".ll" more of
+          Err e -> CliBadArgs e
+          Ok [src, out] -> CliReady (leading <> ["emit-ir", src, "-o", out])
+          Ok _ -> CliReady (leading <> ("emit-ir" : more))
       "interfaces" : more -> case norm-two-pos "" more of
         Err e -> CliBadArgs e
         Ok two -> CliReady (leading <> ("--emit-interfaces" : two))
@@ -486,15 +507,22 @@ normalize-subcommand leading sub rest = case sub of
   "doc" -> case rest of
     "build" : more -> CliReady (leading <> ("doc" : "html" : more))
     _ -> CliReady (leading <> ("doc" : rest))
+  "base-artifact" -> CliReady (leading <> ("base-artifact" : rest))
+  "emit-ir" ->
+    if rest == [] || is-help-only? rest then CliShowHelp (cli-topic-help "emit")
+    else CliReady (leading <> ("emit-ir" : rest))
+  "emit-object" ->
+    if rest == [] || is-help-only? rest then CliShowHelp (cli-topic-help "emit")
+    else CliReady (leading <> ("emit-object" : rest))
   "check" ->
     if is-help-only? rest then CliShowHelp (cli-topic-help "check")
     else if has-watch-flag? rest then
       CliReady (leading <> ("watch" : "check" : strip-watch-flags rest))
-    else case partition-check-args rest [] [] of
+    else case partition-check-args rest [] [] [] of
       Err e -> CliBadArgs e
-      Ok (cflags, [src]) -> CliReady (leading <> cflags <> ["check-one", src])
-      Ok (cflags, [src, out]) -> CliReady (leading <> cflags <> ["--check", src, out])
-      Ok _ -> CliBadArgs "usage: cinch check [-w|--watch] [--lint] <file.cinch> [<diagnostics-out>]\n"
+      Ok (lflags, uflags, [src]) -> CliReady (leading <> lflags <> ("check-one" : (uflags <> [src])))
+      Ok (lflags, [], [src, out]) -> CliReady (leading <> lflags <> ["--check", src, out])
+      Ok _ -> CliBadArgs "usage: cinch check [-w|--watch] [--lint] [--format text|sarif] <file.cinch> [<diagnostics-out>]\n"
   "build" ->
     if rest == [] || is-help-only? rest then CliShowHelp (native-help "build")
     else if has-watch-flag? rest then

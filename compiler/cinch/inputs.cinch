@@ -5,6 +5,7 @@ import cinch/load (
   LoadedInterface, ValidatedInterfaces, load-validated-interfaces, load-validated-package-contracts
 )
 import cinch/package (PackageSnapshot, read-ir-snapshot, read-package-snapshot)
+import cinch/package/lazy (PackageDirectory, read-snapshot-for-source)
 import data/list (elem, map)
 import data/list as list
 import data/path (from-string)
@@ -16,8 +17,8 @@ import text/scan (string-ends-with)
 
 export read-interfaces, embedded-library-home
 export InterfaceInputs, read-interface-inputs, interface-input-files
-export load-client-interface-inputs, interface-package-file
-export read-client-interfaces, read-validated-interfaces
+export load-client-interface-inputs, load-client-interface-inputs-for-source, interface-package-file
+export read-client-interfaces, read-client-interfaces-for-source, read-validated-interfaces
 
 data InterfaceInputs
   | InterfaceFiles: list/List (String, String, String) -> InterfaceInputs
@@ -113,6 +114,28 @@ load-client-interface-inputs ir-only inputs metadata = case inputs of
   InterfaceFiles rows -> do
     checked <- load-interface-references rows
     Ok (checked, None)
+
+load-client-interface-inputs-for-source: (seq: ResultSequencing String) => Bool -> Bytes -> InterfaceInputs -> Option String -> [IO] Result String (ValidatedInterfaces, Option PackageDirectory, Option PackageSnapshot)
+load-client-interface-inputs-for-source ir-only src inputs metadata = case inputs of
+  InterfacePackage path -> do
+    let include-abi = case metadata of Some file | path == file -> True; _ -> False
+    triple <- read-snapshot-for-source ir-only include-abi embedded-library-home src path
+    case triple of
+      (documents, maybe-pd, package-snapshot) -> do
+        checked <- load-validated-package-contracts documents
+        case metadata of
+          Some file | path == file -> Ok (checked, maybe-pd, Some package-snapshot)
+          _ -> Ok (checked, maybe-pd, None)
+  InterfaceFiles rows -> do
+    checked <- load-interface-references rows
+    Ok (checked, None, None)
+
+read-client-interfaces-for-source: (seq: ResultSequencing String) => Bool -> Bytes -> String -> [IO] Result String (ValidatedInterfaces, Option PackageDirectory)
+read-client-interfaces-for-source ir-only src path = do
+  inputs <- read-interface-inputs path
+  triple <- load-client-interface-inputs-for-source ir-only src inputs None
+  case triple of
+    (checked, maybe-pd, _) -> Ok (checked, maybe-pd)
 
 read-validated-interfaces: (seq: ResultSequencing String) => String -> [IO] Result String ValidatedInterfaces
 read-validated-interfaces path = read-client-interfaces False path

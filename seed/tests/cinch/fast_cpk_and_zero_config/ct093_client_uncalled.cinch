@@ -1,0 +1,5 @@
+import demo/factory (ignore-callback)
+
+main: Int
+main =
+  if ignore-callback (\z -> z + 99) 41 == 42 then 0 else 1

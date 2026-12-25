@@ -4,8 +4,10 @@
 import algebra/semigroup
 import cinch/ast (module-name-index)
 import cinch/contracts (interface-fixity-headers)
+import cinch/inputs (embedded-library-home)
 import cinch/load (load-validated-package-contracts)
 import cinch/package (decode-snapshot, read-package-source)
+import cinch/package/lazy (decode-snapshot-for-source)
 import cinch/parallel (default-tuning)
 import cinch/pipeline/cli (
   IrOnly, PipelineMode, TypesOnly, after-parse-with-tuned, parse-for-tuning,
@@ -38,9 +40,9 @@ time-pipeline-mode mode package-file source output = case read-compiler-source (
       Err msg -> write-failure output msg pipeline-interface-failed
       Ok bytes -> do
         opened <- monotonic-ns
-        case decode-snapshot True bytes of
+        case decode-snapshot-for-source True False embedded-library-home src bytes of
           Err msg -> write-failure output msg pipeline-interface-failed
-          Ok (documents, _) -> do
+          Ok (documents, _, _) -> do
             decoded <- monotonic-ns
             case load-validated-package-contracts documents of
               Err msg -> write-failure output msg pipeline-interface-failed

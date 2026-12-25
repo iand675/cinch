@@ -1,0 +1,882 @@
+-- Zero-config ergonomic Stage 3 CLI drivers for `check`, `build`, `run`,
+-- `emit-ir`, and `emit-object` (#306, #294).
+--
+-- Checks source file existence BEFORE mapping or decoding base `.cpk`/`.o`
+-- artifacts, auto-discovers the host base artifact when `--interfaces` /
+-- `--objects` are omitted, supports multi-file local sibling `.cinch`
+-- projects, prints diagnostics cleanly to stderr (or SARIF JSON when
+-- `--format sarif` is requested), and cleans up temporary staging files.
+
+import algebra/semigroup ((<>))
+import cinch/ast (Module, Program, module-name-index)
+import cinch/base-artifact (
+  BaseArtifact, discover-base-artifact, discover-base-interfaces, write-stderr-str
+)
+import cinch/contracts (interface-fixity-headers)
+import cinch/document (JArr, JArrEnd, JObj, JObjEnd, JStr, ordered-json-bytes)
+import cinch/inputs (embedded-library-home, read-client-interfaces, read-client-interfaces-for-source)
+import cinch/interface (sha256-hex)
+import cinch/lint/cli (run-lint-cli)
+import cinch/load (ValidatedInterfaces)
+import cinch/object/admission (
+  PackedClient, RuntimeObjectConfig, admit-packed-client-for-source, read-packed-client,
+  read-runtime-object-config
+)
+import cinch/object (RuntimeObject)
+import cinch/package/lazy (PackageDirectory)
+import cinch/parallel (CompileTuning, Release, tuning-is-latency, tuning-with-strategy)
+import cinch/pipeline (dead-strip-flags)
+import cinch/pipeline/cli (
+  IrOnly, TypesOnly, after-parse-with-tuned, check-object-client-tuned,
+  compile-manifest-profile-mode-tuned, compile-source-profile-mode-tuned, effective-inlining,
+  emit-target-program-tuned, lazy-parse-needs-reload, parse-for-tuning,
+  pipeline-bad-args, pipeline-check-refused, pipeline-emit-refused, pipeline-interface-failed,
+  pipeline-ok, pipeline-read-failed, pipeline-write-failed, provider-matches-profile,
+  read-compiler-source, refusal-path, target-and-meta-view-io
+)
+import cinch/pipeline/project (
+  extract-module-imports, find-module-source, index-interface-names, load-project-program
+)
+import cinch/pipeline/specialize (emit-specialized-client)
+import cinch/report (render-diagnostics)
+import cinch/target (TargetProfile, host-profile, profile-of-triple)
+import data/bool as bool
+import data/hash-map (HashMap, empty)
+import data/hash-map as hash-map
+import data/int (from-i64)
+import data/list (List, any, reverse)
+import data/list as list
+import data/machine (wrapping-u64-to-i64)
+import data/option (None, Option, Some)
+import data/path (dirname, from-string, is-absolute, stem, to-string)
+import data/path as path
+import data/result (Err, Ok, Result)
+import data/string (from-bytes, to-bytes)
+import effect/fs (metadata, read)
+import effect/fs as fs
+import effect/process (command)
+import effect/process as process
+import text/parse (Bundle, Failed, Outcome, Parsed, render-bundle)
+import text/scan (string-contains, string-drop, string-ends-with, string-starts-with, string-strip)
+
+export is-legacy-bootstrap-link
+export run-user-check-cli, run-user-build-or-run-cli
+export run-user-emit-ir-cli, run-user-emit-object-cli
+
+foreign import ccall "cinch.runtime.randomBytes" stage-entropy: Nat -> Bytes
+foreign import ccall "cinch.runtime.fsMkdir" stage-mkdir: Bytes -> Bool -> I64
+foreign import ccall "cinch.runtime.fsRemove" stage-remove: Bytes -> Bool -> I64
+
+join-p: String -> String -> String
+join-p a b = to-string (path/join (from-string a) (from-string b))
+
+make-scratch-dir: String -> [IO] Result String String
+make-scratch-dir tag = do
+  ent <- stage-entropy 12
+  let dir = "/tmp/cinch-" <> tag <> "-" <> sha256-hex ent
+  case stage-mkdir (to-bytes dir) True == 0 of
+    True -> Ok dir
+    False -> Err ("cannot create temporary staging directory `" <> dir <> "`")
+
+cleanup-scratch-dir: String -> [IO] Unit
+cleanup-scratch-dir dir =
+  case stage-remove (to-bytes dir) True of _ -> ()
+
+render-sarif-text: String -> String -> String
+render-sarif-text source msg =
+  let
+    results =
+      if string-strip msg == "" then JArrEnd
+      else
+        JArr
+          (JObj "level" (JStr "error")
+            (JObj "message" (JObj "text" (JStr msg) JObjEnd)
+              (JObj "locations"
+                (JArr
+                  (JObj "physicalLocation"
+                    (JObj "artifactLocation" (JObj "uri" (JStr source) JObjEnd) JObjEnd)
+                    JObjEnd)
+                  JArrEnd)
+                JObjEnd)))
+          JArrEnd
+    doc =
+      JObj "$schema" (JStr "https://json.schemastore.org/sarif-2.1.0.json")
+        (JObj "version" (JStr "2.1.0")
+          (JObj "runs"
+            (JArr
+              (JObj "tool" (JObj "driver" (JObj "name" (JStr "cinch") JObjEnd) JObjEnd)
+                (JObj "results" results JObjEnd))
+              JArrEnd)
+            JObjEnd))
+  in case from-bytes (ordered-json-bytes doc) of
+    Some s -> s <> "\n"
+    None -> "{}\n"
+
+emit-diag-output: String -> String -> String -> [IO] Unit
+emit-diag-output fmt source msg =
+  let trimmed = string-strip msg in
+  if fmt == "sarif" then
+    case ioWrite (to-bytes (render-sarif-text source msg)) of _ -> ()
+  else if trimmed /= "" then
+    let suffix = if string-ends-with "\n" msg then "" else "\n" in
+    write-stderr-str (msg <> suffix)
+  else ()
+
+read-diag-file: String -> [IO] String
+read-diag-file ir-prefix =
+  case read (refusal-path (from-string ir-prefix)) of
+    Ok bs -> (case from-bytes bs of Some s -> s; None -> "")
+    Err _ -> ""
+
+-- Detect legacy 3-positional bootstrap invocation:
+--   cinch --interfaces X --objects Y build|run [--clang CLANG] RUNTIME PREFIX SOURCE [ARGS...]
+is-legacy-bootstrap-link: Option String -> Option String -> List String -> Bool
+is-legacy-bootstrap-link manifest object-config words =
+  case (manifest, object-config) of
+    (Some _, Some _) ->
+      let tail = case words of
+            "--clang" : _ : more -> more
+            _ -> words
+      in case tail of
+        runtime : prefix : source : _ ->
+          bool/not (string-starts-with "-" runtime)
+            && bool/not (string-starts-with "-" prefix)
+            && bool/not (string-starts-with "-" source)
+            && bool/not (string-ends-with ".cinch" runtime)
+        _ -> False
+    _ -> False
+
+has-local-project-import: List String -> HashMap String a -> List Module -> [IO] Bool
+has-local-project-import roots known mods =
+  let imps = list/concat-map extract-module-imports mods in
+  check-local-imports roots known imps
+
+check-local-imports: List String -> HashMap String a -> List String -> [IO] Bool
+check-local-imports roots known imps = case imps of
+  [] -> False
+  m : rest ->
+    case hash-map/lookup m known of
+      Some _ -> check-local-imports roots known rest
+      None ->
+        case find-module-source roots m of
+          Some _ -> True
+          None -> check-local-imports roots known rest
+
+-- ------------------------------------------------------- `cinch check` CLI
+
+data UserCheckOpts = {
+  uco-source: Option String,
+  uco-format: String,
+  uco-target: Option String,
+}
+
+parse-user-check-args: List String -> UserCheckOpts -> Result String UserCheckOpts
+parse-user-check-args ws acc = case ws of
+  [] -> Ok acc
+  "--rebuild" : rest -> parse-user-check-args rest acc
+  "--no-query-cache" : rest -> parse-user-check-args rest acc
+  "--format" : fmt : rest ->
+    if fmt == "text" || fmt == "sarif" || fmt == "json" then
+      parse-user-check-args rest (UserCheckOpts (acc.uco-source) fmt (acc.uco-target))
+    else Err ("cinch check: --format takes `text` or `sarif`, got `" <> fmt <> "`")
+  "--format" : [] -> Err "cinch check: --format needs `text` or `sarif`"
+  "--target" : t : rest ->
+    parse-user-check-args rest (UserCheckOpts (acc.uco-source) (acc.uco-format) (Some t))
+  "--target" : [] -> Err "cinch check: --target needs a target triple"
+  w : rest ->
+    if string-starts-with "--format=" w then
+      let fmt = string-drop 9 w in
+      if fmt == "text" || fmt == "sarif" || fmt == "json" then
+        parse-user-check-args rest (UserCheckOpts (acc.uco-source) fmt (acc.uco-target))
+      else Err ("cinch check: --format takes `text` or `sarif`, got `" <> fmt <> "`")
+    else if string-starts-with "--target=" w then
+      parse-user-check-args rest (UserCheckOpts (acc.uco-source) (acc.uco-format) (Some (string-drop 9 w)))
+    else if string-starts-with "-" w then
+      Err ("cinch check: unknown option `" <> w <> "` (run 'cinch help check')")
+    else case acc.uco-source of
+      None -> parse-user-check-args rest (UserCheckOpts (Some w) (acc.uco-format) (acc.uco-target))
+      Some _ -> Err ("cinch check: unexpected argument `" <> w <> "`")
+
+run-user-check-cli:
+  CompileTuning ->
+  Bool ->
+  Bool ->
+  Result String TargetProfile ->
+  Option String ->
+  Bool ->
+  List String ->
+  List String ->
+  [IO] Int
+run-user-check-cli tuning inlining reclaim wanted explicit-manifest run-lints lint-flags args =
+  case parse-user-check-args args (UserCheckOpts None "text" None) of
+    Err msg -> do
+      _ <- write-stderr-str (msg <> "\n")
+      2
+    Ok opts ->
+      case opts.uco-source of
+        None -> do
+          _ <- write-stderr-str "usage: cinch check [-w|--watch] [--lint] [--format text|sarif] <file.cinch>\n"
+          2
+        Some source ->
+          let prof-res = case opts.uco-target of
+                Some t -> profile-of-triple t
+                None -> wanted
+          in case prof-res of
+            Err msg -> do
+              _ <- emit-diag-output (opts.uco-format) source ("cinch check: " <> msg)
+              pipeline-bad-args
+            Ok profile ->
+              -- Fail-fast: read and expand target source BEFORE touching `.cpk`!
+              case read-compiler-source (from-string source) ("cannot read source `" <> source <> "`") of
+                Err (msg, code) -> do
+                  _ <- emit-diag-output (opts.uco-format) source ("cinch check: " <> msg)
+                  code
+                Ok src -> do
+                  iface-res <- discover-base-interfaces profile explicit-manifest
+                  case iface-res of
+                    Err msg -> do
+                      _ <- emit-diag-output (opts.uco-format) source ("cinch check: " <> msg)
+                      pipeline-interface-failed
+                    Ok manifest-opt -> do
+                      scratch-res <- make-scratch-dir "check"
+                      case scratch-res of
+                        Err msg -> do
+                          _ <- write-stderr-str ("cinch check: " <> msg <> "\n")
+                          pipeline-write-failed
+                        Ok scratch -> do
+                          let diag-prefix = join-p scratch "check"
+                          let diag-path = from-string diag-prefix
+                          rc <- check-source-with-optional-project tuning inlining reclaim profile manifest-opt source src diag-path
+                          diag-txt <- read-diag-file diag-prefix
+                          _ <- cleanup-scratch-dir scratch
+                          case rc /= 0 of
+                            True -> do
+                              _ <- emit-diag-output (opts.uco-format) source diag-txt
+                              rc
+                            False -> do
+                              _ <- if opts.uco-format == "sarif" then emit-diag-output "sarif" source "" else ()
+                              if run-lints then run-lint-cli (lint-flags <> [source]) else 0
+
+check-source-with-optional-project:
+  CompileTuning ->
+  Bool ->
+  Bool ->
+  TargetProfile ->
+  Option String ->
+  String ->
+  Bytes ->
+  path/Path ->
+  [IO] Int
+check-source-with-optional-project tuning inlining reclaim profile manifest-opt source src diag-path =
+  case manifest-opt of
+    None ->
+      compile-source-profile-mode-tuned tuning inlining reclaim (Ok profile) TypesOnly source diag-path diag-path diag-path
+    Some manifest ->
+      case read-client-interfaces-for-source True src manifest of
+        Err msg -> do
+          _ <- write-stderr-str ("cinch check: " <> msg <> "\n")
+          pipeline-interface-failed
+        Ok (admitted0, maybe-pd) ->
+          let
+            headers0 = module-name-index (interface-fixity-headers (admitted0.interfaces-members))
+            parsed0 = parse-for-tuning tuning source src headers0
+            roots = [dirname (from-string source)]
+          in case parsed0 of
+            Parsed prog0 [] -> do
+              has-local <- has-local-project-import roots (admitted0.indexed) (prog0.modules)
+              case has-local of
+                False ->
+                  -- Fast single-file path on already-loaded lazy closure!
+                  compile-single-preloaded tuning inlining reclaim profile manifest maybe-pd admitted0 source src parsed0 diag-path
+                True -> do
+                  -- Multi-file local project: load local sibling modules, then reload closure over merged imports!
+                  case read-client-interfaces True manifest of
+                    Err msg -> do
+                      _ <- write-stderr-str ("cinch check: " <> msg <> "\n")
+                      pipeline-interface-failed
+                    Ok full-admitted ->
+                      let
+                        full-ifaces = full-admitted.interfaces-members
+                        full-headers = module-name-index (interface-fixity-headers full-ifaces)
+                        known = index-interface-names full-ifaces
+                      in do
+                        proj-res <- load-project-program source roots known (\nm bs -> parse-for-tuning tuning nm bs full-headers)
+                        case proj-res of
+                          Err (msg, _) -> do
+                            _ <- write-stderr-str (msg <> "\n")
+                            pipeline-check-refused
+                          Ok (entry-bytes, merged-prog) ->
+                            after-parse-with-tuned tuning (effective-inlining tuning inlining) reclaim profile TypesOnly full-admitted source entry-bytes (Parsed merged-prog []) diag-path diag-path diag-path
+            _ ->
+              after-parse-with-tuned tuning (effective-inlining tuning inlining) reclaim profile TypesOnly admitted0 source src parsed0 diag-path diag-path diag-path
+
+compile-single-preloaded:
+  CompileTuning ->
+  Bool ->
+  Bool ->
+  TargetProfile ->
+  String ->
+  Option PackageDirectory ->
+  ValidatedInterfaces ->
+  String ->
+  Bytes ->
+  Outcome Program ->
+  path/Path ->
+  [IO] Int
+compile-single-preloaded tuning inlining reclaim profile manifest maybe-pd admitted0 source src parsed0 diag-path =
+  if bool/not (lazy-parse-needs-reload maybe-pd admitted0 parsed0) then
+    after-parse-with-tuned tuning (effective-inlining tuning inlining) reclaim profile TypesOnly admitted0 source src parsed0 diag-path diag-path diag-path
+  else
+    case read-client-interfaces True manifest of
+      Err msg -> do
+        _ <- write-stderr-str ("cinch check: " <> msg <> "\n")
+        pipeline-interface-failed
+      Ok full ->
+        let full-headers = module-name-index (interface-fixity-headers (full.interfaces-members))
+        in after-parse-with-tuned tuning (effective-inlining tuning inlining) reclaim profile TypesOnly full source src (parse-for-tuning tuning source src full-headers) diag-path diag-path diag-path
+
+-- ------------------------ `cinch build`, `cinch run`, `emit-ir`, `emit-object`
+
+data UserLinkOpts = {
+  ulo-source: Option String,
+  ulo-out: Option String,
+  ulo-shared: Bool,
+  ulo-native-objs: List String,
+  ulo-runtime: Option String,
+  ulo-opt-level: Option String,
+  ulo-clang: String,
+  ulo-target: Option String,
+  ulo-format: String,
+  ulo-prog-args: List String,
+}
+
+default-user-link-opts: UserLinkOpts
+default-user-link-opts =
+  UserLinkOpts None None False [] None None "clang" None "text" []
+
+parse-user-link-args: Bool -> List String -> UserLinkOpts -> Result String UserLinkOpts
+parse-user-link-args is-run ws acc = case ws of
+  [] -> Ok acc
+  "--" : rest ->
+    if is-run then
+      Ok
+        (UserLinkOpts
+          (acc.ulo-source) (acc.ulo-out) (acc.ulo-shared) (reverse (acc.ulo-native-objs))
+          (acc.ulo-runtime) (acc.ulo-opt-level) (acc.ulo-clang) (acc.ulo-target)
+          (acc.ulo-format) (reverse (acc.ulo-prog-args) <> rest))
+    else Err "cinch: unexpected trailing arguments after `--`"
+  w : rest ->
+    if is-run && (case acc.ulo-source of Some _ -> True; None -> False) && w /= "--rebuild" then
+      -- In `cinch run <file.cinch> [args...]`, words after `<file.cinch>` belong to the program.
+      parse-user-link-args is-run rest
+        (UserLinkOpts
+          (acc.ulo-source) (acc.ulo-out) (acc.ulo-shared) (acc.ulo-native-objs)
+          (acc.ulo-runtime) (acc.ulo-opt-level) (acc.ulo-clang) (acc.ulo-target)
+          (acc.ulo-format) (w : acc.ulo-prog-args))
+    else case w of
+      "-o" -> case rest of
+        out : more ->
+          parse-user-link-args is-run more
+            (UserLinkOpts (acc.ulo-source) (Some out) (acc.ulo-shared) (acc.ulo-native-objs) (acc.ulo-runtime) (acc.ulo-opt-level) (acc.ulo-clang) (acc.ulo-target) (acc.ulo-format) (acc.ulo-prog-args))
+        [] -> Err "cinch: -o needs an output path"
+      "--shared" ->
+        parse-user-link-args is-run rest
+          (UserLinkOpts (acc.ulo-source) (acc.ulo-out) True (acc.ulo-native-objs) (acc.ulo-runtime) (acc.ulo-opt-level) (acc.ulo-clang) (acc.ulo-target) (acc.ulo-format) (acc.ulo-prog-args))
+      "--rebuild" -> parse-user-link-args is-run rest acc
+      "--no-query-cache" -> parse-user-link-args is-run rest acc
+      "--per-module" -> Err "cinch: `--per-module` is only supported on the Stage 0 seed emitter"
+      "--native-object" -> case rest of
+        obj : more ->
+          parse-user-link-args is-run more
+            (UserLinkOpts (acc.ulo-source) (acc.ulo-out) (acc.ulo-shared) (obj : acc.ulo-native-objs) (acc.ulo-runtime) (acc.ulo-opt-level) (acc.ulo-clang) (acc.ulo-target) (acc.ulo-format) (acc.ulo-prog-args))
+        [] -> Err "cinch: --native-object needs a path"
+      "--runtime-archive" -> case rest of
+        rt : more ->
+          parse-user-link-args is-run more
+            (UserLinkOpts (acc.ulo-source) (acc.ulo-out) (acc.ulo-shared) (acc.ulo-native-objs) (Some rt) (acc.ulo-opt-level) (acc.ulo-clang) (acc.ulo-target) (acc.ulo-format) (acc.ulo-prog-args))
+        [] -> Err "cinch: --runtime-archive needs a path to libcinchruntime.a"
+      "--clang" -> case rest of
+        cl : more | cl /= "" ->
+          parse-user-link-args is-run more
+            (UserLinkOpts (acc.ulo-source) (acc.ulo-out) (acc.ulo-shared) (acc.ulo-native-objs) (acc.ulo-runtime) (acc.ulo-opt-level) cl (acc.ulo-target) (acc.ulo-format) (acc.ulo-prog-args))
+        _ -> Err "cinch: --clang needs a path"
+      "--opt-level" -> case rest of
+        lvl : more | lvl == "0" || lvl == "1" || lvl == "2" || lvl == "3" ->
+          parse-user-link-args is-run more
+            (UserLinkOpts (acc.ulo-source) (acc.ulo-out) (acc.ulo-shared) (acc.ulo-native-objs) (acc.ulo-runtime) (Some lvl) (acc.ulo-clang) (acc.ulo-target) (acc.ulo-format) (acc.ulo-prog-args))
+        _ -> Err "cinch: --opt-level needs 0, 1, 2 or 3"
+      "--target" -> case rest of
+        t : more ->
+          parse-user-link-args is-run more
+            (UserLinkOpts (acc.ulo-source) (acc.ulo-out) (acc.ulo-shared) (acc.ulo-native-objs) (acc.ulo-runtime) (acc.ulo-opt-level) (acc.ulo-clang) (Some t) (acc.ulo-format) (acc.ulo-prog-args))
+        [] -> Err "cinch: --target needs a target triple"
+      "--format" -> case rest of
+        fmt : more | fmt == "text" || fmt == "sarif" || fmt == "json" ->
+          parse-user-link-args is-run more
+            (UserLinkOpts (acc.ulo-source) (acc.ulo-out) (acc.ulo-shared) (acc.ulo-native-objs) (acc.ulo-runtime) (acc.ulo-opt-level) (acc.ulo-clang) (acc.ulo-target) fmt (acc.ulo-prog-args))
+        _ -> Err "cinch: --format takes `text` or `sarif`"
+      _ ->
+        if string-starts-with "--opt-level=" w then
+          let lvl = string-drop 12 w in
+          if lvl == "0" || lvl == "1" || lvl == "2" || lvl == "3" then
+            parse-user-link-args is-run rest
+              (UserLinkOpts (acc.ulo-source) (acc.ulo-out) (acc.ulo-shared) (acc.ulo-native-objs) (acc.ulo-runtime) (Some lvl) (acc.ulo-clang) (acc.ulo-target) (acc.ulo-format) (acc.ulo-prog-args))
+          else Err "cinch: --opt-level needs 0, 1, 2 or 3"
+        else if string-starts-with "--target=" w then
+          parse-user-link-args is-run rest
+            (UserLinkOpts (acc.ulo-source) (acc.ulo-out) (acc.ulo-shared) (acc.ulo-native-objs) (acc.ulo-runtime) (acc.ulo-opt-level) (acc.ulo-clang) (Some (string-drop 9 w)) (acc.ulo-format) (acc.ulo-prog-args))
+        else if string-starts-with "--format=" w then
+          let fmt = string-drop 9 w in
+          if fmt == "text" || fmt == "sarif" || fmt == "json" then
+            parse-user-link-args is-run rest
+              (UserLinkOpts (acc.ulo-source) (acc.ulo-out) (acc.ulo-shared) (acc.ulo-native-objs) (acc.ulo-runtime) (acc.ulo-opt-level) (acc.ulo-clang) (acc.ulo-target) fmt (acc.ulo-prog-args))
+          else Err "cinch: --format takes `text` or `sarif`"
+        else if string-starts-with "-" w then
+          Err ("cinch: unknown flag `" <> w <> "`")
+        else case (acc.ulo-source, acc.ulo-out) of
+          (None, _) ->
+            parse-user-link-args is-run rest
+              (UserLinkOpts (Some w) (acc.ulo-out) (acc.ulo-shared) (acc.ulo-native-objs) (acc.ulo-runtime) (acc.ulo-opt-level) (acc.ulo-clang) (acc.ulo-target) (acc.ulo-format) (acc.ulo-prog-args))
+          (Some _, None) | bool/not is-run ->
+            parse-user-link-args is-run rest
+              (UserLinkOpts (acc.ulo-source) (Some w) (acc.ulo-shared) (acc.ulo-native-objs) (acc.ulo-runtime) (acc.ulo-opt-level) (acc.ulo-clang) (acc.ulo-target) (acc.ulo-format) (acc.ulo-prog-args))
+          _ -> Err ("cinch: unexpected argument `" <> w <> "`")
+
+finalize-link-opts: UserLinkOpts -> UserLinkOpts
+finalize-link-opts o =
+  UserLinkOpts
+    (o.ulo-source) (o.ulo-out) (o.ulo-shared) (reverse (o.ulo-native-objs))
+    (o.ulo-runtime) (o.ulo-opt-level) (o.ulo-clang) (o.ulo-target)
+    (o.ulo-format) (reverse (o.ulo-prog-args))
+
+resolve-client-project:
+  CompileTuning ->
+  Bool ->
+  PackedClient ->
+  List String ->
+  String ->
+  Bytes ->
+  ValidatedInterfaces ->
+  RuntimeObject ->
+  Program ->
+  Bool ->
+  [IO] (ValidatedInterfaces, RuntimeObject, Bytes, Result String Program)
+resolve-client-project tuning reclaim packed roots source src admitted0 provider0 prog0 has-local =
+  if bool/not has-local then
+    (admitted0, provider0, src, Ok prog0)
+  else
+    case admit-packed-client-for-source (\_ -> True) src packed reclaim of
+      Err msg -> (admitted0, provider0, src, Err msg)
+      Ok (full-adm, _, full-prov, _) ->
+        let
+          full-headers = module-name-index (interface-fixity-headers (full-adm.interfaces-members))
+          known = index-interface-names (full-adm.interfaces-members)
+        in do
+          proj <- load-project-program source roots known (\nm bs -> parse-for-tuning tuning nm bs full-headers)
+          case proj of
+            Err (msg, _) -> (full-adm, full-prov, src, Err msg)
+            Ok (eb, merged) -> (full-adm, full-prov, eb, Ok merged)
+
+emit-client-ir-with-base:
+  CompileTuning ->
+  Bool ->
+  Bool ->
+  Bool ->
+  TargetProfile ->
+  BaseArtifact ->
+  String ->
+  Bytes ->
+  [IO] Result (String, Int) String
+emit-client-ir-with-base tuning inlining debug reclaim profile ba source src =
+  let
+    cfg = RuntimeObjectConfig (profile.triple) (ba.ba-object-file) (ba.ba-interfaces) "" "" (Some (ba.ba-runtime-archive))
+  in do
+    real-cfg-res <- read-runtime-object-config (ba.ba-objects-config)
+    let eff-cfg = case real-cfg-res of
+          Ok c -> RuntimeObjectConfig (c.triple) (ba.ba-object-file) (ba.ba-interfaces) (c.object-hash) (c.metadata-hash) (Some (ba.ba-runtime-archive))
+          Err _ -> cfg
+    case read-packed-client eff-cfg of
+      Err msg -> Err (msg, pipeline-interface-failed)
+      Ok packed ->
+        case admit-packed-client-for-source embedded-library-home src packed reclaim of
+          Err msg -> Err (msg, pipeline-interface-failed)
+          Ok (admitted0, _, provider0, metadata0) ->
+            if bool/not (provider-matches-profile metadata0 profile) then
+              Err ("bootstrap.object: runtime object target mismatch", pipeline-interface-failed)
+            else
+              let
+                use-inline = effective-inlining tuning inlining
+                headers0 = module-name-index (interface-fixity-headers (admitted0.interfaces-members))
+                parsed0 = parse-for-tuning tuning source src headers0
+                roots = [dirname (from-string source)]
+              in case parsed0 of
+                Failed bundle -> Err (render-bundle bundle, pipeline-check-refused)
+                Parsed _ (e : es) -> Err (render-bundle (Bundle source src (e : es)), pipeline-check-refused)
+                Parsed prog0 [] -> do
+                  has-local <- has-local-project-import roots (admitted0.indexed) (prog0.modules)
+                  (admitted, provider, entry-bytes, final-prog-res) <- resolve-client-project tuning reclaim packed roots source src admitted0 provider0 prog0 has-local
+                  case final-prog-res of
+                    Err msg -> Err (msg, pipeline-check-refused)
+                    Ok prog ->
+                      case target-and-meta-view-io source profile entry-bytes prog of
+                        Err msg -> Err (msg, pipeline-check-refused)
+                        Ok view ->
+                          case check-object-client-tuned tuning profile entry-bytes view admitted of
+                            Err msg -> Err (msg, pipeline-check-refused)
+                            Ok checked ->
+                              let
+                                recheck = \next-view -> check-object-client-tuned tuning profile entry-bytes next-view admitted
+                                emit-ir = \c -> emit-target-program-tuned tuning profile use-inline debug reclaim c (Some provider)
+                              in case emit-specialized-client tuning (Some provider) view recheck emit-ir checked of
+                                Err diags -> Err (render-diagnostics diags, pipeline-emit-refused)
+                                Ok ir-text -> Ok ir-text
+
+default-binary-output: TargetProfile -> Bool -> String -> String
+default-binary-output profile shared source =
+  let base = stem (from-string source) in
+  if bool/not shared then base
+  else if string-contains "-darwin" (profile.triple) || string-contains "-apple" (profile.triple) then
+    "lib" <> base <> ".dylib"
+  else
+    "lib" <> base <> ".so"
+
+clang-opt-flag: CompileTuning -> Option String -> String
+clang-opt-flag tuning opt-override = case opt-override of
+  Some lvl -> "-O" <> lvl
+  None -> if tuning-is-latency tuning then "-O0" else "-O2"
+
+apply-opt-tuning: CompileTuning -> Option String -> CompileTuning
+apply-opt-tuning tuning opt-override = case opt-override of
+  Some "2" -> tuning-with-strategy Release tuning
+  Some "3" -> tuning-with-strategy Release tuning
+  _ -> tuning
+
+verify-extra-objects: List String -> [IO] Option String
+verify-extra-objects objs = case objs of
+  [] -> None
+  o : rest -> case metadata (from-string o) of
+    Ok _ -> verify-extra-objects rest
+    Err _ -> Some ("cannot read native object `" <> o <> "`")
+
+run-user-build-or-run-cli:
+  Bool ->
+  CompileTuning ->
+  Bool ->
+  Bool ->
+  Bool ->
+  Result String TargetProfile ->
+  Option String ->
+  Option String ->
+  List String ->
+  [IO] Int
+run-user-build-or-run-cli is-run base-tuning inlining debug reclaim wanted explicit-m explicit-o args =
+  case parse-user-link-args is-run args default-user-link-opts of
+    Err msg -> do
+      _ <- write-stderr-str (msg <> "\n")
+      2
+    Ok raw-opts ->
+      let opts = finalize-link-opts raw-opts in
+      case opts.ulo-source of
+        None -> do
+          let cmd = if is-run then "run" else "build"
+          _ <- write-stderr-str ("usage: cinch " <> cmd <> " <file.cinch>" <> (if is-run then " [args...]\n" else " [-o <out>]\n"))
+          2
+        Some source ->
+          let
+            tuning = apply-opt-tuning base-tuning (opts.ulo-opt-level)
+            prof-res = case opts.ulo-target of
+              Some t -> profile-of-triple t
+              None -> wanted
+          in case prof-res of
+            Err msg -> do
+              _ <- emit-diag-output (opts.ulo-format) source ("cinch: " <> msg)
+              pipeline-bad-args
+            Ok profile ->
+              if is-run && profile.triple /= host-profile.triple then do
+                _ <- write-stderr-str "cinch run: a foreign target cannot run on this host\n"
+                pipeline-bad-args
+              else
+                -- Fail-fast: read and expand target source BEFORE touching 73 MiB base artifacts!
+                case read-compiler-source (from-string source) ("cannot read source `" <> source <> "`") of
+                  Err (msg, code) -> do
+                    _ <- emit-diag-output (opts.ulo-format) source ("cinch: " <> msg)
+                    code
+                  Ok src -> do
+                    missing-extra <- verify-extra-objects (opts.ulo-native-objs)
+                    case missing-extra of
+                      Some err -> do
+                        _ <- write-stderr-str ("cinch: " <> err <> "\n")
+                        pipeline-read-failed
+                      None -> do
+                        ba-res <- discover-base-artifact profile explicit-m explicit-o (opts.ulo-runtime)
+                        case ba-res of
+                          Err msg -> do
+                            _ <- emit-diag-output (opts.ulo-format) source ("cinch: " <> msg)
+                            pipeline-interface-failed
+                          Ok ba -> do
+                            ir-res <- emit-client-ir-with-base tuning inlining debug reclaim profile ba source src
+                            case ir-res of
+                              Err (msg, code) -> do
+                                _ <- emit-diag-output (opts.ulo-format) source msg
+                                code
+                              Ok ir-text ->
+                                link-and-maybe-exec is-run tuning profile ba opts source ir-text
+
+link-and-maybe-exec:
+  Bool ->
+  CompileTuning ->
+  TargetProfile ->
+  BaseArtifact ->
+  UserLinkOpts ->
+  String ->
+  String ->
+  [IO] Int
+link-and-maybe-exec is-run tuning profile ba opts source ir-text = do
+  scratch-res <- make-scratch-dir (if is-run then "run" else "build")
+  case scratch-res of
+    Err msg -> do
+      _ <- write-stderr-str ("cinch: " <> msg <> "\n")
+      pipeline-write-failed
+    Ok scratch -> do
+      let
+        ir-file = join-p scratch "client.ll"
+        out-exe = case opts.ulo-out of
+          Some o -> o
+          None ->
+            if is-run then join-p scratch "program.exe"
+            else default-binary-output profile (opts.ulo-shared) source
+        opt-flag = clang-opt-flag tuning (opts.ulo-opt-level)
+        shared-flags = if opts.ulo-shared then ("-shared" : []) else []
+        target-flags = if profile.triple == host-profile.triple then [] else (("--target=" <> profile.triple) : [])
+        sys-libs = if string-contains "-linux" (profile.triple) then ("-ldl" : "-lpthread" : "-lm" : []) else []
+        clang-args =
+          (opt-flag : "-Wno-override-module" : target-flags)
+            <> shared-flags
+            <> dead-strip-flags tuning (profile.triple)
+            <> (ir-file : ba.ba-object-file : (opts.ulo-native-objs))
+            <> (ba.ba-runtime-archive : "-o" : out-exe : sys-libs)
+      wrote-ir <- case fs/write (from-string ir-file) (to-bytes ir-text) of
+        Ok _ -> True
+        Err _ -> False
+      case wrote-ir of
+        False -> do
+          _ <- cleanup-scratch-dir scratch
+          _ <- write-stderr-str "cinch: cannot write temporary LLVM IR\n"
+          pipeline-write-failed
+        True -> do
+          link-res <- process/run (command (from-string (opts.ulo-clang)) clang-args) ""
+          case link-res of
+            Ok (0, _) ->
+              if bool/not is-run then do
+                _ <- cleanup-scratch-dir scratch
+                pipeline-ok
+              else do
+                let exe-p = from-string out-exe
+                let run-p = if is-absolute exe-p then exe-p else from-string ("./" <> out-exe)
+                exec-res <- process/run (command run-p (opts.ulo-prog-args)) ""
+                _ <- cleanup-scratch-dir scratch
+                case exec-res of
+                  Ok (status, stdout-bytes) -> do
+                    _ <- ioWrite stdout-bytes
+                    from-i64 (wrapping-u64-to-i64 status)
+                  Err _ -> do
+                    _ <- write-stderr-str "cinch run: failed to execute compiled binary\n"
+                    pipeline-emit-refused
+            Ok (_, clang-out) -> do
+              _ <- cleanup-scratch-dir scratch
+              let detail = (case from-bytes clang-out of Some s | string-strip s /= "" -> ": " <> s; _ -> "\n")
+              _ <- write-stderr-str ("cinch: linker failed" <> detail)
+              pipeline-emit-refused
+            Err _ -> do
+              _ <- cleanup-scratch-dir scratch
+              _ <- write-stderr-str ("cinch: failed to invoke `" <> opts.ulo-clang <> "`\n")
+              pipeline-emit-refused
+
+-- ------------------------------------------- `cinch emit-ir` & `emit-object`
+
+run-user-emit-ir-cli:
+  CompileTuning ->
+  Bool ->
+  Bool ->
+  Bool ->
+  Result String TargetProfile ->
+  Option String ->
+  Option String ->
+  List String ->
+  [IO] Int
+run-user-emit-ir-cli base-tuning inlining debug reclaim wanted explicit-m explicit-o args =
+  case parse-user-link-args False args default-user-link-opts of
+    Err msg -> do
+      _ <- write-stderr-str (msg <> "\n")
+      2
+    Ok raw-opts ->
+      let opts = finalize-link-opts raw-opts in
+      case opts.ulo-source of
+        None -> do
+          _ <- write-stderr-str "usage: cinch emit-ir <file.cinch> [-o <out.ll>]\n"
+          2
+        Some source ->
+          let
+            tuning = apply-opt-tuning base-tuning (opts.ulo-opt-level)
+            prof-res = case opts.ulo-target of
+              Some t -> profile-of-triple t
+              None -> wanted
+          in case prof-res of
+            Err msg -> do
+              _ <- write-stderr-str ("cinch emit-ir: " <> msg <> "\n")
+              pipeline-bad-args
+            Ok profile ->
+              case read-compiler-source (from-string source) ("cannot read source `" <> source <> "`") of
+                Err (msg, code) -> do
+                  _ <- write-stderr-str ("cinch emit-ir: " <> msg <> "\n")
+                  code
+                Ok src -> do
+                  ba-res <- discover-base-artifact profile explicit-m explicit-o (opts.ulo-runtime)
+                  case ba-res of
+                    Ok ba -> do
+                      ir-res <- emit-client-ir-with-base tuning inlining debug reclaim profile ba source src
+                      case ir-res of
+                        Err (msg, code) -> do
+                          _ <- emit-diag-output (opts.ulo-format) source msg
+                          code
+                        Ok ir-text -> write-or-print-ir (opts.ulo-out) ir-text
+                    Err _ -> do
+                      -- Fallback if no object artifact exists (e.g. foreign check-only target): emit against interfaces or standalone
+                      iface-res <- discover-base-interfaces profile explicit-m
+                      case iface-res of
+                        Err msg -> do
+                          _ <- write-stderr-str ("cinch emit-ir: " <> msg <> "\n")
+                          pipeline-interface-failed
+                        Ok m-opt -> emit-ir-without-object tuning inlining reclaim profile m-opt source (opts.ulo-out)
+
+emit-ir-without-object:
+  CompileTuning ->
+  Bool ->
+  Bool ->
+  TargetProfile ->
+  Option String ->
+  String ->
+  Option String ->
+  [IO] Int
+emit-ir-without-object tuning inlining reclaim profile m-opt source out-opt = do
+  scratch-res <- make-scratch-dir "emit-ir"
+  case scratch-res of
+    Err msg -> do
+      _ <- write-stderr-str ("cinch emit-ir: " <> msg <> "\n")
+      pipeline-write-failed
+    Ok scratch -> do
+      let
+        tmp-ir = join-p scratch "out.ll"
+        ir-p = from-string tmp-ir
+      rc <- case m-opt of
+        Some m -> compile-manifest-profile-mode-tuned tuning inlining reclaim (Ok profile) IrOnly m source ir-p ir-p ir-p
+        None -> compile-source-profile-mode-tuned tuning inlining reclaim (Ok profile) IrOnly source ir-p ir-p ir-p
+      case rc /= 0 of
+        True -> do
+          diag <- read-diag-file tmp-ir
+          _ <- cleanup-scratch-dir scratch
+          _ <- emit-diag-output "text" source diag
+          rc
+        False ->
+          case read ir-p of
+            Ok bs -> do
+              _ <- cleanup-scratch-dir scratch
+              case from-bytes bs of
+                Some txt -> write-or-print-ir out-opt txt
+                None -> pipeline-write-failed
+            Err _ -> do
+              _ <- cleanup-scratch-dir scratch
+              pipeline-write-failed
+
+write-or-print-ir: Option String -> String -> [IO] Int
+write-or-print-ir out-opt ir-text = case out-opt of
+  None -> do
+    _ <- ioWrite (to-bytes ir-text)
+    pipeline-ok
+  Some out-path ->
+    case fs/write (from-string out-path) (to-bytes ir-text) of
+      Ok _ -> pipeline-ok
+      Err _ -> do
+        _ <- write-stderr-str ("cinch emit-ir: cannot write `" <> out-path <> "`\n")
+        pipeline-write-failed
+
+run-user-emit-object-cli:
+  CompileTuning ->
+  Bool ->
+  Bool ->
+  Bool ->
+  Result String TargetProfile ->
+  Option String ->
+  Option String ->
+  List String ->
+  [IO] Int
+run-user-emit-object-cli base-tuning inlining debug reclaim wanted explicit-m explicit-o args =
+  case parse-user-link-args False args default-user-link-opts of
+    Err msg -> do
+      _ <- write-stderr-str (msg <> "\n")
+      2
+    Ok raw-opts ->
+      let opts = finalize-link-opts raw-opts in
+      case opts.ulo-source of
+        None -> do
+          _ <- write-stderr-str "usage: cinch emit-object <file.cinch> [-o <out.o>]\n"
+          2
+        Some source ->
+          let
+            tuning = apply-opt-tuning base-tuning (opts.ulo-opt-level)
+            prof-res = case opts.ulo-target of
+              Some t -> profile-of-triple t
+              None -> wanted
+          in case prof-res of
+            Err msg -> do
+              _ <- write-stderr-str ("cinch emit-object: " <> msg <> "\n")
+              pipeline-bad-args
+            Ok profile ->
+              case read-compiler-source (from-string source) ("cannot read source `" <> source <> "`") of
+                Err (msg, code) -> do
+                  _ <- write-stderr-str ("cinch emit-object: " <> msg <> "\n")
+                  code
+                Ok src -> do
+                  ba-res <- discover-base-artifact profile explicit-m explicit-o (opts.ulo-runtime)
+                  case ba-res of
+                    Err msg -> do
+                      _ <- write-stderr-str ("cinch emit-object: " <> msg <> "\n")
+                      pipeline-interface-failed
+                    Ok ba -> do
+                      ir-res <- emit-client-ir-with-base tuning inlining debug reclaim profile ba source src
+                      case ir-res of
+                        Err (msg, code) -> do
+                          _ <- emit-diag-output (opts.ulo-format) source msg
+                          code
+                        Ok ir-text -> do
+                          scratch-res <- make-scratch-dir "emit-obj"
+                          case scratch-res of
+                            Err msg -> do
+                              _ <- write-stderr-str ("cinch emit-object: " <> msg <> "\n")
+                              pipeline-write-failed
+                            Ok scratch -> do
+                              let
+                                ir-file = join-p scratch "unit.ll"
+                                out-obj = case opts.ulo-out of
+                                  Some o -> o
+                                  None -> stem (from-string source) <> ".o"
+                                opt-flag = clang-opt-flag tuning (opts.ulo-opt-level)
+                                target-flags = if profile.triple == host-profile.triple then [] else (("--target=" <> profile.triple) : [])
+                                clang-args = (opt-flag : "-Wno-override-module" : "-c" : target-flags) <> (ir-file : "-o" : out-obj : [])
+                              case fs/write (from-string ir-file) (to-bytes ir-text) of
+                                Err _ -> do
+                                  _ <- cleanup-scratch-dir scratch
+                                  _ <- write-stderr-str "cinch emit-object: cannot write temporary LLVM IR\n"
+                                  pipeline-write-failed
+                                Ok _ -> do
+                                  asm-res <- process/run (command (from-string (opts.ulo-clang)) clang-args) ""
+                                  _ <- cleanup-scratch-dir scratch
+                                  case asm-res of
+                                    Ok (0, _) -> pipeline-ok
+                                    Ok (_, err-bs) -> do
+                                      let detail = (case from-bytes err-bs of Some s | string-strip s /= "" -> ": " <> s; _ -> "\n")
+                                      _ <- write-stderr-str ("cinch emit-object: clang failed" <> detail)
+                                      pipeline-emit-refused
+                                    Err _ -> do
+                                      _ <- write-stderr-str ("cinch emit-object: failed to invoke `" <> opts.ulo-clang <> "`\n")
+                                      pipeline-emit-refused

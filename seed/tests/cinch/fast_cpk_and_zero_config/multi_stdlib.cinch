@@ -1,0 +1,15 @@
+-- expect: run 0
+import data/array-list (arraylist-empty, arraylist-length, arraylist-push)
+import data/hash-map as hm
+import data/machine (eq-u64)
+import text/json (parse-json)
+
+main: Int
+main =
+  let
+    m = hm/insert "k" 42 hm/empty
+    xs = arraylist-push arraylist-empty 1
+    _ = parse-json "{\"a\":1}"
+  in case hm/lookup "k" m of
+    Some v -> if v == 42 && eq-u64 (arraylist-length xs) 1 then 0 else 1
+    None -> 2

@@ -1,0 +1,3 @@
+-- expect: refuse "type mismatch"
+main: Int
+main = "not-an-int"

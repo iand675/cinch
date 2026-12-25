@@ -10,6 +10,7 @@
 --   cinch pkg sbom [--project DIR] [--format spdx|cyclonedx] [-o PATH]
 
 import algebra/semigroup ((<>))
+import cinch/base-artifact (run-base-artifact-cli)
 import cinch/pkg/install (PkgFlags, parse-pkg-flags, run-pkg-add, run-pkg-install, run-pkg-publish)
 import cinch/pkg/licenses (run-licenses-cli, run-sbom-cli)
 import cinch/pkg/lock (LockEntry, VerifyReport, read-lock-entries, verify-lock, verify-lock-slsa)
@@ -206,22 +207,7 @@ run-result act = do
       0
 
 run-base-artifact: List String -> [IO] Int
-run-base-artifact args = case args of
-  "--out" : out-dir : _ ->
-    case run (command (from-string "cinch-build-base-artifact") ["--out", out-dir]) "" of
-      Ok (0, bs) -> do
-        let out = case from-bytes bs of Some s -> s; None -> out-dir <> "\n"
-        _ <- write-stdout out
-        0
-      _ -> fail-pkg ("failed to build base artifact into `" <> out-dir <> "`")
-  "--out" : [] -> fail-pkg "cinch pkg base-artifact: --out needs a directory"
-  _ -> do
-    env-m <- env/lookup "CINCH_INTERFACES"
-    let found = case env-m of
-          Ok (Some p) | p /= "" -> dirname (from-string p)
-          _ -> "build/bootstrap/stage3"
-    _ <- write-stdout (found <> "\n")
-    0
+run-base-artifact args = run-base-artifact-cli args
 
 -- | Entry point for `cinch pkg ...`.
 run-pkg-cli: List String -> [IO] Int

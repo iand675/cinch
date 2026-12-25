@@ -1,9 +1,26 @@
+-- Demand-driven portable body specialization (#161 / CT-093).
+--
+-- Requests portable `native_module` definitions from admitted `.cpk`
+-- interfaces when either:
+--   1. A higher-order imported callee receives a static function argument
+--      (`CUse`, `CQualifiedUse`, `CLambda`, or a closed imported factory call)
+--      at a parameter slot that the callee's `LssUnitSummary` either invokes
+--      (`called-params[i] == True`) or captures/forwards in a closed returned
+--      function (`ret-closed == True`), skipping adversarial/uncalled slots; or
+--   2. A closed imported function factory (`ret-closed == True` with known
+--      `ret-targets` or static `ret-params`) produces a function that is
+--      applied or passed to a higher-order consumer in the client.
+--
+-- Rechecking an interface body here leaves the published ABI and the original
+-- checked program untouched, and falls back cleanly when optional bodies are
+-- absent or unprofitable.
+
 import algebra/semigroup
 import cinch/ast (Program)
 import cinch/core/ops (CoreClause, CoreDefinition)
 import cinch/core/syntax (
-  CEArgumentsEnd, CEInstance, CHandle, CLocal, CMethod, CQualifiedUse, CUse, CoreTerm,
-  core-term-children, core-type
+  CEArgumentsEnd, CEInstance, CHandle, CLambda, CLet, CLocal, CMethod, CQualifiedUse, CUse,
+  CoreTerm, core-term-children, core-type
 )
 import cinch/elaboration (CheckedProgram, elaboration-core)
 import cinch/instantiate (
@@ -11,31 +28,100 @@ import cinch/instantiate (
 )
 import cinch/lowering-scope (lowering-scope-allows-cross-module)
 import cinch/nominal (GlobalSymbol)
+import cinch/object (
+  LssTarget, LssUnitSummary, RuntimeObject, object-lss-summaries, object-unit
+)
 import cinch/parallel (CompileTuning, tuning-lowering-scope)
 import cinch/partial-eval/domain (pe-spine, pe-types-closed)
 import cinch/report (Diagnostic)
-import cinch/type/syntax (UFun, UFunEff)
+import cinch/type/syntax (UFun, UFunEff, UType)
 import data/bool as bool
+import data/hash-map as hash-map
 import data/list (any, concat-map, elem, length-nat)
--- Demand portable definitions only at calls with known function arguments.
--- Rechecking an interface body here leaves the published ABI and the
--- original checked program untouched. The ordinary partial evaluator
--- decides which of the resulting calls can be specialized.
 import data/list as list
+import data/option (None, Option, Some)
 import text/scan (string-starts-with)
 
 export emit-specialized-client
 
-static-function: CoreTerm -> Bool
-static-function term = case core-type term of
-  UFun _ _ -> known-head term
-  UFunEff _ _ _ -> known-head term
+is-empty: forall a. list/List a -> Bool
+is-empty xs = case xs of
+  [] -> True
   _ -> False
 
-known-head: CoreTerm -> Bool
-known-head term = case pe-spine term [] of
-  (CUse _ _ _ role _, _) -> role == "value" || role == "external"
+is-fun-type: UType -> Bool
+is-fun-type ty = case ty of
+  UFun _ _ -> True
+  UFunEff _ _ _ -> True
   _ -> False
+
+lookup-env: String -> list/List (String, list/List String) -> list/List String
+lookup-env wanted env = case env of
+  [] -> []
+  (k, roots) : rest -> if k == wanted then roots else lookup-env wanted rest
+
+called-at: Nat -> list/List Bool -> Bool
+called-at idx flags = case flags of
+  [] -> False
+  b : rest -> if idx == 0 then b else called-at (idx - 1) rest
+
+or-bools: list/List Bool -> list/List Bool -> list/List Bool
+or-bools xs ys = case (xs, ys) of
+  (a : arest, b : brest) -> (a || b) : or-bools arest brest
+  ([], ys1) -> ys1
+  (xs1, []) -> xs1
+
+merge-variant-summaries: list/List LssUnitSummary -> Option LssUnitSummary
+merge-variant-summaries items = case items of
+  [] -> None
+  [single] -> Some single
+  first : rest ->
+    case merge-variant-summaries rest of
+      None -> Some first
+      Some acc ->
+        Some
+          (LssUnitSummary
+            (first.ret-closed && acc.ret-closed)
+            (first.ret-params <> acc.ret-params)
+            (first.ret-targets <> acc.ret-targets)
+            (or-bools (first.called-params) (acc.called-params)))
+
+probe-poly-variants: String -> RuntimeObject -> list/List String -> list/List LssUnitSummary
+probe-poly-variants base obj suffixes = case suffixes of
+  [] -> []
+  suf : rest ->
+    let more = probe-poly-variants base obj rest in
+    case hash-map/lookup (base <> suf) (object-lss-summaries obj) of
+      Some sum -> sum : more
+      None -> more
+
+lookup-summary: Option RuntimeObject -> String -> Option LssUnitSummary
+lookup-summary provider name = case provider of
+  None -> None
+  Some obj ->
+    case hash-map/lookup name (object-lss-summaries obj) of
+      Some sum -> Some sum
+      None ->
+        case object-unit name obj of
+          Some _ -> None
+          None ->
+            merge-variant-summaries
+              (probe-poly-variants name obj ["@O", "@R", "@T", "@OO", "@RO", "@OR", "@RR", "@OT", "@TO"])
+
+summary-arity: Option RuntimeObject -> String -> LssUnitSummary -> Option Nat
+summary-arity provider name sum = case provider of
+  None -> None
+  Some obj ->
+    case object-unit name obj of
+      Some u -> Some (length-nat (u.params))
+      None ->
+        if is-empty (sum.called-params) then None
+        else Some (length-nat (sum.called-params))
+
+is-closed-factory: LssUnitSummary -> Bool
+is-closed-factory sum =
+  sum.ret-closed
+    && (bool/not (is-empty (sum.ret-targets)) || bool/not (is-empty (sum.ret-params)))
 
 import-head: CoreTerm -> list/List String
 import-head term = case term of
@@ -44,18 +130,194 @@ import-head term = case term of
   CQualifiedUse _ _ (GlobalSymbol name) "external" actuals _ | pe-types-closed actuals -> [name]
   _ -> []
 
+arg-at-is-static:
+  Option RuntimeObject ->
+  list/List (String, list/List String) ->
+  Nat ->
+  list/List CoreTerm ->
+  Bool
+arg-at-is-static provider env idx args = case args of
+  [] -> False
+  a : rest ->
+    if idx == 0 then static-function provider env a
+    else arg-at-is-static provider env (idx - 1) rest
+
+all-ret-params-static:
+  Option RuntimeObject ->
+  list/List (String, list/List String) ->
+  list/List Nat ->
+  list/List CoreTerm ->
+  Bool
+all-ret-params-static provider env slots args = case slots of
+  [] -> True
+  idx : rest ->
+    arg-at-is-static provider env idx args
+      && all-ret-params-static provider env rest args
+
 #[diverges]
-requests: CoreTerm -> list/List String
-requests term = case pe-spine term [] of
-  (CHandle _ _ _ _ body h, []) ->
-    (case pe-spine body [] of (f, _) -> import-head f <> requests body <> requests h)
-  (_, []) -> concat-map requests (core-term-children term)
-  (head, args) ->
-    let nested = concat-map requests args
-    in case import-head head of
-      [name] | any static-function args ->
-        name : (concat-map (\arg -> case pe-spine arg [] of (f, _) -> import-head f) args <> nested)
-      _ -> requests head <> nested
+factory-call-roots:
+  Option RuntimeObject ->
+  list/List (String, list/List String) ->
+  CoreTerm ->
+  list/List String
+factory-call-roots provider env term =
+  if bool/not (is-fun-type (core-type term)) then []
+  else case term of
+    CLet _ _ _ binder _ rhs body ->
+      let
+        rhs-fac = if is-fun-type (core-type rhs) then factory-call-roots provider env rhs else []
+        env1 = if is-empty rhs-fac then env else (binder, rhs-fac) : env
+      in factory-call-roots provider env1 body
+    _ ->
+      case pe-spine term [] of
+        (CLocal _ _ _ lname _, []) -> lookup-env lname env
+        (CUse _ _ (GlobalSymbol gname) "value" _, []) -> lookup-env gname env
+        (CQualifiedUse _ _ (GlobalSymbol gname) "value" _ _, []) -> lookup-env gname env
+        (head, args) ->
+          if is-empty args then []
+          else case import-head head of
+            [name] ->
+              case lookup-summary provider name of
+                Some sum ->
+                  if bool/not (is-closed-factory sum) then []
+                  else
+                    let
+                      arity-ok = case summary-arity provider name sum of
+                        Some ar -> length-nat args == ar
+                        None -> True
+                      params-ok =
+                        bool/not (is-empty (sum.ret-targets))
+                          || all-ret-params-static provider env (sum.ret-params) args
+                    in if arity-ok && params-ok then
+                         name : concat-map (static-roots provider env) args
+                       else []
+                None -> []
+            _ -> []
+
+#[diverges]
+static-function:
+  Option RuntimeObject ->
+  list/List (String, list/List String) ->
+  CoreTerm ->
+  Bool
+static-function provider env term =
+  if bool/not (is-fun-type (core-type term)) then False
+  else known-head provider env term
+
+#[diverges]
+known-head:
+  Option RuntimeObject ->
+  list/List (String, list/List String) ->
+  CoreTerm ->
+  Bool
+known-head provider env term = case pe-spine term [] of
+  (CLambda _ _ _ _, _) -> True
+  (CUse _ _ _ role _, _) -> role == "value" || role == "external"
+  (CQualifiedUse _ _ _ role _ _, _) -> role == "value" || role == "external"
+  (CLocal _ _ _ lname _, []) -> bool/not (is-empty (lookup-env lname env))
+  _ -> bool/not (is-empty (factory-call-roots provider env term))
+
+#[diverges]
+static-roots:
+  Option RuntimeObject ->
+  list/List (String, list/List String) ->
+  CoreTerm ->
+  list/List String
+static-roots provider env term =
+  if bool/not (static-function provider env term) then []
+  else
+    let fac = factory-call-roots provider env term in
+    if bool/not (is-empty fac) then fac
+    else case pe-spine term [] of
+      (f, _) -> import-head f
+
+profitable-ho-slot: Option LssUnitSummary -> Nat -> Bool
+profitable-ho-slot sum-opt idx = case sum-opt of
+  None -> True
+  Some sum ->
+    called-at idx (sum.called-params)
+      || (sum.ret-closed
+            && (elem idx (sum.ret-params) || bool/not (is-empty (sum.ret-targets))))
+
+#[diverges]
+has-profitable-ho-arg:
+  Option RuntimeObject ->
+  list/List (String, list/List String) ->
+  Option LssUnitSummary ->
+  Nat ->
+  list/List CoreTerm ->
+  Bool
+has-profitable-ho-arg provider env sum-opt idx args = case args of
+  [] -> False
+  arg : rest ->
+    (static-function provider env arg && profitable-ho-slot sum-opt idx)
+      || has-profitable-ho-arg provider env sum-opt (idx + 1) rest
+
+#[diverges]
+profitable-arg-roots:
+  Option RuntimeObject ->
+  list/List (String, list/List String) ->
+  Option LssUnitSummary ->
+  Nat ->
+  list/List CoreTerm ->
+  list/List String
+profitable-arg-roots provider env sum-opt idx args = case args of
+  [] -> []
+  arg : rest ->
+    let
+      here =
+        if static-function provider env arg && profitable-ho-slot sum-opt idx then
+          static-roots provider env arg
+        else []
+    in here <> profitable-arg-roots provider env sum-opt (idx + 1) rest
+
+#[diverges]
+requests:
+  Option RuntimeObject ->
+  list/List (String, list/List String) ->
+  CoreTerm ->
+  list/List String
+requests provider env term = case term of
+  CLet _ _ _ binder _ rhs body ->
+    let
+      rhs-reqs = requests provider env rhs
+      rhs-fac = if is-fun-type (core-type rhs) then factory-call-roots provider env rhs else []
+      env1 = if is-empty rhs-fac then env else (binder, rhs-fac) : env
+    in rhs-reqs <> requests provider env1 body
+  _ ->
+    case pe-spine term [] of
+      (CHandle _ _ _ _ body h, []) ->
+        (case pe-spine body [] of
+          (f, _) -> import-head f <> requests provider env body <> requests provider env h)
+      (_, []) -> concat-map (requests provider env) (core-term-children term)
+      (head, args) ->
+        let nested = concat-map (requests provider env) args in
+        case head of
+          CLocal _ _ _ lname _ -> lookup-env lname env <> nested
+          CUse _ _ (GlobalSymbol gname) "value" _ -> lookup-env gname env <> nested
+          CQualifiedUse _ _ (GlobalSymbol gname) "value" _ _ -> lookup-env gname env <> nested
+          _ ->
+            case import-head head of
+              [name] ->
+                let
+                  sum-opt = lookup-summary provider name
+                  ho-hit = has-profitable-ho-arg provider env sum-opt 0 args
+                  over-applied =
+                    case sum-opt of
+                      Some sum ->
+                        if is-closed-factory sum then
+                          case summary-arity provider name sum of
+                            Some ar -> length-nat args > ar
+                            None -> False
+                        else False
+                      None -> False
+                in if ho-hit || over-applied then
+                     name : (profitable-arg-roots provider env sum-opt 0 args <> nested)
+                   else nested
+              _ ->
+                factory-call-roots provider env head
+                  <> requests provider env head
+                  <> nested
 
 -- For a local handler wrapper only its callback needs importing.
 -- Ordinary calls through local functions keep their original demand.
@@ -66,23 +328,60 @@ wrapper-name d = case d.clauses of
     _ -> [])
   _ -> []
 
-wrapper-requests: list/List String -> CoreTerm -> list/List String
-wrapper-requests wrappers term = case pe-spine term [] of
+top-factory-alias: Option RuntimeObject -> CoreDefinition -> list/List (String, list/List String)
+top-factory-alias provider d =
+  if string-starts-with "i." d.name then []
+  else case d.clauses of
+    [CoreClause _ [] body] ->
+      let fac = factory-call-roots provider [] body in
+      if is-empty fac then [] else [(d.name, fac)]
+    _ -> []
+
+wrapper-requests:
+  Option RuntimeObject ->
+  list/List (String, list/List String) ->
+  list/List String ->
+  CoreTerm ->
+  list/List String
+wrapper-requests provider env wrappers term = case pe-spine term [] of
   (CUse _ _ (GlobalSymbol name) "value" [], args) | elem name wrappers ->
-    concat-map (\arg -> if static-function arg then import-head arg else []) args
+    concat-map (static-roots provider env) args
   _ -> []
 
-definition-requests: list/List String -> CoreDefinition -> list/List String
-definition-requests wrappers d = if string-starts-with "i." d.name then [] else
-  concat-map (\c -> case c of CoreClause _ _ body -> requests body <> wrapper-requests wrappers body) d.clauses
+definition-requests:
+  Option RuntimeObject ->
+  list/List (String, list/List String) ->
+  list/List String ->
+  CoreDefinition ->
+  list/List String
+definition-requests provider top-env wrappers d =
+  if string-starts-with "i." d.name then []
+  else
+    concat-map
+      (\c -> case c of
+        CoreClause _ _ body ->
+          requests provider top-env body
+            <> wrapper-requests provider top-env wrappers body)
+      d.clauses
 
-emit-specialized-client: forall a. CompileTuning -> Program -> (Program -> Result String CheckedProgram) -> (CheckedProgram -> Result (list/List Diagnostic) a) -> CheckedProgram -> Result (list/List Diagnostic) a
-emit-specialized-client tuning view recheck emit checked =
+emit-specialized-client:
+  forall a.
+  CompileTuning ->
+  Option RuntimeObject ->
+  Program ->
+  (Program -> Result String CheckedProgram) ->
+  (CheckedProgram -> Result (list/List Diagnostic) a) ->
+  CheckedProgram ->
+  Result (list/List Diagnostic) a
+emit-specialized-client tuning provider view recheck emit checked =
   let ordinary = \unit -> emit-with-on-demand-instantiation view recheck emit checked in
-  if bool/not (lowering-scope-allows-cross-module (tuning-lowering-scope tuning)) then ordinary () else
-    let defs = elaboration-core checked.elaboration
-        wrappers = concat-map wrapper-name defs
-    in case merge-instantiation-roots [] (concat-map (definition-requests wrappers) defs) of
+  if bool/not (lowering-scope-allows-cross-module (tuning-lowering-scope tuning)) then ordinary ()
+  else
+    let
+      defs = elaboration-core checked.elaboration
+      wrappers = concat-map wrapper-name defs
+      top-env = concat-map (top-factory-alias provider) defs
+    in case merge-instantiation-roots [] (concat-map (definition-requests provider top-env wrappers) defs) of
       -- Bound the number of requested entries and recheck at most once.
       (roots, True) | length-nat roots <= 32 ->
         let expanded = attach-specialization-roots roots view in

@@ -1,0 +1,913 @@
+-- Zero-config base library artifact discovery, verification, and caching (#306).
+--
+-- Resolves `(interfaces.cpk, base-objects.json, base.o, libcinchruntime.a)` for
+-- Stage 3 `cinch check`, `cinch build`, `cinch run`, `cinch emit-ir`,
+-- `cinch emit-object`, `cinch model`, and `cinch base-artifact [--out DIR]`
+-- without spawning external subprocesses (`argv[0]` is read directly from the C
+-- runtime globals).
+--
+-- Cached entries under `$CINCH_SHARED_CACHE/base-artifact/<key>/` carry a
+-- `published` record and `base-objects.json`; any corrupted or truncated
+-- `.cpk`/`.o` in the cache is detected and rebuilt atomically rather than
+-- serving stale contracts.
+
+import algebra/semigroup ((<>))
+import cinch/document (JNum, JObj, JObjEnd, JStr, Json, canonical-bytes, ordered-json-bytes, parse-json)
+import cinch/epoch (compiler-epoch)
+import cinch/interface (sha256-hex)
+import cinch/object/admission (RuntimeObjectConfig, read-runtime-object-config)
+import cinch/package (read-package-source)
+import cinch/package/lazy (PackageDirEntry, PackageDirectory, open-package-directory)
+import cinch/runtime-abi (runtime-abi-int)
+import cinch/target (TargetProfile, host-profile)
+import data/array-list (arraylist-get, arraylist-length)
+import data/bool as bool
+import data/bytes (len-i64)
+import data/char (to-lower-ascii)
+import data/list (List, reverse)
+import data/list as list
+import data/machine (
+  gt-i64, gt-u64, lt-u64, wrapping-add-i64, wrapping-add-u64, wrapping-i64-to-u64, wrapping-sub-i64,
+  wrapping-sub-u64
+)
+import data/option (None, Option, Some)
+import data/path (Path, dirname, from-string, is-absolute, normalize, to-string)
+import data/path as path
+import data/result (Err, Ok, Result)
+import data/string (from-bytes, from-u64, pack, to-bytes, unpack)
+import effect/env as env
+import effect/fs (
+  IsDirectory, IsFile, file-meta-kind, file-meta-size, metadata, read, rename, write
+)
+import effect/fs as fs
+import prim/sys as sys
+import text/parse (Parsed)
+import text/scan (
+  string-contains, string-ends-with, string-lines, string-split-on, string-starts-with, string-strip
+)
+
+export BaseArtifact (..)
+export current-executable-path, current-executable-dir, shared-cache-root
+export discover-base-interfaces, discover-base-artifact
+export ensure-cached-base-artifact, build-base-artifact-into, run-base-artifact-cli
+export write-stderr-str
+
+foreign import ccall "cinch.runtime.fsReadlink" rt-readlink: Bytes -> Result I64 Bytes
+foreign import ccall "cinch.runtime.fsGetwd" rt-getwd: Unit -> Result I64 Bytes
+foreign import ccall "cinch.runtime.randomBytes" rt-random-bytes: Nat -> Bytes
+foreign import ccall "cinch.runtime.fsMkdir" rt-mkdir: Bytes -> Bool -> I64
+foreign import ccall "cinch.runtime.fsRemove" rt-remove: Bytes -> Bool -> I64
+
+data BaseArtifact = {
+  ba-dir: String,
+  ba-interfaces: String,
+  ba-objects-config: String,
+  ba-object-file: String,
+  ba-runtime-archive: String,
+  ba-from-cache: Bool,
+}
+
+#[decreases(rem)]
+write-stderr-bytes-loop: U64 -> Bytes -> I64 -> [IO] Unit
+write-stderr-bytes-loop rem buf i =
+  let buf-len = len-i64 buf in
+  if i >= buf-len || bool/not (gt-u64 rem 0) then ()
+  else case sys/write 2 buf i (wrapping-sub-i64 buf-len i) of
+    Err _ -> ()
+    Ok 0 -> ()
+    Ok n -> write-stderr-bytes-loop (wrapping-sub-u64 rem 1) buf (wrapping-add-i64 i n)
+
+write-stderr-str: String -> [IO] Unit
+write-stderr-str text =
+  let
+    bs = to-bytes text
+    sz = len-i64 bs
+    budget = if gt-i64 sz 0 then wrapping-add-u64 (wrapping-i64-to-u64 sz) 4 else 4
+  in write-stderr-bytes-loop budget bs 0
+
+debug-note: String -> [IO] Unit
+debug-note msg = do
+  dbg <- env/lookup "CINCH_DEBUG_BASE_ARTIFACT"
+  case dbg of
+    Ok (Some v) | string-strip v /= "" && string-strip v /= "0" ->
+      write-stderr-str ("cinch: base artifact: " <> msg <> "\n")
+    _ -> ()
+
+lower-ascii: String -> String
+lower-ascii s = pack (list/map to-lower-ascii (unpack s))
+
+is-switched-off: String -> Bool
+is-switched-off raw =
+  let s = lower-ascii (string-strip raw) in
+  s == "" || s == "0" || s == "no" || s == "off" || s == "false" || s == "none"
+
+is-auto-word: String -> Bool
+is-auto-word raw =
+  let s = lower-ascii (string-strip raw) in
+  s == "1" || s == "yes" || s == "on" || s == "true" || s == "auto"
+
+env-nonempty: String -> [IO] Option String
+env-nonempty name = do
+  res <- env/lookup name
+  case res of
+    Ok (Some raw) ->
+      let v = string-strip raw in
+      if v == "" then None else Some v
+    _ -> None
+
+file-exists: String -> [IO] Bool
+file-exists p = case metadata (from-string p) of
+  Ok fmeta ->
+    case file-meta-kind fmeta of
+      IsFile -> True
+      _ -> False
+  Err _ -> False
+
+dir-exists: String -> [IO] Bool
+dir-exists p = case metadata (from-string p) of
+  Ok fmeta ->
+    case file-meta-kind fmeta of
+      IsDirectory -> True
+      _ -> False
+  Err _ -> False
+
+any-path-exists: String -> [IO] Bool
+any-path-exists p = case metadata (from-string p) of
+  Ok _ -> True
+  Err _ -> False
+
+join-str: String -> String -> String
+join-str base rel = to-string (path/join (from-string base) (from-string rel))
+
+current-wd-str: [IO] Option String
+current-wd-str =
+  case rt-getwd () of
+    Ok bs -> (case from-bytes bs of Some s | string-strip s /= "" -> Some (string-strip s); _ -> env-nonempty "PWD")
+    Err _ -> env-nonempty "PWD"
+
+abs-path-str: String -> [IO] String
+abs-path-str raw =
+  let p = from-string raw in
+  if is-absolute p then to-string (normalize p)
+  else do
+    pwd-opt <- current-wd-str
+    case pwd-opt of
+      Some pwd | is-absolute (from-string pwd) ->
+        to-string (normalize (path/join (from-string pwd) p))
+      _ -> to-string (normalize p)
+
+-- ------------------------------------------ zero-subprocess executable path
+
+find-exe-on-path: String -> List String -> [IO] Option String
+find-exe-on-path name dirs = case dirs of
+  [] -> None
+  d : rest ->
+    if d == "" then find-exe-on-path name rest
+    else
+      let cand = join-str d name in
+      case file-exists cand of
+        True -> Some cand
+        False -> find-exe-on-path name rest
+
+current-executable-path: [IO] Option String
+current-executable-path =
+  case rt-readlink (to-bytes "/proc/self/exe") of
+    Ok bs ->
+      case from-bytes bs of
+        Some p | string-strip p /= "" -> Some (string-strip p)
+        _ -> fallback-executable-path
+    Err _ -> fallback-executable-path
+
+fallback-executable-path: [IO] Option String
+fallback-executable-path = do
+  under <- env-nonempty "_"
+  case under of
+    Some u | string-contains "/" u -> do
+      ex <- file-exists u
+      case ex of
+        True -> do
+          full <- abs-path-str u
+          Some full
+        False -> path-cinch-executable
+    _ -> path-cinch-executable
+
+path-cinch-executable: [IO] Option String
+path-cinch-executable = do
+  path-opt <- env-nonempty "PATH"
+  case path-opt of
+    None -> None
+    Some path-env -> find-exe-on-path "cinch" (string-split-on ":" path-env)
+
+current-executable-dir: [IO] Option String
+current-executable-dir = do
+  exe-opt <- current-executable-path
+  case exe-opt of
+    Some exe -> Some (dirname (from-string exe))
+    None -> None
+
+-- -------------------------------------------------------- shared cache root
+
+shared-cache-root: [IO] Option String
+shared-cache-root = do
+  explicit <- env/lookup "CINCH_SHARED_CACHE"
+  case explicit of
+    Ok (Some raw) ->
+      if is-switched-off raw then None
+      else Some (string-strip raw)
+    _ -> do
+      xdg <- env-nonempty "XDG_CACHE_HOME"
+      case xdg of
+        Some x -> Some (join-str x "cinch-bootstrap")
+        None -> do
+          home <- env-nonempty "HOME"
+          case home of
+            Some h -> Some (join-str h ".cache/cinch-bootstrap")
+            None -> None
+
+-- ----------------------------------------- package & artifact verification
+
+verify-cpk-fast: String -> [IO] Result String PackageDirectory
+verify-cpk-fast cpk-path =
+  case read-package-source cpk-path of
+    Err msg -> Err msg
+    Ok pkg-bytes -> open-package-directory pkg-bytes
+
+resolve-runtime-for-config: RuntimeObjectConfig -> Option String -> String -> [IO] Option String
+resolve-runtime-for-config cfg explicit-rt cfg-path = case explicit-rt of
+  Some rt -> do
+    ok <- file-exists rt
+    if ok then Some rt else None
+  None -> do
+    env-rt1 <- env-nonempty "CINCH_RUNTIME_ARCHIVE"
+    env-rt2 <- env-nonempty "CINCH_TEST_RUNTIME_ARCHIVE"
+    case (env-rt1, env-rt2) of
+      (Some rt, _) -> do
+        ok <- file-exists rt
+        if ok then Some rt else None
+      (None, Some rt) -> do
+        ok <- file-exists rt
+        if ok then Some rt else None
+      (None, None) ->
+        let
+          obj-dir = dirname (from-string (cfg.object-file))
+          cfg-dir = dirname (from-string cfg-path)
+          tail-cands =
+            join-str obj-dir "libcinchruntime.a"
+              : join-str cfg-dir "libcinchruntime.a"
+              : join-str (dirname (from-string cfg-dir)) "lib/cinch/libcinchruntime.a"
+              : []
+          cands = (case cfg.runtime-file of Some f -> f : tail-cands; None -> tail-cands)
+        in first-existing-file cands
+
+first-existing-file: List String -> [IO] Option String
+first-existing-file paths = case paths of
+  [] -> None
+  p : rest -> do
+    ok <- file-exists p
+    if ok then Some p else first-existing-file rest
+
+check-object-digest: Bool -> RuntimeObjectConfig -> [IO] Bool
+check-object-digest full-hash cfg =
+  if bool/not full-hash then True
+  else case read (from-string (cfg.object-file)) of
+    Ok obj-bytes -> sha256-hex obj-bytes == cfg.object-hash
+    Err _ -> False
+
+verify-config-candidate: TargetProfile -> Option String -> Bool -> String -> [IO] Result String BaseArtifact
+verify-config-candidate profile explicit-rt full-hash cfg-path =
+  case read-runtime-object-config cfg-path of
+    Err msg -> Err (cfg-path <> ": " <> msg)
+    Ok cfg ->
+      if cfg.triple /= profile.triple then
+        Err (cfg-path <> ": target mismatch (`" <> cfg.triple <> "` /= `" <> profile.triple <> "`)")
+      else do
+        obj-ok <- file-exists (cfg.object-file)
+        case obj-ok of
+          False -> Err (cfg-path <> ": missing base object `" <> cfg.object-file <> "`")
+          True ->
+            case read-package-source (cfg.object-metadata-file) of
+              Err msg -> Err msg
+              Ok cpk-bytes ->
+                case open-package-directory cpk-bytes of
+                  Err msg -> Err (cfg.object-metadata-file <> ": " <> msg)
+                  Ok _ ->
+                    if full-hash && sha256-hex cpk-bytes /= cfg.metadata-hash then
+                      Err (cfg.object-metadata-file <> ": base interface package digest mismatch")
+                    else do
+                      obj-hash-ok <- check-object-digest full-hash cfg
+                      case obj-hash-ok of
+                        False -> Err (cfg.object-file <> ": base object digest mismatch")
+                        True -> do
+                          rt-opt <- resolve-runtime-for-config cfg explicit-rt cfg-path
+                          case rt-opt of
+                            None -> Err (cfg-path <> ": cannot locate `libcinchruntime.a`")
+                            Some rt ->
+                              Ok
+                                (BaseArtifact
+                                  (dirname (from-string cfg-path))
+                                  (cfg.object-metadata-file)
+                                  cfg-path
+                                  (cfg.object-file)
+                                  rt
+                                  False)
+
+verify-artifact-dir: TargetProfile -> Option String -> Bool -> Bool -> String -> [IO] Result String BaseArtifact
+verify-artifact-dir profile explicit-rt full-hash from-cache dir =
+  let cfg-path = join-str dir "base-objects.json" in
+  case file-exists cfg-path of
+    True -> do
+      res <- verify-config-candidate profile explicit-rt full-hash cfg-path
+      case res of
+        Err msg -> Err msg
+        Ok ba ->
+          if bool/not from-cache then Ok ba
+          else do
+            pub-ok <- verify-published-stamp dir (ba.ba-object-file) (ba.ba-interfaces)
+            case pub-ok of
+              True ->
+                Ok (BaseArtifact dir (ba.ba-interfaces) (ba.ba-objects-config) (ba.ba-object-file) (ba.ba-runtime-archive) True)
+              False -> Err (dir <> ": missing or stale `published` record")
+    False ->
+      let
+        obj-file = join-str dir "base.o"
+        cpk-file = join-str dir "build/package.cpk"
+      in case (read (from-string obj-file), read-package-source cpk-file) of
+        (Ok obj-bytes, Ok cpk-bytes) ->
+          case open-package-directory cpk-bytes of
+            Err msg -> Err (cpk-file <> ": " <> msg)
+            Ok pd -> do
+              rt-opt <- first-existing-file
+                (case explicit-rt of
+                  Some r -> [r]
+                  None -> [join-str dir "libcinchruntime.a"])
+              case rt-opt of
+                None -> Err (dir <> ": missing `libcinchruntime.a` and `base-objects.json`")
+                Some rt -> do
+                  full-dir <- abs-path-str dir
+                  let
+                    full-obj = join-str full-dir "base.o"
+                    full-cpk = join-str full-dir "build/package.cpk"
+                    full-rt = if is-absolute (from-string rt) then rt else join-str full-dir "libcinchruntime.a"
+                    gen-cfg = join-str full-dir "base-objects.json"
+                    cfg-bytes = render-base-objects-json (profile.triple) full-obj full-cpk (sha256-hex obj-bytes) (sha256-hex cpk-bytes) full-rt
+                  _ <- case write (from-string gen-cfg) cfg-bytes of _ -> ()
+                  _ <- case write-published-record full-dir full-obj full-cpk pd of _ -> ()
+                  Ok (BaseArtifact full-dir full-cpk gen-cfg full-obj full-rt from-cache)
+        _ -> Err (dir <> ": not a valid base artifact directory (expected `base-objects.json` or `base.o` + `build/package.cpk`)")
+
+file-size-stamp: String -> [IO] Option String
+file-size-stamp p = case metadata (from-string p) of
+  Ok fmeta ->
+    case file-meta-kind fmeta of
+      IsFile -> Some (from-u64 (file-meta-size fmeta))
+      _ -> None
+  Err _ -> None
+
+verify-published-stamp: String -> String -> String -> [IO] Bool
+verify-published-stamp dir obj-path cpk-path =
+  let pub-path = join-str dir "published" in
+  case read (from-string pub-path) of
+    Err _ -> False
+    Ok bs -> case from-bytes bs of
+      None -> False
+      Some txt -> do
+        obj-sz <- file-size-stamp obj-path
+        cpk-sz <- file-size-stamp cpk-path
+        case (obj-sz, cpk-sz, string-lines txt) of
+          (Some osz, Some csz, l1 : l2 : _) ->
+            l1 == ("object " <> osz) && l2 == ("interfaces " <> csz)
+          _ -> False
+
+#[decreases(rem)]
+collect-dir-module-lines: U64 -> PackageDirectory -> U64 -> U64 -> String -> String
+collect-dir-module-lines rem pd idx cnt acc =
+  if lt-u64 idx cnt && lt-u64 0 rem then
+    let
+      next-rem = wrapping-sub-u64 rem 1
+      line = case arraylist-get (pd.pd-entries) idx of
+        Some entry -> "module " <> entry.pde-name <> "\n"
+        None -> ""
+    in collect-dir-module-lines next-rem pd (wrapping-add-u64 idx 1) cnt (acc <> line)
+  else acc
+
+write-published-record: String -> String -> String -> PackageDirectory -> [IO] Result String Unit
+write-published-record dir obj-path cpk-path pd = do
+  obj-sz <- file-size-stamp obj-path
+  cpk-sz <- file-size-stamp cpk-path
+  case (obj-sz, cpk-sz) of
+    (Some osz, Some csz) ->
+      let
+        cnt = arraylist-length (pd.pd-entries)
+        mods = collect-dir-module-lines (wrapping-add-u64 cnt 2) pd 0 cnt ""
+        body = "object " <> osz <> "\ninterfaces " <> csz <> "\n" <> mods
+        pub = join-str dir "published"
+      in case write (from-string pub) (to-bytes body) of
+        Ok _ -> Ok ()
+        Err _ -> Err ("cannot write `" <> pub <> "`")
+    _ -> Err ("cannot stat base artifact files in `" <> dir <> "`")
+
+render-base-objects-json: String -> String -> String -> String -> String -> String -> Bytes
+render-base-objects-json triple obj-path cpk-path obj-sha cpk-sha rt-path =
+  let
+    doc =
+      JObj "schema" (JNum 1)
+        (JObj "target" (JStr triple)
+          (JObj "object" (JStr obj-path)
+            (JObj "metadata" (JStr cpk-path)
+              (JObj "object_sha256" (JStr obj-sha)
+                (JObj "metadata_sha256" (JStr cpk-sha)
+                  (JObj "runtime_archive" (JStr rt-path) JObjEnd))))))
+  in ordered-json-bytes doc
+
+-- ------------------------------------------- provider & candidate discovery
+
+#[decreases(depth)]
+ancestor-config-candidates: String -> (depth: Nat) -> List String -> List String
+ancestor-config-candidates dir depth acc =
+  if depth == 0 then reverse acc
+  else
+    let
+      c1 = join-str dir "serve-base-objects.json"
+      c2 = join-str dir "base-objects.json"
+      c3 = join-str dir "lib/cinch/base-objects.json"
+      c4 = join-str dir "build/modules/serve-base-objects.json"
+      c5 = join-str dir "build/bootstrap/stage3/serve-base-objects.json"
+      c6 = join-str dir "build/bootstrap/stage3/base-objects.json"
+      c7 = join-str dir "build/bootstrap/stage2/serve-base-objects.json"
+      next-acc = c7 : c6 : c5 : c4 : c3 : c2 : c1 : acc
+    in if dir == "." || dir == "/" || dir == "" then reverse next-acc
+       else
+         let up = dirname (from-string dir) in
+         if up == dir then reverse next-acc
+         else ancestor-config-candidates up (depth - 1) next-acc
+
+#[decreases(depth)]
+ancestor-cpk-candidates: String -> (depth: Nat) -> List String -> List String
+ancestor-cpk-candidates dir depth acc =
+  if depth == 0 then reverse acc
+  else
+    let
+      c1 = join-str dir "base.cpk"
+      c2 = join-str dir "library.cpk"
+      c3 = join-str dir "build/package.cpk"
+      c4 = join-str dir "lib/cinch/base.cpk"
+      c5 = join-str dir "build/bootstrap/stage3/base.cpk"
+      next-acc = c5 : c4 : c3 : c2 : c1 : acc
+    in if dir == "." || dir == "/" || dir == "" then reverse next-acc
+       else
+         let up = dirname (from-string dir) in
+         if up == dir then reverse next-acc
+         else ancestor-cpk-candidates up (depth - 1) next-acc
+
+provider-config-candidates: [IO] List String
+provider-config-candidates = do
+  exe-dir-opt <- current-executable-dir
+  wd-opt <- current-wd-str
+  let
+    exe-cands = case exe-dir-opt of
+      Some d ->
+        join-str d "serve-base-objects.json"
+          : join-str d "base-objects.json"
+          : join-str (dirname (from-string d)) "lib/cinch/base-objects.json"
+          : ancestor-config-candidates d 5 []
+      None -> []
+    wd-cands = case wd-opt of
+      Some wd -> ancestor-config-candidates wd 5 []
+      None -> []
+    cwd-cands =
+      "build/modules/serve-base-objects.json"
+        : "build/bootstrap/stage3/serve-base-objects.json"
+        : "build/bootstrap/stage3/base-objects.json"
+        : "../build/modules/serve-base-objects.json"
+        : "../build/bootstrap/stage3/serve-base-objects.json"
+        : "../build/bootstrap/stage3/base-objects.json"
+        : []
+  exe-cands <> cwd-cands <> wd-cands
+
+json-field: String -> Json -> Json
+json-field wanted doc = case doc of
+  JObj k v rest -> if k == wanted then v else json-field wanted rest
+  _ -> JObjEnd
+
+try-pin-provider-dirs: TargetProfile -> Option String -> Bool -> String -> List String -> [IO] Option BaseArtifact
+try-pin-provider-dirs profile explicit-rt full-hash parent entries = case entries of
+  [] -> None
+  nm : rest -> do
+    let dir = join-str parent nm
+    let pjson = join-str dir "provider.json"
+    let obj-f = join-str dir "library.o"
+    let cpk-f = join-str dir "library.cpk"
+    let rt-f = (case explicit-rt of Some r -> r; None -> join-str dir "libcinchruntime.a")
+    case read (from-string pjson) of
+      Err _ -> try-pin-provider-dirs profile explicit-rt full-hash parent rest
+      Ok bs ->
+        case parse-json pjson bs of
+          Parsed doc [] ->
+            let
+              arts = json-field "artifacts" doc
+              prod = json-field "producer" (json-field "inputs" doc)
+              abi-ok = (case json-field "runtime_abi" prod of JNum n -> n == runtime-abi-int; _ -> False)
+            in case (abi-ok, json-field "library.o" arts, json-field "library.cpk" arts) of
+              (True, JStr obj-sha, JStr cpk-sha) -> do
+                o-ok <- file-exists obj-f
+                r-ok <- file-exists rt-f
+                case o-ok && r-ok of
+                  False -> try-pin-provider-dirs profile explicit-rt full-hash parent rest
+                  True ->
+                    case read-package-source cpk-f of
+                      Err _ -> try-pin-provider-dirs profile explicit-rt full-hash parent rest
+                      Ok cpk-bs ->
+                        case open-package-directory cpk-bs of
+                          Err _ -> try-pin-provider-dirs profile explicit-rt full-hash parent rest
+                          Ok _ ->
+                            if full-hash && sha256-hex cpk-bs /= cpk-sha then
+                              try-pin-provider-dirs profile explicit-rt full-hash parent rest
+                            else do
+                              let cfg-f = join-str dir ".auto-base-objects.json"
+                              let cfg-bs = render-base-objects-json (profile.triple) obj-f cpk-f obj-sha cpk-sha rt-f
+                              _ <- case write (from-string cfg-f) cfg-bs of _ -> ()
+                              res <- verify-config-candidate profile explicit-rt full-hash cfg-f
+                              case res of
+                                Ok ba -> Some ba
+                                Err _ -> try-pin-provider-dirs profile explicit-rt full-hash parent rest
+              _ -> try-pin-provider-dirs profile explicit-rt full-hash parent rest
+          _ -> try-pin-provider-dirs profile explicit-rt full-hash parent rest
+
+find-pinned-library-provider: TargetProfile -> Option String -> Bool -> [IO] Option BaseArtifact
+find-pinned-library-provider profile explicit-rt full-hash = do
+  root-opt <- shared-cache-root
+  xdg-opt <- env-nonempty "XDG_CACHE_HOME"
+  home-opt <- env-nonempty "HOME"
+  let
+    default-pin-roots =
+      (case xdg-opt of Some x -> join-str x "cinch-bootstrap/pins/library-provider" : []; None -> [])
+        <> (case home-opt of Some h -> join-str h ".cache/cinch-bootstrap/pins/library-provider" : []; None -> [])
+    pin-roots =
+      "build/bootstrap/library-provider"
+        : "../build/bootstrap/library-provider"
+        : (case root-opt of Some r -> join-str r "pins/library-provider" : default-pin-roots; None -> default-pin-roots)
+  try-pin-roots profile explicit-rt full-hash pin-roots
+
+try-pin-roots: TargetProfile -> Option String -> Bool -> List String -> [IO] Option BaseArtifact
+try-pin-roots profile explicit-rt full-hash roots = case roots of
+  [] -> None
+  parent : rest ->
+    case fs/list (from-string parent) of
+      Err _ -> try-pin-roots profile explicit-rt full-hash rest
+      Ok names -> do
+        found <- try-pin-provider-dirs profile explicit-rt full-hash parent (reverse names)
+        case found of
+          Some ba -> Some ba
+          None -> try-pin-roots profile explicit-rt full-hash rest
+
+try-config-candidates: TargetProfile -> Option String -> Bool -> List String -> [IO] Option BaseArtifact
+try-config-candidates profile explicit-rt full-hash cands = case cands of
+  [] -> None
+  p : rest -> do
+    exists <- file-exists p
+    case exists of
+      False -> try-config-candidates profile explicit-rt full-hash rest
+      True -> do
+        res <- verify-config-candidate profile explicit-rt full-hash p
+        case res of
+          Ok ba -> Some ba
+          Err _ -> try-config-candidates profile explicit-rt full-hash rest
+
+find-host-provider: TargetProfile -> Option String -> Bool -> [IO] Result String BaseArtifact
+find-host-provider profile explicit-rt full-hash = do
+  cands <- provider-config-candidates
+  found <- try-config-candidates profile explicit-rt full-hash cands
+  case found of
+    Some ba -> Ok ba
+    None -> do
+      pinned <- find-pinned-library-provider profile explicit-rt full-hash
+      case pinned of
+        Some ba -> Ok ba
+        None ->
+          Err
+            ("cannot locate base library artifact for target `"
+              <> profile.triple
+              <> "` (set `CINCH_BASE_ARTIFACT_DIR` or pass `--interfaces` and `--objects`)")
+
+-- ------------------------------------ content-keyed base-artifact directory
+
+base-artifact-key: TargetProfile -> BaseArtifact -> [IO] String
+base-artifact-key profile provider =
+  let
+    doc =
+      JObj "format" (JNum 1)
+        (JObj "compiler" (JStr compiler-epoch)
+          (JObj "target" (JStr (profile.triple))
+            (JObj "prim_verify" (JStr (profile.prim-verify))
+              (JObj "jpl" (JStr (if profile.jpl then "1" else "0"))
+                (JObj "interfaces_ref" (JStr (provider.ba-interfaces))
+                  (JObj "object_ref" (JStr (provider.ba-object-file)) JObjEnd))))))
+  in case read-runtime-object-config (provider.ba-objects-config) of
+    Ok cfg ->
+      sha256-hex
+        (canonical-bytes
+          (JObj "format" (JNum 1)
+            (JObj "compiler" (JStr compiler-epoch)
+              (JObj "target" (JStr (profile.triple))
+                (JObj "object_sha256" (JStr (cfg.object-hash))
+                  (JObj "metadata_sha256" (JStr (cfg.metadata-hash)) JObjEnd))))))
+    Err _ -> sha256-hex (canonical-bytes doc)
+
+materialize-artifact-into: TargetProfile -> BaseArtifact -> String -> String -> [IO] Result String BaseArtifact
+materialize-artifact-into profile provider stage-dir final-dir = do
+  already <- any-path-exists stage-dir
+  case already of
+    True -> Err ("output directory already exists: " <> stage-dir)
+    False -> do
+      full-stage <- abs-path-str stage-dir
+      full-final <- abs-path-str final-dir
+      let stage-build = join-str full-stage "build"
+      let stage-obj = join-str full-stage "base.o"
+      let stage-cpk = join-str stage-build "package.cpk"
+      let stage-rt = join-str full-stage "libcinchruntime.a"
+      let stage-cfg = join-str full-stage "base-objects.json"
+      let final-obj = join-str full-final "base.o"
+      let final-cpk = join-str (join-str full-final "build") "package.cpk"
+      let final-rt = join-str full-final "libcinchruntime.a"
+      let final-cfg = join-str full-final "base-objects.json"
+      case (read (from-string (provider.ba-object-file)), read-package-source (provider.ba-interfaces), read (from-string (provider.ba-runtime-archive))) of
+        (Ok obj-bytes, Ok cpk-bytes, Ok rt-bytes) ->
+          case open-package-directory cpk-bytes of
+            Err msg -> Err ("invalid provider interface package: " <> msg)
+            Ok pd ->
+              if rt-mkdir (to-bytes stage-build) True /= 0 then
+                Err ("cannot create base artifact directory `" <> full-stage <> "`")
+              else
+                let
+                  obj-sha = sha256-hex obj-bytes
+                  cpk-sha = sha256-hex cpk-bytes
+                  cfg-bytes = render-base-objects-json (profile.triple) final-obj final-cpk obj-sha cpk-sha final-rt
+                in case (write (from-string stage-obj) obj-bytes, write (from-string stage-cpk) cpk-bytes, write (from-string stage-rt) rt-bytes, write (from-string stage-cfg) cfg-bytes) of
+                  (Ok _, Ok _, Ok _, Ok _) ->
+                    case write-published-record full-stage stage-obj stage-cpk pd of
+                      Err msg -> Err msg
+                      Ok () -> Ok (BaseArtifact full-final final-cpk final-cfg final-obj final-rt False)
+                  _ -> Err ("failed to write base artifact files into `" <> full-stage <> "`")
+        _ -> Err "cannot read host base provider artifacts"
+
+materialize-artifact-from-provider: TargetProfile -> BaseArtifact -> String -> [IO] Result String BaseArtifact
+materialize-artifact-from-provider profile provider out-dir =
+  materialize-artifact-into profile provider out-dir out-dir
+
+build-base-artifact-into: TargetProfile -> String -> [IO] Result String BaseArtifact
+build-base-artifact-into profile out-dir = do
+  already <- any-path-exists out-dir
+  case already of
+    True -> Err ("output directory already exists: " <> out-dir)
+    False -> do
+      prov-res <- find-host-provider profile None True
+      case prov-res of
+        Err msg -> Err msg
+        Ok provider -> materialize-artifact-from-provider profile provider out-dir
+
+probe-cached-artifact: TargetProfile -> String -> String -> String -> [IO] Option BaseArtifact
+probe-cached-artifact profile bucket key dir = do
+  exists <- dir-exists dir
+  case exists of
+    False -> do
+      _ <- debug-note ("miss " <> key)
+      None
+    True -> do
+      vres <- verify-artifact-dir profile None True True dir
+      case vres of
+        Ok ba -> do
+          _ <- debug-note ("hit " <> key)
+          Some ba
+        Err reason -> do
+          _ <- debug-note ("entry " <> key <> " does not verify (" <> reason <> "); rebuilding")
+          entropy <- rt-random-bytes 8
+          let stale = join-str bucket (key <> "." <> sha256-hex entropy <> ".stale.tmp")
+          _ <- case rename (from-string dir) (from-string stale) of
+            Ok _ -> rt-remove (to-bytes stale) True
+            Err _ -> rt-remove (to-bytes dir) True
+          None
+
+ensure-cached-base-artifact: TargetProfile -> [IO] Result String BaseArtifact
+ensure-cached-base-artifact profile = do
+  prov-res <- find-host-provider profile None False
+  case prov-res of
+    Err msg -> Err msg
+    Ok provider -> do
+      key <- base-artifact-key profile provider
+      root-opt <- shared-cache-root
+      case root-opt of
+        None -> do
+          entropy <- rt-random-bytes 8
+          let scratch = "/tmp/cinch-base-artifact-" <> sha256-hex entropy
+          _ <- debug-note ("shared cache off; building " <> key <> " in " <> scratch)
+          materialize-artifact-from-provider profile provider scratch
+        Some root -> do
+          let
+            bucket = join-str root "base-artifact"
+            dir = join-str bucket key
+          hit-opt <- probe-cached-artifact profile bucket key dir
+          case hit-opt of
+            Some ba -> Ok ba
+            None -> do
+              _ <- rt-mkdir (to-bytes bucket) True
+              entropy <- rt-random-bytes 8
+              let tmp = join-str bucket (key <> "." <> sha256-hex entropy <> ".tmp")
+              verified-prov <- find-host-provider profile None True
+              case verified-prov of
+                Err msg -> Err msg
+                Ok vprov ->
+                  case materialize-artifact-into profile vprov tmp dir of
+                    Err msg -> do
+                      _ <- rt-remove (to-bytes tmp) True
+                      Err msg
+                    Ok _ ->
+                      case rename (from-string tmp) (from-string dir) of
+                        Ok _ -> do
+                          _ <- debug-note ("stored " <> key)
+                          verify-artifact-dir profile None False True dir
+                        Err _ -> do
+                          _ <- rt-remove (to-bytes tmp) True
+                          raced <- dir-exists dir
+                          case raced of
+                            True -> verify-artifact-dir profile None True True dir
+                            False -> Err ("cannot publish cached base artifact `" <> dir <> "`")
+
+-- ------------------------------------------- top-level discovery entrypoints
+
+discover-explicit-dir: TargetProfile -> Option String -> Bool -> String -> [IO] Result String BaseArtifact
+discover-explicit-dir profile explicit-rt full-hash dir = do
+  res <- verify-artifact-dir profile explicit-rt full-hash False dir
+  case res of
+    Ok ba -> Ok ba
+    Err msg -> do
+      -- If `dir` is located inside `$CINCH_SHARED_CACHE/base-artifact/` and was
+      -- damaged, rebuild the cached entry cleanly instead of serving stale data.
+      root-opt <- shared-cache-root
+      let in-cache = (case root-opt of Some root -> string-starts-with (join-str root "base-artifact") dir; None -> False)
+      case in-cache of
+        True -> do
+          _ <- debug-note ("cached artifact directory damaged (" <> msg <> "); rebuilding")
+          _ <- rt-remove (to-bytes dir) True
+          ensure-cached-base-artifact profile
+        False -> Err msg
+
+verify-explicit-artifact-pair: TargetProfile -> String -> String -> Option String -> [IO] Result String BaseArtifact
+verify-explicit-artifact-pair profile m o explicit-rt = do
+  res <- verify-config-candidate profile explicit-rt False o
+  case res of
+    Err msg -> Err msg
+    Ok ba ->
+      case verify-cpk-fast m of
+        Err msg -> Err (m <> ": " <> msg)
+        Ok _ -> Ok (BaseArtifact (ba.ba-dir) m o (ba.ba-object-file) (ba.ba-runtime-archive) False)
+
+discover-base-artifact: TargetProfile -> Option String -> Option String -> Option String -> [IO] Result String BaseArtifact
+discover-base-artifact profile explicit-m explicit-o explicit-rt =
+  case (explicit-m, explicit-o) of
+    (Some m, Some o) -> verify-explicit-artifact-pair profile m o explicit-rt
+    (Some _, None) ->
+      Err "explicit `--interfaces` without `--objects` cannot link native binaries (pass `--objects` or omit both for zero-config base discovery)"
+    (None, Some o) -> verify-config-candidate profile explicit-rt False o
+    (None, None) -> do
+      ba-env <- env-nonempty "CINCH_BASE_ARTIFACT"
+      ba-dir-env <- env-nonempty "CINCH_BASE_ARTIFACT_DIR"
+      env-m1 <- env-nonempty "CINCH_BASE_INTERFACES"
+      env-m2 <- env-nonempty "CINCH_INTERFACES"
+      env-m3 <- env-nonempty "CINCH_TEST_INTERFACES"
+      env-o1 <- env-nonempty "CINCH_OBJECTS"
+      env-o2 <- env-nonempty "CINCH_TEST_OBJECTS"
+      let
+        env-m = (case env-m1 of Some x -> Some x; None -> (case env-m2 of Some x -> Some x; None -> env-m3))
+        env-o = (case env-o1 of Some x -> Some x; None -> env-o2)
+      case (ba-env, ba-dir-env) of
+        (Some raw, _) | is-switched-off raw ->
+          Err "base artifact auto-discovery is disabled (`CINCH_BASE_ARTIFACT=0`)"
+        (_, Some dir) -> discover-explicit-dir profile explicit-rt True dir
+        (Some raw, None) | bool/not (is-auto-word raw) ->
+          discover-explicit-dir profile explicit-rt True raw
+        _ ->
+          case (env-m, env-o) of
+            (Some m, Some o) -> verify-explicit-artifact-pair profile m o explicit-rt
+            (_, Some o) -> verify-config-candidate profile explicit-rt False o
+            (Some m, None) -> do
+              -- Explicit env interfaces + host object provider if compatible
+              case verify-cpk-fast m of
+                Err msg -> Err (m <> ": " <> msg)
+                Ok _ -> do
+                  prov <- find-host-provider profile explicit-rt False
+                  case prov of
+                    Ok ba -> Ok (BaseArtifact (ba.ba-dir) m (ba.ba-objects-config) (ba.ba-object-file) (ba.ba-runtime-archive) False)
+                    Err msg -> Err msg
+            (None, None) -> do
+              -- Fast path: direct sibling/workspace provider config (< 0.3 ms)
+              cands <- provider-config-candidates
+              found <- try-config-candidates profile explicit-rt False cands
+              case found of
+                Some ba -> Ok ba
+                None -> ensure-cached-base-artifact profile
+
+try-cpk-candidates: List String -> [IO] Option String
+try-cpk-candidates paths = case paths of
+  [] -> None
+  p : rest -> do
+    exists <- file-exists p
+    case exists of
+      False -> try-cpk-candidates rest
+      True ->
+        case verify-cpk-fast p of
+          Ok _ -> Some p
+          Err _ -> try-cpk-candidates rest
+
+verify-explicit-interface-path: String -> [IO] Result String (Option String)
+verify-explicit-interface-path m =
+  if string-ends-with ".cpk" m then
+    case verify-cpk-fast m of
+      Ok _ -> Ok (Some m)
+      Err msg -> Err (m <> ": " <> msg)
+  else do
+    ok <- file-exists m
+    if ok then Ok (Some m) else Err ("cannot read interface manifest: " <> m)
+
+discover-base-interfaces: TargetProfile -> Option String -> [IO] Result String (Option String)
+discover-base-interfaces profile explicit-m =
+  case explicit-m of
+    Some m -> verify-explicit-interface-path m
+    None -> do
+      ba-env <- env-nonempty "CINCH_BASE_ARTIFACT"
+      ba-dir-env <- env-nonempty "CINCH_BASE_ARTIFACT_DIR"
+      env-m1 <- env-nonempty "CINCH_BASE_INTERFACES"
+      env-m2 <- env-nonempty "CINCH_INTERFACES"
+      env-m3 <- env-nonempty "CINCH_TEST_INTERFACES"
+      let env-m = (case env-m1 of Some x -> Some x; None -> (case env-m2 of Some x -> Some x; None -> env-m3))
+      case (ba-env, ba-dir-env, env-m) of
+        (_, _, Some m) -> verify-explicit-interface-path m
+        (Some raw, _, None) | is-switched-off raw -> Ok None
+        (_, Some dir, None) -> do
+          res <- discover-explicit-dir profile None True dir
+          case res of
+            Ok ba -> Ok (Some (ba.ba-interfaces))
+            Err msg -> Err msg
+        (Some raw, None, None) | bool/not (is-auto-word raw) -> do
+          res <- discover-explicit-dir profile None True raw
+          case res of
+            Ok ba -> Ok (Some (ba.ba-interfaces))
+            Err msg -> Err msg
+        _ -> do
+          cands <- provider-config-candidates
+          found <- try-config-candidates profile None False cands
+          case found of
+            Some ba -> Ok (Some (ba.ba-interfaces))
+            None -> do
+              exe-dir-opt <- current-executable-dir
+              let
+                cpk-cands =
+                  (case exe-dir-opt of
+                    Some d -> ancestor-cpk-candidates d 5 []
+                    None -> [])
+                    <> ("build/bootstrap/stage3/base.cpk" : "base.cpk" : [])
+              cpk-opt <- try-cpk-candidates cpk-cands
+              case cpk-opt of
+                Some p -> Ok (Some p)
+                None -> do
+                  pinned <- find-pinned-library-provider profile None False
+                  case pinned of
+                    Some ba -> Ok (Some (ba.ba-interfaces))
+                    None -> Ok None
+
+-- ------------------------------------------- `cinch base-artifact` CLI entry
+
+run-base-artifact-cli: List String -> [IO] Int
+run-base-artifact-cli args =
+  let
+    usage = "usage: cinch base-artifact [--out DIR]\n"
+    parsed = case args of
+      [] -> Ok None
+      ["--help"] -> Err (0, usage)
+      ["-h"] -> Err (0, usage)
+      ["--out", dir] | dir /= "" -> Ok (Some dir)
+      _ -> Err (2, usage)
+  in case parsed of
+    Err (0, txt) -> do
+      _ <- ioWrite (to-bytes txt)
+      0
+    Err (code, txt) -> do
+      _ <- write-stderr-str txt
+      code
+    Ok (Some out-dir) -> do
+      res <- build-base-artifact-into host-profile out-dir
+      case res of
+        Ok ba -> do
+          _ <- ioWrite (to-bytes (ba.ba-dir <> "\n"))
+          0
+        Err msg -> do
+          _ <- write-stderr-str ("cinch base-artifact: " <> msg <> "\n")
+          1
+    Ok None -> do
+      res <- ensure-cached-base-artifact host-profile
+      case res of
+        Ok ba -> do
+          _ <- ioWrite (to-bytes (ba.ba-dir <> "\n"))
+          0
+        Err msg -> do
+          _ <- write-stderr-str ("cinch base-artifact: " <> msg <> "\n")
+          1
