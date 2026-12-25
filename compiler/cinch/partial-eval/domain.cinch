@@ -24,7 +24,7 @@ export PeDomain (..), pe-all-pure-values-with, pe-arg-list, pe-arg-spine, pe-bas
 export pe-alias-prefix, pe-canon-gvn-global, pe-discardable, pe-discardable-with, pe-dom-clamp, pe-dom-const
 export pe-dom-for-scalar, pe-dom-from-const, pe-dom-is-top, pe-dom-join, pe-dom-meet, pe-dom-nonneg-i64
 export pe-dom-normalize, pe-dom-top, pe-dom-truncate-kb, pe-dom-width-bounds, pe-extract-divrem-app
-export pe-format-word, pe-has-usage-arrow, pe-i64-in-range, pe-i64-max, pe-i64-min, pe-int-abs
+export pe-format-word, pe-gvn-norm-cmp, pe-gvn-op-key, pe-has-usage-arrow, pe-i64-in-range, pe-i64-max, pe-i64-min, pe-int-abs
 export pe-int-to-u64-word, pe-is-callable-pure-role, pe-is-closed-method, pe-is-discardable-local-type, pe-is-empty-str, pe-is-false
 export pe-is-fixed-word-ty, pe-is-nil-term, pe-is-not-op, pe-is-one-lit
 export pe-is-pure-gvn-global, pe-is-pure-prim-op, pe-is-pure-row, pe-is-pure-value-with, pe-is-scalar-const
@@ -1341,6 +1341,39 @@ pe-is-pure-gvn-global allow-let-only gname =
   else case pe-parse-machine-global canon of
     Some _ -> True
     None -> False
+
+-- Canonicalize comparison and machine-intrinsic operator names to the same
+-- GVN key namespace used by `pe-method-op`, so stdlib operator methods,
+-- `prim/machine.*`, `CPrimitive`, and aegraph-rewritten `cinch.prim.*` calls
+-- share one value-numbering representation (cfallin.org/blog/2023/01/31/cranelift-egraph/).
+pe-gvn-norm-cmp: String -> String
+pe-gvn-norm-cmp op = case op of
+  "eq" -> "=="
+  "ne" -> "/="
+  "lt" -> "<"
+  "le" -> "<="
+  "gt" -> ">"
+  "ge" -> ">="
+  other -> op
+
+pe-gvn-op-key: String -> String -> String
+pe-gvn-op-key raw-op fallback-tag = case pe-parse-machine-global raw-op of
+  Some ("conv", src, dst) -> "conv:" <> src <> "->" <> dst
+  Some (mop, asc, _) -> pe-gvn-norm-cmp mop <> ":" <> asc
+  None -> case pe-canon-gvn-global raw-op of
+    "cinch.prim.eqBool" -> "==:Bool"
+    "cinch.prim.neBool" -> "/=:Bool"
+    "cinch.prim.notBool" -> "not-bool:Bool"
+    "cinch.prim.eqI64" -> "==:I64"
+    "cinch.prim.neI64" -> "/=:I64"
+    "cinch.prim.ltI64" -> "<:I64"
+    "cinch.prim.leI64" -> "<=:I64"
+    "cinch.prim.gtI64" -> ">:I64"
+    "cinch.prim.geI64" -> ">=:I64"
+    "cinch.prim.wrappingAddI64" -> "wrapping-add:I64"
+    "cinch.prim.wrappingSubI64" -> "wrapping-sub:I64"
+    "cinch.prim.wrappingMulI64" -> "wrapping-mul:I64"
+    canon -> pe-gvn-norm-cmp canon <> ":" <> fallback-tag
 
 pe-type-tag: UType -> String
 pe-type-tag ty = case pe-base ty of

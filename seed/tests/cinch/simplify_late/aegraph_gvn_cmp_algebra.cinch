@@ -1,0 +1,142 @@
+-- expect: run 0
+-- Exercises cross-dialect GVN, branch comparison symmetry, ordered comparison
+-- rewrites, left-constant subtraction, multiplicative factoring, bitwise
+-- absorption/XOR, and demanded-bits narrowing.
+import prim/machine
+import data/machine
+import algebra/bits ((&), (|), (^), (<<))
+import relation/eq
+import relation/ord
+
+#[inline(never)]
+test-cross-dialect-gvn: U64 -> U64 -> U64
+test-cross-dialect-gvn x y =
+  let a = (wrapping-add-u64 x y) ^ (x & 255)
+      b = bit-xor-u64 (wrapping-add-u64 y x) (bit-and-u64 x 255)
+      d = if x < y then
+            if gt-u64 y x then (if ge-u64 x y then 999 else 1) else 777
+          else
+            if ge-u64 x y then (if lt-u64 x y then 888 else 2) else 666
+  in wrapping-add-u64 (a ^ b) d
+
+#[inline(never)]
+test-ordered-cmp-unsigned: U32 -> U32 -> U8 -> U64
+test-ordered-cmp-unsigned x y b =
+  let wx = u32-to-u64 x
+      wy = u32-to-u64 y
+      wb = u8-to-u64 b
+      c1 = if wx < wy then 1 else 0
+      c2 = if (wb < 300) && not (wb >= 256) then 2 else 0
+      c3 = if bit-not-u32 x < bit-not-u32 y then 4 else 0
+      c4 = if (x >= 0) && not (x > 4294967295) then 8 else 0
+      c5 = if (wb & 15) == 16 then 100 else 0
+      c6 = if (wb | 4) == 0 then 200 else 0
+      c7 = if not (x < y) && not (y > x) then 16 else 0
+      c8 = if (b <= 0) == (b == 0) && (b >= 255) == (b == 255) then 32 else 0
+  in wrapping-add-u64 c1 (wrapping-add-u64 c2 (wrapping-add-u64 c3 (wrapping-add-u64 c4 (wrapping-add-u64 c5 (wrapping-add-u64 c6 (wrapping-add-u64 c7 c8))))))
+
+#[inline(never)]
+test-ordered-cmp-signed: I8 -> I8 -> U64
+test-ordered-cmp-signed a b =
+  let wa = i8-to-i64 a
+      wb = i8-to-i64 b
+      c1 = if wa < wb then 1 else 0
+      c2 = if wa < (-200) || wa > 200 then 100 else 0
+      c3 = if wa >= (-128) && wa <= 127 then 2 else 0
+      c4 = if (a <= (-128)) == (a == (-128)) && (a >= 127) == (a == 127) then 4 else 0
+      c5 = if bit-not-i8 a <= bit-not-i8 b then 8 else 0
+  in wrapping-add-u64 c1 (wrapping-add-u64 c2 (wrapping-add-u64 c3 (wrapping-add-u64 c4 c5)))
+
+#[inline(never)]
+test-algebra-and-narrowing: U64 -> U8 -> U8 -> U64
+test-algebra-and-narrowing x u v =
+  -- Left-constant subtraction: `100 - (60 - x) = x + 40`, `20 - (x + 20) = -x`, `(-1) - (~x) = x`
+  let ls1 = wrapping-sub-u64 100 (wrapping-sub-u64 60 x)
+      ls2 = wrapping-sub-u64 20 (wrapping-add-u64 x 20)
+      ls3 = wrapping-sub-u64 (bit-not-u64 0) (bit-not-u64 x)
+      ls = wrapping-add-u64 ls1 ls2
+      -- Multiplicative factoring & shift-mul: `(x * 3) + (x * 5) = x << 3`, `((x * 3) << 1) - (x * 6) = 0`
+      mf1 = wrapping-add-u64 (wrapping-mul-u64 x 3) (wrapping-mul-u64 x 5)
+      mf2 = wrapping-sub-u64 (wrapping-shl-u64 (wrapping-mul-u64 x 3) 1) (wrapping-mul-u64 x 6)
+      mf3 = wrapping-sub-u64 (wrapping-mul-u64 x 5) x
+      -- Bitwise absorption & XOR of masks / complements
+      m = u8-to-u64 u
+      bw1 = (x & m) & x
+      bw2 = (bit-not-u64 bw1) ^ (bit-not-u64 m)
+      bw3 = (x & 240) ^ (x & 15)
+      bw4 = (bit-not-u64 x) ^ 15
+      -- Demanded-bits narrowing to U8
+      wide-sum = wrapping-add-u64 (u8-to-u64 u) (u8-to-u64 v)
+      narrow8 = wrapping-u64-to-u8 (wide-sum & 255)
+      narrow-xor = wrapping-u64-to-u8 ((bit-not-u64 (u8-to-u64 u)) | 256)
+  in wrapping-add-u64
+       (wrapping-add-u64 ls ls3)
+       (wrapping-add-u64
+         (wrapping-add-u64 mf1 (wrapping-add-u64 mf2 mf3))
+         (wrapping-add-u64
+           (wrapping-add-u64 bw2 (wrapping-add-u64 bw3 bw4))
+           (wrapping-add-u64 (u8-to-u64 narrow8) (u8-to-u64 narrow-xor))))
+
+-- Reference naive expressions using non-simplifiable runtime values
+#[inline(never)]
+ref-id-u64: U64 -> U64
+ref-id-u64 x = x
+
+#[inline(never)]
+ref-id-u32: U32 -> U32
+ref-id-u32 x = x
+
+#[inline(never)]
+ref-id-i8: I8 -> I8
+ref-id-i8 x = x
+
+#[inline(never)]
+ref-id-u8: U8 -> U8
+ref-id-u8 x = x
+
+main: Int
+main =
+  let x = ref-id-u64 305419896
+      y = ref-id-u64 2271560481
+      u32a = ref-id-u32 100
+      u32b = ref-id-u32 250
+      u8a = ref-id-u8 200
+      u8b = ref-id-u8 100
+      i8a = ref-id-i8 (-128)
+      i8b = ref-id-i8 127
+      g1 = test-cross-dialect-gvn x y
+      g2 = test-cross-dialect-gvn y x
+      o1 = test-ordered-cmp-unsigned u32a u32b u8a
+      o2 = test-ordered-cmp-unsigned u32b u32a (ref-id-u8 0)
+      o3 = test-ordered-cmp-unsigned u32a u32a (ref-id-u8 255)
+      s1 = test-ordered-cmp-signed i8a i8b
+      s2 = test-ordered-cmp-signed i8b i8a
+      s3 = test-ordered-cmp-signed i8a i8a
+      a1 = test-algebra-and-narrowing x u8a u8b
+      -- Verify exact expected values:
+      -- g1 = 1, g2 = 2
+      -- o1 = 1 + 2 + 0 + 8 + 0 + 0 + 0 + 32 = 43
+      -- o2 = 0 + 2 + 4 + 8 + 0 + 0 + 16 + 32 = 62
+      -- o3 = 0 + 2 + 0 + 8 + 0 + 0 + 16 + 32 = 58
+      -- s1 = 1 + 0 + 2 + 4 + 0 = 7
+      -- s2 = 0 + 0 + 2 + 4 + 8 = 14
+      -- s3 = 0 + 0 + 2 + 4 + 8 = 14
+      exp-a1 =
+        let ls = 40
+            ls3 = x
+            mf1 = wrapping-mul-u64 x 8
+            mf3 = wrapping-mul-u64 x 4
+            m = u8-to-u64 u8a
+            bw2 = (x & m) ^ m
+            bw3 = x & 255
+            bw4 = (bit-not-u64 x) ^ 15
+            n8 = u8-to-u64 (wrapping-add-u8 u8a u8b)
+            nx = u8-to-u64 (bit-not-u8 u8a)
+        in wrapping-add-u64
+             (wrapping-add-u64 ls ls3)
+             (wrapping-add-u64
+               (wrapping-add-u64 mf1 mf3)
+               (wrapping-add-u64
+                 (wrapping-add-u64 bw2 (wrapping-add-u64 bw3 bw4))
+                 (wrapping-add-u64 n8 nx)))
+  in if g1 == 1 && g2 == 2 && o1 == 43 && o2 == 62 && o3 == 58 && s1 == 7 && s2 == 14 && s3 == 14 && a1 == exp-a1 then 0 else 1

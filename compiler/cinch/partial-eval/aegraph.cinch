@@ -15,12 +15,13 @@ import data/list as list
 import cinch/nominal (GlobalSymbol)
 import cinch/core/syntax (CApply, CArgument, CArgumentsEnd, CChar, CInt, CLocal, CPrimitive, CUnit, CUse, CoreTerm, core-type)
 import cinch/type/syntax (KType, UCon, UFun, UType)
-import cinch/partial-eval/domain (PeDomain, pe-arg-list, pe-discardable, pe-dom-clamp, pe-format-word, pe-int-to-u64-word, pe-is-callable-pure-role, pe-is-false, pe-is-not-op, pe-is-true, pe-method-op, pe-named, pe-parse-int, pe-parse-machine-global, pe-raw-global-name, pe-same-local-or-lit, pe-scalar-bits-by-name, pe-spine, pe-trunc-u64, pe-u64-max, pe-u64-to-u32-mod, pe-unwrap-identity-term, pe-zero-for-ty)
+import cinch/partial-eval/domain (PeDomain, pe-arg-list, pe-bool-term, pe-discardable, pe-dom-clamp, pe-dom-width-bounds, pe-format-word, pe-int-to-u64-word, pe-is-callable-pure-role, pe-is-false, pe-is-not-op, pe-is-true, pe-method-op, pe-named, pe-parse-int, pe-parse-machine-global, pe-raw-global-name, pe-same-local-or-lit, pe-scalar-bits-by-name, pe-span, pe-spine, pe-trunc-u64, pe-u64-max, pe-u64-to-int, pe-u64-to-u32-mod, pe-unwrap-identity-term, pe-zero-for-ty)
 import cinch/partial-eval/env (pe-env-resolve, pe-mk-cinch-prim2)
 import data/hash-map (HashMap)
 import data/hash-map as hash-map
+import data/int (from-i64)
 import data/list (all)
-import prim/machine (bit-and-u64, bit-not-u64, bit-or-u64, bit-xor-u64, eq-u32, eq-u64, gt-u64, le-u32, lt-u32, ne-u64, trailing-zeros-u64, u32-to-u64, wrapping-add-u32, wrapping-add-u64, wrapping-mul-u64, wrapping-shl-u64, wrapping-sub-u32, wrapping-sub-u64)
+import prim/machine (bit-and-u64, bit-not-u64, bit-or-u64, bit-xor-u64, eq-u32, eq-u64, ge-u64, gt-u32, gt-u64, le-u32, lt-u32, lt-u64, ne-u64, trailing-zeros-u64, u32-to-u64, wrapping-add-u32, wrapping-add-u64, wrapping-mul-u64, wrapping-shl-u64, wrapping-sub-u32, wrapping-sub-u64, wrapping-u64-to-i64)
 import text/lex/token (Span)
 import text/scan (string-drop, string-split-on, string-starts-with)
 import algebra/semigroup
@@ -162,7 +163,7 @@ pe-ae-is-trackable-op op =
     || op == "wrapping-neg" || op == "bit-and" || op == "bit-or" || op == "bit-xor"
     || op == "bit-not" || op == "wrapping-shl" || op == "wrapping-shr"
     || op == "rotate-left" || op == "rotate-right" || op == "eq" || op == "ne"
-    || op == "conv"
+    || op == "lt" || op == "le" || op == "gt" || op == "ge" || op == "conv"
 
 #[diverges]
 pe-is-aegraph-expr-depth: Nat -> CoreTerm -> Bool
@@ -280,6 +281,14 @@ pe-ae-split-shift-const vals exprs term expected-op sc bits =
         None -> None)
     other -> None
 
+pe-ae-split-linear: HashMap Nat CoreTerm -> HashMap Nat CoreTerm -> CoreTerm -> String -> U32 -> Bool -> Option (CoreTerm, U64, Bool)
+pe-ae-split-linear vals exprs term sc bits signed =
+  case pe-ae-split-mul-const vals exprs term sc bits signed of
+    Some (x, c) -> Some (x, c, True)
+    None -> case pe-ae-split-shift-const vals exprs term "wrapping-shl" sc bits of
+      Some (x, s) -> Some (x, pe-trunc-u64 bits signed (wrapping-shl-u64 1 s), False)
+      None -> None
+
 pe-ae-is-bit-not-of: HashMap Nat CoreTerm -> HashMap Nat CoreTerm -> CoreTerm -> CoreTerm -> String -> Bool
 pe-ae-is-bit-not-of vals exprs target candidate sc =
   case pe-ae-decode vals exprs candidate of
@@ -307,8 +316,21 @@ pe-ae-mk-conv sp src dst res-ty lossless x =
     let sym = "cinch.prim.wrapping" <> src <> "To" <> dst in
     Some (CApply sp res-ty (CUse sp (UFun (UCon src KType) res-ty) (GlobalSymbol sym) "intrinsic" []) x)
 
-pe-ae-conv: HashMap Nat CoreTerm -> HashMap Nat CoreTerm -> Span -> UType -> String -> String -> CoreTerm -> Option CoreTerm
-pe-ae-conv vals exprs sp ty mid dst a =
+pe-ae-demanded-binop: String -> Bool
+pe-ae-demanded-binop op =
+  op == "wrapping-add" || op == "wrapping-sub" || op == "wrapping-mul"
+    || op == "bit-and" || op == "bit-or" || op == "bit-xor"
+
+pe-ae-narrow-operand: HashMap Nat CoreTerm -> HashMap Nat CoreTerm -> String -> U32 -> Bool -> String -> U32 -> Bool -> CoreTerm -> Option (CoreTerm, Bool)
+pe-ae-narrow-operand vals exprs dst dbits dsigned mid mbits msigned term =
+  case pe-ae-decode vals exprs term of
+    Some ("conv", src, inner-dst, [x]) | src == dst && inner-dst == mid -> Some (x, True)
+    other -> case pe-ae-word-const term mbits msigned of
+      Some c -> Some (pe-ae-word-lit pe-span (UCon dst KType) dsigned dbits c, False)
+      None -> None
+
+pe-ae-conv: HashMap String Nat -> HashMap Nat CoreTerm -> HashMap Nat CoreTerm -> Span -> UType -> String -> String -> CoreTerm -> Option CoreTerm
+pe-ae-conv ctors vals exprs sp ty mid dst a =
   if mid == dst then Some a
   else if not (pe-ae-is-intrinsic-scalar mid && pe-ae-is-intrinsic-scalar dst) then None
   else case pe-ae-decode vals exprs a of
@@ -333,14 +355,75 @@ pe-ae-conv vals exprs sp ty mid dst a =
             pe-ae-mk-conv sp src dst ty True x
           else None
         other -> None
+    Some (iop, asc, _, [u, v]) | asc == mid ->
+      (case (pe-scalar-bits-by-name mid, pe-scalar-bits-by-name dst) of
+        (Some (mbits, msigned), Some (dbits, dsigned)) | lt-u32 dbits mbits ->
+          let dst-wmask = pe-ae-wmask dbits in
+          let mask-res =
+                if iop == "bit-and" then
+                  (case pe-ae-split-bit-const vals exprs a "bit-and" mid mbits msigned of
+                    Some (x, m) ->
+                      let low = bit-and-u64 m dst-wmask in
+                      if eq-u64 low dst-wmask then pe-ae-mk-conv sp mid dst ty False x
+                      else if eq-u64 low 0 && pe-discardable ctors x then Some (pe-zero-for-ty sp ty)
+                      else None
+                    None -> None)
+                else if iop == "bit-or" then
+                  (case pe-ae-split-bit-const vals exprs a "bit-or" mid mbits msigned of
+                    Some (x, m) ->
+                      let low = bit-and-u64 m dst-wmask in
+                      if eq-u64 low 0 then pe-ae-mk-conv sp mid dst ty False x
+                      else if eq-u64 low dst-wmask && pe-discardable ctors x then Some (pe-ae-word-lit sp ty dsigned dbits dst-wmask)
+                      else None
+                    None -> None)
+                else if iop == "bit-xor" then
+                  (case pe-ae-split-bit-const vals exprs a "bit-xor" mid mbits msigned of
+                    Some (x, m) ->
+                      if eq-u64 (bit-and-u64 m dst-wmask) 0 then pe-ae-mk-conv sp mid dst ty False x
+                      else None
+                    None -> None)
+                else None in
+          (case mask-res of
+            Some hit -> Some hit
+            None ->
+              if pe-ae-demanded-binop iop && pe-discardable ctors u && pe-discardable ctors v then
+                (case (pe-ae-narrow-operand vals exprs dst dbits dsigned mid mbits msigned u,
+                       pe-ae-narrow-operand vals exprs dst dbits dsigned mid mbits msigned v) of
+                  (Some (nu, wu), Some (nv, wv)) | wu || wv ->
+                    pe-ae-mk2 sp iop dst ty nu nv
+                  other2 -> None)
+              else None)
+        other -> None)
+    Some (iop, asc, _, [u]) | asc == mid && (iop == "bit-not" || iop == "wrapping-neg") ->
+      (case (pe-scalar-bits-by-name mid, pe-scalar-bits-by-name dst) of
+        (Some (mbits, _), Some (dbits, _)) | lt-u32 dbits mbits ->
+          (case pe-ae-decode vals exprs u of
+            Some ("conv", src, inner-dst, [x]) | src == dst && inner-dst == mid && pe-discardable ctors x ->
+              pe-ae-mk1 sp iop dst ty x
+            other -> None)
+        other -> None)
     other -> None
 
-pe-ae-unary: HashMap Nat CoreTerm -> HashMap Nat CoreTerm -> Span -> UType -> String -> String -> String -> CoreTerm -> Option CoreTerm
-pe-ae-unary vals exprs sp ty op sc res-sc a =
-  if op == "conv" then pe-ae-conv vals exprs sp ty sc res-sc a
+pe-ae-invert-cmp-str: String -> Option String
+pe-ae-invert-cmp-str op = case op of
+  "eq" -> Some "ne"
+  "ne" -> Some "eq"
+  "lt" -> Some "ge"
+  "le" -> Some "gt"
+  "gt" -> Some "le"
+  "ge" -> Some "lt"
+  other -> None
+
+pe-ae-unary: HashMap String Nat -> HashMap Nat CoreTerm -> HashMap Nat CoreTerm -> Span -> UType -> String -> String -> String -> CoreTerm -> Option CoreTerm
+pe-ae-unary ctors vals exprs sp ty op sc res-sc a =
+  if op == "conv" then pe-ae-conv ctors vals exprs sp ty sc res-sc a
   else if op == "not-bool" then
     case pe-ae-decode vals exprs a of
       Some ("not-bool", _, _, [inner]) -> Some inner
+      Some (cop, asc, _, [u, v]) | pe-ae-is-intrinsic-scalar asc && pe-discardable ctors u && pe-discardable ctors v ->
+        (case pe-ae-invert-cmp-str cop of
+          Some inv -> pe-ae-mk2 sp inv asc ty u v
+          None -> None)
       other -> None
   else if op == "bit-not" then
     case pe-ae-decode vals exprs a of
@@ -360,6 +443,19 @@ pe-ae-unary vals exprs sp ty op sc res-sc a =
             pe-ae-mk2 sp "wrapping-add" sc ty inner (pe-ae-word-lit sp ty signed bits 1)
           None -> None)
       other -> None
+  else None
+
+pe-ae-emit-linear-factor: Span -> UType -> String -> U32 -> Bool -> CoreTerm -> U64 -> Bool -> Option CoreTerm
+pe-ae-emit-linear-factor sp ty sc bits signed base coeff allow-mul =
+  let wmask = pe-ae-wmask bits
+      combined = pe-trunc-u64 bits signed coeff
+      cu = bit-and-u64 combined wmask in
+  if eq-u64 cu 0 then Some (pe-zero-for-ty sp ty)
+  else if eq-u64 cu 1 then Some base
+  else if gt-u64 cu 1 && eq-u64 (bit-and-u64 cu (wrapping-sub-u64 cu 1)) 0 then
+    pe-ae-mk2 sp "wrapping-shl" sc ty base (pe-ae-shift-lit sp (trailing-zeros-u64 cu))
+  else if allow-mul then
+    pe-ae-mk2 sp "wrapping-mul" sc ty base (pe-ae-word-lit sp ty signed bits combined)
   else None
 
 pe-ae-add: HashMap String Nat -> HashMap Nat CoreTerm -> HashMap Nat CoreTerm -> Span -> UType -> String -> U32 -> Bool -> CoreTerm -> CoreTerm -> Option CoreTerm
@@ -439,7 +535,41 @@ pe-ae-add ctors vals exprs sp ty sc bits signed a b =
                         let comb = bit-and-u64 (bit-or-u64 m1 m2) wmask in
                         if eq-u64 comb wmask then Some x1
                         else pe-ae-mk2 sp "bit-and" sc ty x1 (pe-ae-word-lit sp ty signed bits comb)
-                      other -> None
+                      other ->
+                        case (pe-ae-split-linear vals exprs a sc bits signed, pe-ae-split-linear vals exprs b sc bits signed) of
+                          (Some (x1, c1, m1), Some (x2, c2, m2)) | pe-ae-same-operand vals x1 x2 && pe-discardable ctors x1 ->
+                            pe-ae-emit-linear-factor sp ty sc bits signed x1 (wrapping-add-u64 c1 c2) (m1 || m2)
+                          (Some (x1, c1, True), None) | pe-ae-same-operand vals x1 b && pe-discardable ctors x1 ->
+                            pe-ae-emit-linear-factor sp ty sc bits signed x1 (wrapping-add-u64 c1 1) True
+                          (None, Some (x2, c2, True)) | pe-ae-same-operand vals a x2 && pe-discardable ctors x2 ->
+                            pe-ae-emit-linear-factor sp ty sc bits signed x2 (wrapping-add-u64 1 c2) True
+                          other2 -> None
+
+pe-ae-sub-left-const: HashMap String Nat -> HashMap Nat CoreTerm -> HashMap Nat CoreTerm -> Span -> UType -> String -> U32 -> Bool -> U64 -> CoreTerm -> Option CoreTerm
+pe-ae-sub-left-const ctors vals exprs sp ty sc bits signed c1 b =
+  let wmask = pe-ae-wmask bits
+      c1-u = bit-and-u64 c1 wmask in
+  case pe-ae-decode vals exprs b of
+    Some ("bit-not", asc, _, [x]) | asc == sc ->
+      let sum = pe-trunc-u64 bits signed (wrapping-add-u64 c1 1) in
+      if eq-u64 (bit-and-u64 sum wmask) 0 then Some x
+      else pe-ae-mk2 sp "wrapping-add" sc ty x (pe-ae-word-lit sp ty signed bits sum)
+    Some ("wrapping-sub", asc, _, [u, v]) | asc == sc ->
+      (case pe-ae-word-const u bits signed of
+        Some c2 ->
+          let diff = pe-trunc-u64 bits signed (wrapping-sub-u64 c1 c2) in
+          if eq-u64 (bit-and-u64 diff wmask) 0 then Some v
+          else pe-ae-mk2 sp "wrapping-add" sc ty v (pe-ae-word-lit sp ty signed bits diff)
+        None -> None)
+    other -> case pe-ae-split-add-const vals exprs b sc bits signed of
+      Some (x, c2) ->
+        let diff = pe-trunc-u64 bits signed (wrapping-sub-u64 c1 c2) in
+        if eq-u64 (bit-and-u64 diff wmask) 0 then pe-ae-mk1 sp "wrapping-neg" sc ty x
+        else pe-ae-mk2 sp "wrapping-sub" sc ty (pe-ae-word-lit sp ty signed bits diff) x
+      None ->
+        if eq-u64 c1-u 0 then pe-ae-mk1 sp "wrapping-neg" sc ty b
+        else if eq-u64 c1-u wmask then pe-ae-mk1 sp "bit-not" sc ty b
+        else None
 
 pe-ae-sub: HashMap String Nat -> HashMap Nat CoreTerm -> HashMap Nat CoreTerm -> Span -> UType -> String -> U32 -> Bool -> CoreTerm -> CoreTerm -> Option CoreTerm
 pe-ae-sub ctors vals exprs sp ty sc bits signed a b =
@@ -460,19 +590,31 @@ pe-ae-sub ctors vals exprs sp ty sc bits signed a b =
               else pe-ae-mk2 sp "wrapping-add" sc ty x (pe-ae-word-lit sp ty signed bits combined)
             None -> None)
     None ->
-      if not (pe-discardable ctors b) then None
-      else case pe-ae-split-bit-const vals exprs b "bit-and" sc bits signed of
-        Some (x, m) | pe-ae-same-operand vals a x && pe-discardable ctors a ->
-          let inv-m = bit-and-u64 (bit-not-u64 m) wmask in
-          if eq-u64 inv-m 0 then Some (pe-zero-for-ty sp ty)
-          else pe-ae-mk2 sp "bit-and" sc ty a (pe-ae-word-lit sp ty signed bits inv-m)
-        other ->
-          case pe-ae-decode vals exprs a of
-            Some ("wrapping-add", asc, _, [u, v]) | asc == sc ->
-              if pe-ae-same-operand vals v b then Some u
-              else if pe-ae-same-operand vals u b then Some v
-              else None
-            other2 -> None
+      case pe-ae-word-const a bits signed of
+        Some c1 -> pe-ae-sub-left-const ctors vals exprs sp ty sc bits signed c1 b
+        None ->
+          if not (pe-discardable ctors b) then None
+          else if pe-ae-same-operand vals a b && pe-discardable ctors a then Some (pe-zero-for-ty sp ty)
+          else case pe-ae-split-bit-const vals exprs b "bit-and" sc bits signed of
+            Some (x, m) | pe-ae-same-operand vals a x && pe-discardable ctors a ->
+              let inv-m = bit-and-u64 (bit-not-u64 m) wmask in
+              if eq-u64 inv-m 0 then Some (pe-zero-for-ty sp ty)
+              else pe-ae-mk2 sp "bit-and" sc ty a (pe-ae-word-lit sp ty signed bits inv-m)
+            other ->
+              case pe-ae-decode vals exprs a of
+                Some ("wrapping-add", asc, _, [u, v]) | asc == sc ->
+                  if pe-ae-same-operand vals v b then Some u
+                  else if pe-ae-same-operand vals u b then Some v
+                  else None
+                other2 ->
+                  case (pe-ae-split-linear vals exprs a sc bits signed, pe-ae-split-linear vals exprs b sc bits signed) of
+                    (Some (x1, c1, m1), Some (x2, c2, m2)) | pe-ae-same-operand vals x1 x2 && pe-discardable ctors x1 ->
+                      pe-ae-emit-linear-factor sp ty sc bits signed x1 (wrapping-sub-u64 c1 c2) (m1 || m2)
+                    (Some (x1, c1, True), None) | pe-ae-same-operand vals x1 b && pe-discardable ctors x1 ->
+                      pe-ae-emit-linear-factor sp ty sc bits signed x1 (wrapping-sub-u64 c1 1) True
+                    (None, Some (x2, c2, True)) | pe-ae-same-operand vals a x2 && pe-discardable ctors x2 ->
+                      pe-ae-emit-linear-factor sp ty sc bits signed x2 (wrapping-sub-u64 1 c2) True
+                    other3 -> None
 
 pe-ae-mul: HashMap String Nat -> HashMap Nat CoreTerm -> HashMap Nat CoreTerm -> Span -> UType -> String -> U32 -> Bool -> CoreTerm -> CoreTerm -> Option CoreTerm
 pe-ae-mul ctors vals exprs sp ty sc bits signed a b =
@@ -543,18 +685,33 @@ pe-ae-and ctors vals exprs eval-dom sp ty sc bits signed a b =
             None -> case try-absorb b a of
               Some hit -> Some hit
               None ->
-                case (pe-ae-split-bit-const vals exprs a "bit-or" sc bits signed, pe-ae-split-bit-const vals exprs b "bit-or" sc bits signed) of
-                  (Some (x1, m1), Some (x2, m2)) | pe-ae-same-operand vals x1 x2 && pe-discardable ctors x1 ->
-                    let comb = bit-and-u64 (bit-and-u64 m1 m2) wmask in
-                    if eq-u64 comb 0 then Some x1
-                    else pe-ae-mk2 sp "bit-or" sc ty x1 (pe-ae-word-lit sp ty signed bits comb)
-                  other ->
-                    case (pe-ae-decode vals exprs a, pe-ae-decode vals exprs b) of
-                      (Some ("bit-not", asc1, _, [na]), Some ("bit-not", asc2, _, [nb])) | asc1 == sc && asc2 == sc && pe-ae-cheap-operand na && pe-ae-cheap-operand nb ->
-                        (case pe-ae-mk2 sp "bit-or" sc ty na nb of
-                          Some or-e -> pe-ae-mk1 sp "bit-not" sc ty or-e
-                          None -> None)
-                      other2 -> None
+                if pe-ae-same-operand vals a b && pe-discardable ctors a then Some a
+                else
+                  let try-self-and = (\and-e other-side ->
+                        if not (pe-discardable ctors other-side) then None
+                        else case pe-ae-decode vals exprs and-e of
+                          Some ("bit-and", asc, _, [u, v]) | asc == sc ->
+                            if (pe-ae-same-operand vals u other-side && pe-discardable ctors v)
+                              || (pe-ae-same-operand vals v other-side && pe-discardable ctors u) then Some and-e
+                            else None
+                          other -> None) in
+                  case try-self-and a b of
+                    Some hit -> Some hit
+                    None -> case try-self-and b a of
+                      Some hit -> Some hit
+                      None ->
+                        case (pe-ae-split-bit-const vals exprs a "bit-or" sc bits signed, pe-ae-split-bit-const vals exprs b "bit-or" sc bits signed) of
+                          (Some (x1, m1), Some (x2, m2)) | pe-ae-same-operand vals x1 x2 && pe-discardable ctors x1 ->
+                            let comb = bit-and-u64 (bit-and-u64 m1 m2) wmask in
+                            if eq-u64 comb 0 then Some x1
+                            else pe-ae-mk2 sp "bit-or" sc ty x1 (pe-ae-word-lit sp ty signed bits comb)
+                          other ->
+                            case (pe-ae-decode vals exprs a, pe-ae-decode vals exprs b) of
+                              (Some ("bit-not", asc1, _, [na]), Some ("bit-not", asc2, _, [nb])) | asc1 == sc && asc2 == sc && pe-ae-cheap-operand na && pe-ae-cheap-operand nb ->
+                                (case pe-ae-mk2 sp "bit-or" sc ty na nb of
+                                  Some or-e -> pe-ae-mk1 sp "bit-not" sc ty or-e
+                                  None -> None)
+                              other2 -> None
 
 pe-ae-or: HashMap String Nat -> HashMap Nat CoreTerm -> HashMap Nat CoreTerm -> (CoreTerm -> Option PeDomain) -> Span -> UType -> String -> U32 -> Bool -> CoreTerm -> CoreTerm -> Option CoreTerm
 pe-ae-or ctors vals exprs eval-dom sp ty sc bits signed a b =
@@ -596,40 +753,55 @@ pe-ae-or ctors vals exprs eval-dom sp ty sc bits signed a b =
             None -> case try-absorb b a of
               Some hit -> Some hit
               None ->
-                case (pe-ae-split-bit-const vals exprs a "bit-and" sc bits signed, pe-ae-split-bit-const vals exprs b "bit-and" sc bits signed) of
-                  (Some (x1, m1), Some (x2, m2)) | pe-ae-same-operand vals x1 x2 && pe-discardable ctors x1 ->
-                    let comb = bit-and-u64 (bit-or-u64 m1 m2) wmask in
-                    if eq-u64 comb wmask then Some x1
-                    else pe-ae-mk2 sp "bit-and" sc ty x1 (pe-ae-word-lit sp ty signed bits comb)
-                  other ->
-                    let try-dom-mask = (\masked other-side ->
-                          case pe-ae-split-bit-const vals exprs masked "bit-and" sc bits signed of
-                            Some (x, m1) | pe-discardable ctors x ->
-                              let m1-u = bit-and-u64 m1 wmask in
-                              (case eval-dom other-side of
-                                Some d0 ->
-                                  let d = pe-dom-clamp sc d0
-                                      covered = bit-and-u64 m1-u (d.dom-ones) in
-                                  if eq-u64 covered 0 then None
-                                  else if eq-u64 covered m1-u then Some other-side
-                                  else
-                                    let new-m1 = bit-and-u64 m1-u (bit-not-u64 covered) in
-                                    (case pe-ae-mk2 sp "bit-and" sc ty x (pe-ae-word-lit sp ty signed bits new-m1) of
-                                      Some shrunk -> pe-ae-mk2 sp "bit-or" sc ty shrunk other-side
-                                      None -> None)
-                                None -> None)
-                            other2 -> None) in
-                    case try-dom-mask a b of
+                if pe-ae-same-operand vals a b && pe-discardable ctors a then Some a
+                else
+                  let try-self-or = (\or-e other-side ->
+                        if not (pe-discardable ctors other-side) then None
+                        else case pe-ae-decode vals exprs or-e of
+                          Some ("bit-or", asc, _, [u, v]) | asc == sc ->
+                            if (pe-ae-same-operand vals u other-side && pe-discardable ctors v)
+                              || (pe-ae-same-operand vals v other-side && pe-discardable ctors u) then Some or-e
+                            else None
+                          other -> None) in
+                  case try-self-or a b of
+                    Some hit -> Some hit
+                    None -> case try-self-or b a of
                       Some hit -> Some hit
-                      None -> case try-dom-mask b a of
-                        Some hit -> Some hit
-                        None ->
-                          case (pe-ae-decode vals exprs a, pe-ae-decode vals exprs b) of
-                            (Some ("bit-not", asc1, _, [na]), Some ("bit-not", asc2, _, [nb])) | asc1 == sc && asc2 == sc && pe-ae-cheap-operand na && pe-ae-cheap-operand nb ->
-                              (case pe-ae-mk2 sp "bit-and" sc ty na nb of
-                                Some and-e -> pe-ae-mk1 sp "bit-not" sc ty and-e
-                                None -> None)
-                            other2 -> None
+                      None ->
+                        case (pe-ae-split-bit-const vals exprs a "bit-and" sc bits signed, pe-ae-split-bit-const vals exprs b "bit-and" sc bits signed) of
+                          (Some (x1, m1), Some (x2, m2)) | pe-ae-same-operand vals x1 x2 && pe-discardable ctors x1 ->
+                            let comb = bit-and-u64 (bit-or-u64 m1 m2) wmask in
+                            if eq-u64 comb wmask then Some x1
+                            else pe-ae-mk2 sp "bit-and" sc ty x1 (pe-ae-word-lit sp ty signed bits comb)
+                          other ->
+                            let try-dom-mask = (\masked other-side ->
+                                  case pe-ae-split-bit-const vals exprs masked "bit-and" sc bits signed of
+                                    Some (x, m1) | pe-discardable ctors x ->
+                                      let m1-u = bit-and-u64 m1 wmask in
+                                      (case eval-dom other-side of
+                                        Some d0 ->
+                                          let d = pe-dom-clamp sc d0
+                                              covered = bit-and-u64 m1-u (d.dom-ones) in
+                                          if eq-u64 covered 0 then None
+                                          else if eq-u64 covered m1-u then Some other-side
+                                          else
+                                            let new-m1 = bit-and-u64 m1-u (bit-not-u64 covered) in
+                                            (case pe-ae-mk2 sp "bit-and" sc ty x (pe-ae-word-lit sp ty signed bits new-m1) of
+                                              Some shrunk -> pe-ae-mk2 sp "bit-or" sc ty shrunk other-side
+                                              None -> None)
+                                        None -> None)
+                                    other2 -> None) in
+                            case try-dom-mask a b of
+                              Some hit -> Some hit
+                              None -> case try-dom-mask b a of
+                                Some hit -> Some hit
+                                None ->
+                                  case (pe-ae-decode vals exprs a, pe-ae-decode vals exprs b) of
+                                    (Some ("bit-not", asc1, _, [na]), Some ("bit-not", asc2, _, [nb])) | asc1 == sc && asc2 == sc && pe-ae-cheap-operand na && pe-ae-cheap-operand nb ->
+                                      (case pe-ae-mk2 sp "bit-and" sc ty na nb of
+                                        Some and-e -> pe-ae-mk1 sp "bit-not" sc ty and-e
+                                        None -> None)
+                                    other2 -> None
 
 pe-ae-xor: HashMap String Nat -> HashMap Nat CoreTerm -> HashMap Nat CoreTerm -> Span -> UType -> String -> U32 -> Bool -> CoreTerm -> CoreTerm -> Option CoreTerm
 pe-ae-xor ctors vals exprs sp ty sc bits signed a b =
@@ -641,13 +813,20 @@ pe-ae-xor ctors vals exprs sp ty sc bits signed a b =
             if eq-u64 comb 0 then Some base
             else if eq-u64 comb wmask then pe-ae-mk1 sp "bit-not" sc ty base
             else pe-ae-mk2 sp "bit-xor" sc ty base (pe-ae-word-lit sp ty signed bits comb)
-          None -> None) in
+          None -> case pe-ae-decode vals exprs x of
+            Some ("bit-not", asc, _, [base]) | asc == sc ->
+              let comb = bit-and-u64 (bit-xor-u64 wmask c2) wmask in
+              if eq-u64 comb 0 then Some base
+              else if eq-u64 comb wmask then pe-ae-mk1 sp "bit-not" sc ty base
+              else pe-ae-mk2 sp "bit-xor" sc ty base (pe-ae-word-lit sp ty signed bits comb)
+            other -> None) in
   case pe-ae-word-const b bits signed of
     Some c2 -> try-const a c2
     None -> case pe-ae-word-const a bits signed of
       Some c2 -> try-const b c2
       None ->
-        if pe-discardable ctors a && pe-ae-is-bit-not-of vals exprs a b sc then Some (pe-ae-word-lit sp ty signed bits wmask)
+        if pe-ae-same-operand vals a b && pe-discardable ctors a then Some (pe-zero-for-ty sp ty)
+        else if pe-discardable ctors a && pe-ae-is-bit-not-of vals exprs a b sc then Some (pe-ae-word-lit sp ty signed bits wmask)
         else if pe-discardable ctors b && pe-ae-is-bit-not-of vals exprs b a sc then Some (pe-ae-word-lit sp ty signed bits wmask)
         else
           let try-cancel = (\xor-e other-side ->
@@ -660,10 +839,24 @@ pe-ae-xor ctors vals exprs sp ty sc bits signed a b =
                   other -> None) in
           case try-cancel a b of
             Some hit -> Some hit
-            None -> try-cancel b a
+            None -> case try-cancel b a of
+              Some hit -> Some hit
+              None ->
+                case (pe-ae-decode vals exprs a, pe-ae-decode vals exprs b) of
+                  (Some ("bit-not", asc1, _, [na]), Some ("bit-not", asc2, _, [nb])) | asc1 == sc && asc2 == sc && pe-discardable ctors na && pe-discardable ctors nb ->
+                    pe-ae-mk2 sp "bit-xor" sc ty na nb
+                  other ->
+                    case (pe-ae-split-bit-const vals exprs a "bit-and" sc bits signed, pe-ae-split-bit-const vals exprs b "bit-and" sc bits signed) of
+                      (Some (x1, m1), Some (x2, m2)) | pe-ae-same-operand vals x1 x2 && pe-discardable ctors x1 ->
+                        let comb = bit-and-u64 (bit-xor-u64 m1 m2) wmask in
+                        if eq-u64 comb 0 then Some (pe-zero-for-ty sp ty)
+                        else if eq-u64 comb wmask then Some x1
+                        else pe-ae-mk2 sp "bit-and" sc ty x1 (pe-ae-word-lit sp ty signed bits comb)
+                      other2 -> None
 
 pe-ae-shift: HashMap String Nat -> HashMap Nat CoreTerm -> HashMap Nat CoreTerm -> Span -> UType -> String -> String -> U32 -> Bool -> CoreTerm -> CoreTerm -> Option CoreTerm
 pe-ae-shift ctors vals exprs sp ty op sc bits signed a b =
+  let wmask = pe-ae-wmask bits in
   case pe-ae-word-const b 32 False of
     Some c2 ->
       let s2 = pe-u64-to-u32-mod c2 bits in
@@ -676,7 +869,17 @@ pe-ae-shift ctors vals exprs sp ty op sc bits signed a b =
             else if op == "wrapping-shl" || not signed then
               if pe-discardable ctors base then Some (pe-zero-for-ty sp ty) else None
             else pe-ae-mk2 sp op sc ty base (pe-ae-shift-lit sp (wrapping-sub-u32 bits 1))
-          None -> None)
+          None ->
+            if op == "wrapping-shl" then
+              (case pe-ae-split-mul-const vals exprs a sc bits signed of
+                Some (base, c1) ->
+                  let combined = pe-trunc-u64 bits signed (wrapping-shl-u64 c1 s2)
+                      cu = bit-and-u64 combined wmask in
+                  if eq-u64 cu 0 && pe-discardable ctors base then Some (pe-zero-for-ty sp ty)
+                  else if eq-u64 cu 1 then Some base
+                  else pe-ae-mk2 sp "wrapping-mul" sc ty base (pe-ae-word-lit sp ty signed bits combined)
+                None -> None)
+            else None)
       else if op == "rotate-left" || op == "rotate-right" then
         (case pe-ae-split-shift-const vals exprs a op sc bits of
           Some (base, s1) ->
@@ -688,16 +891,106 @@ pe-ae-shift ctors vals exprs sp ty op sc bits signed a b =
       else None
     None -> None
 
-pe-ae-cmp-eq: HashMap Nat CoreTerm -> HashMap Nat CoreTerm -> Span -> UType -> String -> String -> U32 -> Bool -> CoreTerm -> CoreTerm -> Option CoreTerm
-pe-ae-cmp-eq vals exprs sp ty op sc bits signed a b =
+pe-ae-flip-cmp: String -> String
+pe-ae-flip-cmp op = case op of
+  "lt" -> "gt"
+  "le" -> "ge"
+  "gt" -> "lt"
+  "ge" -> "le"
+  other -> op
+
+pe-ae-cmp-widen-const: HashMap String Nat -> HashMap Nat CoreTerm -> HashMap Nat CoreTerm -> Span -> UType -> String -> String -> U32 -> Bool -> CoreTerm -> U64 -> Option CoreTerm
+pe-ae-cmp-widen-const ctors vals exprs sp ty op sc bits signed inner c =
+  case pe-ae-decode vals exprs inner of
+    Some ("conv", src, inner-dst, [u]) | inner-dst == sc && pe-ae-is-intrinsic-scalar src && pe-discardable ctors u ->
+      (case pe-scalar-bits-by-name src of
+        Some (sbits, ssigned) | pe-ae-is-lossless-widen sbits ssigned bits signed ->
+          if signed then
+            let (smin-src, smax-src, _, umax-src) = pe-dom-width-bounds sbits ssigned
+                src-lo = if ssigned then from-i64 smin-src else 0
+                src-hi = if ssigned then from-i64 smax-src else pe-u64-to-int umax-src
+                ci = from-i64 (wrapping-u64-to-i64 c) in
+            if ci < src-lo then
+              if op == "eq" || op == "lt" || op == "le" then Some (pe-bool-term sp False)
+              else if op == "ne" || op == "gt" || op == "ge" then Some (pe-bool-term sp True)
+              else None
+            else if ci > src-hi then
+              if op == "eq" || op == "gt" || op == "ge" then Some (pe-bool-term sp False)
+              else if op == "ne" || op == "lt" || op == "le" then Some (pe-bool-term sp True)
+              else None
+            else
+              pe-ae-mk2 sp op src ty u (pe-ae-word-lit sp (UCon src KType) ssigned sbits c)
+          else
+            let cu = bit-and-u64 c (pe-ae-wmask bits)
+                src-umax = pe-ae-wmask sbits in
+            if gt-u64 cu src-umax then
+              if op == "eq" || op == "gt" || op == "ge" then Some (pe-bool-term sp False)
+              else if op == "ne" || op == "lt" || op == "le" then Some (pe-bool-term sp True)
+              else None
+            else
+              pe-ae-mk2 sp op src ty u (pe-ae-word-lit sp (UCon src KType) False sbits cu)
+        other -> None)
+    other -> None
+
+pe-ae-cmp-widen: HashMap String Nat -> HashMap Nat CoreTerm -> HashMap Nat CoreTerm -> Span -> UType -> String -> String -> U32 -> Bool -> CoreTerm -> CoreTerm -> Option CoreTerm
+pe-ae-cmp-widen ctors vals exprs sp ty op sc bits signed a b =
+  case pe-ae-word-const b bits signed of
+    Some c2 -> pe-ae-cmp-widen-const ctors vals exprs sp ty op sc bits signed a c2
+    None -> case pe-ae-word-const a bits signed of
+      Some c1 -> pe-ae-cmp-widen-const ctors vals exprs sp ty (pe-ae-flip-cmp op) sc bits signed b c1
+      None ->
+        case (pe-ae-decode vals exprs a, pe-ae-decode vals exprs b) of
+          (Some ("conv", s1, d1, [u]), Some ("conv", s2, d2, [v]))
+            | s1 == s2 && d1 == sc && d2 == sc && pe-ae-is-intrinsic-scalar s1 && pe-discardable ctors u && pe-discardable ctors v ->
+            (case pe-scalar-bits-by-name s1 of
+              Some (sbits, ssigned) | pe-ae-is-lossless-widen sbits ssigned bits signed ->
+                pe-ae-mk2 sp op s1 ty u v
+              other -> None)
+          other -> None
+
+pe-ae-cmp-eq: HashMap String Nat -> HashMap Nat CoreTerm -> HashMap Nat CoreTerm -> Span -> UType -> String -> String -> U32 -> Bool -> CoreTerm -> CoreTerm -> Option CoreTerm
+pe-ae-cmp-eq ctors vals exprs sp ty op sc bits signed a b =
   let wmask = pe-ae-wmask bits
       sc-ty = UCon sc KType
+      try-bitmask-impossible = (\inner c2 ->
+        let c2-u = bit-and-u64 c2 wmask in
+        case pe-ae-split-bit-const vals exprs inner "bit-and" sc bits signed of
+          Some (x, m) | pe-discardable ctors x ->
+            let m-u = bit-and-u64 m wmask in
+            if ne-u64 (bit-and-u64 c2-u (bit-not-u64 m-u)) 0 then
+              Some (pe-bool-term sp (op == "ne"))
+            else None
+          other -> case pe-ae-split-bit-const vals exprs inner "bit-or" sc bits signed of
+            Some (x, m) | pe-discardable ctors x ->
+              let m-u = bit-and-u64 m wmask in
+              if ne-u64 (bit-and-u64 m-u (bit-not-u64 c2-u)) 0 then
+                Some (pe-bool-term sp (op == "ne"))
+              else None
+            other2 -> None)
       try-biject = (\inner c2 ->
-        if eq-u64 (bit-and-u64 c2 wmask) 0 then
-          (case pe-ae-decode vals exprs inner of
-            Some (iop, asc, _, [u, v]) | (iop == "bit-xor" || iop == "wrapping-sub") && asc == sc ->
-              pe-ae-mk2 sp op sc ty u v
-            other ->
+        case try-bitmask-impossible inner c2 of
+          Some imp -> Some imp
+          None ->
+            if eq-u64 (bit-and-u64 c2 wmask) 0 then
+              (case pe-ae-decode vals exprs inner of
+                Some (iop, asc, _, [u, v]) | (iop == "bit-xor" || iop == "wrapping-sub") && asc == sc ->
+                  pe-ae-mk2 sp op sc ty u v
+                other ->
+                  case pe-ae-split-add-const vals exprs inner sc bits signed of
+                    Some (x, c1) ->
+                      let rhs = pe-trunc-u64 bits signed (wrapping-sub-u64 c2 c1) in
+                      pe-ae-mk2 sp op sc ty x (pe-ae-word-lit sp sc-ty signed bits rhs)
+                    None -> case pe-ae-split-bit-const vals exprs inner "bit-xor" sc bits signed of
+                      Some (x, c1) ->
+                        let rhs = pe-trunc-u64 bits signed (bit-xor-u64 c1 c2) in
+                        pe-ae-mk2 sp op sc ty x (pe-ae-word-lit sp sc-ty signed bits rhs)
+                      None -> case pe-ae-decode vals exprs inner of
+                        Some ("bit-not", asc, _, [x]) | asc == sc ->
+                          pe-ae-mk2 sp op sc ty x (pe-ae-word-lit sp sc-ty signed bits (bit-not-u64 c2))
+                        Some ("wrapping-neg", asc, _, [x]) | asc == sc ->
+                          pe-ae-mk2 sp op sc ty x (pe-ae-word-lit sp sc-ty signed bits (wrapping-sub-u64 0 c2))
+                        other2 -> None)
+            else
               case pe-ae-split-add-const vals exprs inner sc bits signed of
                 Some (x, c1) ->
                   let rhs = pe-trunc-u64 bits signed (wrapping-sub-u64 c2 c1) in
@@ -711,33 +1004,76 @@ pe-ae-cmp-eq vals exprs sp ty op sc bits signed a b =
                       pe-ae-mk2 sp op sc ty x (pe-ae-word-lit sp sc-ty signed bits (bit-not-u64 c2))
                     Some ("wrapping-neg", asc, _, [x]) | asc == sc ->
                       pe-ae-mk2 sp op sc ty x (pe-ae-word-lit sp sc-ty signed bits (wrapping-sub-u64 0 c2))
-                    other2 -> None)
-        else
-          case pe-ae-split-add-const vals exprs inner sc bits signed of
-            Some (x, c1) ->
-              let rhs = pe-trunc-u64 bits signed (wrapping-sub-u64 c2 c1) in
-              pe-ae-mk2 sp op sc ty x (pe-ae-word-lit sp sc-ty signed bits rhs)
-            None -> case pe-ae-split-bit-const vals exprs inner "bit-xor" sc bits signed of
-              Some (x, c1) ->
-                let rhs = pe-trunc-u64 bits signed (bit-xor-u64 c1 c2) in
-                pe-ae-mk2 sp op sc ty x (pe-ae-word-lit sp sc-ty signed bits rhs)
-              None -> case pe-ae-decode vals exprs inner of
-                Some ("bit-not", asc, _, [x]) | asc == sc ->
-                  pe-ae-mk2 sp op sc ty x (pe-ae-word-lit sp sc-ty signed bits (bit-not-u64 c2))
-                Some ("wrapping-neg", asc, _, [x]) | asc == sc ->
-                  pe-ae-mk2 sp op sc ty x (pe-ae-word-lit sp sc-ty signed bits (wrapping-sub-u64 0 c2))
-                other2 -> None) in
-  case pe-ae-word-const b bits signed of
-    Some c2 -> try-biject a c2
-    None -> case pe-ae-word-const a bits signed of
-      Some c2 -> try-biject b c2
-      None ->
-        case (pe-ae-decode vals exprs a, pe-ae-decode vals exprs b) of
-          (Some ("bit-not", asc1, _, [u]), Some ("bit-not", asc2, _, [v])) | asc1 == sc && asc2 == sc ->
-            pe-ae-mk2 sp op sc ty u v
-          (Some ("wrapping-neg", asc1, _, [u]), Some ("wrapping-neg", asc2, _, [v])) | asc1 == sc && asc2 == sc ->
-            pe-ae-mk2 sp op sc ty u v
-          other -> None
+                    other2 -> None) in
+  if pe-ae-same-operand vals a b && pe-discardable ctors a then
+    Some (pe-bool-term sp (op == "eq"))
+  else case pe-ae-cmp-widen ctors vals exprs sp ty op sc bits signed a b of
+    Some wh -> Some wh
+    None -> case pe-ae-word-const b bits signed of
+      Some c2 -> try-biject a c2
+      None -> case pe-ae-word-const a bits signed of
+        Some c2 -> try-biject b c2
+        None ->
+          case (pe-ae-decode vals exprs a, pe-ae-decode vals exprs b) of
+            (Some ("bit-not", asc1, _, [u]), Some ("bit-not", asc2, _, [v])) | asc1 == sc && asc2 == sc ->
+              pe-ae-mk2 sp op sc ty u v
+            (Some ("wrapping-neg", asc1, _, [u]), Some ("wrapping-neg", asc2, _, [v])) | asc1 == sc && asc2 == sc ->
+              pe-ae-mk2 sp op sc ty u v
+            other -> None
+
+pe-ae-cmp-ord-const: HashMap String Nat -> Span -> UType -> String -> String -> U32 -> Bool -> CoreTerm -> U64 -> Option CoreTerm
+pe-ae-cmp-ord-const ctors sp ty op sc bits signed x c =
+  let sc-ty = UCon sc KType in
+  if signed then
+    let (smin, smax, _, _) = pe-dom-width-bounds bits True
+        smin-i = from-i64 smin
+        smax-i = from-i64 smax
+        ci = from-i64 (wrapping-u64-to-i64 c) in
+    if ci == smin-i then
+      if op == "lt" && pe-discardable ctors x then Some (pe-bool-term sp False)
+      else if op == "ge" && pe-discardable ctors x then Some (pe-bool-term sp True)
+      else if op == "le" then pe-ae-mk2 sp "eq" sc ty x (pe-ae-word-lit sp sc-ty True bits c)
+      else if op == "gt" then pe-ae-mk2 sp "ne" sc ty x (pe-ae-word-lit sp sc-ty True bits c)
+      else None
+    else if ci == smax-i then
+      if op == "gt" && pe-discardable ctors x then Some (pe-bool-term sp False)
+      else if op == "le" && pe-discardable ctors x then Some (pe-bool-term sp True)
+      else if op == "ge" then pe-ae-mk2 sp "eq" sc ty x (pe-ae-word-lit sp sc-ty True bits c)
+      else if op == "lt" then pe-ae-mk2 sp "ne" sc ty x (pe-ae-word-lit sp sc-ty True bits c)
+      else None
+    else None
+  else
+    let wmask = pe-ae-wmask bits
+        cu = bit-and-u64 c wmask in
+    if eq-u64 cu 0 then
+      if op == "lt" && pe-discardable ctors x then Some (pe-bool-term sp False)
+      else if op == "ge" && pe-discardable ctors x then Some (pe-bool-term sp True)
+      else if op == "le" then pe-ae-mk2 sp "eq" sc ty x (pe-ae-word-lit sp sc-ty False bits 0)
+      else if op == "gt" then pe-ae-mk2 sp "ne" sc ty x (pe-ae-word-lit sp sc-ty False bits 0)
+      else None
+    else if eq-u64 cu wmask then
+      if op == "gt" && pe-discardable ctors x then Some (pe-bool-term sp False)
+      else if op == "le" && pe-discardable ctors x then Some (pe-bool-term sp True)
+      else if op == "ge" then pe-ae-mk2 sp "eq" sc ty x (pe-ae-word-lit sp sc-ty False bits wmask)
+      else if op == "lt" then pe-ae-mk2 sp "ne" sc ty x (pe-ae-word-lit sp sc-ty False bits wmask)
+      else None
+    else None
+
+pe-ae-cmp-ord: HashMap String Nat -> HashMap Nat CoreTerm -> HashMap Nat CoreTerm -> Span -> UType -> String -> String -> U32 -> Bool -> CoreTerm -> CoreTerm -> Option CoreTerm
+pe-ae-cmp-ord ctors vals exprs sp ty op sc bits signed a b =
+  if pe-ae-same-operand vals a b && pe-discardable ctors a then
+    Some (pe-bool-term sp (op == "le" || op == "ge"))
+  else case pe-ae-cmp-widen ctors vals exprs sp ty op sc bits signed a b of
+    Some wh -> Some wh
+    None -> case pe-ae-word-const b bits signed of
+      Some c2 -> pe-ae-cmp-ord-const ctors sp ty op sc bits signed a c2
+      None -> case pe-ae-word-const a bits signed of
+        Some c1 -> pe-ae-cmp-ord-const ctors sp ty (pe-ae-flip-cmp op) sc bits signed b c1
+        None ->
+          case (pe-ae-decode vals exprs a, pe-ae-decode vals exprs b) of
+            (Some ("bit-not", asc1, _, [u]), Some ("bit-not", asc2, _, [v])) | asc1 == sc && asc2 == sc && pe-discardable ctors u && pe-discardable ctors v ->
+              pe-ae-mk2 sp op sc ty v u
+            other -> None
 
 -- ---------------------------------------------------------------------------
 -- Direct `prim/machine.*` -> `cinch.prim.*` scalar intrinsic canonicalization
@@ -847,7 +1183,7 @@ pe-aegraph-simplify ctors vals exprs eval-dom sp ty term =
   let alg = case pe-ae-decode-direct term of
         None -> None
         Some (op, sc, res-sc, args) -> case args of
-          [a] -> pe-ae-unary vals exprs sp ty op sc res-sc a
+          [a] -> pe-ae-unary ctors vals exprs sp ty op sc res-sc a
           [a, b] ->
             (case pe-scalar-bits-by-name sc of
               None -> None
@@ -861,7 +1197,9 @@ pe-aegraph-simplify ctors vals exprs eval-dom sp ty term =
                 else if op == "wrapping-shl" || op == "wrapping-shr" || op == "rotate-left" || op == "rotate-right" then
                   pe-ae-shift ctors vals exprs sp ty op sc bits signed a b
                 else if op == "eq" || op == "ne" then
-                  pe-ae-cmp-eq vals exprs sp ty op sc bits signed a b
+                  pe-ae-cmp-eq ctors vals exprs sp ty op sc bits signed a b
+                else if op == "lt" || op == "le" || op == "gt" || op == "ge" then
+                  pe-ae-cmp-ord ctors vals exprs sp ty op sc bits signed a b
                 else None)
           other -> None in
   case alg of
