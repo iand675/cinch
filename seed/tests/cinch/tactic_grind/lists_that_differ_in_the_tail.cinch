@@ -1,0 +1,8 @@
+-- expect: refuse "grind"
+import data/core
+
+proof same: (a: List Int) -> (b: List Int) -> Eq (Cons 1 a) (Cons 1 b)
+same a b = by grind
+
+main: Int
+main = 0

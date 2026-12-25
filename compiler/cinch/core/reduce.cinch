@@ -1434,10 +1434,14 @@ simp-unfold proms gamma name arguments = case (gamma.core-sources, body-key-bind
     None -> None
   other -> None
 
+-- A constructor index may store its last argument bare, with no `UEnd` after it, and a list stores
+-- its tail so. Every argument must reach the term, or two values that differ only in the missing one
+-- compare equal.
 simp-uargs-to-sterms: ProofScope -> Nat -> UType -> list/List STerm
 simp-uargs-to-sterms gamma fuel args = case args of
+  UEnd -> []
   UArg first rest -> (simp-utype-to-sterm gamma fuel first) : (simp-uargs-to-sterms gamma fuel rest)
-  other -> []
+  other -> [simp-utype-to-sterm gamma fuel other]
 
 simp-utype-list-to-sterms: ProofScope -> Nat -> list/List UType -> list/List STerm
 simp-utype-list-to-sterms gamma fuel xs = list/map (\first -> simp-utype-to-sterm gamma fuel first) xs

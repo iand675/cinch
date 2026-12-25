@@ -1,0 +1,14 @@
+-- expect: check
+-- passes on base: true laws that must stay provable
+data Count
+  | Z: Count
+  | S: Count -> Count
+
+next: Count -> Count
+next a = S a
+
+proof unfolds: (a: Count) -> Eq (next a) (S a)
+unfolds a = by simp
+
+main: Int
+main = 0
