@@ -80,13 +80,21 @@ pub fn current() -> Parker {
 /// Suspend the calling context until its token arrives. May return
 /// spuriously: the caller rechecks its condition.
 pub fn park() {
-    crate::sched::park();
+    park_for("park");
+}
+
+pub(crate) fn park_for(reason: &'static str) {
+    crate::sched::park(reason);
 }
 
 /// [`park`], returning as well once `timeout` has passed. A caller that
 /// needs to know which happened reads the clock.
 pub fn park_timeout(timeout: Duration) {
-    crate::sched::park_timeout(timeout);
+    park_timeout_for("park", timeout);
+}
+
+pub(crate) fn park_timeout_for(reason: &'static str, timeout: Duration) {
+    crate::sched::park_timeout(reason, timeout);
 }
 
 #[cfg(test)]

@@ -613,6 +613,7 @@ mod nat;
 #[cfg(not(target_os = "unknown"))]
 pub mod net;
 pub mod par;
+mod otel;
 pub mod park;
 pub mod platform;
 /// A pseudo-terminal is an operating-system surface a freestanding target

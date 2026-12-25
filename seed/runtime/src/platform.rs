@@ -1017,10 +1017,12 @@ pub extern "C" fn cinch_run_main(entry: extern "C" fn() -> i64) -> i64 {
             crate::small::claim_sole();
             crate::stack::guarded(|| {
                 crate::sched::program_thread(|| {
-                    crate::pool::activate_startup_pool();
-                    let res = entry();
-                    crate::pool::deactivate_startup_pool();
-                    res
+                    crate::otel::run(|| {
+                        crate::pool::activate_startup_pool();
+                        let res = entry();
+                        crate::pool::deactivate_startup_pool();
+                        res
+                    })
                 })
             })
         });

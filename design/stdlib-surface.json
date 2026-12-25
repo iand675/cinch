@@ -2261,14 +2261,18 @@
       "cinch_modules": [
         "Effect.Http",
         "Effect.Http.Server",
+        "Net.Http.V2.Conn",
+        "Net.Http.V2.Frame",
+        "Net.Http.V2.Stream",
         "Text.Cookie",
         "Text.Http"
       ],
       "remaining": [
-        "HTTP/2 framing and multiplexing"
+        "Review public client and server operation coverage against the reference API"
       ],
       "reference_declarations": 505,
       "capability_mapping": {
+        "HTTP/2 framing and multiplexing": "Net.Http.V2.Frame, Stream and Conn implement frames, stream state and multiplexed connections",
         "Cookie/SameSite/ParseSetCookie/ParseCookie": "Text.Cookie: Cookie with every reference field, SameSite, cookie-parse-set and cookie-parse with the reference errors",
         "Request.Cookies/CookiesNamed/Cookie": "cookie-read line filter (lenient Cookie header reading)",
         "Cookie.String/Cookie.Valid": "cookie-string and cookie-valid with the reference sanitizing, Expires formatting and messages"
@@ -2276,7 +2280,8 @@
       "tests": [
         "lib_http",
         "lib_http_server",
-        "lib_http_util"
+        "lib_http_util",
+        "net_http_v2"
       ],
       "benchmarks": []
     },
@@ -2763,10 +2768,23 @@
     },
     {
       "reference_package": "runtime/pprof",
-      "status": "unreviewed",
+      "status": "partial",
       "cinch_modules": [],
-      "remaining": [],
-      "reference_declarations": 19
+      "remaining": [
+        "Lock-holder stacks and kernel off-CPU profiles",
+        "In-process profile controls, labels and continuous export"
+      ],
+      "reference_declarations": 19,
+      "tests": [
+        "runtime_otel"
+      ],
+      "review": "Local OpenTelemetry JSON profiles link sampled CPU stacks (optional Samply), scheduler park durations and heap allocations to native tasks. Bounded exact mode includes peak and return snapshots. Flight mode tracks sampled block lifetimes across workers. Allocation flame graphs distinguish block kinds, constructor tags, offline names for marked Stage 3 allocations and verified precompiled library sites (macOS arm64 and Linux arm64 and x86-64), byte and block counts, short lifetimes and changes between runs. Optional native application probes count guarded reuse, copy-on-write and reference-count operations.",
+      "runtime_sources": [
+        "seed/runtime/src/otel.rs",
+        "seed/runtime/src/otel/heap.rs",
+        "seed/runtime/src/otel/flight/live.rs",
+        "seed/runtime/src/otel/json.rs"
+      ]
     },
     {
       "reference_package": "runtime/race",
@@ -2777,10 +2795,23 @@
     },
     {
       "reference_package": "runtime/trace",
-      "status": "unreviewed",
+      "status": "partial",
       "cinch_modules": [],
-      "remaining": [],
-      "reference_declarations": 21
+      "remaining": [
+        "Kernel scheduling and syscall timelines, application regions and tasks outside native structured concurrency",
+        "Continuous streaming export and application trace context propagation"
+      ],
+      "reference_declarations": 21,
+      "tests": [
+        "runtime_otel"
+      ],
+      "review": "Native program and task spans with creation, entry, worker thread IDs, park reasons, yield, resume, cancellation and completion timing. Rolling per-worker flight recordings support manual, latency and memory triggers. The local report correlates CPU samples with worker execution, steals, wakes, queue delays and late timers.",
+      "runtime_sources": [
+        "seed/runtime/src/otel.rs",
+        "seed/runtime/src/otel/flight.rs",
+        "seed/runtime/src/sched/fiber.rs",
+        "seed/runtime/src/otel/json.rs"
+      ]
     },
     {
       "reference_package": "slices",

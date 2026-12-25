@@ -1,0 +1,65 @@
+import data/list
+import data/machine
+import data/string (from-u64, to-bytes)
+import effect/clock
+import effect/process (args)
+
+#[diverges]
+build: I64 -> List I64 -> List I64
+build n acc = if n == 0 then acc else build (wrapping-sub-i64 n 1) (Cons n acc)
+
+#[inline(never)]
+step: List I64 -> List I64
+step xs = case xs of
+  Nil -> Nil
+  Cons h t -> Cons (wrapping-add-i64 h 1) (step t)
+
+#[diverges]
+again: I64 -> List I64 -> List I64
+again n xs = if n == 0 then xs else again (wrapping-sub-i64 n 1) (step xs)
+
+#[inline(never)]
+total: List I64 -> I64 -> I64
+total xs k = case xs of
+  Nil -> k
+  Cons h t -> total t (wrapping-add-i64 k h)
+
+-- The input remains live through a branch join. On Stage 3 the unshared
+-- arm also retains the original across "again". Compare with direct below.
+#[inline(never)]
+run: Bool -> I64 -> Bool
+run shared rounds =
+  let xs = build 1000 Nil
+      expected = wrapping-add-i64 500500 (wrapping-mul-i64 rounds 1000)
+  in if shared then
+       let sum = total (again rounds xs) 0 in
+       sum == expected && total xs 0 == 500500
+     else total (again rounds xs) 0 == expected
+
+#[inline(never)]
+direct: I64 -> Bool
+direct rounds =
+  total (again rounds (build 1000 Nil)) 0 == wrapping-add-i64 500500 (wrapping-mul-i64 rounds 1000)
+
+#[diverges]
+copies: I64 -> Bool
+copies n = if n == 0 then True else
+  if run True 1 then copies (wrapping-sub-i64 n 1) else False
+
+measure: Bool -> Bool -> I64 -> [IO r] Int
+measure separate shared rounds = do
+  start <- monotonic-ns
+  case (if separate then (if shared then copies rounds else direct rounds) else run shared rounds) of
+    False -> 1
+    True -> do
+      stop <- monotonic-ns
+      case ioWrite (to-bytes (from-u64 (saturating-sub-u64 stop start))) of _ -> 0
+
+main: [IO r] Int
+main = case args of
+  Ok (Cons "unique" Nil) -> measure True False 40
+  Ok (Cons "joined" Nil) -> measure False False 40
+  Ok (Cons "shared" Nil) -> measure False True 40
+  Ok (Cons "stress" Nil) -> measure False True 100000
+  Ok (Cons "copies" Nil) -> measure True True 3000
+  _ -> 2

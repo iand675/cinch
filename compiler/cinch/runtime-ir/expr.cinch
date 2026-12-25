@@ -35,7 +35,7 @@ import cinch/object (
 import cinch/ownership (term-is-unique-alloc)
 import cinch/report
 import cinch/runtime-ir/alloc (
-  ExprHooks, allocate, allocate-typed, borrowed-operand, borrowed-projected-field-word, bundled-let,
+  named-allocation, ExprHooks, allocate, allocate-typed, borrowed-operand, borrowed-projected-field-word, bundled-let,
   captures-from-patterns, closure, closure-with, decimal, demand-worker, emit-load-at, emit-memcmp-eq,
   eval-borrow-args, foreign-result-word, fresh-scoped, fuse-scoped-call, given-uses, inline-int-mul,
   inline-nat-mul, request-demand, self-context-uses, self-values-used, shaped-allocation,
@@ -703,8 +703,8 @@ call-name definitions locals w sp name actuals givens args = if (case program-fo
                 (None, UnboxedData label word bytes align, [payload]) -> expression definitions locals w payload
                 (None, ValueData repr sz al vfields, actuals-args) -> construct-value-data definitions locals w sz al vfields actuals-args
                 other -> if regular-constructor d c
-                  then box-constructor definitions locals w sp d classes tag args
-                  else box-gadt-constructor definitions locals w sp d context c tag args)
+                  then named-allocation name (box-constructor definitions locals w sp d classes tag args)
+                  else named-allocation name (box-gadt-constructor definitions locals w sp d context c tag args))
               else if length-nat args < length-nat (core-constructor-fields c) then
                 (case class-vector context (core-constructor-fields c) of
                   Some parameters -> case expressions definitions locals (request-demand (ConstructorDemand name classes) w) args of

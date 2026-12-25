@@ -1,0 +1,43 @@
+import data/machine
+import data/string (from-u64, concat-all, to-bytes)
+import effect/clock
+import effect/process (args)
+import data/list as list
+
+#[inline(never)]
+#[diverges]
+churn: U64 -> U64 -> U64
+churn n x = if eq-u64 n 0 then x else
+  let a = bit-xor-u64 x (wrapping-shl-u64 x 13) in
+  let b = bit-xor-u64 a (wrapping-shr-u64 a 7) in
+  churn (wrapping-sub-u64 n 1) (bit-xor-u64 b (wrapping-shl-u64 b 17))
+
+#[diverges]
+batch: forall r. U64 -> U64 -> U64 -> [IO r, Cancel r] U64
+batch n size x = if eq-u64 n 0 then x else
+  case ioSleep 0 of
+    _ -> batch (wrapping-sub-u64 n 1) size (churn size x)
+
+work: forall r. U64 -> U64 -> [Async r, IO r, Cancel r] Result LoadError (U64, U64)
+work n size = withScope $ \s -> do
+  a <- spawn s (\() -> Ok (batch n size 42))
+  b <- spawn s (\() -> Ok (batch n size 47))
+  joinAllOrCancel s a b
+
+measure: forall r. U64 -> U64 -> [Async r, IO r, Cancel r] Int
+measure n size = do
+  start <- monotonic-ns
+  result <- work n size
+  stop <- monotonic-ns
+  case result of
+    Ok (a, b) ->
+      let output = concat-all [from-u64 (saturating-sub-u64 stop start), " ", from-u64 (bit-xor-u64 a b), "\n"] in
+      case ioWrite (to-bytes output) of _ -> 0
+    Err _ -> 1
+
+main: [Async r, IO r, Cancel r] Int
+main = case args of
+  Ok (list/Cons "mixed" list/Nil) -> measure 1250 100000
+  Ok (list/Cons "dense" list/Nil) -> measure 125000 1000
+  Ok (list/Cons "switch" list/Nil) -> measure 500000 1
+  _ -> 2

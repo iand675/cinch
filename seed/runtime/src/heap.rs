@@ -492,14 +492,34 @@ static GLOBAL_ALLOC_MODE: AtomicU8 = AtomicU8::new(MODE_DEFAULT);
 /// non-default global allocator, alloc_kinds census, thread alloc counters).
 /// Zero in the common case so `allocate_ctor_fixed` executes a single check.
 static SLOW_ALLOC_HOOKS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+// Only the sampler can use the small allocator directly while a hook is
+// active. A concurrent census, arena or allocator must still take precedence.
+const SAMPLE_ALLOC: usize = 1 << (usize::BITS - 1);
+
+pub(crate) fn sample_allocations(enabled: bool) {
+    use std::sync::atomic::Ordering::Release;
+    if enabled {
+        SLOW_ALLOC_HOOKS.fetch_or(SAMPLE_ALLOC, Release);
+    } else {
+        SLOW_ALLOC_HOOKS.fetch_and(!SAMPLE_ALLOC, Release);
+    }
+    crate::small::sync_fast_sole_heap();
+}
+
 /// Sticky flag set once any custom/scoped/startup pool has been activated so
 /// `free_block` never skips pool ownership checks for blocks allocated before
 /// a pool deactivated, while staying zero on the default hot path.
-static SLOW_FREE_HOOKS: AtomicBool = AtomicBool::new(false);
+static SLOW_FREE_HOOKS: AtomicU8 = AtomicU8::new(0);
+const OWNERSHIP_CHECKS: u8 = 1;
+const TRACK_LIFETIMES: u8 = 2;
 
-#[inline(always)]
-pub(crate) fn fast_alloc_enabled() -> bool {
-    SLOW_ALLOC_HOOKS.load(Relaxed) == 0
+pub(crate) fn track_lifetimes(enabled: bool) {
+    use std::sync::atomic::Ordering::Release;
+    if enabled {
+        SLOW_FREE_HOOKS.fetch_or(TRACK_LIFETIMES, Release);
+    } else {
+        SLOW_FREE_HOOKS.fetch_and(!TRACK_LIFETIMES, Release);
+    }
 }
 
 /// Whether generated code may pop directly from `CINCH_FAST_SOLE_HEAP_V2`:
@@ -507,7 +527,7 @@ pub(crate) fn fast_alloc_enabled() -> bool {
 /// `CINCH_ALLOC_STATS`, `CINCH_LEAK_CHECK`, `CINCH_RC_DEBUG`, or explicit
 /// `CINCH_HEAP_LIMIT`.
 pub(crate) fn inline_alloc_allowed() -> bool {
-    if !fast_alloc_enabled() {
+    if SLOW_ALLOC_HOOKS.load(Relaxed) != 0 {
         return false;
     }
     let c = &*CONFIG;
@@ -523,7 +543,7 @@ pub(crate) fn inline_alloc_allowed() -> bool {
 
 #[inline(always)]
 pub(crate) fn fast_free_enabled() -> bool {
-    !SLOW_FREE_HOOKS.load(Relaxed)
+    SLOW_FREE_HOOKS.load(Relaxed) == 0
 }
 
 #[inline]
@@ -540,15 +560,19 @@ pub(crate) fn dec_slow_alloc_hooks() {
 
 #[inline]
 pub(crate) fn mark_slow_free_hooks() {
-    SLOW_FREE_HOOKS.store(true, std::sync::atomic::Ordering::Release);
+    SLOW_FREE_HOOKS.fetch_or(OWNERSHIP_CHECKS, std::sync::atomic::Ordering::Release);
 }
 
-/// Fast path for small header-block allocation when no optional hooks are active.
+/// Fast path for small header-block allocation when only the optional sampler may be active.
 /// Returns `Some(base)` served directly from the thread-local `small::Heap`
 /// (already accounted against `Tally` and `CINCH_HEAP_LIMIT`), or `None` to
 /// fall back to the general path.
 #[inline(always)]
-pub(crate) unsafe fn alloc_block_fast_small(total: usize) -> Option<*mut u8> {
+pub(crate) unsafe fn alloc_block_fast_small(total: usize, header: u64) -> Option<*mut u8> {
+    let hooks = SLOW_ALLOC_HOOKS.load(Relaxed);
+    if hooks & !SAMPLE_ALLOC != 0 {
+        return None;
+    }
     let local = small::local()?;
     let class = small::class_of(total, 8)?;
     let base = unsafe { local.alloc(class) };
@@ -561,6 +585,10 @@ pub(crate) unsafe fn alloc_block_fast_small(total: usize) -> Option<*mut u8> {
     count.add(|t| &t.header_blocks, 1);
     count.add(|t| &t.header_bytes, total as u64);
     charge(Some(local), total);
+    if hooks != 0 {
+        // The header is still in a register here. Never read uninitialized storage.
+        crate::otel::sample_small(&local.profile, total, base.wrapping_add(crate::block::HEADER_BYTES), header);
+    }
     Some(base)
 }
 static CUSTOM_ALLOC_FN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);

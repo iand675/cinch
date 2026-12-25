@@ -1,0 +1,18 @@
+-- expect: run 0
+inner: forall r. [Async r, IO r, Cancel r] Result LoadError Nat
+inner = withScope $ \s -> do
+  h <- spawn s (\() -> case pollCancel () of
+    True -> Ok 0
+    False -> Ok 20)
+  joinAllOrCancel s h
+
+work: forall r. [Async r, IO r, Cancel r] Result LoadError (Nat, Nat)
+work = withScope $ \s -> do
+  a <- spawn s (\() -> inner)
+  b <- spawn s (\() -> case ioSleep 10 of _ -> Ok 2)
+  joinAllOrCancel s a b
+
+main: [Async r, IO r, Cancel r] Int
+main = case work of
+  Ok (a, b) -> if a + b == 22 then 0 else 1
+  Err _ -> 2

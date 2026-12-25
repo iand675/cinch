@@ -82,6 +82,7 @@ mod nr {
     pub(super) const MUNMAP: i64 = 11;
     pub(super) const IOCTL: i64 = 16;
     pub(super) const GETPID: i64 = 39;
+    pub(super) const GETTID: i64 = 186;
     pub(super) const KILL: i64 = 62;
     pub(super) const RT_SIGSUSPEND: i64 = 130;
     pub(super) const EXIT_GROUP: i64 = 231;
@@ -112,6 +113,8 @@ mod nr {
     pub(super) const KILL: i64 = 129;
     pub(super) const RT_SIGSUSPEND: i64 = 133;
     pub(super) const GETPID: i64 = 172;
+    #[cfg(target_arch = "aarch64")]
+    pub(super) const GETTID: i64 = 178;
     pub(super) const SOCKET: i64 = 198;
     pub(super) const CONNECT: i64 = 203;
     pub(super) const SENDTO: i64 = 206;
@@ -628,6 +631,11 @@ pub(crate) fn exit(code: i32) -> ! {
     unsafe { syscall(nr::EXIT_GROUP, i64::from(code), 0, 0, 0, 0, 0) };
     // `exit_group` ends every thread of the process and does not return.
     unsafe { core::hint::unreachable_unchecked() }
+}
+
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+pub(crate) fn gettid() -> i64 {
+    unsafe { syscall(nr::GETTID, 0, 0, 0, 0, 0, 0) }
 }
 
 pub(crate) fn getpid() -> i64 {

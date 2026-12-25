@@ -240,18 +240,24 @@ pub(crate) fn current() -> Context {
 /// Suspend the calling context until its token arrives (the contract of
 /// [`crate::park`]). A fiber gives its thread to the next runnable
 /// fiber; a helping thread runs fibers until its token arrives.
-pub(crate) fn park() {
+pub(crate) fn park(reason: &'static str) {
+    let wait = crate::otel::park("cinch.task.park", reason);
     backend::park();
+    crate::otel::unpark(wait);
 }
 
 /// [`park`], returning as well once `timeout` has passed.
-pub(crate) fn park_timeout(timeout: Duration) {
+pub(crate) fn park_timeout(reason: &'static str, timeout: Duration) {
+    let wait = crate::otel::park("cinch.task.park_timeout", reason);
     backend::park_timeout(timeout);
+    crate::otel::unpark(wait);
 }
 
 /// Let another runnable fiber have the processor, if one waits.
 pub(crate) fn yield_now() {
+    crate::otel::pause("cinch.task.yield");
     backend::yield_now();
+    crate::otel::resume("cinch.task.resume");
 }
 
 /// Run `body` as a task whose state is `task`: the task's context is

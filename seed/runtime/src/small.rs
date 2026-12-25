@@ -199,6 +199,8 @@ pub(crate) struct Heap {
     pub(crate) tally: crate::heap::Tally,
     /// Blocks of this heap's pages freed by other threads.
     remote: Remote,
+    /// Owned like pages. Zero initializes an unused allocation sampler.
+    pub(crate) profile: Cell<crate::otel::Cursor>,
 }
 
 // SAFETY: the `Cell` fields are only touched by the heap's one owner at a

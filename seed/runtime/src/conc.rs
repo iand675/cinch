@@ -44,7 +44,7 @@ struct BgSlot {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cinch_with_background(bg: i64, fg: i64) -> i64 {
     unsafe { mark_mt_if_reclaiming(bg) };
-    let bg_task = Arc::new(TaskState::new());
+    let bg_task = Arc::new(TaskState::new("cinch.background"));
     let slot = Arc::new(BgSlot {
         inner: Mutex::new(BgInner {
             done: false,
@@ -55,7 +55,9 @@ pub unsafe extern "C" fn cinch_with_background(bg: i64, fg: i64) -> i64 {
     crate::sched::spawn(
         Arc::clone(&bg_task),
         Box::new(move || {
+            crate::otel::resume("cinch.task.start");
             let _ = unsafe { apply_closure(bg, UNIT_WORD) };
+            crate::otel::finish(false);
             let waiter = {
                 let mut g = slot_bg.inner.lock().unwrap_or_else(|e| e.into_inner());
                 g.done = true;
@@ -77,7 +79,7 @@ pub unsafe extern "C" fn cinch_with_background(bg: i64, fg: i64) -> i64 {
             }
             g.waiter = Some(me);
         }
-        crate::park::park();
+        crate::park::park_for("background");
     }
     fg_val
 }
@@ -105,7 +107,7 @@ pub unsafe extern "C" fn cinch_timeout(millis: i64, body: i64, out: *mut i64) ->
     unsafe { mark_mt_if_reclaiming(body) };
     let dur = Duration::from_millis(millis.max(0) as u64);
     let deadline = Instant::now().checked_add(dur);
-    let child = Arc::new(TaskState::new());
+    let child = Arc::new(TaskState::new("cinch.timeout"));
     let slot = Arc::new(TimeoutSlot {
         inner: Mutex::new(TimeoutInner {
             done: false,
@@ -117,7 +119,9 @@ pub unsafe extern "C" fn cinch_timeout(millis: i64, body: i64, out: *mut i64) ->
     crate::sched::spawn(
         Arc::clone(&child),
         Box::new(move || {
+            crate::otel::resume("cinch.task.start");
             let val = unsafe { apply_closure(body, UNIT_WORD) };
+            crate::otel::finish(false);
             let waiter = {
                 let mut g = slot_child.inner.lock().unwrap_or_else(|e| e.into_inner());
                 g.result = val;
@@ -152,9 +156,9 @@ pub unsafe extern "C" fn cinch_timeout(millis: i64, body: i64, out: *mut i64) ->
             }
         };
         match wait_dur {
-            Some(d) if !d.is_zero() => crate::park::park_timeout(d),
+            Some(d) if !d.is_zero() => crate::park::park_timeout_for("timeout", d),
             Some(_) => {}
-            None => crate::park::park(),
+            None => crate::park::park_for("timeout"),
         }
     };
 
@@ -189,7 +193,7 @@ pub unsafe extern "C" fn cinch_race(left: i64, right: i64) -> i64 {
         mark_mt_if_reclaiming(left);
         mark_mt_if_reclaiming(right);
     }
-    let tasks = [Arc::new(TaskState::new()), Arc::new(TaskState::new())];
+    let tasks = [Arc::new(TaskState::new("cinch.race")), Arc::new(TaskState::new("cinch.race"))];
     if current_task_canceled() {
         tasks[0].request_cancel();
         tasks[1].request_cancel();
@@ -210,7 +214,9 @@ pub unsafe extern "C" fn cinch_race(left: i64, right: i64) -> i64 {
         crate::sched::spawn(
             Arc::clone(&tasks[idx]),
             Box::new(move || {
+                crate::otel::resume("cinch.task.start");
                 let val = unsafe { apply_closure(body, UNIT_WORD) };
+                crate::otel::finish(false);
                 let (other_to_cancel, waiter) = {
                     let mut g = st.inner.lock().unwrap_or_else(|e| e.into_inner());
                     let other = if g.winner.is_none() {
@@ -250,7 +256,7 @@ pub unsafe extern "C" fn cinch_race(left: i64, right: i64) -> i64 {
             }
             g.waiter = Some(me);
         }
-        crate::park::park();
+        crate::park::park_for("race");
     };
     unsafe { drop_if_reclaiming(loser_val) };
     winner_val
@@ -363,7 +369,7 @@ pub unsafe extern "C" fn cinch_run_blocking_with_cancel(cancel_hook: i64, work: 
             }
             g.waiter = Some(me);
         }
-        crate::park::park();
+        crate::park::park_for("blocking");
     };
     let _ = work_jh.join();
 
@@ -465,6 +471,6 @@ pub unsafe extern "C" fn cinch_run_blocking_or_abandon(work: i64, out: *mut i64)
             }
             g.waiter = Some(me);
         }
-        crate::park::park();
+        crate::park::park_for("blocking");
     }
 }

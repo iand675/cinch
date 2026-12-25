@@ -71,6 +71,7 @@
 
 #[cfg(target_os = "linux")]
 pub(crate) mod linux;
+pub(crate) mod profile;
 #[cfg(target_os = "macos")]
 pub(crate) mod darwin;
 #[cfg(any(

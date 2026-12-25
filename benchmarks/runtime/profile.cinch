@@ -1,0 +1,20 @@
+import data/machine
+
+#[inline(never)]
+#[diverges]
+churn: U64 -> U64 -> U64
+churn n x = if eq-u64 n 0 then x else
+  let a = bit-xor-u64 x (wrapping-shl-u64 x 13) in
+  let b = bit-xor-u64 a (wrapping-shr-u64 a 7) in
+  churn (wrapping-sub-u64 n 1) (bit-xor-u64 b (wrapping-shl-u64 b 17))
+
+work: forall r. [Async r, IO r, Cancel r] Result LoadError (U64, U64)
+work = withScope $ \s -> do
+  a <- spawn s (\() -> Ok (churn 180000000 42))
+  b <- spawn s (\() -> case ioSleep 60 of _ -> Ok (churn 70000000 47))
+  joinAllOrCancel s a b
+
+main: [Async r, IO r, Cancel r] Int
+main = case work of
+  Ok (a, b) -> if eq-u64 a b then 1 else 0
+  Err _ -> 2

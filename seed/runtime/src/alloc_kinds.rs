@@ -67,6 +67,11 @@ const NAMES: [&[u8]; BUCKETS] = [
     b"other",
 ];
 
+pub(crate) fn kind_name(kind: u8) -> &'static str {
+    let name = NAMES.get(kind as usize).unwrap_or(&NAMES[OTHER]);
+    std::str::from_utf8(name).unwrap()
+}
+
 const _: () = assert!(KINDS == NAMES.len() - 1);
 const _: () = assert!(KIND_NONE == 0, "the census indexes names by kind number");
 

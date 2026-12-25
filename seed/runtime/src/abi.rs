@@ -2042,7 +2042,7 @@ pub extern "C" fn cinch_io_sleep(millis: i64) -> i64 {
         if left.is_zero() {
             break;
         }
-        crate::park::park_timeout(left);
+        crate::park::park_timeout_for("sleep", left);
     }
     0
 }
