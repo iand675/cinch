@@ -140,11 +140,43 @@ pub unsafe extern "C" fn cinch_array_from_list(xs: i64, f: i64) -> i64 {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cinch_array_replicate(n: i64, value: i64, f: i64) -> i64 {
     let out = unsafe { array_uninit(n, f) };
-    let base = out as usize as *mut i64;
-    for i in 0..n {
-        unsafe { write_raw(base, f, i as usize, keep(value, f)) };
+    if n == 0 {
+        return out;
+    }
+    let data = unsafe { (out as usize as *mut i64).add(2) };
+    let count = n as usize;
+    unsafe {
+        match f {
+            0 => fill_raw(data, count, value),
+            // Counted layouts also hold immediate words, which own no block.
+            1 | 2 if abi::is_immediate(value) => fill_raw(data, count, value),
+            1 | 2 => {
+                for i in 0..count {
+                    rc::cinch_dup(value);
+                    data.add(i).write(value);
+                }
+            }
+            // Dispatch once so byte fills become memset and wider fills can
+            // vectorize. See https://travisdowns.github.io/blog/2020/01/20/zero.html.
+            _ => match width(f) {
+                1 => data.cast::<u8>().write_bytes(value as u8, count),
+                2 => fill_raw(data.cast::<u16>(), count, value as u16),
+                4 => fill_raw(data.cast::<u32>(), count, value as u32),
+                8 => fill_raw(data, count, value),
+                _ => corrupt(),
+            },
+        }
     }
     out
+}
+
+// The validated array allocation aligns the data for every supported width.
+// Write through the pointer because these elements are still uninitialized.
+#[inline]
+unsafe fn fill_raw<T: Copy>(data: *mut T, count: usize, value: T) {
+    for i in 0..count {
+        unsafe { data.add(i).write(value) };
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -671,6 +703,36 @@ mod tests {
                 rc::cinch_drop(empty);
                 rc::cinch_drop(changed);
                 rc::cinch_drop(a);
+            }
+        }
+    }
+
+    #[test]
+    fn replicate_initializes_every_raw_slot() {
+        for (format, value) in [
+            (0, i64::MIN + 23),
+            (2, abi::cinch_nat_from_i64(91)),
+            (0x101, 219),
+            (0x181, -37),
+            (0x102, 52_681),
+            (0x182, -21_489),
+            (0x104, 0x89ab_cdef),
+            (0x184, -0x1234_5678),
+            (0x108, 0x7654_3210_89ab_cdef),
+            (0x188, i64::MIN),
+        ] {
+            for n in [0, 1, 3, 7, 8, 15, 16, 17, 31, 32, 33, 257] {
+                unsafe {
+                    let a = cinch_array_replicate(n, value, format);
+                    assert_eq!(cinch_array_len(a), n);
+                    for i in 0..n {
+                        assert_eq!(
+                            cinch_array_get(a, i), value,
+                            "format {format:#x}, slot {i}/{n}"
+                        );
+                    }
+                    rc::cinch_drop(a);
+                }
             }
         }
     }

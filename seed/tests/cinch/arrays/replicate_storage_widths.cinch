@@ -1,0 +1,25 @@
+-- expect: run 0
+import data/array as array
+import data/core
+import data/string as string
+
+matches: forall a. (Eq a) => Nat -> a -> Bool
+matches n value =
+  let xs = array/replicate n value in
+  array/length xs == n && if n >= 1 then
+    case array/get xs (n - 1) of
+      Some last -> last == value
+      None -> False
+  else True
+
+main: Int
+main =
+  if matches 0 (191: U8)
+    && matches 33 (191: U8)
+    && matches 33 (-12345: I16)
+    && matches 33 (2309737967: U32)
+    && matches 33 (-4886718345: I64)
+    && matches 33 (91: Nat)
+    && matches 33 (184467440737095516160: Nat)
+    && matches 33 (string/concat "retained " "element")
+  then 0 else 1
