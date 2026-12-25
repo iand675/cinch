@@ -1,0 +1,46 @@
+-- expect: run 0
+-- Issue #378: Sharing a heap-allocated list across parallel `data/array/compute`
+-- callbacks without calling `spawn` directly in `Main` must enable atomic RC in
+-- the client unit so `cinch_mark_mt` negative headers are never corrupted by
+-- non-atomic dup/drop.
+
+import data/array as array
+import data/array/compute as compute
+import data/list as list
+import data/machine
+import data/nat as nat
+
+build-list: I64 -> list/List I64 -> list/List I64
+build-list n acc =
+  if n <= 0 then acc
+  else build-list (wrapping-sub-i64 n 1) (list/Cons n acc)
+
+sum-list: list/List I64 -> I64 -> I64
+sum-list xs acc = case xs of
+  list/Nil -> acc
+  list/Cons h t -> sum-list t (wrapping-add-i64 acc h)
+
+sum-lists: list/List (list/List I64) -> I64 -> I64
+sum-lists xss acc = case xss of
+  list/Nil -> acc
+  list/Cons xs rest -> sum-lists rest (wrapping-add-i64 acc (sum-list xs 0))
+
+main: Int
+main =
+  let xs = build-list 32 list/Nil
+      -- Parallel array tabulate/map/filter capture `xs` and mark it MT (-1)
+      -- inside `par_arrays` across worker threads.
+      arr1 = compute/tabulate-i32 4096 (\i ->
+        let idx = if i <= 1000000 then nat/to-i64 i else 0
+        in wrapping-i64-to-i32 (wrapping-add-i64 (sum-list xs 0) idx))
+      arr2 = compute/map-i32 (\v ->
+        wrapping-add-i32 v (wrapping-i64-to-i32 (sum-list xs 0))) arr1
+      arr3 = compute/filter-i32 (\v ->
+        v >= wrapping-i64-to-i32 (sum-list xs 0)) arr2
+      copies = [xs, xs, xs, xs]
+      total-copies = sum-lists copies 0
+      v0 = case array/get arr3 0 of
+        Some x -> i32-to-i64 x
+        None -> -1
+      after = sum-list xs 0
+  in if v0 == 1056 && total-copies == 2112 && after == 528 then 0 else 1

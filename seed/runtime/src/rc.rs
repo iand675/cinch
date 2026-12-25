@@ -523,8 +523,19 @@ pub(crate) fn reset_thread_atomic_rc_count() {
     let _ = THREAD_ATOMIC_RC_COUNT.try_with(|c| c.set(0));
 }
 
+#[cold]
+#[inline(never)]
+fn atomic_rc_overflow() -> ! {
+    crate::abi::panic_exit(b"runtime fault: atomic reference count overflow")
+}
+
 /// One more reference to the atomic block `p`: the count `-n` becomes
 /// `-(n + 1)`, one less in the whole word (module docs).
+///
+/// Guards against wrapping `RC_MIN` (`-2^34`) into `RC_FRAME` (`+2^34 - 1`):
+/// once a shared block reaches [`block::RC_ATOMIC_OVERFLOW`] (`-2^33`, ~8.59B
+/// concurrent references), trapping leaves `2^33` decrements of headroom so no
+/// concurrent thread can wrap into `RC_FRAME` and trigger [`cinch_frame_release`].
 ///
 /// # Safety
 ///
@@ -533,7 +544,10 @@ pub(crate) fn reset_thread_atomic_rc_count() {
 #[inline]
 unsafe fn dup_atomic(p: *mut u8) {
     record_atomic_rc();
-    unsafe { block::header_cell(p) }.fetch_sub(1, Ordering::Relaxed);
+    let old = unsafe { block::header_cell(p) }.fetch_sub(1, Ordering::Relaxed);
+    if block::rc(old) <= block::RC_ATOMIC_OVERFLOW {
+        atomic_rc_overflow();
+    }
 }
 
 /// One reference fewer to the atomic block `p`, releasing it when this
@@ -1846,5 +1860,73 @@ mod tests {
         assert!(freed.contains(&(c4 as usize)));
         assert!(freed.contains(&(inner as usize)));
         assert!(freed.contains(&(outer as usize)));
+    }
+
+    #[test]
+    fn atomic_rc_near_overflow_boundary_counts_cleanly_without_rc_frame_wrap() {
+        crate::block::install_test_layouts();
+        // 1. In-process boundary verification just above `RC_ATOMIC_OVERFLOW`:
+        //    `RC_ATOMIC_OVERFLOW + 2` -> `RC_ATOMIC_OVERFLOW + 1` -> `RC_ATOMIC_OVERFLOW`
+        //    succeeds without trapping or touching `kind`/`layout`, and subsequent drops
+        //    step back cleanly without ever hitting `cinch_frame_release`.
+        let child = ctor(NIL, &[]);
+        let w = ctor(CONS_O, &[child, immortal_nil()]);
+        let p = w as usize as *mut u8;
+        let orig_h = unsafe { read_header(p) };
+        let (orig_kind, orig_layout) = (block::kind(orig_h), block::layout(orig_h));
+        unsafe {
+            block::write_header(
+                p,
+                block::header(block::RC_ATOMIC_OVERFLOW + 2, orig_kind, orig_layout),
+            );
+            cinch_dup(w);
+            assert_eq!(rc_of(w), block::RC_ATOMIC_OVERFLOW + 1);
+            cinch_dup_mt(w);
+            assert_eq!(rc_of(w), block::RC_ATOMIC_OVERFLOW);
+            let h_at_bound = read_header(p);
+            assert_eq!((block::kind(h_at_bound), block::layout(h_at_bound)), (orig_kind, orig_layout));
+            assert_ne!(rc_of(w), block::RC_FRAME);
+            assert_ne!(rc_of(w), block::RC_FRAME_RELEASED);
+
+            // Dropping does not release `child` or treat `w` as a frame block.
+            assert!(freed_by(|| cinch_drop(w)).is_empty());
+            assert_eq!(rc_of(w), block::RC_ATOMIC_OVERFLOW + 1);
+            assert!(freed_by(|| cinch_drop_mt(w)).is_empty());
+            assert_eq!(rc_of(w), block::RC_ATOMIC_OVERFLOW + 2);
+            assert_eq!(rc_of(child), 1, "child must remain untouched and live");
+
+            // Restore to -1 and drop cleanly so test allocations balance.
+            block::write_header(p, block::header(-1, orig_kind, orig_layout));
+        }
+        let freed = freed_by(|| unsafe { cinch_drop(w) });
+        assert_eq!(freed, vec![child as usize, w as usize]);
+
+        // 2. Single-thread positive overflow saturation at `RC_FRAME_RELEASED` (`2^34 - 2`):
+        let pos_child = ctor(NIL, &[]);
+        let pos_w = ctor(CONS_O, &[pos_child, immortal_nil()]);
+        let pos_p = pos_w as usize as *mut u8;
+        let pos_h = unsafe { read_header(pos_p) };
+        unsafe {
+            block::write_header(
+                pos_p,
+                block::header(block::RC_FRAME_RELEASED - 1, block::kind(pos_h), block::layout(pos_h)),
+            );
+            cinch_dup(pos_w);
+            assert_eq!(rc_of(pos_w), block::RC_FRAME_RELEASED);
+            // Sticky once saturated: neither dup, drop, nor mark_mt wraps to RC_FRAME.
+            cinch_dup(pos_w);
+            assert_eq!(rc_of(pos_w), block::RC_FRAME_RELEASED);
+            assert!(freed_by(|| cinch_drop(pos_w)).is_empty());
+            assert_eq!(rc_of(pos_w), block::RC_FRAME_RELEASED);
+            cinch_mark_mt(pos_w);
+            assert_eq!(rc_of(pos_w), block::RC_FRAME_RELEASED);
+            assert_eq!(rc_of(pos_child), 1);
+            // Restore to RC_FRESH and release cleanly.
+            block::write_header(
+                pos_p,
+                block::header(block::RC_FRESH, block::kind(pos_h), block::layout(pos_h)),
+            );
+            cinch_drop(pos_w);
+        }
     }
 }

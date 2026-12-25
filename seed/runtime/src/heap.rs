@@ -53,9 +53,10 @@
 //!   would exceed `n`, exit `Exhausted` ([`crate::abi::EXIT_EXHAUSTED`])
 //!   with `cinch: exhausted: heap (<n> bytes)`, where `<n>` is the live
 //!   bytes the failing allocation would have brought the heap to. Unset
-//!   means [`DEFAULT_HEAP_LIMIT`] (8 GiB); `0` disables the cap. An
-//!   unparsable value falls back to the default rather than disabling
-//!   the cap.
+//!   means [`DEFAULT_HEAP_LIMIT`] (8 GiB); `0` and values above
+//!   [`crate::block::HEAP_LIMIT_MAX`] (64 GiB) clamp to
+//!   [`crate::block::HEAP_LIMIT_MAX`]. An unparsable value falls back to
+//!   the default rather than disabling the cap.
 //! * `CINCH_LEAK_CHECK=1` and `CINCH_RC_DEBUG=1`: the diagnostics of
 //!   [`crate::rc`].
 //! * `CINCH_ALLOC_KINDS=1`: the allocation census of
@@ -195,12 +196,12 @@ const BATCHED: u8 = 1;
 const EXACT: u8 = 2;
 static MODE: AtomicU8 = AtomicU8::new(UNREAD);
 
-/// The cap as a bound `reserved` is compared with: `u64::MAX` when
-/// uncapped, 0 before the environment is read.
+/// The cap as a bound `reserved` is compared with (`1..=HEAP_LIMIT_MAX`),
+/// or 0 before the environment is read.
 static LIMIT: AtomicU64 = AtomicU64::new(0);
 
 struct Config {
-    /// 0 means uncapped.
+    /// Active heap limit in bytes, always clamped into `1..=HEAP_LIMIT_MAX`.
     limit: u64,
     /// Whether `CINCH_HEAP_LIMIT` was explicitly configured in the environment.
     explicit_limit: bool,
@@ -235,17 +236,34 @@ static CONFIG: LazyLock<Config> = LazyLock::new(|| {
     }
 });
 
+/// Whether `v` is syntactically `<digits>[K|M|G]` (non-empty ASCII digits
+/// with an optional binary unit suffix), even if its value overflows `u64`.
+fn is_valid_limit_syntax(v: &[u8]) -> bool {
+    let digits = match v.last() {
+        Some(b'K' | b'k' | b'M' | b'm' | b'G' | b'g') => &v[..v.len() - 1],
+        Some(_) => v,
+        None => return false,
+    };
+    !digits.is_empty() && digits.iter().all(u8::is_ascii_digit)
+}
+
 // Keep the default-setting rule testable without launching a generated
 // program with its heap guard removed. Reading this setting does not
 // change CONFIG or allocate memory.
 //
-// The cap never passes `HEAP_LIMIT_MAX`: a block's count has a fixed width,
-// and the cap is what keeps every reachable count below its frame markers
-// (`block_kinds.rs`).
+// The cap is always in `1..=HEAP_LIMIT_MAX`: a block's count has a fixed
+// 35-bit signed width, and `HEAP_LIMIT_MAX` (64 GiB) keeps every reachable
+// count clear of its frame markers (`block_kinds.rs`). `0` and any value
+// exceeding `HEAP_LIMIT_MAX` clamp to `HEAP_LIMIT_MAX`.
 fn configured_limit(setting: Option<&[u8]>) -> u64 {
     let limit = match setting {
         None => DEFAULT_HEAP_LIMIT,
-        Some(value) => parse_limit(value).unwrap_or(DEFAULT_HEAP_LIMIT),
+        Some(value) => match parse_limit(value) {
+            Some(0) => crate::block::HEAP_LIMIT_MAX,
+            Some(n) => n,
+            None if is_valid_limit_syntax(value) => crate::block::HEAP_LIMIT_MAX,
+            None => DEFAULT_HEAP_LIMIT,
+        },
     };
     limit.min(crate::block::HEAP_LIMIT_MAX)
 }
@@ -365,7 +383,7 @@ fn reserve(credit: &AtomicU64, need: u64) {
 fn charge_exact(size: u64) {
     if MODE.load(Relaxed) == UNREAD {
         let config = &*CONFIG;
-        LIMIT.store(if config.limit == 0 { u64::MAX } else { config.limit }, Relaxed);
+        LIMIT.store(config.limit, Relaxed);
         let mode = if config.stats { EXACT } else { BATCHED };
         let _ = MODE.compare_exchange(UNREAD, mode, Relaxed, Relaxed);
     }
@@ -380,10 +398,10 @@ fn charge_exact(size: u64) {
 /// `Exhausted` if the live heap it holds did.
 #[cold]
 fn check_cap(reserved: u64) {
-    let limit = CONFIG.limit;
-    if limit == 0 || crate::abi::exhausting() {
+    if crate::abi::exhausting() {
         return;
     }
+    let limit = CONFIG.limit;
     let live = reserved.saturating_sub(credits());
     if live > limit {
         crate::abi::exhausted(crate::abi::Resource::Heap(live));
@@ -497,7 +515,7 @@ pub(crate) fn inline_alloc_allowed() -> bool {
         return false;
     }
     if MODE.load(Relaxed) == UNREAD {
-        LIMIT.store(if c.limit == 0 { u64::MAX } else { c.limit }, Relaxed);
+        LIMIT.store(c.limit, Relaxed);
         let _ = MODE.compare_exchange(UNREAD, BATCHED, Relaxed, Relaxed);
     }
     MODE.load(Relaxed) == BATCHED
@@ -1170,8 +1188,29 @@ mod tests {
     #[test]
     fn missing_and_invalid_limits_use_the_documented_default() {
         assert_eq!(configured_limit(None), 8 << 30);
+        assert_eq!(configured_limit(Some(b"")), 8 << 30);
         assert_eq!(configured_limit(Some(b"invalid")), 8 << 30);
+        assert_eq!(configured_limit(Some(b"-1")), 8 << 30);
+        assert_eq!(configured_limit(Some(b"12X")), 8 << 30);
+        assert_eq!(configured_limit(Some(b"G")), 8 << 30);
         assert_eq!(configured_limit(Some(b"256M")), 256 << 20);
+        assert_eq!(configured_limit(Some(b"4G")), 4 << 30);
+    }
+
+    #[test]
+    fn zero_and_above_max_heap_limits_clamp_to_heap_limit_max() {
+        let max = crate::block::HEAP_LIMIT_MAX;
+        assert_eq!(max, 64 << 30);
+        assert_eq!(configured_limit(Some(b"0")), max);
+        assert_eq!(configured_limit(Some(b"0K")), max);
+        assert_eq!(configured_limit(Some(b"0M")), max);
+        assert_eq!(configured_limit(Some(b"0G")), max);
+        assert_eq!(configured_limit(Some(b"64G")), max);
+        assert_eq!(configured_limit(Some(b"65G")), max);
+        assert_eq!(configured_limit(Some(b"128G")), max);
+        assert_eq!(configured_limit(Some(b"1024G")), max);
+        assert_eq!(configured_limit(Some(b"99999999999999999999G")), max);
+        assert_eq!(configured_limit(Some(b"1")), 1);
     }
 
     #[test]

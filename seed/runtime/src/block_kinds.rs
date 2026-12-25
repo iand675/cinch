@@ -181,6 +181,12 @@ pub const RC_FRESH: i64 = 1;
 pub const RC_MAX: i64 = (1i64 << (RC_BITS - 1)) - 1;
 /// The most negative count (the atomic range's far end).
 pub const RC_MIN: i64 = -(1i64 << (RC_BITS - 1));
+/// Half-range atomic reference-count overflow threshold (`-2^33`).
+/// An atomic `dup` observing `old_rc <= RC_ATOMIC_OVERFLOW` terminates
+/// cleanly with `2^33` (~8.59 billion) decrements of headroom before `RC_MIN`
+/// (`-2^34`) could ever wrap into `RC_FRAME` (`+2^34 - 1`).
+pub const RC_ATOMIC_OVERFLOW: i64 = -(1i64 << (RC_BITS - 2));
+const _: () = assert!(RC_ATOMIC_OVERFLOW < 0 && RC_ATOMIC_OVERFLOW > RC_MIN);
 
 /// The largest heap cap a count of [`RC_BITS`] stays clear of its frame
 /// markers under: 64 GiB of live heap is 2^33 words, a reference is a

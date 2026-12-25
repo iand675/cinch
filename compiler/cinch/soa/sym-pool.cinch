@@ -270,63 +270,84 @@ is-par-sym name = case name of
   "par-workers" -> True
   _ -> False
 
+is-plain-array-runtime-sym: String -> Bool
+is-plain-array-runtime-sym name = case name of
+  "cinch.runtime.arrayReplicate" -> True
+  "cinch.runtime.arrayLen" -> True
+  "cinch.runtime.arrayLenI64" -> True
+  "cinch.runtime.arrayGet" -> True
+  "cinch.runtime.arraySet" -> True
+  "cinch.runtime.arraySlice" -> True
+  "cinch.runtime.arrayAppend" -> True
+  "cinch.runtime.arrayEnsureUnique" -> True
+  "cinch.runtime.arrayTakeSlot" -> True
+  "cinch.runtime.arrayPutSlot" -> True
+  "cinch.runtime.arraySetExecMode" -> True
+  "cinch.runtime.arrayLastReportBytes" -> True
+  _ -> string-starts-with "cinch.runtime.arrayFromList" name
+
+is-concurrency-exact-sym: String -> Bool
+is-concurrency-exact-sym name = case name of
+  "cinch.runtime.scopeOpen" -> True
+  "cinch.runtime.scopeClose" -> True
+  "cinch.runtime.pollCancel" -> True
+  "cinch.runtime.timeout" -> True
+  "cinch.runtime.race" -> True
+  "cinch.runtime.recvOrCancel" -> True
+  "cinch.runtime.sendOrCancel" -> True
+  "cinch_engine_spawn_pinned" -> True
+  "engine/types.engine-spawn-pinned" -> True
+  "engine/types.raw-engine-spawn-pinned" -> True
+  "i.engine$2ftypes$2eengine$2dspawn$2dpinned" -> True
+  "i.engine$2ftypes$2eraw$2dengine$2dspawn$2dpinned" -> True
+  _ -> False
+
 is-concurrency-runtime-sym: String -> Bool
-is-concurrency-runtime-sym name = case name of
-  "cinch.runtime.mvarNew" -> True
-  "cinch.runtime.mvarNewEmpty" -> True
-  "cinch.runtime.mvarTake" -> True
-  "cinch.runtime.mvarPut" -> True
-  "cinch.runtime.mvarRead" -> True
-  "cinch.runtime.mvarTryTake" -> True
-  "cinch.runtime.mvarTryPut" -> True
-  "cinch.runtime.mvarTryRead" -> True
-  "cinch.runtime.mvarSwap" -> True
-  "cinch.runtime.mvarIsEmpty" -> True
-  "cinch.runtime.rwlockNew" -> True
-  "cinch.runtime.rwlockRead" -> True
-  "cinch.runtime.rwlockWrite" -> True
-  "cinch.runtime.rwlockTryRead" -> True
-  "cinch.runtime.rwlockTryWrite" -> True
-  "cinch.runtime.atomicNew" -> True
-  "cinch.runtime.atomicLoad" -> True
-  "cinch.runtime.atomicStore" -> True
-  "cinch.runtime.atomicSwap" -> True
-  "cinch.runtime.atomicFetchAdd" -> True
-  "cinch.runtime.atomicFetchSub" -> True
-  "cinch.runtime.atomicFetchAnd" -> True
-  "cinch.runtime.atomicFetchOr" -> True
-  "cinch.runtime.atomicFetchXor" -> True
-  "cinch.runtime.atomicCas" -> True
-  "cinch.runtime.atomicFence" -> True
-  "cinch.runtime.channelNew" -> True
-  "cinch.runtime.channelClose" -> True
-  "cinch.runtime.channelLen" -> True
-  "cinch.runtime.channelIsClosed" -> True
-  "cinch.runtime.channelSend" -> True
-  "cinch.runtime.channelRecv" -> True
-  "cinch.runtime.selectNew" -> True
-  "cinch.runtime.selectAddRecv" -> True
-  "cinch.runtime.selectAddSend" -> True
-  "cinch.runtime.selectWait" -> True
-  "cinch.runtime.selectTryWait" -> True
-  "cinch.runtime.selectTakeRecv" -> True
-  "cinch.runtime.selectTakeSend" -> True
-  "cinch.runtime.selectTakeSendMust" -> True
-  "cinch.runtime.stmPublish" -> True
-  "cinch.runtime.stmState" -> True
-  _ ->
-    string-starts-with "i.effect$2fchannel$2e" name
-      || string-starts-with "effect/channel." name
-      || string-starts-with "i.effect$2fconcurrent$2fmvar$2e" name
-      || string-starts-with "effect/concurrent/mvar." name
-      || string-starts-with "i.effect$2fconcurrent$2frwlock$2e" name
-      || string-starts-with "effect/concurrent/rwlock." name
-      || string-starts-with "i.effect$2fconcurrent$2fatomic$2e" name
-      || string-starts-with "effect/concurrent/atomic." name
-      || string-starts-with "i.effect$2fstm$2e" name
-      || string-starts-with "effect/stm." name
-      || string-starts-with "i.effect$2fconcurrent$2e" name
-      || string-starts-with "effect/concurrent." name
+is-concurrency-runtime-sym name =
+  is-concurrency-exact-sym name
+    || string-starts-with "cinch.runtime.mvar" name
+    || string-starts-with "cinch.runtime.rwlock" name
+    || string-starts-with "cinch.runtime.atomic" name
+    || string-starts-with "cinch.runtime.channel" name
+    || string-starts-with "cinch.runtime.select" name
+    || string-starts-with "cinch.runtime.stm" name
+    || string-starts-with "cinch.runtime.par" name
+    || string-starts-with "cinch.runtime.spawn" name
+    || string-starts-with "cinch.runtime.joinAllOrCancel" name
+    || string-starts-with "cinch.runtime.runBlocking" name
+    || (string-starts-with "cinch.runtime.array" name && (if is-plain-array-runtime-sym name then False else True))
+    || string-starts-with "i.data$2farray$2fcompute$2e" name
+    || string-starts-with "data/array/compute." name
+    || string-starts-with "i.data$2farray$2fnd$2e" name
+    || string-starts-with "data/array/nd." name
+    || string-starts-with "i.data$2fad$2e" name
+    || string-starts-with "data/ad." name
+    || string-starts-with "i.data$2fconcurrent$2f" name
+    || string-starts-with "data/concurrent/" name
+    || string-starts-with "i.data$2fdet$2f" name
+    || string-starts-with "data/det/" name
+    || string-starts-with "i.effect$2fdet$2e" name
+    || string-starts-with "effect/det." name
+    || string-starts-with "i.effect$2fparallel$2e" name
+    || string-starts-with "effect/parallel." name
+    || string-starts-with "i.engine$2fruntime$2e" name
+    || string-starts-with "engine/runtime." name
+    || string-starts-with "i.effect$2fchannel$2e" name
+    || string-starts-with "effect/channel." name
+    || string-starts-with "i.effect$2fchannel$2f" name
+    || string-starts-with "effect/channel/" name
+    || string-starts-with "i.effect$2fconcurrent$2e" name
+    || string-starts-with "effect/concurrent." name
+    || string-starts-with "i.effect$2fconcurrent$2f" name
+    || string-starts-with "effect/concurrent/" name
+    || string-starts-with "i.effect$2fstm$2e" name
+    || string-starts-with "effect/stm." name
+    || string-starts-with "i.effect$2fstm$2f" name
+    || string-starts-with "effect/stm/" name
+    || string-starts-with "i.effect$2fsync$2e" name
+    || string-starts-with "effect/sync." name
+    || string-starts-with "i.effect$2fsync$2f" name
+    || string-starts-with "effect/sync/" name
 
 classify-sym-flags: String -> U16
 classify-sym-flags name =

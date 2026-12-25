@@ -187,7 +187,7 @@ declarations-counting-vp-arch arch debug reclaim concurrent has-vp =
       bytes-eq-ptr-align = if ptr32 then "align 4" else "align 8"
       bytes-eq-len-arg = if ptr32 then "  %n_arg = trunc i64 %la to i32\n  %mc = call i32 @memcmp(ptr %da, ptr %db, i32 %n_arg)\n" else "  %mc = call i32 @memcmp(ptr %da, ptr %db, i64 %la)\n"
   in cat [
-  "declare i64 @cinch_alloc(i64, i64) nounwind\ndeclare void @cinch_blackhole() noreturn\n",
+  "declare i64 @cinch_alloc(i64, i64) nounwind\ndeclare void @cinch_blackhole() noreturn\ndeclare void @llvm.trap() cold noreturn nounwind\n",
   canonical-runtime-declarations,
   if wasm then "" else "declare i64 @cinch_sched_blocking_enter()\ndeclare i64 @cinch_sched_blocking_exit()\n",
   if ptr32 then "declare ptr @memcpy(ptr, ptr, i32) nounwind\ndeclare i32 @memcmp(ptr nocapture, ptr nocapture, i32) nounwind willreturn memory(argmem: read)\n" else "declare ptr @memcpy(ptr, ptr, i64) nounwind\ndeclare i32 @memcmp(ptr nocapture, ptr nocapture, i64) nounwind willreturn memory(argmem: read)\n",
@@ -195,7 +195,7 @@ declarations-counting-vp-arch arch debug reclaim concurrent has-vp =
   "declare void @cinch_reclaim_enable() nounwind\ndeclare i64 @cinch_exit_check(i64)\n",
   "declare i64 @cinch_ev_trace_index(ptr, i32)\ndeclare i64 @cinch_ev_trace_tail(ptr, i32, i64)\ndeclare i64 @cinch_ev_cleanup_index(ptr, i32)\ndeclare i64 @cinch_ev_take_trace()\ndeclare i64 @cinch_ev_restore_trace(i64)\ndeclare i64 @cinch_ev_trace_prompt()\ndeclare i64 @cinch_ev_begin_attachment()\ndeclare i64 @cinch_ev_end_cleanup()\ndeclare i64 @cinch_ev_attach(i64)\ndeclare i64 @cinch_ev_enter_cause(i64)\ndeclare i64 @cinch_ev_leave_cause()\n",
   if wasm then "" else cat [
-    "declare i64 @cinch_cpu_features() nounwind readonly willreturn\n@CINCH_FAST_SOLE_HEAP_V2 = weak global ptr null\ndefine internal noundef range(i64 0, 9223372036854775807) i64 @cinch.typed.bytes.len(i64 %w) alwaysinline nounwind willreturn memory(read) {\n  %p = inttoptr i64 %w to ptr\n  %l = load i64, ptr %p, align 8, !range !8\n  ret i64 %l\n}\ndefine internal i64 @cinch.typed.bytes.data(i64 %w) alwaysinline nounwind willreturn memory(read) {\n  %p = inttoptr i64 %w to ptr\n  %dp = getelementptr inbounds i8, ptr %p, i64 8\n  %d = load i64, ptr %dp, align 8\n  ret i64 %d\n}\n",
+    "declare i64 @cinch_cpu_features() nounwind readonly willreturn\n@CINCH_FAST_SOLE_HEAP_V2 = weak global ptr null\n@CINCH_FAST_SOLE_DISABLED = weak global i8 0, align 1\ndefine internal noundef range(i64 0, 9223372036854775807) i64 @cinch.typed.bytes.len(i64 %w) alwaysinline nounwind willreturn memory(read) {\n  %p = inttoptr i64 %w to ptr\n  %l = load i64, ptr %p, align 8, !range !8\n  ret i64 %l\n}\ndefine internal i64 @cinch.typed.bytes.data(i64 %w) alwaysinline nounwind willreturn memory(read) {\n  %p = inttoptr i64 %w to ptr\n  %dp = getelementptr inbounds i8, ptr %p, i64 8\n  %d = load i64, ptr %dp, align 8\n  ret i64 %d\n}\n",
     typed-alloc-ctor-helper 8 8 16,
     typed-alloc-ctor-helper 16 16 24,
     typed-alloc-ctor-helper 24 24 32,
@@ -237,10 +237,31 @@ declarations-counting-vp-arch arch debug reclaim concurrent has-vp =
   "declare <8 x i16> @llvm.smin.v8i16(<8 x i16>, <8 x i16>)\ndeclare <8 x i16> @llvm.smax.v8i16(<8 x i16>, <8 x i16>)\ndeclare <4 x i32> @llvm.smin.v4i32(<4 x i32>, <4 x i32>)\ndeclare <4 x i32> @llvm.smax.v4i32(<4 x i32>, <4 x i32>)\ndeclare <4 x i32> @llvm.fshl.v4i32(<4 x i32>, <4 x i32>, <4 x i32>)\ndeclare <4 x i32> @llvm.fshr.v4i32(<4 x i32>, <4 x i32>, <4 x i32>)\ndeclare <2 x i64> @llvm.fshl.v2i64(<2 x i64>, <2 x i64>, <2 x i64>)\ndeclare <2 x i64> @llvm.fshr.v2i64(<2 x i64>, <2 x i64>, <2 x i64>)\n",
   "!0 = !{}\n!1 = !{!\"cinch.tbaa\"}\n!2 = !{!\"cinch.hdr\", !1, i64 0}\n!3 = !{!2, !2, i64 0}\n!4 = !{!\"cinch.bytes\", !1, i64 0}\n!5 = !{!4, !4, i64 0}\n!6 = !{!\"branch_weights\", i32 9999, i32 1}\n!7 = !{!\"branch_weights\", i32 1, i32 9999}\n!8 = !{i64 0, i64 9223372036854775807}\n!9 = !{!\"cinch.rc\", !1, i64 0}\n!10 = !{!9, !9, i64 0}\n!11 = !{!\"cinch.field\", !1, i64 0}\n!12 = !{!11, !11, i64 0}\n"]
 
+dup-one-mt-tail: Bool -> Bool -> String -> String
+dup-one-mt-tail wasm32 concurrent word-reg =
+  if concurrent && bool/not wasm32 then cat [
+    "other:\n  %nz = icmp ne i64 %top, 0\n  %shared = and i1 %nz, %nf\n  br i1 %shared, label %mt, label %done\n",
+    "mt:\n  %mt_old = atomicrmw sub ptr %hp, i64 1 monotonic, align 8\n  %mt_top = shl i64 %mt_old, 29\n  %mt_ovf = icmp sle i64 %mt_top, -4611686018427387904\n  br i1 %mt_ovf, label %mt_trap, label %done, !prof !7\n",
+    "mt_trap:\n  call void @llvm.trap()\n  unreachable\n",
+    "done:\n  ret void\n}\n"]
+  else if concurrent then cat [
+    "other:\n  %nz = icmp ne i64 %top, 0\n  %shared = and i1 %nz, %nf\n  br i1 %shared, label %mt, label %done\n",
+    "mt:\n  call void @cinch_dup_mt(i64 ", word-reg, ")\n  br label %done\ndone:\n  ret void\n}\n"]
+  else
+    "other:\n  br label %done\ndone:\n  ret void\n}\n"
+
+dup-n-inc-block: String
+dup-n-inc-block =
+  "inc:\n  %rc_part = and i64 %h, 34359738367\n  %rc_sum = add i64 %rc_part, %k\n  %rc_sat = icmp uge i64 %rc_sum, 17179869182\n  %rc_clamped = select i1 %rc_sat, i64 17179869182, i64 %rc_sum\n  %hi_part = and i64 %h, -34359738368\n  %h1 = or i64 %hi_part, %rc_clamped\n  store i64 %h1, ptr %hp, align 8, !tbaa !10\n  br label %done\n"
+
 dup-n-mt-tail: Bool -> Bool -> String -> String
 dup-n-mt-tail wasm32 concurrent word-reg =
-  if concurrent && bool/not wasm32 then
-    "other:\n  %nz = icmp ne i64 %top, 0\n  %shared = and i1 %nz, %nf\n  br i1 %shared, label %mt, label %done\nmt:\n  %_mt = atomicrmw sub ptr %hp, i64 %k monotonic, align 8\n  br label %done\ndone:\n  ret void\n}\n"
+  if concurrent && bool/not wasm32 then cat [
+    "other:\n  %nz = icmp ne i64 %top, 0\n  %shared = and i1 %nz, %nf\n  br i1 %shared, label %mt, label %done\n",
+    "mt:\n  %k_ovf = icmp uge i64 %k, 8589934592\n  br i1 %k_ovf, label %mt_trap, label %mt_sub, !prof !7\n",
+    "mt_sub:\n  %mt_old = atomicrmw sub ptr %hp, i64 %k monotonic, align 8\n  %mt_top = shl i64 %mt_old, 29\n  %mt_ovf = icmp sle i64 %mt_top, -4611686018427387904\n  br i1 %mt_ovf, label %mt_trap, label %done, !prof !7\n",
+    "mt_trap:\n  call void @llvm.trap()\n  unreachable\n",
+    "done:\n  ret void\n}\n"]
   else if concurrent then cat [
     "other:\n  %nz = icmp ne i64 %top, 0\n  %shared = and i1 %nz, %nf\n  br i1 %shared, label %mt_check, label %done\n",
     "mt_check:\n  %has_k = icmp ugt i64 %k, 0\n  br i1 %has_k, label %mt_loop, label %done\n",
@@ -266,19 +287,14 @@ count-helpers-mt-vp wasm32 concurrent has-vp =
     "  %p = inttoptr i64 %u to ptr\n  %hp = getelementptr inbounds i8, ptr %p, i64 -8\n", hdr-load,
     "  %top = shl i64 %h, 29\n  %nf = icmp slt i64 %top, 9223372035781033984\n  %pos = icmp sgt i64 %top, 0\n  %plain = and i1 %pos, %nf\n",
     "  br i1 %plain, label %inc, label %other\ninc:\n  %h1 = add i64 %h, 1\n  store i64 %h1, ptr %hp, align 8, !tbaa !10\n  br label %done\n",
-    if concurrent && bool/not wasm32 then
-      "other:\n  %nz = icmp ne i64 %top, 0\n  %shared = and i1 %nz, %nf\n  br i1 %shared, label %mt, label %done\nmt:\n  %_mt = atomicrmw sub ptr %hp, i64 1 monotonic, align 8\n  br label %done\ndone:\n  ret void\n}\n"
-    else if concurrent then
-      "other:\n  %nz = icmp ne i64 %top, 0\n  %shared = and i1 %nz, %nf\n  br i1 %shared, label %mt, label %done\nmt:\n  call void @cinch_dup_mt(i64 %u)\n  br label %done\ndone:\n  ret void\n}\n"
-    else
-      "other:\n  br label %done\ndone:\n  ret void\n}\n",
+    dup-one-mt-tail wasm32 concurrent "%u",
     "define internal void @cinch.typed.rc.dup.n(i64 %w, i64 %k) alwaysinline nounwind", function-open wasm32, "\nentry:\n",
     "  %imm = trunc i64 %w to i1\n  br i1 %imm, label %done, label %boxed, !prof !6\nboxed:\n  call void @cinch.typed.rc.dup.boxed.n(i64 %w, i64 %k)\n  br label %done\ndone:\n  ret void\n}\n",
     "define internal void @cinch.typed.rc.dup.boxed.n(i64 %w, i64 %k) noinline nounwind", function-open wasm32, "\nentry:\n",
     "  %u = and i64 %w, -7\n  %null = icmp eq i64 %u, 0\n  br i1 %null, label %done, label %block\nblock:\n",
     "  %p = inttoptr i64 %u to ptr\n  %hp = getelementptr inbounds i8, ptr %p, i64 -8\n", hdr-load,
     "  %top = shl i64 %h, 29\n  %nf = icmp slt i64 %top, 9223372035781033984\n  %pos = icmp sgt i64 %top, 0\n  %plain = and i1 %pos, %nf\n",
-    "  br i1 %plain, label %inc, label %other\ninc:\n  %h1 = add i64 %h, %k\n  store i64 %h1, ptr %hp, align 8, !tbaa !10\n  br label %done\n",
+    "  br i1 %plain, label %inc, label %other\n", dup-n-inc-block,
     dup-n-mt-tail wasm32 concurrent "%u",
     "define internal void @cinch.typed.rc.drop(i64 %w) alwaysinline nounwind", function-open wasm32, "\nentry:\n",
     "  %imm = trunc i64 %w to i1\n  br i1 %imm, label %done, label %boxed, !prof !6\nboxed:\n  call void @cinch.typed.rc.drop.boxed(i64 %w)\n  br label %done\ndone:\n  ret void\n}\n",
@@ -303,7 +319,7 @@ count-helpers-mt-vp wasm32 concurrent has-vp =
     "  %u = and i64 %w, -7\n  %lo = and i64 %w, 1\n  %null = icmp eq i64 %u, 0\n  %imm = icmp ne i64 %lo, 0\n  %skip = or i1 %null, %imm\n  br i1 %skip, label %done, label %block\nblock:\n",
     "  %p = inttoptr i64 %u to ptr\n  %hp = getelementptr inbounds i8, ptr %p, i64 -8\n  %h = load i64, ptr %hp, align 8, !tbaa !10\n",
     "  %top = shl i64 %h, 29\n  %nf = icmp slt i64 %top, 9223372035781033984\n  %pos = icmp sgt i64 %top, 0\n  %plain = and i1 %pos, %nf\n",
-    "  br i1 %plain, label %inc, label %done\ninc:\n  %h1 = add i64 %h, %k\n  store i64 %h1, ptr %hp, align 8, !tbaa !10\n  br label %done\ndone:\n  ret void\n}\n",
+    "  br i1 %plain, label %inc, label %done\n", dup-n-inc-block, "done:\n  ret void\n}\n",
     "define internal void @cinch.typed.rc.drop.local(i64 %w) alwaysinline nounwind", function-open wasm32, "\nentry:\n",
     "  %u = and i64 %w, -7\n  %lo = and i64 %w, 1\n  %null = icmp eq i64 %u, 0\n  %imm = icmp ne i64 %lo, 0\n  %skip = or i1 %null, %imm\n  br i1 %skip, label %done, label %block\nblock:\n",
     "  %p = inttoptr i64 %u to ptr\n  %hp = getelementptr inbounds i8, ptr %p, i64 -8\n  %h = load i64, ptr %hp, align 8, !tbaa !10\n",
@@ -337,17 +353,12 @@ count-helpers-mt-vp wasm32 concurrent has-vp =
     "  %p = inttoptr i64 %w to ptr\n  %hp = getelementptr inbounds i8, ptr %p, i64 -8\n", hdr-load,
     "  %top = shl i64 %h, 29\n  %nf = icmp slt i64 %top, 9223372035781033984\n  %pos = icmp sgt i64 %top, 0\n  %plain = and i1 %pos, %nf\n",
     "  br i1 %plain, label %inc, label %other\ninc:\n  %h1 = add i64 %h, 1\n  store i64 %h1, ptr %hp, align 8, !tbaa !10\n  br label %done\n",
-    if concurrent && bool/not wasm32 then
-      "other:\n  %nz = icmp ne i64 %top, 0\n  %shared = and i1 %nz, %nf\n  br i1 %shared, label %mt, label %done\nmt:\n  %_mt = atomicrmw sub ptr %hp, i64 1 monotonic, align 8\n  br label %done\ndone:\n  ret void\n}\n"
-    else if concurrent then
-      "other:\n  %nz = icmp ne i64 %top, 0\n  %shared = and i1 %nz, %nf\n  br i1 %shared, label %mt, label %done\nmt:\n  call void @cinch_dup_mt(i64 %w)\n  br label %done\ndone:\n  ret void\n}\n"
-    else
-      "other:\n  br label %done\ndone:\n  ret void\n}\n",
+    dup-one-mt-tail wasm32 concurrent "%w",
     "define internal void @cinch.typed.rc.dup.obj.n(i64 %w, i64 %k) noinline nounwind", function-open wasm32, "\nentry:\n",
     "  %null = icmp eq i64 %w, 0\n  br i1 %null, label %done, label %block\nblock:\n",
     "  %p = inttoptr i64 %w to ptr\n  %hp = getelementptr inbounds i8, ptr %p, i64 -8\n", hdr-load,
     "  %top = shl i64 %h, 29\n  %nf = icmp slt i64 %top, 9223372035781033984\n  %pos = icmp sgt i64 %top, 0\n  %plain = and i1 %pos, %nf\n",
-    "  br i1 %plain, label %inc, label %other\ninc:\n  %h1 = add i64 %h, %k\n  store i64 %h1, ptr %hp, align 8, !tbaa !10\n  br label %done\n",
+    "  br i1 %plain, label %inc, label %other\n", dup-n-inc-block,
     dup-n-mt-tail wasm32 concurrent "%w",
     "define internal void @cinch.typed.rc.drop.obj(i64 %w) noinline nounwind", function-open wasm32, "\nentry:\n",
     "  %null = icmp eq i64 %w, 0\n  br i1 %null, label %done, label %block\nblock:\n",
@@ -370,7 +381,7 @@ count-helpers-mt-vp wasm32 concurrent has-vp =
     "  %null = icmp eq i64 %w, 0\n  br i1 %null, label %done, label %block\nblock:\n",
     "  %p = inttoptr i64 %w to ptr\n  %hp = getelementptr inbounds i8, ptr %p, i64 -8\n  %h = load i64, ptr %hp, align 8, !tbaa !10\n",
     "  %top = shl i64 %h, 29\n  %nf = icmp slt i64 %top, 9223372035781033984\n  %pos = icmp sgt i64 %top, 0\n  %plain = and i1 %pos, %nf\n",
-    "  br i1 %plain, label %inc, label %done\ninc:\n  %h1 = add i64 %h, %k\n  store i64 %h1, ptr %hp, align 8, !tbaa !10\n  br label %done\ndone:\n  ret void\n}\n",
+    "  br i1 %plain, label %inc, label %done\n", dup-n-inc-block, "done:\n  ret void\n}\n",
     "define internal void @cinch.typed.rc.drop.local.obj(i64 %w) alwaysinline nounwind", function-open wasm32, "\nentry:\n",
     "  %null = icmp eq i64 %w, 0\n  br i1 %null, label %done, label %block\nblock:\n",
     "  %p = inttoptr i64 %w to ptr\n  %hp = getelementptr inbounds i8, ptr %p, i64 -8\n  %h = load i64, ptr %hp, align 8, !tbaa !10\n",

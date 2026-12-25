@@ -10,7 +10,7 @@ use crate::bootstrap::runtime_abi_manifest as source_manifest;
 pub const RUNTIME_BUILD_RECEIPT_SCHEMA: &str = "cinch-runtime-build@1";
 // The semantic ABI remains the shared fourteen-source pin. This private guard
 // additionally fixes Cargo/module wiring and every compiled runtime input.
-const AUDITED_BUILD_INPUTS: &str = "c16b8adcb9fdd20691ea004b0828598b01eae5507fd1ee120b2777d1f4fcf09a";
+const AUDITED_BUILD_INPUTS: &str = "88dd1344e5cbdd7246b2b0a5d5de96e36165d5861c55e0f3d0aabe4a98bacba6";
 const RECIPE: &str = "cinch-native-runtime-controlled-release@1";
 
 #[derive(Clone, Debug)]

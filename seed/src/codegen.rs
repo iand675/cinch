@@ -1214,6 +1214,7 @@ fn emit_module_cow(
         // (primitive operations and inline target IR specification
         // section 3; design/llvm-contract-attributes.md).
         "declare void @llvm.sideeffect()",
+        "declare void @llvm.trap() cold noreturn nounwind",
     ] {
         out.push_str(f);
         out.push('\n');
@@ -1988,24 +1989,11 @@ fn emit_module_cow(
     // They are `internal`, so the assembler deleted them anyway: this is
     // IR size and the assembler's parse, not code size.
     let rc_helpers_ir = if reg.reclaim && !reg.rc_debug {
-        // Static thread-locality specialization (parity with `cinch/ownership/program-uses-concurrency`):
-        // a closed executable with no concurrency primitives or C exports never marks any block
-        // atomic, so header loads stay plain non-atomic loads and MT branches are omitted.
-        let concurrent = object
-            || reg.foreigns.values().any(|plan| plan.export)
-            || reg.prims.iter().any(|op| {
-                matches!(
-                    op,
-                    PrimOp::Conc(_)
-                        | PrimOp::Par { .. }
-                        | PrimOp::MVar { .. }
-                        | PrimOp::RwLock { .. }
-                        | PrimOp::Channel { .. }
-                        | PrimOp::Select(_)
-                        | PrimOp::Stm { .. }
-                        | PrimOp::Atomic { .. }
-                )
-            });
+        // Static thread-locality specialization (parity with `cinch/anf/summary` + `post-pass`):
+        // a closed executable with no concurrency primitives, parallel compute arrays,
+        // or C exports never marks any block atomic, so header loads stay plain non-atomic
+        // loads and MT branches are omitted.
+        let concurrent = object || reg.uses_concurrency;
         Some(rc_helpers(frame, concurrent, reg.has_view_proxies, helper_haystack))
     } else {
         None
@@ -2505,6 +2493,10 @@ struct Registry {
     coop_tasks: bool,
     /// External units imported from `.cpk` package objects without local definitions.
     external_units: HashSet<String>,
+    /// True when the program can reach `cinch_mark_mt`, multi-threaded runtime
+    /// sharing (tasks, `par`, `data/array/compute`, `MVar`, `Channel`, `RwLock`,
+    /// `STM`, `Atomic`, pinned engine threads), or `foreign export` entry points.
+    uses_concurrency: bool,
     /// True when emitting a linkable object file whose callers live outside
     /// this compilation unit.
     object: bool,
@@ -3098,6 +3090,16 @@ impl Registry {
                 reg.ctors.insert(f.id.to_string(), spec);
             }
         }
+        reg.uses_concurrency = p
+            .foreigns
+            .values()
+            .any(|plan| plan.export || is_concurrent_foreign_symbol(&plan.symbol))
+            || reg.prims.iter().any(is_concurrent_prim)
+            || p.fns.iter().any(|f| {
+                f.prim.as_ref().is_some_and(is_concurrent_prim)
+                    || is_concurrent_unit_name(f.id.as_str())
+                    || body_reaches_concurrent_external(&f.body, &p.imported_units)
+            });
         let used: Vec<(String, usize)> = reg
             .prims
             .iter()
@@ -10132,7 +10134,10 @@ fn typed_alloc_ctor_helpers_ir(reg: &Registry) -> String {
     use std::fmt::Write;
     let prof_likely = reg.prof_likely();
     let tbaa_hdr = reg.tbaa_hdr();
-    let mut out = String::from("@CINCH_FAST_SOLE_HEAP_V2 = weak global ptr null\n");
+    let mut out = String::from(
+        "@CINCH_FAST_SOLE_HEAP_V2 = weak global ptr null\n\
+         @CINCH_FAST_SOLE_DISABLED = weak global i8 0, align 1\n",
+    );
     for &(bytes, pg_off, total) in &[(8usize, 8usize, 16usize), (16, 16, 24), (24, 24, 32)] {
         let _ = write!(
             out,
@@ -10607,6 +10612,146 @@ const RC_FRAME_TOP: i64 = block::RC_FRAME << RC_TOP_SHIFT;
 /// (`top < this`) separates every real count from both markers.
 const RC_FRAME_RELEASED_TOP: i64 = block::RC_FRAME_RELEASED << RC_TOP_SHIFT;
 
+/// `RC_ATOMIC_OVERFLOW` (`-2^33`) shifted to the top of the word for the
+/// inline atomic `dup` guard (`#353`), trapping with `2^33` headroom before
+/// `RC_MIN` (`-2^34`) could wrap into `RC_FRAME` (`+2^34 - 1`).
+const RC_ATOMIC_OVERFLOW_TOP: i64 = block::RC_ATOMIC_OVERFLOW << RC_TOP_SHIFT;
+
+fn is_concurrent_prim(op: &PrimOp) -> bool {
+    matches!(
+        op,
+        PrimOp::Conc(_)
+            | PrimOp::Par { .. }
+            | PrimOp::ArrayCompute { .. }
+            | PrimOp::MVar { .. }
+            | PrimOp::RwLock { .. }
+            | PrimOp::Channel { .. }
+            | PrimOp::Select(_)
+            | PrimOp::Stm { .. }
+            | PrimOp::Atomic(_)
+    )
+}
+
+fn is_concurrent_foreign_symbol(sym: &str) -> bool {
+    sym == "cinch_engine_spawn_pinned"
+        || sym == "pthread_create"
+        || sym.starts_with("cinch_mvar_")
+        || sym.starts_with("cinch_channel_")
+        || sym.starts_with("cinch_select_")
+        || sym.starts_with("cinch_rwlock_")
+        || sym.starts_with("cinch_stm_")
+        || sym.starts_with("cinch_atomic_")
+        || sym.starts_with("cinch_task_")
+        || sym.starts_with("cinch_par_")
+        || sym.starts_with("cinch_coop_")
+        || sym.starts_with("cinch_run_blocking")
+        || sym.starts_with("cinch_array_tabulate")
+        || sym.starts_with("cinch_array_map")
+        || sym.starts_with("cinch_array_zip")
+        || sym.starts_with("cinch_array_filter")
+}
+
+fn is_concurrent_unit_name(name: &str) -> bool {
+    name == "engine/types.engine-spawn-pinned"
+        || name == "engine/types.raw-engine-spawn-pinned"
+        || name == "i.engine$2ftypes$2eengine$2dspawn$2dpinned"
+        || name == "i.engine$2ftypes$2eraw$2dengine$2dspawn$2dpinned"
+        || [
+            "data/array/compute.",
+            "i.data$2farray$2fcompute$2e",
+            "data/array/nd.",
+            "i.data$2farray$2fnd$2e",
+            "data/ad.",
+            "i.data$2fad$2e",
+            "data/device.",
+            "i.data$2fdevice$2e",
+            "data/concurrent/",
+            "i.data$2fconcurrent$2f",
+            "data/det/",
+            "i.data$2fdet$2f",
+            "effect/concurrent.",
+            "i.effect$2fconcurrent$2e",
+            "effect/concurrent/",
+            "i.effect$2fconcurrent$2f",
+            "effect/channel.",
+            "i.effect$2fchannel$2e",
+            "effect/channel/",
+            "i.effect$2fchannel$2f",
+            "effect/stm.",
+            "i.effect$2fstm$2e",
+            "effect/stm/",
+            "i.effect$2fstm$2f",
+            "effect/sync.",
+            "i.effect$2fsync$2e",
+            "effect/sync/",
+            "i.effect$2fsync$2f",
+            "effect/det.",
+            "i.effect$2fdet$2e",
+            "effect/parallel.",
+            "i.effect$2fparallel$2e",
+            "effect/uuid.",
+            "i.effect$2fuuid$2e",
+            "effect/sql.",
+            "i.effect$2fsql$2e",
+            "effect/sql/",
+            "i.effect$2fsql$2f",
+            "engine/runtime.",
+            "i.engine$2fruntime$2e",
+            "engine/ring/spsc.",
+            "i.engine$2fring$2fspsc$2e",
+            "net/http/uring.",
+            "i.net$2fhttp$2furing$2e",
+            "text/xml/stream.",
+            "i.text$2fxml$2fstream$2e",
+        ]
+        .iter()
+        .any(|p| name.starts_with(p))
+}
+
+fn is_known_single_thread_stdlib_unit(name: &str) -> bool {
+    !is_concurrent_unit_name(name)
+        && [
+            "prelude.",
+            "algebra/",
+            "category/",
+            "consensus/",
+            "crypto/",
+            "data/",
+            "effect/",
+            "engine/",
+            "foreign/",
+            "function/",
+            "image/",
+            "meta/",
+            "net/",
+            "prim/",
+            "relation/",
+            "store/",
+            "stream/",
+            "text/",
+        ]
+        .iter()
+        .any(|p| name.starts_with(p))
+}
+
+fn body_reaches_concurrent_external(
+    e: &Core,
+    imported_units: &BTreeMap<String, crate::core::ImportedUnitAbi>,
+) -> bool {
+    let check_sym = |sym: &str| {
+        is_concurrent_unit_name(sym)
+            || (imported_units.contains_key(sym) && !is_known_single_thread_stdlib_unit(sym))
+    };
+    match e {
+        Core::Global(g, _) if check_sym(g.as_str()) => return true,
+        Core::ClosureIs { fn_id, .. } if check_sym(fn_id.as_str()) => return true,
+        _ => {}
+    }
+    crate::core::child_slots_imm(e)
+        .into_iter()
+        .any(|c| body_reaches_concurrent_external(c, imported_units))
+}
+
 /// The header bits above the count field, kept when the released marker
 /// replaces it.
 const HEADER_RC_MASK: u64 = !((1u64 << block::RC_BITS) - 1);
@@ -10942,9 +11087,17 @@ fn rc_inline(b: &mut Builder, drop: bool, w: &str, class: Class, frame: bool, co
             b.line(&format!("store i64 {mt_fresh}, ptr {hp}"));
             b.line(&format!("br label %{lslow}"));
         } else {
+            let ltrap = b.label();
             let mt_old = b.reg();
+            let mt_top = b.reg();
+            let mt_ovf = b.reg();
             b.line(&format!("{mt_old} = atomicrmw sub ptr {hp}, i64 {one} monotonic, align 8"));
-            b.line(&format!("br label %{ldone}"));
+            b.line(&format!("{mt_top} = shl i64 {mt_old}, {RC_TOP_SHIFT}"));
+            b.line(&format!("{mt_ovf} = icmp sle i64 {mt_top}, {RC_ATOMIC_OVERFLOW_TOP}"));
+            b.line(&format!("br i1 {mt_ovf}, label %{ltrap}, label %{ldone}"));
+            b.start(&ltrap);
+            b.line("call void @llvm.trap()");
+            b.line("unreachable");
         }
     }
     b.start(&ldone);
@@ -14064,6 +14217,22 @@ fn export_entry(out: &mut String, plan: &ForeignPlan, reg: &Registry, cx: &Lower
     let crossing = foreign_crossing(plan, reg)?;
     let mut b = Builder::new();
     b.pointer_bytes = reg.pointer_bytes;
+    if reg.native_typed_alloc {
+        let fs_off = b.label();
+        let fs_done = b.label();
+        let fs_dis = b.reg();
+        let fs_need = b.reg();
+        b.line(&format!(
+            "{fs_dis} = load atomic i8, ptr @CINCH_FAST_SOLE_DISABLED monotonic, align 1"
+        ));
+        b.line(&format!("{fs_need} = icmp eq i8 {fs_dis}, 0"));
+        b.line(&format!("br i1 {fs_need}, label %{fs_off}, label %{fs_done}"));
+        b.start(&fs_off);
+        b.line("store atomic i8 1, ptr @CINCH_FAST_SOLE_DISABLED release, align 1");
+        b.line("store atomic ptr null, ptr @CINCH_FAST_SOLE_HEAP_V2 release, align 8");
+        b.line(&format!("br label %{fs_done}"));
+        b.start(&fs_done);
+    }
     let fault = b.label();
     let mut any_check = false;
     let mut params: Vec<String> = Vec::new();

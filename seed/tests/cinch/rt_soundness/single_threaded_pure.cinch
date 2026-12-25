@@ -1,0 +1,20 @@
+-- expect: run 0
+
+import data/list as list
+
+build-list: I64 -> list/List I64 -> list/List I64
+build-list n acc =
+  if n <= 0 then acc
+  else build-list (wrapping-sub-i64 n 1) (list/Cons n acc)
+
+sum-list: list/List I64 -> I64 -> I64
+sum-list xs acc = case xs of
+  list/Nil -> acc
+  list/Cons h t -> sum-list t (wrapping-add-i64 acc h)
+
+main: Int
+main =
+  let xs = build-list 100 list/Nil
+      s1 = sum-list xs 0
+      s2 = sum-list xs 0
+  in if s1 == 5050 && s2 == 5050 then 0 else 1

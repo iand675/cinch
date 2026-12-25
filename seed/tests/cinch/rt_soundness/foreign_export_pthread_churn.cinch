@@ -1,0 +1,52 @@
+-- expect: check
+-- Issue #379: Calling an allocating `foreign export ccall` concurrently from C
+-- `pthread`s while the main thread also allocates must disable the single-thread
+-- `CINCH_FAST_SOLE_HEAP_V2` inline bump fast path before touching any heap state.
+
+import data/list as list
+
+foreign import ccall "rt_soundness_start_pthreads" start-pthreads: I64 -> [IO] I64
+foreign import ccall "rt_soundness_join_pthreads" join-pthreads: [IO] I64
+
+build-list: I64 -> list/List I64 -> list/List I64
+build-list n acc =
+  if n <= 0 then acc
+  else build-list (wrapping-sub-i64 n 1) (list/Cons n acc)
+
+sum-list: list/List I64 -> I64 -> I64
+sum-list xs acc = case xs of
+  list/Nil -> acc
+  list/Cons h t -> sum-list t (wrapping-add-i64 acc h)
+
+churn-loop: I64 -> I64 -> I64
+churn-loop rounds acc =
+  if rounds <= 0 then acc
+  else
+    let xs = build-list 128 list/Nil
+        s = sum-list xs 0
+    in churn-loop (wrapping-sub-i64 rounds 1) (wrapping-add-i64 acc s)
+
+churn: I64 -> I64
+churn rounds = churn-loop rounds 0
+
+foreign export ccall "rt_soundness_churn" churn: I64 -> I64
+
+main: [IO] Int
+main = do
+  let rounds = 800
+      probe = build-list 8 list/Nil
+      probe-ok = sum-list probe 0 == 36 && sum-list probe 0 == 36
+      -- Warm up on the main thread first so `claim_sole` has run before C spawns threads.
+      warm = churn 4
+  if warm /= 33024 || (if probe-ok then False else True)
+    then pure 1
+    else do
+      started <- start-pthreads rounds
+      if started /= 0
+        then pure 2
+        else do
+          let main-sum = churn rounds
+          worker-ok <- join-pthreads
+          pure (if main-sum /= 6604800 then 3
+            else if worker-ok /= 0 then 4
+            else 0)

@@ -1,0 +1,24 @@
+-- expect: run 0
+-- Issue #378: Sharing a heap-allocated ADT value through an `MVar` without
+-- invoking `spawn` in `Main` marks the block with a negative atomic RC header
+-- (`cinch_mark_mt`) and must emit atomic RC dup/drop in the client module.
+
+import data/list as list
+import effect/concurrent/mvar as mvar
+
+sum-lists: list/List (list/List Nat) -> Nat -> Nat
+sum-lists xss acc = case xss of
+  list/Nil -> acc
+  list/Cons xs rest -> sum-lists rest (acc + list/sum 0 xs)
+
+main: [MVar] Int
+main = do
+  let xs = ([10, 20, 30, 40]: list/List Nat)
+      replacement = ([1, 2, 3]: list/List Nat)
+  cell <- mvar/new xs
+  r1 <- mvar/read cell
+  r2 <- mvar/swap cell replacement
+  r3 <- mvar/take cell
+  let copies = [xs, r1, r2, xs, r3]
+      total = sum-lists copies 0
+  pure (if total == 406 && list/sum 0 xs == 100 then 0 else 1)

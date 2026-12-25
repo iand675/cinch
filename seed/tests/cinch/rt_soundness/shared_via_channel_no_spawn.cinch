@@ -1,0 +1,27 @@
+-- expect: run 0
+-- Issue #378: Publishing a heap-allocated ADT value through a `Channel` without
+-- invoking `spawn` in `Main` marks the block with a negative atomic RC header
+-- (`cinch_mark_mt`) and must emit atomic RC dup/drop in the client module.
+
+import data/list as list
+import effect/channel as channel
+
+sum-lists: list/List (list/List Nat) -> Nat -> Nat
+sum-lists xss acc = case xss of
+  list/Nil -> acc
+  list/Cons xs rest -> sum-lists rest (acc + list/sum 0 xs)
+
+main: [Channel] Int
+main = do
+  let xs = ([7, 11, 13, 17]: list/List Nat)
+  ch <- channel/new (4: U64)
+  s1 <- channel/send ch xs
+  s2 <- channel/send ch xs
+  v1 <- channel/try-recv ch
+  v2 <- channel/try-recv ch
+  pure (case (s1, s2, v1, v2) of
+    (Ok (), Ok (), Ok a, Ok b) ->
+      let copies = [xs, a, b, xs]
+          total = sum-lists copies 0
+      in if total == 192 && list/sum 0 xs == 48 then 0 else 1
+    _ -> 2)

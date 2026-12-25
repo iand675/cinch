@@ -344,13 +344,28 @@ fn required_path(name: &str) -> Result<PathBuf, String> {
 fn link_source_objects(
     frontend: &external_frontend::Frontend, dir: &Path, entry: &str, objects: &[&str], program: &Path,
 ) -> Result<(), String> {
+    link_source_objects_with_runtime(frontend, dir, entry, objects, None, program)
+}
+
+fn link_source_objects_with_runtime(
+    frontend: &external_frontend::Frontend,
+    dir: &Path,
+    entry: &str,
+    objects: &[&str],
+    runtime_override: Option<&Path>,
+    program: &Path,
+) -> Result<(), String> {
     let ir = dir.join("program.ll");
     let mut request = external_frontend::Request::default();
     request.discard_interfaces = true;
     external_frontend::drive_profile(frontend, Mode::EmitIr, dir, entry, Some(ir.clone()), &request)?;
+    let runtime = match runtime_override {
+        Some(path) => path.to_path_buf(),
+        None => required_path("CINCH_TEST_RUNTIME_ARCHIVE")?,
+    };
     let mut linker = Command::new(std::env::var_os("CINCH_CLANG").unwrap_or_else(|| "clang".into()));
     linker.arg(&ir).arg(required_path("CINCH_TEST_LIBRARY_OBJECT")?).args(objects)
-        .arg(required_path("CINCH_TEST_RUNTIME_ARCHIVE")?).arg("-o").arg(program);
+        .arg(runtime).arg("-o").arg(program);
     if cfg!(target_os = "linux") {
         linker.args(["-ldl", "-lpthread", "-lm"]);
     }
@@ -359,6 +374,20 @@ fn link_source_objects(
         return Err(format!("clang failed for {}: {}", dir.display(), String::from_utf8_lossy(&linked.stderr)));
     }
     Ok(())
+}
+
+pub fn build_source_objects_with_runtime(
+    source: &str,
+    objects: &[&str],
+    runtime_override: Option<&Path>,
+    program: &Path,
+) -> Result<(), String> {
+    source_project("Main.cinch", source, |dir, entry| {
+        match external_frontend::configured()? {
+            Some(frontend) => link_source_objects_with_runtime(&frontend, dir, entry, objects, runtime_override, program),
+            None => driver::build_source_objects(source, objects, program).map_err(|error| error.to_string()),
+        }
+    })
 }
 
 /// A runtime fault exits immediately, before the normal shutdown leak report.

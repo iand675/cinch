@@ -63,7 +63,10 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::{Cell, UnsafeCell};
 use std::ptr::null_mut;
-use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering::{Acquire, Relaxed, Release}};
+use std::sync::atomic::{
+    AtomicBool, AtomicPtr, AtomicU8, AtomicUsize,
+    Ordering::{AcqRel, Acquire, Relaxed, Release},
+};
 
 /// The largest request served here; larger ones are the system's.
 /// Sized at 512 bytes so 32-way persistent vector nodes (`KIND_ARRAY` of 32
@@ -571,7 +574,7 @@ impl Drop for Teardown {
         if HOT.sole_thread.load(Relaxed) == crate::sys::thread_word() {
             // A later thread may be given this thread's word.
             HOT.sole_thread.store(SOLE_RETIRED, Release);
-            CINCH_FAST_SOLE_HEAP_V2.store(null_mut(), Release);
+            disable_fast_sole();
         }
         if h as usize > GONE {
             unsafe {
@@ -615,10 +618,17 @@ const SOLE_UNCLAIMED: usize = 0;
 const SOLE_CLAIMING: usize = 2;
 const SOLE_RETIRED: usize = 4;
 
-/// Sticky flag set once a second thread is about to spawn (or starts), so
-/// `CINCH_FAST_SOLE_HEAP_V2` can never be re-enabled in a multi-threaded
-/// process while `HOT.sole_thread` remains valid for the main thread.
-static FAST_SOLE_DISABLED: AtomicBool = AtomicBool::new(false);
+/// Count of OS threads that have initialized a thread-local [`Heap`].
+/// Any count above 1 proves multiple OS threads have entered the allocator,
+/// even if a foreign C thread allocated before [`claim_sole`] ran.
+static STARTED_THREADS: AtomicUsize = AtomicUsize::new(0);
+
+/// Sticky flag (`0` = allowed, `1` = permanently disabled) set once a second
+/// thread is about to spawn, starts, or enters a `foreign export` bridge, so
+/// [`CINCH_FAST_SOLE_HEAP_V2`] can never be enabled or re-enabled in a
+/// multi-threaded or foreign-callback process.
+#[unsafe(no_mangle)]
+pub static CINCH_FAST_SOLE_DISABLED: AtomicU8 = AtomicU8::new(0);
 
 /// Exported sole-thread heap pointer for generated code's inline allocator
 /// fast path (`@cinch.typed.alloc.ctor.{8,16,24}`, v2 with `Tally.credit`
@@ -632,17 +642,25 @@ static FAST_SOLE_DISABLED: AtomicBool = AtomicBool::new(false);
 pub static CINCH_FAST_SOLE_HEAP_V2: AtomicPtr<Heap> = AtomicPtr::new(null_mut());
 
 /// Permanently disable [`CINCH_FAST_SOLE_HEAP_V2`] before spawning any
-/// second thread that may run generated code.
+/// second thread or entering generated code from a foreign OS thread.
 pub(crate) fn disable_fast_sole() {
-    FAST_SOLE_DISABLED.store(true, Release);
+    CINCH_FAST_SOLE_DISABLED.store(1, Release);
     CINCH_FAST_SOLE_HEAP_V2.store(null_mut(), Release);
+}
+
+/// Foreign / C-ABI entry point to permanently disable the single-thread
+/// inline allocation fast path ([`CINCH_FAST_SOLE_HEAP_V2`]).
+#[unsafe(no_mangle)]
+pub extern "C" fn cinch_enter_multithreaded() {
+    disable_fast_sole();
 }
 
 /// Synchronize [`CINCH_FAST_SOLE_HEAP_V2`] with the current sole-thread and
 /// slow-hook state.
 pub(crate) fn sync_fast_sole_heap() {
     let st = HOT.sole_thread.load(Acquire);
-    if !FAST_SOLE_DISABLED.load(Acquire)
+    if CINCH_FAST_SOLE_DISABLED.load(Acquire) == 0
+        && STARTED_THREADS.load(Acquire) <= 1
         && st != SOLE_UNCLAIMED
         && st != SOLE_CLAIMING
         && st != SOLE_RETIRED
@@ -666,12 +684,16 @@ pub(crate) fn claim_sole() {
     };
     if HOT
         .sole_thread
-        .compare_exchange(SOLE_UNCLAIMED, SOLE_CLAIMING, Relaxed, Relaxed)
+        .compare_exchange(SOLE_UNCLAIMED, SOLE_CLAIMING, AcqRel, Relaxed)
         .is_ok()
     {
-        HOT.sole_heap.store(h as *const Heap as *mut Heap, Relaxed);
+        HOT.sole_heap.store(h as *const Heap as *mut Heap, Release);
         HOT.sole_thread.store(word, Release);
-        sync_fast_sole_heap();
+        if STARTED_THREADS.load(Acquire) > 1 || CINCH_FAST_SOLE_DISABLED.load(Acquire) != 0 {
+            disable_fast_sole();
+        } else {
+            sync_fast_sole_heap();
+        }
     }
 }
 
@@ -704,11 +726,17 @@ fn local_slow() -> Option<&'static Heap> {
 
 #[cold]
 fn start() -> Option<&'static Heap> {
-    // Defense in depth: if another thread already claimed sole ownership, a
-    // second thread is now starting, so permanently disable the single-threaded
-    // inline alloc fast path.
+    // Defense in depth: if any other thread has already initialized a heap or
+    // claimed sole ownership, the process is multi-threaded, so permanently
+    // disable the single-threaded inline alloc fast path.
+    let prior_threads = STARTED_THREADS.fetch_add(1, AcqRel);
     let st = HOT.sole_thread.load(Acquire);
-    if st != SOLE_UNCLAIMED && st != SOLE_CLAIMING && st != SOLE_RETIRED && st != crate::sys::thread_word() {
+    if prior_threads >= 1
+        || (st != SOLE_UNCLAIMED
+            && st != SOLE_CLAIMING
+            && st != SOLE_RETIRED
+            && st != crate::sys::thread_word())
+    {
         disable_fast_sole();
     }
     CURRENT.with(|c| c.set(STARTING as *mut Heap));
@@ -1079,5 +1107,17 @@ mod tests {
         for p in ptrs {
             give(p);
         }
+    }
+
+    #[test]
+    fn enter_multithreaded_permanently_disables_fast_sole_heap() {
+        cinch_enter_multithreaded();
+        assert_eq!(CINCH_FAST_SOLE_DISABLED.load(Acquire), 1);
+        assert!(CINCH_FAST_SOLE_HEAP_V2.load(Acquire).is_null());
+        sync_fast_sole_heap();
+        assert!(
+            CINCH_FAST_SOLE_HEAP_V2.load(Acquire).is_null(),
+            "sync_fast_sole_heap must never re-enable CINCH_FAST_SOLE_HEAP_V2 once disabled"
+        );
     }
 }
