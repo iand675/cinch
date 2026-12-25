@@ -1,0 +1,10 @@
+-- expect: refuse "conflicting parameter positions"
+import data/nat
+
+#[decreases(hi - lo)]
+bad-span: (lo: Nat) -> (hi: Nat) -> Bool -> Nat
+bad-span _ _ False = 0
+bad-span hi lo True = if lo < hi then bad-span (lo + 1) hi True else 0
+
+main: Int
+main = 0

@@ -1,0 +1,10 @@
+-- expect: refuse "conflicting parameter positions"
+import data/nat
+
+#[decreases(n)]
+flip: Nat -> Nat -> Bool -> Nat
+flip n m True = if 0 < n then flip (n - 1) (m + 1) False else 0
+flip m n False = if 0 < n then flip (m + 1) (n - 1) True else 0
+
+main: Int
+main = 0

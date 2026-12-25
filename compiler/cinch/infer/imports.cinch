@@ -61,7 +61,7 @@ import cinch/infer/context (PayloadCertificate, RecordIndex, RecordShape, TypeCo
 import cinch/infer/type-conv (domains, lookup-type-local, result-type)
 import cinch/infer/promoted (convert, convert-predicate, parameters)
 
-export literal-case-value, LocalStep, MemoLocal (..), StrictPatternStep, StrictValueStep, actual-types, annotation-substitution, arrow-parts, bind-arrow-pattern, bind-pattern, bind-pattern-refined, bind-qual-givens, bind-sing-pattern, check-borrow-binding, check-do-steps, check-local-steps, check-pure-let-term, check-recursive-pure-values, checked-literal, checked-local-signature, comparison-refinement, context-add-alias, context-add-bv-sig, context-add-data-param-kinds, context-add-kind, context-add-promoted-ctor, context-add-promoted-fn, context-add-promoted-rejection, context-data-families, context-promoted-fns, context-set-data-families, context-set-type-families, context-with-bisim-env, context-with-corec-flags, context-with-effects, context-with-source-class, contract-text, declared-cited-law, duplicate-names, duplicate-names-with, env-givens, env-inventory, expected-constructor, find-local-id, gadt-refine-match, group-signature, group-signatures, handler-patterns-simple, handling-context, implicit-method, imported-cited-law, imported-observation-fields, indexed, introduce-facts, invalidate-proof-bindings, is-corec-name, is-corec-proof-name, law-input-type, live-proof-env-after-writes, local-actuals, lookup-bisim-clauses, mapped-local, merge-mutation-state, mutation-law-member, mutation-law-syntax, normalized-intrinsic-origins, numeric-operands, open-memo-locals, opened-locals, pair-types, pattern-fields, pattern-names, poly-head, positive, prepend-sing-rebinds, proof-branch, proof-env-invalidatable, proof-facts, provider-owners, record-labels, record-shape, refine-env-locals, reify-argument, relocate-local-index-term, rigid-ids, select-provider, sing-ctor-promoted-kind, source-equation-method, source-handler-clause, source-handler-shape, source-method, source-operation-names, spine-list, step-span, step-value, substitute-rigids, synthesizes-qual, term-annotation-parameters, term-error, tuple-type, types-coverage-apart, unbound-annotation-regions, value-locals, wrap-sing-rebinds
+export literal-case-value, LocalStep, MemoLocal (..), StrictPatternStep, StrictValueStep, actual-types, annotation-substitution, arrow-parts, bind-arrow-pattern, bind-pattern, bind-pattern-refined, bind-qual-givens, bind-sing-pattern, check-borrow-binding, check-do-steps, check-local-steps, check-pure-let-term, check-recursive-pure-values, checked-literal, checked-local-signature, comparison-refinement, context-add-alias, context-add-bv-sig, context-add-data-param-kinds, context-add-kind, context-add-promoted-ctor, context-add-promoted-fn, context-add-promoted-rejection, context-corec-maps, context-data-families, context-promoted-fns, context-set-data-families, context-set-type-families, context-with-bisim-env, context-with-corec-flags, context-with-effects, context-with-source-class, contract-text, declared-cited-law, duplicate-names, duplicate-names-with, env-givens, env-inventory, expected-constructor, find-local-id, gadt-refine-match, group-signature, group-signatures, handler-patterns-simple, handling-context, implicit-method, imported-cited-law, imported-observation-fields, indexed, introduce-facts, invalidate-proof-bindings, is-corec-name, is-corec-proof-name, law-input-type, live-proof-env-after-writes, local-actuals, lookup-bisim-clauses, mapped-local, merge-mutation-state, mutation-law-member, mutation-law-syntax, normalized-intrinsic-origins, numeric-operands, open-memo-locals, opened-locals, pair-types, pattern-fields, pattern-names, poly-head, positive, prepend-sing-rebinds, proof-branch, proof-env-invalidatable, proof-facts, provider-owners, record-labels, record-shape, refine-env-locals, reify-argument, relocate-local-index-term, rigid-ids, select-provider, sing-ctor-promoted-kind, source-equation-method, source-handler-clause, source-handler-shape, source-method, source-operation-names, spine-list, step-span, step-value, substitute-rigids, synthesizes-qual, term-annotation-parameters, term-error, tuple-type, types-coverage-apart, unbound-annotation-regions, value-locals, wrap-sing-rebinds
 
 payload-declaration-name: Decl -> Option String
 payload-declaration-name declaration = case declaration of
@@ -169,6 +169,9 @@ context-with-bisim-env env cm context = case context.family-context of
     context-with-family-context (FamilyContext tfs dfs pcs pks pfs prs (FamilyIndex pm km fm rm tm vs cm crm cpm)) context
 lookup-bisim-clauses: TypeContext -> String -> Option (list/List (list/List Pat, Expr))
 lookup-bisim-clauses kinds name = hash-map/lookup name ((context-family-index kinds).clause-map)
+context-corec-maps: TypeContext -> (HashMap String Bool, HashMap String Bool)
+context-corec-maps kinds =
+  let fi = context-family-index kinds in (fi.corec-map, fi.corec-proof-map)
 is-corec-name: TypeContext -> String -> Bool
 is-corec-name kinds name = case hash-map/lookup name ((context-family-index kinds).corec-map) of Some True -> True; other -> False
 is-corec-proof-name: TypeContext -> String -> Bool
@@ -1351,11 +1354,13 @@ imported-observation-fields labels row = case resolved-text row of
   None -> None
 observation-domains: Json -> TypeExpr -> Option (list/List (String, TypeExpr))
 observation-domains labels syntax = case (labels, syntax) of
-  (other, TForall sp parameters body) -> observation-domains labels body
-  (JArr (JStr name) rest, TFun sp observation result) ->
+  (other, TForall _ _ body) -> observation-domains other body
+  (other, TUsing _ _ body) -> observation-domains other body
+  (other, TUsageArrow _ _ body) -> observation-domains other body
+  (JArr (JStr name) rest, TFun _ observation result) ->
     (case observation-domains rest result of Some more -> Some ((name, observation) : more); None -> None)
-  (JArrEnd, other) -> Some []
-  other -> None
+  (JArrEnd, _) -> Some []
+  _ -> None
 record-context-names: Json -> list/List String
 record-context-names names = case names of JArr (JStr name) rest -> name : (record-context-names rest); other -> []
 introduce-facts: list/List Proposition -> list/List CheckedBinding -> list/List CheckedBinding

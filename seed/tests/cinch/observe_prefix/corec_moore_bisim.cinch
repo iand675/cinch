@@ -1,0 +1,34 @@
+-- expect: run 0
+import data/nat
+
+codata Moore (i: Type) (o: Type) = {
+  out: o,
+  step: i -> Later (Moore i o),
+}
+
+corec running-sum: Nat -> Moore Nat Nat
+corec running-sum acc = Moore {
+  out = acc,
+  step = \x -> delay (\() -> running-sum (acc + x))
+}
+
+corec map-moore: forall i a b. (a -> b) -> Moore i a -> Moore i b
+corec map-moore f m = Moore {
+  out = f m.out,
+  step = \x -> delay (\() -> map-moore f (force (m.step x)))
+}
+
+corec proof map-moore-id: forall i a. (m: Moore i a) -> Bisim (map-moore (\y -> y) m) m
+corec proof map-moore-id m = Bisim {
+  out = refl,
+  step = \x -> delay (\() -> map-moore-id (force (m.step x)))
+}
+
+proof moore-step-bisim: forall i a. (m1: Moore i a) -> (m2: Moore i a) -> (x: i) -> Bisim m1 m2 -> Bisim (force (m1.step x)) (force (m2.step x))
+moore-step-bisim m1 m2 x h = force (h.step x)
+
+main: Int
+main =
+  let m = map-moore (\n -> n + 10) (running-sum 5)
+      s1 = force (m.step 7)
+  in if m.out == 15 && s1.out == 22 then 0 else 1

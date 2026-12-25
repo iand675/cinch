@@ -1,0 +1,18 @@
+-- expect: check
+module Mach
+  import data/nat
+  export Machine (..), start-scan
+
+  codata Machine = {
+    out: Nat,
+    step: Nat -> Later Machine,
+  }
+
+  corec start-scan: Nat -> Machine
+  corec start-scan acc = Machine {
+    out = acc,
+    step = \x -> delay (\() -> start-scan (acc + x))
+  }
+module main
+  main: Int
+  main = 0

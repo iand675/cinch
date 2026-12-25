@@ -78,3 +78,27 @@ fn tuple_state_let_observation_and_let_remainder_fuse() {
     assert!(!worker.contains("@__apply"), "{worker}");
     assert!(!worker.contains("cinch_alloc_shaped"), "{worker}");
 }
+
+#[test]
+fn guarded_corec_running_scan_moore_separate_modules_and_thunk_refusals() {
+    let exit = common::source_frontend::run_source(source("observe_prefix", "running_scan_machine")).unwrap();
+    assert_eq!(exit, 42);
+
+    let moore_exit = common::source_frontend::run_source(source("observe_prefix", "corec_moore_bisim")).unwrap();
+    assert_eq!(moore_exit, 0);
+
+    common::source_frontend::check_package_client(
+        source("observe_prefix", "separate_codata_producer"),
+        "Mach",
+        source("observe_prefix", "separate_codata_client"),
+    )
+    .expect("separately compiled codata + corec producer/client must check");
+
+    for bad_case in ["ordinary_thunk_refused", "non_later_thunk_refused"] {
+        let err = common::source_frontend::check_sources(source("observe_prefix", bad_case), "<test>").unwrap_err();
+        assert!(err.contains("unguarded"), "{bad_case}: {err}");
+    }
+
+    let div_err = common::source_frontend::check_sources(source("observe_prefix", "diverges_on_corec_refused"), "<test>").unwrap_err();
+    assert!(div_err.contains("cannot attach"), "{div_err}");
+}

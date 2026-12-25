@@ -4,6 +4,8 @@ version = "0.2.0"
 
 modules = [
   { name = "terminal-ui/color", path = "src/terminal-ui/color.cinch" },
+  { name = "terminal-ui/grapheme-data", path = "src/terminal-ui/grapheme-data.cinch" },
+  { name = "terminal-ui/grapheme", path = "src/terminal-ui/grapheme.cinch" },
   { name = "terminal-ui/width", path = "src/terminal-ui/width.cinch" },
   { name = "terminal-ui/border", path = "src/terminal-ui/border.cinch" },
   { name = "terminal-ui/spring", path = "src/terminal-ui/spring.cinch" },

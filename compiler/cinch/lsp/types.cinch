@@ -1,0 +1,141 @@
+-- | cinch/lsp/types: shared data structures, JSON accessors, and coordinate
+-- helpers across the self-hosted Language Server (`cinch/lsp*`).
+
+import cinch/document (JNum, JObj, JStr, Json)
+import data/bytes (get)
+import data/bytes as bytes
+import data/char (is-ascii-alpha, is-ascii-digit)
+import data/char as char
+import data/list (List, reverse)
+import data/nat (from-int)
+import data/option (None, Option, Some)
+import data/ordering (EQ, GT, LT, Ordering)
+import data/string (pack, unpack)
+import data/string as string
+import prim/machine (lt-i64)
+
+export CompItem (..), FileBand (..), LspDiag (..), SemTok (..), SymDef (..), TypeCtor (..),
+  TypeField (..), TypeMembers (..)
+export bare-ident, byte-offset-to-line-col, compare-nat, compare-str, find-def-matching,
+  is-ident-char, is-qual-ident-char, json-get, json-nat, json-str
+
+data FileBand = {
+  band-file: String,
+  band-start-line: Nat,
+  band-line-count: Nat,
+  band-byte-start: Nat,
+  band-byte-end: Nat,
+  band-text: String,
+}
+
+data LspDiag = {
+  diag-file: String,
+  diag-line: Nat,
+  diag-col: Nat,
+  diag-end-line: Nat,
+  diag-end-col: Nat,
+  diag-severity: Nat,
+  diag-message: String,
+}
+
+data SymDef = {
+  def-file: String,
+  def-module: String,
+  def-name: String,
+  def-kind: Nat,
+  def-kind-token: String,
+  def-line: Nat,
+  def-col: Nat,
+  def-sig: String,
+}
+
+data SemTok = {
+  tok-line: Nat,
+  tok-col: Nat,
+  tok-len: Nat,
+  tok-kind: Nat,
+}
+
+data CompItem = {
+  comp-label: String,
+  comp-kind: Nat,
+  comp-detail: String,
+}
+
+data TypeField = {
+  tf-name: String,
+  tf-type: String,
+  tf-read-only: Bool,
+}
+
+data TypeCtor = {
+  tc-name: String,
+  tc-payload: String,
+}
+
+data TypeMembers = {
+  tm-name: String,
+  tm-fields: List TypeField,
+  tm-ctors: List TypeCtor,
+}
+
+json-get: String -> Json -> Option Json
+json-get key doc = case doc of
+  JObj k v rest -> if k == key then Some v else json-get key rest
+  _ -> None
+
+json-str: String -> Json -> Option String
+json-str key doc = case json-get key doc of
+  Some (JStr s) -> Some s
+  _ -> None
+
+json-nat: String -> Json -> Option Nat
+json-nat key doc = case json-get key doc of
+  Some (JNum n) -> if 0 <= n then Some (from-int n) else None
+  _ -> None
+
+compare-str: String -> String -> Ordering
+compare-str a b =
+  let c = string/compare a b in
+  if lt-i64 c 0 then LT
+  else if lt-i64 0 c then GT
+  else EQ
+
+compare-nat: Nat -> Nat -> Ordering
+compare-nat a b = if a < b then LT else if a > b then GT else EQ
+
+#[diverges]
+byte-offset-to-line-col: Bytes -> Nat -> Nat -> Nat -> Nat -> (Nat, Nat)
+byte-offset-to-line-col bs limit idx line col =
+  if idx >= limit || idx >= bytes/len bs then (line, col)
+  else
+    let b = get bs idx in
+    if b == 10 then byte-offset-to-line-col bs limit (idx + 1) (line + 1) 1
+    else
+      -- Advance UTF-8 lead bytes only for character column count.
+      let is-cont = b >= 128 && b < 192
+          next-col = if is-cont then col else col + 1
+      in byte-offset-to-line-col bs limit (idx + 1) line next-col
+
+is-ident-char: Char -> Bool
+is-ident-char c =
+  let code = char/code c in
+  is-ascii-alpha c || is-ascii-digit c || code == 95 || code == 39 || code == 45
+
+is-qual-ident-char: Char -> Bool
+is-qual-ident-char c = is-ident-char c || char/code c == 46
+
+bare-ident: String -> String
+bare-ident name = bare-ident-chars (unpack name) []
+
+bare-ident-chars: List Char -> List Char -> String
+bare-ident-chars cs cur = case cs of
+  [] -> pack (reverse cur)
+  c : rest ->
+    if char/code c == 46 || char/code c == 47 then bare-ident-chars rest []
+    else bare-ident-chars rest (c : cur)
+
+find-def-matching: (SymDef -> Bool) -> List SymDef -> Option SymDef
+find-def-matching pred defs = case defs of
+  [] -> None
+  d : rest -> if pred d then Some d else find-def-matching pred rest

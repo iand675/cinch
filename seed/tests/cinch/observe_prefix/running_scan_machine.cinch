@@ -1,0 +1,28 @@
+-- expect: run 42
+import data/nat
+
+codata Machine = {
+  out: Nat,
+  step: Nat -> Later Machine,
+}
+
+corec scan: Nat -> Machine
+corec scan acc = Machine {
+  out = acc,
+  step = \x -> delay (\() -> scan (acc + x))
+}
+
+drive: Nat -> Machine -> Nat -> Nat
+drive n m acc = if n == 0 then acc else
+  let next = force (m.step n) in drive (n - 1) next (acc + next.out)
+
+manual: Nat -> Nat -> Nat -> Nat
+manual n s acc = if n == 0 then acc else manual (n - 1) (s + n) (acc + (s + n))
+
+main: Int
+main =
+  let zero = drive 0 (scan 9) 0
+      one = (force ((scan 1).step 2)).out
+      long = drive 1000 (scan 0) 0
+      expected = manual 1000 0 0
+  in if zero == 0 && one == 3 && long == 333833500 && long == expected then 42 else 1

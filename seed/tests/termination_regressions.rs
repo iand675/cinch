@@ -3454,3 +3454,24 @@ fn redundant_diverges_warning_respects_allow_deny_and_scc_soundness() {
         "expected redundant-diverges warnings for both SCC members; got:\n{stderr}",
     );
 }
+
+#[test]
+fn decreases_multi_clause_parameter_positions_are_consistent_and_sound() {
+    for (case, needle) in [
+        ("decreases_multi_clause_flip_refused", "conflicting parameter positions"),
+        ("decreases_multi_clause_flip_synth_refused", "not proved terminating"),
+        ("decreases_multi_clause_g_refused", "conflicting parameter positions"),
+        ("decreases_multi_clause_h_refused", "decreases"),
+        ("decreases_multi_clause_sig_conflict_refused", "conflicting parameter positions"),
+    ] {
+        let src = common::cinch_corpus::source("termination_regressions", case);
+        let err = crate::common::source_frontend::check_sources(src, "Main.cinch")
+            .expect_err(&format!("{case} must be refused"));
+        assert!(err.contains(needle), "{case}: expected `{needle}`, got:\n{err}");
+    }
+
+    let ok_src = common::cinch_corpus::source("termination_regressions", "decreases_multi_clause_span_accepted");
+    let exit = crate::common::source_frontend::run_source(ok_src)
+        .expect("consistent multi-clause span measures must check and run");
+    assert_eq!(exit, 0);
+}

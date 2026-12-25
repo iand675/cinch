@@ -242,7 +242,14 @@ pub struct Stage3LspClient {
 
 impl Stage3LspClient {
     pub fn spawn() -> Self {
-        let mut child = Command::new(stage3_compiler())
+        let mut cmd = Command::new(stage3_compiler());
+        if let Some(ifaces) = std::env::var_os("CINCH_TEST_INTERFACES") {
+            let pb = PathBuf::from(ifaces);
+            if pb.is_file() {
+                cmd.arg("--interfaces").arg(pb);
+            }
+        }
+        let mut child = cmd
             .arg("lsp")
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())

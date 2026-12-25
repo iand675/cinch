@@ -1,0 +1,30 @@
+-- expect: run 0
+import data/nat
+
+#[decreases(hi - lo)]
+span-unnamed: Nat -> Nat -> Bool -> Nat
+span-unnamed _ _ False = 0
+span-unnamed lo hi True = if lo < hi then 1 + span-unnamed (lo + 1) hi True else 0
+
+#[decreases(hi - lo)]
+span-named: (lo: Nat) -> (hi: Nat) -> Bool -> Nat
+span-named _ _ False = 0
+span-named lo hi True = if lo < hi then 1 + span-named (lo + 1) hi True else 0
+
+#[decreases(hi - lo)]
+span-sig-only: (lo: Nat) -> (hi: Nat) -> Bool -> Nat
+span-sig-only _ _ False = 0
+span-sig-only a b True = if a < b then 1 + span-sig-only (a + 1) b True else 0
+
+span-synth: Nat -> Nat -> Bool -> Nat
+span-synth _ _ False = 0
+span-synth lo hi True = if lo < hi then 1 + span-synth (lo + 1) hi True else 0
+
+main: Int
+main =
+  if span-unnamed 2 7 True == 5
+    && span-unnamed 2 7 False == 0
+    && span-named 2 7 True == 5
+    && span-sig-only 2 7 True == 5
+    && span-synth 2 7 True == 5
+  then 0 else 1

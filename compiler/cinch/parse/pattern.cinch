@@ -305,6 +305,8 @@ attach-hints-for-decl decl name hints prior = case hints of
       (DInlineHint sp name checked) : (attach-hints-for-decl decl name rest prior)
     else if family == "allow" || family == "deny" then
       (DInlineHint sp name value) : (attach-hints-for-decl decl name rest prior)
+    else if family == "diverges" && (case decl of DProof _ _ -> True; DSpec _ _ -> True; DCorec _ _ -> True; _ -> False) then
+      (DInlineHint sp name (Err "`#[diverges]` cannot attach to `spec`, `proof`, or `corec` definitions")) : (attach-hints-for-decl decl name rest prior)
     else let category = hint-family family in
     let hint = (case repeated-hint family rest of
       Some earlier -> if earlier == family then Err ("two `" <> family <> "` attributes on one construct") else Err "one function carries one inline hint"
@@ -407,6 +409,8 @@ inline-subject d = case d of
   DFun sp name clauses -> Some name
   DForeign sp direction conv symbol name ty -> Some name
   DProof sp inner -> inline-subject inner
+  DSpec sp inner -> inline-subject inner
+  DCorec sp inner -> inline-subject inner
   other -> None
 
 stage-word-t: Token -> String -> Bool

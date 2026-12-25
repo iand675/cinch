@@ -13,17 +13,19 @@ import cinch/check (check-and-retain)
 import cinch/contracts (interface-fixity-headers)
 import cinch/document (JArr, JArrEnd, JBool, JNum, JObj, JObjEnd, JStr, Json)
 import cinch/load (LoadedInterface)
+import cinch/lsp/meta (edit-distance)
 import cinch/parse (parse-program-with-index)
 import cinch/resolve (resolve-program-with)
 import data/bool (not)
 import data/hash-map (empty)
-import data/list (List, map, reverse)
+import data/list (List, any, map, nth, reverse)
 import data/nat (to-int)
 import data/option (None, Option, Some)
 import data/string (length, to-bytes)
 import text/parse (Parsed)
 import text/scan (
-  join, string-contains, string-lines, string-split-on, string-starts-with, string-strip
+  join, string-contains, string-drop, string-lines, string-split-on, string-starts-with,
+  string-strip
 )
 
 export verified-code-actions-json
@@ -167,11 +169,15 @@ drop-open-data lines in-open = case lines of
        else if in-open && string-starts-with "| " t then "" : drop-open-data rest True
        else raw : drop-open-data rest False
 
-recheck-text-ok: List LoadedInterface -> String -> String -> Bool
-recheck-text-ok ifaces key text =
+recheck-workspace-ok: List LoadedInterface -> List (String, String) -> String -> String -> Bool
+recheck-workspace-ok ifaces docs key edited =
   let headers = module-name-index (interface-fixity-headers ifaces)
-      cleaned = strip-open-data-lines text
-  in case parse-program-with-index key (to-bytes cleaned) headers of
+      combined = case docs of
+        [] -> edited
+        _ -> join "\n\n" (map (\(k, txt) ->
+               "-- source: " <> k <> "\n" <> (if k == key then edited else txt)) docs)
+      cleaned = strip-open-data-lines combined
+  in case parse-program-with-index "<workspace>" (to-bytes cleaned) headers of
     Parsed prog [] -> case resolve-program-with (strip-meta-program prog) ifaces of
       (resolved, []) -> case check-and-retain resolved of
         Ok _ -> True
@@ -179,11 +185,66 @@ recheck-text-ok ifaces key text =
       _ -> False
     _ -> False
 
-verified-code-actions-json: List LoadedInterface -> String -> String -> String -> Json
-verified-code-actions-json ifaces uri key text =
-  let cands = scan-candidate-fixes (string-lines text)
-      verified = filter-verified-fixes ifaces key text cands []
+known-attr-names: List String -> List String
+known-attr-names lines =
+  collect-meta-attr-names lines []
+    <> ["inline", "total", "diverges", "decreases", "test", "bench", "ignore", "hotpatch",
+        "upgrade", "repr", "fip", "alloc", "no-alloc", "lsp-badge", "key", "check", "meta-limit",
+        "deny-warnings", "allow", "deny", "multiversion", "trust-contract"]
+
+collect-meta-attr-names: List String -> List String -> List String
+collect-meta-attr-names lines acc = case lines of
+  [] -> reverse acc
+  raw : rest ->
+    let t = string-strip raw in
+    if string-starts-with "meta attr " t then
+      let nm = case string-split-on " " (string-drop 10 t) of n : _ -> string-strip n; _ -> "" in
+      collect-meta-attr-names rest (if nm /= "" then nm : acc else acc)
+    else collect-meta-attr-names rest acc
+
+best-attr-match: String -> List String -> Option (String, Nat) -> Option String
+best-attr-match name xs best = case xs of
+  [] -> case best of Some (b, _) -> Some b; None -> None
+  x : rest ->
+    let d = edit-distance name x
+        next = case best of
+          None -> if d > 0 && d <= 3 then Some (x, d) else None
+          Some (_, bd) -> if d > 0 && d < bd && d <= 3 then Some (x, d) else best
+    in best-attr-match name rest next
+
+scan-attr-typo-fixes: List String -> List String -> Nat -> List CandidateFix -> List CandidateFix
+scan-attr-typo-fixes lines known ln acc = case lines of
+  [] -> reverse acc
+  raw : rest ->
+    let t = string-strip raw in
+    if string-starts-with "#[" t then
+      let inner = case string-split-on "]" (string-drop 2 t) of a : _ -> a; _ -> ""
+          aname = case string-split-on "(" inner of a : _ -> string-strip a; _ -> ""
+      in if aname /= "" && not (any (\k -> k == aname) known) then
+        case best-attr-match aname known None of
+          Some best ->
+            let cf = CandidateFix "unknown-attribute" ("Replace attribute with `#[" <> best <> "]`") ("#[" <> aname) ("#[" <> best) ln False
+            in scan-attr-typo-fixes rest known (ln + 1) (cf : acc)
+          None -> scan-attr-typo-fixes rest known (ln + 1) acc
+      else scan-attr-typo-fixes rest known (ln + 1) acc
+    else scan-attr-typo-fixes rest known (ln + 1) acc
+
+find-col-of: List String -> Nat -> String -> Nat
+find-col-of lines ln target = case nth ln lines of
+  None -> 0
+  Some raw ->
+    if target == "" then 0
+    else case string-split-on target raw of
+      before : _ : _ -> length before
+      _ -> 0
+
+verified-code-actions-json: List LoadedInterface -> List (String, String) -> String -> String -> String -> Json
+verified-code-actions-json ifaces docs uri key text =
+  let lines = string-lines text
+      cands = scan-candidate-fixes lines <> scan-attr-typo-fixes lines (known-attr-names lines) 0 []
+      verified = filter-verified-fixes ifaces docs key text cands []
   in jarr-of (map (\cf ->
+    let col = find-col-of lines cf.cf-line cf.cf-target in
     jobj-of
       [("title", JStr cf.cf-title)
       , ("kind", JStr "quickfix")
@@ -192,7 +253,7 @@ verified-code-actions-json ifaces uri key text =
           [("changes", jobj-of
               [(uri, jarr-of
                   [jobj-of
-                      [("range", range-j cf.cf-line 0 cf.cf-line (length cf.cf-target))
+                      [("range", range-j cf.cf-line col cf.cf-line (col + length cf.cf-target))
                       , ("newText", JStr cf.cf-replacement)
                       ]
                   ])
@@ -200,12 +261,12 @@ verified-code-actions-json ifaces uri key text =
           ])
       ]) verified)
 
-filter-verified-fixes: List LoadedInterface -> String -> String -> List CandidateFix -> List CandidateFix -> List CandidateFix
-filter-verified-fixes ifaces key text cands acc = case cands of
+filter-verified-fixes: List LoadedInterface -> List (String, String) -> String -> String -> List CandidateFix -> List CandidateFix -> List CandidateFix
+filter-verified-fixes ifaces docs key text cands acc = case cands of
   [] -> reverse acc
   cf : rest ->
     let edited = apply-fix-to-text text cf
-    in if recheck-text-ok ifaces key edited then
-      filter-verified-fixes ifaces key text rest (cf : acc)
+    in if recheck-workspace-ok ifaces docs key edited then
+      filter-verified-fixes ifaces docs key text rest (cf : acc)
     else
-      filter-verified-fixes ifaces key text rest acc
+      filter-verified-fixes ifaces docs key text rest acc

@@ -49,9 +49,9 @@ export MeasureExpr, MLit, MVar, MBytesLen, MStringLen, MArrayLen, MVectorLen, ML
 export TermEnv (..), empty-term-env, with-helpers, with-hyp, bind-given, prove-omega, prove-unsat
 export unboxed-int-wrapper-entries
 export arith-var, short-global-name, unwrap-app, unwrap-wrappers, lookup-let-rhs, resolve-local-id
-export parse-decreases-measures, eval-measure-at
+export parse-decreases-measures, eval-measure-at, measure-var-names, measures-var-names
 export type-bounds-for-var, refinement-prop, pattern-entry-facts, scheme-param-facts,
-  scheme-binder-facts
+  scheme-binder-facts, scheme-binder-facts-positional, scheme-param-domains, scheme-param-positions
 export term-cond, term-arith, arg-arith-with-facts, bind-let-facts, case-arm-facts,
   guard-measures-in-term
 export cond-branch-facts, has-diverge-effect
@@ -1441,15 +1441,38 @@ scheme-param-facts sc env =
   TermEnv (hs <> env.te-hyps) (env.te-var-tys) (env.te-let-map) (env.te-nonneg) (env.te-givens) (env.te-helpers)
 
 -- A requirement names the scheme's own binders and a clause names its
--- patterns. A parameter is one value under both names.
-scheme-binder-names: UType -> list/List (Nat, String)
-scheme-binder-names ty = case ty of
-  UPi id name _ _ body -> (id, name) : scheme-binder-names body
-  UFun _ body -> scheme-binder-names body
-  UFunEff _ _ body -> scheme-binder-names body
-  URequire _ body -> scheme-binder-names body
-  UUsageArrow _ body -> scheme-binder-names body
+-- patterns. A parameter is one value under both names at its fixed position.
+scheme-binder-positions: Nat -> UType -> list/List (Nat, Nat, String)
+scheme-binder-positions pos ty = case ty of
+  UPi id name _ _ body -> (pos, id, name) : scheme-binder-positions (pos + 1) body
+  UFun _ body -> scheme-binder-positions (pos + 1) body
+  UFunEff _ _ body -> scheme-binder-positions (pos + 1) body
+  URequire _ body -> scheme-binder-positions pos body
+  UUsageArrow _ body -> scheme-binder-positions pos body
+  UProofFun _ _ body -> scheme-binder-positions pos body
   other -> []
+
+scheme-param-positions: Scheme -> list/List (Nat, String)
+scheme-param-positions sc =
+  filter-map (\(pos, _, name) ->
+    if name == "" || name == "_" || string-starts-with "$" name || string-starts-with "#" name then None
+    else Some (pos, name)) (scheme-binder-positions 0 (scheme-body sc))
+
+scheme-param-domains-at: UType -> list/List UType
+scheme-param-domains-at ty = case ty of
+  UPi _ _ dom _ body -> dom : scheme-param-domains-at body
+  UFun dom body -> dom : scheme-param-domains-at body
+  UFunEff dom _ body -> dom : scheme-param-domains-at body
+  URequire _ body -> scheme-param-domains-at body
+  UUsageArrow _ body -> scheme-param-domains-at body
+  UProofFun _ _ body -> scheme-param-domains-at body
+  other -> []
+
+scheme-param-domains: Scheme -> list/List UType
+scheme-param-domains sc = scheme-param-domains-at (scheme-body sc)
+
+scheme-binder-names: UType -> list/List (Nat, String)
+scheme-binder-names ty = map (\(_, id, name) -> (id, name)) (scheme-binder-positions 0 ty)
 
 required-props: UType -> list/List Proposition
 required-props required = case required of
@@ -1465,6 +1488,7 @@ scheme-body-requirements ty = case ty of
   UFun _ body -> scheme-body-requirements body
   UFunEff _ _ body -> scheme-body-requirements body
   UUsageArrow _ body -> scheme-body-requirements body
+  UProofFun _ _ body -> scheme-body-requirements body
   other -> []
 
 binder-links: list/List (Nat, String) -> list/List (String, Arithmetic) -> list/List Proposition
@@ -1474,9 +1498,25 @@ binder-links binders named = case binders of
     Some value -> PCompare Equal (arith-var id) value : binder-links rest named
     None -> binder-links rest named
 
+lookup-pos-arith: Nat -> list/List (Nat, Arithmetic) -> Option Arithmetic
+lookup-pos-arith pos pairs = case pairs of
+  [] -> None
+  (p, v) : rest -> if p == pos then Some v else lookup-pos-arith pos rest
+
+binder-links-positional: list/List (Nat, Nat, String) -> list/List (Nat, Arithmetic) -> list/List Proposition
+binder-links-positional binders pos-ariths = case binders of
+  [] -> []
+  (pos, id, _) : rest -> case lookup-pos-arith pos pos-ariths of
+    Some value -> PCompare Equal (arith-var id) value : binder-links-positional rest pos-ariths
+    None -> binder-links-positional rest pos-ariths
+
 scheme-binder-facts: Scheme -> list/List (String, Arithmetic) -> TermEnv -> TermEnv
 scheme-binder-facts sc named env =
   TermEnv (binder-links (scheme-binder-names (scheme-body sc)) named <> scheme-body-requirements (scheme-body sc) <> env.te-hyps) (env.te-var-tys) (env.te-let-map) (env.te-nonneg) (env.te-givens) (env.te-helpers)
+
+scheme-binder-facts-positional: Scheme -> list/List (Nat, Arithmetic) -> TermEnv -> TermEnv
+scheme-binder-facts-positional sc pos-ariths env =
+  TermEnv (binder-links-positional (scheme-binder-positions 0 (scheme-body sc)) pos-ariths <> scheme-body-requirements (scheme-body sc) <> env.te-hyps) (env.te-var-tys) (env.te-let-map) (env.te-nonneg) (env.te-givens) (env.te-helpers)
 
 case-arm-facts: TermEnv -> CoreTerm -> CorePattern -> TermEnv
 case-arm-facts env scrut pat =
@@ -1698,6 +1738,35 @@ lookup-named-arith: String -> list/List (String, Arithmetic) -> Option Arithmeti
 lookup-named-arith name pairs = case pairs of
   [] -> None
   (k, v) : rest -> if k == name then Some v else lookup-named-arith name rest
+
+measure-var-names: MeasureExpr -> list/List String
+measure-var-names expr = case expr of
+  MLit _ -> []
+  MVar name -> [name]
+  MBytesLen name -> [name]
+  MStringLen name -> [name]
+  MArrayLen name -> [name]
+  MVectorLen name -> [name]
+  MListLen name -> [name]
+  MNeg inner -> measure-var-names inner
+  MAdd a b -> measure-var-names a <> measure-var-names b
+  MSub a b -> measure-var-names a <> measure-var-names b
+  MMul a b -> measure-var-names a <> measure-var-names b
+
+dedup-strings: list/List String -> list/List String -> list/List String
+dedup-strings xs seen = case xs of
+  [] -> []
+  x : rest ->
+    if string-in-list x seen then dedup-strings rest seen
+    else x : dedup-strings rest (x : seen)
+
+string-in-list: String -> list/List String -> Bool
+string-in-list s xs = case xs of
+  [] -> False
+  x : rest -> s == x || string-in-list s rest
+
+measures-var-names: list/List MeasureExpr -> list/List String
+measures-var-names ms = dedup-strings (concat-map measure-var-names ms) []
 
 eval-measure-at: MeasureExpr -> list/List (String, Arithmetic) -> Option Arithmetic
 eval-measure-at expr subst = case expr of

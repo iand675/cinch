@@ -1,0 +1,268 @@
+-- | cinch/lsp/elab-info: `meta/elab-info` interactive InfoView queries for
+-- proof tactic steps (before/after goals & rewrite steps), relational
+-- `meta rule` intermediate step rows, and elaborated symbol schemes.
+
+import algebra/semigroup ((<>))
+import cinch/document (JArr, JArrEnd, JNull, JNum, JObj, JObjEnd, JStr, Json)
+import cinch/lsp/types (SymDef, bare-ident, find-def-matching)
+import cinch/proof-goals (
+  GoalFailed, GoalHole, GoalHypothesis, GoalProved, GoalStatus, GoalTodo, HypActive,
+  HypInvalidated, LocatedGoal, ProofGoalSnapshot, StepFailed, StepOutcomeKind, StepSkipped,
+  StepSucceeded, TacticStepOutcome, range-json
+)
+import cinch/soa/index (nat-to-u64-clamped)
+import data/bool (not)
+import data/hash-map (HashMap)
+import data/hash-map as hash-map
+import data/list (List, filter, length-nat, map, nth, reverse, take)
+import data/nat (saturating-sub, to-int)
+import data/option (None, Option, Some)
+import data/string (length)
+import text/scan (
+  join, string-contains, string-drop, string-lines, string-split-on, string-starts-with,
+  string-strip
+)
+import text/show (nat-to-string)
+
+export elab-info-json, evaluate-rule-step-at, rule-step-hover-md
+
+jarr-of: List Json -> Json
+jarr-of xs = case xs of
+  [] -> JArrEnd
+  x : rest -> JArr x (jarr-of rest)
+
+jobj-of: List (String, Json) -> Json
+jobj-of xs = case xs of
+  [] -> JObjEnd
+  (k, v) : rest -> JObj k v (jobj-of rest)
+
+-- ----------------------------------------- relational `meta rule` step evaluator
+
+data RuleStepInfo = {
+  rsi-rule: String,
+  rsi-step: String,
+  rsi-count: Nat,
+  rsi-samples: List String,
+}
+
+nth-str: List String -> Nat -> String
+nth-str lines idx = case nth idx lines of
+  Some s -> s
+  None -> ""
+
+find-rule-header-up: List String -> Nat -> Nat -> Option (Nat, String)
+find-rule-header-up lines target cur = find-rule-header-go lines target cur None
+
+find-rule-header-go: List String -> Nat -> Nat -> Option (Nat, String) -> Option (Nat, String)
+find-rule-header-go ls target idx best = case ls of
+  [] -> best
+  raw : rest ->
+    if idx > target then best
+    else
+      let t = string-strip raw in
+      if string-starts-with "meta rule " t then
+        let after = string-drop 10 t
+            nm = case string-split-on " " after of n : _ -> string-strip n; _ -> ""
+        in find-rule-header-go rest target (idx + 1) (Some (idx, nm))
+      else if idx > 0 && not (string-starts-with " " raw) && not (string-starts-with "\t" raw) && t /= "" then
+        find-rule-header-go rest target (idx + 1) None
+      else find-rule-header-go rest target (idx + 1) best
+
+collect-table-facts: List String -> String -> List String
+collect-table-facts all-lines tbl =
+  if tbl == "meta/source-decls" then collect-source-decl-rows all-lines 0 []
+  else collect-fact-rows all-lines tbl []
+
+collect-fact-rows: List String -> String -> List String -> List String
+collect-fact-rows lines tbl acc = case lines of
+  [] -> reverse acc
+  raw : rest ->
+    let t = string-strip raw
+        p1 = "fact " <> tbl <> " "
+    in if string-starts-with p1 t then
+      let row = string-strip (string-drop (nat-to-u64-clamped (length p1)) t) in
+      collect-fact-rows rest tbl (row : acc)
+    else collect-fact-rows rest tbl acc
+
+collect-source-decl-rows: List String -> Nat -> List String -> List String
+collect-source-decl-rows lines ln acc = case lines of
+  [] -> reverse acc
+  raw : rest ->
+    let t = string-strip raw in
+    if not (string-starts-with " " raw) && string-contains ": " t
+       && not (string-starts-with "meta " t) && not (string-starts-with "--" t) then
+      let nm = case string-split-on ":" t of n : _ -> string-strip n; _ -> "" in
+      if nm /= "" then
+        collect-source-decl-rows rest (ln + 1) (("{ name = \"" <> nm <> "\", line = " <> nat-to-string (ln + 1) <> " }") : acc)
+      else collect-source-decl-rows rest (ln + 1) acc
+    else collect-source-decl-rows rest (ln + 1) acc
+
+extract-quoted-literal: String -> Option String
+extract-quoted-literal s = case string-split-on "\"" s of
+  _ : lit : _ -> Some lit
+  _ -> None
+
+row-passes-guard: String -> String -> Bool
+row-passes-guard guard-line row =
+  if string-contains "==" guard-line then
+    case extract-quoted-literal guard-line of
+      Some lit -> string-contains ("\"" <> lit <> "\"") row
+      None -> True
+  else if string-contains "/=" guard-line then
+    case extract-quoted-literal guard-line of
+      Some lit -> not (string-contains ("\"" <> lit <> "\"") row)
+      None -> True
+  else True
+
+simulate-rule-lines: List String -> List String -> Nat -> Nat -> List String -> List String
+simulate-rule-lines all-lines slice cur stop rows = case slice of
+  [] -> rows
+  raw : rest ->
+    if cur >= stop then rows
+    else
+      let t = string-strip raw
+          next-rows =
+            if string-contains " <- " t then
+              let rhs = case string-split-on " <- " t of _ : r : _ -> string-strip r; _ -> ""
+                  tbl = case string-split-on " " rhs of tb : _ -> string-strip tb; _ -> rhs
+                  tbl-rows = collect-table-facts all-lines tbl
+                  keyed-filter = case extract-quoted-literal rhs of
+                    Some lit | string-contains "{" rhs -> filter (\r -> string-contains ("\"" <> lit <> "\"") r) tbl-rows
+                    _ -> tbl-rows
+              in case rows of
+                [] -> keyed-filter
+                _ -> keyed-filter
+            else if string-starts-with "guard " t then
+              filter (row-passes-guard t) rows
+            else rows
+      in simulate-rule-lines all-lines rest (cur + 1) stop next-rows
+
+drop-lines: Nat -> List String -> List String
+drop-lines n xs = case xs of
+  [] -> []
+  _ : rest -> if n == 0 then xs else drop-lines (saturating-sub n 1) rest
+
+evaluate-rule-step-at: String -> Nat -> Option RuleStepInfo
+evaluate-rule-step-at text line0 =
+  let lines = string-lines text
+      cur-raw = nth-str lines line0
+      cur-t = string-strip cur-raw
+  in if cur-t == "" || string-starts-with "--" cur-t then None
+     else case find-rule-header-up lines line0 0 of
+       None -> None
+       Some (hdr-ln, rule-name) ->
+         if line0 == hdr-ln then None
+         else
+           let body-lines = drop-lines (hdr-ln + 1) lines
+               -- On `guard`, report rows entering the guard (`stop = line0`),
+               -- matching `lsp_meta` ("2 rows before guard"); on a bind or
+               -- `insert`, include the bind line itself (`stop = line0 + 1`).
+               stop = if string-starts-with "guard " cur-t then line0 else line0 + 1
+               flowing = simulate-rule-lines lines body-lines (hdr-ln + 1) stop []
+           in Some (RuleStepInfo rule-name cur-t (length-nat flowing) (take 3 flowing))
+
+rule-step-hover-md: String -> Nat -> Option String
+rule-step-hover-md text line0 = case evaluate-rule-step-at text line0 of
+  None -> None
+  Some info ->
+    let hdr = if string-starts-with "guard " info.rsi-step then
+                "Rule `" <> info.rsi-rule <> "`: " <> nat-to-string info.rsi-count <> " rows before guard"
+              else
+                "Rule `" <> info.rsi-rule <> "`: " <> nat-to-string info.rsi-count <> " rows at `" <> info.rsi-step <> "`"
+        samples = case info.rsi-samples of
+          [] -> ""
+          rs -> "\n" <> join "\n" (map (\r -> "- `" <> r <> "`") rs)
+    in Some (hdr <> samples)
+
+-- ------------------------------------------- structured `meta/elab-info` JSON
+
+outcome-str: StepOutcomeKind -> String
+outcome-str o = case o of
+  StepSucceeded -> "succeeded"
+  StepFailed -> "failed"
+  StepSkipped -> "skipped"
+
+step-elab-json: String -> String -> TacticStepOutcome -> Json
+step-elab-json goal-before final-after s =
+  let step-after = case s.step-outcome of
+        StepSucceeded -> final-after
+        _ -> goal-before
+      base =
+        [("tactic", JStr s.step-tactic)
+        , ("outcome", JStr (outcome-str s.step-outcome))
+        , ("goalBefore", JStr goal-before)
+        , ("goalAfter", JStr step-after)
+        ]
+      extra = case s.step-detail of
+        Some d -> [("detail", JStr d)]
+        None -> []
+  in jobj-of (base <> extra)
+
+hyp-elab-json: GoalHypothesis -> Json
+hyp-elab-json h =
+  let st = case h.hyp-status of
+        HypActive -> [("status", JStr "active")]
+        HypInvalidated d _ _ -> [("status", JStr "invalidated"), ("invalidationDetail", JStr d)]
+  in jobj-of ([("name", JStr h.hyp-name), ("type", JStr h.hyp-prop)] <> st)
+
+status-kind-str: GoalStatus -> String
+status-kind-str st = case st of
+  GoalProved _ _ -> "proved"
+  GoalTodo _ -> "todo"
+  GoalFailed _ -> "failed"
+  GoalHole -> "hole"
+
+goal-after-str: ProofGoalSnapshot -> String
+goal-after-str snap = case snap.goal-status of
+  GoalProved _ _ -> "True"
+  _ -> case snap.goal-reduced of
+    Some r -> r
+    None -> snap.goal-prop
+
+goal-elab-json: LocatedGoal -> Json
+goal-elab-json g =
+  let snap = g.loc-snapshot
+      before = snap.goal-prop
+      after = goal-after-str snap
+  in jobj-of
+    [("kind", JStr "tactic")
+    , ("declaration", JStr snap.goal-decl)
+    , ("range", range-json g.loc-start-line g.loc-start-col g.loc-end-line g.loc-end-col)
+    , ("tactic", JStr (case snap.goal-tactic of Some t -> t; None -> ""))
+    , ("status", JStr (status-kind-str snap.goal-status))
+    , ("goalBefore", JStr before)
+    , ("goalAfter", JStr after)
+    , ("hypotheses", jarr-of (map hyp-elab-json snap.goal-hyps))
+    , ("steps", jarr-of (map (step-elab-json before after) snap.goal-steps))
+    ]
+
+elab-info-json: List LocatedGoal -> Option String -> Option String -> List SymDef -> HashMap String String -> String -> Nat -> Json
+elab-info-json matched-goals text-opt ident-opt defs schemes file line0 =
+  case matched-goals of
+    g : _ -> goal-elab-json g
+    [] -> case text-opt of
+      Some text -> case evaluate-rule-step-at text line0 of
+        Some info ->
+          jobj-of
+            [("kind", JStr "metaRuleStep")
+            , ("rule", JStr info.rsi-rule)
+            , ("step", JStr info.rsi-step)
+            , ("rowCount", JNum (to-int info.rsi-count))
+            , ("sampleRows", jarr-of (map JStr info.rsi-samples))
+            ]
+        None -> symbol-elab-json ident-opt defs schemes file
+      None -> symbol-elab-json ident-opt defs schemes file
+
+symbol-elab-json: Option String -> List SymDef -> HashMap String String -> String -> Json
+symbol-elab-json ident-opt defs schemes file = case ident-opt of
+  None -> JNull
+  Some ident ->
+    let bare = bare-ident ident
+        sch-opt = case find-def-matching (\d -> d.def-file == file && (d.def-name == ident || d.def-name == bare) && d.def-sig /= "") defs of
+          Some d -> Some d.def-sig
+          None -> case hash-map/lookup ident schemes of
+            Some s -> Some s
+            None -> hash-map/lookup bare schemes
+    in case sch-opt of
+      Some sch -> jobj-of [("kind", JStr "symbol"), ("name", JStr bare), ("type", JStr sch)]
+      None -> JNull

@@ -1,0 +1,10 @@
+-- expect: refuse "decreases"
+import data/nat
+
+#[decreases(n)]
+h: Nat -> Nat -> Bool -> Nat
+h n m True = 0
+h a b False = if 0 < b then h a (b - 1) False else 0
+
+main: Int
+main = 0

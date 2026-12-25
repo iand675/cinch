@@ -1,0 +1,341 @@
+-- | cinch/lsp/tokens: tactic/proof goal span expansion and delta-encoded
+-- full-document semantic tokens (`textDocument/semanticTokens/full`).
+
+import algebra/semigroup ((<>))
+import cinch/document (JArrEnd, JNum, JObj, JObjEnd, JStr, Json)
+import cinch/lsp/types (
+  SemTok, SymDef, byte-offset-to-line-col, compare-nat, find-def-matching
+)
+import cinch/proof-goals (
+  GoalSiteKind, SiteProofHole, SiteValueHole, json-arr-of
+)
+import cinch/soa/index (u64-to-nat-clamped)
+import data/bool (not)
+import data/bytes as bytes
+import data/char as char
+import data/list (List, lookup, reverse, sort-by)
+import data/machine (eq-u64)
+import data/nat (saturating-sub, to-int)
+import data/option (None, Option, Some)
+import data/ordering (EQ, Ordering)
+import data/string (from-bytes, length, to-bytes, unpack)
+import text/lex (
+  Fail, LToken, TAttr, TChar, TColon, TCon, TEOF, TFloat, TInnerAttr, TInt, TLArrowOpt, TOp,
+  TOpticDot, TPrimFrag, TProjDot, TPunct, TQualSlash, TStr, TTickName, TTickType, TVar, TWord,
+  Token, Tokens, lt-span, lt-token, lt-virtual, span-col, span-end, span-start
+)
+import text/lex as lex
+import text/scan (string-contains, string-lines)
+
+export expand-goal-range, semantic-tokens-for, token-types-legend
+
+-- ---------------------------------------- tactic & proof span expansion
+
+non-virtual-tokens: List LToken -> List LToken
+non-virtual-tokens toks = case toks of
+  [] -> []
+  t : rest ->
+    if lt-virtual t then non-virtual-tokens rest
+    else case lt-token t of
+      TEOF -> []
+      _ -> t : non-virtual-tokens rest
+
+token-char-len: Token -> Nat
+token-char-len tok = case tok of
+  TVar s -> length s
+  TCon s -> length s
+  TOp s -> length s
+  TInt s -> length s
+  TFloat s -> length s
+  TStr b -> case from-bytes b of Some s -> length s + 2; None -> 2
+  TChar _ -> 3
+  TWord s -> length s
+  TPunct s -> length s
+  TAttr s -> length s + 3
+  TInnerAttr s -> length s + 4
+  TColon -> 1
+  TQualSlash -> 1
+  TProjDot -> 1
+  TOpticDot -> 2
+  TLArrowOpt -> 3
+  TPrimFrag s -> length s
+  TTickName s -> length s + 1
+  TTickType s -> length s + 2
+  TEOF -> 0
+
+tok-end-pos: Bytes -> LToken -> (Nat, Nat)
+tok-end-pos bs tok =
+  let sp = lt-span tok
+      start-off = u64-to-nat-clamped (span-start sp)
+      end-off = u64-to-nat-clamped (span-end sp)
+  in if end-off > start-off && end-off <= bytes/len bs then
+    byte-offset-to-line-col bs end-off 0 1 1
+  else (u64-to-nat-clamped (lex/span-line sp), u64-to-nat-clamped (span-col sp) + token-char-len (lt-token tok))
+
+is-tok-var: String -> LToken -> Bool
+is-tok-var wanted t = case lt-token t of TVar s -> s == wanted; _ -> False
+
+is-tok-con: String -> LToken -> Bool
+is-tok-con wanted t = case lt-token t of TCon s -> s == wanted; _ -> False
+
+is-tok-punct: String -> LToken -> Bool
+is-tok-punct wanted t = case lt-token t of TPunct s -> s == wanted; _ -> False
+
+is-tok-op: String -> LToken -> Bool
+is-tok-op wanted t = case lt-token t of TOp s -> s == wanted; _ -> False
+
+is-tactic-arg-start: LToken -> Bool
+is-tactic-arg-start t = case lt-token t of
+  TVar _ -> True
+  TCon _ -> True
+  TInt _ -> True
+  TFloat _ -> True
+  TStr _ -> True
+  TChar _ -> True
+  TTickName _ -> True
+  TPunct "(" -> True
+  TPunct "[" -> True
+  TPunct "{" -> True
+  _ -> False
+
+skip-balanced-delim: String -> String -> Nat -> List LToken -> LToken -> (LToken, List LToken)
+skip-balanced-delim open close depth toks last-tok = case toks of
+  [] -> (last-tok, [])
+  t : rest ->
+    if is-tok-punct open t then skip-balanced-delim open close (depth + 1) rest t
+    else if is-tok-punct close t then
+      if depth <= 1 then (t, rest)
+      else skip-balanced-delim open close (saturating-sub depth 1) rest t
+    else skip-balanced-delim open close depth rest t
+
+#[diverges]
+scan-tactic-step-end: List LToken -> LToken -> (LToken, List LToken)
+scan-tactic-step-end toks last-tok = case toks of
+  [] -> (last-tok, [])
+  t : rest ->
+    if not (eq-u64 (lex/span-line (lt-span t)) (lex/span-line (lt-span last-tok))) then (last-tok, toks)
+    else if is-tok-punct "(" t then
+      let (end-t, after) = skip-balanced-delim "(" ")" 1 rest t in
+      scan-tactic-step-end after end-t
+    else if is-tok-punct "[" t then
+      let (end-t, after) = skip-balanced-delim "[" "]" 1 rest t in
+      scan-tactic-step-end after end-t
+    else if is-tok-punct "{" t then
+      let (end-t, after) = skip-balanced-delim "{" "}" 1 rest t in
+      scan-tactic-step-end after end-t
+    else if is-tok-punct "." t then
+      case rest of
+        nxt : more -> scan-tactic-step-end more nxt
+        [] -> (t, [])
+    else if is-tactic-arg-start t then
+      scan-tactic-step-end rest t
+    else (last-tok, toks)
+
+#[diverges]
+scan-by-alt-chain: List LToken -> LToken -> LToken
+scan-by-alt-chain toks last-tok = case toks of
+  [] -> last-tok
+  t : rest ->
+    let (step-end, after) = scan-tactic-step-end rest t in
+    case after of
+      op : more | is-tok-op "<|>" op -> scan-by-alt-chain more step-end
+      _ -> step-end
+
+scan-by-from: LToken -> List LToken -> Bytes -> (Nat, Nat, Nat, Nat)
+scan-by-from by-tok after-by bs =
+  let sl = u64-to-nat-clamped (lex/span-line (lt-span by-tok))
+      sc = u64-to-nat-clamped (span-col (lt-span by-tok))
+  in case after-by of
+    brace : rest | is-tok-punct "{" brace ->
+      let (close-tok, _) = skip-balanced-delim "{" "}" 1 rest brace in
+      let (el, ec) = tok-end-pos bs close-tok in
+      (sl, sc, el, ec)
+    _ ->
+      let end-tok = scan-by-alt-chain after-by by-tok in
+      let (el, ec) = tok-end-pos bs end-tok in
+      (sl, sc, el, ec)
+
+find-token-at-pos: List LToken -> List LToken -> Nat -> Nat -> Option (List LToken, LToken, List LToken)
+find-token-at-pos prev toks cur-line col = case toks of
+  [] -> None
+  t : rest ->
+    let sp = lt-span t in
+    if u64-to-nat-clamped (lex/span-line sp) == cur-line && u64-to-nat-clamped (span-col sp) == col then Some (prev, t, rest)
+    else find-token-at-pos (t : prev) rest cur-line col
+
+expand-goal-range: GoalSiteKind -> String -> Nat -> Nat -> Nat -> Nat -> (Nat, Nat, Nat, Nat)
+expand-goal-range site-kind text sl sc el ec = case site-kind of
+  SiteProofHole -> (sl, sc, sl, sc + 1)
+  SiteValueHole -> (sl, sc, sl, sc + 1)
+  _ ->
+    let bs = to-bytes text in
+    case lex/source bs of
+      Fail _ _ -> (sl, sc, el, ec)
+      Tokens raw ->
+        let toks = non-virtual-tokens raw in
+        case find-token-at-pos [] toks sl sc of
+          None -> (sl, sc, el, ec)
+          Some (prev, cur, after) ->
+            if is-tok-var "by" cur then scan-by-from cur after bs
+            else case prev of
+              p1 : _ | is-tok-var "by" p1 -> scan-by-from p1 (cur : after) bs
+              p1 : p2 : _ | is-tok-punct "{" p1 && is-tok-var "by" p2 ->
+                scan-by-from p2 (p1 : cur : after) bs
+              _ ->
+                if is-tok-con "Proof" cur then
+                  case after of
+                    d : s : arg : _ | is-tok-punct "." d && (is-tok-var "search" s || is-tok-var "todo" s) ->
+                      let (e2, c2) = tok-end-pos bs arg in
+                      (sl, sc, e2, c2)
+                    _ -> (sl, sc, el, ec)
+                else
+                  let (te, tc) = tok-end-pos bs cur in
+                  if el > sl || (el == sl && ec > tc) then (sl, sc, el, ec)
+                  else (sl, sc, te, tc)
+
+-- -------------------------------------------------------- semantic tokens
+
+token-types-legend: Json
+token-types-legend = json-arr-of
+  [JStr "keyword", JStr "variable", JStr "function", JStr "type"
+  , JStr "class", JStr "enumMember", JStr "method", JStr "property"
+  , JStr "namespace", JStr "number", JStr "string", JStr "operator"
+  , JStr "comment"
+  ]
+
+-- Legend indices:
+-- 0 keyword, 1 variable, 2 function, 3 type, 4 class, 5 enumMember,
+-- 6 method, 7 property, 8 namespace, 9 number, 10 string, 11 operator, 12 comment
+def-token-index: String -> List SymDef -> Nat
+def-token-index name defs = case find-def-matching (\d -> d.def-name == name) defs of
+  None -> 1
+  Some d ->
+    if d.def-kind-token == "function" then 2
+    else if d.def-kind-token == "type" then 3
+    else if d.def-kind-token == "class" then 4
+    else if d.def-kind-token == "enumMember" then 5
+    else if d.def-kind-token == "method" then 6
+    else if d.def-kind-token == "property" then 7
+    else 1
+
+-- These two words are also legal identifiers. Only the declaration
+-- introducer takes the keyword colour.
+alias-intro: String -> List LToken -> Bool
+alias-intro word rest =
+  if word /= "shape" && word /= "effects" then False
+  else case rest of
+    owner : eq : _ -> case (lt-token owner, lt-token eq) of
+      (TCon _, TPunct "=") -> True
+      _ -> False
+    _ -> False
+
+classify-sem-tokens: List LToken -> List SymDef -> List SemTok -> List SemTok
+classify-sem-tokens toks defs acc = case toks of
+  [] -> reverse acc
+  t : rest ->
+    if lt-virtual t then classify-sem-tokens rest defs acc
+    else
+      let sp = lt-span t
+          l = u64-to-nat-clamped (lex/span-line sp)
+          c = u64-to-nat-clamped (span-col sp)
+      in case lt-token t of
+        TWord w -> classify-sem-tokens rest defs ((SemTok l c (length w) 0) : acc)
+        TVar v ->
+          let idx = if v == "by" || alias-intro v rest then 0 else def-token-index v defs in
+          classify-sem-tokens rest defs ((SemTok l c (length v) idx) : acc)
+        TCon cn ->
+          let idx = case find-def-matching (\d -> d.def-name == cn) defs of
+                Some d | d.def-kind-token == "enumMember" -> 5
+                Some d | d.def-kind-token == "class" -> 4
+                _ -> 3 in
+          classify-sem-tokens rest defs ((SemTok l c (length cn) idx) : acc)
+        TOp op -> classify-sem-tokens rest defs ((SemTok l c (length op) 11) : acc)
+        TInt s -> classify-sem-tokens rest defs ((SemTok l c (length s) 9) : acc)
+        TFloat s -> classify-sem-tokens rest defs ((SemTok l c (length s) 9) : acc)
+        TStr b ->
+          let len = case from-bytes b of Some s -> length s + 2; None -> 2 in
+          classify-sem-tokens rest defs ((SemTok l c len 10) : acc)
+        TChar _ -> classify-sem-tokens rest defs ((SemTok l c 3 10) : acc)
+        _ -> classify-sem-tokens rest defs acc
+
+-- Scan `-- ...` line comments and `{- ... -}` block comments for semantic token highlighting.
+scan-line-comments: List String -> Nat -> List SemTok -> List SemTok
+scan-line-comments lines line-no acc = scan-comments-state lines line-no False acc
+
+scan-comments-state: List String -> Nat -> Bool -> List SemTok -> List SemTok
+scan-comments-state lines line-no in-block acc = case lines of
+  [] -> reverse acc
+  line : rest ->
+    if in-block then
+      let len = length line
+          next = if len > 0 then (SemTok line-no 1 len 12) : acc else acc
+          still = not (string-contains "-}" line)
+      in scan-comments-state rest (line-no + 1) still next
+    else if string-contains "{-" line then
+      let len = length line
+          col = case find-block-comment (unpack line) 1 of Some c -> c; None -> 1
+          tok-len = saturating-sub (len + 1) col
+          next = if tok-len > 0 then (SemTok line-no col tok-len 12) : acc else acc
+          still = not (string-contains "-}" line)
+      in scan-comments-state rest (line-no + 1) still next
+    else
+      let next = case find-dash-comment (unpack line) 1 False of
+            Some col ->
+              let len = saturating-sub (length line + 1) col in
+              if len > 0 then (SemTok line-no col len 12) : acc else acc
+            None -> acc in
+      scan-comments-state rest (line-no + 1) False next
+
+find-block-comment: List Char -> Nat -> Option Nat
+find-block-comment cs col = case cs of
+  [] -> None
+  c : rest ->
+    if char/code c == 123 then
+      case rest of
+        c2 : _ | char/code c2 == 45 -> Some col
+        _ -> find-block-comment rest (col + 1)
+    else find-block-comment rest (col + 1)
+
+find-dash-comment: List Char -> Nat -> Bool -> Option Nat
+find-dash-comment cs col in-str = case cs of
+  [] -> None
+  c : rest ->
+    let code = char/code c in
+    if in-str then
+      if code == 92 then (case rest of _ : more -> find-dash-comment more (col + 2) True; [] -> None)
+      else if code == 34 then find-dash-comment rest (col + 1) False
+      else find-dash-comment rest (col + 1) True
+    else if code == 34 then find-dash-comment rest (col + 1) True
+    else if code == 45 then
+      case rest of
+        c2 : _ | char/code c2 == 45 -> Some col
+        _ -> find-dash-comment rest (col + 1) False
+    else find-dash-comment rest (col + 1) False
+
+compare-sem-tok: SemTok -> SemTok -> Ordering
+compare-sem-tok a b = case compare-nat (a.tok-line) (b.tok-line) of
+  EQ -> compare-nat (a.tok-col) (b.tok-col)
+  other -> other
+
+encode-sem-tokens: List SemTok -> Nat -> Nat -> List Json -> List Json
+encode-sem-tokens toks prev-line prev-col acc = case toks of
+  [] -> reverse acc
+  t : rest ->
+    let l0 = saturating-sub (t.tok-line) 1
+        c0 = saturating-sub (t.tok-col) 1
+        dl = saturating-sub l0 prev-line
+        ds = if dl == 0 then saturating-sub c0 prev-col else c0
+        next = (JNum 0) : (JNum (to-int (t.tok-kind))) : (JNum (to-int (t.tok-len))) : (JNum (to-int ds)) : (JNum (to-int dl)) : acc
+    in encode-sem-tokens rest l0 c0 next
+
+semantic-tokens-for: List (String, String) -> List SymDef -> String -> Json
+semantic-tokens-for docs defs file = case lookup file docs of
+  None -> JObj "data" JArrEnd JObjEnd
+  Some text ->
+    let lex-toks = case lex/source (to-bytes text) of
+          Tokens raw -> classify-sem-tokens raw defs []
+          Fail _ _ -> [] in
+    let comments = scan-line-comments (string-lines text) 1 []
+        all = sort-by compare-sem-tok (lex-toks <> comments)
+        encoded = encode-sem-tokens all 0 0 []
+    in JObj "data" (json-arr-of encoded) JObjEnd

@@ -1,0 +1,23 @@
+-- Editor buffer
+data Endpoint
+  | Tcp Int
+  | Unix String
+
+data Account = {
+  host: String,
+  port: Int,
+  endpoint: Endpoint,
+}
+
+#[lsp-badge("Hot")]
+read-host: Account -> String
+read-host acct = acct.host
+
+inspect-endpoint: Account -> Endpoint
+inspect-endpoint acct = acct.endpoint
+
+complete-field: Account -> Int
+complete-field acct = acct.port
+
+main: Int
+main = 0

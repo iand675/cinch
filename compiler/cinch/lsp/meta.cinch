@@ -4,6 +4,7 @@
 
 import algebra/semigroup ((<>))
 import cinch/document (JArr, JArrEnd, JBool, JNull, JNum, JObj, JObjEnd, JStr, Json)
+import cinch/lsp/elab-info (rule-step-hover-md)
 import cinch/meta/types (MetaTableStore, MetaVal, meta-val-render, normalize-table-name, table-rows)
 import cinch/soa/index (nat-to-u64-clamped)
 import data/bool (not)
@@ -21,7 +22,7 @@ export BadgeCell (..), MetaLens (..), AttrCompletion (..), DeclaredAttr (..)
 export badge-cells, badge-trace, meta-code-lenses
 export attr-completions, attr-typo-in, edit-distance
 export call-graph-incoming, call-graph-outgoing
-export meta-lsp-diagnostics-json, meta-inlay-hints-json, meta-code-lenses-json
+export meta-lsp-diagnostics-json, meta-inlay-hints-json, meta-code-lenses-json, meta-code-lenses-with-json
 export meta-hover-json, meta-attr-completions-json
 export meta-prepare-call-hierarchy-json, meta-incoming-calls-json, meta-outgoing-calls-json
 
@@ -333,13 +334,21 @@ scan-badge-hints all-lines lines ln acc = case lines of
       let badge = case string-split-on "\"" (string-drop 13 t) of b : _ -> b; _ -> "Badge"
       in case rest of
         nxt : more ->
-          if string-starts-with "meta lattice " (string-strip nxt) then
-            let lat-name = case string-split-on " " (string-drop 13 (string-strip nxt)) of n : _ -> n; _ -> ""
+          let nt = string-strip nxt in
+          if string-starts-with "meta lattice " nt then
+            let lat-name = case string-split-on " " (string-drop 13 nt) of n : _ -> n; _ -> ""
                 cells = collect-lattice-max all-lines lat-name
-                label = join " " (map (\(k, v) -> "[" <> badge <> ": " <> nat-to-string v <> "]") cells)
+                label = join " " (map (\(_, v) -> "[" <> badge <> ": " <> nat-to-string v <> "]") cells)
                 hint = jobj-of
                   [("position", pos-j (ln + 1) (length nxt))
                   , ("label", JStr label)
+                  , ("kind", JNum 1)
+                  ]
+            in scan-badge-hints all-lines more (ln + 2) (hint : acc)
+          else if nt /= "" && not (string-starts-with "--" nt) && not (string-starts-with "#[" nt) then
+            let hint = jobj-of
+                  [("position", pos-j (ln + 1) (length nxt))
+                  , ("label", JStr ("[" <> badge <> "]"))
                   , ("kind", JNum 1)
                   ]
             in scan-badge-hints all-lines more (ln + 2) (hint : acc)
@@ -390,11 +399,14 @@ char-digit c =
   else if c == '7' then 7 else if c == '8' then 8 else if c == '9' then 9
   else 0
 
--- Code lenses for `meta table` row counts and `open data` variant counts.
+-- Code lenses for `meta table` row counts, `meta rule` steps, `open data` variant counts, and machines.
 meta-code-lenses-json: String -> Json
-meta-code-lenses-json text =
+meta-code-lenses-json text = meta-code-lenses-with-json text []
+
+meta-code-lenses-with-json: String -> List Json -> Json
+meta-code-lenses-with-json text extra =
   let lines = string-lines text
-  in jarr-of (scan-lenses lines lines 0 [])
+  in jarr-of (scan-lenses lines lines 0 [] <> extra)
 
 scan-lenses: List String -> List String -> Nat -> List Json -> List Json
 scan-lenses all-lines lines ln acc = case lines of
@@ -409,6 +421,13 @@ scan-lenses all-lines lines ln acc = case lines of
             , ("command", jobj-of [("title", JStr (nat-to-string cnt <> " rows")), ("command", JStr "cinch.meta.inspect")])
             ]
       in scan-lenses all-lines rest (ln + 1) (lens : acc)
+    else if string-starts-with "meta rule " t then
+      let scnt = count-rule-steps rest 0
+          lens = jobj-of
+            [("range", range-j ln 0 ln 1)
+            , ("command", jobj-of [("title", JStr (nat-to-string scnt <> " rule step(s)")), ("command", JStr "cinch.meta.inspect")])
+            ]
+      in scan-lenses all-lines rest (ln + 1) (lens : acc)
     else if string-starts-with "open data " t then
       let vcnt = count-variants rest 0
           lens = jobj-of
@@ -417,6 +436,17 @@ scan-lenses all-lines lines ln acc = case lines of
             ]
       in scan-lenses all-lines rest (ln + 1) (lens : acc)
     else scan-lenses all-lines rest (ln + 1) acc
+
+count-rule-steps: List String -> Nat -> Nat
+count-rule-steps lines acc = case lines of
+  [] -> acc
+  raw : rest ->
+    let t = string-strip raw in
+    if t == "" then acc
+    else if string-starts-with " " raw || string-starts-with "\t" raw then
+      let inc = if string-starts-with "--" t then 0 else 1 in
+      count-rule-steps rest (acc + inc)
+    else acc
 
 count-rows-for-table: List String -> String -> Nat
 count-rows-for-table lines tname =
@@ -475,10 +505,9 @@ meta-hover-json text line0 =
         cells = collect-lattice-max lines lat-name
         body = join "\n" (map (\(k, v) -> "- " <> k <> "` = " <> nat-to-string v) cells)
     in Some (jobj-of [("contents", jobj-of [("kind", JStr "markdown"), ("value", JStr ("**" <> badge <> "** lattice cells:\n" <> body))])])
-  else if string-starts-with "guard " t then
-    let rule-name = find-enclosing-rule lines line0
-    in Some (jobj-of [("contents", jobj-of [("kind", JStr "markdown"), ("value", JStr ("Rule `" <> rule-name <> "`: 2 rows before guard"))])])
-  else None
+  else case rule-step-hover-md text line0 of
+    Some md -> Some (jobj-of [("contents", jobj-of [("kind", JStr "markdown"), ("value", JStr md)])])
+    None -> None
 
 find-enclosing-rule: List String -> Nat -> String
 find-enclosing-rule lines target = find-rule-up lines target 0 ""

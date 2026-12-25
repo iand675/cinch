@@ -589,6 +589,87 @@ fn arity_of_arrows(ty: &Ty) -> usize {
     }
 }
 
+/// The surface arrow count of an `ast::Type` spine (`Fun` / `DepFun`).
+fn arity_of_ast_arrows(ty: &ast::Type) -> usize {
+    let mut n = 0;
+    let mut cur = ty;
+    loop {
+        match cur {
+            ast::Type::Forall(_, body, _)
+            | ast::Type::Constraint(_, body, _)
+            | ast::Type::SpliceConstraint(_, body, _)
+            | ast::Type::Comp(_, body, _) => cur = body,
+            ast::Type::Fun { res, .. } | ast::Type::DepFun(_, _, _, res, _) => {
+                n += 1;
+                cur = res;
+            }
+            _ => return n,
+        }
+    }
+}
+
+/// Extract runtime parameter positions `(pos, name)` from surface `(x: T) -> ...` binders,
+/// aligned 1-to-1 with the elaborated runtime arrow spine `elab_ty`.
+fn extract_sig_param_positions(surface_ty: &ast::Type, elab_ty: &Ty) -> Vec<(usize, String)> {
+    let mut out = Vec::new();
+    let mut cur_ast = surface_ty;
+    let mut cur_ty = elab_ty;
+    let mut idx = 0usize;
+    loop {
+        match cur_ast {
+            ast::Type::Forall(_, body, _)
+            | ast::Type::Constraint(_, body, _)
+            | ast::Type::SpliceConstraint(_, body, _)
+            | ast::Type::Comp(_, body, _) => {
+                cur_ast = body;
+                continue;
+            }
+            _ => {}
+        }
+        let ast_rem = arity_of_ast_arrows(cur_ast);
+        let ty_rem = arity_of_arrows(cur_ty);
+        if ast_rem == 0 || ty_rem == 0 {
+            break;
+        }
+        if ast_rem > ty_rem {
+            match cur_ast {
+                ast::Type::Fun { res, .. } | ast::Type::DepFun(_, _, _, res, _) => {
+                    cur_ast = res;
+                    continue;
+                }
+                _ => break,
+            }
+        }
+        match (cur_ast, cur_ty) {
+            (ast::Type::DepFun(binder, _, _, ast_res, _), Ty::Fun(_, _, _, cod) | Ty::Pi { cod, .. }) => {
+                let v = binder.text.as_str();
+                if !v.is_empty() && v != "_" && !v.starts_with('$') && !v.starts_with('#') {
+                    out.push((idx, v.to_string()));
+                }
+                idx += 1;
+                cur_ast = ast_res;
+                cur_ty = cod;
+            }
+            (ast::Type::Fun { res: ast_res, .. }, Ty::Pi { var, cod, .. }) => {
+                let v = var.as_str();
+                if !v.is_empty() && v != "_" && !v.starts_with('$') && !v.starts_with('#') {
+                    out.push((idx, v.to_string()));
+                }
+                idx += 1;
+                cur_ast = ast_res;
+                cur_ty = cod;
+            }
+            (ast::Type::Fun { res: ast_res, .. }, Ty::Fun(_, _, _, cod)) => {
+                idx += 1;
+                cur_ast = ast_res;
+                cur_ty = cod;
+            }
+            _ => break,
+        }
+    }
+    out
+}
+
 /// One schema table's derived type name (`billing_events` becomes
 /// `BillingEvents`).
 fn codec_type_name(table: &str) -> Result<String> {
@@ -5119,6 +5200,11 @@ impl Checker {
         self.record_temporal_attrs(&module, &name.text, decl_attrs)?;
         let (desugared_ty, _) = self.desugar_elided_borrows_sig(ty, &[])?;
         let s = self.conv_scheme(ty)?;
+        let surface_sig_pos = extract_sig_param_positions(&desugared_ty, &s.ty);
+        if !surface_sig_pos.is_empty() {
+            self.sig_param_names
+                .insert((module.clone(), name.text.clone()), surface_sig_pos);
+        }
         let mut conclusion = &s.ty;
         while let Ty::Fun(_, _, _, cod) | Ty::Pi { cod, .. } = conclusion {
             conclusion = cod;
@@ -12026,7 +12112,10 @@ impl Checker {
                         if mod_eqs.world_groups.contains(&index) { continue; }
                         for &pos in group {
                             if let Some(slot) = self.top_eqs.get_mut(pos) {
-                                slot.2 = Arc::clone(&dummy_eq);
+                                let id = fn_id(name, &slot.1);
+                                if !self.decreases_attrs.contains_key(id.as_str()) {
+                                    slot.2 = Arc::clone(&dummy_eq);
+                                }
                             }
                         }
                     }
@@ -18010,6 +18099,136 @@ impl Checker {
             false
         }
 
+        #[derive(Clone)]
+        struct ResolvedMeasures {
+            arity: usize,
+            var_positions: Vec<(String, usize)>,
+            measure_iterms: Vec<Option<ITerm>>,
+            struct_vars: Vec<Option<String>>,
+        }
+
+        fn resolve_fn_decreases(
+            checker: &Checker,
+            module: &str,
+            fn_name: &str,
+            eqs: &[&ast::Equation],
+            measures: &[ast::Term],
+            dec_span: ast::Span,
+        ) -> Result<ResolvedMeasures> {
+            let mut sig_pos: Vec<(usize, String)> = checker
+                .sig_param_names
+                .get(&(module.to_string(), fn_name.to_string()))
+                .cloned()
+                .unwrap_or_default();
+            if let Some(scheme) = checker.top_schemes.get(&(module.to_string(), fn_name.to_string())) {
+                let mut cur_ty = &scheme.ty;
+                let mut idx = 0usize;
+                loop {
+                    match cur_ty {
+                        Ty::Pi { var, cod, .. } => {
+                            let v = var.as_str();
+                            if !v.is_empty()
+                                && v != "_"
+                                && !v.starts_with('$')
+                                && !v.starts_with('#')
+                                && !sig_pos.iter().any(|(p, n)| *p == idx && n == v)
+                            {
+                                sig_pos.push((idx, v.to_string()));
+                            }
+                            idx += 1;
+                            cur_ty = cod.as_ref();
+                        }
+                        Ty::Fun(_, _, _, cod) => {
+                            idx += 1;
+                            cur_ty = cod.as_ref();
+                        }
+                        _ => break,
+                    }
+                }
+            }
+            let mut clause_pos: Vec<(usize, String)> = Vec::new();
+            let mut measure_locals: std::collections::HashSet<String> = sig_pos.iter().map(|(_, n)| n.clone()).collect();
+            for eq in eqs {
+                for (pos, pat) in eq.pats.iter().enumerate() {
+                    let mut names = Vec::new();
+                    collect_pat_bound_vars(pat, &mut names);
+                    for nm in names {
+                        if nm != "_" && !nm.starts_with('$') && !nm.starts_with('#') {
+                            measure_locals.insert(nm.clone());
+                            clause_pos.push((pos, nm));
+                        }
+                    }
+                }
+            }
+            let measure_iterms: Vec<Option<ITerm>> = measures
+                .iter()
+                .map(|m| term_to_iterm(m, Rd { checker, module, locals: &measure_locals, measure: true }))
+                .collect();
+            let struct_vars: Vec<Option<String>> = measures
+                .iter()
+                .map(|m| match m {
+                    ast::Term::Var(p) if p.quals.is_empty() => Some(p.name.text.clone()),
+                    _ => None,
+                })
+                .collect();
+            for (j, m_it) in measure_iterms.iter().enumerate() {
+                if m_it.is_none() && struct_vars[j].is_none() {
+                    return Err(Error::at(
+                        dec_span,
+                        format!(
+                            "`#[decreases]` measure component #{} on `{fn_name}` must be an integer arithmetic expression or structural parameter",
+                            j + 1
+                        ),
+                    ));
+                }
+            }
+            let mut referenced_vars: Vec<String> = Vec::new();
+            for (j, m_it) in measure_iterms.iter().enumerate() {
+                if let Some(it) = m_it {
+                    it.free_vars(&mut referenced_vars);
+                }
+                if let Some(sv) = &struct_vars[j] {
+                    if !referenced_vars.contains(sv) {
+                        referenced_vars.push(sv.clone());
+                    }
+                }
+            }
+            let mut var_positions: Vec<(String, usize)> = Vec::with_capacity(referenced_vars.len());
+            for v in referenced_vars {
+                let mut positions: Vec<usize> = Vec::new();
+                for (pos, nm) in sig_pos.iter().chain(clause_pos.iter()) {
+                    if nm == &v && !positions.contains(pos) {
+                        positions.push(*pos);
+                    }
+                }
+                if positions.is_empty() {
+                    return Err(Error::at(
+                        dec_span,
+                        format!("`#[decreases]` variable `{v}` is not a parameter of `{fn_name}`"),
+                    ));
+                }
+                if positions.len() > 1 {
+                    positions.sort_unstable();
+                    return Err(Error::at(
+                        dec_span,
+                        format!(
+                            "`#[decreases]` parameter `{v}` on `{fn_name}` is bound at conflicting parameter positions (position {} vs position {}); name parameters consistently across clauses or in the type signature `({v}: T) -> ...`",
+                            positions[0] + 1,
+                            positions[1] + 1,
+                        ),
+                    ));
+                }
+                var_positions.push((v, positions[0]));
+            }
+            let mut arity = eqs.iter().map(|e| e.pats.len()).max().unwrap_or(0);
+            for &(_, pos) in &var_positions {
+                if pos + 1 > arity {
+                    arity = pos + 1;
+                }
+            }
+            Ok(ResolvedMeasures { arity, var_positions, measure_iterms, struct_vars })
+        }
+
         #[allow(clippy::too_many_arguments)]
         #[crate::grows_stack]
         fn walk_local_decls_decreases(
@@ -18017,7 +18236,7 @@ impl Checker {
             module: &str,
             self_name: &str,
             group: &HashSet<String>,
-            param_names: &[Option<String>],
+            param_names: &ResolvedMeasures,
             measures: &[ast::Term],
             decls: &[ast::LocalDecl],
             env: &mut DecEnv,
@@ -18343,7 +18562,7 @@ impl Checker {
             module: &str,
             self_name: &str,
             group: &HashSet<String>,
-            param_names: &[Option<String>],
+            param_names: &ResolvedMeasures,
             measures: &[ast::Term],
             term: &ast::Term,
             env: &DecEnv,
@@ -18364,77 +18583,59 @@ impl Checker {
                     && callee_reaches_caller(checker, module, callee_name, self_name);
 
                 if in_syntactic_group || in_runtime_scc {
-                    // Determine the callee's formal parameter names & measures.
-                    let (callee_param_names, callee_measures, callee_measure_iterms): (
-                        Vec<Option<String>>,
-                        Vec<ast::Term>,
-                        Vec<Option<ITerm>>,
-                    ) = if callee_name == self_name {
-                        (
-                            param_names.to_vec(),
-                            measures.to_vec(),
-                            measures.iter().map(|m| term_to_iterm(m, Rd { checker, module, locals: &env.bound_names, measure: true })).collect(),
-                        )
-                    } else {
-                        let callee_id = fn_id(module, callee_name);
-                        let Some((c_measures, _)) = checker.decreases_for(callee_id.as_str())
-                        else {
-                            return Err(Error::at(
-                                term.span(),
-                                format!(
-                                    "mutually recursive call from `{self_name}` to `{callee_name}` requires `#[decreases(...)]` on `{callee_name}` as well"
-                                ),
-                            ));
+                    // Determine the callee's canonical parameter positions & measures.
+                    let (callee_resolved, callee_measures): (ResolvedMeasures, Vec<ast::Term>) =
+                        if callee_name == self_name {
+                            (param_names.clone(), measures.to_vec())
+                        } else {
+                            let callee_id = fn_id(module, callee_name);
+                            let Some((c_measures, c_dec_span)) = checker.decreases_for(callee_id.as_str())
+                            else {
+                                return Err(Error::at(
+                                    term.span(),
+                                    format!(
+                                        "mutually recursive call from `{self_name}` to `{callee_name}` requires `#[decreases(...)]` on `{callee_name}` as well"
+                                    ),
+                                ));
+                            };
+                            if c_measures.len() != measures.len() {
+                                return Err(Error::at(
+                                    term.span(),
+                                    format!(
+                                        "mutually recursive `#[decreases]` calls between `{self_name}` and `{callee_name}` must have the same measure tuple length ({} vs {})",
+                                        measures.len(),
+                                        c_measures.len()
+                                    ),
+                                ));
+                            }
+                            let c_eqs: Vec<Arc<ast::Equation>> = checker
+                                .top_eqs_by_module
+                                .get(module)
+                                .and_then(|me| {
+                                    me.groups
+                                        .iter()
+                                        .find(|g| g.first().map(|&p| checker.top_eqs[p].1.as_str()) == Some(callee_name))
+                                        .map(|g| g.iter().map(|&p| Arc::clone(&checker.top_eqs[p].2)).collect())
+                                })
+                                .unwrap_or_default();
+                            let c_eq_refs: Vec<&ast::Equation> = c_eqs.iter().map(|e| e.as_ref()).collect();
+                            let c_resolved = resolve_fn_decreases(
+                                checker,
+                                module,
+                                callee_name,
+                                &c_eq_refs,
+                                c_measures,
+                                *c_dec_span,
+                            )?;
+                            (c_resolved, c_measures.clone())
                         };
-                        if c_measures.len() != measures.len() {
-                            return Err(Error::at(
-                                term.span(),
-                                format!(
-                                    "mutually recursive `#[decreases]` calls between `{self_name}` and `{callee_name}` must have the same measure tuple length ({} vs {})",
-                                    measures.len(),
-                                    c_measures.len()
-                                ),
-                            ));
-                        }
-                        let c_eqs: Vec<Arc<ast::Equation>> = checker
-                            .top_eqs_by_module
-                            .get(module)
-                            .and_then(|me| {
-                                me.groups
-                                    .iter()
-                                    .find(|g| g.first().map(|&p| checker.top_eqs[p].1.as_str()) == Some(callee_name))
-                                    .map(|g| g.iter().map(|&p| Arc::clone(&checker.top_eqs[p].2)).collect())
-                            })
-                            .unwrap_or_default();
-                        let arity = c_eqs.first().map(|e| e.pats.len()).unwrap_or(0);
-                        let mut c_pnames = vec![None; arity];
-                        for eq in &c_eqs {
-                            for (idx, p) in eq.pats.iter().enumerate() {
-                                if idx < arity && c_pnames[idx].is_none() {
-                                    if let ast::Pat::Var(n, _) = p {
-                                        c_pnames[idx] = Some(n.text.clone());
-                                    }
-                                }
-                            }
-                        }
-                        let mut c_locals_vec: Vec<String> = Vec::new();
-                        for eq in &c_eqs {
-                            for p in &eq.pats {
-                                collect_pat_bound_vars(p, &mut c_locals_vec);
-                            }
-                        }
-                        let c_locals: std::collections::HashSet<String> = c_locals_vec.into_iter().collect();
-                        let c_iterms =
-                            c_measures.iter().map(|m| term_to_iterm(m, Rd { checker, module, locals: &c_locals, measure: true })).collect();
-                        (c_pnames, c_measures.clone(), c_iterms)
-                    };
 
-                    if call_args.len() < callee_param_names.len() {
+                    if call_args.len() < callee_resolved.arity {
                         return Err(Error::at(
                             term.span(),
                             format!(
                                 "`#[decreases]` on `{self_name}` requires saturated recursive calls (expected at least {} arguments to `{callee_name}`, got {})",
-                                callee_param_names.len(),
+                                callee_resolved.arity,
                                 call_args.len()
                             ),
                         ));
@@ -18446,7 +18647,7 @@ impl Checker {
                             measures, a, env, shadow_seq, dec_span,
                         )?;
                     }
-                    // Build callee formal -> actual ITerm substitution map (for simultaneous substitution).
+                    // Build callee formal -> actual ITerm substitution map by canonical parameter position.
                     let mut subst_map: HashMap<String, ITerm> = HashMap::new();
                     let mut arg_by_param: HashMap<String, &ast::Term> = HashMap::new();
                     // Exactness and no-wrap side conditions each argument's
@@ -18457,85 +18658,75 @@ impl Checker {
                     // reads contribute obligations, so an accumulator that no
                     // measure mentions (`f (dec n) (wrapping-add-u64 acc 2)`)
                     // does not have to justify its own step.
-                    let mut arg_sides: Vec<Vec<PTerm>> = vec![Vec::new(); callee_param_names.len()];
-                    for (idx, pname_opt) in callee_param_names.iter().enumerate() {
-                        let step_sides = &mut arg_sides[idx];
-                        if let Some(pname) = pname_opt {
-                            arg_by_param.insert(pname.clone(), call_args[idx]);
-                            // A step spelled through a same-module helper
-                            // (`f (inc i)`, `f (minus n 1)`) reads as the
-                            // arithmetic the helper's body performs. Each
-                            // reading collects its own side conditions, and
-                            // only the one that supplies the value contributes
-                            // them: a failed attempt must not leave obligations
-                            // the branch never had to discharge.
-                            let mut helper_sides = Vec::new();
-                            let helper_read = flatten_term_app(call_args[idx]).and_then(|(head, hargs)| {
-                                let arg_rd = Rd { checker, module, locals: &env.bound_names, measure: false };
-                                if head.quals.is_empty() && head.name.text.as_str() == self_name
-                                    || arg_rd.vocab(head).is_some()
-                                {
-                                    return None;
-                                }
-                                // A parameter, `let`, lambda, or case binder
-                                // of this equation shadows the top-level name,
-                                // so the helper that runs is the local one and
-                                // the top-level definition is not what to
-                                // inline.
-                                if arg_rd.is_local(head) {
-                                    return None;
-                                }
-                                let mut actuals = Vec::with_capacity(hargs.len());
-                                for a in &hargs {
-                                    actuals.push(arg_to_iterm(a, &mut helper_sides, Rd { checker, module, locals: &env.bound_names, measure: false })?);
-                                }
-                                helper_step(Rd { checker, module, locals: &env.bound_names, measure: false }, head, &actuals, &mut helper_sides, 0)
-                            });
-                            let mut direct_sides = Vec::new();
-                            let direct_read = arg_to_iterm(call_args[idx], &mut direct_sides, Rd { checker, module, locals: &env.bound_names, measure: false });
-                            let read = match (helper_read, direct_read) {
-                                (Some(it), _) => {
-                                    step_sides.append(&mut helper_sides);
-                                    Some(it)
-                                }
-                                (None, Some(it)) => {
-                                    step_sides.append(&mut direct_sides);
-                                    Some(it)
-                                }
-                                (None, None) => None,
-                            };
-                            if let Some(mut arg_it) = read {
-                                // A recursive argument may be a `let` alias
-                                // for an arithmetic step (`let next =
-                                // wrapping-add-u64 idx 16 in ... f next`).
-                                // The environment records those equations, so
-                                // resolve the alias: the measure proof needs
-                                // the step itself, not an opaque name.
-                                for _ in 0..8 {
-                                    let mut names = Vec::new();
-                                    arg_it.free_vars(&mut names);
-                                    let mut replaced = false;
-                                    for (name, rhs) in &env.local_eqs {
-                                        if names.iter().any(|n| n == name) {
-                                            arg_it = arg_it.subst(name, rhs);
-                                            if let Some((_, sides)) =
-                                                env.alias_sides.iter().find(|(a, _)| a == name)
-                                            {
-                                                for side in sides {
-                                                    if !step_sides.contains(side) {
-                                                        step_sides.push(side.clone());
-                                                    }
+                    let mut arg_sides: Vec<Vec<PTerm>> = vec![Vec::new(); call_args.len()];
+                    for (pname, pos) in &callee_resolved.var_positions {
+                        let idx = *pos;
+                        arg_by_param.insert(pname.clone(), call_args[idx]);
+                        let mut step_sides = Vec::new();
+                        // A step spelled through a same-module helper
+                        // (`f (inc i)`, `f (minus n 1)`) reads as the
+                        // arithmetic the helper's body performs. Each
+                        // reading collects its own side conditions, and
+                        // only the one that supplies the value contributes
+                        // them: a failed attempt must not leave obligations
+                        // the branch never had to discharge.
+                        let mut helper_sides = Vec::new();
+                        let helper_read = flatten_term_app(call_args[idx]).and_then(|(head, hargs)| {
+                            let arg_rd = Rd { checker, module, locals: &env.bound_names, measure: false };
+                            if head.quals.is_empty() && head.name.text.as_str() == self_name
+                                || arg_rd.vocab(head).is_some()
+                            {
+                                return None;
+                            }
+                            if arg_rd.is_local(head) {
+                                return None;
+                            }
+                            let mut actuals = Vec::with_capacity(hargs.len());
+                            for a in &hargs {
+                                actuals.push(arg_to_iterm(a, &mut helper_sides, Rd { checker, module, locals: &env.bound_names, measure: false })?);
+                            }
+                            helper_step(Rd { checker, module, locals: &env.bound_names, measure: false }, head, &actuals, &mut helper_sides, 0)
+                        });
+                        let mut direct_sides = Vec::new();
+                        let direct_read = arg_to_iterm(call_args[idx], &mut direct_sides, Rd { checker, module, locals: &env.bound_names, measure: false });
+                        let read = match (helper_read, direct_read) {
+                            (Some(it), _) => {
+                                step_sides.append(&mut helper_sides);
+                                Some(it)
+                            }
+                            (None, Some(it)) => {
+                                step_sides.append(&mut direct_sides);
+                                Some(it)
+                            }
+                            (None, None) => None,
+                        };
+                        if let Some(mut arg_it) = read {
+                            for _ in 0..8 {
+                                let mut names = Vec::new();
+                                arg_it.free_vars(&mut names);
+                                let mut replaced = false;
+                                for (name, rhs) in &env.local_eqs {
+                                    if names.iter().any(|n| n == name) {
+                                        arg_it = arg_it.subst(name, rhs);
+                                        if let Some((_, sides)) =
+                                            env.alias_sides.iter().find(|(a, _)| a == name)
+                                        {
+                                            for side in sides {
+                                                if !step_sides.contains(side) {
+                                                    step_sides.push(side.clone());
                                                 }
                                             }
-                                            replaced = true;
                                         }
+                                        replaced = true;
                                     }
-                                    if !replaced { break; }
                                 }
-                                subst_map.insert(pname.clone(), arg_it);
+                                if !replaced { break; }
                             }
+                            subst_map.insert(pname.clone(), arg_it);
                         }
+                        arg_sides[idx] = step_sides;
                     }
+                    let callee_measure_iterms = &callee_resolved.measure_iterms;
                     let mut decreased = false;
                     let mut last_reason = String::new();
                     for j in 0..measures.len() {
@@ -18602,13 +18793,11 @@ impl Checker {
                         if let Some(callee_it) = &callee_measure_iterms[j] {
                             let mut formals_used = Vec::new();
                             callee_it.free_vars(&mut formals_used);
-                            for (idx, pname_opt) in callee_param_names.iter().enumerate() {
-                                if let Some(pn) = pname_opt {
-                                    if formals_used.iter().any(|f| f == pn) {
-                                        for side in &arg_sides[idx] {
-                                            if !measure_sides.contains(side) {
-                                                measure_sides.push(side.clone());
-                                            }
+                            for (pn, pos) in &callee_resolved.var_positions {
+                                if formals_used.iter().any(|f| f == pn) {
+                                    for side in &arg_sides[*pos] {
+                                        if !measure_sides.contains(side) {
+                                            measure_sides.push(side.clone());
                                         }
                                     }
                                 }
@@ -19313,53 +19502,46 @@ impl Checker {
             Ok(())
         }
 
-        let group = self.rec_group(name);
-        // The measure expression is read before any one equation's environment
-        // exists, so the names it must not resolve through the arithmetic table
-        // are the union of every equation's bound names. That over-approximates
-        // the locals in scope for any single clause, which can only make the
-        // reader refuse more.
-        let measure_locals: std::collections::HashSet<String> = {
-            let mut names = Vec::new();
-            for eq in eqs {
-                for pat in &eq.pats {
-                    collect_pat_bound_vars(pat, &mut names);
-                }
-            }
-            names.into_iter().collect()
-        };
-        let init_measure_iterms: Vec<Option<ITerm>> =
-            measures.iter().map(|m| term_to_iterm(m, Rd { checker: self, module, locals: &measure_locals, measure: true })).collect();
-        let init_measure_struct_vars: Vec<Option<String>> = measures
-            .iter()
-            .map(|m| {
-                if let ast::Term::Var(p) = m {
-                    if p.quals.is_empty() {
-                        Some(p.name.text.clone())
-                    } else {
-                        None
-                    }
-                } else {
-                    None
-                }
-            })
-            .collect();
-        for (j, m_it) in init_measure_iterms.iter().enumerate() {
-            if m_it.is_none() && init_measure_struct_vars[j].is_none() {
-                return Err(Error::at(
-                    dec_span,
-                    format!(
-                        "`#[decreases]` measure component #{} on `{name}` must be an integer arithmetic expression or structural parameter",
-                        j + 1
-                    ),
-                ));
-            }
+        if eqs.is_empty() || eqs.iter().all(|e| e.name.text.is_empty()) {
+            return Ok(());
         }
+        let group = self.rec_group(name);
+        let param_names = resolve_fn_decreases(self, module, name, eqs, measures, dec_span)?;
         let mut shadow_seq: usize = 0;
         for eq in eqs {
+            let clause_slot_names: Vec<String> = (0..eq.pats.len().max(param_names.arity))
+                .map(|i| match eq.pats.get(i) {
+                    Some(ast::Pat::Var(n, _)) | Some(ast::Pat::As(n, _, _)) => n.text.clone(),
+                    _ => format!("$param_pos#{i}"),
+                })
+                .collect();
+            let clause_measure_remap: HashMap<String, ITerm> = param_names
+                .var_positions
+                .iter()
+                .map(|(v, pos)| (v.clone(), ITerm::Var(clause_slot_names[*pos].clone().into())))
+                .collect();
+            let clause_measure_iterms: Vec<Option<ITerm>> = param_names
+                .measure_iterms
+                .iter()
+                .map(|opt| opt.as_ref().map(|it| subst_iterm_map(it, &clause_measure_remap)))
+                .collect();
+            let clause_struct_vars: Vec<Option<String>> = param_names
+                .struct_vars
+                .iter()
+                .map(|opt| {
+                    opt.as_ref().map(|sv| {
+                        param_names
+                            .var_positions
+                            .iter()
+                            .find(|(v, _)| v == sv)
+                            .map(|(_, pos)| clause_slot_names[*pos].clone())
+                            .unwrap_or_else(|| sv.clone())
+                    })
+                })
+                .collect();
             let mut env = DecEnv {
-                measure_struct_vars: init_measure_struct_vars.clone(),
-                measure_iterms: init_measure_iterms.clone(),
+                measure_struct_vars: clause_struct_vars,
+                measure_iterms: clause_measure_iterms,
                 local_eqs: Vec::new(),
                 alias_sides: Vec::new(),
                 // Every variable the head patterns bind is a local name: a
@@ -19388,16 +19570,16 @@ impl Checker {
                 loop {
                     match cur_ty {
                         Ty::Pi { var, cod, .. } => {
-                            if let Some(ast::Pat::Var(pn, _)) = eq.pats.get(idx) {
-                                param_subst.push((var.to_string(), pn.text.clone()));
-                                param_subst.push((format!("$a{idx}"), pn.text.clone()));
+                            if let Some(slot_name) = clause_slot_names.get(idx) {
+                                param_subst.push((var.to_string(), slot_name.clone()));
+                                param_subst.push((format!("$a{idx}"), slot_name.clone()));
                             }
                             idx += 1;
                             cur_ty = cod.as_ref();
                         }
                         Ty::Fun(_, _, _, cod) => {
-                            if let Some(ast::Pat::Var(pn, _)) = eq.pats.get(idx) {
-                                param_subst.push((format!("$a{idx}"), pn.text.clone()));
+                            if let Some(slot_name) = clause_slot_names.get(idx) {
+                                param_subst.push((format!("$a{idx}"), slot_name.clone()));
                             }
                             idx += 1;
                             cur_ty = cod.as_ref();
@@ -19411,17 +19593,12 @@ impl Checker {
                     }
                 }
             }
-            let mut param_names: Vec<Option<String>> = Vec::with_capacity(eq.pats.len());
             for (i, pat) in eq.pats.iter().enumerate() {
-                let pname = match pat {
-                    ast::Pat::Var(n, _) => Some(n.text.clone()),
-                    _ => None,
-                };
+                let slot_name = clause_slot_names.get(i).map(String::as_str);
                 if let Some(dty) = doms.get(i) {
                     record_pat_types(self, module, pat, dty, &param_subst, &mut env);
                 }
-                record_pat_constraints(self, module, pat, pname.as_deref(), &mut env, &mut shadow_seq, false);
-                param_names.push(pname);
+                record_pat_constraints(self, module, pat, slot_name, &mut env, &mut shadow_seq, false);
             }
             for mut sp in scheme_preds {
                 for (formal, actual) in &param_subst {
@@ -19801,7 +19978,10 @@ impl Checker {
             return self.check_corec_proof_guardedness(name, scheme, eqs);
         }
         if self.corec.contains(&key) {
-            let group = self.rec_group(name);
+            if eqs.is_empty() || eqs.iter().all(|e| e.name.text.is_empty()) {
+            return Ok(());
+        }
+        let group = self.rec_group(name);
             for e in eqs {
                 let mut bound = Vec::new();
                 for p in &e.pats {
@@ -19821,6 +20001,9 @@ impl Checker {
         }
         let diverge = self.diverges_defs.contains(fn_id(&self.current_module, name).as_str());
         let _ = scheme;
+        if eqs.is_empty() || eqs.iter().all(|e| e.name.text.is_empty()) {
+            return Ok(());
+        }
         let group = self.rec_group(name);
         for e in eqs {
             let mut bound = Vec::new();
@@ -20237,6 +20420,9 @@ impl Checker {
         scheme: &Scheme,
         eqs: &[&ast::Equation],
     ) -> Result<()> {
+        if eqs.is_empty() || eqs.iter().all(|e| e.name.text.is_empty()) {
+            return Ok(());
+        }
         let group = self.rec_group(name);
         if group.len() > 1 {
             for member in group.iter() {

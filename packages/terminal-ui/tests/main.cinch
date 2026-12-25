@@ -509,6 +509,13 @@ graphemes _u =
   let wave-skin = "\u{1f44b}\u{1f3fd}" in -- 👋🏽
   let keycap = "1\u{fe0f}\u{20e3}" in -- 1️⃣
   let accent = "e\u{0301}" in -- é (decomposed)
+  let hangul-lvt = "\u{1100}\u{1161}\u{11a8}" in -- ᄀ + ᅡ + ᆨ (GB6/7/8)
+  let hangul-lv-t = "\u{ac00}\u{11a8}" in -- 가 + ᆨ (GB7: LV × T)
+  let two-flags = "\u{1f1fa}\u{1f1f8}\u{1f1ef}\u{1f1f5}" in -- 🇺🇸🇯🇵 (GB12/13: two pairs)
+  let three-ri = "\u{1f1fa}\u{1f1f8}\u{1f1e6}" in -- 🇺🇸 + 🇦 (GB12/13: pair + lone RI)
+  let indic-conjunct = "\u{0915}\u{094d}\u{0937}" in -- क + ् + ष (GB9c: InCB Consonant Linker Consonant)
+  let indic-separate = "\u{0915}\u{0937}" in -- क + ष (no Linker -> 2 clusters)
+  let non-extpic-zwj = "a\u{200d}\u{1f600}" in -- a + ZWJ + 😀 (GB11 requires leading ExtPic -> 2 clusters)
   let styled-fam = apply-inline (style/new |> fg cyan) (string/concat "Hi " family) in
   let b = buf-new 10 2 |> buf-set-string 0 0 (string/concat family "!") style/new in
   let c0 = buf-get 0 0 b in
@@ -524,6 +531,13 @@ graphemes _u =
   , assert-eq "grapheme-keycap-width" (2: Nat) (string keycap)
   , assert-eq "grapheme-combining-count" (1: Nat) (grapheme-count accent)
   , assert-eq "grapheme-combining-width" (1: Nat) (string accent)
+  , assert-eq "grapheme-hangul-jamo-lvt" (1: Nat) (grapheme-count hangul-lvt)
+  , assert-eq "grapheme-hangul-lv-plus-t" (1: Nat) (grapheme-count hangul-lv-t)
+  , assert-eq "grapheme-two-flags-count" (2: Nat) (grapheme-count two-flags)
+  , assert-eq "grapheme-three-ri-count" (2: Nat) (grapheme-count three-ri)
+  , assert-eq "grapheme-indic-conjunct-gb9c" (1: Nat) (grapheme-count indic-conjunct)
+  , assert-eq "grapheme-indic-non-conjunct" (2: Nat) (grapheme-count indic-separate)
+  , assert-eq "grapheme-non-extpic-zwj-gb11" (2: Nat) (grapheme-count non-extpic-zwj)
   , assert-eq "ansi-visible-width-zwj" (5: Nat) (visible-width styled-fam)
   , assert-eq "ansi-trunc-zwj" (string/concat "Hi " family) (strip (truncate 5 "" styled-fam))
   , assert-eq "buf-zwj-glyph" family c0.symbol

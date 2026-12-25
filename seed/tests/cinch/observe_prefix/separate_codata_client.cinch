@@ -1,0 +1,14 @@
+import Mach
+import data/nat
+
+corec client-scan: Nat -> Machine
+corec client-scan acc = Machine {
+  out = acc,
+  step = \x -> delay (\() -> client-scan (acc + x + 1))
+}
+
+main: Int
+main =
+  let a = (force ((start-scan 1).step 2)).out
+      b = (force ((client-scan 1).step 2)).out
+  in if a == 3 && b == 4 then 0 else 1

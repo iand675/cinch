@@ -28,8 +28,14 @@ fn invalidated(g: &Json) { let hs: Vec<_> = g["hypotheses"].arr().iter().filter(
 #[test] fn initialize_capabilities_and_shutdown() {
     let mut c = Lsp::new(); let init = c.initialize(); let caps = &init["result"]["capabilities"];
     assert_eq!(caps["textDocumentSync"].num(),1); for key in ["hoverProvider","definitionProvider"] { assert_eq!(caps[key],Json::Bool(true)); }
+    assert_eq!(caps["codeLensProvider"],obj(&[("resolveProvider",Json::Bool(false))]));
     assert_eq!(caps["completionProvider"]["triggerCharacters"],array(&[text(".")]));
-    assert_eq!(caps["semanticTokensProvider"]["full"],Json::Bool(true)); assert_eq!(caps["experimental"]["proofGoalProvider"],Json::Bool(true));
+    assert_eq!(caps["semanticTokensProvider"]["full"],Json::Bool(true));
+    assert_eq!(caps["experimental"]["proofGoalProvider"],Json::Bool(true));
+    assert_eq!(caps["experimental"]["elabInfoProvider"],Json::Bool(true));
+    let sample_lens = obj(&[("range",obj(&[])),("command",obj(&[("title",text("2 rows")),("command",text("cinch.meta.inspect"))]))]);
+    assert_eq!(c.request("codeLens/resolve",sample_lens.clone())["result"],sample_lens);
+    assert_eq!(c.request("codeLens/resolve",Json::Null)["error"]["code"].num(),-32602);
     assert_eq!(c.request("textDocument/rename",obj(&[]))["error"]["code"].num(),-32601); c.close();
 }
 #[test] fn proved_tactics_hover_and_cursor_anywhere() {
@@ -198,4 +204,86 @@ fn written_shapes_and_named_slots_survive_checking() {
     empty_diags(&client.change(URI, &changed));
     contains(&client.hover(URI, &changed, "read-port {", 0), "Settings -> Int");
     client.close();
+}
+
+#[test]
+fn optic_postfix_completion_badges_lenses_elab_info_and_verified_quick_fixes() {
+    let src = fixture("optic_completion_and_elab_info");
+    let (mut c, notes) = start(src);
+    empty_diags(&notes);
+
+    // 1. Concrete postfix/optic `.field` completion on `acct.` (`Account`).
+    let field_comp = c.at("textDocument/completion", URI, src, "acct.port", 5);
+    let field_items = field_comp["result"]["items"].arr();
+    for expected in ["host", "port", "endpoint"] {
+        let item = field_items.iter().find(|i| i["label"].str() == expected)
+            .unwrap_or_else(|| panic!("missing field {expected} in {field_items:?}"));
+        contains(item["detail"].str(), "Lens Account");
+    }
+    assert!(!field_items.iter().any(|i| i["label"].str() == "main"), "{field_items:?}");
+
+    // 2. Chained sum prism completion on `acct.endpoint.` (`Endpoint`).
+    let chained = src.replace("acct.endpoint", "acct.endpoint.");
+    let _ = c.change(URI, &chained);
+    let prism_comp = c.at("textDocument/completion", URI, &chained, "acct.endpoint.", 14);
+    let prism_items = prism_comp["result"]["items"].arr();
+    for ctor in ["Tcp", "Unix"] {
+        let item = prism_items.iter().find(|i| i["label"].str() == ctor)
+            .unwrap_or_else(|| panic!("missing prism {ctor} in {prism_items:?}"));
+        contains(item["detail"].str(), "Prism");
+    }
+    empty_diags(&c.change(URI, src));
+
+    // 3. Function-level `#[lsp-badge("Hot")]` inlay hint.
+    let hints = c.request("textDocument/inlayHint", doc(URI))["result"].clone();
+    assert!(hints.arr().iter().any(|h| h["label"].str().contains("[Hot]")), "{hints:?}");
+
+    // 4. `meta/elab-info` on tactic steps, `meta rule` intermediate rows, and symbols.
+    let proof_src = fixture("multistep_tactic_block_reports_per_step_outcomes");
+    empty_diags(&c.change(URI, proof_src));
+    let tac_info = c.at("meta/elab-info", URI, proof_src, "assumption", 2)["result"].clone();
+    assert_eq!(tac_info["kind"], text("tactic"));
+    assert_eq!(tac_info["status"], text("proved"));
+    assert_eq!(tac_info["goalAfter"], text("True"));
+    assert_eq!(tac_info["steps"].arr().len(), 3);
+
+    // 5. Relational `meta` surface: lattice badges, lenses, `meta/elab-info` rule steps, and verified `suggest_edit` quick-fixes.
+    let meta_src = fs::read_to_string(root().join("seed/tests/fixtures/lsp-meta/Main.cinch")).unwrap();
+    let _ = c.change(URI, &meta_src);
+
+    let rule_info = c.at("meta/elab-info", URI, &meta_src, "guard (r.name == \"/a\")", 2)["result"].clone();
+    assert_eq!(rule_info["kind"], text("metaRuleStep"));
+    assert_eq!(rule_info["rule"], text("seen-from-route"));
+    assert_eq!(rule_info["rowCount"].num(), 2);
+
+    let sym_info = c.at("meta/elab-info", URI, &meta_src, "quad 2", 1)["result"].clone();
+    assert_eq!(sym_info["kind"], text("symbol"));
+    assert_eq!(sym_info["name"], text("quad"));
+
+    let meta_hints = c.request("textDocument/inlayHint", doc(URI))["result"].clone();
+    assert!(meta_hints.arr().iter().any(|h| {
+        let l = h["label"].str();
+        l.contains("[Hits: 9]") && l.contains("[Hits: 1]")
+    }), "{meta_hints:?}");
+
+    let lenses = c.request("textDocument/codeLens", doc(URI))["result"].clone();
+    let titles: Vec<_> = lenses.arr().iter().map(|l| l["command"]["title"].str()).collect();
+    assert!(titles.iter().any(|t| t.starts_with("2 rows")), "{titles:?}");
+    assert!(titles.iter().any(|t| t.starts_with("1 rows")), "{titles:?}");
+    assert!(titles.iter().any(|t| t.contains("rule step")), "{titles:?}");
+    assert!(titles.iter().any(|t| t.contains("variant") && t.contains("across")), "{titles:?}");
+
+    let (alpha_line, _) = position(&meta_src, "alpha = 1", 0);
+    let actions = c.request("textDocument/codeAction", obj(&[
+        ("textDocument", obj(&[("uri", text(URI))])),
+        ("range", obj(&[
+            ("start", obj(&[("line", Json::Num(alpha_line as i64)), ("character", Json::Num(0))])),
+            ("end", obj(&[("line", Json::Num(alpha_line as i64)), ("character", Json::Num(1))])),
+        ])),
+    ]))["result"].clone();
+    let action_titles: Vec<_> = actions.arr().iter().map(|a| a["title"].str()).collect();
+    assert!(action_titles.iter().any(|t| t.contains("alpha-body")), "{action_titles:?}");
+    assert!(!action_titles.iter().any(|t| t.contains("alpha-unverified")), "{action_titles:?}");
+
+    c.close();
 }

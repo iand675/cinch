@@ -1,0 +1,536 @@
+-- | cinch/lsp/completion: identifier completion (respecting `HideSymbol`),
+-- concrete postfix/optic `.field` / `.Ctor` / `.[]` completion, and optic
+-- segment hover.
+
+import algebra/semigroup ((<>))
+import cinch/ast (
+  DCodata, DCorec, DData, DExtend, DOpenData, DProof, DRecord, DSpec, Decl, Module, TypeExpr,
+  module-decls
+)
+import cinch/document (JBool, JNum, JObj, JObjEnd, JStr, Json)
+import cinch/load (ImportedValue, LoadedInterface)
+import cinch/lsp/surface (Surface, generated-name, surface-items)
+import cinch/lsp/types (
+  CompItem, SymDef, TypeCtor, TypeField, TypeMembers, bare-ident, compare-str, is-ident-char,
+  is-qual-ident-char
+)
+import cinch/proof-goals (json-arr-of)
+import cinch/soa/index (nat-to-u64-clamped)
+import data/bool (not)
+import data/char as char
+import data/hash-map (HashMap)
+import data/hash-map as hash-map
+import data/list (List, any, filter, find, foldl, lookup, map, nth, reverse, sort-by)
+import data/nat (saturating-sub, to-int)
+import data/option (None, Option, Some)
+import data/string (char-at, concat-all, length, pack, unpack)
+import text/scan (
+  string-contains, string-drop, string-ends-with, string-lines, string-split-on, string-starts-with,
+  string-strip, string-take
+)
+
+export completions-at, index-type-members, optic-hover-md, prefix-before-pos
+
+-- ------------------------------------------ indexing record fields & sum ctors
+
+builtin-type-members: List TypeMembers
+builtin-type-members =
+  [TypeMembers "Option" [] [TypeCtor "Some" "a", TypeCtor "None" "Unit"]
+  , TypeMembers "Result" [] [TypeCtor "Ok" "b", TypeCtor "Err" "a"]
+  , TypeMembers "List" [] [TypeCtor "Cons" "(a, List a)", TypeCtor "Nil" "Unit"]
+  , TypeMembers "Ordering" [] [TypeCtor "LT" "Unit", TypeCtor "EQ" "Unit", TypeCtor "GT" "Unit"]
+  ]
+
+field-referenced-later: String -> List (String, String) -> Bool
+field-referenced-later fname later = any (\(_, fty) -> string-contains fname fty) later
+
+build-type-fields: Bool -> List (String, String) -> List TypeField
+build-type-fields force-ro pairs = case pairs of
+  [] -> []
+  (fn, fty) : rest ->
+    let ro = force-ro || field-referenced-later fn rest in
+    TypeField fn fty ro : build-type-fields force-ro rest
+
+parse-shape-fields: String -> List TypeField
+parse-shape-fields spelling =
+  case string-split-on "{" spelling of
+    _ : after : _ ->
+      let body = case string-split-on "}" after of b : _ -> b; _ -> after
+          parts = string-split-on "," body
+          pairs = foldl (\acc p ->
+            case string-split-on ":" p of
+              k : v : _ ->
+                let kn = string-strip k
+                    vn = string-strip v
+                in if kn /= "" && vn /= "" then (kn, vn) : acc else acc
+              _ -> acc) [] parts
+      in build-type-fields False (reverse pairs)
+    _ -> []
+
+upsert-type-members: TypeMembers -> List TypeMembers -> List TypeMembers
+upsert-type-members tm xs = case xs of
+  [] -> [tm]
+  cur : rest ->
+    if cur.tm-name == tm.tm-name then
+      TypeMembers cur.tm-name (cur.tm-fields <> tm.tm-fields) (cur.tm-ctors <> tm.tm-ctors) : rest
+    else cur : upsert-type-members tm rest
+
+index-decl-members: (TypeExpr -> String) -> Decl -> List TypeMembers -> List TypeMembers
+index-decl-members render-ty d acc = case d of
+  DRecord _ name _ fields | not (generated-name name) ->
+    let tfs = build-type-fields False (map (\(n, t) -> (n, render-ty t)) fields) in
+    upsert-type-members (TypeMembers (bare-ident name) tfs []) acc
+  DCodata _ name _ fields | not (generated-name name) ->
+    let tfs = build-type-fields True (map (\(n, t) -> (n, render-ty t)) fields) in
+    upsert-type-members (TypeMembers (bare-ident name) tfs []) acc
+  DData _ name _ ctors | not (generated-name name) ->
+    let tcs = map (\(cn, ct) -> TypeCtor (bare-ident cn) (ctor-payload-str (render-ty ct))) ctors in
+    upsert-type-members (TypeMembers (bare-ident name) [] tcs) acc
+  DOpenData _ name _ _ ctors ->
+    let tcs = map (\(cn, ct) -> TypeCtor (bare-ident cn) (ctor-payload-str (render-ty ct))) ctors in
+    upsert-type-members (TypeMembers (bare-ident name) [] tcs) acc
+  DExtend _ name ctors ->
+    let tcs = map (\(cn, ct) -> TypeCtor (bare-ident cn) (ctor-payload-str (render-ty ct))) ctors in
+    upsert-type-members (TypeMembers (bare-ident name) [] tcs) acc
+  DProof _ inner -> index-decl-members render-ty inner acc
+  DSpec _ inner -> index-decl-members render-ty inner acc
+  DCorec _ inner -> index-decl-members render-ty inner acc
+  _ -> acc
+
+ctor-payload-str: String -> String
+ctor-payload-str rendered =
+  case string-split-on " -> " rendered of
+    [_] -> "Unit"
+    parts -> join-init parts
+
+join-init: List String -> String
+join-init xs = case xs of
+  [] -> "Unit"
+  [_] -> "Unit"
+  [a, _] -> a
+  a : rest -> a <> " -> " <> join-init rest
+
+index-surface-shapes: List (String, String) -> List TypeMembers -> List TypeMembers
+index-surface-shapes docs acc =
+  foldl (\a (_, src) ->
+    foldl (\inner item ->
+      if string-starts-with "shape " item.spelling then
+        let flds = parse-shape-fields item.spelling in
+        case flds of
+          [] -> inner
+          _ -> upsert-type-members (TypeMembers (bare-ident item.name) flds []) inner
+      else inner) a (surface-items src)) acc docs
+
+index-type-members: (TypeExpr -> String) -> List Module -> List (String, String) -> List TypeMembers
+index-type-members render-ty mods docs =
+  let from-mods = foldl (\acc m ->
+        foldl (\a d -> index-decl-members render-ty d a) acc (module-decls m)) builtin-type-members mods
+  in index-surface-shapes docs from-mods
+
+-- ------------------------------------------- receiver & optic type resolution
+
+peel-type-head: String -> String
+peel-type-head raw =
+  let s = string-strip raw
+      unparen = if string-starts-with "(" s && string-ends-with ")" s && length s >= 2 then
+                  string-strip (string-take (nat-to-u64-clamped (saturating-sub (length s) 2)) (string-drop 1 s))
+                else s
+      first-word = case string-split-on " " unparen of w : _ -> string-strip w; [] -> unparen
+      clean = case string-split-on "{" first-word of w : _ -> string-strip w; [] -> first-word
+  in bare-ident clean
+
+peel-first-type-arg: String -> String
+peel-first-type-arg raw =
+  let s = string-strip raw
+      unparen = if string-starts-with "(" s && string-ends-with ")" s && length s >= 2 then
+                  string-strip (string-take (nat-to-u64-clamped (saturating-sub (length s) 2)) (string-drop 1 s))
+                else s
+  in case string-split-on " " unparen of
+    _ : arg : _ -> string-strip arg
+    _ -> "a"
+
+split-top-arrows: String -> List String
+split-top-arrows sig =
+  let body = case string-split-on "=> " sig of
+        _ : b : _ -> b
+        _ -> (case string-split-on ". " sig of
+          p : b : _ | string-starts-with "forall " p -> b
+          _ -> sig)
+  in map string-strip (string-split-on "->" body)
+
+find-enclosing-param-type: List String -> Nat -> String -> HashMap String String -> Option String
+find-enclosing-param-type lines line0 var-name schemes =
+  find-fn-param-up lines line0 0 var-name schemes None
+
+find-fn-param-up: List String -> Nat -> Nat -> String -> HashMap String String -> Option String -> Option String
+find-fn-param-up lines target cur var-name schemes best = case lines of
+  [] -> best
+  raw : rest ->
+    if cur > target then best
+    else
+      let t = string-strip raw
+          next-best =
+            if not (string-starts-with " " raw) && string-contains "=" t
+               && not (string-starts-with "data " t) && not (string-starts-with "type " t)
+               && not (string-starts-with "shape " t) && not (string-starts-with "meta " t) then
+              let lhs = case string-split-on "=" t of l : _ -> string-strip l; _ -> ""
+                  words = filter (\w -> w /= "") (string-split-on " " lhs)
+              in case words of
+                fn-nm : params ->
+                  case param-index var-name params 0 of
+                    Some idx ->
+                      case lookup-fn-sig lines cur fn-nm schemes of
+                        Some sig -> nth idx (split-top-arrows sig)
+                        None -> None
+                    None -> None
+                [] -> best
+            else if string-contains ("let " <> var-name <> " = ") t || string-starts-with (var-name <> " = ") t then
+              let rhs = case string-split-on "= " t of _ : r : _ -> string-strip r; _ -> ""
+                  ctor = case string-split-on " " rhs of w : _ -> string-strip w; _ -> ""
+              in if ctor /= "" && is-upper-start ctor then Some ctor else best
+            else best
+      in find-fn-param-up rest target (cur + 1) var-name schemes next-best
+
+is-upper-start: String -> Bool
+is-upper-start s = case char-at s 0 of
+  Some c -> char/code c >= 65 && char/code c <= 90
+  None -> False
+
+param-index: String -> List String -> Nat -> Option Nat
+param-index wanted ps idx = case ps of
+  [] -> None
+  p : rest -> if p == wanted then Some idx else param-index wanted rest (idx + 1)
+
+lookup-fn-sig: List String -> Nat -> String -> HashMap String String -> Option String
+lookup-fn-sig lines eq-ln fn-nm schemes =
+  case hash-map/lookup fn-nm schemes of
+    Some s -> Some s
+    None ->
+      if eq-ln > 0 then
+        case nth (saturating-sub eq-ln 1) lines of
+          Some prev ->
+            let pt = string-strip prev in
+            if string-starts-with (fn-nm <> ":") pt then
+              Some (string-strip (string-drop (nat-to-u64-clamped (length fn-nm + 1)) pt))
+            else None
+          None -> None
+      else None
+
+resolve-expr-type: List String -> Nat -> String -> HashMap String String -> Option String
+resolve-expr-type lines line0 expr schemes =
+  let e = string-strip expr in
+  if e == "" then None
+  else if string-starts-with "{" e then None
+  else case find-enclosing-param-type lines line0 e schemes of
+    Some ty -> Some ty
+    None -> case hash-map/lookup e schemes of
+      Some sch ->
+        if string-contains "->" sch || string-starts-with "data " sch || string-starts-with "shape " sch then None
+        else Some sch
+      None ->
+        let first = case string-split-on " " e of w : _ -> w; [] -> "" in
+        if first /= "" && first /= e then
+          case hash-map/lookup first schemes of
+            Some sch -> last-elem (split-top-arrows sch)
+            None -> None
+        else None
+
+last-elem: forall a. List a -> Option a
+last-elem xs = case xs of
+  [] -> None
+  [x] -> Some x
+  _ : rest -> last-elem rest
+
+step-member-type: List TypeMembers -> String -> String -> Option (String, String)
+step-member-type members cur-ty seg =
+  if seg == "[]" then Some ("IxTraversal", peel-first-type-arg cur-ty)
+  else
+    let head = peel-type-head cur-ty in
+    case find (\tm -> tm.tm-name == head) members of
+      None -> None
+      Some tm ->
+        case find (\f -> f.tf-name == seg) tm.tm-fields of
+          Some f -> Some (if f.tf-read-only then "Getter" else "Lens", f.tf-type)
+          None -> case find (\c -> c.tc-name == seg) tm.tm-ctors of
+            Some c -> Some ("Prism", c.tc-payload)
+            None -> None
+
+step-segments: List TypeMembers -> String -> List String -> Option (String, String)
+step-segments members cur-ty segs = case segs of
+  [] -> Some ("Lens", cur-ty)
+  s : rest -> case step-member-type members cur-ty s of
+    None -> None
+    Some (k, next-ty) -> case rest of
+      [] -> Some (k, next-ty)
+      _ -> step-segments members next-ty rest
+
+-- ------------------------------------------- dot-context detection & completion
+
+data DotContext = {
+  dc-receiver: Option String,
+  dc-segments: List String,
+  dc-partial: String,
+}
+
+#[diverges]
+scan-chain-left: String -> Nat -> Nat
+scan-chain-left s idx =
+  if idx == 0 then 0
+  else case char-at s (saturating-sub idx 1) of
+    Some ch | is-qual-ident-char ch || char/code ch == 91 || char/code ch == 93 ->
+      scan-chain-left s (saturating-sub idx 1)
+    _ -> idx
+
+trailing-last-ident: String -> Option String
+trailing-last-ident after =
+  let words = filter (\w -> w /= "" && not (string-starts-with "\"" w) && not (string-starts-with "." w))
+                (map string-strip (string-split-on " " after))
+  in last-elem words
+
+detect-dot-context: List String -> Nat -> Nat -> HashMap String String -> Option DotContext
+detect-dot-context lines line col schemes =
+  case nth (saturating-sub line 1) lines of
+    None -> None
+    Some line-str ->
+      let c0 = saturating-sub col 1
+          clamped = if c0 > length line-str then length line-str else c0
+          start = scan-chain-left line-str clamped
+          chain = if clamped > start then
+                    string-take (nat-to-u64-clamped (saturating-sub clamped start)) (string-drop (nat-to-u64-clamped start) line-str)
+                  else ""
+      in if not (string-contains "." chain) then None
+         else
+           let before-chain = string-take (nat-to-u64-clamped start) line-str
+               after-chain = string-drop (nat-to-u64-clamped clamped) line-str
+               trailing-dot = string-ends-with "." chain
+               parts = string-split-on "." chain
+           in case parts of
+             "" : segs-and-partial ->
+               let (segs, partial) = if trailing-dot then (segs-and-partial, "") else split-init-last segs-and-partial
+                   pipe-lhs = case string-split-on "|>" before-chain of
+                     lhs : _ : _ -> resolve-expr-type lines (saturating-sub line 1) lhs schemes
+                     _ -> None
+                   recv-ty = case pipe-lhs of
+                     Some t -> Some t
+                     None -> case trailing-last-ident after-chain of
+                       Some tgt -> resolve-expr-type lines (saturating-sub line 1) tgt schemes
+                       None -> None
+               in Some (DotContext recv-ty segs partial)
+             root : segs-and-partial ->
+               let (segs, partial) = if trailing-dot then (segs-and-partial, "") else split-init-last segs-and-partial
+                   recv-ty = resolve-expr-type lines (saturating-sub line 1) root schemes
+               in Some (DotContext recv-ty segs partial)
+             [] -> None
+
+split-init-last: List String -> (List String, String)
+split-init-last xs = case xs of
+  [] -> ([], "")
+  [last] -> ([], last)
+  h : rest ->
+    let (init-xs, last) = split-init-last rest in
+    (h : init-xs, last)
+
+is-container-head: String -> Bool
+is-container-head h =
+  h == "List" || h == "Array" || h == "Vector" || h == "Bytes" || h == "String" || h == "Map" || h == "HashMap"
+
+items-for-type: List TypeMembers -> String -> String -> List CompItem
+items-for-type members ty partial =
+  let head = peel-type-head ty
+      elem-ty = peel-first-type-arg ty
+      from-tm = case find (\tm -> tm.tm-name == head) members of
+        None -> []
+        Some tm ->
+          let f-items = foldl (\acc f ->
+                if partial == "" || string-starts-with partial f.tf-name then
+                  let okind = if f.tf-read-only then "Getter" else "Lens" in
+                  CompItem f.tf-name 5 (okind <> " " <> head <> " " <> f.tf-type) : acc
+                else acc) [] tm.tm-fields
+              c-items = foldl (\acc c ->
+                if partial == "" || string-starts-with partial c.tc-name then
+                  CompItem c.tc-name 4 ("Prism (" <> ty <> ") " <> c.tc-payload) : acc
+                else acc) [] tm.tm-ctors
+          in reverse f-items <> reverse c-items
+      container-items =
+        if is-container-head head then
+          let trav = if partial == "" || string-starts-with partial "[" then
+                       [CompItem "[]" 5 ("IxTraversal Nat (" <> ty <> ") " <> elem-ty)]
+                     else []
+              keyed = if (head == "Map" || head == "HashMap") && (partial == "" || string-starts-with partial "[") then
+                        [CompItem "[key]" 5 ("Affine (" <> ty <> ") v")]
+                      else []
+          in trav <> keyed
+        else []
+  in from-tm <> container-items
+
+all-optic-items: List TypeMembers -> String -> List CompItem
+all-optic-items members partial =
+  let step-tm = \acc tm ->
+        let fs = foldl (\a f ->
+              if (partial == "" || string-starts-with partial f.tf-name)
+                 && not (any (\it -> it.comp-label == f.tf-name) a) then
+                let okind = if f.tf-read-only then "Getter" else "Lens" in
+                CompItem f.tf-name 5 (okind <> " " <> tm.tm-name <> " " <> f.tf-type) : a
+              else a) acc tm.tm-fields
+            cs = foldl (\a c ->
+              if (partial == "" || string-starts-with partial c.tc-name)
+                 && not (any (\it -> it.comp-label == c.tc-name) a) then
+                CompItem c.tc-name 4 ("Prism " <> tm.tm-name <> " " <> c.tc-payload) : a
+              else a) fs tm.tm-ctors
+        in cs
+      gathered = reverse (foldl step-tm [] members)
+      trav = if partial == "" || string-starts-with partial "[" then
+               [CompItem "[]" 5 "IxTraversal i (f a) a"]
+             else []
+  in gathered <> trav
+
+optic-completions: List TypeMembers -> DotContext -> List CompItem
+optic-completions members ctx =
+  case ctx.dc-receiver of
+    Some root-ty ->
+      case step-segments members root-ty ctx.dc-segments of
+        Some (_, focus-ty) -> items-for-type members focus-ty ctx.dc-partial
+        None -> all-optic-items members ctx.dc-partial
+    None -> all-optic-items members ctx.dc-partial
+
+-- ------------------------------------------- optic segment hover
+
+optic-hover-md: List TypeMembers -> HashMap String String -> String -> Nat -> Nat -> Option String
+optic-hover-md members schemes text line col =
+  let lines = string-lines text in
+  case nth (saturating-sub line 1) lines of
+    None -> None
+    Some line-str ->
+      let c0 = saturating-sub col 1 in
+      if c0 >= length line-str then None
+      else
+        let seg-end = scan-seg-right line-str c0 (length line-str) in
+        case detect-dot-context lines line (seg-end + 1) schemes of
+          None -> None
+          Some ctx ->
+            if ctx.dc-partial == "" then None
+            else case ctx.dc-receiver of
+              Some root-ty ->
+                case step-segments members root-ty (ctx.dc-segments <> [ctx.dc-partial]) of
+                  Some (okind, focus-ty) ->
+                    Some (concat-all ["```cinch\n.", ctx.dc-partial, ": ", okind, " (", root-ty, ") (", focus-ty, ")\n```"])
+                  None -> None
+              None ->
+                case find-any-member members ctx.dc-partial of
+                  Some (owner, okind, focus-ty) ->
+                    Some (concat-all ["```cinch\n.", ctx.dc-partial, ": ", okind, " ", owner, " ", focus-ty, "\n```"])
+                  None -> None
+
+#[diverges]
+scan-seg-right: String -> Nat -> Nat -> Nat
+scan-seg-right s idx len =
+  if idx >= len then len
+  else case char-at s idx of
+    Some ch | is-ident-char ch -> scan-seg-right s (idx + 1) len
+    _ -> idx
+
+find-any-member: List TypeMembers -> String -> Option (String, String, String)
+find-any-member members seg = case members of
+  [] -> None
+  tm : rest ->
+    case find (\f -> f.tf-name == seg) tm.tm-fields of
+      Some f -> Some (tm.tm-name, if f.tf-read-only then "Getter" else "Lens", f.tf-type)
+      None -> case find (\c -> c.tc-name == seg) tm.tm-ctors of
+        Some c -> Some (tm.tm-name, "Prism", c.tc-payload)
+        None -> find-any-member rest seg
+
+-- ------------------------------------------- standard identifier completion
+
+collect-hidden-symbols: List (String, String) -> HashMap String Bool
+collect-hidden-symbols docs =
+  foldl (\acc (_, text) ->
+    foldl (\inner raw ->
+      let t = string-strip raw in
+      if string-contains "HideSymbol '" t then
+        case string-split-on "HideSymbol '" t of
+          _ : after : _ ->
+            let sym = case string-split-on " " after of w : _ -> string-strip w; [] -> ""
+                clean = case string-split-on ")" sym of w : _ -> w; [] -> sym
+            in if clean /= "" then hash-map/insert clean True inner else inner
+          _ -> inner
+      else inner) acc (string-lines text)) hash-map/empty docs
+
+is-hidden-sym: String -> HashMap String Bool -> Bool
+is-hidden-sym lbl hidden = case hash-map/lookup lbl hidden of Some True -> True; _ -> False
+
+prefix-before-pos: String -> Nat -> Nat -> String
+prefix-before-pos text line col =
+  let lines = string-lines text in
+  case nth (saturating-sub line 1) lines of
+    None -> ""
+    Some line-str ->
+      let end = saturating-sub col 1
+          clamped = if end > length line-str then length line-str else end
+          start = scan-prefix-left line-str clamped
+      in if clamped > start then string-take (nat-to-u64-clamped (saturating-sub clamped start)) (string-drop (nat-to-u64-clamped start) line-str) else ""
+
+#[diverges]
+scan-prefix-left: String -> Nat -> Nat
+scan-prefix-left s idx =
+  if idx == 0 then 0
+  else case char-at s (saturating-sub idx 1) of
+    Some ch | is-qual-ident-char ch -> scan-prefix-left s (saturating-sub idx 1)
+    _ -> idx
+
+collect-def-completions: String -> List SymDef -> HashMap String String -> HashMap String Bool -> HashMap String Nat -> List CompItem -> (HashMap String Nat, List CompItem)
+collect-def-completions prefix defs schemes hidden seen acc = case defs of
+  [] -> (seen, acc)
+  d : rest ->
+    let lbl = d.def-name in
+    if not (generated-name lbl) && not (is-hidden-sym lbl hidden)
+       && (length prefix == 0 || string-starts-with prefix lbl)
+       && (case hash-map/lookup lbl seen of None -> True; Some _ -> False) then
+      let detail = case hash-map/lookup lbl schemes of
+            Some s -> s
+            None -> d.def-sig in
+      collect-def-completions prefix rest schemes hidden (hash-map/insert lbl 1 seen) ((CompItem lbl (d.def-kind) detail) : acc)
+    else collect-def-completions prefix rest schemes hidden seen acc
+
+collect-iface-completions: String -> List LoadedInterface -> HashMap String Bool -> HashMap String Nat -> List CompItem -> List CompItem
+collect-iface-completions prefix ifaces hidden seen acc = case ifaces of
+  [] -> acc
+  iface : rest ->
+    let (seen1, acc1) = collect-ival-completions prefix (iface.values) hidden seen acc in
+    collect-iface-completions prefix rest hidden seen1 acc1
+
+collect-ival-completions: String -> List ImportedValue -> HashMap String Bool -> HashMap String Nat -> List CompItem -> (HashMap String Nat, List CompItem)
+collect-ival-completions prefix vals hidden seen acc = case vals of
+  [] -> (seen, acc)
+  v : rest ->
+    let lbl = v.name in
+    if not (generated-name lbl) && not (is-hidden-sym lbl hidden)
+       && (length prefix == 0 || string-starts-with prefix lbl)
+       && (case hash-map/lookup lbl seen of None -> True; Some _ -> False) then
+      collect-ival-completions prefix rest hidden (hash-map/insert lbl 1 seen) ((CompItem lbl 3 (v.scheme)) : acc)
+    else collect-ival-completions prefix rest hidden seen acc
+
+comp-item-json: CompItem -> Json
+comp-item-json item =
+  JObj "label" (JStr (item.comp-label))
+    (JObj "kind" (JNum (to-int (item.comp-kind)))
+      (JObj "detail" (JStr (item.comp-detail)) JObjEnd))
+
+completions-at: List (String, String) -> List SymDef -> HashMap String String -> List LoadedInterface -> List TypeMembers -> String -> Nat -> Nat -> Json
+completions-at docs defs schemes ifaces members file line col =
+  let text-opt = lookup file docs
+      dot-opt = case text-opt of
+        Some text -> detect-dot-context (string-lines text) line col schemes
+        None -> None
+      items = case dot-opt of
+        Some dot-ctx -> optic-completions members dot-ctx
+        None ->
+          let raw-prefix = case text-opt of
+                Some text -> prefix-before-pos text line col
+                None -> ""
+              bare-prefix = bare-ident raw-prefix
+              hidden = collect-hidden-symbols docs
+              (seen1, acc1) = collect-def-completions bare-prefix defs schemes hidden hash-map/empty []
+          in collect-iface-completions bare-prefix ifaces hidden seen1 acc1
+      sorted = sort-by (\a b -> compare-str (a.comp-label) (b.comp-label)) items
+  in JObj "isIncomplete" (JBool False)
+    (JObj "items" (json-arr-of (map comp-item-json sorted)) JObjEnd)

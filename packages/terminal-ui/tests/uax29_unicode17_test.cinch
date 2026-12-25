@@ -1,0 +1,171 @@
+-- | Conformance runner against all 766 official Unicode 17.0.0
+-- `GraphemeBreakTest.txt` test cases for `terminal-ui/width` (`grapheme-split`,
+-- `grapheme-count`, `grapheme-at`).
+
+import algebra/arithmetic
+import algebra/semigroup ((<>))
+import data/bool
+import data/char (from-code, hex-digit-value)
+import data/list (List, filter, length-nat, reverse)
+import data/option (None, Option, Some)
+import data/path (from-string)
+import data/result (Err, Ok)
+import data/string (concat-all, from-bytes, join, pack, to-bytes, unpack)
+import effect/fs (read)
+import relation/eq
+import relation/ord
+import terminal-ui/ansi (strip, truncate, visible-width)
+import terminal-ui/buffer (buf-get, buf-new, buf-set-string)
+import terminal-ui/event (Key, KeyBackspace, key, mods-none)
+import terminal-ui/style as style
+import terminal-ui/text-input (
+  textinput-cursor, textinput-focus, textinput-new, textinput-set-value, textinput-update,
+  textinput-value
+)
+import terminal-ui/width (
+  grapheme-at, grapheme-count, grapheme-drop, grapheme-split, grapheme-sub, grapheme-take, string
+)
+import text/scan (string-lines, string-split-on, string-strip)
+import text/show (nat-to-string)
+
+parse-hex-chars: List Char -> Nat -> Option Nat
+parse-hex-chars cs acc = case cs of
+  [] -> Some acc
+  c : rest -> case hex-digit-value c of
+    Some v -> parse-hex-chars rest (acc * 16 + v)
+    None -> None
+
+parse-hex-scalar: String -> Option String
+parse-hex-scalar tok =
+  let cs = unpack tok in
+  case cs of
+    [] -> None
+    _ -> case parse-hex-chars cs 0 of
+      None -> None
+      Some cp -> case from-code cp of
+        Some ch -> Some (pack [ch])
+        None -> None
+
+-- Parse tokens like `["÷", "0020", "×", "0308", "÷"]` into `(input_string, expected_clusters)`.
+parse-test-tokens: List String -> List String -> List String -> List (List String) -> Option (String, List String)
+parse-test-tokens toks all-chars cur-cluster clusters = case toks of
+  [] ->
+    let final-clusters = case cur-cluster of
+          [] -> reverse clusters
+          _ -> reverse (reverse cur-cluster : clusters)
+    in Some (concat-all (reverse all-chars), map concat-all final-clusters)
+  t : rest ->
+    let tok = string-strip t in
+    if tok == "" then parse-test-tokens rest all-chars cur-cluster clusters
+    else if tok == "÷" then
+      let next-clusters = case cur-cluster of
+            [] -> clusters
+            _ -> reverse cur-cluster : clusters
+      in parse-test-tokens rest all-chars [] next-clusters
+    else if tok == "×" then
+      parse-test-tokens rest all-chars cur-cluster clusters
+    else case parse-hex-scalar tok of
+      Some ch-str -> parse-test-tokens rest (ch-str : all-chars) (ch-str : cur-cluster) clusters
+      None -> None
+
+map: forall a b. (a -> b) -> List a -> List b
+map f xs = case xs of
+  [] -> []
+  x : rest -> f x : map f rest
+
+lists-eq: List String -> List String -> Bool
+lists-eq xs ys = case (xs, ys) of
+  ([], []) -> True
+  (x : xr, y : yr) -> x == y && lists-eq xr yr
+  _ -> False
+
+verify-lines: List String -> Nat -> Nat -> List String -> (Nat, List String)
+verify-lines lines line-no passed failures = case lines of
+  [] -> (passed, reverse failures)
+  raw : rest ->
+    let body = case string-split-on "#" raw of b : _ -> string-strip b; [] -> "" in
+    if body == "" then verify-lines rest (line-no + 1) passed failures
+    else
+      let toks = filter (\w -> w /= "") (string-split-on " " body) in
+      case parse-test-tokens toks [] [] [] of
+        None ->
+          -- Surrogate test lines (D800..DFFF) are not UTF-8 Unicode scalar strings; count if any.
+          verify-lines rest (line-no + 1) passed (("unparsed line " <> nat-to-string line-no <> ": " <> body) : failures)
+        Some (input, expected) ->
+          let got = grapheme-split input
+              cnt-ok = grapheme-count input == length-nat expected
+              at0-ok = case expected of
+                [] -> grapheme-at 0 input == None
+                first : _ -> grapheme-at 0 input == Some first
+          in if lists-eq got expected && cnt-ok && at0-ok then
+            verify-lines rest (line-no + 1) (passed + 1) failures
+          else
+            let msg = "line " <> nat-to-string line-no <> " failed: " <> body
+                        <> "\n  expected=[" <> join expected " | " <> "]"
+                        <> "\n  got     =[" <> join got " | " <> "]"
+            in verify-lines rest (line-no + 1) passed (msg : failures)
+
+width-and-buffer-checks-ok: Bool
+width-and-buffer-checks-ok =
+  let family = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}\u{200d}\u{1f466}"
+      flag = "\u{1f1fa}\u{1f1f8}"
+      two-flags = "\u{1f1fa}\u{1f1f8}\u{1f1ef}\u{1f1f5}"
+      three-ri = "\u{1f1fa}\u{1f1f8}\u{1f1e6}"
+      hangul-lvt = "\u{1100}\u{1161}\u{11a8}"
+      hangul-lv-t = "\u{ac00}\u{11a8}"
+      indic-conjunct = "\u{0915}\u{094d}\u{0937}"
+      indic-separate = "\u{0915}\u{0937}"
+      non-extpic-zwj = "a\u{200d}\u{1f600}"
+      b = buf-new 10 2 |> buf-set-string 0 0 (family <> "!") style/new
+      c0 = buf-get 0 0 b
+      c1 = buf-get 1 0 b
+      c2 = buf-get 2 0 b
+      -- Grapheme-atomic cursor & Backspace in `terminal-ui/text-input` across GB9c, GB6-8, GB11, GB12-13:
+      ti0 = textinput-new |> textinput-focus |> textinput-set-value (indic-conjunct <> hangul-lvt <> two-flags)
+      ti1 = textinput-update (Key (key KeyBackspace mods-none)) ti0
+      ti2 = textinput-update (Key (key KeyBackspace mods-none)) ti1
+      ti3 = textinput-update (Key (key KeyBackspace mods-none)) ti2
+  in grapheme-count family == 1
+     && string family == 2
+     && grapheme-count flag == 1
+     && string flag == 2
+     && grapheme-count two-flags == 2
+     && grapheme-take 1 two-flags == flag
+     && grapheme-drop 1 two-flags == "\u{1f1ef}\u{1f1f5}"
+     && grapheme-sub 0 1 two-flags == flag
+     && grapheme-count three-ri == 2
+     && grapheme-count hangul-lvt == 1
+     && string hangul-lvt == 2
+     && grapheme-count hangul-lv-t == 1
+     && string hangul-lv-t == 2
+     && grapheme-count indic-conjunct == 1
+     && grapheme-count indic-separate == 2
+     && grapheme-count non-extpic-zwj == 2
+     && visible-width ("Hi " <> family) == 5
+     && strip (truncate 5 "" ("Hi " <> family)) == ("Hi " <> family)
+     && c0.symbol == family
+     && c1.skip
+     && c2.symbol == "!"
+     && textinput-cursor ti0 == 4
+     && textinput-value ti1 == (indic-conjunct <> hangul-lvt <> flag)
+     && textinput-value ti2 == (indic-conjunct <> hangul-lvt)
+     && textinput-value ti3 == indic-conjunct
+
+main: [IO] Int
+main =
+  case read (from-string "tests/fixtures/GraphemeBreakTest.txt") of
+    Err _ -> do
+      _ <- ioWrite (to-bytes "ERROR: missing tests/fixtures/GraphemeBreakTest.txt\n")
+      1
+    Ok bs -> case from-bytes bs of
+      None -> do
+        _ <- ioWrite (to-bytes "ERROR: invalid UTF-8 in GraphemeBreakTest.txt\n")
+        1
+      Some txt -> do
+        let (passed, failures) = verify-lines (string-lines txt) 1 0 []
+        let fail-count = length-nat failures
+        let wb-ok = width-and-buffer-checks-ok
+        _ <- ioWrite (to-bytes ("Unicode 17.0 UAX #29 GraphemeBreakTest: " <> nat-to-string passed <> " passed, " <> nat-to-string fail-count <> " failed\n"))
+        if fail-count == 0 && passed == 766 && wb-ok then 0 else do
+          _ <- ioWrite (to-bytes (join failures "\n" <> "\n"))
+          1

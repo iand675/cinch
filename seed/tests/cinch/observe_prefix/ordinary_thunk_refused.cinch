@@ -1,0 +1,19 @@
+-- expect: refuse "unguarded"
+import data/nat
+
+codata Machine = {
+  out: Nat,
+  step: Nat -> Later Machine,
+}
+
+wrap-thunk: (() -> Machine) -> Later Machine
+wrap-thunk th = delay (\() -> th ())
+
+corec bad-thunk: Nat -> Machine
+corec bad-thunk acc = Machine {
+  out = acc,
+  step = \x -> wrap-thunk (\() -> bad-thunk (acc + x))
+}
+
+main: Int
+main = 0

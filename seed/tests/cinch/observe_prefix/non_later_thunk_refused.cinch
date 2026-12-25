@@ -1,0 +1,16 @@
+-- expect: refuse "unguarded"
+import data/nat
+
+codata BadStream = {
+  out: Nat,
+  next: () -> BadStream,
+}
+
+corec bad-plain-fn: Nat -> BadStream
+corec bad-plain-fn acc = BadStream {
+  out = acc,
+  next = \() -> bad-plain-fn (acc + 1)
+}
+
+main: Int
+main = 0

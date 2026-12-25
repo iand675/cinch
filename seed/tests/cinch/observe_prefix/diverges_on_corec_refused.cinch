@@ -1,0 +1,17 @@
+-- expect: refuse "cannot attach"
+import data/nat
+
+codata Machine = {
+  out: Nat,
+  step: Nat -> Later Machine,
+}
+
+#[diverges]
+corec bad-div: Nat -> Machine
+corec bad-div acc = Machine {
+  out = acc,
+  step = \x -> delay (\() -> bad-div (acc + x))
+}
+
+main: Int
+main = 0

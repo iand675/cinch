@@ -9182,6 +9182,9 @@ struct Checker {
     reaches_uncancellable_diverges: HashSet<String>,
     /// M1.2c: `#[decreases(expr, ...)]` attributes attached per `Module.name`.
     decreases_attrs: HashMap<String, (Vec<ast::Term>, ast::Span)>,
+    /// Surface `(x: T) -> ...` binder positions per `(module, fn_name)`, preserved even when
+    /// `conv_scheme` lowers non-dependent `DepFun` arrows to `Ty::Fun`.
+    sig_param_names: HashMap<(String, String), Vec<(usize, String)>>,
     /// Measures the checker found for a mutual recursion cycle whose members
     /// carry no `#[decreases(...)]` of their own and have no size-change
     /// descent. Each was proved by `verify_decreases_attribute` exactly as a
@@ -10046,6 +10049,7 @@ impl Checker {
             diverges_reached: HashSet::new(),
             reaches_uncancellable_diverges: HashSet::new(),
             decreases_attrs: HashMap::new(),
+            sig_param_names: HashMap::new(),
             synth_decreases: HashMap::new(),
             profile_jpl_modules: HashSet::new(),
             branch_has_cancel_checkpoint: false,

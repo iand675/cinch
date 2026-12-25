@@ -81,36 +81,36 @@ import cinch/elaboration (zero)
 import cinch/infer/alloc (
   bind-value-parameters, index-foreign-declarations, law-assumption-identity
 )
-import cinch/infer/bisim (first-guard-error)
 import cinch/infer/body (
   NominalIndex, applied-family, check-imported-refinements, context-with-import-indexes,
   context-with-native-transitions, projected-usage, source-native-transition-contracts, typed-class
 )
+import cinch/infer/codata (check-codata-bodies, codata-cycle-index, codata-headers-with)
 import cinch/infer/context (
   ImportedSyntax, RecordShape, TypeContext, byte-length-binding, canonical-identity, context-kind,
   context-records, field, find-refinement, kind-result, root-name, string-length-binding
 )
 import cinch/infer/expr (check-required, infer)
 import cinch/infer/imports (
-  bind-arrow-pattern, context-add-kind, context-with-corec-flags, contract-text, declared-cited-law,
-  env-inventory, imported-cited-law, indexed, law-input-type, mutation-law-member,
-  mutation-law-syntax, opened-locals, source-equation-method
+  bind-arrow-pattern, context-add-kind, context-corec-maps, context-with-corec-flags, contract-text,
+  declared-cited-law, env-inventory, imported-cited-law, indexed, law-input-type,
+  mutation-law-member, mutation-law-syntax, opened-locals, source-equation-method
 )
 import cinch/infer/laws (
-  ElaborationImports, InstanceBodyPlans, codata-cycle-member, collect-clauses-proof-todos,
-  first-recursive-reference, proof-signatures, source-native-proof-type-children
+  ElaborationImports, InstanceBodyPlans, collect-clauses-proof-todos, proof-signatures,
+  source-native-proof-type-children
 )
 import cinch/infer/pattern (lookup-expression-value)
 import cinch/infer/promoted (make-scheme, parameters)
 import cinch/infer/proof (
   bind-requirements, constructor-result-arguments, imported-carrier-kinds, law-class-arguments,
-  law-local-quantifiers, law-type-locals, normalize-patterns, type-names
+  law-local-quantifiers, law-type-locals, normalize-patterns
 )
 import cinch/infer/singleton (law-domain-text)
 import cinch/infer/temporal (
-  add-record-shape, attach-proof-equations, codata-present, collect-spec-record-defs, env-instances,
-  index-codata-cycles, prepare-source-declarations-with, proof-declarations, record-declarations,
-  record-definitions-present, record-shapes, unwrap-corec, unwrap-corec-declarations
+  attach-proof-equations, codata-present, collect-spec-record-defs, env-instances,
+  prepare-source-declarations-with, proof-declarations, record-declarations,
+  record-definitions-present, record-shapes, unwrap-corec-declarations
 )
 import cinch/infer/type-conv (
   domains, lookup-typed-field, primitive-kinds, record-storage-name, record-typed-fields,
@@ -1001,18 +1001,31 @@ prepare-native-proof-module collect-goals imports label current = case current o
                     PreparedModule u2 d2 s2 p2 c2 k2 st2 r2 rs2 ->
                       let merged-rs = case rs2 of [] -> repr-specs; _ -> rs2
                           merged-st = with-active-reprs (repr-spec-implicit-pairs merged-rs) st2
-                      in PreparedModule u2 d2 s2 p2 c2 k2 merged-st r2 merged-rs
+                          (prev-crm, prev-cpm) = context-corec-maps kinds
+                          (next-crm, next-cpm) = collect-corec-flags (materialized <> specifications) prev-crm prev-cpm
+                          merged-k2 = context-with-corec-flags next-crm next-cpm k2
+                      in PreparedModule u2 d2 s2 p2 c2 merged-k2 merged-st r2 merged-rs
+
+collect-corec-flag-one: Decl -> HashMap String Bool -> HashMap String Bool -> (HashMap String Bool, HashMap String Bool)
+collect-corec-flag-one decl c-map p-map = case decl of
+  DGeneratedGroup _ _ _ inner -> collect-corec-flag-one inner c-map p-map
+  DDecl _ first tail ->
+    let (c1, p1) = collect-corec-flag-one first c-map p-map in
+    collect-corec-flag-one tail c1 p1
+  DCorec _ (DProof _ body) ->
+    let next-p = case decl-name body of Some name -> hash-map/insert name True p-map; None -> p-map in
+    (c-map, next-p)
+  DCorec _ body ->
+    let next-c = case decl-name body of Some name -> hash-map/insert name True c-map; None -> c-map in
+    (next-c, p-map)
+  _ -> (c-map, p-map)
 
 collect-corec-flags: list/List Decl -> HashMap String Bool -> HashMap String Bool -> (HashMap String Bool, HashMap String Bool)
 collect-corec-flags ds c-map p-map = case ds of
   [] -> (c-map, p-map)
-  (DCorec _ (DProof _ body)) : rest ->
-    let next-p = case decl-name body of Some name -> hash-map/insert name True p-map; None -> p-map in
-    collect-corec-flags rest c-map next-p
-  (DCorec _ body) : rest ->
-    let next-c = case decl-name body of Some name -> hash-map/insert name True c-map; None -> c-map in
-    collect-corec-flags rest next-c p-map
-  other : rest -> collect-corec-flags rest c-map p-map
+  d : rest ->
+    let (c1, p1) = collect-corec-flag-one d c-map p-map in
+    collect-corec-flags rest c1 p1
 
 prepare-module-with-goals: Bool -> ElaborationImports -> String -> list/List Decl -> PreparedModule
 prepare-module-with-goals collect-goals imports label original =
@@ -1033,8 +1046,7 @@ prepare-module-with-goals-mode allow-native-proof collect-goals imports label or
   let (repr-prepared, repr-specs, repr-prep-errs) = prepare-represent-decls unkinded in
   let initial = add-diagnostics repr-prep-errs (with-active-reprs (repr-spec-implicit-pairs repr-specs) (with-goal-collection collect-goals (empty-store label))) in
   let (transitions, transition-store) = source-native-transition-contracts None original initial in
-  let guarded = if has-codata then check-codata-bodies (codata-headers original) (codata-cycle-index original) original transition-store else transition-store in
-  let (refinements, contracts) = check-imported-refinements repr-prepared hash-map/empty guarded in
+  let (refinements, contracts) = check-imported-refinements repr-prepared hash-map/empty transition-store in
   -- Every data head registers before any constructor type converts
   -- (`collect-kinds`), so a data declaration may name one written later;
   -- `register` judges each declaration's strongly connected group
@@ -1044,8 +1056,12 @@ prepare-module-with-goals-mode allow-native-proof collect-goals imports label or
   let foreign-index = (case foreign-rows of Some ready -> ready; None -> index-foreign-declarations repr-prepared hash-map/empty) in
   let base-kinds = context-with-corec-flags corec-map corec-proof-map (context-with-native-transitions transitions (context-with-import-indexes parsed foreign-index carrier-kinds)) in
   let (ds, plan, classes, method-kinds, method-store) = prepare-source-declarations imports True [] repr-prepared base-kinds contracts in
+  let checked-store =
+        if has-codata || codata-present ds then
+          check-codata-bodies (codata-headers-with (context-records method-kinds) original) (codata-cycle-index original) original method-store
+        else method-store in
   let flagged-kinds = context-with-corec-flags corec-map corec-proof-map method-kinds
-      prepared = PreparedModule unkinded ds specs plan classes flagged-kinds method-store refinements repr-specs
+      prepared = PreparedModule unkinded ds specs plan classes flagged-kinds checked-store refinements repr-specs
   in if allow-native-proof then prepare-native-proof-module collect-goals imports label prepared else prepared
 
 ends-with-text: String -> String -> Bool
@@ -1119,249 +1135,6 @@ core-args-list args = case args of
 core-max-nat: Nat -> Nat -> Nat
 core-max-nat a b = if a >= b then a else b
 
--- Evaluate worst-case allocation sites along any single non-recursive path.
-codata-return: TypeExpr -> Bool -> (Option String, Bool)
-codata-return syntax diverges = case syntax of
-  TForall sp params body -> codata-return body diverges
-  TUsing sp constraints body -> codata-return body diverges
-  TUsageArrow sp usage arrow -> codata-return arrow diverges
-  TFun sp input body -> codata-return body False
-  TFunEff sp input row body -> codata-return body (case row of TRow at labels tail -> elem "Diverge" (type-names labels); other -> False)
-  TName sp name -> (Some name, diverges)
-  TApp sp head arguments -> codata-return head diverges
-  other -> (None, diverges)
-data CodataHeaders = {
-  signatures: HashMap String TypeExpr,
-  marked: HashMap String Bool,
-  records: HashMap String RecordShape,
-}
-codata-headers: list/List Decl -> CodataHeaders
-codata-headers ds = case ds of
-  [] -> CodataHeaders hash-map/empty hash-map/empty hash-map/empty
-  declaration : rest -> case codata-headers rest of
-    CodataHeaders signatures marked records ->
-      let flags = case declaration of
-            DCorec sp (DProof _ _) -> marked
-            DCorec sp body -> (case decl-name body of Some name -> hash-map/insert name True marked; None -> marked)
-            other -> marked in
-      case unwrap-corec declaration of
-        DSig sp name syntax -> CodataHeaders (hash-map/insert name syntax signatures) flags records
-        other -> CodataHeaders signatures flags (add-record-shape declaration records)
-
-codata-call-graphs: list/List Decl -> HashMap String (list/List String) -> HashMap String (list/List String) -> list/List String -> (HashMap String (list/List String), HashMap String (list/List String), list/List String)
-codata-call-graphs ds forward backward vertices = case ds of
-  [] -> (forward, backward, vertices)
-  declaration : rest -> case unwrap-corec declaration of
-    DFun sp name clauses ->
-      let references = declaration-references [declaration] in
-      codata-call-graphs rest (hash-map/insert name (references <> graph-neighbors forward name) forward)
-        (reverse-graph-edges name references backward) (name : vertices)
-    other -> codata-call-graphs rest forward backward vertices
-
--- A singleton is recursive only when it has an edge to itself.
-codata-cycle-index: list/List Decl -> HashMap String (Nat, Bool)
-codata-cycle-index ds = case codata-call-graphs ds hash-map/empty hash-map/empty [] of
-  (forward, backward, vertices) -> index-codata-cycles forward backward vertices
-constructs-observations: String -> Expr -> Bool
-constructs-observations owner expression = case expression of
-  ERecord sp name fields -> owner == name
-  EForget sp atoms body -> constructs-observations owner body
-  EAnn sp body annotation -> constructs-observations owner body
-  ELet sp bindings body -> constructs-observations owner body
-  ELetScope sp body -> constructs-observations owner body
-  ELocalGroup sp bindings body -> constructs-observations owner body
-  ELetRec sp bindings body -> constructs-observations owner body
-  EIf sp condition yes no -> constructs-observations owner yes && constructs-observations owner no
-  ECase sp value (EAlt at pattern body rest) -> constructs-observations owner body && constructs-observation-alternatives owner rest
-  EGuarded sp guard body -> constructs-observations owner body
-  other -> False
-constructs-observation-alternatives: String -> Expr -> Bool
-constructs-observation-alternatives owner alternatives = case alternatives of
-  EAltsEnd sp -> True
-  EAlt sp pattern body rest -> constructs-observations owner body && constructs-observation-alternatives owner rest
-  other -> False
-data ObservationPosition
-  | StrictObservationPosition: ObservationPosition
-  | ObservationBody: ObservationPosition
-  | DeferredObservation: ObservationPosition
-  | GuardedObservation: ObservationPosition
-data GuardFlow
-  | NoGuardFlow: GuardFlow
-  | CodataResultFlow: String -> GuardFlow
-  | LaterResultFlow: GuardFlow
-  | DelayedResultFlow: GuardFlow
-is-delayed-result: GuardFlow -> Bool
-is-delayed-result flow = case flow of DelayedResultFlow -> True; other -> False
-is-later-flow: GuardFlow -> Bool
-is-later-flow flow = case flow of LaterResultFlow -> True; other -> False
-is-codata-flow: String -> GuardFlow -> Bool
-is-codata-flow name flow = case flow of CodataResultFlow owner -> name == owner; other -> False
-recursive-call-allowed: Bool -> Bool -> ObservationPosition -> Bool
-recursive-call-allowed productive diverges position = case position of
-  GuardedObservation -> True
-  DeferredObservation -> bool/not productive
-  ObservationBody -> False
-  StrictObservationPosition -> bool/not productive && diverges
-later-observation-type: TypeExpr -> Bool
-later-observation-type ty = case ty of
-  TFun sp input body -> later-observation-type body
-  TFunEff sp input (TRow at (TArgsEnd end) []) body -> later-observation-type body
-  TApp sp (TName at head) (TArg arg carrier (TArgsEnd end)) -> head == "Later"
-  TApp sp (TName at head) (TArg arg1 clock (TArg arg2 carrier (TArgsEnd end))) -> head == "Later"
-  other -> False
-later-observation: String -> list/List (String, TypeExpr) -> Bool
-later-observation label fields = case fields of
-  [] -> False
-  (name, ty) : rest -> if name == label then later-observation-type ty else later-observation label rest
--- Only the result path of an observation can supply its Later guard.
--- Scrutinees, strict bindings, and arguments of arbitrary calls evaluate
--- before the guard is returned.
-guarded-recursive-reference: HashMap String RecordShape -> (String -> Bool) -> Bool -> Bool -> ObservationPosition -> GuardFlow -> Expr -> Option (Span, String)
-guarded-recursive-reference records group productive diverges position flow expression =
-  case expression of
-    ERecord sp name values -> (case hash-map/lookup name records of
-      Some (RecordShape owner labels (Some fields)) ->
-        guarded-observation-fields records group productive diverges
-          (is-codata-flow owner flow || is-delayed-result flow) fields values
-      other -> guarded-recursive-reference records group productive diverges position NoGuardFlow values)
-    ERecordField sp name value rest ->
-      first-guard-error
-        (guarded-recursive-reference records group productive diverges position NoGuardFlow value)
-        (guarded-recursive-reference records group productive diverges position NoGuardFlow rest)
-    EApp sp (EVar at name) (ELam site patterns body) | (name == "b.delay") ->
-      if is-later-flow flow then guarded-recursive-reference records group productive diverges GuardedObservation DelayedResultFlow body
-      else guarded-recursive-reference records group productive diverges DeferredObservation NoGuardFlow body
-    -- A guard covers the returned call spine, never its arguments.
-    -- In particular, forcing the next transition inside the delay
-    -- consumes the guard before an observation can be returned.
-    EApp sp first second ->
-      first-guard-error
-        (guarded-recursive-reference records group productive diverges position (if is-delayed-result flow then flow else NoGuardFlow) first)
-        (guarded-recursive-reference records group productive diverges position NoGuardFlow second)
-    EForget sp atoms body -> guarded-recursive-reference records group productive diverges position flow body
-    EAnn sp body annotation -> guarded-recursive-reference records group productive diverges position flow body
-    EIf sp condition yes no ->
-      first-guard-error
-        (guarded-recursive-reference records group productive diverges position NoGuardFlow condition)
-        (first-guard-error
-          (guarded-recursive-reference records group productive diverges position flow yes)
-          (guarded-recursive-reference records group productive diverges position flow no))
-    ECase sp value alternatives ->
-      first-guard-error
-        (guarded-recursive-reference records group productive diverges position NoGuardFlow value)
-        (guarded-recursive-reference records group productive diverges position flow alternatives)
-    EAlt sp pattern body rest ->
-      first-guard-error
-        (guarded-recursive-reference records group productive diverges position flow body)
-        (guarded-recursive-reference records group productive diverges position flow rest)
-    ELet sp bindings body ->
-      first-guard-error
-        (guarded-recursive-reference records group productive diverges position NoGuardFlow bindings)
-        (guarded-recursive-reference records group productive diverges position flow body)
-    ELetScope sp body -> guarded-recursive-reference records group productive diverges position flow body
-    ELocalGroup sp bindings body ->
-      first-guard-error
-        (guarded-recursive-reference records group productive diverges position NoGuardFlow bindings)
-        (guarded-recursive-reference records group productive diverges position flow body)
-    ELetRec sp bindings body ->
-      first-guard-error
-        (guarded-recursive-reference records group productive diverges position NoGuardFlow bindings)
-        (guarded-recursive-reference records group productive diverges position flow body)
-    ELocalSignature sp name ty rest -> guarded-recursive-reference records group productive diverges position NoGuardFlow rest
-    ELocalStrict sp pattern value rest ->
-      first-guard-error
-        (guarded-recursive-reference records group productive diverges position NoGuardFlow value)
-        (guarded-recursive-reference records group productive diverges position NoGuardFlow rest)
-    ELocalMemo sp name value rest ->
-      first-guard-error
-        (guarded-recursive-reference records group productive diverges position NoGuardFlow value)
-        (guarded-recursive-reference records group productive diverges position NoGuardFlow rest)
-    EBinding sp name rhs rest ->
-      first-guard-error
-        (guarded-recursive-reference records group productive diverges position NoGuardFlow rhs)
-        (guarded-recursive-reference records group productive diverges position NoGuardFlow rest)
-    EGuarded sp condition body ->
-      first-guard-error
-        (guarded-recursive-reference records group productive diverges position NoGuardFlow condition)
-        (guarded-recursive-reference records group productive diverges position flow body)
-    EArg sp first rest ->
-      first-guard-error
-        (guarded-recursive-reference records group productive diverges position NoGuardFlow first)
-        (guarded-recursive-reference records group productive diverges position NoGuardFlow rest)
-    EFamilyCon sp fallback candidate arguments -> guarded-recursive-reference records group productive diverges position NoGuardFlow arguments
-    ECon sp name arguments -> guarded-recursive-reference records group productive diverges position NoGuardFlow arguments
-    EProject sp body label -> guarded-recursive-reference records group productive diverges position NoGuardFlow body
-    ETuple sp fields -> guarded-recursive-reference records group productive diverges position NoGuardFlow fields
-    EList sp fields -> guarded-recursive-reference records group productive diverges position NoGuardFlow fields
-    ERange sp fields -> guarded-recursive-reference records group productive diverges position NoGuardFlow fields
-    EMap sp fields -> guarded-recursive-reference records group productive diverges position NoGuardFlow fields
-    EBin sp operation left right ->
-      first-guard-error
-        (guarded-recursive-reference records group productive diverges position NoGuardFlow left)
-        (guarded-recursive-reference records group productive diverges position NoGuardFlow right)
-    ENeg sp value -> guarded-recursive-reference records group productive diverges position NoGuardFlow value
-    ELam sp patterns body -> guarded-recursive-reference records group productive diverges position (if is-later-flow flow then LaterResultFlow else NoGuardFlow) body
-    EForall sp names body -> guarded-recursive-reference records group productive diverges position flow body
-    EUsing sp bounds body -> guarded-recursive-reference records group productive diverges position flow body
-    EBind sp name rhs -> guarded-recursive-reference records group productive diverges position NoGuardFlow rhs
-    EDoLet sp simple bindings -> guarded-recursive-reference records group productive diverges position NoGuardFlow bindings
-    EDo sp statements -> guarded-recursive-reference records group productive diverges position NoGuardFlow statements
-    ESupplied sp head supplies ->
-      first-guard-error
-        (guarded-recursive-reference records group productive diverges position NoGuardFlow head)
-        (guarded-recursive-reference records group productive diverges position NoGuardFlow supplies)
-    EWith sp bindings body ->
-      first-guard-error
-        (guarded-recursive-reference records group productive diverges position NoGuardFlow bindings)
-        (guarded-recursive-reference records group productive diverges position flow body)
-    EHandle sp body handler-value ->
-      first-guard-error
-        (guarded-recursive-reference records group productive diverges position NoGuardFlow body)
-        (guarded-recursive-reference records group productive diverges position NoGuardFlow handler-value)
-    EHandler sp label clauses -> guarded-recursive-reference records group productive diverges position NoGuardFlow clauses
-    EHandlerClause sp name patterns continuation body rest ->
-      first-guard-error
-        (guarded-recursive-reference records group productive diverges position NoGuardFlow body)
-        (guarded-recursive-reference records group productive diverges position NoGuardFlow rest)
-    EQuote sp body -> guarded-recursive-reference records group productive diverges position flow body
-    ESplice sp body -> guarded-recursive-reference records group productive diverges position NoGuardFlow body
-    other -> if recursive-call-allowed productive diverges position && (bool/not productive || is-delayed-result flow) then None else case first-recursive-reference group (expr-references expression) of
-      Some name -> Some (expr-span expression, name)
-      None -> None
-guarded-observation-fields: HashMap String RecordShape -> (String -> Bool) -> Bool -> Bool -> Bool -> list/List (String, TypeExpr) -> Expr -> Option (Span, String)
-guarded-observation-fields records group productive diverges result fields values = case values of
-  ERecordField sp label value rest -> first-guard-error
-    (guarded-recursive-reference records group productive diverges ObservationBody
-      (if result && later-observation label fields then LaterResultFlow else NoGuardFlow) value)
-    (guarded-observation-fields records group productive diverges result fields rest)
-  other -> None
-checked-codata-clauses: HashMap String RecordShape -> (String -> Bool) -> Bool -> Bool -> String -> list/List (list/List Pat, Expr) -> Store -> Store
-checked-codata-clauses records group productive diverges owner clauses st = case clauses of
-  [] -> st
-  (patterns, body) : rest -> let checked = (case guarded-recursive-reference records group productive diverges StrictObservationPosition (CodataResultFlow owner) body of
-      Some (sp, name) -> add-error sp ("unguarded recursive call to `" <> diagnostic-member-name name <>
-        (if productive then "`: a corec definition must use delay in a Later observation"
-         else "`: declare Diverge to reflect the loss of productivity or delay the recursive observation")) st
-      None -> if productive && bool/not (constructs-observations owner body) then
-        add-error (expr-span body) "a corec body must build its codata type at every step" st else st) in
-    checked-codata-clauses records group productive diverges owner rest checked
-check-codata-bodies: CodataHeaders -> HashMap String (Nat, Bool) -> list/List Decl -> Store -> Store
-check-codata-bodies headers graph pending st = case pending of
-  [] -> st
-  declaration : rest -> case headers of
-    CodataHeaders signatures marked records ->
-      let checked = case unwrap-corec declaration of
-            DFun sp name clauses ->
-              let productive = case hash-map/lookup name marked of Some present -> True; None -> False in
-              let result = case hash-map/lookup name signatures of Some syntax -> codata-return syntax False; None -> (None, False) in
-              (case result of
-                (Some owner, diverges) -> case hash-map/lookup owner records of
-                  Some (RecordShape actual fields (Some observations)) ->
-                    checked-codata-clauses records (codata-cycle-member graph name) productive diverges owner clauses st
-                  other -> if productive then add-error sp "a corec definition must return codata" st else st
-                (None, diverges) -> if productive then add-error sp "a corec definition needs a codata result signature" st else st)
-            other -> st in
-      check-codata-bodies headers graph rest checked
 check-upgrade-declarations: TypeContext -> list/List CheckedBinding -> list/List Decl -> Store -> Store
 check-upgrade-declarations kinds env decls st = case decls of
   [] -> st

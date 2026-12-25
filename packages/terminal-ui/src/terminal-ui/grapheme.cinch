@@ -1,0 +1,154 @@
+-- | TerminalUi.Grapheme: Exact Unicode 17.0.0 UAX #29 extended grapheme cluster
+-- state machine (GB1–GB999), including Hangul Jamo (GB6/7/8), Extend/ZWJ/
+-- SpacingMark/Prepend (GB9/9a/9b), Indic Conjunct Break (GB9c),
+-- Extended_Pictographic ZWJ sequences (GB11), and Regional Indicator pairs (GB12/13).
+
+import algebra/arithmetic
+import data/bool
+import data/bytes hiding (len)
+import data/bytes as bytes
+import data/char (code, to-u32)
+import data/machine
+import data/nat hiding (rem)
+import data/option hiding (from-list, map)
+import data/string (utf8-at)
+import relation/eq
+import relation/ord
+import terminal-ui/grapheme-data (
+  gcb-control, gcb-cr, gcb-extend, gcb-l, gcb-lf, gcb-lv, gcb-lvt, gcb-prepend, gcb-ri,
+  gcb-spacing-mark, gcb-t, gcb-v, gcb-zwj, grapheme-prop, incb-consonant, incb-extend, incb-linker,
+  prop-ext-pic, prop-gcb, prop-incb
+)
+
+export step-grapheme-span
+
+is-ctrl-cr-lf: U32 -> Bool
+is-ctrl-cr-lf g =
+  eq-u32 g gcb-control || eq-u32 g gcb-cr || eq-u32 g gcb-lf
+
+is-skin-tone-u32: U32 -> Bool
+is-skin-tone-u32 cp = ge-u32 cp 127995 && le-u32 cp 127999
+
+-- | Exact UAX #29 extended grapheme cluster boundary predicate (`True` = `×`, `False` = `÷`).
+uax29-no-break: U32 -> U32 -> Bool -> U32 -> U32 -> U32 -> Bool -> Bool
+uax29-no-break prev-gcb ep-state ri-odd incb-state g ic ep =
+  -- GB3: CR × LF
+  if eq-u32 prev-gcb gcb-cr && eq-u32 g gcb-lf then True
+  -- GB4, GB5: (Control | CR | LF) ÷  and  ÷ (Control | CR | LF)
+  else if is-ctrl-cr-lf prev-gcb || is-ctrl-cr-lf g then False
+  -- GB6: L × (L | V | LV | LVT)
+  else if eq-u32 prev-gcb gcb-l && (eq-u32 g gcb-l || eq-u32 g gcb-v || eq-u32 g gcb-lv || eq-u32 g gcb-lvt) then True
+  -- GB7: (LV | V) × (V | T)
+  else if (eq-u32 prev-gcb gcb-lv || eq-u32 prev-gcb gcb-v) && (eq-u32 g gcb-v || eq-u32 g gcb-t) then True
+  -- GB8: (LVT | T) × T
+  else if (eq-u32 prev-gcb gcb-lvt || eq-u32 prev-gcb gcb-t) && eq-u32 g gcb-t then True
+  -- GB9: × (Extend | ZWJ)
+  else if eq-u32 g gcb-extend || eq-u32 g gcb-zwj then True
+  -- GB9a: × SpacingMark
+  else if eq-u32 g gcb-spacing-mark then True
+  -- GB9b: Prepend ×
+  else if eq-u32 prev-gcb gcb-prepend then True
+  -- GB9c: InCB=Consonant [InCB=Extend|Linker]* InCB=Linker [InCB=Extend|Linker]* × InCB=Consonant
+  else if eq-u32 incb-state 2 && eq-u32 ic incb-consonant then True
+  -- GB11: Extended_Pictographic Extend* ZWJ × Extended_Pictographic
+  else if eq-u32 ep-state 2 && ep then True
+  -- GB12 / GB13: sot (RI RI)* RI × RI  and  [^RI] (RI RI)* RI × RI
+  else if ri-odd && eq-u32 g gcb-ri then True
+  -- GB999: Any ÷ Any
+  else False
+
+advance-ep-state: U32 -> U32 -> Bool -> U32
+advance-ep-state ep-state g ep =
+  if ep then 1
+  else if eq-u32 ep-state 1 && eq-u32 g gcb-extend then 1
+  else if eq-u32 ep-state 1 && eq-u32 g gcb-zwj then 2
+  else 0
+
+advance-incb-state: U32 -> U32 -> U32
+advance-incb-state incb-state ic =
+  if eq-u32 ic incb-consonant then 1
+  else if eq-u32 ic incb-linker then
+    if eq-u32 incb-state 1 || eq-u32 incb-state 2 then 2 else 0
+  else if eq-u32 ic incb-extend then incb-state
+  else 0
+
+update-cluster-width: (Nat -> Nat) -> Nat -> Bool -> U32 -> U32 -> Bool -> U32 -> U32 -> Nat -> U32 -> U32 -> Bool -> (Nat, Bool)
+update-cluster-width cp-width cur-w saw-emoji prev-gcb ep-state ri-odd incb-state cp32 cp-nat g ic ep =
+  if ri-odd && eq-u32 g gcb-ri then
+    (if cur-w < 2 then 2 else cur-w, True)
+  else if eq-u32 ep-state 2 && ep then
+    (if cur-w < 2 then 2 else cur-w, True)
+  else if is-skin-tone-u32 cp32 || eq-u32 cp32 65039 || eq-u32 cp32 8419 then
+    -- Fitzpatrick skin tone, VS16 (U+FE0F), or combining enclosing keycap (U+20E3)
+    (if cur-w < 2 then 2 else cur-w, True)
+  else if eq-u32 cp32 65038 then
+    -- VS15 (U+FE0E) text presentation
+    (if saw-emoji then cur-w else 1, False)
+  else if eq-u32 prev-gcb gcb-prepend then
+    let w = cp-width cp-nat in
+    (cur-w + w, saw-emoji || w == 2)
+  else if eq-u32 incb-state 2 && eq-u32 ic incb-consonant then
+    let w = cp-width cp-nat in
+    (if w > cur-w then w else cur-w, saw-emoji)
+  else if eq-u32 prev-gcb gcb-l && (eq-u32 g gcb-lv || eq-u32 g gcb-lvt || eq-u32 g gcb-v) then
+    (if cur-w < 2 then 2 else cur-w, saw-emoji)
+  else
+    (cur-w, saw-emoji)
+
+#[decreases(len - idx)]
+step-cluster: (Nat -> Nat) -> Bytes -> Nat -> Nat -> Nat -> Bool -> U32 -> U32 -> Bool -> U32 -> (Nat, Nat)
+step-cluster cp-width bs idx len cur-w saw-emoji prev-gcb ep-state ri-odd incb-state =
+  if idx >= len then (idx, cur-w)
+  else case utf8-at bs idx of
+    None -> (idx + 1, cur-w)
+    Some (c, w) ->
+      let step = if w == 0 then 1 else w
+          cp32 = to-u32 c
+          p = grapheme-prop cp32
+          g = prop-gcb p
+          ic = prop-incb p
+          ep = prop-ext-pic p
+      in if not (uax29-no-break prev-gcb ep-state ri-odd incb-state g ic ep) then
+        (idx, cur-w)
+      else
+        let (next-w, next-emoji) = update-cluster-width cp-width cur-w saw-emoji prev-gcb ep-state ri-odd incb-state cp32 (code c) g ic ep
+            next-ep = advance-ep-state ep-state g ep
+            next-ri = if eq-u32 g gcb-ri then not ri-odd else False
+            next-incb = advance-incb-state incb-state ic
+        in step-cluster cp-width bs (idx + step) len next-w next-emoji g next-ep next-ri next-incb
+
+-- | Step one extended grapheme cluster starting at byte offset `i` in `bs`.
+-- Returns `Some (end-byte-offset, terminal-display-width)` or `None` at EOF.
+step-grapheme-span: (Nat -> Nat) -> Bytes -> Nat -> Nat -> Option (Nat, Nat)
+step-grapheme-span cp-width bs i len =
+  if i >= len then None
+  else if i < bytes/len bs then
+    let b0 = get bs i in
+    -- Exact O(1) fast path: printable ASCII (Other, ic=None, ep=False) followed by ASCII
+    -- always breaks under GB4/GB5/GB999 because no ASCII code point has Extend/ZWJ/SpacingMark.
+    if b0 >= 32 && b0 < 127 then
+      let next-i = i + 1 in
+      if next-i >= len then Some (next-i, 1)
+      else if next-i < bytes/len bs && get bs next-i < 128 then Some (next-i, 1)
+      else Some (step-cluster cp-width bs next-i len 1 False 0 0 False 0)
+    else if b0 == 13 then
+      if i + 1 < len && i + 1 < bytes/len bs && get bs (i + 1) == 10 then Some (i + 2, 0)
+      else Some (i + 1, 0)
+    else if b0 < 32 || b0 == 127 then
+      Some (i + 1, 0)
+    else case utf8-at bs i of
+      None -> Some (i + 1, 0)
+      Some (c, w) ->
+        let step = if w == 0 then 1 else w
+            cp32 = to-u32 c
+            cp-nat = code c
+            p0 = grapheme-prop cp32
+            g0 = prop-gcb p0
+            ic0 = prop-incb p0
+            ep0 = prop-ext-pic p0
+            base-w = cp-width cp-nat
+            ep-state0 = if ep0 then 1 else 0
+            ri-odd0 = eq-u32 g0 gcb-ri
+            incb-state0 = if eq-u32 ic0 incb-consonant then 1 else 0
+        in Some (step-cluster cp-width bs (i + step) len base-w (base-w == 2) g0 ep-state0 ri-odd0 incb-state0)
+  else None

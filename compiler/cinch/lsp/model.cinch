@@ -1,15 +1,23 @@
 -- | cinch/lsp/model: temporal machine inspection & Markdown hover for LSP.
 
+import algebra/semigroup ((<>))
 import cinch/ast (DMachine, Decl, Module, Program, module-decls)
+import cinch/document (JNum, JObj, JObjEnd, JStr, Json)
 import cinch/infer (inspect-program-machines)
 import cinch/load (LoadedInterface)
-import cinch/model-format (find-report, format-contract-hover-md, format-machine-hover-md)
+import cinch/model-format (
+  any-contract-failed, any-refines-failed, find-report, format-contract-hover-md,
+  format-machine-hover-md, report-edge-count
+)
 import cinch/temporal-mc/types (McContractReport, McMachineReport)
 import data/bool as bool
-import data/list (List, any)
+import data/list (List, any, length-nat, reverse)
+import data/nat (to-int)
 import data/option (None, Option, Some)
+import text/scan (string-drop, string-lines, string-split-on, string-starts-with, string-strip)
+import text/show (nat-to-string)
 
-export program-has-machines, inspect-lsp-machines, model-hover-md
+export program-has-machines, inspect-lsp-machines, model-hover-md, machine-code-lenses
 
 decl-is-machine: Decl -> Bool
 decl-is-machine d = case d of
@@ -44,3 +52,34 @@ model-hover-md: List McMachineReport -> String -> Option String
 model-hover-md reps ident = case find-report reps ident of
   Some r -> Some (format-machine-hover-md r)
   None -> find-contract-hover reps ident
+
+pos-json: Nat -> Nat -> Json
+pos-json l c = JObj "line" (JNum (to-int l)) (JObj "character" (JNum (to-int c)) JObjEnd)
+
+line-range-json: Nat -> Json
+line-range-json ln = JObj "start" (pos-json ln 0) (JObj "end" (pos-json ln 1) JObjEnd)
+
+machine-code-lenses: List McMachineReport -> String -> List Json
+machine-code-lenses reps text = case reps of
+  [] -> []
+  _ -> scan-machine-lenses reps (string-lines text) 0 []
+
+scan-machine-lenses: List McMachineReport -> List String -> Nat -> List Json -> List Json
+scan-machine-lenses reps lines ln acc = case lines of
+  [] -> reverse acc
+  raw : rest ->
+    let t = string-strip raw in
+    if string-starts-with "machine " t then
+      let after = string-drop 8 t
+          mname = case string-split-on " " after of n : _ -> string-strip n; [] -> ""
+      in case find-report reps mname of
+        None -> scan-machine-lenses reps rest (ln + 1) acc
+        Some r ->
+          let failed = any-contract-failed r.rep-contracts || any-refines-failed r.rep-refinements
+              verdict = if failed then "FAIL" else "PASS"
+              title = nat-to-string (length-nat r.rep-states) <> " states, "
+                        <> nat-to-string (report-edge-count r) <> " transitions (" <> verdict <> ")"
+              cmd = JObj "title" (JStr title) (JObj "command" (JStr "cinch.model.inspect") JObjEnd)
+              lens = JObj "range" (line-range-json ln) (JObj "command" cmd JObjEnd)
+          in scan-machine-lenses reps rest (ln + 1) (lens : acc)
+    else scan-machine-lenses reps rest (ln + 1) acc
