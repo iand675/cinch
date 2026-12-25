@@ -361,7 +361,9 @@ specialization-rounds journal inline-hints datas instances opaque-set definition
       initial = pe-empty-spec-state (pe-defs-max-id lifted + 1)
       start = PeSpecState { ..initial, journal = journal }
   in case pe-specialize-round-with-hints inline-hints instances datas start lifted of
-    (st1, after1) -> pe-specialize-round-with-hints inline-hints instances datas st1 after1
+    (st1, after1) ->
+      let after1-dict = pe-specialize-dicts after1 in
+      pe-specialize-round-with-hints inline-hints instances datas st1 after1-dict
 
 worker-journal: HashMap String String -> list/List CoreData -> list/List CoreInstance -> list/List String -> list/List CoreDefinition -> list/List WorkerReplay
 worker-journal hints datas instances roots definitions =

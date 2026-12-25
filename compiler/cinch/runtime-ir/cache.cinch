@@ -16,7 +16,7 @@ import data/list as list
 export BlockShape (..), InlineShape, ExtendedShape, LayoutPlan (..), Local (..), MovedLocal,
   Discard, Borrowed, KnotLocal, GivenLocal, SelfValue, KnownSelf, DiscardCounted
 export DeferredConstructor, LoopCapture, LoopMarker, IsaScope, EvScope, EvFunction, StackCell,
-  KnownWorker
+  VarCell, KnownWorker
 export RecursiveWorker (..), TailContext, LocalTail, GlobalTail, ValueTail, UnboxedAccTail, TrmcTail
 export Demand (..), SourceDemand, ConstructorDemand, LambdaDemand, RecursiveDemand, StubDemand,
   ApplyShapeDemand, DictionaryDemand
@@ -58,6 +58,7 @@ data Local
   | EvScope: String -> Local
   | EvFunction: String -> list/List (UType, String) -> Local
   | StackCell: Nat -> UType -> String -> Local
+  | VarCell: Nat -> UType -> String -> Local
   | TracePrompt
   | CauseScope
   | UsingCleanup: UType -> String -> UType -> String -> String -> Local

@@ -1,0 +1,241 @@
+-- | Erased region `run-mut` / `cinch.runtime.runMut` inline lowering and
+-- intra-procedural stack scalarization (`alloca i64`) for non-escaping
+-- `Data.Mutable.Var` (`Var r a`) cells (#384).
+
+import algebra/semigroup
+import cinch/core/ops (CoreDefinition)
+import cinch/core/syntax (
+  CAlternative, CAlternativesEnd, CApply, CApplyEff, CArgument, CArgumentsEnd, CCase, CCast,
+  CDischarge, CErasedApply, CForget, CGuard, CIf, CLambda, CLet, CLocal, CPVar, CPWild, CPolyIntro,
+  CPrimitive, CProved, CRefine, CRefineProof, CRequire, CTuple, CUse, CoreTerm, core-effects,
+  core-type
+)
+import cinch/nominal (GlobalSymbol, interface-identity)
+import cinch/ownership (term-uses-id)
+import cinch/runtime-ir/alloc (ExprHooks, trace-site)
+import cinch/runtime-ir/cache (Borrowed, Local, LoopMarker, MovedLocal, StackCell, VarCell)
+import cinch/runtime-ir/llvm (count-op, load-word, pattern-binds)
+import cinch/runtime-ir/ownership (apply-one, count-line, emit-yield-guard-with, in-loop-locals)
+import cinch/runtime-ir/plan (
+  Writer, arguments, base, display-global-name, ev-in-ev-function, fresh, head, insn3, insn5,
+  row-can-yield, term-can-yield, term-uses-ev, value-llvm, word-class
+)
+import cinch/type/syntax (UForall, UType)
+import data/list (filter)
+import data/list as list
+import data/option (is-some)
+import text/lex/token (Span)
+
+export can-scalarize-var-let, lower-inline-run-mut, strip-loop-markers, try-scalarize-var-let,
+  try-var-cell-call
+
+-- ---------------------------------------------------------------------------
+-- 1. Direct inline `run-mut` / `cinch.runtime.runMut` lowering
+-- ---------------------------------------------------------------------------
+
+unwrap-run-mut-poly: CoreTerm -> CoreTerm
+unwrap-run-mut-poly term = case term of
+  CPolyIntro _ _ _ inner -> inner
+  other -> term
+
+apply-run-mut-closure: list/List Local -> Span -> UType -> CoreTerm -> String -> Writer -> (Writer, String)
+apply-run-mut-closure locals sp res-ty body-arg fn-word w =
+  case apply-one w fn-word "0" of
+    (w1, res-w) ->
+      if ev-in-ev-function locals && row-can-yield (core-effects body-arg) then
+        emit-yield-guard-with (trace-site sp) locals res-ty res-w w1
+      else (w1, res-w)
+
+lower-inline-run-mut: ExprHooks -> list/List CoreDefinition -> list/List Local -> Writer -> Span -> UType -> CoreTerm -> (Writer, String)
+lower-inline-run-mut hooks definitions locals w sp res-ty body-arg =
+  let inner = unwrap-run-mut-poly body-arg in
+  case inner of
+    CPrimitive _ _ "thunk-delay" (CArgument _ (CLambda _ _ (CPWild _ _) rhs) (CArgumentsEnd _)) ->
+      hooks.hook-expr definitions locals w rhs
+    CPrimitive _ _ "thunk-delay" (CArgument _ (CLambda _ _ (CPVar _ pty pid _) rhs) (CArgumentsEnd _)) ->
+      hooks.hook-expr definitions ((Local pid pty "0") : locals) w rhs
+    CLambda _ _ (CPWild _ _) rhs ->
+      hooks.hook-expr definitions locals w rhs
+    CLambda _ _ (CPVar _ pty pid _) rhs ->
+      hooks.hook-expr definitions ((Local pid pty "0") : locals) w rhs
+    _ ->
+      case base (core-type body-arg) of
+        UForall _ _ ->
+          (case hooks.hook-expr definitions locals w body-arg of
+            (w1, bundle-w) ->
+              let (w2, bptr) = fresh w1 "%rmp" in
+              case load-word (insn5 w2 "  " bptr " = inttoptr i64 " bundle-w " to ptr") bptr "1" of
+                (w3, body-fn) ->
+                  let w4 = count-line False bundle-w (count-line True body-fn w3) in
+                  apply-run-mut-closure locals sp res-ty body-arg body-fn w4)
+        _ ->
+          (case hooks.hook-expr definitions locals w body-arg of
+            (w1, body-fn) -> apply-run-mut-closure locals sp res-ty body-arg body-fn w1)
+
+-- ---------------------------------------------------------------------------
+-- 2. Non-escaping local `Var r a` stack scalarization (`%vcell = alloca i64`)
+-- ---------------------------------------------------------------------------
+
+strip-loop-markers: list/List Local -> list/List Local
+strip-loop-markers locals = filter (\l -> case l of LoopMarker -> False; _ -> True) locals
+
+lookup-var-cell: Nat -> list/List Local -> Option (UType, String)
+lookup-var-cell wanted locals = case locals of
+  [] -> None
+  (VarCell key elem-ty slot-ptr) : rest ->
+    if key == wanted then Some (elem-ty, slot-ptr) else lookup-var-cell wanted rest
+  (Local key _ _) : _ | key == wanted -> None
+  (MovedLocal key _ _) : _ | key == wanted -> None
+  (Borrowed key _ _) : _ | key == wanted -> None
+  (StackCell key _ _) : _ | key == wanted -> None
+  _ : rest -> lookup-var-cell wanted rest
+
+is-var-op-name: String -> String -> Bool
+is-var-op-name name suffix =
+  let wanted = "data/mutable/var." <> suffix in
+  interface-identity name == wanted || display-global-name name == wanted || name == wanted
+
+match-var-new-rhs: Writer -> CoreTerm -> Option (UType, CoreTerm)
+match-var-new-rhs w rhs = case (head rhs, arguments rhs []) of
+  (CUse _ _ (GlobalSymbol gname) _ [_, elem-ty], [init-term]) | is-var-op-name gname "new" ->
+    (case word-class (w.context) elem-ty of
+      Some code | code <= 2 && value-llvm (w.context) elem-ty == "i64" -> Some (elem-ty, init-term)
+      _ -> None)
+  _ -> None
+
+#[diverges]
+var-cell-alts-ok: Nat -> CoreTerm -> Bool
+var-cell-alts-ok id alts = case alts of
+  CAlternativesEnd _ -> True
+  CAlternative _ pat body rest ->
+    (pattern-binds id pat || var-cell-non-escaping id body) && var-cell-alts-ok id rest
+  _ -> False
+
+#[diverges]
+var-cell-args-ok: Nat -> CoreTerm -> Bool
+var-cell-args-ok id args = case args of
+  CArgumentsEnd _ -> True
+  CArgument _ a rest -> var-cell-non-escaping id a && var-cell-args-ok id rest
+  _ -> False
+
+-- Strict intra-procedural non-escape check: every occurrence of `id` must be
+-- the cell operand of a saturated `data/mutable/var.{read,write,swap,modify}`
+-- call in the current stack frame (never crossing lambdas, recursive workers,
+-- handlers, tasks, or scopes).
+#[diverges]
+var-cell-non-escaping: Nat -> CoreTerm -> Bool
+var-cell-non-escaping id term =
+  if not (term-uses-id id term) then True
+  else case term of
+    CLocal _ _ cid _ _ -> cid /= id
+    CApply _ _ f x -> var-cell-app-ok id term f x
+    CApplyEff _ _ _ f x -> var-cell-app-ok id term f x
+    CLet _ _ lid _ _ rhs body ->
+      var-cell-non-escaping id rhs && (lid == id || var-cell-non-escaping id body)
+    CIf _ _ c y n ->
+      var-cell-non-escaping id c && var-cell-non-escaping id y && var-cell-non-escaping id n
+    CCase _ _ s alts ->
+      var-cell-non-escaping id s && var-cell-alts-ok id alts
+    CGuard _ _ g b ->
+      var-cell-non-escaping id g && var-cell-non-escaping id b
+    CTuple _ _ fs -> var-cell-args-ok id fs
+    CPrimitive _ _ op args -> op /= "thunk-delay" && var-cell-args-ok id args
+    CArgument _ a r -> var-cell-non-escaping id a && var-cell-non-escaping id r
+    CErasedApply _ _ _ f witness -> not (term-uses-id id witness) && var-cell-non-escaping id f
+    CProved _ _ _ b -> var-cell-non-escaping id b
+    CRefine _ _ _ b -> var-cell-non-escaping id b
+    CRefineProof _ _ witness b -> not (term-uses-id id witness) && var-cell-non-escaping id b
+    CForget _ _ b -> var-cell-non-escaping id b
+    CCast _ _ b -> var-cell-non-escaping id b
+    CRequire _ _ b -> var-cell-non-escaping id b
+    CDischarge _ _ _ _ b -> var-cell-non-escaping id b
+    _ -> False
+
+#[diverges]
+var-cell-app-ok: Nat -> CoreTerm -> CoreTerm -> CoreTerm -> Bool
+var-cell-app-ok id term f x = case (head term, arguments term []) of
+  (CUse _ _ (GlobalSymbol gname) _ [_, _], [CLocal _ _ cid _ []])
+    | cid == id && is-var-op-name gname "read" -> True
+  (CUse _ _ (GlobalSymbol gname) _ [_, _], [CLocal _ _ cid _ [], val])
+    | cid == id && (is-var-op-name gname "write" || is-var-op-name gname "swap") ->
+    var-cell-non-escaping id val
+  (CUse _ _ (GlobalSymbol gname) _ [_, _], [CLocal _ _ cid _ [], fn-term])
+    | cid == id && is-var-op-name gname "modify" ->
+    not (term-uses-id id fn-term)
+  _ -> var-cell-non-escaping id f && var-cell-non-escaping id x
+
+can-scalarize-var-let: Bool -> Writer -> list/List Local -> Nat -> CoreTerm -> CoreTerm -> Bool
+can-scalarize-var-let allow-loop-marker w locals id rhs body =
+  not (is-some (w.globals.source-trace))
+    && (allow-loop-marker || not (in-loop-locals locals))
+    && not (term-uses-ev rhs)
+    && not (term-uses-ev body)
+    && not (term-can-yield rhs)
+    && not (term-can-yield body)
+    && (case match-var-new-rhs w rhs of
+          Some _ -> var-cell-non-escaping id body
+          None -> False)
+
+drop-var-cell-slot: UType -> String -> Writer -> Writer
+drop-var-cell-slot elem-ty slot-ptr w =
+  case word-class (w.context) elem-ty of
+    Some 0 -> w
+    _ ->
+      let (w1, cur) = fresh w "%vfin" in
+      count-op False elem-ty cur (insn5 w1 "  " cur " = load i64, ptr " slot-ptr ", align 8")
+
+try-scalarize-var-let: ExprHooks -> list/List CoreDefinition -> list/List Local -> Writer -> Nat -> CoreTerm -> CoreTerm -> Option (Writer, String)
+try-scalarize-var-let hooks definitions locals w id rhs body =
+  if not (can-scalarize-var-let False w locals id rhs body) then None
+  else case match-var-new-rhs w rhs of
+    None -> None
+    Some (elem-ty, init-term) ->
+      case hooks.hook-expr definitions locals w init-term of
+        (w1, init-w) ->
+          let (w2, slot-ptr) = fresh w1 "%vcell"
+              w3 = insn5 (insn3 w2 "  " slot-ptr " = alloca i64, align 8") "  store i64 " init-w ", ptr " slot-ptr ", align 8"
+          in case hooks.hook-expr definitions ((VarCell id elem-ty slot-ptr) : locals) w3 body of
+            (w4, res-w) -> Some (drop-var-cell-slot elem-ty slot-ptr w4, res-w)
+
+try-var-cell-call: ExprHooks -> list/List CoreDefinition -> list/List Local -> Writer -> String -> list/List String -> list/List CoreTerm -> Option (Writer, String)
+try-var-cell-call hooks definitions locals w name givens args =
+  case givens of
+    _ : _ -> None
+    [] -> case args of
+      [CLocal _ _ cid _ []] | is-var-op-name name "read" ->
+        (case lookup-var-cell cid locals of
+          None -> None
+          Some (elem-ty, slot-ptr) ->
+            let (w1, cur) = fresh w "%vrd"
+                w2 = insn5 w1 "  " cur " = load i64, ptr " slot-ptr ", align 8"
+            in Some (count-op True elem-ty cur w2, cur))
+      [CLocal _ _ cid _ [], new-term] | is-var-op-name name "write" ->
+        (case lookup-var-cell cid locals of
+          None -> None
+          Some (elem-ty, slot-ptr) ->
+            case hooks.hook-expr definitions locals w new-term of
+              (w1, new-w) ->
+                let w2 = drop-var-cell-slot elem-ty slot-ptr w1
+                    w3 = insn5 w2 "  store i64 " new-w ", ptr " slot-ptr ", align 8"
+                in Some (w3, "0"))
+      [CLocal _ _ cid _ [], new-term] | is-var-op-name name "swap" ->
+        (case lookup-var-cell cid locals of
+          None -> None
+          Some (_, slot-ptr) ->
+            case hooks.hook-expr definitions locals w new-term of
+              (w1, new-w) ->
+                let (w2, old-w) = fresh w1 "%vswp"
+                    w3 = insn5 (insn5 w2 "  " old-w " = load i64, ptr " slot-ptr ", align 8") "  store i64 " new-w ", ptr " slot-ptr ", align 8"
+                in Some (w3, old-w))
+      [CLocal _ _ cid _ [], fn-term] | is-var-op-name name "modify" ->
+        (case lookup-var-cell cid locals of
+          None -> None
+          Some (_, slot-ptr) ->
+            case hooks.hook-expr definitions locals w fn-term of
+              (w1, fn-w) ->
+                let (w2, old-w) = fresh w1 "%vmod"
+                    w3 = insn3 (insn5 w2 "  " old-w " = load i64, ptr " slot-ptr ", align 8") "  store i64 0, ptr " slot-ptr ", align 8"
+                in case apply-one w3 fn-w old-w of
+                  (w4, next-w) ->
+                    Some (insn5 w4 "  store i64 " next-w ", ptr " slot-ptr ", align 8", "0"))
+      _ -> None

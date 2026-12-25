@@ -971,6 +971,7 @@ local id locals = case locals of
   (EvScope bubble) : rest -> local id rest
   (EvFunction ret-ty fn-roots) : rest -> local id rest
   (StackCell key ty ptr-reg) : rest -> local id rest
+  (VarCell key ty ptr-reg) : rest -> local id rest
   TracePrompt : rest -> local id rest
   CauseScope : rest -> local id rest
   (UsingCleanup _ _ _ _ _) : rest -> local id rest

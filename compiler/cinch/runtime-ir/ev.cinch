@@ -64,6 +64,7 @@ import cinch/runtime-ir/plan (
   word-class, word-type, worker-binding,
   worker-definition, worker-linkage, worker-open, writer-program
 )
+import cinch/runtime-ir/region-mut (lower-inline-run-mut, try-scalarize-var-let)
 import cinch/runtime-ir/resume (prepare-resumptions)
 import cinch/source-emission
 import cinch/type (Scheme, mono, scheme-body, scheme-params, scheme-requirements)
@@ -787,6 +788,7 @@ lookup-borrowed-only wanted locals = case locals of
   (MovedLocal key _ _) : rest -> if key == wanted then None else lookup-borrowed-only wanted rest
   (KnotLocal key _ _ _) : rest -> if key == wanted then None else lookup-borrowed-only wanted rest
   (StackCell key _ _) : rest -> if key == wanted then None else lookup-borrowed-only wanted rest
+  (VarCell key _ _) : rest -> if key == wanted then None else lookup-borrowed-only wanted rest
   (DeferredConstructor key _ _ _ _) : rest -> if key == wanted then None else lookup-borrowed-only wanted rest
   _ : rest -> lookup-borrowed-only wanted rest
 
@@ -828,25 +830,29 @@ emit-let hooks definitions locals w sp id ty rhs body =
   if ev-in-ev-function locals && term-can-yield rhs && not (contained-handler rhs) then
     (ev-let-yielding False hooks) definitions locals w sp id ty rhs body
   else if not (term-uses-id id body) then
-    (case hooks.hook-expr definitions locals w rhs of
-      (bound, value) -> hooks.hook-expr definitions locals (count-op False ty value bound) body)
-  else case (try-narrow-frame-let hooks) definitions locals w sp id ty rhs body of
-    Some narrowed -> narrowed
-    None ->
-      case (try-let-lambda hooks) definitions locals w sp id ty rhs body of
-        Some lowered -> lowered
-        None -> case (if not (is-some (w.globals.source-trace)) && not (is-value-type (w.context) ty) && not (wide-type (w.context) ty) then strictly-borrowed-alias-word w locals rhs else None) of
-          Some alias-word | borrowed-alias-ok w id alias-word body ->
-            hooks.hook-expr definitions ((Borrowed id ty alias-word) : locals) w body
-          _ -> case (try-frame-let hooks) definitions locals w sp id ty rhs body of
-            Some framed -> framed
-            None ->
-              let is-uniq = term-is-unique-alloc (program-returns-unique (w.context.info)) [] rhs in
-              (case hooks.hook-expr definitions locals w rhs of
-                (bound, value) ->
-                  if is-value-type (bound.context) ty && term-has-val-auto-mut id body then
-                    case materialize-value-ptr bound ty value of (w1, buf) -> hooks.hook-expr definitions ((StackCell id ty buf) : locals) w1 body
-                  else (eval-let-body-live hooks) definitions locals bound id ty value is-uniq body)
+    (case rhs of
+      CPolyIntro _ _ _ _ -> hooks.hook-expr definitions locals w body
+      _ -> case hooks.hook-expr definitions locals w rhs of
+        (bound, value) -> hooks.hook-expr definitions locals (count-op False ty value bound) body)
+  else case (try-scalarize-var-let hooks) definitions locals w id rhs body of
+    Some scalarized -> scalarized
+    None -> case (try-narrow-frame-let hooks) definitions locals w sp id ty rhs body of
+      Some narrowed -> narrowed
+      None ->
+        case (try-let-lambda hooks) definitions locals w sp id ty rhs body of
+          Some lowered -> lowered
+          None -> case (if not (is-some (w.globals.source-trace)) && not (is-value-type (w.context) ty) && not (wide-type (w.context) ty) then strictly-borrowed-alias-word w locals rhs else None) of
+            Some alias-word | borrowed-alias-ok w id alias-word body ->
+              hooks.hook-expr definitions ((Borrowed id ty alias-word) : locals) w body
+            _ -> case (try-frame-let hooks) definitions locals w sp id ty rhs body of
+              Some framed -> framed
+              None ->
+                let is-uniq = term-is-unique-alloc (program-returns-unique (w.context.info)) [] rhs in
+                (case hooks.hook-expr definitions locals w rhs of
+                  (bound, value) ->
+                    if is-value-type (bound.context) ty && term-has-val-auto-mut id body then
+                      case materialize-value-ptr bound ty value of (w1, buf) -> hooks.hook-expr definitions ((StackCell id ty buf) : locals) w1 body
+                    else (eval-let-body-live hooks) definitions locals bound id ty value is-uniq body)
 ev-pack-args: Writer -> Span -> list/List UType -> list/List String -> (Writer, String)
 ev-pack-args w sp tys words = case words of
   [] -> (w, "0")
@@ -1332,15 +1338,9 @@ ev-external-arena-run hooks definitions locals w sp budgeted err-code ok-code bu
                 (w7, err-clo) -> case closure sp (arena-helper-symbol exh-key) [0] [] w7 of
                   (w8, exh-clo) -> case call w8 "@cinch_arena_escape_run" [budget-w, body-clo, ok-clo, err-clo, exh-clo] of
                     (w9, res-w) -> (count-line False exh-clo (count-line False err-clo (count-line False ok-clo (count-line False body-clo w9))), res-w)
-ev-external-run-mut: ExprHooks -> list/List CoreDefinition -> list/List Local -> Writer -> Span -> CoreTerm -> (Writer, String)
-ev-external-run-mut hooks definitions locals w sp body-arg =
-  case hooks.hook-expr definitions locals w body-arg of
-    (w1, bundle-w) ->
-      let (w2, bptr) = fresh w1 "%rmp" in
-      case load-word (insn5 w2 "  " bptr " = inttoptr i64 " bundle-w " to ptr") bptr "1" of
-        (w3, body-fn) ->
-          case call w3 "@cinch_run_mut" [body-fn] of
-            (w4, res-w) -> (count-line False bundle-w w4, res-w)
+ev-external-run-mut: ExprHooks -> list/List CoreDefinition -> list/List Local -> Writer -> Span -> UType -> CoreTerm -> (Writer, String)
+ev-external-run-mut hooks definitions locals w sp res-ty body-arg =
+  lower-inline-run-mut hooks definitions locals w sp res-ty body-arg
 arena-helper-worker: String -> Writer -> Writer
 arena-helper-worker key w =
   let fn-sym = symbol (arena-helper-symbol key) in

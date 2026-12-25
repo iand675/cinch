@@ -107,9 +107,10 @@ import cinch/runtime-ir/ownership (
   term-fields, term-types, typed-arguments, typed-call, typed-values, wide-refusal,
   writer-capture-list-deep-unique, writer-type-is-deep-unique
 )
-import cinch/runtime-ir/ownership (emit-bubble-walk, emit-yield-guard-with)
+import cinch/runtime-ir/ownership (emit-bubble-walk, emit-yield-guard-with, known-method-sym)
 import cinch/runtime-ir/promotion (ww-inputs, ww-plan)
 import cinch/runtime-ir/phantom (direct-classes)
+import cinch/runtime-ir/region-mut (lower-inline-run-mut, try-var-cell-call)
 import cinch/runtime-ir/plan (
   RuntimeContext, WorkerBinding, Writer, active-niche-layout, argument-words, arguments, arity,
   call, cat, char-word, class-bindings, constructor, data-declaration, decision-word-type,
@@ -524,7 +525,11 @@ application definitions locals w sp term f x = case head term of
                        (case evidence-values definitions locals noted subdicts of
                          (ready, givens) -> external-call-unit definitions locals ready sp unit method-sc givens args))
                   else indirect-spine definitions locals w sp (head term) args (core-type term)
-                None -> indirect-spine definitions locals w sp (head term) args (core-type term))
+                None -> case (if length-nat factory-actuals == 0 && (case subdicts of CEArgumentsEnd _ -> True; _ -> False) then known-method-sym factory slot else None) of
+                  Some ksym -> (case inline-known-unit definitions locals w ksym args of
+                    Some lowered -> lowered
+                    None -> indirect-spine definitions locals w sp (head term) args (core-type term))
+                  None -> indirect-spine definitions locals w sp (head term) args (core-type term))
             other -> indirect-spine definitions locals w sp (head term) args (core-type term))
     other -> (case erased-constructor-call term [] of
       Some (name, actuals, args) -> direct-call definitions locals w sp name actuals args
@@ -707,45 +712,49 @@ call-name definitions locals w sp name actuals givens args = if (case program-fo
                   None -> unsupported w sp "constructor fields need known closure parameter representations")
               else unsupported w sp "constructor application exceeds its checked arity"
         None -> unsupported w sp "constructor has no defining runtime declaration"
-      None -> case worker-binding name w of
-        Some binding -> case source-scheme-classes (w.context) (scheme-params (binding.worker.scheme)) actuals of
-          Some classes -> case (inline-call (expr-hooks ())) definitions locals w sp binding classes givens args of
-            Some copied -> copied
-            None -> worker-call definitions locals w sp binding actuals (direct-classes w binding (length-nat args) classes) givens args
-          None -> unsupported w sp "function parameters need first-order or erased representation classes"
-        None ->
-          let dname = display-global-name name in
-          if dname == "data/list.:" && list-is-singleton actuals && (case (givens, args) of ([], [_, _]) -> True; other -> False) then
-            (case constructor global-data-core-cons (writer-program w) of
-              Some _ -> direct-call definitions locals w sp global-data-core-cons actuals args
-              None -> external-call definitions locals w sp name actuals givens args)
-          else if dname == "effect/channel.new" && (case (actuals, givens, args) of ([a0], [], [cap]) -> writer-type-is-deep-unique w a0; _ -> False) then
-            (case args of [cap] -> emit-unique-channel-new definitions locals w cap; _ -> external-call definitions locals w sp name actuals givens args)
-          else if dname == "effect/throw.try-result" && (case (givens, args) of ([], [single]) -> True; other -> False) then
-            (case args of [single] -> (ev-external-catch (expr-hooks ())) definitions locals w sp actuals single; other -> external-call definitions locals w sp name actuals givens args)
-          else if dname == "effect/throw.try-throw" then
-            (case args of [single] -> (ev-external-try-throw (expr-hooks ())) definitions locals w sp actuals single; other -> external-call definitions locals w sp name actuals givens args)
-          else if dname == "effect/arena.abort" && (case (givens, args) of ([], [tok, err]) -> True; other -> False) then
-            (case args of [tok, err] -> (ev-external-arena-abort (expr-hooks ())) definitions locals w sp tok err; other -> external-call definitions locals w sp name actuals givens args)
-          else if dname == "data/mutable.run-mut" && (case (givens, args) of ([], [body]) -> True; other -> False) then
-            (case args of [body] -> (ev-external-run-mut (expr-hooks ())) definitions locals w sp body; other -> external-call definitions locals w sp name actuals givens args)
-          else if dname == "effect/arena.with-arena" && (case (givens, args) of ([], [body]) -> True; other -> False) then
-            (case (actuals, args) of
-              (err-ty : ok-ty : _, [body]) -> case (word-class (w.context) err-ty, word-class (w.context) ok-ty) of
-                (Some err-code, Some ok-code) -> (ev-external-arena-run (expr-hooks ())) definitions locals w sp False err-code ok-code None body
-                other -> unsupported w sp "with-arena needs checked runtime representations"
-              other -> external-call definitions locals w sp name actuals givens args)
-          else if dname == "effect/arena.with-arena-budget" && (case (givens, args) of ([], [budget, body]) -> True; other -> False) then
-            (case (actuals, args) of
-              (ok-ty : _, [budget, body]) -> case word-class (w.context) ok-ty of
-                Some ok-code -> (ev-external-arena-run (expr-hooks ())) definitions locals w sp True 1 ok-code (Some budget) body
-                None -> unsupported w sp "with-arena-budget needs checked runtime representation"
-              other -> external-call definitions locals w sp name actuals givens args)
-          else (case (ev-external-allocator (expr-hooks ())) definitions locals w sp dname actuals givens args of
-            Some lowered -> lowered
-            None -> (case (ev-external-reader (expr-hooks ())) definitions locals w sp dname actuals givens args of
+      None -> case (try-var-cell-call (expr-hooks ())) definitions locals w name givens args of
+        Some var-res -> var-res
+        None | (display-global-name name == "data/mutable.run-mut" || name == "data/mutable.run-mut") && (case (actuals, givens, args) of ([_], [], [_]) -> True; _ -> False) ->
+          (case (actuals, args) of ([res-ty], [body]) -> (ev-external-run-mut (expr-hooks ())) definitions locals w sp res-ty body; _ -> external-call definitions locals w sp name actuals givens args)
+        None -> case worker-binding name w of
+          Some binding -> case source-scheme-classes (w.context) (scheme-params (binding.worker.scheme)) actuals of
+            Some classes -> case (inline-call (expr-hooks ())) definitions locals w sp binding classes givens args of
+              Some copied -> copied
+              None -> worker-call definitions locals w sp binding actuals (direct-classes w binding (length-nat args) classes) givens args
+            None -> unsupported w sp "function parameters need first-order or erased representation classes"
+          None ->
+            let dname = display-global-name name in
+            if dname == "data/list.:" && list-is-singleton actuals && (case (givens, args) of ([], [_, _]) -> True; other -> False) then
+              (case constructor global-data-core-cons (writer-program w) of
+                Some _ -> direct-call definitions locals w sp global-data-core-cons actuals args
+                None -> external-call definitions locals w sp name actuals givens args)
+            else if dname == "effect/channel.new" && (case (actuals, givens, args) of ([a0], [], [cap]) -> writer-type-is-deep-unique w a0; _ -> False) then
+              (case args of [cap] -> emit-unique-channel-new definitions locals w cap; _ -> external-call definitions locals w sp name actuals givens args)
+            else if dname == "effect/throw.try-result" && (case (givens, args) of ([], [single]) -> True; other -> False) then
+              (case args of [single] -> (ev-external-catch (expr-hooks ())) definitions locals w sp actuals single; other -> external-call definitions locals w sp name actuals givens args)
+            else if dname == "effect/throw.try-throw" then
+              (case args of [single] -> (ev-external-try-throw (expr-hooks ())) definitions locals w sp actuals single; other -> external-call definitions locals w sp name actuals givens args)
+            else if dname == "effect/arena.abort" && (case (givens, args) of ([], [tok, err]) -> True; other -> False) then
+              (case args of [tok, err] -> (ev-external-arena-abort (expr-hooks ())) definitions locals w sp tok err; other -> external-call definitions locals w sp name actuals givens args)
+            else if dname == "data/mutable.run-mut" && (case (givens, args) of ([], [body]) -> True; other -> False) then
+              (case args of [body] -> (ev-external-run-mut (expr-hooks ())) definitions locals w sp (case actuals of res-ty : _ -> res-ty; [] -> UCon "Unit" KType) body; other -> external-call definitions locals w sp name actuals givens args)
+            else if dname == "effect/arena.with-arena" && (case (givens, args) of ([], [body]) -> True; other -> False) then
+              (case (actuals, args) of
+                (err-ty : ok-ty : _, [body]) -> case (word-class (w.context) err-ty, word-class (w.context) ok-ty) of
+                  (Some err-code, Some ok-code) -> (ev-external-arena-run (expr-hooks ())) definitions locals w sp False err-code ok-code None body
+                  other -> unsupported w sp "with-arena needs checked runtime representations"
+                other -> external-call definitions locals w sp name actuals givens args)
+            else if dname == "effect/arena.with-arena-budget" && (case (givens, args) of ([], [budget, body]) -> True; other -> False) then
+              (case (actuals, args) of
+                (ok-ty : _, [budget, body]) -> case word-class (w.context) ok-ty of
+                  Some ok-code -> (ev-external-arena-run (expr-hooks ())) definitions locals w sp True 1 ok-code (Some budget) body
+                  None -> unsupported w sp "with-arena-budget needs checked runtime representation"
+                other -> external-call definitions locals w sp name actuals givens args)
+            else (case (ev-external-allocator (expr-hooks ())) definitions locals w sp dname actuals givens args of
               Some lowered -> lowered
-              None -> external-call definitions locals w sp name actuals givens args))
+              None -> (case (ev-external-reader (expr-hooks ())) definitions locals w sp dname actuals givens args of
+                Some lowered -> lowered
+                None -> external-call definitions locals w sp name actuals givens args))
 foreign-call: list/List CoreDefinition -> list/List Local -> Writer -> Span -> String -> list/List String -> list/List CoreTerm -> (Writer, String)
 foreign-call definitions locals w sp name givens args = case program-foreign-binding name (writer-program w) of
   None -> unsupported w sp "foreign call has no checked ABI plan"
@@ -756,6 +765,8 @@ foreign-call definitions locals w sp name givens args = case program-foreign-bin
       "]; actual [", join (map (\argument -> canonical-json (carrier-tree (core-type argument))) args), "]"])
     else if not (foreign-abi-coherent plan (foreign-symbol-plans ((plan.boundary).symbol) (writer-program w))) then unsupported w sp "foreign symbol has conflicting ABI contracts"
     else if not (primitive-immediate-arguments (foreign-inline plan) args) then unsupported w sp "an immarg primitive operand must be an immediate literal"
+    else if (plan.boundary).symbol == "cinch.runtime.runMut" && (case args of [_] -> True; _ -> False) then
+      (case args of [body-arg] -> lower-inline-run-mut (expr-hooks ()) definitions locals w sp (((plan.boundary).result).parameter-type) body-arg; _ -> unsupported w sp "malformed runMut call")
     else case expressions definitions locals (request-demand (ForeignDemand plan) w) args of
       (evaluated, values) -> let boundary = (case foreign-inline plan of None -> True; Some body -> False) in
         case foreign-marshal boundary evaluated ((plan.boundary).parameters) values of
@@ -1009,10 +1020,13 @@ inline-known-binary w op ty-a ty-b left drop-a right drop-b = case op of
   "CharLe" -> compare-word w "ule" left right
   "CharGt" -> compare-word w "ugt" left right
   "CharGe" -> compare-word w "uge" left right
+  "NatAdd" -> inline-arithmetic w (UCon "Nat" KType) "NatAdd" "@cinch_nat_add" left drop-a right drop-b
   "NatSub" -> inline-nat-sub w left drop-a right drop-b
   "NatMul" -> inline-nat-mul w left drop-a right drop-b
   "NatDiv" -> inline-nat-divrem w True left drop-a right drop-b
   "NatRem" -> inline-nat-divrem w False left drop-a right drop-b
+  "IntAdd" -> inline-arithmetic w (UCon "Int" KType) "IntAdd" "@cinch_int_add" left drop-a right drop-b
+  "IntSub" -> inline-arithmetic w (UCon "Int" KType) "IntSub" "@cinch_int_sub" left drop-a right drop-b
   "IntMul" -> inline-int-mul w left drop-a right drop-b
   "IntDiv" -> inline-int-divrem w True left drop-a right drop-b
   "IntRem" -> inline-int-divrem w False left drop-a right drop-b
@@ -1418,7 +1432,26 @@ method-value: list/List CoreDefinition -> list/List Local -> Writer -> Span -> U
 method-value definitions locals w sp ty name owner slot actuals evidence =
   case static-instance-method w name owner slot actuals evidence of
     Some (codes, own-codes, d) -> function-call definitions locals (note-version owner slot own-codes w) sp d [] codes [] []
-    None -> projected-method-value definitions locals w sp ty name owner slot actuals evidence
+    None -> case evidence of
+      [CEInstance _ _ factory factory-actuals subdicts] ->
+        (case imported-method-unit w name owner slot actuals factory factory-actuals of
+          Some (unit, own-codes, inst-sc) ->
+            let reqs = scheme-requirements inst-sc
+                ctx-arity = length-nat reqs
+                ulen = length-nat (unit.params)
+                method-sc = qualified [] reqs ty
+            in if ulen == ctx-arity && external-call-compatible w unit method-sc then
+              let noted = note-version owner slot own-codes w in
+              if ctx-arity == 0 then
+                (case inline-total definitions locals noted (imported-native-body (unit.symbol) (writer-program w)) unit method-sc [] [] of
+                  Some lowered -> lowered
+                  None -> external-call-unit definitions locals noted sp unit method-sc [] [])
+              else
+                (case evidence-values definitions locals noted subdicts of
+                  (ready, givens) -> external-call-unit definitions locals ready sp unit method-sc givens [])
+            else projected-method-value definitions locals w sp ty name owner slot actuals evidence
+          None -> projected-method-value definitions locals w sp ty name owner slot actuals evidence)
+      _ -> projected-method-value definitions locals w sp ty name owner slot actuals evidence
 projected-method-value: list/List CoreDefinition -> list/List Local -> Writer -> Span -> UType -> String -> String -> Nat -> list/List UType -> list/List CoreEvidence -> (Writer, String)
 projected-method-value definitions locals w sp ty name owner slot actuals evidence = case find-class owner ((writer-program w).classes) of
   Some description -> case method-at slot (description.methods) of
@@ -1553,6 +1586,7 @@ captures-from parameter body all locals = filter-map (\l -> case l of
   EvScope bubble -> None
   EvFunction ret-ty fn-roots -> None
   StackCell id ty ptr-reg -> None
+  VarCell id ty ptr-reg -> None
   TracePrompt -> None
   CauseScope -> None
   UsingCleanup _ _ _ _ _ -> None

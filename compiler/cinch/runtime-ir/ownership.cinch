@@ -42,7 +42,7 @@ import cinch/runtime-ir/llvm (all-i64-llvms, apply-ret-needs-sret, builtin-class
 
 export ImportedBinary, ImportedConstant, ImportedLocal, ImportedNot, ImportedOperations, SwitchJoin (..), alloc-last-type, alloc-unbox-handle, alternatives-llvm, any-borrowed-local, any-wide-term, apply-one, apply-word-batch, apply-words, arena-err-helper, arena-helper-symbol, arena-ok-helper, array-argument-classes
 export array-head-class, bool-at-slot, borrowed-local-word, builtin-arguments, builtin-borrow-mask, builtin-known, builtin-result-class, builtin-result-llvm, builtin-saved-tys, call-spine, case-scrutinee-only, clause-pattern-irrefutable, collect-string-arms, collect-tag-groups, compare-typed, compare-word, constructor-call-context, count-line
-export count-line-class, deferred-constructor, deferred-let, deferred-value, drop-bools, drop-if, drop-locals, drop-terms, emit-bubble-walk, emit-niche-encode, emit-niche-pack, emit-stack-borrow-mut, emit-yield-guard, erased-constructor-call, ev-label-hash, external-prim-isa-mask, extract-option-alts, fast-bytes-builtin
+export count-line-class, deferred-constructor, deferred-let, deferred-value, drop-bools, drop-if, drop-locals, drop-terms, emit-bubble-walk, emit-niche-encode, emit-niche-pack, emit-stack-borrow-mut, emit-yield-guard, erased-constructor-call, ev-label-hash, external-prim-isa-mask, extract-option-alts, fast-bytes-builtin, known-method-sym
 export field-words, flat-field-types, foreign-abi-coherent, foreign-argument-types, foreign-c-parameter-types-for, foreign-c-result, foreign-c-type-for, foreign-marshal, foreign-marshal-one, foreign-null-message, foreign-symbol-plans, free-reuse-token, fval-field-ids, given-borrow-drops, imported-total-body, in-loop-locals, inline-abi-agrees, inline-arithmetic
 export inline-body-shape, inline-bytes-eq, inline-fused-num-cmp, inline-immediates-width-cond, inline-int-divrem, inline-known-binary-op, inline-known-unary, inline-known-unary-op, inline-linear, inline-nat-divrem, inline-nat-sub, inline-operation, inline-ordering, inline-runtime, inline-sort, inline-sorts, inline-string-cmp, is-bare-value-local
 export is-immortal-borrow-arg, is-int-const, is-local-id, is-string-type, isa-mask-covers, knot-local, knot-pointer, knot-read, local-isa-scope, lookup-hints, matching-reuse-ctor, mvar-argument-classes, mvar-monomorphic, name-listed, nat-to-hex, native-classes, pad-word-args, primitive-immediate-arguments
@@ -197,6 +197,7 @@ drop-locals locals w = case locals of
   (EvScope bubble) : rest -> drop-locals rest w
   (EvFunction ret-ty fn-roots) : rest -> drop-locals rest w
   (StackCell id ty ptr-reg) : rest -> drop-locals rest w
+  (VarCell id ty ptr-reg) : rest -> drop-locals rest w
   TracePrompt : rest -> drop-locals rest w
   CauseScope : rest -> drop-locals rest w
   (UsingCleanup _ _ _ _ _) : rest -> drop-locals rest w
@@ -879,6 +880,9 @@ inline-known-binary-op sym = case sym of
   "data/char.Ord_Char.>" -> Some "CharGt"
   "data/char.ge" -> Some "CharGe"
   "data/char.Ord_Char.>=" -> Some "CharGe"
+  "data/nat.Add_Nat.+" -> Some "NatAdd"
+  "data/nat.Semiring_Nat.add" -> Some "NatAdd"
+  "data/nat.add" -> Some "NatAdd"
   "data/nat.Sub_Nat.-" -> Some "NatSub"
   "data/nat.sub" -> Some "NatSub"
   "data/nat.Mul_Nat.*" -> Some "NatMul"
@@ -888,6 +892,11 @@ inline-known-binary-op sym = case sym of
   "data/nat.div" -> Some "NatDiv"
   "data/nat.Rem_Nat.%" -> Some "NatRem"
   "data/nat.rem" -> Some "NatRem"
+  "data/int.Add_Int.+" -> Some "IntAdd"
+  "data/int.Semiring_Int.add" -> Some "IntAdd"
+  "data/int.add" -> Some "IntAdd"
+  "data/int.Sub_Int.-" -> Some "IntSub"
+  "data/int.sub" -> Some "IntSub"
   "data/int.Mul_Int.*" -> Some "IntMul"
   "data/int.Semiring_Int.mul" -> Some "IntMul"
   "data/int.mul" -> Some "IntMul"
@@ -905,6 +914,18 @@ inline-known-binary-op sym = case sym of
   "data/string.Ord_String.>=" -> Some "StrGe"
   "data/string.compare" -> Some "StrCmp"
   other -> None
+
+known-method-sym: String -> Nat -> Option String
+known-method-sym factory slot = case factory of
+  "i.data$2fint$2eSemiring_Int" -> if slot == 2 then Some "data/int.Semiring_Int.add" else if slot == 3 then Some "data/int.Semiring_Int.mul" else None
+  "i.data$2fnat$2eSemiring_Nat" -> if slot == 2 then Some "data/nat.Semiring_Nat.add" else if slot == 3 then Some "data/nat.Semiring_Nat.mul" else None
+  "i.data$2fint$2eAdd_Int" -> if slot == 0 then Some "data/int.Add_Int.+" else None
+  "i.data$2fint$2eSub_Int" -> if slot == 0 then Some "data/int.Sub_Int.-" else None
+  "i.data$2fint$2eMul_Int" -> if slot == 0 then Some "data/int.Mul_Int.*" else None
+  "i.data$2fnat$2eAdd_Nat" -> if slot == 0 then Some "data/nat.Add_Nat.+" else None
+  "i.data$2fnat$2eSub_Nat" -> if slot == 0 then Some "data/nat.Sub_Nat.-" else None
+  "i.data$2fnat$2eMul_Nat" -> if slot == 0 then Some "data/nat.Mul_Nat.*" else None
+  _ -> None
 inline-string-cmp: Writer -> UType -> UType -> String -> String -> String -> Bool -> String -> Bool -> (Writer, String)
 inline-string-cmp w ty-a ty-b pred same-val left drop-a right drop-b =
   let (two, diff-lbl) = fresh w "strdiff" in

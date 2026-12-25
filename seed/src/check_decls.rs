@@ -40323,6 +40323,7 @@ impl Checker {
             let (_, ty, _) = fields[0];
             let fixed_word = match ty {
                 Ty::Bool | Ty::Unit | Ty::Int | Ty::Nat | Ty::Bytes | Ty::Sym => true,
+                Ty::Forall { .. } | Ty::Qual { .. } => true,
                 Ty::Prim(s) => !s.is_wide(),
                 Ty::Adt(name, _) => {
                     let kind = self.lookup_known_type(name)?;

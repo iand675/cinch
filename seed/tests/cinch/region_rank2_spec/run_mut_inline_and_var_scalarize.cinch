@@ -1,0 +1,50 @@
+-- expect: run 42
+-- Issue #384: Lower `data/mutable.run-mut` directly inline as an erased region
+-- intrinsic (zero `@cinch_run_mut` C trampoline, zero heap thunk/bundle for
+-- literal scopes) and scalarize local non-escaping `Var r a` cells (`alloca i64`)
+-- for both raw/immediate scalars and ref-counted heap lists (`leaked=0`).
+
+import data/list (foldl)
+import data/mutable (run-mut)
+import data/mutable/var (modify, read, swap, write)
+import data/mutable/var as var
+
+#[noinline]
+scalar-var-branch: Int -> Int
+scalar-var-branch seed = run-mut (do
+  a <- var/new seed
+  b <- var/new 5
+  cur <- read a
+  if cur > 8 then write a (cur + 4) else write a (cur - 2)
+  modify a (\x -> x + 3)
+  prev-b <- swap b 11
+  va <- read a
+  vb <- read b
+  pure (va + vb - prev-b))
+
+#[noinline]
+counted-list-var: Int -> Int
+counted-list-var extra = run-mut (do
+  xs <- var/new [1, 2]
+  modify xs (\l -> extra : l)
+  old <- swap xs [4, 5]
+  write xs [8, 9]
+  cur <- read xs
+  pure (foldl (\acc n -> acc + n) 0 old + foldl (\acc n -> acc + n) 0 cur))
+
+#[noinline]
+run-twice-opaque: (forall (r: Region). [Mut r] Int) -> Int
+run-twice-opaque act = run-mut act + run-mut act
+
+minus-two-action: forall (r: Region). [Mut r] Int
+minus-two-action = do
+  c <- var/new 0
+  write c (0 - 2)
+  read c
+
+main: Int
+main =
+  let p1 = scalar-var-branch 10
+      p2 = counted-list-var 3
+      p3 = run-twice-opaque minus-two-action
+  in p1 + p2 + p3

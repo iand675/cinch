@@ -1,0 +1,46 @@
+-- expect: run 42
+-- Combined #368 + #384 + #385 + #386 pipeline benchmark:
+-- Tight loop executing `run-mut` + `KRegion`-polymorphic `Semiring` state
+-- updates + Rank-2 `Bulk` / `PullStream` adapter composition on every step.
+
+import algebra/semiring (Semiring, add, mul, one)
+import data/mutable (run-mut)
+import data/mutable/var (Var, read, write)
+import data/mutable/var as var
+
+data Pull a
+  | MkPull: (forall s. s -> (s -> a -> s) -> s) -> Pull a
+
+map-pull: forall a b. (a -> b) -> Pull a -> Pull b
+map-pull f (MkPull step) = MkPull (\init k -> step init (\s a -> k s (f a)))
+
+fold-pull: forall a s. Pull a -> s -> (s -> a -> s) -> s
+fold-pull (MkPull step) init k = step init k
+
+step-acc: forall r a. Semiring a => Var r a -> a -> [Mut r] Unit
+step-acc cell x = do
+  cur <- read cell
+  write cell (add cur (mul x (add one one)))
+
+#[noinline]
+iter-step: Int -> Int
+iter-step i =
+  let src = MkPull (\init k -> k (k init (i + 1)) (i + 2))
+      p1 = map-pull (\x -> x + 3) src
+      p2 = map-pull (\x -> x - 1) p1
+      pulled = fold-pull p2 0 (\s v -> s + v)
+  in run-mut (do
+    acc <- var/new 0
+    step-acc acc pulled
+    step-acc acc 1
+    read acc)
+
+bench-loop: Int -> Int -> Int
+bench-loop n total =
+  if n <= 0 then total
+  else bench-loop (n - 1) (total + iter-step (n - (n / 8) * 8))
+
+main: Int
+main =
+  let sum = bench-loop 20000 0
+  in if sum == 600000 then 42 else 1

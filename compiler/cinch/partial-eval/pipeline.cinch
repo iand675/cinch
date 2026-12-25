@@ -8,7 +8,7 @@ import cinch/nominal (GlobalSymbol)
 import cinch/ownership (term-uses-id)
 import cinch/partial-eval/closed-loop (propagate-aliases, same-actuals, select-arm)
 import cinch/partial-eval/domain (
-  pe-has-usage-arrow, pe-rebuild-spine, pe-spine, pe-term-max-id, pe-term-nodes, pe-types-closed
+  pe-has-usage-arrow, pe-rebuild-spine, pe-spine, pe-term-max-id, pe-term-nodes, pe-types-rep-closed
 )
 import cinch/partial-eval/env (pe-mentions-global, pe-term-simple-for-inline)
 import cinch/partial-eval/online (pe-static-view)
@@ -45,7 +45,7 @@ static-step: HashMap String CoreDefinition -> CoreTerm -> Bool
 static-step defs term = case pe-spine term [] of
   (CUse _ _ (GlobalSymbol name) "value" tys, args) -> case lookup-step defs name of
     Some d -> case d.clauses of
-      [CoreClause _ pats _] -> length-nat args < length-nat pats && pe-types-closed tys && all (static-step defs) args
+      [CoreClause _ pats _] -> length-nat args < length-nat pats && pe-types-rep-closed tys && all (static-step defs) args
       _ -> False
     None -> False
   _ -> False
@@ -189,7 +189,7 @@ resolve-fields defs term = case term of
 packet-value: HashMap String CoreDefinition -> CoreTerm -> Bool
 packet-value defs value = case pe-spine value [] of
   (CUse _ _ (GlobalSymbol name) "constructor" actuals, fields) ->
-    pe-types-closed actuals && all (packet-value defs) fields
+    pe-types-rep-closed actuals && all (packet-value defs) fields
   _ -> literal value || static-step defs value
 
 packet-body: HashMap String CoreDefinition -> Nat -> CoreTerm -> Option CoreTerm

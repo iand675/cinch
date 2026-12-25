@@ -1,0 +1,24 @@
+-- expect: run 42
+-- modules: bulk_lib.cinch
+-- Cross-module `.cpk` ABI parity for unboxed Rank-2 `Bulk` (#385/#386) and
+-- cross-module `KRegion`-polymorphic constrained specialization (#368/#384).
+
+import bulk_lib (Bulk, MkBulk, on-bulk, step-scaled)
+import data/list (foldl)
+import data/mutable (run-mut)
+import data/mutable/var (read)
+import data/mutable/var as var
+
+base-bulk: Bulk Int
+base-bulk = MkBulk (\proj xs ->
+  foldl (\acc x -> if proj x > 4 then x : acc else acc) [] xs)
+
+main: Int
+main =
+  let shifted = on-bulk (\n -> n + 3) base-bulk
+      kept = case shifted of
+        MkBulk run -> run (\x -> x) [1, 3, 5]
+  in run-mut (do
+    acc <- var/new 10
+    step-scaled acc 4 (foldl (\s x -> s + x) 0 kept)
+    read acc)

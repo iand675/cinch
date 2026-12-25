@@ -12,12 +12,13 @@ import cinch/document
 import cinch/index
 import cinch/nominal (interface-global)
 import cinch/soa/index (nat-to-u64-clamped)
-import cinch/type (scheme-body, scheme-params)
+import cinch/type (scheme-body, scheme-params, scheme-requirements)
 import cinch/type/subst (borrow-type-parts, foreign-pointer, refinement-view)
 import cinch/type/syntax (
-  KType, Quant, Store, UApp, UBound, UCompare, UCon, UFun, UFunEff, UIndex, UIndexForget,
-  UIndexMath, UIndexPromote, UMeta, UPi, UProofFun, UPropAnd, UPropNonZero, UPropNonZeroPending,
-  UPropNot, URefine, URequire, URigid, USigma, UTuple, UType, UUsageArrow, add-error
+  KRegion, KType, Quant, Store, UApp, UBound, UCompare, UCon, UForall, UFun, UFunEff, UIndex,
+  UIndexForget, UIndexMath, UIndexPromote, UMeta, UPi, UProofFun, UPropAnd, UPropNonZero,
+  UPropNonZeroPending, UPropNot, UQual, URefine, URequire, URigid, USigma, UTuple, UType,
+  UUsageArrow, add-error
 )
 import cinch/usage (UsageShape, usage-single-field)
 import data/char (code)
@@ -325,21 +326,24 @@ physical-layout word-bits layouts autos datas shapes seen d =
       owner = core-data-name d
   in if elem owner seen then Err "repr(unboxed) has a recursive layout" else case represented-field d shapes of
     None -> Err "repr(unboxed) requires one constructor with exactly one represented field"
-    Some payload -> (case head-name payload of
-      Some name -> (case scalar-layout ptr-bytes name of
-        Some physical -> Ok physical
-        None -> (case (requested name layouts, data-for name datas) of
-          (Some (Request at wrapper repr labels row), Some nested) | (repr == "unboxed") -> physical-layout word-bits layouts autos datas shapes (owner : seen) nested
-          (Some (Request at wrapper repr labels row), Some nested) | (repr == "niche") ->
-            (case niche-layout word-bits layouts autos datas shapes (owner : seen) nested of
-              Ok (word, ctors, dom) -> Ok (word, 8, 8)
-              Err msg -> Err msg)
-          (None, Some nested) | elem name autos ->
-            (case niche-layout word-bits layouts autos datas shapes (owner : seen) nested of
-              Ok (word, ctors, dom) -> Ok (word, 8, 8)
-              Err msg -> Err "repr(unboxed) requires a fixed single-word payload")
-          other -> Err "repr(unboxed) requires a fixed single-word payload"))
-      None -> Err "repr(unboxed) requires a fixed single-word payload")
+    Some payload -> (case unwrap-refined-carrier payload of
+      UForall _ _ -> Ok (1, ptr-bytes, ptr-bytes)
+      UQual _ _ -> Ok (1, ptr-bytes, ptr-bytes)
+      other-payload -> case head-name other-payload of
+        Some name -> (case scalar-layout ptr-bytes name of
+          Some physical -> Ok physical
+          None -> (case (requested name layouts, data-for name datas) of
+            (Some (Request at wrapper repr labels row), Some nested) | (repr == "unboxed") -> physical-layout word-bits layouts autos datas shapes (owner : seen) nested
+            (Some (Request at wrapper repr labels row), Some nested) | (repr == "niche") ->
+              (case niche-layout word-bits layouts autos datas shapes (owner : seen) nested of
+                Ok (word, ctors, dom) -> Ok (word, 8, 8)
+                Err msg -> Err msg)
+            (None, Some nested) | elem name autos ->
+              (case niche-layout word-bits layouts autos datas shapes (owner : seen) nested of
+                Ok (word, ctors, dom) -> Ok (word, 8, 8)
+                Err msg -> Err "repr(unboxed) requires a fixed single-word payload")
+            other -> Err "repr(unboxed) requires a fixed single-word payload"))
+        None -> Err "repr(unboxed) requires a fixed single-word payload")
 
 -- Boundary wrappers keep their heap object. Their payload has the single
 -- field's physical width, including a zero-byte Unit field.
@@ -1390,6 +1394,79 @@ auto-unbox-mult-requests word-bits ds layouts unpacks datas shapes =
     [] -> layouts
     mults -> auto-unbox-mult-go word-bits ds mults layouts unpacks datas shapes
 
+all-ktype-or-region-quants: list/List Quant -> Bool
+all-ktype-or-region-quants qs = all (\q -> (case (q: Quant).kind of KType -> True; KRegion -> True; other -> False) && not (q.only)) qs
+
+result-args-are-type-or-region-vars: String -> UType -> Nat -> Bool
+result-args-are-type-or-region-vars owner ty seen-args = case ty of
+  UCon name _ -> name == owner && seen-args == 0
+  UApp f a -> (case a of
+    UBound _ _ KType -> if seen-args == 0 then False else result-args-are-type-or-region-vars owner f (seen-args - 1)
+    UBound _ _ KRegion -> if seen-args == 0 then False else result-args-are-type-or-region-vars owner f (seen-args - 1)
+    other -> False)
+  other -> False
+
+all-regular-unbox-ctors: String -> Nat -> list/List CoreConstructor -> Bool
+all-regular-unbox-ctors owner arity ctors =
+  all (\c -> let sc = c.constructor-scheme in
+         let qs = scheme-params sc in
+         length-nat qs <= arity
+           && is-empty (scheme-requirements sc)
+           && all-ktype-or-region-quants qs
+           && result-args-are-type-or-region-vars owner (ctor-result-ty (scheme-body sc)) arity) ctors
+
+#[diverges]
+is-rank-n-unbox-payload: list/List Request -> list/List CoreData -> list/List String -> UType -> Bool
+is-rank-n-unbox-payload layouts datas seen raw-ty = case unwrap-refined-carrier raw-ty of
+  UForall _ _ -> True
+  UQual _ _ -> True
+  other -> case head-name other of
+    Some name | not (elem name seen) ->
+      (case (requested name layouts, data-for name datas) of
+        (Some (Request _ _ "unboxed" _ _), Some nested) ->
+          (case core-data-constructors nested of
+            [c] -> (case core-constructor-fields c of
+              [inner] -> is-rank-n-unbox-payload layouts datas (name : seen) inner
+              _ -> False)
+            _ -> False)
+        _ -> False)
+    _ -> False
+
+try-auto-unbox-rank-n: Nat -> Span -> String -> list/List String -> list/List Request -> list/List String -> list/List String -> list/List CoreData -> list/List UsageShape -> list/List Request
+try-auto-unbox-rank-n word-bits sp name labels more exported unpacks datas shapes =
+  if is-builtin-data-name name || elem name unpacks || (case requested name more of Some _ -> True; None -> False) then more
+  else case data-for name datas of
+    None -> more
+    Some d -> case (core-data-layout d, core-data-constructors d) of
+      (UniformData, [c0]) ->
+        let ps = core-data-params d
+            visible-ok = not (elem name exported) || all-ctors-exported [c0] exported
+        in case core-constructor-fields c0 of
+          [payload]
+            | visible-ok
+              && all-ktype-or-region-quants ps
+              && all-regular-unbox-ctors name (length-nat ps) [c0]
+              && is-rank-n-unbox-payload more datas [name] payload ->
+            (case physical-layout word-bits more [] datas shapes [] d of
+              Ok _ -> (Request sp name "unboxed" labels None) : more
+              Err _ -> more)
+          _ -> more
+      _ -> more
+
+-- Automatically unbox single-constructor, single-field ADTs and records
+-- wrapping Rank-N polymorphic (`UForall` / `UQual`) payloads (#385) so
+-- newtype-shaped wrappers share the inner poly-bundle word directly.
+auto-unbox-rank-n-requests: Nat -> list/List Decl -> list/List Request -> list/List String -> list/List String -> list/List CoreData -> list/List UsageShape -> list/List Request
+auto-unbox-rank-n-requests word-bits ds layouts exported unpacks datas shapes = case ds of
+  [] -> layouts
+  (DData sp name _ _) : rest ->
+    let more = auto-unbox-rank-n-requests word-bits rest layouts exported unpacks datas shapes in
+    try-auto-unbox-rank-n word-bits sp name [] more exported unpacks datas shapes
+  (DRecord sp name _ fields) : rest ->
+    let more = auto-unbox-rank-n-requests word-bits rest layouts exported unpacks datas shapes in
+    try-auto-unbox-rank-n word-bits sp name (map (\(fn, _) -> fn) fields) more exported unpacks datas shapes
+  _ : rest -> auto-unbox-rank-n-requests word-bits rest layouts exported unpacks datas shapes
+
 auto-niche-candidates: list/List Decl -> list/List Request -> list/List CoreData -> list/List String -> list/List String -> list/List String
 auto-niche-candidates ds layouts datas exported unpacks = case ds of
   [] -> []
@@ -1439,7 +1516,8 @@ check-layouts-for word-bits ds datas shapes st =
   let layouts0 = requests ds
       exported = source-exported-symbols ds []
       unpacks = unpack-owners ds
-      layouts = auto-unbox-mult-requests word-bits ds layouts0 unpacks datas shapes
+      layouts1 = auto-unbox-mult-requests word-bits ds layouts0 unpacks datas shapes
+      layouts = auto-unbox-rank-n-requests word-bits ds layouts1 exported unpacks datas shapes
       autos = auto-niche-candidates ds layouts datas exported unpacks
   in case (layouts, autos) of
     ([], []) -> (datas, st)

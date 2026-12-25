@@ -44,7 +44,7 @@ import cinch/runtime-ir/foreign (
   CsrArm, CsrPlan, FoldCase, cpr-emit-extract, cpr-release-fields, csr-agg-type,
   csr-emit-extract-words, csr-plan, csr-test-first, ev-fresh-id, fold-alternatives,
   fold-field-locals, fold-field-roots, has-live-unowned-local, inline-scrutinee, known-constructor-fields,
-  move-result-inputs, poly-class-positions, reset-discards, select-positions, vector-index,
+  move-result-inputs, poly-class-binders, poly-class-positions, reset-discards, select-positions, vector-index,
   with-writer-rigids, writer-rigids, zip-classes
 )
 import cinch/runtime-ir/llvm (
@@ -56,7 +56,7 @@ import cinch/runtime-ir/llvm (
   group-strings-by-byte, group-strings-by-len, has-top-guard, load-reset-fields, load-word,
   local-function-value, nat-switch-entries, pattern-is-dead, prepare-match, request-data,
   runtime-source-bindings, same-classes, single-ctor-fields, static-word, store-fields,
-  string-bytes, trivial-pure-arm, unsupported, val-code, value-live-in-body, wide-code
+  string-bytes, trivial-pure-arm, unboxed-single-field-pat, unsupported, val-code, value-live-in-body, wide-code
 )
 import cinch/runtime-ir/ownership (
   SwitchJoin, alternatives-llvm, borrowed-local-word, call-spine, clause-pattern-irrefutable,
@@ -131,12 +131,20 @@ poly-project hooks definitions locals w sp ty value args = case core-type value 
     None -> unsupported w sp "an instantiation needs known runtime representations"
     -- A bundle holds one component per Raw/Obj/TObj vector; a Wide
     -- vector has none, and its base-3 index would name another's.
-    Some v -> if wide-code v then unsupported w sp wide-refusal else if val-code v then unsupported w sp val-refusal else case hooks.hook-expr definitions locals w value of
-      (evaluated, bundle) -> let (named, pointer) = fresh evaluated "%poly" in
-        let addressed = insn5 named "  " pointer " = inttoptr i64 " bundle " to ptr" in
-        case load-word addressed pointer (nat-to-string (vector-index v + 1)) of
-          -- The component outlives the bundle it came from.
-          (loaded, selected) -> (count-op False (core-type value) bundle (count-op True ty selected loaded), selected))
+    Some v -> if wide-code v then unsupported w sp wide-refusal else if val-code v then unsupported w sp val-refusal else
+      case value of
+        CPolyIntro _ _ ids body | length-nat (poly-class-binders (quants-list qs) ids) <= 2 && length-nat (poly-class-binders (quants-list qs) ids) == length-nat v ->
+          let binders = poly-class-binders (quants-list qs) ids
+              original = writer-rigids w
+              opened = with-writer-rigids (zip-classes binders v <> original) w
+          in case hooks.hook-expr definitions locals opened body of
+            (lowered, direct-val) -> (with-writer-rigids original lowered, direct-val)
+        _ -> case hooks.hook-expr definitions locals w value of
+          (evaluated, bundle) -> let (named, pointer) = fresh evaluated "%poly" in
+            let addressed = insn5 named "  " pointer " = inttoptr i64 " bundle " to ptr" in
+            case load-word addressed pointer (nat-to-string (vector-index v + 1)) of
+              -- The component outlives the bundle it came from.
+              (loaded, selected) -> (count-op False (core-type value) bundle (count-op True ty selected loaded), selected))
   other -> unsupported w sp "an instantiation needs a polymorphic value"
 -- A tuple layout from the components' classes directly: the bundle's
 -- components have different classes per vector, so no single context
@@ -308,6 +316,7 @@ inline-outer-scope locals = case locals of
   GivenLocal _ _ _ : rest -> inline-outer-scope rest
   KnotLocal _ _ _ _ : rest -> inline-outer-scope rest
   StackCell _ _ _ : rest -> inline-outer-scope rest
+  VarCell _ _ _ : rest -> inline-outer-scope rest
   KnownWorker _ _ _ _ _ : rest -> inline-outer-scope rest
   first : rest -> first : inline-outer-scope rest
 inline-copy: ExprHooks -> list/List CoreDefinition -> list/List Local -> Writer -> CoreDefinition -> list/List Nat -> list/List (Nat, Nat) -> list/List (Nat, Nat) -> list/List CoreTerm -> list/List CorePattern -> CoreTerm -> (Writer, String)
@@ -510,29 +519,38 @@ try-single-arm-case hooks definitions locals w ty value owned is-uniq alternativ
       let arm-locals = if owned then (Discard ty value) : locals else locals in
       case hooks.hook-expr definitions arm-locals w body of
         (done, result) -> Some (if owned then count-op False ty value done else done, result)
-    other -> case single-ctor-fields w pat of
-      Some fields ->
-        if fields-are-dead (Some body) fields && not (owned && not (term-uses-ev body)) then
-          let arm-locals = if owned then (Discard ty value) : locals else locals in
-          case hooks.hook-expr definitions arm-locals w body of
-            (done, result) -> Some (if owned then count-op False ty value done else done, result)
-        else if (case fields of CPDone _ -> True; other2 -> False) then
-          let arm-locals = if owned then (Discard ty value) : locals else locals in
-          case hooks.hook-expr definitions arm-locals w body of
-            (done, result) -> Some (if owned then count-op False ty value done else done, result)
-        else
-          let (pointed, pointer) = fresh w "%ptr" in
-          let cell = insn5 pointed "  " pointer " = inttoptr i64 " value " to ptr" in
-          case (if owned && not (term-uses-ev body) then (reset-reuse-arm hooks) definitions locals cell ty value pointer is-uniq pat body else None) of
-            Some res -> Some res
-            None -> case match-fields-for (Some body) fields pointer 0 "" cell of
-              (bound, bindings) -> case (if owned && not (term-uses-ev body) then rebuild-case-cell definitions bindings bound ty value pointer is-uniq pat body else None) of
-                Some res -> Some res
-                None ->
-                  let arm-locals = if owned then bindings <> ((Discard ty value) : locals) else bindings <> locals in
-                  case hooks.hook-expr definitions arm-locals bound body of
-                    (done, result) -> Some (if owned then count-op False ty value done else done, result)
-      None -> None
+    other -> case unboxed-single-field-pat w pat of
+      Some (CPVar _ pty id _) ->
+        let arm-locals = (Borrowed id pty value) : (if owned then (Discard ty value) : locals else locals) in
+        case hooks.hook-expr definitions arm-locals w body of
+          (done, result) -> Some (if owned then count-op False ty value done else done, result)
+      Some (CPWild _ _) ->
+        let arm-locals = if owned then (Discard ty value) : locals else locals in
+        case hooks.hook-expr definitions arm-locals w body of
+          (done, result) -> Some (if owned then count-op False ty value done else done, result)
+      _ -> case single-ctor-fields w pat of
+        Some fields ->
+          if fields-are-dead (Some body) fields && not (owned && not (term-uses-ev body)) then
+            let arm-locals = if owned then (Discard ty value) : locals else locals in
+            case hooks.hook-expr definitions arm-locals w body of
+              (done, result) -> Some (if owned then count-op False ty value done else done, result)
+          else if (case fields of CPDone _ -> True; other2 -> False) then
+            let arm-locals = if owned then (Discard ty value) : locals else locals in
+            case hooks.hook-expr definitions arm-locals w body of
+              (done, result) -> Some (if owned then count-op False ty value done else done, result)
+          else
+            let (pointed, pointer) = fresh w "%ptr" in
+            let cell = insn5 pointed "  " pointer " = inttoptr i64 " value " to ptr" in
+            case (if owned && not (term-uses-ev body) then (reset-reuse-arm hooks) definitions locals cell ty value pointer is-uniq pat body else None) of
+              Some res -> Some res
+              None -> case match-fields-for (Some body) fields pointer 0 "" cell of
+                (bound, bindings) -> case (if owned && not (term-uses-ev body) then rebuild-case-cell definitions bindings bound ty value pointer is-uniq pat body else None) of
+                  Some res -> Some res
+                  None ->
+                    let arm-locals = if owned then bindings <> ((Discard ty value) : locals) else bindings <> locals in
+                    case hooks.hook-expr definitions arm-locals bound body of
+                      (done, result) -> Some (if owned then count-op False ty value done else done, result)
+        None -> None
   other -> None
 case-value: ExprHooks -> list/List CoreDefinition -> list/List Local -> Writer -> UType -> String -> CoreTerm -> (Writer, String)
 case-value hooks definitions locals w ty value alternatives =

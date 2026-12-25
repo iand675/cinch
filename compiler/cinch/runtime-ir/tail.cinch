@@ -63,7 +63,7 @@ import cinch/runtime-ir/llvm (
   group-strings-by-byte, group-strings-by-len, load-reset-fields, local-function-value,
   nat-switch-entries, niche-word-literal, regular-constructor, request-data,
   runtime-source-bindings, same-classes, scoped-partial-name, shape-description, single-ctor-fields,
-  storage-fields, string-bytes, typed-words, val-code, value-live-in-body, wide-code, word-codes
+  storage-fields, string-bytes, typed-words, unboxed-single-field-pat, val-code, value-live-in-body, wide-code, word-codes
 )
 import cinch/runtime-ir/loop-release (release-loop-roots)
 import cinch/runtime-ir/match (
@@ -80,6 +80,7 @@ import cinch/runtime-ir/ownership (
   writer-type-is-non-nullary-unique
 )
 import cinch/runtime-ir/promotion (ForwardCall, product-plan, ww-plan)
+import cinch/runtime-ir/region-mut (can-scalarize-var-let, strip-loop-markers)
 import cinch/runtime-ir/plan (
   ChainDispatch, HeaderDispatch, ImmediateDispatch, NoArm, RuntimeContext, TagArm, WordArm,
   WorkerBinding, Writer, allocate-loop-arguments, argument-words, arguments, arity, arm-plan, base,
@@ -1234,7 +1235,12 @@ tail-result definitions locals roots context w failed input = let term = remove-
         case trmc-matched of
           Some step -> emit-tail-trmc-step definitions locals roots context w step
           None -> (case scheme-params sc of
-            [] -> if scheme-supported (w.context) sc && word-type (w.context) (scheme-body sc) then
+            [] ->
+              let non-loop-tail = (case context of GlobalTail _ _ None _ -> True; ValueTail _ _ _ _ _ -> True; LocalTail [] _ _ -> True; _ -> False) in
+              if can-scalarize-var-let non-loop-tail w locals id rhs body then
+                let eff-locals = if non-loop-tail then strip-loop-markers locals else locals in
+                tail-return-ctx definitions eff-locals roots context w failed term
+              else if scheme-supported (w.context) sc && word-type (w.context) (scheme-body sc) then
               let (inputs, pending) = move-result-inputs locals roots w term in
               (case expression definitions inputs w rhs of
                 (ready, value) ->
@@ -1742,16 +1748,19 @@ try-tail-single-arm definitions locals roots context w failed ty value drop-scru
     case pat of
       CPVar _ pty id _ -> Some (tail-result definitions ((Borrowed id pty value) : locals) owned context w failed body)
       CPWild _ _ -> Some (tail-result definitions locals owned context w failed body)
-      other -> case single-ctor-fields w pat of
-        Some fields ->
-          if fields-are-dead (Some body) fields then
-            Some (tail-result definitions locals owned context w failed body)
-          else
-            let (pointed, pointer) = fresh w "%ptr" in
-            let cell = insn5 pointed "  " pointer " = inttoptr i64 " value " to ptr" in
-            case match-fields-for (Some body) fields pointer 0 failed cell of
-              (bound, bindings) -> Some (tail-result definitions (bindings <> locals) owned context bound failed body)
-        None -> None
+      other -> case unboxed-single-field-pat w pat of
+        Some (CPVar _ pty id _) -> Some (tail-result definitions ((Borrowed id pty value) : locals) owned context w failed body)
+        Some (CPWild _ _) -> Some (tail-result definitions locals owned context w failed body)
+        _ -> case single-ctor-fields w pat of
+          Some fields ->
+            if fields-are-dead (Some body) fields then
+              Some (tail-result definitions locals owned context w failed body)
+            else
+              let (pointed, pointer) = fresh w "%ptr" in
+              let cell = insn5 pointed "  " pointer " = inttoptr i64 " value " to ptr" in
+              case match-fields-for (Some body) fields pointer 0 failed cell of
+                (bound, bindings) -> Some (tail-result definitions (bindings <> locals) owned context bound failed body)
+          None -> None
   other -> None
 tail-rows: list/List CoreDefinition -> list/List Local -> list/List Local -> TailContext -> Writer -> String -> UType -> String -> Bool -> CoreTerm -> Writer
 tail-rows definitions locals roots context w failed ty value drop-scrut alternatives =

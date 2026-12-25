@@ -4,12 +4,12 @@ import data/list as list
 import cinch/soa/index (nat-to-u64-clamped)
 import cinch/nominal (GlobalSymbol)
 import cinch/core/syntax (CAlternative, CApply, CApplyEff, CArgument, CArgumentsEnd, CCase, CCast, CChar, CDecision, CDischarge, CEArgumentsEnd, CEInstance, CErasedApply, CForget, CGuard, CHandle, CHandler, CHandlerOperation, CIf, CInt, CJoin, CLambda, CLet, CLocal, CMemoScope, CMethod, CPAs, CPConstructor, CPErasedValue, CPField, CPProof, CPTuple, CPVar, CPolyElim, CPolyIntro, CPrimitive, CProofComb, CProofRef, CProved, CQualElim, CQualIntro, CRecursiveBinding, CRecursiveFunctions, CRecursiveValues, CRefine, CRefineProof, CRequire, CScope, CSpawn, CString, CSymbol, CTuple, CUnit, CUse, CWith, CorePattern, CoreTerm, core-effects, core-type, CAlternativesEnd, CQualifiedUse)
-import cinch/type/syntax (KType, Quant, UApp, UArg, UBound, UCon, UEnd, UError, UForall, UFun, UFunEff, UMeta, UPi, UProofFun, UQual, URefine, URequire, URigid, URow, URowJoin, UTuple, UType, UUsageArrow, UVia)
-import cinch/type/subst (refinement-view)
+import cinch/type/syntax (KRegion, KType, Quant, UApp, UArg, UBound, UCon, UEnd, UError, UForall, UFun, UFunEff, UMeta, UPi, UProofFun, UQCons, UQEnd, UQual, UQuals, URefine, URequire, URigid, URow, URowJoin, UTuple, UType, UUsageArrow, UVia, quants-list)
+import cinch/type/subst (kind-equal, refinement-view)
 import cinch/type (arrow-shape)
 import cinch/nominal (raw-interface-global)
 import data/hash-map (HashMap, empty)
-import data/list (all, length-nat, reverse)
+import data/list (all, any, elem, foldr, length-nat, reverse)
 import data/nat (to-int, from-int, checked-div, checked-rem)
 import data/int (neg, from-i64, checked-to-i64)
 import data/string (to-bytes, length)
@@ -23,11 +23,13 @@ import algebra/semigroup
 export PeDomain (..), pe-all-pure-values-with, pe-arg-list, pe-arg-spine, pe-base, pe-bool-term, pe-bool-ty
 export pe-alias-prefix, pe-canon-gvn-global, pe-discardable, pe-discardable-with, pe-dom-clamp, pe-dom-const
 export pe-dom-for-scalar, pe-dom-from-const, pe-dom-is-top, pe-dom-join, pe-dom-meet, pe-dom-nonneg-i64
-export pe-dom-normalize, pe-dom-top, pe-dom-truncate-kb, pe-dom-width-bounds, pe-extract-divrem-app
+export pe-dom-normalize, pe-dom-top, pe-dom-truncate-kb, pe-dom-width-bounds, pe-erased-region-actuals
+export pe-erased-region-openings, pe-erased-region-quants, pe-erased-region-ty, pe-erased-region-ty-arg
+export pe-extract-divrem-app, pe-type-mentions-region, pe-type-rep-closed, pe-type-rep-closed-in, pe-types-rep-closed
 export pe-format-word, pe-has-usage-arrow, pe-i64-in-range, pe-i64-max, pe-i64-min, pe-int-abs
 export pe-int-to-u64-word, pe-is-callable-pure-role, pe-is-closed-method, pe-is-discardable-local-type, pe-is-empty-str, pe-is-false
 export pe-is-fixed-word-ty, pe-is-nil-term, pe-is-not-op, pe-is-one-lit
-export pe-is-pure-gvn-global, pe-is-pure-prim-op, pe-is-pure-row, pe-is-pure-value-with, pe-is-scalar-const
+export pe-is-pure-gvn-global, pe-is-pure-or-mut-row, pe-is-pure-prim-op, pe-is-pure-row, pe-is-pure-value-with, pe-is-scalar-const
 export pe-is-scalar-gvn-ty, pe-is-thunk-utype, pe-is-true, pe-is-word-int-ty, pe-is-zero-lit, pe-kb-add, pe-kb-mul
 export pe-kb-rot-const, pe-kb-shl-const, pe-kb-shl-loop, pe-kb-shr-const, pe-kb-shr-loop, pe-kb-sub
 export pe-max-i64, pe-max-int, pe-max-nat, pe-max-per-callee, pe-max-shape-depth, pe-max-shape-free
@@ -43,6 +45,9 @@ pe-span = Span 0 0 1 1
 
 pe-unit-ty: UType
 pe-unit-ty = UCon "Unit" KType
+
+pe-erased-region-ty: UType
+pe-erased-region-ty = UCon "#erased-region" KRegion
 
 pe-bool-ty: UType
 pe-bool-ty = UCon "Bool" KType
@@ -135,6 +140,19 @@ pe-is-pure-row row = case row of
   URow UEnd -> True
   other -> False
 
+pe-is-mut-items: UType -> Bool
+pe-is-mut-items items = case items of
+  UEnd -> True
+  UArg (UApp (UCon "Mut" _) _) rest -> pe-is-mut-items rest
+  other -> False
+
+#[diverges]
+pe-is-pure-or-mut-row: UType -> Bool
+pe-is-pure-or-mut-row row = case pe-base row of
+  URow items -> pe-is-mut-items items
+  URowJoin a b -> pe-is-pure-or-mut-row a && pe-is-pure-or-mut-row b
+  other -> False
+
 pe-has-usage-arrow: UType -> Bool
 pe-has-usage-arrow ty = case ty of
   UUsageArrow _ _ -> True
@@ -171,6 +189,88 @@ pe-type-closed ty = case ty of
 pe-types-closed: list/List UType -> Bool
 pe-types-closed ts = all pe-type-closed ts
 
+pe-erased-region-ty-arg: UType -> Bool
+pe-erased-region-ty-arg ty = case pe-base ty of
+  UCon _ k -> kind-equal k KRegion
+  URigid _ _ _ k -> kind-equal k KRegion
+  UBound _ _ k -> kind-equal k KRegion
+  other -> False
+
+pe-erased-region-quants: list/List Quant -> Bool
+pe-erased-region-quants qs = all (\q -> kind-equal ((q: Quant).kind) KRegion && not (q.only)) qs
+
+pe-erased-region-openings: list/List (Nat, UType) -> Bool
+pe-erased-region-openings ops = all (\(_, ty) -> pe-erased-region-ty-arg ty) ops
+
+pe-erased-region-actuals: list/List UType -> Bool
+pe-erased-region-actuals ts = all pe-erased-region-ty-arg ts
+
+#[diverges]
+pe-uquals-mentions-region: UQuals -> Bool
+pe-uquals-mentions-region qs = case qs of
+  UQEnd -> False
+  UQCons _ ty rest -> pe-type-mentions-region ty || pe-uquals-mentions-region rest
+
+#[diverges]
+pe-type-mentions-region: UType -> Bool
+pe-type-mentions-region ty = case ty of
+  URigid _ _ _ k -> kind-equal k KRegion
+  UBound _ _ k -> kind-equal k KRegion
+  UCon _ k -> kind-equal k KRegion
+  UApp a b -> pe-type-mentions-region a || pe-type-mentions-region b
+  UFun a b -> pe-type-mentions-region a || pe-type-mentions-region b
+  UFunEff a r b -> pe-type-mentions-region a || pe-type-mentions-region r || pe-type-mentions-region b
+  UTuple fs -> pe-type-mentions-region fs
+  UArg a r -> pe-type-mentions-region a || pe-type-mentions-region r
+  URow ls -> pe-type-mentions-region ls
+  URowJoin a b -> pe-type-mentions-region a || pe-type-mentions-region b
+  UForall qs b -> any (\q -> kind-equal ((q: Quant).kind) KRegion) (quants-list qs) || pe-type-mentions-region b
+  UQual qs b -> pe-uquals-mentions-region qs || pe-type-mentions-region b
+  UVia inner _ -> pe-type-mentions-region inner
+  URefine _ _ c _ -> pe-type-mentions-region c
+  other -> False
+
+#[diverges]
+pe-uquals-rep-closed-in: list/List Nat -> UQuals -> Bool
+pe-uquals-rep-closed-in bids qs = case qs of
+  UQEnd -> True
+  UQCons _ ty rest -> pe-type-rep-closed-in bids ty && pe-uquals-rep-closed-in bids rest
+
+-- | Representation & dictionary closedness: identical to `pe-type-closed` on
+-- unquantified `KType` rigids (never conflating distinct polymorphic `KType`
+-- parameters), while admitting erased `KRegion` rigids and locally bound
+-- `UForall` quantifiers that play zero role in runtime representation or
+-- typeclass dictionary dispatch.
+#[diverges]
+pe-type-rep-closed-in: list/List Nat -> UType -> Bool
+pe-type-rep-closed-in bids ty = case ty of
+  URigid id _ _ k -> kind-equal k KRegion || elem id bids
+  UBound id _ k -> kind-equal k KRegion || elem id bids
+  UMeta _ _ -> False
+  UError -> False
+  UCon _ _ -> True
+  UApp a b -> pe-type-rep-closed-in bids a && pe-type-rep-closed-in bids b
+  UFun a b -> pe-type-rep-closed-in bids a && pe-type-rep-closed-in bids b
+  UFunEff a r b -> pe-type-rep-closed-in bids a && pe-type-rep-closed-in bids r && pe-type-rep-closed-in bids b
+  UTuple fs -> pe-type-rep-closed-in bids fs
+  UArg a r -> pe-type-rep-closed-in bids a && pe-type-rep-closed-in bids r
+  URow ls -> pe-type-rep-closed-in bids ls
+  URowJoin a b -> pe-type-rep-closed-in bids a && pe-type-rep-closed-in bids b
+  UForall qs b ->
+    let bids2 = foldr (\q acc -> ((q: Quant).id) : acc) bids (quants-list qs)
+    in pe-type-rep-closed-in bids2 b
+  UQual qs b -> pe-uquals-rep-closed-in bids qs && pe-type-rep-closed-in bids b
+  UVia inner _ -> pe-type-rep-closed-in bids inner
+  URefine _ _ c _ -> pe-type-rep-closed-in bids c
+  UEnd -> True
+  other -> False
+
+pe-type-rep-closed: UType -> Bool
+pe-type-rep-closed ty = pe-type-rep-closed-in [] ty
+
+pe-types-rep-closed: list/List UType -> Bool
+pe-types-rep-closed ts = all pe-type-rep-closed ts
+
 pe-type-params-only: list/List Quant -> Bool
 pe-type-params-only qs = all (\q -> (case (q: Quant).kind of KType -> True; other -> False) && not (q.only)) qs
 
@@ -199,6 +299,7 @@ pe-is-pure-value-with ctors arities term = case term of
   CUse _ _ _ role _ -> role == "constructor" || role == "value"
   CMethod _ _ _ _ _ _ [CEInstance _ _ _ [] (CEArgumentsEnd _)] -> True
   CLambda _ _ _ _ -> True
+  CPolyIntro _ _ _ inner -> pe-is-pure-value-with ctors arities inner
   CPrimitive _ _ "thunk-delay" (CArgument _ inner (CArgumentsEnd _)) ->
     pe-is-pure-value-with ctors arities inner
   CTuple _ _ fields -> case pe-arg-list fields of
@@ -210,7 +311,7 @@ pe-is-pure-value-with ctors arities term = case term of
         Some arity -> length-nat args == arity && pe-all-pure-values-with ctors arities args
         None -> False)
     (CUse _ uty (GlobalSymbol gname) "value" gactuals, args) ->
-      if pe-type-closed uty && pe-types-closed gactuals && length-nat args > 0 then
+      if pe-type-rep-closed uty && pe-types-rep-closed gactuals && length-nat args > 0 then
         (case hash-map/lookup gname arities of
           Some arity -> length-nat args < arity && pe-all-pure-values-with ctors arities args
           None -> False)
@@ -254,6 +355,7 @@ pe-discardable-with ctors arities term =
     CUse _ _ _ role _ -> role == "constructor" || role == "value"
     CMethod _ _ _ _ _ _ [CEInstance _ _ _ [] (CEArgumentsEnd _)] -> True
     CLambda _ _ _ _ -> True
+    CPolyIntro _ _ _ inner -> pe-discardable-with ctors arities inner
     CTuple _ _ fields -> case pe-arg-list fields of
       Some fs -> pe-all-discardable-with ctors arities fs
       None -> False
@@ -342,6 +444,10 @@ pe-term-nodes term = case term of
   CCast _ _ b -> 1 + pe-term-nodes b
   CRequire _ _ b -> 1 + pe-term-nodes b
   CDischarge _ _ _ _ b -> 1 + pe-term-nodes b
+  CPolyIntro _ _ _ b -> 1 + pe-term-nodes b
+  CPolyElim _ _ b _ -> 1 + pe-term-nodes b
+  CQualIntro _ _ _ b -> 1 + pe-term-nodes b
+  CQualElim _ _ b _ -> 1 + pe-term-nodes b
   other -> 1
 
 pe-max-nat: Nat -> Nat -> Nat
@@ -1207,11 +1313,13 @@ pe-method-op head = case head of
       "i.data$2fint$2eSub_Int" -> if slot == 0 then Some ("-", "Int") else None
       "i.data$2fint$2eMul_Int" -> if slot == 0 then Some ("*", "Int") else None
       "i.data$2fint$2eNeg_Int" -> if slot == 0 then Some ("negate", "Int") else None
+      "i.data$2fint$2eSemiring_Int" -> if slot == 2 then Some ("+", "Int") else if slot == 3 then Some ("*", "Int") else None
       "i.data$2fint$2eEq_Int" -> pe-tag-opt "Int" (pe-eq-slot-op slot)
       "i.data$2fint$2eOrd_Int" -> pe-tag-opt "Int" (pe-ord-slot-op slot)
       "i.data$2fnat$2eAdd_Nat" -> if slot == 0 then Some ("+", "Nat") else None
       "i.data$2fnat$2eSub_Nat" -> if slot == 0 then Some ("-", "Nat") else None
       "i.data$2fnat$2eMul_Nat" -> if slot == 0 then Some ("*", "Nat") else None
+      "i.data$2fnat$2eSemiring_Nat" -> if slot == 2 then Some ("+", "Nat") else if slot == 3 then Some ("*", "Nat") else None
       "i.data$2fnat$2eEq_Nat" -> pe-tag-opt "Nat" (pe-eq-slot-op slot)
       "i.data$2fnat$2eOrd_Nat" -> pe-tag-opt "Nat" (pe-ord-slot-op slot)
       "i.data$2fbool$2eEq_Bool" -> pe-tag-opt "Bool" (pe-eq-slot-op slot)

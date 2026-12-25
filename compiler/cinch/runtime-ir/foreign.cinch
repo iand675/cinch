@@ -144,6 +144,7 @@ lookup-known-worker id locals = case locals of
   (KnotLocal key region ty value) : rest -> if key == id then None else lookup-known-worker id rest
   (DeferredConstructor key ty name actuals args) : rest -> if key == id then None else lookup-known-worker id rest
   (StackCell key ty ptr-reg) : rest -> if key == id then None else lookup-known-worker id rest
+  (VarCell key ty ptr-reg) : rest -> if key == id then None else lookup-known-worker id rest
   other : rest -> lookup-known-worker id rest
 
 -- A shaped block describes itself (design/self-describing-blocks.md).
@@ -428,6 +429,7 @@ moved-local id locals = case locals of
   Local key _ _ : _ | key == id -> None
   Borrowed key _ _ : _ | key == id -> None
   StackCell key _ _ : _ | key == id -> None
+  VarCell key _ _ : _ | key == id -> None
   KnotLocal key _ _ _ : _ | key == id -> None
   DeferredConstructor key _ _ _ _ : _ | key == id -> None
   other : rest -> moved-local id rest

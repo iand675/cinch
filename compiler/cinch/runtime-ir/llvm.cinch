@@ -15,7 +15,7 @@ import cinch/core/syntax (
   CRecursiveBinding, CRecursiveBindingsEnd, CRecursiveFunctions, CRecursiveValues, CRefine,
   CRefineProof, CRequire, CScope, CSpawn, CTuple, CUnit, CUse, CWith, CoreConstructor, CoreData,
   CoreEvidence, CorePattern, CoreTerm, NicheCtor, NicheNanF64, NicheNullary, NichePacked,
-  NichePayload, NichePtr, NicheShifted, PackedField, RecordSlot, UniformData, UnpackedRecord,
+  NichePayload, NichePtr, NicheShifted, PackedField, RecordSlot, UnboxedData, UniformData, UnpackedRecord,
   core-constructor-fields, core-data-constructors, core-data-kind, core-data-layout, core-data-name,
   core-data-params, core-effects, core-type, physical-fields, recursive-function-ids,
   recursive-functions, runtime-term-children, term-children
@@ -110,7 +110,7 @@ export StaticAddress, StaticBits, StaticWord, static-pointer-operand, static-ope
   single-ctor-fields, static-block, static-constructor, static-header, static-instance-method-call,
   static-prefix-words, static-word, storage-fields, store-fields, store-typed, string-bytes,
   term-is-field-id, term-uses, trivial-pure-arm, type-param-count, typed-payload, typed-words,
-  unsupported, val-code, val-code-needs-sret-apply, val-size-words, value-live-in-body, wide-code,
+  unboxed-single-field-pat, unsupported, val-code, val-code-needs-sret-apply, val-size-words, value-live-in-body, wide-code,
   wide-literal, with-descriptor, word-codes, wrapping-worker-plan
 
 unsupported: Writer -> Span -> String -> (Writer, String)
@@ -1497,6 +1497,28 @@ single-ctor-fields w pat = if not (word-type (w.context) (pattern-type pat)) the
         Some d -> if uniform-owner owner w && is-single-ctor-data d && tag < 16777216 then Some fields else None
         None -> None
       None -> None
+  other -> None
+
+unboxed-payload-field: CorePattern -> Option CorePattern
+unboxed-payload-field fields = case fields of
+  CPField _ (CPProof _ _ _ _) rest -> unboxed-payload-field rest
+  CPField _ first (CPDone _) -> (case first of
+    CPVar _ _ _ _ -> Some first
+    CPWild _ _ -> Some first
+    other -> None)
+  other -> None
+
+unboxed-single-field-pat: Writer -> CorePattern -> Option CorePattern
+unboxed-single-field-pat w pat = if not (word-type (w.context) (pattern-type pat)) then None else case pat of
+  CPConstructor _ ty name _ _ fields ->
+    let pat-classes = (case arg-word-classes (w.context) (type-arg-list (base (shared-pattern-carrier ty)) []) of Some cs -> cs; None -> []) in
+    (case constructor name (writer-program w) of
+      Some (owner, _, _) -> (case data-declaration owner (writer-program w) of
+        Some d -> (case (active-niche-layout d pat-classes, core-data-layout d) of
+          (None, UnboxedData _ _ _ _) -> unboxed-payload-field fields
+          _ -> None)
+        None -> None)
+      None -> None)
   other -> None
 
 -- Elide tag load, 1-arm switch, `switchmiss: unreachable`, and `casejoin` phi

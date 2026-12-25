@@ -1,0 +1,74 @@
+-- expect: run 42
+-- Issues #385 & #386:
+--   * #385: Single-constructor single-field ADTs wrapping Rank-2 `UForall`
+--     (`Bulk a`, `PullStream a`) unbox to `UnboxedData` (`word = 1`), sharing
+--     the inner poly-bundle pointer with zero outer 1-word heap box.
+--   * #386: Immediate and adapter-composed `CPolyElim` projections through
+--     known `CPolyIntro` bundles (`on-bulk`, `map-pull`, `fold-pull`, and
+--     multi-instantiated local Rank-2 bindings) fold away unused `O/R/T`
+--     representation closures and bundle allocations.
+
+import data/list (foldl, length-nat)
+import data/nat (to-int)
+
+data Bulk a
+  | MkBulk: (forall x. (x -> a) -> List x -> List x) -> Bulk a
+
+data PullStream a
+  | MkPull: (forall s. s -> (s -> a -> s) -> s) -> PullStream a
+
+data PolyId
+  | MkPolyId: (forall b. b -> b) -> PolyId
+
+#[noinline]
+passthrough-bulk: Bulk Int -> Bulk Int
+passthrough-bulk (MkBulk run) = MkBulk run
+
+on-bulk: forall a b. (a -> b) -> Bulk b -> Bulk a
+on-bulk f (MkBulk run) = MkBulk (\proj xs -> run (\x -> f (proj x)) xs)
+
+keep-positive-bulk: Bulk Int
+keep-positive-bulk = MkBulk (\proj xs ->
+  foldl (\acc x -> if proj x > 5 then x : acc else acc) [] xs)
+
+map-pull: forall a b. (a -> b) -> PullStream a -> PullStream b
+map-pull f (MkPull step) = MkPull (\init k -> step init (\s a -> k s (f a)))
+
+fold-pull: forall a s. PullStream a -> s -> (s -> a -> s) -> s
+fold-pull (MkPull step) init k = step init k
+
+#[noinline]
+composed-bulk-pipeline: List Int -> Int
+composed-bulk-pipeline xs =
+  let b1 = on-bulk (\n -> n + 2) keep-positive-bulk
+      b2 = on-bulk (\n -> n * 2) b1
+  in case b2 of
+    MkBulk run -> foldl (\acc x -> acc + x) 0 (run (\x -> x) xs)
+
+#[noinline]
+composed-pull-pipeline: Int -> Int -> Int
+composed-pull-pipeline a b =
+  let base = MkPull (\init k -> k (k (k init a) b) 3)
+      p1 = map-pull (\n -> n + 1) base
+      p2 = map-pull (\n -> n * 2) p1
+  in fold-pull p2 0 (\acc v -> acc + v)
+
+#[noinline]
+multi-rep-local-poly: Int -> Int
+multi-rep-local-poly x =
+  let box = MkPolyId (\z -> z)
+  in case box of
+    MkPolyId poly-id ->
+      let n = poly-id x
+          ys = poly-id [1, 2, 3]
+      in n + to-int (length-nat ys)
+
+main: Int
+main =
+  let r1 = composed-bulk-pipeline [1, 2, 3, 4]
+      r2 = composed-pull-pipeline 2 4
+      r3 = multi-rep-local-poly 5
+      kept = passthrough-bulk keep-positive-bulk
+      r4 = case kept of
+        MkBulk run -> to-int (length-nat (run (\x -> x) [2, 8]))
+  in r1 + r2 + r3 + r4

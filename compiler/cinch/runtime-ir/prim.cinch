@@ -68,6 +68,7 @@ import cinch/runtime-ir/ownership (
   wide-refusal, writer-type-is-deep-unique, writer-type-is-non-nullary-unique
 )
 import cinch/runtime-ir/parallel-join (join-words)
+import cinch/runtime-ir/region-mut (lower-inline-run-mut)
 import cinch/runtime-ir/plan (
   Writer, argument-words, arguments, array-symbol, base, call, cat, constructor, data-declaration,
   decimal-bytes, definition-context, definition-parameters, fresh, global, global-parts, insn-parts,
@@ -116,7 +117,14 @@ array-call hooks definitions locals w sp name actuals givens args = case array-p
       let parameters = array-argument-classes operation classes
           count = length-nat parameters
           worker = array-symbol name classes
-      in if operation == 115 && length-nat args >= 1 then
+      in if operation == 106 && length-nat args >= 1 then
+        let res-ty = case class-actuals of rty : _ -> rty; [] -> UCon "Unit" KType in
+        (case args of
+          first-arg : rest-args ->
+            case lower-inline-run-mut hooks definitions locals w sp res-ty first-arg of
+              (done, result) -> hooks.hook-apply-terms definitions locals done result rest-args
+          [] -> unsupported w sp "malformed runMut call")
+      else if operation == 115 && length-nat args >= 1 then
         case (eval-borrow-args hooks) definitions locals w (take-terms 1 args) [True] of
           (ready, _, post-drops) -> hooks.hook-apply-terms definitions locals (drop-locals post-drops ready) "0" (drop-terms 1 args)
       else case hooks.hook-exprs definitions locals (request-demand (ArrayDemand name classes) w) (take-terms count args) of
@@ -194,7 +202,7 @@ array-lower w operation format classes =
           (checked, invalid) -> array-option checked sp element invalid "@cinch_array_take_slot" ["%arg0", index])
   else if operation == 105 then (case call w "@cinch_nat_to_len" ["%arg1"] of
     (ready, index) -> array-null-option ready sp "@cinch_array_put_slot" "" ["%arg0", index, "%arg2"])
-  else if operation == 106 then call w "@cinch_run_mut" ["%arg0"]
+  else if operation == 106 then apply-one (count-line True "%arg0" w) "%arg0" "0"
   else if operation == 107 || operation == 108 || operation == 109 then
     call w "@cinch_finalized_new" ["%arg1", "%arg0", if element == 0 then "0" else "1"]
   else if operation == 110 || operation == 111 || operation == 112 then

@@ -1,0 +1,55 @@
+-- expect: run 42
+-- Issue #368: Specialize constrained functions carrying erased KRegion type
+-- arguments (both top-level `forall r a.` and nested `Var r Int` inside fixed
+-- `KType` parameters) with concrete class methods inlined and zero `@__apply`
+-- indirect dictionary calls, without conflating distinct rigid `KType` params.
+
+import algebra/semiring (Semiring, add, mul, one)
+import data/mutable (run-mut)
+import data/mutable/var (Var, read, write)
+import data/mutable/var as var
+import data/nat (to-int)
+
+signature ScaleStep a
+  scale-by: a -> Int -> a
+
+instance ScaleStep_Int: ScaleStep Int
+  scale-by x k = x * k
+
+step: forall r a. Semiring a => Var r a -> a -> [Mut r] Unit
+step cell x = do
+  cur <- read cell
+  write cell (add cur (mul x (add one one)))
+
+#[diverges]
+accum-steps: forall r a. Semiring a => Var r a -> a -> Int -> [Mut r] Unit
+accum-steps cell delta n =
+  if n <= 0 then pure ()
+  else do
+    step cell delta
+    accum-steps cell delta (n - 1)
+
+-- Nested `KRegion` inside fixed `KType` argument `t = Var r Int`:
+bump-tagged: forall t a. ScaleStep a => (t, a) -> Int -> (t, a)
+bump-tagged pair k = case pair of
+  (tag, v) -> (tag, scale-by v k)
+
+-- Distinct rigid `KType` parameters must never be conflated:
+#[noinline]
+distinct-rigids: forall a b. (Semiring a, Semiring b) => a -> a -> b -> b -> (a, b)
+distinct-rigids a1 a2 b1 b2 = (add a1 a2, mul b1 b2)
+
+#[noinline]
+run-kregion-spec: Int -> Int
+run-kregion-spec n = run-mut (do
+  cell <- var/new 0
+  accum-steps cell 3 n
+  let (_, bonus) = bump-tagged (cell, 2) 3
+  total <- read cell
+  pure (total + bonus))
+
+main: Int
+main =
+  let s = run-kregion-spec 5
+      (ia, nb) = distinct-rigids 2 1 (2: Nat) (3: Nat)
+  in if ia == 3 && to-int nb == 6 then s + 6 else 1

@@ -1,0 +1,15 @@
+export Bulk (..), on-bulk, step-scaled
+
+import algebra/semiring (Semiring, add, mul)
+import data/mutable/var (Var, read, write)
+
+data Bulk a
+  | MkBulk: (forall x. (x -> a) -> List x -> List x) -> Bulk a
+
+on-bulk: forall a b. (a -> b) -> Bulk b -> Bulk a
+on-bulk f (MkBulk run) = MkBulk (\proj xs -> run (\x -> f (proj x)) xs)
+
+step-scaled: forall r a. Semiring a => Var r a -> a -> a -> [Mut r] Unit
+step-scaled cell weight x = do
+  cur <- read cell
+  write cell (add cur (mul weight x))
