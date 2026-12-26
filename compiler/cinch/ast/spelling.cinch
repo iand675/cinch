@@ -20,6 +20,13 @@ type-spelling name ty = case ty of
   TInfix _ op a b -> "(" <> type-spelling name a <> " " <> op <> " " <> type-spelling name b <> ")"
   TFun _ a b -> "(" <> type-spelling name a <> " -> " <> type-spelling name b <> ")"
   TFunEff _ a row b -> "(" <> type-spelling name a <> " -> " <> type-spelling name row <> " " <> type-spelling name b <> ")"
-  TRow _ labels tail -> "[" <> join ", " (map (type-spelling name) (type-args-of labels)) <>
+  TRow _ labels tail -> "[" <> join ", " (map (label-spelling name) (type-args-of labels)) <>
     (case tail of [] -> "]"; names -> " | " <> join ", .." names <> "]")
   _ -> ""
+
+-- `[(Foreign r)]` would be the type of a list.
+#[diverges]
+label-spelling: (String -> String) -> TypeExpr -> String
+label-spelling name label = case label of
+  TApp _ head args -> join " " (map (type-spelling name) (head : type-args-of args))
+  _ -> type-spelling name label

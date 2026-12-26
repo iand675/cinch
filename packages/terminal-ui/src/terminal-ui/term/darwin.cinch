@@ -182,6 +182,7 @@ prim darwin-ioctl-winsize: I32 -> I64 -> I32
   } when os darwin uses (ioctl: I32 -> I64 -> I64 -> I32)
   llvm { ret i32 -1 }
 
+#[inline(never)]
 hold-bytes: forall a. Bytes -> a -> a
 hold-bytes b x = case bytes/len b of _ -> x
 

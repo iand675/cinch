@@ -4,7 +4,7 @@ import data/list as list
 import data/bool as bool
 import data/string as string
 import cinch/nominal (GlobalSymbol)
-import cinch/ast (Module, module-decls, Decl, DDataMult, DExternal, DInlineHint, DInterface, DUnrollHint, DModuleProfile, DForeign, TestSpec, declaration-test-attrs, BenchSpec, declaration-bench-attrs)
+import cinch/ast (Module, module-decls, Decl, DDataMult, DExternal, DInlineHint, DInterface, DOpaque, DUnrollHint, DModuleProfile, DForeign, TestSpec, declaration-test-attrs, BenchSpec, declaration-bench-attrs)
 import cinch/elaboration (CheckedProgram)
 import cinch/runtime-ir/cache
 import cinch/runtime-ir/discovery
@@ -50,7 +50,7 @@ import cinch/typing/mult (declared-nominal-mult, structural-type-is-deep-unique)
 import cinch/usage (UsageShape, export-mult-usage-shape, source-mult-usage-shape)
 import cinch/document
 import cinch/target (TargetProfile, host-profile)
-import data/list (split-at, map, any, all, foldl, foldr, concat-map, find, partition)
+import data/list (split-at, map, any, all, foldl, foldr, concat-map, filter-map, find, partition)
 
 import data/hash-map (HashMap)
 import cinch/runtime-ir/promotion (forward-depth, ww-plan)
@@ -136,6 +136,16 @@ source-origins-of ds acc = case ds of
   [] -> acc
   DSource sp "#source-origin" _ : rest -> source-origins-of rest (span-line sp : acc)
   _ : rest -> source-origins-of rest acc
+
+-- An opaque type is a foreign word wherever it occurs, also when it is only
+-- the argument of another type and no foreign import takes one.
+opaque-types: list/List Decl -> list/List UType
+opaque-types ds = filter-map (\d -> case d of
+  DOpaque _ name _ _ -> Some (UCon name KType)
+  DExternal _ name "type" _ metadata -> case json-field-pp "kind" metadata of
+    JStr "opaque" -> Some (UCon name KType)
+    _ -> None
+  _ -> None) ds
 
 index-definitions-from-anf: list/List CoreDefinition -> AnfBundle -> U32 -> HashMap String WorkerBinding -> HashMap String WorkerBinding
 index-definitions-from-anf defs bundle idx table = case defs of
@@ -259,7 +269,7 @@ index-bindings-and-anf checked definitions =
   let elab = checked.elaboration
       bindings = reverse (elaboration-bindings elab)
       callable = index-callable bindings (CallableBindings hash-map/empty hash-map/empty hash-map/empty hash-map/empty hash-map/empty)
-      (foreigns-raw, has-isa) = index-foreign-with-isa bindings (ForeignBindings hash-map/empty hash-map/empty [] hash-map/empty) False
+      (foreigns-raw, has-isa) = index-foreign-with-isa bindings (ForeignBindings hash-map/empty hash-map/empty (opaque-types (elaboration-declarations elab)) hash-map/empty) False
       anf-bundle = anf-build-bundle definitions
       foreigns = if has-isa then propagate-foreign-isa-on-bundle anf-bundle foreigns-raw else foreigns-raw
       decls = elaboration-declarations elab

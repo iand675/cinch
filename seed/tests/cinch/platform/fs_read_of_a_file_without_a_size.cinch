@@ -1,0 +1,14 @@
+-- expect: run 0
+-- Stage 3 links the pinned library, which doesn't have the fix yet.
+-- expect-broken: stage3
+-- `lseek` can't find the size of a file in Linux's `/proc`. Other systems have
+-- no such file.
+import data/bytes as bytes
+import data/path as path
+import effect/fs as fs
+
+main: [IO] Int
+main = case fs/read (path/from-string "/proc/self/status") of
+  Ok text -> if 0 < bytes/len text then 0 else 1
+  Err fs/NotFound -> 0
+  Err _ -> 2

@@ -49,12 +49,12 @@ import cinch/runtime-ir/expr (evidences, expr-hooks, expression, expressions, jo
 import cinch/runtime-ir/foreign (
   CsrArm, CsrPlan, FoldCase, all-raw-flat, borrow-mask-any, cpr-emit-extract, csr-agg-type,
   csr-emit-extract-words, csr-emit-return, csr-match-arm, csr-plan, csr-plan-eq, csr-test-first,
-  drop-borrowed-params, find-param-index, flat-var-params, fold-alternatives, fold-field-locals,
-  fold-field-roots, global-tail-call, load-unboxed-fields, move-call-inputs, move-case-scrut-locals,
-  move-cpr-inputs, move-cpr-inputs-masked, move-result-inputs, proof-stage-name, reset-discards,
-  runtime-index-locals, source-tail-edge, splice-at-str, static-with-instance, tail-finish-ret,
-  term-has-unboxed-self-tail, trmc-can-sink-reset-reuse, trmc-remaining-terms, trmc-step-ok,
-  unboxed-loop-bindings, unboxed-self-call, worker-self-values
+  drop-borrowed-params, ev-guard-equations, find-param-index, flat-var-params, fold-alternatives,
+  fold-field-locals, fold-field-roots, global-tail-call, load-unboxed-fields, move-call-inputs,
+  move-case-scrut-locals, move-cpr-inputs, move-cpr-inputs-masked, move-result-inputs,
+  proof-stage-name, reset-discards, runtime-index-locals, source-tail-edge, splice-at-str,
+  static-with-instance, tail-finish-ret, term-has-unboxed-self-tail, trmc-can-sink-reset-reuse,
+  trmc-remaining-terms, trmc-step-ok, unboxed-loop-bindings, unboxed-self-call, worker-self-values
 )
 import cinch/runtime-ir/llvm (
   all-i64-llvms, arm-has-heap-reuse-alloc, best-discriminating-pos, class-vector,
@@ -196,7 +196,7 @@ thin-borrow-owned-wrapper d classes types mask w =
 worker: list/List CoreDefinition -> list/List Nat -> Writer -> CoreDefinition -> Writer
 worker definitions classes w d = worker-named definitions classes None w d
 worker-named: list/List CoreDefinition -> list/List Nat -> Option String -> Writer -> CoreDefinition -> Writer
-worker-named definitions classes override-name w d = case d of
+worker-named definitions classes override-name w checked = let d = ev-guard-equations checked in case d of
   CoreDefinition sp name sc openings givens private clauses -> case class-bindings (scheme-params sc) classes of
     None -> refuse w sp "definition needs first-order runtime representation specialization"
     Some bounds -> case definition-rigids d bounds of

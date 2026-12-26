@@ -1,0 +1,24 @@
+import data/list (filter, head as first, map, reverse)
+import data/result (is-err, is-ok)
+import data/string (length)
+
+export head
+
+effect Ask
+  ask: [Ask] Int
+
+data Pair a
+  | Pair a a
+
+instance Functor Pair
+  map f (Pair a b) = case filter (\_ -> True) [f a, f b] of
+    [x, y] -> Pair x y
+    _ -> Pair (f a) (f b)
+  (<$>) f p = map f p
+
+head: List Int -> Int
+head xs = handle ask with Ask
+  return x -> x
+  ask resume k -> case first xs of
+    Some n -> n
+    None -> length "none"

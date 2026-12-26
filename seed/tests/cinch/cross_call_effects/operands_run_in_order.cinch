@@ -1,0 +1,66 @@
+-- expect: run 0
+import data/bytes as bytes
+import effect/throw
+
+effect Ask
+  ask: [Ask] Int
+
+data Pair = { left: Int, right: Int }
+
+-- The log holds the last step that ran.
+mark: Bytes -> U8 -> Int
+mark log step = if 0 < bytes/len log then (let _ = bytes/set-u8 log 0 step in 0) else 0
+
+last: Bytes -> U8
+last log = if 0 < bytes/len log then bytes/get-u8 log 0 else 0
+
+add: Int -> Int -> Int
+add a b = a + b
+
+operator: Bytes -> [Ask] Int
+operator log = mark log 1 + ask
+
+call: Bytes -> [Ask] Int
+call log = add (mark log 1) ask
+
+pair: Bytes -> [Ask] (Int, Int)
+pair log = (mark log 1, ask)
+
+elements: Bytes -> [Ask] List Int
+elements log = [mark log 1, ask]
+
+fields: Bytes -> [Ask] Pair
+fields log = Pair { left = mark log 1, right = ask }
+
+-- `step` is only known as a parameter.
+through: (U8 -> Int) -> [Ask] Option (Int, Int)
+through step = Some (step 1, ask)
+
+-- The handler runs step 2, which has to come after the first operand.
+in-order: (Bytes -> [Ask] a) -> Bool
+in-order body =
+  let log = bytes/new 1
+      _ = handle body log with Ask
+            return x -> ()
+            ask resume k -> k (mark log 2)
+  in last log == 2
+
+-- The first operand has run when the second one throws.
+before-throw: Bool
+before-throw =
+  let log = bytes/new 1
+      ended = try-result (mark log 1 + throw "stop")
+  in case ended of
+    Ok _ -> False
+    Err _ -> last log == 1
+
+main: Int
+main =
+  if not (in-order operator) then 1
+  else if not (in-order call) then 2
+  else if not (in-order pair) then 3
+  else if not (in-order elements) then 4
+  else if not (in-order fields) then 5
+  else if not (in-order (\log -> through (mark log))) then 6
+  else if not before-throw then 7
+  else 0

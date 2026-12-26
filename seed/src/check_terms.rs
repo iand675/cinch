@@ -1470,9 +1470,10 @@ impl Checker {
             let v = self.uni.fresh();
             let gid = self.tuple_ctor(2, span)?;
             for kv in items.chunks(2) {
-                let kc = self.check(env, &kv[0], &k)?;
-                let vc = self.check(env, &kv[1], &v)?;
-                cores.push(app_spine(ECore::Ctor(gid.clone(), vec![k.clone(), v.clone()]), vec![kc, vc]));
+                let mut pair = vec![self.check(env, &kv[0], &k)?, self.check(env, &kv[1], &v)?];
+                let tys = vec![k.clone(), v.clone()];
+                let binds = self.bind_operands_in_order(&mut pair, &tys);
+                cores.push(wrap_lets(binds, app_spine(ECore::Ctor(gid.clone(), tys), pair)));
             }
             Ty::Tuple(vec![k, v])
         } else {
@@ -1505,6 +1506,7 @@ impl Checker {
         self.uni
             .unify(&nil_ty, &list_ty)
             .map_err(|m| Error::at(span, m))?;
+        let binds = self.bind_operands_in_order(&mut cores, &vec![elem.clone(); items.len()]);
         for ic in cores.into_iter().rev() {
             // Each element is handed into the literal's value.
             self.record_ev_value_use(&ic, &elem, span);
@@ -1537,7 +1539,7 @@ impl Checker {
         Ok((
             ECore::LitFold {
                 idx,
-                body: Box::new(app_spine(mcore, vec![core])),
+                body: Box::new(wrap_lets(binds, app_spine(mcore, vec![core]))),
             },
             result,
         ))
@@ -2228,6 +2230,29 @@ impl Checker {
         ))
     }
 
+    /// Operands run from left to right. Lowering binds one that can yield
+    /// before the expression it's in, so bind those to its left as well.
+    fn bind_operands_in_order(&mut self, operands: &mut [ECore], tys: &[Ty]) -> Vec<(LocalId, ECore)> {
+        let mut binds = Vec::new();
+        if let Some(last @ 1..) = operands.iter().rposition(ecore_has_ev) {
+            for (operand, ty) in operands[..=last].iter_mut().zip(tys) {
+                self.bind_operand(operand, ty, &mut binds);
+            }
+        }
+        binds
+    }
+
+    /// Replace an operand with a local that `binds` binds to it, unless it
+    /// makes no difference when the operand runs.
+    fn bind_operand(&mut self, operand: &mut ECore, ty: &Ty, binds: &mut Vec<(LocalId, ECore)>) {
+        if matches!(operand, ECore::Global(..)) || rec_initializer_stable(operand, &|_, _| false) {
+            return;
+        }
+        let local = self.fresh_local();
+        self.note_local_ty(local, ty);
+        binds.push((local, std::mem::replace(operand, ECore::Var(local))));
+    }
+
     // A forced computation can abort just like an effectful application.
     // Check it before binding its result or installing a new using guard.
     fn force_computation(
@@ -2644,6 +2669,9 @@ impl Checker {
                 let mut call_env = env.clone();
                 let env = &mut call_env;
                 let mut call_binds = Vec::new();
+                // The positions in `core` of the arguments that aren't bound,
+                // with their types.
+                let mut unbound: Vec<(usize, Ty)> = Vec::new();
                 let mut retained_method = None;
                 // A `using` context's refinement obligations discharge
                 // at the call's arguments (refinement types design,
@@ -3163,6 +3191,15 @@ impl Checker {
                     } else if let Some(c) = arg_core {
                         if source_call_type.is_some() { source_call_domains.push(arg_dom.clone()); }
                         if ecore_has_ev(&c) {
+                            // This argument runs before the call, so the ones
+                            // to its left have to run before it.
+                            for (at, ty) in unbound.drain(..) {
+                                if let ECore::App(_, placed) = &mut core {
+                                    if let Some(earlier) = placed.get_mut(at) {
+                                        self.bind_operand(earlier, &ty, &mut call_binds);
+                                    }
+                                }
+                            }
                             let al = self.fresh_local();
                             self.note_local_ty(al, &arg_dom);
                             call_binds.push((al, c));
@@ -3218,6 +3255,11 @@ impl Checker {
                                 core = app_spine(core, vec![ECore::Var(tmp)]);
                             } else {
                                 core = app_spine(core, vec![c]);
+                                if let ECore::App(_, placed) = &core {
+                                    let at = placed.len() - 1;
+                                    unbound.retain(|(earlier, _)| *earlier < at);
+                                    unbound.push((at, arg_dom.clone()));
+                                }
                             }
                         }
                     }
@@ -3946,7 +3988,8 @@ impl Checker {
                 }
                 self.recent_call_head = None;
                 self.recent_field_call_heads = field_heads;
-                Ok((app_spine(ECore::Ctor(gid, tys.clone()), cores), Ty::Tuple(tys)))
+                let binds = self.bind_operands_in_order(&mut cores, &tys);
+                Ok((wrap_lets(binds, app_spine(ECore::Ctor(gid, tys.clone()), cores)), Ty::Tuple(tys)))
             }
             ast::Term::List(items, span) => self.elab_collection(env, items, false, None, *span),
             ast::Term::Map(kvs, span) => {
@@ -4241,8 +4284,9 @@ impl Checker {
                     evaluated.insert(n.text.as_str(), c);
                 }
                 let mut arg_cores: Vec<ECore> = Vec::new();
+                let mut arg_tys: Vec<Ty> = Vec::new();
                 let mut field_heads: Vec<(usize, (GlobalId, usize, bool))> = Vec::new();
-                for (f, _, erased) in &doms {
+                for (f, dom, erased) in &doms {
                     let c = evaluated
                         .remove(f.as_str())
                         .expect("every declared field was assigned");
@@ -4252,10 +4296,12 @@ impl Checker {
                             field_heads.push((slot, h));
                         }
                         arg_cores.push(c);
+                        arg_tys.push(dom.clone());
                     }
                 }
                 self.recent_call_head = None;
                 self.recent_field_call_heads = field_heads;
+                initializers.extend(self.bind_operands_in_order(&mut arg_cores, &arg_tys));
                 let core = if let Some(&lid) = self.value_records.get(&(info.module.clone(), info.name.clone())) {
                     ECore::App(
                         Box::new(ECore::Prim(PrimOp::Value(crate::core::ValOp::Construct {
@@ -5304,7 +5350,10 @@ impl Checker {
                     self.recent_call_head = None;
                     self.recent_field_call_heads = field_heads;
                     let gid = self.tuple_ctor(2, *span)?;
-                    return Ok(app_spine(ECore::Ctor(gid, vec![(*dom).clone(), cod]), vec![c0, c1]));
+                    let tys = vec![(*dom).clone(), cod];
+                    let mut cores = vec![c0, c1];
+                    let binds = self.bind_operands_in_order(&mut cores, &tys);
+                    return Ok(wrap_lets(binds, app_spine(ECore::Ctor(gid, tys), cores)));
                 }
                 // A partial application needs its field's closure bound
                 // before it can move into a tuple, including nested tuples.
@@ -5336,7 +5385,8 @@ impl Checker {
                         }
                         self.recent_call_head = None;
                         self.recent_field_call_heads = field_heads;
-                        return Ok(app_spine(ECore::Ctor(gid, wanted), cores));
+                        let binds = self.bind_operands_in_order(&mut cores, &wanted);
+                        return Ok(wrap_lets(binds, app_spine(ECore::Ctor(gid, wanted), cores)));
                     }
                 }
                 let (core, ty) = self.infer(env, term)?;
@@ -9831,6 +9881,9 @@ impl Checker {
         self.recent_call_head = None;
         self.recent_field_call_heads = field_heads;
         debug_assert_eq!(kept.len(), runtime_arity);
+        let kept_tys: Vec<Ty> = fields.iter().zip(&field_erased)
+            .filter(|(_, erased)| !**erased).map(|((_, ty, ..), _)| ty.clone()).collect();
+        proof_bindings.extend(self.bind_operands_in_order(&mut kept, &kept_tys));
         if ctor_refine.is_some() {
             // The refinement's transparent constructor (refinement types
             // design: the runtime representation IS the container): the

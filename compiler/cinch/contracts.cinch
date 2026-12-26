@@ -13,10 +13,11 @@ import cinch/native-mutation (
   native-root-requested
 )
 import cinch/nominal (
-  global-data-core-cons, global-data-core-err, global-data-core-nil, global-data-core-ok,
-  global-data-fromlist-fromlist, global-data-fromlist-fromlist-from-list, global-stage-nat-str,
-  global-stage-str-append, global-stage-str-len, global-stage-str-nat, interface-global,
-  object-global, qualify-resolved, resolved-text
+  global-data-core-cons, global-data-core-err, global-data-core-nil, global-data-core-none,
+  global-data-core-ok, global-data-core-some, global-data-fromlist-fromlist,
+  global-data-fromlist-fromlist-from-list, global-stage-nat-str, global-stage-str-append,
+  global-stage-str-len, global-stage-str-nat, interface-global, object-global, qualify-resolved,
+  resolved-text
 )
 import cinch/nominal (
   global-stage-append-declarations-operation, global-stage-empty-declarations-operation,
@@ -38,6 +39,7 @@ import data/list (any, concat-map, elem, filter, filter-map, foldr, length-nat, 
 import data/nat (from-int)
 import text/lex/token (Span)
 import text/parse (Failed, Outcome, Parsed)
+import text/scan (string-starts-with)
 
 export interface-headers, interface-fixity-header, interface-fixity-headers, interface-declarations,
   public-global
@@ -623,6 +625,9 @@ expr-references e = case e of
   EDoLet s simple bindings -> expr-references bindings
   EDo s statements -> sequencing-references sequencing-providers <> expr-references statements
   EBind s "#meta" rhs -> interface-global "effect/throw.metadata-segment" : expr-references rhs
+  -- `<-?` becomes a `case` over the constructors of a `Result` or an `Option`.
+  EBind s name rhs | string-starts-with "#try:" name ->
+    [global-data-core-ok, global-data-core-err, global-data-core-some, global-data-core-none] <> expr-references rhs
   EBind s name rhs -> expr-references rhs
   EHandle s body handled-by -> expr-references body <> expr-references handled-by
   EHandler s label clauses -> type-references label <> expr-references clauses

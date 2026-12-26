@@ -27,10 +27,14 @@ import data/char (is-ascii-lower, is-ascii-upper)
 import data/hash-map as hash-map
 import data/list (List, any, elem, filter, foldl, map, reverse)
 import data/list as list
+import data/machine (eq-u64)
 import data/nat (saturating-sub)
 import data/option (None, Option, Some)
-import data/string (pack, unpack)
-import text/lex/token (Span)
+import data/string (pack, to-bytes, unpack)
+import text/lex as lex
+import text/lex/token (
+  Fail, LToken, Span, TVar, TWord, Token, Tokens, lt-span, lt-token, span-col, span-start
+)
 import text/scan (
   join, string-contains, string-lines, string-split-on, string-starts-with, string-strip
 )
@@ -70,12 +74,31 @@ check-dollar-chain-lines u lines ln acc = case lines of
 
 check-imports-exports: LintUnit -> List Decl -> List LintFinding
 check-imports-exports u ds =
-  let used = collect-used-names-decls ds []
+  let used = case lex/tokens (to-bytes u.lu-source) of
+        Tokens toks -> Some (names-outside-imports toks False [])
+        Fail _ _ -> None
   in check-imp-exp-loop u ds used [] [] []
+
+-- Read from the tokens, so that no form of expression or declaration can be
+-- left out.
+names-outside-imports: List LToken -> Bool -> List String -> List String
+names-outside-imports toks importing names = case toks of
+  [] -> names
+  tok : rest ->
+    let inside = if eq-u64 (span-col (lt-span tok)) 1 then is-import (lt-token tok) else importing
+        names1 = case lt-token tok of
+          TVar name -> if inside then names else name : names
+          _ -> names
+    in names-outside-imports rest inside names1
+
+is-import: Token -> Bool
+is-import tok = case tok of
+  TWord word -> word == "import"
+  _ -> False
 
 #[diverges]
 check-imp-exp-loop:
-  LintUnit -> List Decl -> List String -> List String -> List String -> List LintFinding -> List LintFinding
+  LintUnit -> List Decl -> Option (List String) -> List String -> List String -> List LintFinding -> List LintFinding
 check-imp-exp-loop u ds used seen-imps seen-exps acc = case ds of
   [] -> reverse acc
   DImport sp path _ None members hidden args : rest ->
@@ -98,9 +121,11 @@ check-imp-exp-loop u ds used seen-imps seen-exps acc = case ds of
               } : acc
           else acc
         seen-imps1 = if list/is-empty items && list/is-empty hidden && list/is-empty args then path : seen-imps else seen-imps
-        acc2 = foldl (\a item ->
-          let is-val = case unpack item of c : _ -> is-ascii-lower c; _ -> False
-          in if is-val && not (elem item used) then
+        acc2 = foldl (\a (member, alias) ->
+          let item = case alias of Some name -> name; None -> member
+              is-val = case unpack item of c : _ -> is-ascii-lower c; _ -> False
+              is-used = case used of Some names -> elem item names; None -> True
+          in if is-val && not is-used then
                LintFinding
                  { lf-code = "idiom/unused-import"
                  , lf-pack = "idiom"
@@ -115,7 +140,7 @@ check-imp-exp-loop u ds used seen-imps seen-exps acc = case ds of
                  , lf-picture = None
                  , lf-fix = None
                  } : a
-             else a) acc1 items
+             else a) acc1 members
     in check-imp-exp-loop u rest used seen-imps1 seen-exps acc2
   DExport _ _ items : rest ->
     let (seen-exps1, acc1) = foldl (\(se, a) it ->
@@ -143,22 +168,6 @@ check-imp-exp-loop u ds used seen-imps seen-exps acc = case ds of
   DGeneratedGroup _ _ _ inner : rest ->
     check-imp-exp-loop u (decls-of inner <> rest) used seen-imps seen-exps acc
   _ : rest -> check-imp-exp-loop u rest used seen-imps seen-exps acc
-
-#[diverges]
-collect-used-names-decls: List Decl -> List String -> List String
-collect-used-names-decls ds acc = case ds of
-  [] -> acc
-  DFun _ _ clauses : rest ->
-    let acc1 = foldl (\a (_, body) -> case collect-expr-calls body a 0 of (cs, _) -> cs) acc clauses
-    in collect-used-names-decls rest acc1
-  DExport _ _ items : rest ->
-    let acc1 = foldl (\a it -> case it of
-          ExportName _ segs -> (case reverse segs of h : _ -> h : a; _ -> a)
-          _ -> a) acc items
-    in collect-used-names-decls rest acc1
-  DGeneratedGroup _ _ _ inner : rest ->
-    collect-used-names-decls (decls-of inner <> rest) acc
-  _ : rest -> collect-used-names-decls rest acc
 
 check-newtypes: LintContext -> LintUnit -> List LintFinding
 check-newtypes ctx u =
@@ -372,12 +381,12 @@ check-expr-hlint u fname expr style has-flt has-lin is-test = case expr of
              "`if c then False else True` simplifies to `not c`"
              "replace with `not c`"
              fix]
-      (Some True, None) ->
+      (Some True, None) | not (same-place sp th) ->
         [mk-idiom u fname "idiom/if-to-bool" SafeAuto sp
           "`if c then True else b` simplifies to `c || b`"
           "replace with `c || b`"
           None]
-      (None, Some False) ->
+      (None, Some False) | not (same-place sp el) ->
         [mk-idiom u fname "idiom/if-to-bool" SafeAuto sp
           "`if c then a else False` simplifies to `c && a`"
           "replace with `c && a`"
@@ -696,6 +705,11 @@ expr-mentions-var?: Expr -> String -> Bool
 expr-mentions-var? expr v =
   let (calls, _) = collect-expr-calls expr [] 0
   in elem v calls
+
+-- The parser turns `a && b` and `a || b` into an `if`, and gives the constant
+-- in it the place of the operator.
+same-place: Span -> Expr -> Bool
+same-place sp expr = eq-u64 (span-start sp) (span-start (expr-span expr))
 
 exact-line-fix: LintUnit -> Span -> String -> String -> String -> Option CodemodFix
 exact-line-fix u sp target repl desc =

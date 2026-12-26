@@ -62,15 +62,16 @@ import text/lex/token (Span)
 import text/scan (string-starts-with)
 import text/show (nat-to-string)
 
-export LssContainerPlan (..), LssCtorOwner (..), LssCtorUnboxSite (..), LssSlotPlan, LssSpConst,
-  LssSpDead, LssSpDup, LssSpFlat
+export LssContainerPlan (..), LssCtorOwner (..), LssCtorUnboxSite (..), LssFlatWorker, LssSlotPlan,
+  LssSpConst, LssSpDead, LssSpDup, LssSpFlat
 export LssSpKeep, LssUnboxMaps (..), LssWebCtor, LssWebGraph (..), LssWebObj, LssWebTargetPlan,
   lss-all-comps, lss-all-empty-fields
 export lss-build-ctor-site-rewrite, lss-build-mono-clones, lss-clone-mono-fields,
   lss-close-container-loop, lss-collect-all-state-vals, lss-collect-closure-target-set,
   lss-collect-comp-map, lss-comp-lams
 export lss-comp-stats, lss-defs-have-closure-work, lss-empty-unbox-maps, lss-eval-ro-at,
-  lss-find-quant-idx, lss-has-flat-plan, lss-has-nat-utype, lss-index-ctor-owners
+  lss-find-quant-idx, lss-flat-worker-defs, lss-has-flat-plan, lss-has-nat-utype,
+  lss-index-ctor-owners
 export lss-index-datas, lss-init-sid-dnames, lss-insert-nat-set, lss-insert-web-variants,
   lss-is-obj-capture-type, lss-is-raw-word-type, lss-make-adt-ctors, lss-make-raw-niche-ctors
 export lss-match-cascade, lss-nat-set-keys, lss-record-sid-plans, lss-replace-type-args,
@@ -94,6 +95,16 @@ data LssSlotPlan
 data LssWebTargetPlan
   | LssWebObj: String -> UType -> LssWebTargetPlan
   | LssWebCtor: String -> UType -> String -> Nat -> list/List UType -> list/List LssSlotPlan -> Option (String, UType) -> list/List (String, String, Nat, list/List UType) -> Bool -> LssWebTargetPlan
+
+-- A copy of a lambda that takes the fields of a record instead of the record.
+-- It has no body yet: the calls in the lambda still have to be rewritten.
+data LssFlatWorker = {
+  fw-lambda: String,
+  fw-name: String,
+  fw-type: UType,
+  fw-pats: list/List CorePattern,
+  fw-lets: list/List (Nat, String, UType, CoreTerm),
+}
 
 data LssCtorUnboxSite = {
   cus-new-ctor: String,
@@ -1005,7 +1016,7 @@ lss-build-flat-params splans pats ptys nid = case splans of
               (p : more-pats, pty : more-ptys, more-lets, nid1))
     other -> (pats, ptys, [], nid)
 
-lss-make-flat-worker: LssCtx -> CoreDefinition -> String -> list/List LssSlotPlan -> Nat -> Option ((String, UType), CoreDefinition, Nat)
+lss-make-flat-worker: LssCtx -> CoreDefinition -> String -> list/List LssSlotPlan -> Nat -> Option ((String, UType), LssFlatWorker, Nat)
 lss-make-flat-worker ctx orig-def wname splans nid =
   if bool/not (lss-has-flat-plan splans) then None
   else case (hash-map/lookup (orig-def.name) (ctx.defs-info), orig-def.clauses) of
@@ -1013,12 +1024,22 @@ lss-make-flat-worker ctx orig-def wname splans nid =
       case lss-build-flat-params splans pats (info.param-tys) nid of
         (new-pats, new-ptys, lets, nid1) ->
           let wty = lss-fun-chain new-ptys (info.ret-ty)
-              wbody = pe-wrap-lets csp lets body
-              wdef = CoreDefinition (orig-def.s) wname (mono wty) [] [] [] [CoreClause csp new-pats wbody]
-          in Some ((wname, wty), wdef, nid1)
+          in Some ((wname, wty), LssFlatWorker (orig-def.name) wname wty new-pats lets, nid1)
     other -> None
 
-lss-make-adt-ctors: LssCtx -> HashMap String CoreDefinition -> LssWebGraph -> HashMap String CoreData -> String -> UType -> Nat -> list/List LssLam -> Nat -> list/List (String, String, Nat, list/List UType, list/List LssSlotPlan, Option (String, UType)) -> list/List CoreConstructor -> list/List CoreDefinition -> Nat -> Nat -> Nat -> (list/List (String, String, Nat, list/List UType, list/List LssSlotPlan, Option (String, UType)), list/List CoreConstructor, list/List CoreDefinition, Nat, Nat, Nat, Nat)
+-- The definitions of the copies, from the lambdas as they are now.
+lss-flat-worker-defs: HashMap String CoreDefinition -> list/List LssFlatWorker -> list/List CoreDefinition
+lss-flat-worker-defs def-map workers = case workers of
+  [] -> []
+  w : rest ->
+    let more = lss-flat-worker-defs def-map rest in
+    case hash-map/lookup (w.fw-lambda) def-map of
+      Some (CoreDefinition sp _ _ _ _ _ [CoreClause csp _ body]) ->
+        let wbody = pe-wrap-lets csp (w.fw-lets) body
+        in CoreDefinition sp (w.fw-name) (mono (w.fw-type)) [] [] [] [CoreClause csp (w.fw-pats) wbody] : more
+      other -> more
+
+lss-make-adt-ctors: LssCtx -> HashMap String CoreDefinition -> LssWebGraph -> HashMap String CoreData -> String -> UType -> Nat -> list/List LssLam -> Nat -> list/List (String, String, Nat, list/List UType, list/List LssSlotPlan, Option (String, UType)) -> list/List CoreConstructor -> list/List LssFlatWorker -> Nat -> Nat -> Nat -> (list/List (String, String, Nat, list/List UType, list/List LssSlotPlan, Option (String, UType)), list/List CoreConstructor, list/List LssFlatWorker, Nat, Nat, Nat, Nat)
 lss-make-adt-ctors ctx def-map wg data-map adt-name adt-ty tag members nid vacc cacc wacc np nd nf = case members of
   [] -> (vacc, cacc, wacc, nid, np, nd, nf)
   lam : rest ->

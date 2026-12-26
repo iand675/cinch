@@ -1,0 +1,16 @@
+-- expect: run 42
+-- The last function in the list gets a tail call, and only the list says which
+-- function that is.
+last-of: List (Int -> Int) -> Int -> Int
+last-of fs n = case fs of
+  Nil -> n
+  Cons f Nil -> f n
+  Cons _ rest -> last-of rest n
+
+plus: Int -> Int -> Int
+plus by n = n + by
+
+main: Int
+main =
+  let steps = map plus [1, 2, 3] in
+  last-of steps 39

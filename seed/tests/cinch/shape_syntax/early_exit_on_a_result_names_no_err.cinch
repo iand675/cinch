@@ -1,0 +1,13 @@
+-- expect: run 0
+half: Int -> Result Int Int
+half n = Ok n
+
+both: Result Int Int
+both = do
+  a <-? half 0
+  Ok (a + a)
+
+main: Int
+main = case both of
+  Ok n -> n
+  _ -> 1

@@ -1,0 +1,32 @@
+-- expect: run 0
+data Pair = { a: Int, b: List Int }
+
+data %1 Token
+  | Token Int
+
+total: List Int -> Int
+total xs = case xs of
+  [] -> 0
+  x : rest -> x + total rest
+
+-- The second parameter is used once, so its block can be overwritten. In
+-- the copy that takes the fields of `p`, the second parameter is `b`.
+use: Pair -> Token %1 -> List Int
+use p (Token n) = case p.b of
+  [] -> [p.a]
+  x : rest -> (x + n) : rest
+
+#[inline(never)]
+make: Int -> Int -> List Int -> (Token %1 -> List Int)
+make n a b =
+  let p = Pair { a, b }
+  in if n == 0 then \(Token k) -> [k] else use p
+
+main: Int
+main =
+  let
+    b = map (\n -> n + 1) [1, 2, 3]
+    f = make 1 5 b
+    one = total (f (Token 1))
+    two = total (f (Token 2))
+  in if one == 10 && two == 11 && total b == 9 then 0 else 1

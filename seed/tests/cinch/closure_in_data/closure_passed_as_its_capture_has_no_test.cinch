@@ -1,0 +1,10 @@
+-- expect: run 0
+-- `join` gets a closure that captured only `a`, and is the only one there, so
+-- the word itself is passed. A test for the closure would read it as a pointer.
+choose: Bool -> Bool
+choose a =
+  let join f = f a True
+  in join (\x y -> if x then True else y)
+
+main: Int
+main = if choose False then 0 else 1

@@ -1,7 +1,7 @@
 import algebra/semigroup
 import cinch/ast
 import cinch/ast as ast
-import cinch/ast/codec (source-identity-type)
+import cinch/ast/codec (map-source, source-identity-type)
 import cinch/ast/spelling (type-spelling)
 import cinch/document
 -- Structural shapes are compiled to ordinary constrained functions.
@@ -86,6 +86,35 @@ effects hs ty = case ty of
   TArg sp a b -> TArg sp (effects hs a) (effects hs b)
   TTuple sp args -> TTuple sp (effects hs args)
   _ -> ty
+
+-- An alias can stand in any type, including those inside a function.
+#[diverges]
+expand-aliases: Headers -> Decl -> Decl
+expand-aliases hs d =
+  let fields = map (\(label, ty) -> (label, effects hs ty))
+      members = \sp ds -> decl-spine sp (map (expand-aliases hs) (decls-of ds))
+  in case d of
+    DSig sp name ty -> DSig sp name (effects hs ty)
+    DFun sp name clauses -> DFun sp name (map (\(pats, body) -> (pats, expand-term hs body)) clauses)
+    DData sp name ps ctors -> DData sp name ps (fields ctors)
+    DRecord sp name ps fs -> DRecord sp name ps (fields fs)
+    DCodata sp name ps fs -> DCodata sp name ps (fields fs)
+    DEffect sp name ps ops -> DEffect sp name ps (fields ops)
+    DForeign sp direction abi symbol name ty -> DForeign sp direction abi symbol name (effects hs ty)
+    DPrim sp name ty contract bodies -> DPrim sp name (effects hs ty) contract bodies
+    DClass sp name ps ds -> DClass sp name ps (members sp ds)
+    DInstance sp named name ps target ds -> DInstance sp named name ps target (members sp ds)
+    DProof sp inner -> DProof sp (expand-aliases hs inner)
+    DSpec sp inner -> DSpec sp (expand-aliases hs inner)
+    DCorec sp inner -> DCorec sp (expand-aliases hs inner)
+    _ -> d
+
+#[diverges]
+expand-term: Headers -> Expr -> Expr
+expand-term hs expr = case expr of
+  ELocalSignature sp name ty rest -> ELocalSignature sp name (effects hs ty) (expand-term hs rest)
+  EAnn sp body ty -> EAnn sp (expand-term hs body) (effects hs ty)
+  _ -> map-source (expand-term hs) expr
 
 compare-label: String -> String -> Ordering
 compare-label a b =
@@ -264,8 +293,7 @@ prepare hs acc d = case d of
     if duplicate-alias (string-drop 9 name) hs.rows then (acc, [DUnmodeled sp "duplicate effect alias"])
     else (acc, validate-row hs sp ty)
   DSig sp name ty ->
-    let value = case hs.rows of [] -> ty; _ -> effects hs ty
-    in case lower-type hs value of
+    case lower-type hs ty of
       (TUnmodeled at msg, []) | msg == "open shape must preserve its row" -> (acc, [DUnmodeled at msg])
       (new, []) -> (acc, [DSig sp name new])
       (new, groups) -> ((name, groups) : acc, [DSig sp name new] <> concat-map (\v -> validate-fields sp [] v.fields) groups)
@@ -348,8 +376,11 @@ export-views ds functions =
 -- Only publish the flattened contract. Its empty declaration makes import
 -- selection and hiding follow the same rules as other public type names.
 expand-shapes: List Decl -> List Decl -> List Decl
-expand-shapes imported ds =
-  let hs = foldl headers (foldl headers (Headers [] []) imported) ds
+expand-shapes imported source =
+  let headers-of = foldl headers (foldl headers (Headers [] []) imported)
+      aliased = headers-of source
+      ds = case aliased.rows of [] -> source; _ -> map (expand-aliases aliased) source
+      hs = headers-of ds
       aliases = filter-map (alias-contract ds hs) ds
       markers = case aliases of
         [] -> []

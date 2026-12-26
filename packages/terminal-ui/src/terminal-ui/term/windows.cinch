@@ -206,6 +206,7 @@ prim w-close-handle: I64 -> I32
   } when os windows when arch aarch64
   llvm { ret i32 0 }
 
+#[inline(never)]
 hold-bytes: forall a. Bytes -> a -> a
 hold-bytes b x = case bytes/len b of _ -> x
 

@@ -846,7 +846,10 @@ parse-decl fuel toks src fix =
           PBad -> parse-sig-or-eq toks src fix)
         else if s == "unsafe" then
         (case rest of keyword : more -> if is-word-t (lt-token keyword) "prim" then parse-prim True rest src fix else parse-sig-or-eq toks src fix; [] -> PBad)
-        else if s == "resolve" then parse-resolve-instance (fuel - 1) toks src fix False
+        else if s == "resolve" then
+        (case rest of
+          keyword : _ | is-word-t (lt-token keyword) "instance" -> parse-resolve-instance (fuel - 1) toks src fix False
+          other -> parse-sig-or-eq toks src fix)
         else if s == "named" then
         (case rest of
           keyword : next : _ ->

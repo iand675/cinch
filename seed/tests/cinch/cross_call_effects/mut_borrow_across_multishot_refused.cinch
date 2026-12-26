@@ -1,0 +1,10 @@
+-- expect: refuse "an exclusive `Mut` borrow" "cannot stay live across a #[multishot] effect"
+effect Amb
+  #[multishot]
+  choose: [Amb] Bool
+
+late: Mut r U64 -> [Amb] U64
+late cell = if choose then copyOut cell else 0
+
+main: Int
+main = 0

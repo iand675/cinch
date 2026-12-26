@@ -1,0 +1,11 @@
+-- expect: run 0
+-- Stage 3 links the pinned library, which doesn't have the fix yet.
+-- expect-broken: stage3
+import data/path as path
+import effect/fs as fs
+
+main: [IO] Int
+main = case fs/read (path/from-string "/") of
+  Err fs/IsADirectory -> 0
+  Err _ -> 1
+  Ok _ -> 2

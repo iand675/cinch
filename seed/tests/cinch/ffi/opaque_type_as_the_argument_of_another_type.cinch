@@ -1,0 +1,12 @@
+-- expect: run 0
+opaque type Thing: Type
+
+data Address a
+  | Address Int
+
+null: Address Thing
+null = Address 0
+
+main: Int
+main = case null of
+  Address n -> n

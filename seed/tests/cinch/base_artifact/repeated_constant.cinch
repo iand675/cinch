@@ -1,0 +1,10 @@
+import data/string as string
+
+word: Bytes
+word = string/to-bytes "ab"
+
+main: [IO] Int
+main = do
+  ioWrite word
+  ioWrite word
+  0

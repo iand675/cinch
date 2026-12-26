@@ -1,0 +1,14 @@
+-- expect: run 42
+effect Ask
+  ask: [Ask] Int
+
+resumed: Int
+resumed = handle ask + 2 with Ask
+  ask resume k -> k 33
+
+aborted: Int
+aborted = handle ask + 2 with Ask
+  ask resume k -> 7
+
+main: Int
+main = resumed + aborted

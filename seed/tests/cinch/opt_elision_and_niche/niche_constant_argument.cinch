@@ -1,0 +1,38 @@
+-- expect: run 0
+-- Each call passes a constructor without fields to a function that matches
+-- inside the payload of another one. Once the call is inlined, the arm for the
+-- payload has to go, because it would read the constant as a block.
+data Place
+  | Nowhere
+  | At (Int, Int)
+
+across: Place -> Int
+across place = case place of
+  Nowhere -> 0
+  At (x, _) -> x
+
+data Maybe a
+  | Nothing
+  | Just a
+
+first: Maybe (List Int) -> Int
+first items = case items of
+  Nothing -> 0
+  Just (x : _) -> x
+  Just [] -> 1
+
+-- Two payloads are told apart by a tag in the low bits of the pointer.
+data Side a b
+  | Neither
+  | Lower a
+  | Upper b
+
+#[inline(always)]
+height: Side (Int, Int) (Int, Int) -> Int
+height side = case side of
+  Neither -> 0
+  Lower (_, y) -> y
+  Upper (_, y) -> y + 1
+
+main: Int
+main = across Nowhere + first Nothing + height Neither

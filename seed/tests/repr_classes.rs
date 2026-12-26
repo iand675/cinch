@@ -94,3 +94,11 @@ fn polymorphic_recursion_reaches_a_finite_version_set() {
     }
     assert_eq!(run("nest", nest_src()), 0);
 }
+
+/// `case_of_case` moves the outer decision into the branches of the inner one.
+/// A branch that computes an enum's tag must not have it read as a heap object.
+#[test]
+fn an_enum_chosen_by_a_nested_case_stays_a_tag() {
+    let source = common::cinch_corpus::source("repr_classes", "an_enum_chosen_by_a_nested_case_stays_a_tag");
+    assert_eq!(run("enum-tag", source), 0);
+}

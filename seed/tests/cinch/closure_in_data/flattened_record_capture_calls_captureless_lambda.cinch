@@ -1,0 +1,14 @@
+-- expect: run 0
+data Size = { a: Int, b: Int }
+
+-- These lambdas capture nothing, so each of them becomes a bare number.
+pick: Int -> (Int -> Int)
+pick n = if n == 0 then \x -> x + 1 else \x -> x * 2
+
+make: Int -> Int -> (Int -> Int)
+make a b =
+  let s = Size { a, b }
+  in if a == 0 then \x -> x else \x -> pick s.a x + s.b
+
+main: Int
+main = if make 3 4 10 == 24 then 0 else 1

@@ -1370,6 +1370,21 @@ source-expression-children expression = case expression of
   -- Closed mutation quotations carry a citation, not a source child.
   other -> []
 
+map-source: (Expr -> Expr) -> Expr -> Expr
+map-source f expression = case expression of
+  ECon sp n a -> ECon sp n (f a); EFamilyCon sp n c a -> EFamilyCon sp n c (f a); ERecord sp n a -> ERecord sp n (f a); ERecordField sp n a r -> ERecordField sp n (f a) (f r)
+  ERecordInit sp p (Some a) r -> ERecordInit sp p (Some (f a)) (f r); ERecordInit sp p None r -> ERecordInit sp p None (f r); ERecordSpread sp s r -> ERecordSpread sp (f s) (f r)
+  EProject sp x n -> EProject sp (f x) n; ETuple sp xs -> ETuple sp (f xs); EList sp xs -> EList sp (f xs); ERange sp xs -> ERange sp (f xs); EMap sp xs -> EMap sp (f xs)
+  EApp sp fn x -> EApp sp (f fn) (f x); EBin sp n a b -> EBin sp n (f a) (f b); ENeg sp x -> ENeg sp (f x); ELam sp ps b -> ELam sp ps (f b)
+  ELet sp bs b -> ELet sp (f bs) (f b); ELetScope sp b -> ELetScope sp (f b); ELocalGroup sp bs b -> ELocalGroup sp (f bs) (f b); ELetRec sp bs b -> ELetRec sp (f bs) (f b)
+  ELocalStrict sp p v r -> ELocalStrict sp p (f v) (f r); ELocalMemo sp n v r -> ELocalMemo sp n (f v) (f r); ELocalSignature sp n ty r -> ELocalSignature sp n ty (f r)
+  EIf sp c a b -> EIf sp (f c) (f a) (f b); ECase sp x a -> ECase sp (f x) (f a); EGuarded sp c b -> EGuarded sp (f c) (f b); EAnn sp x ty -> EAnn sp (f x) ty
+  EForall sp vs b -> EForall sp vs (f b); EUsing sp ty b -> EUsing sp ty (f b); EBind sp n x -> EBind sp n (f x); EDoLet sp simple x -> EDoLet sp simple (f x); EDo sp xs -> EDo sp (f xs)
+  EHandle sp b h -> EHandle sp (f b) (f h); EHandler sp ty cs -> EHandler sp ty (f cs); EHandlerClause sp n ps k b r -> EHandlerClause sp n ps k (f b) (f r)
+  ESupplied sp bs b -> ESupplied sp (f bs) (f b); EWith sp bs b -> EWith sp (f bs) (f b); EArg sp x r -> EArg sp (f x) (f r); EBinding sp n x r -> EBinding sp n (f x) (f r); EAlt sp p b r -> EAlt sp p (f b) (f r)
+  EForget sp ty x -> EForget sp ty (f x); ETemplateScope sp n b -> ETemplateScope sp n (f b); EArgumentScope sp b -> EArgumentScope sp (f b); ESyntaxCaptureUnder sp k n b -> ESyntaxCaptureUnder sp k n (f b)
+  other -> expression
+
 -- `.[k]` holds a term, so the segment's count recurses into the expression
 -- counter; both members state the measure.
 #[decreases(seg)]

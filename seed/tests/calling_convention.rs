@@ -93,6 +93,21 @@ fn an_unknown_tail_call_wider_than_the_registers_is_guaranteed() {
     }
 }
 
+/// An apply stub holds the distance to its twin, so loading a program never
+/// writes to its code. Systems that forbid that can run it.
+#[test]
+fn apply_twins_need_no_relocation_in_the_code() {
+    let source = common::cinch_corpus::source("calling_convention", "unknown_tail_call");
+    let (dir, exe) = compile("cc-textrel", source, Mode::Build, &DriverOptions::default());
+    run_checked(&exe, "cc-textrel");
+    if cfg!(target_os = "linux") {
+        let dynamic = Command::new("readelf").arg("-d").arg(&exe).output().expect("run readelf");
+        let dynamic = String::from_utf8_lossy(&dynamic.stdout);
+        assert!(!dynamic.contains("TEXTREL"), "{dynamic}");
+    }
+    common::cleanup(&dir);
+}
+
 /// Every return path of `split` builds a pair, so its body returns the
 /// pair's two words, and the recursive call and `main` take it apart
 /// without a block.

@@ -1,0 +1,22 @@
+-- expect: refuse "is not proved terminating"
+import category/functor (Functor)
+
+data Two a
+  | Two a a
+
+instance Functor Two
+  map f (Two a b) = Two (f a) (f b)
+  (<$>) f t = map f t
+
+data Bush
+  | Leaf
+  | Fork (Two Bush)
+
+grow: Bush -> Bush
+grow b = case b of
+  Leaf -> Leaf
+  Fork t -> case map grow t of
+    Two x _ -> x
+
+main: Int
+main = 0

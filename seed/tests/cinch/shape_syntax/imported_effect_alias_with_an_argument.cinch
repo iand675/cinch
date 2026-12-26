@@ -1,0 +1,27 @@
+-- expect: run 42
+module Speech
+  export Foreigns, Say, Sound, Speaks, count, greet
+  opaque type Sound: Type
+  effect Say (a: Type)
+    say: a -> [Say a] Unit
+  effects Foreigns = [Foreign Sound]
+  effects Speaks = [Say Int]
+  greet: Int -> Speaks Int
+  greet n = do
+    say n
+    n + 1
+  count: (Unit -> Speaks Int) -> Int
+  count f = handle f () with Say Int
+    return n -> n
+    say _ resume k -> k () + 10
+
+module main
+  import Speech (Foreigns, Say, Sound, Speaks, count, greet)
+  twice: Int -> Speaks Int
+  twice n = do
+    a <- greet n
+    greet a
+  play: Int -> Foreigns Int
+  play n = n
+  main: Int
+  main = count (\_ -> twice 20)

@@ -620,6 +620,8 @@ affine-thunk: UType -> Bool
 affine-thunk ty = case clocked-later-parts (task-base ty) of
   Some _ -> False
   None -> case deferral-parts (task-base ty) of Some parts -> True; None -> False
+affine-value: TypingContext -> UType -> Bool
+affine-value context ty = affine-thunk ty || (case context-type-mult context ty of UsageAffine -> True; _ -> False)
 thunk-use-error: Span -> String -> Option (Span, String)
 thunk-use-error sp detail = Some (sp, string/concat "multiplicity %aff: a thunk must be used at most once" detail)
 task-bound-error-with: TypingContext -> Bool -> Option (Nat, Nat) -> Span -> Nat -> UType -> CoreTerm -> Option (Span, String)
@@ -628,6 +630,8 @@ task-bound-error-with context allow-many before sp id ty body =
     Some (1, 1) -> None
     Some (0, 0) -> task-drop-error sp
     other -> task-use-error sp)
+  else if not allow-many && affine-value context ty && resource-across-multishot (context.effects) [id] False body then
+    Some (sp, "multiplicity %aff: value must be used at most once, and cannot stay live across a #[multishot] effect")
   else if not allow-many && affine-thunk ty then (case use-count-sequence before (use-count MayInterrupt id body) of
     Some (low, high) -> if high <= 1 then None else thunk-use-error sp (usage-detail (Some (low, high)))
     None -> thunk-use-error sp (usage-detail None))
@@ -1516,11 +1520,16 @@ resource-across-multishot effects ids after term = case term of
     (after && row-has-multishot-effect effects (core-effects term))
     || resource-across-multishot effects ids after body
     || resource-across-multishot effects ids after handled-by
-  CLambda sp ty pat body -> False
+  -- An operation without an argument is performed by forcing it.
+  CPrimitive sp ty op args | (op == "thunk-force") ->
+    (after && row-has-multishot-effect effects (core-effects term))
+    || resource-multishot-sequence effects ids after (runtime-term-children term)
+  -- A closure or a deferred computation runs later, with its own effects.
+  CLambda sp ty pat body -> resource-across-multishot effects ids False body
   CHandler sp ty returned operations -> False
   CPolyIntro sp ty openings body -> False
   CQualIntro sp ty givens body -> False
-  CPrimitive sp ty op args | (op == "thunk-delay") -> False
+  CPrimitive sp ty op args | (op == "thunk-delay") -> resource-multishot-sequence effects ids False (runtime-term-children term)
   other -> resource-multishot-sequence effects ids after (runtime-term-children term)
 #[diverges]
 resource-multishot-sequence: list/List CoreEffect -> list/List Nat -> Bool -> list/List CoreTerm -> Bool

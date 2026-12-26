@@ -2,7 +2,7 @@ import algebra/semigroup ((<>))
 import data/function (($), (|>))
 import data/list (map)
 
-export check-flag, wrap-one, wrap-str, map-eta, pipe-style, dollar-style, snake_helper
+export check-flag, wrap-one, wrap-str, map-eta, pipe-style, dollar-style, snake_helper, both, either
 
 check-flag: Bool -> Bool
 check-flag flag = if flag then True else False
@@ -27,3 +27,9 @@ dollar-style x = inc $ inc $ x
 
 snake_helper: Nat -> Nat
 snake_helper n = n + 2
+
+both: Bool -> Bool -> Bool
+both a b = a && b
+
+either: Bool -> Bool -> Bool
+either a b = a || b

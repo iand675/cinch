@@ -32,6 +32,16 @@ check-list dir = case list dir of
         list/Nil -> True
         _ -> False
 
+-- The listing is in order, whatever order the files were made in.
+check-order: forall r. Path -> [IO r] Bool
+check-order dir = case write (path/join dir (from-string "c.txt")) (to-bytes "") of
+  Err e -> False
+  Ok _ -> case write (path/join dir (from-string "b.txt")) (to-bytes "") of
+    Err e -> False
+    Ok _ -> case list dir of
+      Ok (list/Cons "a.txt" (list/Cons "b.txt" (list/Cons "c.txt" list/Nil))) -> True
+      _ -> False
+
 check-missing: forall r. Path -> [IO r] Bool
 check-missing p = case read p of
   Ok _ -> False
@@ -51,4 +61,6 @@ main = let dir = from-string __DIR__ in
         False -> 12
         True -> case check-missing missing of
           False -> 13
-          True -> 0
+          True -> case check-order dir of
+            False -> 14
+            True -> 0

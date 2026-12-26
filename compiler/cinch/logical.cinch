@@ -547,12 +547,16 @@ spec-head-callee callees head = case head of
 -- the base library's own units are trusted; a module's own `map` or `foldr`
 -- may hand its callback anything.
 
--- The generic twins walk `to-list xs` only for a structural base instance.
-spec-foldable-twin: CoreTerm -> Option String
-spec-foldable-twin head = case head of
-  CQualifiedUse _ _ _ _ _ ((CEInstance _ _ dict _ _) : _) ->
-    if elem (interface-identity dict) ["data/list.Foldable_List", "data/array.Foldable_Array", "data/option.Foldable_Option"] then Some "map" else None
+-- The methods and the generic twins, which walk `to-list xs`, do so only
+-- for a structural base instance.
+spec-instance-kind: CoreTerm -> list/List String -> String -> Option String
+spec-instance-kind head instances kind = case head of
+  CQualifiedUse _ _ _ _ _ ((CEInstance _ _ dict _ _) : _) | elem (interface-identity dict) instances -> Some kind
+  CMethod _ _ _ _ _ _ ((CEInstance _ _ dict _ _) : _) | elem (interface-identity dict) instances -> Some kind
   other -> None
+
+spec-foldable-twin: CoreTerm -> Option String
+spec-foldable-twin head = spec-instance-kind head ["data/list.Foldable_List", "data/array.Foldable_Array", "data/option.Foldable_Option"] "map"
 
 -- Inspect the callee once. Re-encoding each candidate here used to make
 -- every unrelated application pay for the entire table.
@@ -583,6 +587,9 @@ spec-ho-kind head = case spec-head-sym head of
     "data/array.foldr" -> Some "foldr"
     "data/list.foldl" -> Some "foldl"
     "data/array.foldl" -> Some "foldl"
+    "category/functor.Functor.map" -> spec-instance-kind head ["data/list.Functor_List", "data/array.Functor_Array"] "map"
+    "category/foldable.Foldable.foldr" -> spec-instance-kind head ["data/list.Foldable_List", "data/array.Foldable_Array", "data/option.Foldable_Option"] "foldr"
+    "category/foldable.Foldable.foldl" -> spec-instance-kind head ["data/list.Foldable_List", "data/array.Foldable_Array"] "foldl"
     "category/foldable.any" -> spec-foldable-twin head
     "category/foldable.all" -> spec-foldable-twin head
     "category/foldable.find" -> spec-foldable-twin head

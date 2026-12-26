@@ -347,6 +347,11 @@ fn lint_perf_hlint_house_style_and_slop_packs() {
     ] {
         assert!(h_out.contains(rule), "missing `{rule}` in idiom output:\n{h_out}");
     }
+    assert_eq!(
+        h_out.matches("idiom/if-to-bool").count(),
+        1,
+        "`a && b` and `a || b` must not trigger `idiom/if-to-bool`:\n{h_out}"
+    );
     assert!(
         !h_out.contains("idiom/application-chain-style"),
         "default house style must preserve both `|>` and `$` chains:\n{h_out}"
@@ -400,6 +405,29 @@ fn lint_perf_hlint_house_style_and_slop_packs() {
     );
     let sarif = parse_json(&sarif_txt).expect("valid SARIF 2.1.0 JSON");
     assert_eq!(sarif.get("version").and_then(Json::as_str), Some("2.1.0"));
+}
+
+#[test]
+fn lint_unused_import_sees_every_use_of_a_name() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    std::fs::write(
+        tmp.path().join("used_names.cinch"),
+        cinch_corpus::source("stage3_lint_fmt_cli", "idiom_used_names"),
+    )
+    .unwrap();
+
+    let (_, out, err) = run_stage3(tmp.path(), &["lint", "--only", "idiom", "used_names.cinch"]);
+    let unused: Vec<&str> = out
+        .lines()
+        .filter(|line| line.contains("idiom/unused-import"))
+        .collect();
+    assert_eq!(unused.len(), 3, "{out}{err}");
+    for name in ["reverse", "is-err", "is-ok"] {
+        assert!(
+            unused.iter().any(|line| line.contains(&format!("`{name}`"))),
+            "missing `{name}` in {unused:?}"
+        );
+    }
 }
 
 #[test]

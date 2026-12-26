@@ -1,0 +1,5 @@
+-- expect: run 0
+foreign import ccall "memcpy" copy: I64 -> I64 -> I64 -> [IO] I64
+
+main: [IO] Int
+main = 0

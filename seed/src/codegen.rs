@@ -1361,8 +1361,10 @@ fn emit_module_cow(
         // the same C symbol (the platform homes share the word-buffer
         // bridge), and a repeated `declare` is a redefinition.
         let mut declared: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        // The preamble declares some of C's own, such as `memcpy`.
         for plan in program.foreigns.values() {
-            if !plan.export && declared.insert(plan.symbol.clone()) {
+            let in_preamble = out.contains(&format!("@{}(", plan.symbol));
+            if !plan.export && declared.insert(plan.symbol.clone()) && !in_preamble {
                 out.push_str(&foreign_declare(plan, &reg)?);
             }
         }
@@ -5342,7 +5344,7 @@ fn scan_body(text: &str, units: &HashSet<String>, extra: Option<&str>) -> UnitSc
 fn recursive_units(units: &[EmittedUnit]) -> HashSet<String> {
     // Follow local edges explicitly; opaque external edges seed the
     // callback-capable set below rather than disappearing from the proof.
-    let defined: HashSet<&str> = units.iter().map(|u| u.name.as_str()).collect();
+    let defined = defined_units(units);
     let edges: HashMap<&str, Vec<&str>> = units
         .iter()
         .map(|u| {
@@ -5359,7 +5361,7 @@ fn recursive_units(units: &[EmittedUnit]) -> HashSet<String> {
         .collect();
     let indirect: HashSet<&str> = units
         .iter()
-        .filter(|u| u.scan.indirect || u.scan.externs)
+        .filter(|u| u.scan.indirect || calls_opaque(u, &defined))
         .map(|u| u.name.as_str())
         .collect();
     // A unit is recursive when it reaches itself, or when it reaches a
@@ -5397,6 +5399,16 @@ fn recursive_units(units: &[EmittedUnit]) -> HashSet<String> {
     out
 }
 
+fn defined_units(units: &[EmittedUnit]) -> HashSet<&str> {
+    units.iter().map(|u| u.name.as_str()).collect()
+}
+
+/// Whether the unit calls code whose body isn't here: an extern, or a unit
+/// that a linked object defines (the base artifact's, or a package's).
+fn calls_opaque(u: &EmittedUnit, defined: &HashSet<&str>) -> bool {
+    u.scan.externs || u.scan.callees.iter().any(|g| !defined.contains(g.as_str()))
+}
+
 /// The call-graph fixed point over the built units: every claim is
 /// transitive through direct calls, and `willreturn` excludes only the
 /// unit's own recursion (the rows gate which definitions restate the
@@ -5404,6 +5416,7 @@ fn recursive_units(units: &[EmittedUnit]) -> HashSet<String> {
 fn classify_units(units: &[EmittedUnit]) -> HashMap<String, UnitClass> {
     let mut out: HashMap<String, UnitClass> = HashMap::new();
     let recursive = recursive_units(units);
+    let defined = defined_units(units);
     // Compute `noreturn` as a control-flow-sensitive interprocedural fixed
     // point using each unit's pre-extracted compact CFG summary (immune to
     // `UnitSpill` disk spilling and without duplicating body strings in RAM).
@@ -5423,14 +5436,15 @@ fn classify_units(units: &[EmittedUnit]) -> HashMap<String, UnitClass> {
         }
     }
     for u in units {
-        let mem = if u.scan.writes {
+        let externs = calls_opaque(u, &defined);
+        let mem = if u.scan.writes || externs {
             MemClass::ReadWrite
         } else if u.scan.reads {
             MemClass::Read
         } else {
             MemClass::None
         };
-        let clean = !u.scan.faults && !u.scan.poison && !u.scan.indirect && !u.scan.externs;
+        let clean = !u.scan.faults && !u.scan.poison && !u.scan.indirect && !externs;
         let has_noundef_param = u.scan.has_noundef_param;
         // A body with no returning path contradicts both claims: it does
         // not return, so `willreturn` is false, and `speculatable` is
@@ -5442,7 +5456,7 @@ fn classify_units(units: &[EmittedUnit]) -> HashMap<String, UnitClass> {
             u.name.clone(),
             UnitClass {
                 mem,
-                externs: u.scan.externs,
+                externs,
                 recursive: recursive.contains(&u.name),
                 // LLVM IR forbids `speculatable` on any function that can exhibit UB on
                 // `undef`/`poison` inputs: a `noundef` parameter causes immediate UB if
@@ -5457,7 +5471,7 @@ fn classify_units(units: &[EmittedUnit]) -> HashMap<String, UnitClass> {
                 // The scan cannot see through an opaque call, and a
                 // fault path's `noreturn` never frees observably: only
                 // a body free of both can claim `nofree`.
-                nofree: !u.scan.frees && !u.scan.faults && !u.scan.externs && !u.scan.indirect,
+                nofree: !u.scan.frees && !u.scan.faults && !externs && !u.scan.indirect,
                 noreturn: is_noreturn,
             },
         );
@@ -6689,8 +6703,10 @@ fn tailcc_body(unit: &str) -> String {
 /// was the buffer-only twin `(ptr, i64, ptr)`, and `CINCHTL2` is the
 /// register twin `(ptr, i64, i64 x tail_regs)`, so a caller never enters a
 /// twin of the other shape (an object built by an older compiler takes the
-/// ordinary call instead).
-const TAIL_APPLY_MAGIC: u64 = 0x4349_4e43_4854_4c32;
+/// ordinary call instead). `CINCHTL3` has the same twin, and the word after
+/// it is the twin's distance from the stub in place of its address, so the
+/// code needs no relocation when the program is loaded.
+const TAIL_APPLY_MAGIC: u64 = 0x4349_4e43_4854_4c33;
 
 /// Words a guaranteed unknown tail call may pass: the thread-local
 /// argument buffer's length.
@@ -7791,16 +7807,17 @@ fn clo_def(reg: &Registry, name: &str, arity: usize) -> String {
 /// call's intermediate result is consumed by the `__apply` that receives
 /// the rest.
 fn stub_def(reg: &Registry, name: &str, arity: usize) -> String {
-    // The C entry the runtime and `__apply` call, carrying the `tailcc`
-    // twin's address in its prefix data, and the twin itself.
+    // The C entry the runtime and `__apply` call, carrying the distance to
+    // its `tailcc` twin in its prefix data, and the twin itself.
     let app = stub_def_with(reg, name, arity, false);
     if !reg.tail_apply {
         return app;
     }
     let tapp = stub_def_with(reg, name, arity, true);
     let prefix = format!(
-        " prefix <{{ i64, i64 }}> <{{ i64 {TAIL_APPLY_MAGIC}, i64 ptrtoint (ptr @{} to i64) }}>",
-        quote(&format!("{name}.tapp"))
+        " prefix <{{ i64, i64 }}> <{{ i64 {TAIL_APPLY_MAGIC}, i64 sub (i64 ptrtoint (ptr @{} to i64), i64 ptrtoint (ptr @{} to i64)) }}>",
+        quote(&format!("{name}.tapp")),
+        quote(&format!("{name}.app"))
     );
     let marker = format!("define i64 @{}(ptr %self, i64 %argc, ptr %argv)", quote(&format!("{name}.app")));
     let app = app.replacen(&marker, &format!("{marker}{prefix}"), 1);
@@ -16437,6 +16454,27 @@ impl CoreEmitter<'_, '_> {
         Ok(r)
     }
 
+    /// The code word of a closure over `fn_id`, the address of its apply
+    /// stub. Another object's stub is private to it, so the word comes from
+    /// the closure that the object's accessor returns.
+    fn closure_code(&mut self, fn_id: &crate::core::GlobalId) -> String {
+        let name = fn_id.symbol();
+        let external = self.reg.external_units.contains(fn_id.as_str())
+            || (!self.reg.emit_modules.is_empty()
+                && !emitted_symbol(&name, &self.reg.emit_modules)
+                && !self.reg.prims.iter().any(|op| op.symbol() == name));
+        if external {
+            let closure = self.b.reg();
+            self.b.line(&format!("{closure} = call i64 @{}()", quote(&format!("{name}.object-closure"))));
+            let p = self.b.reg();
+            self.b.line(&format!("{p} = inttoptr i64 {closure} to ptr"));
+            return self.b.load_at(&p, 0);
+        }
+        let code = self.b.reg();
+        self.b.line(&format!("{code} = ptrtoint ptr @{} to i64", quote(&format!("{name}.app"))));
+        code
+    }
+
     /// If `f` names a code generation unit, its name and arity.
     /// The payload of `@"U.blk"`, the value of a zero-field constructor and
     /// the entire body of its unit. The block is a constant, so a use may
@@ -16697,25 +16735,7 @@ impl CoreEmitter<'_, '_> {
                 let p = self.b.reg();
                 self.b.line(&format!("{p} = inttoptr i64 {cv} to ptr"));
                 let code = self.b.load_at(&p, 0);
-                let is_external = self.reg.external_units.contains(fn_id.as_str())
-                    || (!self.reg.emit_modules.is_empty()
-                        && !emitted_symbol(&fn_id.symbol(), &self.reg.emit_modules)
-                        && !self.reg.prims.iter().any(|op| op.symbol() == fn_id.symbol()));
-                let want = if is_external {
-                    let ext_clo = self.b.reg();
-                    self.b.line(&format!(
-                        "{ext_clo} = call i64 @{}()",
-                        quote(&format!("{}.object-closure", fn_id.symbol()))
-                    ));
-                    let ep = self.b.reg();
-                    self.b.line(&format!("{ep} = inttoptr i64 {ext_clo} to ptr"));
-                    self.b.load_at(&ep, 0)
-                } else {
-                    let r = self.b.reg();
-                    let app = quote(&format!("{}.app", fn_id.symbol()));
-                    self.b.line(&format!("{r} = ptrtoint ptr @{app} to i64"));
-                    r
-                };
+                let want = self.closure_code(fn_id);
                 let eq_code = self.b.reg();
                 self.b.line(&format!("{eq_code} = icmp eq i64 {code}, {want}"));
                 let cond = if *check_env_len {
@@ -16898,11 +16918,7 @@ impl CoreEmitter<'_, '_> {
                 let bytes = (3 + env_words) * 8;
                 let c = self.b.reg();
                 self.b.line(&shaped_alloc_call(self.reg, &c, bytes, block::KIND_CLOSURE, self.reg.closure_desc(&fn_id.symbol())));
-                let cw = self.b.reg();
-                self.b.line(&format!(
-                    "{cw} = ptrtoint ptr @{app} to i64",
-                    app = quote(&format!("{fn_id}.app"))
-                ));
+                let cw = self.closure_code(fn_id);
                 self.b.store_at(&c, 0, &cw);
                 self.b.store_at(&c, 8, &arity_words.to_string());
                 self.b.store_at(&c, 16, &env_words.to_string());
@@ -17522,11 +17538,7 @@ impl CoreEmitter<'_, '_> {
             // `{ code; arity; nfilled; saved... }`: the same prefix the
             // heap closure has (`Core::Lam` above).
             let arity = self.reg.arity_of(&fn_id.symbol())?;
-            let cw = self.b.reg();
-            self.b.line(&format!(
-                "{cw} = ptrtoint ptr @{app} to i64",
-                app = quote(&format!("{fn_id}.app"))
-            ));
+            let cw = self.closure_code(fn_id);
             self.b.store_at(&payload, 0, &cw);
             self.b.store_at(&payload, 8, &arity.to_string());
             self.b.store_at(&payload, 16, &env.to_string());
@@ -18736,7 +18748,7 @@ impl CoreEmitter<'_, '_> {
                         let tw = self.b.reg();
                         self.b.line(&format!("{tw} = load i64, ptr {tp}"));
                         let twin = self.b.reg();
-                        self.b.line(&format!("{twin} = inttoptr i64 {tw} to ptr"));
+                        self.b.line(&format!("{twin} = getelementptr i8, ptr {code}, i64 {tw}"));
                         let words: Vec<String> = (0..regs)
                             .map(|i| format!(", i64 {}", vals.get(i).map_or("poison", String::as_str)))
                             .collect();

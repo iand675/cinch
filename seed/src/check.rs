@@ -1914,6 +1914,13 @@ fn fold_blocked(e: &ECore) -> bool {
     }
 }
 
+/// A join whose own body is lowered, for as long as `lower_ev` lowers its `rest`.
+struct EvJoin {
+    id: crate::core::JoinId,
+    params: Vec<(LocalId, crate::repr::Class)>,
+    body: crate::core::Core,
+}
+
 /// What lowering needs to attach representation classes: the checker's
 /// binder types (keyed by the ids before renumbering), the definition's
 /// type parameters, and its own hoisted and `letrec` units.
@@ -1926,9 +1933,10 @@ pub(crate) struct LowerCx<'a> {
     /// Classes of untyped `let` binders, from their definitions (keyed by
     /// the lowered body's ids), so later uses of them resolve too.
     inferred: std::cell::RefCell<HashMap<LocalId, crate::repr::Class>>,
-    /// Parameter classes of lexically enclosing evidence-lowered joins.
-    /// A yielding jump argument must be bound at its target's actual ABI.
-    join_params: std::cell::RefCell<HashMap<crate::core::JoinId, Vec<crate::repr::Class>>>,
+    /// The lexically enclosing evidence-lowered joins, outermost first. A
+    /// yielding jump argument must be bound at its target's actual ABI, and an
+    /// outlined continuation needs its own copy of each join it jumps to.
+    joins: std::cell::RefCell<Vec<EvJoin>>,
     /// The unit being lowered, for diagnostics.
     unit: Option<GlobalId>,
     /// Whether the lowered code runs. A word whose class is unknown would
@@ -1953,7 +1961,7 @@ impl<'a> LowerCx<'a> {
             own,
             orig: HashMap::new(),
             inferred: Default::default(),
-            join_params: Default::default(),
+            joins: Default::default(),
             unit: None,
             runtime: true,
             bugs: Default::default(),
@@ -4050,6 +4058,34 @@ fn ev_local_class(cx: &LowerCx, l: LocalId) -> Class {
     cx.local(l)
 }
 
+/// A jump can't leave its function, so a continuation that jumps to a join
+/// around it gets a copy of that join. Its body can jump to one further out.
+fn with_target_joins<'c>(cx: &LowerCx, body: &'c crate::core::Core) -> std::borrow::Cow<'c, crate::core::Core> {
+    let mut targets = HashSet::new();
+    jump_targets(body, &mut targets);
+    let mut body = std::borrow::Cow::Borrowed(body);
+    for join in cx.joins.borrow().iter().rev() {
+        if targets.contains(&join.id) {
+            jump_targets(&join.body, &mut targets);
+            body = std::borrow::Cow::Owned(crate::core::Core::Join {
+                id: join.id,
+                params: join.params.clone().into(),
+                body: Box::new(join.body.clone()),
+                rest: Box::new(body.into_owned()),
+            });
+        }
+    }
+    body
+}
+
+#[crate::grows_stack]
+fn jump_targets(e: &crate::core::Core, out: &mut HashSet<crate::core::JoinId>) {
+    if let crate::core::Core::Jump { id, .. } = e {
+        out.insert(*id);
+    }
+    crate::core::each_child(e, &mut |child| jump_targets(child, out));
+}
+
 /// Hoist an outlined continuation `FnDef` for `body` taking `(fvs..., param_l)`.
 fn outline_ev_cont(
     cx: &LowerCx,
@@ -4058,6 +4094,7 @@ fn outline_ev_cont(
     param_c: Class,
     ret_class: Option<Class>,
 ) -> (GlobalId, Vec<LocalId>) {
+    let body = &with_target_joins(cx, body);
     let mut bound = HashSet::new();
     bound.insert(param_l);
     let mut fvs = Vec::new();
@@ -4805,19 +4842,19 @@ fn lower_ev(
         }
         ECore::Join { id, params, body, rest } => {
             let params: Vec<_> = params.iter().map(|(local, ty)| (*local, cx.class(ty))).collect();
-            cx.join_params.borrow_mut().insert(*id, params.iter().map(|(_, class)| *class).collect());
             for (local, class) in &params { cx.inferred.borrow_mut().insert(*local, *class); }
             let body = lower_ev(body, cx, next_id, bubble);
             for (local, _) in &params { cx.inferred.borrow_mut().remove(local); }
+            cx.joins.borrow_mut().push(EvJoin { id: *id, params, body });
             let rest = lower_ev(rest, cx, next_id, bubble);
-            cx.join_params.borrow_mut().remove(id);
-            C::Join { id: *id, params: params.into(), body: Box::new(body), rest: Box::new(rest) }
+            let EvJoin { id, params, body } = cx.joins.borrow_mut().pop().expect("the join pushed above");
+            C::Join { id, params: params.into(), body: Box::new(body), rest: Box::new(rest) }
         }
         ECore::Jump { id, args } => {
             let mut values = Vec::with_capacity(args.len());
             for (index, arg) in args.iter().enumerate() {
-                let class = cx.join_params.borrow().get(id)
-                    .and_then(|params| params.get(index)).copied()
+                let class = cx.joins.borrow().iter().rev().find(|join| join.id == *id)
+                    .and_then(|join| join.params.get(index)).map(|(_, class)| *class)
                     .expect("an elaborated jump has an enclosing target and matching arity");
                 let local = fresh(next_id);
                 let value = lower_ev(arg, cx, next_id, bubble);
@@ -29918,7 +29955,7 @@ mod elaborated_join_tests {
         let Core::If(_, _, no_yield) = *continuation else { panic!("yield guard") };
         assert!(matches!(&*no_yield.body, Core::Jump { id: target, args }
             if *target == id && matches!(args.as_slice(), [Core::Var(local)] if *local == argument)));
-        assert!(cx.join_params.borrow().is_empty());
+        assert!(cx.joins.borrow().is_empty());
         assert!(!cx.inferred.borrow().contains_key(&parameter));
     }
 

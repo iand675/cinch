@@ -1,0 +1,17 @@
+-- expect: run 66
+data Tree
+  | Node Int (List Tree)
+
+size: Tree -> Int
+size (Node _ below) = foldl (_ + _) 1 (map size below)
+
+total: Tree -> Int
+total (Node n below) = foldl (\sum t -> sum + total t) n below
+
+depth: Tree -> Int
+depth (Node _ below) = foldr (\t most -> let d = depth t + 1 in if d > most then d else most) 1 below
+
+main: Int
+main =
+  let tree = Node 1 [Node 2 [], Node 3 []]
+  in total tree * 10 + size tree + depth (Node 0 [Node 1 [Node 2 []]])

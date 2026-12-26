@@ -1342,10 +1342,17 @@ source-handler-operations classes kinds families env locals declaration label in
                 (tail, latent, done) -> (CHandlerOperation sp (operation.operation-slot) openings row closure tail, union-effects row latent, done)
       None -> (CError sp, UError, add-error sp "handler operation has unsupported or ill-scoped declaration constraints" st)
     other -> (CError (expr-span clauses), UError, add-error (expr-span clauses) "handler is missing a declared operation" st)
+-- A handler without a `return` clause passes the final value through.
+with-return: Span -> Expr -> Expr
+with-return sp clauses = case source-handler-clause "return" clauses of
+  Some _ -> clauses
+  None -> EHandlerClause sp "return" [PVar sp "value"] None (EVar sp "value") clauses
+
 infer-source-handler: list/List (String, Kind) -> TypeContext -> ConstructorFamilies -> list/List CheckedBinding -> list/List (String, UType) -> Span -> TypeExpr -> Expr -> UType -> UType -> Store -> (CoreTerm, Store)
-infer-source-handler classes kinds families env locals sp syntax clauses input output st = case convert-effect kinds (value-locals env locals) syntax st of
+infer-source-handler classes kinds families env locals sp syntax written input output st = case convert-effect kinds (value-locals env locals) syntax st of
   (label, converted) -> case source-effect label (kinds.effects) of
-    Some declaration -> let shaped = source-handler-shape sp ("return" : (source-operation-names (declaration.effect-operations))) [] clauses converted in
+    Some declaration -> let clauses = with-return sp written
+                            shaped = source-handler-shape sp ("return" : (source-operation-names (declaration.effect-operations))) [] clauses converted in
       case source-handler-clause "return" clauses of
         Some (EHandlerClause at name pats continuation body rest) ->
           let simple = if handler-patterns-simple pats then shaped else add-error at "handler return needs a variable or wildcard pattern" shaped in

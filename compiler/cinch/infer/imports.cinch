@@ -834,7 +834,7 @@ source-operation-names: list/List CoreOperation -> list/List String
 source-operation-names operations = map (\o -> case o of CoreOperation s operation-name operation-slot operation-scheme operation-multishot -> operation-name) operations
 source-handler-shape: Span -> list/List String -> list/List String -> Expr -> Store -> Store
 source-handler-shape sp wanted seen clauses st = case clauses of
-  EHandlerEnd at -> if length-nat seen == length-nat wanted then st else add-error sp "handler is missing a declared operation or return clause" st
+  EHandlerEnd at -> if length-nat seen == length-nat wanted then st else add-error sp "handler is missing a declared operation" st
   EHandlerClause at name pats continuation body rest ->
     let checked = if elem name seen then add-error at ("duplicate handler clause for operation " <> diagnostic-member-name name) st else if elem name wanted then st else add-error at ("handler operation belongs to a different effect: " <> diagnostic-member-name name) st in
     source-handler-shape sp wanted (name : seen) rest (if name == "return" then

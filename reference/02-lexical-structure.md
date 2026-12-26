@@ -97,7 +97,7 @@ The reserved keywords cannot name ordinary values, and contextual keywords remai
 | Category | Keywords |
 | --- | --- |
 | Modules & declarations | `as`, `codata`, `data`, `effect`, `export`, `import`, `infix`, `infixl`, `infixr`, `instance`, `module`, `opaque`, `signature`, `type` |
-| Bindings & control flow | `case`, `do`, `else`, `handle`, `if`, `in`, `let`, `letrec`, `of`, `resume`, `return`, `then`, `where`, `with` |
+| Bindings & control flow | `case`, `catch`, `do`, `else`, `handle`, `if`, `in`, `let`, `letrec`, `of`, `resume`, `return`, `then`, `try`, `where`, `with` |
 | Types, proofs & ownership | `corec`, `erased`, `forall`, `law`, `own`, `proof`, `Sigma`, `spec`, `to` |
 | Metaprogramming & foreign code | `ccall`, `component`, `fact`, `foreign`, `meta`, `prim`, `target` |
 | Contextual (headers & `scope/Table`) | `attr`, `extend`, `insert`, `join-cell`, `lattice`, `lint`, `local`, `named`, `open`, `package`, `rule`, `scoped`, `table`, `test`, `world` |

@@ -1,0 +1,15 @@
+-- expect: run 0
+data Size = { a: Int, b: Int }
+
+-- The copy of the last lambda that takes the fields of `s` numbers its
+-- locals again, including the one that holds the delayed `y`.
+make: Int -> Int -> (Int -> Int)
+make a b =
+  let s = Size { a, b }
+  in if a == 0 then \x -> x else \x ->
+    let sum = s.a + s.b
+    in let ~y = x + sum
+    in y + y
+
+main: Int
+main = if make 3 4 10 == 34 then 0 else 1

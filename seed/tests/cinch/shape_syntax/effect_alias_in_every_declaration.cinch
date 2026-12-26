@@ -1,0 +1,34 @@
+-- expect: run 42
+effects Quick = [IO]
+
+data Job = { run: Int -> Quick Int }
+
+data Work
+  | Work (Int -> Quick Int)
+
+signature Runs a
+  start: a -> Quick Int
+
+instance Runs Job
+  start job = job.run 1
+
+instance Runs Work
+  start (Work f) = f 2
+
+foreign import ccall "llabs" magnitude: I64 -> Quick I64
+
+prim same: I64 -> Quick I64
+  llvm {
+    ret i64 %0
+  }
+
+main: [IO] Int
+main = do
+  let
+    add: Int -> Quick Int
+    add n = n + 10
+  a <- start (Job { run = add })
+  b <- start (Work add)
+  c <- magnitude (-19)
+  d <- same c
+  if d == 19 then a + b + 19 else 0

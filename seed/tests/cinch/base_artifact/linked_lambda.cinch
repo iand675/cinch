@@ -1,0 +1,9 @@
+has: String -> Bool
+has name = any (\other -> other == name) ["a"]
+
+-- To evaluate the list literal, the compiler adds the body of `any` to the
+-- program. The linked copy of `elem` defines the lambda in that body.
+main: Int
+main = case [has "a"] of
+  True : _ -> if has "a" && elem "a" ["a"] then 0 else 1
+  _ -> 2

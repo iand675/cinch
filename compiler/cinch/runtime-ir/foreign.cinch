@@ -44,7 +44,8 @@ import cinch/runtime-ir/llvm (
 )
 import cinch/runtime-ir/ownership (
   apply-word-batch, call-spine, count-line, deferred-let, erased-constructor-call, field-words,
-  inline-body-shape, request-layout, runtime-builtin-call-mask, term-fields, term-types, wide-refusal
+  inline-body-shape, request-layout, runtime-builtin-call-mask, term-fields, term-types,
+  trivial-term, wide-refusal
 )
 import cinch/runtime-ir/plan (
   CallableBindings, ProgramInfo, RuntimeContext, Writer, arguments, arity, base, call, cat,
@@ -72,7 +73,7 @@ import cinch/type/syntax (
 )
 import data/array as data-array
 import data/hash-map (HashMap)
-import data/list (any, concat-map, elem, foldl, map, reverse)
+import data/list (any, concat-map, elem, foldl, foldr, map, reverse)
 import text/lex/token (Span)
 import text/scan (string-starts-with)
 import text/show (int-to-string, nat-to-string)
@@ -83,7 +84,8 @@ export move-cpr-inputs, move-cpr-inputs-masked, move-call-inputs, move-result-in
   borrow-mask-any, class-vectors, comparison, cpr-emit-extract, cpr-release-fields, csr-agg-type,
   csr-emit-extract-words, csr-emit-return, csr-match-arm, csr-plan, csr-plan-eq,
   drop-borrowed-params, drop-typed-fields-rev, dup-capture-pairs, emit-prim-runtime-dispatcher,
-  erased-region-arguments, ev-fresh-id, ev-lift-app, ev-lift-arg-spine, ev-lookup-op-slot,
+  erased-region-arguments, ev-fresh-id, ev-guard-equations, ev-guard-yields, ev-lift-app,
+  ev-lift-arg-spine, ev-lift-guard, ev-lookup-op-slot,
   ev-op-arity, ev-op-sig, ev-operation-closure, ev-row-first-label, evidence-uses, evidences-use,
   external-field-map, find-param-index, flat-var-params, float-app-let-chain, float-nonneg-word,
   float-nonzero-word, float-positive-word, float-pred-word, fold-alternatives, fold-field-locals,
@@ -471,16 +473,24 @@ ev-lookup-op-slot name effects = case effects of
 ev-fresh-id: list/List Local -> CoreTerm -> Nat
 ev-fresh-id locals term = 1 + handler-largest (handler-local-id locals) (handler-term-id term)
 
-ev-lift-app-sub: Nat -> CoreTerm -> Option (CoreTerm, CoreTerm)
-ev-lift-app-sub fresh-id term = case term of
+-- Operands run from left to right. A later one that yields moves out of the
+-- term, so an earlier one has to move out first, unless it is already a value.
+ev-operand-moves: Bool -> CoreTerm -> Bool
+ev-operand-moves later-yields term = term-can-yield term || (later-yields && (case term of
+  CLambda _ _ _ _ -> False
+  CUse _ _ _ _ _ -> False
+  other -> not (trivial-term term)))
+
+ev-lift-app-sub: Nat -> Bool -> CoreTerm -> Option (CoreTerm, CoreTerm)
+ev-lift-app-sub fresh-id later-yields term = case term of
   CApply sp ty f x ->
-    (case ev-lift-app-sub fresh-id f of
+    (case ev-lift-app-sub fresh-id (later-yields || term-can-yield x) f of
       Some (lifted, f2) -> Some (lifted, CApply sp ty f2 x)
-      None -> (if term-can-yield x then Some (x, CApply sp ty f (CLocal sp (core-type x) fresh-id "#eva" [])) else None))
+      None -> (if ev-operand-moves later-yields x then Some (x, CApply sp ty f (CLocal sp (core-type x) fresh-id "#eva" [])) else None))
   CApplyEff sp ty row f x ->
-    (case ev-lift-app-sub fresh-id f of
+    (case ev-lift-app-sub fresh-id (later-yields || term-can-yield x) f of
       Some (lifted, f2) -> Some (lifted, CApplyEff sp ty row f2 x)
-      None -> (if term-can-yield x then Some (x, CApplyEff sp ty row f (CLocal sp (core-type x) fresh-id "#eva" []))
+      None -> (if ev-operand-moves later-yields x then Some (x, CApplyEff sp ty row f (CLocal sp (core-type x) fresh-id "#eva" []))
         else if row-can-yield row && not (is-operation-head term) then Some (term, CLocal sp ty fresh-id "#evf" [])
         else None))
   other -> if term-can-yield term then Some (term, CLocal (Span 0 0 1 1) (core-type term) fresh-id "#evf" []) else None
@@ -490,11 +500,11 @@ ev-lift-app locals sp term =
   let fid = ev-fresh-id locals term in
   case term of
     CApply _ ty f x ->
-      (case ev-lift-app-sub fid f of
+      (case ev-lift-app-sub fid (term-can-yield x) f of
         Some (lifted, f2) -> Some (CLet sp ty fid "#eva" (mono (core-type lifted)) lifted (CApply sp ty f2 x))
         None -> (if term-can-yield x then Some (CLet sp ty fid "#eva" (mono (core-type x)) x (CApply sp ty f (CLocal sp (core-type x) fid "#eva" []))) else None))
     CApplyEff _ ty row f x ->
-      (case ev-lift-app-sub fid f of
+      (case ev-lift-app-sub fid (term-can-yield x) f of
         Some (lifted, f2) -> Some (CLet sp ty fid "#eva" (mono (core-type lifted)) lifted (CApplyEff sp ty row f2 x))
         None -> (if term-can-yield x then Some (CLet sp ty fid "#eva" (mono (core-type x)) x (CApplyEff sp ty row f (CLocal sp (core-type x) fid "#eva" []))) else None))
     other -> None
@@ -502,12 +512,80 @@ ev-lift-app locals sp term =
 ev-lift-arg-spine: Nat -> CoreTerm -> Option (CoreTerm, CoreTerm)
 ev-lift-arg-spine fid args = case args of
   CArgument sp first rest ->
-    if term-can-yield first then
+    if ev-operand-moves (term-can-yield rest) first then
       Some (first, CArgument sp (CLocal sp (core-type first) fid "#eva" []) rest)
     else case ev-lift-arg-spine fid rest of
       Some (lifted, rest2) -> Some (lifted, CArgument sp first rest2)
       None -> None
   other -> None
+
+ev-guard-yields: CoreTerm -> Bool
+ev-guard-yields alternatives = case alternatives of
+  CAlternative _ _ (CGuard _ _ condition _) rest -> term-can-yield condition || ev-guard-yields rest
+  CAlternative _ _ _ rest -> ev-guard-yields rest
+  other -> False
+-- A guard that yields can't go on to the next row when it resumes. So it runs
+-- before the `case`, which then tests its answer. The guards of earlier rows
+-- have to run before it, so they come first, one at a time.
+ev-lift-guard: Nat -> Span -> UType -> CoreTerm -> CoreTerm -> CoreTerm
+ev-lift-guard fid sp ty value alternatives =
+  let scrutinee = CLocal sp (core-type value) fid "#evs" []
+      (test, rows) = ev-guard-rows (fid + 1) alternatives
+      answered = CLet sp ty (fid + 1) "#evg" (mono ev-bool) (CCase sp ev-bool scrutinee test) (CCase sp ty scrutinee rows)
+  in CLet sp ty fid "#evs" (mono (core-type value)) value answered
+ev-bool: UType
+ev-bool = UCon "Bool" KType
+ev-false: Span -> CoreTerm
+ev-false sp = CUse sp ev-bool (GlobalSymbol "False") "constructor" []
+-- The rows up to the first guard that isn't a value yet, which find its answer,
+-- and all the rows with the answer in its place.
+ev-guard-rows: Nat -> CoreTerm -> (CoreTerm, CoreTerm)
+ev-guard-rows id alternatives = case alternatives of
+  CAlternative at pattern (CGuard sp ty condition body) rest | not (trivial-term condition) ->
+    let other-rows = CAlternative at (CPWild at (pattern-type pattern)) (ev-false at) (CAlternativesEnd at)
+        answer = CLocal sp ev-bool id "#evg" []
+    in (CAlternative at pattern condition other-rows, CAlternative at pattern (CGuard sp ty answer body) rest)
+  CAlternative at pattern body rest ->
+    let (test, rows) = ev-guard-rows id rest
+        skipped = (case body of
+          CGuard sp _ condition _ -> CGuard sp ev-bool condition (ev-false at)
+          other -> ev-false at)
+    in (CAlternative at pattern skipped test, CAlternative at pattern body rows)
+  other -> (other, other)
+
+-- Equations are rows too. If one has a guard that yields, they become a single
+-- equation with a `case` on its parameters.
+ev-guard-equations: CoreDefinition -> CoreDefinition
+ev-guard-equations d = case d.clauses of
+  (CoreClause sp patterns body) : _ ->
+    let rows = ev-equation-rows d.clauses in
+    if ev-guard-yields rows then
+      let parameters = ev-equation-parameters (1 + handler-term-id rows) patterns
+          value = (case runtime-parameters parameters of
+            [CPVar at ty id name] -> CLocal at ty id name []
+            several -> CTuple sp (ev-equation-type several) (foldr ev-equation-argument (CArgumentsEnd sp) several))
+      in { ..d, clauses = [CoreClause sp parameters (CCase sp (core-type body) value rows)] }
+    else d
+  [] -> d
+ev-equation-rows: list/List CoreClause -> CoreTerm
+ev-equation-rows clauses = case clauses of
+  [] -> CAlternativesEnd (Span 0 0 1 1)
+  (CoreClause sp patterns body) : rest ->
+    let pattern = (case runtime-parameters patterns of
+          [one] -> one
+          several -> CPTuple sp (ev-equation-type several) (foldr (CPField sp) (CPDone sp) several))
+    in CAlternative sp pattern body (ev-equation-rows rest)
+ev-equation-parameters: Nat -> list/List CorePattern -> list/List CorePattern
+ev-equation-parameters id patterns = case patterns of
+  [] -> []
+  first : rest | erased-pattern first -> first : ev-equation-parameters id rest
+  first : rest -> CPVar (Span 0 0 1 1) (pattern-type first) id "#evq" : ev-equation-parameters (id + 1) rest
+ev-equation-type: list/List CorePattern -> UType
+ev-equation-type patterns = UTuple (foldr (\pattern rest -> UArg (pattern-type pattern) rest) UEnd patterns)
+ev-equation-argument: CorePattern -> CoreTerm -> CoreTerm
+ev-equation-argument pattern rest = case pattern of
+  CPVar sp ty id name -> CArgument sp (CLocal sp ty id name []) rest
+  _ -> rest
 
 #[diverges]
 ev-build-op-spine: Span -> CoreTerm -> list/List CoreTerm -> CoreTerm

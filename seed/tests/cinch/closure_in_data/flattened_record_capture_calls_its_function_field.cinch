@@ -1,0 +1,11 @@
+-- expect: run 0
+data Step = { f: Int -> Int, k: Int }
+
+-- The lambda only reads fields of `s`, so it gets a copy that takes the fields.
+chain: Int -> (Int -> Int) -> (Int -> Int)
+chain k f =
+  let s = Step { f, k }
+  in if k <= 0 then f else chain (k - 1) (\x -> s.f (x + s.k))
+
+main: Int
+main = if chain 2 (\x -> x) 0 == 3 then 0 else 1

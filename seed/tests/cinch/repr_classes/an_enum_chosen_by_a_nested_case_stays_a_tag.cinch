@@ -1,0 +1,21 @@
+-- expect: run 0
+
+-- `answer` is inlined into `code`, and the outer `case` moves into its branches.
+
+data Answer
+  | Yes
+  | No
+
+answer: Option Int -> Answer
+answer found = case found of
+  Some n -> if n == 1 then Yes else No
+  None -> No
+
+#[inline(never)]
+code: Option Int -> Int
+code found = case answer found of
+  Yes -> 0
+  No -> 3
+
+main: Int
+main = code (Some 1)

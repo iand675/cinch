@@ -189,6 +189,7 @@ prim linux-sigpipe-ctrl: I32 -> I32 -> I64
   } when os linux when arch x86_64
   llvm { ret i64 0 }
 
+#[inline(never)]
 hold-bytes: forall a. Bytes -> a -> a
 hold-bytes b x = case bytes/len b of _ -> x
 

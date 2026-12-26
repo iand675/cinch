@@ -5026,9 +5026,12 @@ fn collect_global_and_lam_refs(e: &Core, out: &mut HashSet<String>) {
                 collect_global_and_lam_refs(&a.body, out);
             }
         }
+        Core::ClosureIs { closure, fn_id, .. } => {
+            out.insert(fn_id.to_string());
+            collect_global_and_lam_refs(closure, out);
+        }
         Core::DictProj(d, ..)
         | Core::Proj(d, _)
-        | Core::ClosureIs { closure: d, .. }
         | Core::ClosureEnv { closure: d, .. }
         | Core::Demand(d, _)
         | Core::BoxGet(d, _)
@@ -5099,9 +5102,14 @@ fn rewrite_global_and_lam_refs(e: &mut Core, renames: &HashMap<String, String>) 
                 rewrite_global_and_lam_refs(&mut a.body, renames);
             }
         }
+        Core::ClosureIs { closure, fn_id, .. } => {
+            if let Some(to) = renames.get(fn_id.as_str()) {
+                *fn_id = crate::core::GlobalId::from_interned((to.clone()).into());
+            }
+            rewrite_global_and_lam_refs(closure, renames);
+        }
         Core::DictProj(d, ..)
         | Core::Proj(d, _)
-        | Core::ClosureIs { closure: d, .. }
         | Core::ClosureEnv { closure: d, .. }
         | Core::Demand(d, _)
         | Core::BoxGet(d, _)
@@ -8253,6 +8261,20 @@ fn rewrite_flattened_body(
             Box::new(rewrite_flattened_body(d, flat_slots, lmap, next_local)),
             *c,
         ),
+        Core::LazyInit(v, d) => Core::LazyInit(
+            lmap.get(v).copied().unwrap_or(*v),
+            Box::new(rewrite_flattened_body(d, flat_slots, lmap, next_local)),
+        ),
+        Core::BoxInit(v, d, c) => Core::BoxInit(
+            lmap.get(v).copied().unwrap_or(*v),
+            Box::new(rewrite_flattened_body(d, flat_slots, lmap, next_local)),
+            *c,
+        ),
+        Core::RefSet(v, d, c) => Core::RefSet(
+            lmap.get(v).copied().unwrap_or(*v),
+            Box::new(rewrite_flattened_body(d, flat_slots, lmap, next_local)),
+            *c,
+        ),
         other => other.clone(),
     }
 }
@@ -8287,6 +8309,15 @@ fn build_flattened_worker_fn(
     let body = rewrite_flattened_body(&orig.body, &flat_slots, &param_remap, &mut next_local);
     let mut repr = orig.repr.clone();
     repr.params = new_classes;
+    // From the last parameter to the first, so the numbers of the others hold.
+    let mut meta = orig.meta.clone();
+    let mut arity = orig.params.len();
+    for (j, slot) in slot_replacements.iter().enumerate().rev() {
+        if let SlotRepl::FlattenedCtor { classes, .. } = slot {
+            meta = crate::simplify::replace_parameter_meta(&meta, arity, j, classes.len());
+            arity = arity + classes.len() - 1;
+        }
+    }
     FnDef {
         id: GlobalId::from_interned((flat_name).into()),
         params: new_params,
@@ -8294,7 +8325,7 @@ fn build_flattened_worker_fn(
         prim: None,
         ctor: None,
         hints: orig.hints.clone(),
-        meta: orig.meta.clone(),
+        meta,
         repr,
     }
 }
@@ -8752,7 +8783,23 @@ fn rewrite_webs_expr(
                             *rewritten += 1;
                             return;
                         }
-                        _ => {}
+                        // The web's one closure becomes its captured word, which
+                        // has no header to test.
+                        WebLowering::ObjPassthrough | WebLowering::RawPassthrough { .. } => {
+                            let mut body = raw_branches[0].1.clone();
+                            rewrite_webs_expr(
+                                &mut body,
+                                unit,
+                                ctx,
+                                known_web_envs,
+                                known_ctors,
+                                next_local,
+                                rewritten,
+                            );
+                            *e = body;
+                            *rewritten += 1;
+                            return;
+                        }
                     }
                 }
             }
@@ -9262,7 +9309,7 @@ fn specialize_webs(program: &mut Program, next_local: &mut usize, stats: &mut Ls
     let mut webs: Vec<WebLowering> = Vec::new();
     let mut key_to_web: HashMap<TargetKey, usize> = HashMap::new();
     let mut new_ctor_fns: Vec<FnDef> = Vec::new();
-    let mut new_flat_fns: Vec<FnDef> = Vec::new();
+    let mut flat_copies: Vec<(String, String, Vec<SlotRepl>)> = Vec::new();
     let mut next_web_idx = 0usize;
     let mut flat_idx = 0usize;
 
@@ -9512,7 +9559,7 @@ fn specialize_webs(program: &mut Program, next_local: &mut usize, stats: &mut Ls
                             break cand;
                         }
                     };
-                    new_flat_fns.push(build_flattened_worker_fn(orig, fname.clone(), &slot_replacements));
+                    flat_copies.push((k.0.clone(), fname.clone(), slot_replacements.clone()));
                     fname
                 })
             } else {
@@ -9626,6 +9673,15 @@ fn specialize_webs(program: &mut Program, next_local: &mut usize, stats: &mut Ls
                 apply_mono_unbox_to_expr(&mut f.body, lets, joins, pat_vars);
             }
         }
+        // A copy uses closures of other webs too, so it has to start from the
+        // body that the loops above moved to the new layouts.
+        let new_flat_fns: Vec<FnDef> = flat_copies
+            .into_iter()
+            .filter_map(|(id, name, slots)| {
+                let orig = program.fns.iter().find(|f| f.id.symbol() == id)?;
+                Some(build_flattened_worker_fn(orig, name, &slots))
+            })
+            .collect();
         let cloned_ctors = std::mem::take(&mut mono_carriers.cloned_ctor_fns);
         program.fns.extend(cloned_ctors);
         program.fns.extend(new_ctor_fns);

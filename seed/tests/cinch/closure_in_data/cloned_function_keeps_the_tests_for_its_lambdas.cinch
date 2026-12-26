@@ -1,0 +1,18 @@
+-- expect: run 0
+data Step = { f: Int -> Int }
+
+-- Every call passes another function, so each gets a copy of `make` with
+-- lambdas of its own. The caller finds out which of them it got.
+make: Int -> (Int -> Int) -> (Int -> Int) -> (Int -> Int)
+make n f g =
+  let s = Step { f = g }
+  in if n == 2 then \x -> x else if n == 1 then \x -> s.f (f x) else if n == 0 then \x -> 0 else \x -> n
+
+main: Int
+main =
+  make 6 (\x -> 3) (\x -> x) 0
+    + make 0 (\y -> y) (\y -> y) 0
+    + make 1 (\y -> 1) (\y -> y) 0
+    + make 2 (\y -> y + 2) (\y -> y) 0
+    + make 3 (\y -> y + 3) (\y -> y) 0
+    - 10

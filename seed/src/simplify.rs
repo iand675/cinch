@@ -141,7 +141,7 @@
 use crate::core::{
     child_slots, child_slots_imm, alpha_eq, ArithMode, ArithOp, BitOp, BitScanOp, BytesOp, CAlt,
     CmpOp, ConvMode, CPat, Class, Core, FnDef, GlobalId, IntOp, JoinId, LocalId, NatOp, PrimOp,
-    Program, ShiftOp, SimplifyReport, SymOp, symbol_has_module_prefix,
+    Program, ShiftOp, SimplifyReport, SymOp, WordOp, symbol_has_module_prefix,
 };
 use crate::types::Scalar;
 use std::collections::{HashMap, HashSet};
@@ -4874,6 +4874,18 @@ fn simplify_prim(e: &mut Core, scope: &Scope, tables: &Tables) -> bool {
             ))
         }
 
+        // --- Tag tests of a niche type (`PrimOp::WordCmp`, `WordOp::TestMask`) ---
+        // Once a constructor without fields is inlined, these test a constant. The
+        // arm they rule out has to go, because it can match on that constant as if
+        // it were a block, and `crate::rc` can't count the fields of one.
+        (PrimOp::WordCmp { op: cop, unsigned }, [Core::Int(a), Core::Int(b)]) => {
+            let ty = if unsigned { Scalar::U64 } else { Scalar::I64 };
+            IntDomain::from_const(*a).eval_cmp(IntDomain::from_const(*b), ty, cop).map(Core::Bool)
+        }
+        (PrimOp::WordOp { op: WordOp::TestMask }, [Core::Int(a), Core::Int(mask)]) => {
+            Some(Core::Int(a & mask))
+        }
+
         // --- Machine integer comparisons: constant folding, reflexive ops, and offset cancellation ---
         (PrimOp::Cmp { ty, op: cop }, [Core::Int(a), Core::Int(b)])
             if fixed_scalar_bits(ty).is_some() =>
@@ -5651,16 +5663,18 @@ fn case_of_case(
     // value is bound, then scrutinized), which is the shape that actually
     // appears in our Core.
     let mut prefix: Vec<(LocalId, Class, Core)> = Vec::new();
+    let mut outer_class: Option<Class> = None;
     let (inner_scrut, inner_alts, outer_alts) = match &*e {
         Core::Case { scrut, alts } => match &**scrut {
             Core::Case { scrut: s, alts: inner } => ((**s).clone(), inner.clone(), alts.clone()),
             _ => return false,
         },
-        Core::Let(x, _, value, body) => {
+        Core::Let(x, class, value, body) => {
             let Core::Case { scrut: v, alts: outer } = &**body else { return false };
             if !matches!(&**v, Core::Var(y) if y == x) {
                 return false;
             }
+            outer_class = Some(*class);
             // The local is only the scrutinee: a second use would mean the
             // decision's value is shared, and pushing would duplicate it.
             if uses_of(body, *x) != 1 {
@@ -5789,11 +5803,18 @@ fn case_of_case(
                 }
             }
         }
-        pushed.push(CAlt {
-            pat: ia.pat.clone(),
-            weight: ia.weight,
-            body: Box::new(Core::Case { scrut: ia.body.clone(), alts: copies }),
-        });
+        // A computed scrutinee keeps the class its `let` recorded. Without it,
+        // `crate::rc` takes a constructor pattern to mean a heap object, which
+        // is wrong for the tag of an enum.
+        let body = match outer_class {
+            Some(class) => {
+                let x = fresh.local();
+                let decide = Core::Case { scrut: Box::new(Core::Var(x)), alts: copies };
+                Core::Let(x, class, ia.body.clone(), Box::new(decide))
+            }
+            None => Core::Case { scrut: ia.body.clone(), alts: copies },
+        };
+        pushed.push(CAlt { pat: ia.pat.clone(), weight: ia.weight, body: Box::new(body) });
     }
     let mut out = Core::Case { scrut: Box::new(Core::Var(s)), alts: pushed };
     // The joins wrap the decision, so their bodies are in the scope the
@@ -6768,9 +6789,9 @@ fn interesting_param(e: &Core, p: LocalId, unit: &str, position: usize, kind: Sh
 }
 
 /// Replace parameter pi by k fresh slots, preserving facts only about
-/// surviving parameters. Shared by product unpacking and callback erasure.
-fn replace_parameter_meta(f: &FnDef, pi: usize, k: usize) -> crate::core::FnMeta {
-    let arity = f.params.len();
+/// surviving parameters. Shared by product unpacking, callback erasure and
+/// the flattening of captured records.
+pub(crate) fn replace_parameter_meta(meta: &crate::core::FnMeta, arity: usize, pi: usize, k: usize) -> crate::core::FnMeta {
     let map_idx = |old: usize| -> Option<usize> {
         if old < pi {
             Some(old)
@@ -6781,16 +6802,16 @@ fn replace_parameter_meta(f: &FnDef, pi: usize, k: usize) -> crate::core::FnMeta
         }
     };
     crate::core::FnMeta {
-        linear: f.meta.linear.iter().filter_map(|(i, m)| map_idx(*i).map(|j| (j, *m))).collect(),
-        unique_params: f.meta.unique_params.iter().filter_map(|i| map_idx(*i)).collect(),
-        immortal_params: f.meta.immortal_params.iter().filter_map(|i| map_idx(*i)).collect(),
-        pure_arrows: f.meta.pure_arrows.iter().filter_map(|i| map_idx(*i)).collect(),
-        dicts: f.meta.dicts.iter().filter_map(|(i, c)| map_idx(*i).map(|j| (j, c.clone()))).collect(),
-        pure: f.meta.pure,
+        linear: meta.linear.iter().filter_map(|(i, m)| map_idx(*i).map(|j| (j, *m))).collect(),
+        unique_params: meta.unique_params.iter().filter_map(|i| map_idx(*i)).collect(),
+        immortal_params: meta.immortal_params.iter().filter_map(|i| map_idx(*i)).collect(),
+        pure_arrows: meta.pure_arrows.iter().filter_map(|i| map_idx(*i)).collect(),
+        dicts: meta.dicts.iter().filter_map(|(i, c)| map_idx(*i).map(|j| (j, c.clone()))).collect(),
+        pure: meta.pure,
         prim_body: false,
-        ev_noinline: f.meta.ev_noinline,
-        ev_continuation: f.meta.ev_continuation,
-        no_evidence_yield: f.meta.no_evidence_yield,
+        ev_noinline: meta.ev_noinline,
+        ev_continuation: meta.ev_continuation,
+        no_evidence_yield: meta.no_evidence_yield,
         contract: crate::core::FnContract {
             params: {
                 let mut ps = Vec::with_capacity(arity - 1 + k);
@@ -6800,15 +6821,14 @@ fn replace_parameter_meta(f: &FnDef, pi: usize, k: usize) -> crate::core::FnMeta
                             ps.push(crate::core::ParamContract::default());
                         }
                     } else {
-                        ps.push(f.meta.contract.params.get(j).cloned().unwrap_or_default());
+                        ps.push(meta.contract.params.get(j).cloned().unwrap_or_default());
                     }
                 }
                 ps
             },
-            ..f.meta.contract.clone()
+            ..meta.contract.clone()
         },
-        param_refinements: f
-            .meta
+        param_refinements: meta
             .param_refinements
             .iter()
             .filter_map(|(i, p)| map_idx(*i).map(|j| (j, p.clone())))
@@ -7340,7 +7360,7 @@ fn specialise_arguments(program: &mut Program, tables: &mut Tables, fresh: &mut 
                     if i < copy.repr.value_params.len() {
                         copy.repr.value_params.remove(i);
                     }
-                    copy.meta = replace_parameter_meta(def, i, 0);
+                    copy.meta = replace_parameter_meta(&def.meta, n, i, 0);
                     // The old slot is dead after substitution. Shift low to
                     // high so a replacement is never substituted again.
                     for j in i + 1..n {
@@ -11036,7 +11056,7 @@ fn unbox_product_params(program: &mut Program, tables: &mut Tables, fresh: &mut 
             }
         }
 
-        let mut ww_meta = replace_parameter_meta(f, pi, k);
+        let mut ww_meta = replace_parameter_meta(&f.meta, f.params.len(), pi, k);
         // Avoid stale narrow widths on the newly unpacked parameters.
         for pc in &mut ww_meta.contract.params {
             pc.narrow = None;
