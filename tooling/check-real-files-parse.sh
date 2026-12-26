@@ -17,7 +17,7 @@
 #   tooling/check-real-files-parse.sh --surface  # surface only
 #   tooling/check-real-files-parse.sh --core     # Core only
 #
-# Requirements: the tree-sitter CLI on PATH (0.26 tested; `npx
+# Requirements: the tree-sitter CLI on PATH (0.27 tested; `npx
 # tree-sitter-cli` also works via TREE_SITTER below), a C compiler, and a
 # generated parser per grammar (run tooling/check-grammar-drift.sh [--core]
 # first, or let this script generate one).

@@ -87,6 +87,8 @@ enum TokenType {
   KW_DO,
   KW_HANDLE,
   KW_WITH,
+  KW_TRY,
+  KW_CATCH,
   KW_PRIM,
   KW_LAW,
   KW_JUSTIFY,
@@ -115,8 +117,12 @@ enum TokenType {
   KW_OPEN,
   KW_EXTEND,
   KW_NAMED,
+  KW_RESOLVE,
+  KW_EXTENDING,
   KW_SCOPED,
   KW_USE,
+  KW_USING,
+  KW_SYNTAX,
   KW_SNAPSHOT,
   KW_QUOTE_DECLS,
   KW_QUOTE_TYPE,
@@ -156,6 +162,8 @@ enum TokenType {
   MULT_ZERO,
   MULT_ONE,
   MULT_AFF,
+  CLOSURE_ONE,
+  CLOSURE_AFF,
   MULT_MANY,
   BANG,
   AT,
@@ -234,6 +242,7 @@ enum TokenKind {
 #define MAX_QUEUE 32
 #define MAX_WORD 96
 #define MAX_REPLAY 64
+#define MAX_OPEN 32
 
 enum FrameKind {
   FRAME_PAREN,
@@ -243,9 +252,16 @@ enum FrameKind {
   FRAME_BLOCK_LET,
 };
 
+/* What the close of a delimiter leads to. */
+enum DelimFlag {
+  DELIM_PLAIN,
+  DELIM_BEFORE_IN, /* `with (...) in`, `let {...} in`: the `in` is its own */
+  DELIM_PROVIDER,  /* `do (Provider)`: the statement block follows */
+};
+
 typedef struct {
   uint8_t kind;
-  uint16_t col; /* blocks: the block column; delims: the with-clause flag */
+  uint16_t col; /* blocks: the block column; delims: an enum DelimFlag */
 } Frame;
 
 typedef struct {
@@ -258,17 +274,6 @@ typedef struct {
   uint32_t col;
   bool leading;
 } Marks;
-
-/* The header a declaration keyword opened, deciding what starts its body. */
-enum HeaderKind {
-  HEADER_NONE,
-  /* `data`/`codata`/`type`/`open data`/`extend`: the body starts at `=` or
-     `|`, so a `{` in the header is an implicit binder. */
-  HEADER_TYPE,
-  /* `module name`/`signature`/`instance`/`effect`/`machine`/`prim`/
-     `handler`: the body is an indented block or an explicit `{ ... }`. */
-  HEADER_BLOCK,
-};
 
 typedef struct {
   Frame frames[MAX_FRAMES];
@@ -284,10 +289,7 @@ typedef struct {
   bool header_pending;
   uint16_t header_depth;
   bool header_is_prim;
-  bool header_is_type;
-  bool header_is_module;
-  bool module_header_is_root;
-  uint16_t named_col;
+  uint16_t prefix_col; /* of the last `named`, `resolve` or `unsafe` */
   uint16_t header_col;
 
   bool supply_in_pending;
@@ -296,8 +298,17 @@ typedef struct {
   bool root_open;
   bool in_inner_attr;
 
-  bool prev_was_type;
-  bool prev_was_export;
+  /* The symbol of the previous token, and whether the current one starts a
+     declaration: it follows `{`, `;` (virtual ones too) or an attribute. */
+  int16_t prev_symbol;
+  bool at_boundary;
+
+  /* The frame depths of the `handle`s that still need their `with`. */
+  uint8_t handles[MAX_OPEN];
+  uint8_t n_handles;
+  /* The same for the `try`s that still need their `catch`. */
+  uint8_t tries[MAX_OPEN];
+  uint8_t n_tries;
 
   bool prim_active;
   uint16_t prim_col;
@@ -418,6 +429,7 @@ static const struct WordSym RESERVED_WORDS[] = {
     {"else", KW_ELSE},           {"case", KW_CASE},
     {"of", KW_OF},               {"do", KW_DO},
     {"handle", KW_HANDLE},       {"with", KW_WITH},
+    {"try", KW_TRY},             {"catch", KW_CATCH},
     {"prim", KW_PRIM},           {"law", KW_LAW},
     {"justify", KW_JUSTIFY},     {"spec", KW_SPEC},
     {"foreign", KW_FOREIGN},     {"export", KW_EXPORT},
@@ -439,6 +451,9 @@ static const struct WordSym CONTEXTUAL_WORDS[] = {
     {"open", KW_OPEN},           {"extend", KW_EXTEND},
     {"named", KW_NAMED},         {"scoped", KW_SCOPED},
     {"use", KW_USE},             {"snapshot", KW_SNAPSHOT},
+    {"using", KW_USING},         {"resolve", KW_RESOLVE},
+    {"syntax", KW_SYNTAX},
+    {"extending", KW_EXTENDING},
     {"quote-decls", KW_QUOTE_DECLS},
     {"quote-type", KW_QUOTE_TYPE},
     {"quote-instance", KW_QUOTE_INSTANCE},
@@ -531,10 +546,56 @@ typedef struct {
   char word[MAX_WORD];
 } TokenClass;
 
+/* The mathematical spellings that the lexer reads as ASCII tokens
+   (`normalize_unicode_math` in seed/src/lexer.rs). A row's index plus
+   MATH_BASE is the character's byte in the scanner. */
+static const struct MathSym {
+  int32_t codepoint;
+  const char *word; /* NULL for a symbol */
+  int symbol;       /* -1 for a word */
+} MATH_SYMBOLS[] = {
+    {0x2200, "forall", -1},     /* for all */
+    {0x2203, "exists", -1},     /* there exists */
+    {0x00AC, "Not", -1},        /* not sign */
+    {0x2192, NULL, ARROW},      /* rightwards arrow */
+    {0x2190, NULL, LARROW},     /* leftwards arrow */
+    {0x21D2, NULL, OPERATOR},   /* rightwards double arrow, `==>` */
+    {0x2194, NULL, OPERATOR},   /* left right arrow, `<->` */
+    {0x2264, NULL, OP_LE},      /* less than or equal */
+    {0x2265, NULL, OP_GE},      /* greater than or equal */
+    {0x2260, NULL, OP_SLASHEQ}, /* not equal */
+    {0x2227, NULL, OP_ANDAND},  /* logical and */
+    {0x2228, NULL, OP_BARBAR},  /* logical or */
+    {0x2223, NULL, OPERATOR},   /* divides, `%|` */
+    {0x00D7, NULL, OP_STAR},    /* multiplication sign */
+};
+
+#define MATH_COUNT (sizeof(MATH_SYMBOLS) / sizeof(MATH_SYMBOLS[0]))
+#define NON_ASCII 0x80
+#define MATH_BASE 0x81
+
+/* The scanner works in bytes. Every token is ASCII apart from the
+   mathematical spellings, so any other character becomes NON_ASCII. A plain
+   cast would drop the high bits, and a bullet (U+2022) would close a string
+   as `"` (0x22). */
+static char scanner_char(int32_t c) {
+  if (c < 0x80) return (char)c;
+  for (size_t i = 0; i < MATH_COUNT; i++) {
+    if (MATH_SYMBOLS[i].codepoint == c) return (char)(MATH_BASE + i);
+  }
+  return (char)NON_ASCII;
+}
+
+static const struct MathSym *math_symbol(char c) {
+  unsigned char byte = (unsigned char)c;
+  if (byte < MATH_BASE || byte >= MATH_BASE + MATH_COUNT) return NULL;
+  return &MATH_SYMBOLS[byte - MATH_BASE];
+}
+
 /* The character at the scan position: replay first, then the lexer. */
 static char peekc(const Scanner *s, TSLexer *lexer) {
   if (s->r_pos < s->r_len) return s->replay[s->r_pos];
-  return (char)lexer->lookahead;
+  return scanner_char(lexer->lookahead);
 }
 
 static bool at_eof(const Scanner *s, TSLexer *lexer) {
@@ -572,7 +633,7 @@ static void take(Scanner *s, TSLexer *lexer, bool skip) {
        the lexer is not advanced again. */
     c = s->replay[s->r_pos++];
   } else {
-    c = (char)lexer->lookahead;
+    c = scanner_char(lexer->lookahead);
     lexer->advance(lexer, skip);
     /* Recorded even in the mark-free lookahead: the lookahead advances the
        real lexer, and the next token's scan must replay every character it
@@ -724,8 +785,35 @@ static bool scan_escape(Scanner *s, TSLexer *lexer) {
   }
 }
 
+/* The rest of a triple-quoted string, which can span lines. */
+static bool scan_triple_string(Scanner *s, TSLexer *lexer) {
+  unsigned quotes = 0;
+  while (!at_eof(s, lexer)) {
+    char c = peekc(s, lexer);
+    take(s, lexer, false);
+    if (c == '\\') {
+      if (!at_eof(s, lexer)) take(s, lexer, false);
+      quotes = 0;
+      continue;
+    }
+    quotes = c == '"' ? quotes + 1 : 0;
+    if (quotes == 3) {
+      mark(s, lexer);
+      return true;
+    }
+  }
+  return false;
+}
+
 static bool scan_string(Scanner *s, TSLexer *lexer) {
   take(s, lexer, false); /* the opening quote */
+  if (peekc(s, lexer) == '"') {
+    take(s, lexer, false);
+    mark(s, lexer); /* the empty string, unless a third quote follows */
+    if (peekc(s, lexer) != '"') return true;
+    take(s, lexer, false);
+    return scan_triple_string(s, lexer);
+  }
   for (;;) {
     if (at_eof(s, lexer)) return false;
     char c = peekc(s, lexer);
@@ -775,6 +863,17 @@ static void scan_word_rest(Scanner *s, TSLexer *lexer, char *word,
     } else {
       return;
     }
+  }
+}
+
+/* The rest of a path in a Symbol or type Name literal: `'relation/eq/Eq`. */
+static void scan_literal_path(Scanner *s, TSLexer *lexer, char *word,
+                              size_t *len) {
+  while (peekc(s, lexer) == '/') {
+    take(s, lexer, false); /* the literal stays marked before the slash */
+    if (!is_word_start(peekc(s, lexer))) return;
+    if (*len + 1 < MAX_WORD) word[(*len)++] = '/';
+    scan_word_rest(s, lexer, word, len);
   }
 }
 
@@ -1039,7 +1138,7 @@ static void scan_percent(Scanner *s, TSLexer *lexer, char *run,
    the contextual words are accepted only where the parser can use them. */
 static int word_symbol(const bool *valid, const char *word,
                        const TokenClass *next, bool after_qual_slash,
-                       bool followed_by_qual_slash) {
+                       bool followed_by_qual_slash, bool next_on_line) {
   /* A keyword spelling in path position is a path segment (`data/list`,
      `crypto/type`). */
   if (!after_qual_slash && !followed_by_qual_slash) {
@@ -1068,6 +1167,13 @@ static int word_symbol(const bool *valid, const char *word,
         return KW_HANDLER;
       }
       break;
+    case KW_MACHINE:
+      /* `machine Name`: a function can be called `machine` too. */
+      if (valid[KW_MACHINE] && next && next->kind == KIND_WORD &&
+          next->word[0] >= 'A' && next->word[0] <= 'Z') {
+        return KW_MACHINE;
+      }
+      break;
     case KW_UNSAFE:
       /* The prefix only appears before `prim` or a registered family. */
       if (valid[KW_UNSAFE] && next && next->kind == KIND_WORD &&
@@ -1080,10 +1186,26 @@ static int word_symbol(const bool *valid, const char *word,
       if (valid[KW_HIDING] && next && next->kind == KIND_LPAREN) return KW_HIDING;
       break;
     case KW_NAMED:
-      /* `named instance` only. */
+      /* `named instance` and `named resolve instance` only. */
       if (valid[KW_NAMED] && next && next->kind == KIND_WORD &&
-          strcmp(next->word, "instance") == 0) {
+          (strcmp(next->word, "instance") == 0 ||
+           strcmp(next->word, "resolve") == 0)) {
         return KW_NAMED;
+      }
+      break;
+    case KW_SYNTAX:
+      /* `import syntax web/html`: a module can be called `syntax` too. */
+      if (valid[KW_SYNTAX] && next_on_line && next &&
+          next->kind == KIND_WORD &&
+          strcmp(next->word, "as") != 0 && strcmp(next->word, "hiding") != 0) {
+        return KW_SYNTAX;
+      }
+      break;
+    case KW_RESOLVE:
+      /* `resolve instance` only. */
+      if (valid[KW_RESOLVE] && next && next->kind == KIND_WORD &&
+          strcmp(next->word, "instance") == 0) {
+        return KW_RESOLVE;
       }
       break;
     case KW_SCOPED:
@@ -1156,6 +1278,19 @@ static bool scan_token(Scanner *s, TSLexer *lexer, TokenClass *out) {
   }
 
   char c0 = peekc(s, lexer);
+
+  const struct MathSym *math = math_symbol(c0);
+  if (math) {
+    take(s, lexer, false);
+    mark(s, lexer);
+    out->symbol = math->symbol;
+    if (math->word) {
+      out->kind = KIND_WORD;
+      strncpy(out->word, math->word, MAX_WORD - 1);
+      s->word_before_slash = false;
+    }
+    return true;
+  }
 
   if (c0 == ')') {
     take(s, lexer, false);
@@ -1396,7 +1531,8 @@ static bool scan_token(Scanner *s, TSLexer *lexer, TokenClass *out) {
       if (!is_word_start(peekc(s, lexer))) return false;
       size_t len = 0;
       scan_word_rest(s, lexer, out->word, &len);
-      out->word[len] = 0;
+      scan_literal_path(s, lexer, out->word, &len);
+    out->word[len] = 0;
       out->symbol = TYPE_NAME_LITERAL;
       return true;
     }
@@ -1413,6 +1549,7 @@ static bool scan_token(Scanner *s, TSLexer *lexer, TokenClass *out) {
     if (len + 1 < MAX_WORD) out->word[len++] = c1;
     mark(s, lexer);
     scan_word_rest(s, lexer, out->word, &len);
+    scan_literal_path(s, lexer, out->word, &len);
     out->word[len] = 0;
     out->symbol = SYMBOL_LITERAL;
     return true;
@@ -1541,23 +1678,6 @@ static bool scan_token(Scanner *s, TSLexer *lexer, TokenClass *out) {
   return false;
 }
 
-/* Is the next non-space character on the line `(`? Scans mark-free; the
-   caller's position is restored by the mark/replay machinery. */
-static bool next_is_lparen(Scanner *s, TSLexer *lexer) {
-  Scanner tmp = *s;
-  tmp.marks.on = false;
-  tmp.r_pos = 0;
-  for (unsigned i = 0; i < 32; i++) {
-    char c = peekc(&tmp, lexer);
-    if (c == ' ' || c == '\t') {
-      take(&tmp, lexer, false);
-      continue;
-    }
-    return c == '(';
-  }
-  return false;
-}
-
 /* ------------------------------------------------------------ layout */
 
 static bool frame_is_block(uint8_t kind) {
@@ -1588,41 +1708,19 @@ static uint32_t enclosing_block_col(const Scanner *s) {
   return 0;
 }
 
-/* Is the token after a `with` an effect path (`handle e with Throw e`)?
-   Scans mark-free from the cursor; the caller's position is preserved by
-   the mark/replay machinery. */
-static bool with_starts_effect_path(Scanner *s, TSLexer *lexer) {
-  Scanner tmp = *s;
-  tmp.marks.on = false;
-  tmp.r_pos = 0;
-  tmp.attr_state = 0;
-  /* Skip whitespace, then look at the first character: an uppercase letter
-     starts an effect constructor (`Throw`, `State`), and `(` is the
-     capability supply. */
-  for (unsigned i = 0; i < 64; i++) {
-    char c = peekc(&tmp, lexer);
-    if (c == ' ' || c == '\t') {
-      take(&tmp, lexer, false);
-      continue;
-    }
-    return c >= 'A' && c <= 'Z';
-  }
-  return false;
-}
-
 static void layout_machine(Scanner *s, const TokenClass *tc, uint32_t tok_col,
-                           uint32_t tok_line, TSLexer *lexer) {
-  (void)lexer;
+                           uint32_t tok_line) {
   bool check = true;
+  /* These concern the token right after the one that set them. */
+  bool with_group = s->with_paren_pending;
+  bool own_in = s->supply_in_pending;
+  s->with_paren_pending = false;
+  s->supply_in_pending = false;
   bool is_lparen_like = tc->kind == KIND_LPAREN || tc->kind == KIND_SPLICE;
   bool same_line = s->prev_tok_valid && tok_line == s->prev_tok_line;
 
-  /* A declaration or handler header opens its body block. Type headers
-     (`data`, `codata`, `type`, `extend`) never do: their body starts at
-     `=`, `|`, or an explicit `{ ... }`. */
-  if (s->header_pending && s->header_is_type) {
-    s->header_pending = false;
-  } else if (s->header_pending && s->n_frames != s->header_depth) {
+  /* A declaration or handler header opens its body block. */
+  if (s->header_pending && s->n_frames != s->header_depth) {
     /* Inside a header's own `(...)`/`[...]`: the body cannot start. */
   } else if (s->header_pending) {
     if (tc->kind == KIND_EOF) {
@@ -1648,10 +1746,11 @@ static void layout_machine(Scanner *s, const TokenClass *tc, uint32_t tok_col,
       queue_push(s, LAYOUT_OPEN);
       queue_push(s, LAYOUT_CLOSE);
       s->header_pending = false;
-    } else if (!same_line) {
-      if (s->module_header_is_root) {
-        s->header_pending = false;
-      } else if (tok_col > s->header_col) {
+    } else if (!same_line && s->prev_symbol != COLON &&
+               s->prev_symbol != DARROW && s->prev_symbol != ARROW &&
+               s->prev_symbol != COMMA) {
+      /* After one of those, the header goes on over the line end. */
+      if (tok_col > s->header_col) {
         uint32_t enc = enclosing_block_col(s);
         if (enc != 0 && tok_col <= enc) {
           /* Must indent farther than the enclosing block; refuse to open so
@@ -1679,7 +1778,8 @@ static void layout_machine(Scanner *s, const TokenClass *tc, uint32_t tok_col,
       queue_push(s, LAYOUT_OPEN);
       queue_push(s, LAYOUT_CLOSE);
     } else if (tc->kind == KIND_LBRACE) {
-      push_frame(s, FRAME_BRACE, 0);
+      push_frame(s, FRAME_BRACE,
+                 s->pending_layout_is_let ? DELIM_BEFORE_IN : DELIM_PLAIN);
       s->prev_tok_line = tok_line;
       s->prev_tok_valid = true;
       return;
@@ -1720,21 +1820,28 @@ static void layout_machine(Scanner *s, const TokenClass *tc, uint32_t tok_col,
     if (s->n_frames > 0 && s->frames[s->n_frames - 1].kind == want) {
       uint16_t flag = s->frames[s->n_frames - 1].col;
       s->n_frames--;
-      if (flag == 1) s->supply_in_pending = true;
-      if (flag == 2) {
-        /* `do (Provider)`: the statement block follows. */
+      if (flag == DELIM_BEFORE_IN) s->supply_in_pending = true;
+      if (flag == DELIM_PROVIDER) {
         s->pending_layout = true;
         s->pending_layout_is_let = false;
       }
+    }
+    while (s->n_handles > 0 && s->handles[s->n_handles - 1] > s->n_frames) {
+      s->n_handles--;
+    }
+    while (s->n_tries > 0 && s->tries[s->n_tries - 1] > s->n_frames) {
+      s->n_tries--;
     }
     s->prev_tok_line = tok_line;
     s->prev_tok_valid = true;
     return;
   }
 
-  if (tc->kind == KIND_WORD && strcmp(tc->word, "in") == 0) {
-    if (s->supply_in_pending) {
-      s->supply_in_pending = false;
+  /* `x.in` and `decl/in` are names. */
+  bool is_member = s->prev_symbol == PROJ_DOT || s->prev_symbol == OPTIC_DOT ||
+                   s->prev_symbol == QUAL_SLASH;
+  if (tc->kind == KIND_WORD && !is_member && strcmp(tc->word, "in") == 0) {
+    if (own_in) {
       s->prev_tok_line = tok_line;
       s->prev_tok_valid = true;
       return;
@@ -1758,8 +1865,16 @@ static void layout_machine(Scanner *s, const TokenClass *tc, uint32_t tok_col,
     return;
   }
 
-  if (tc->kind == KIND_WORD && strcmp(tc->word, "with") == 0) {
-    s->with_paren_pending = true;
+  /* `catch` closes the blocks that its `try` opened, wherever it stands. */
+  if (tc->kind == KIND_WORD && !is_member && s->n_tries > 0 &&
+      strcmp(tc->word, "catch") == 0) {
+    uint32_t depth = s->tries[--s->n_tries];
+    while (s->n_frames > depth &&
+           frame_is_block(s->frames[s->n_frames - 1].kind)) {
+      s->n_frames--;
+      queue_push(s, LAYOUT_CLOSE);
+    }
+    check = false;
   }
 
   if (check && s->prev_tok_valid && tok_line != s->prev_tok_line) {
@@ -1777,10 +1892,9 @@ static void layout_machine(Scanner *s, const TokenClass *tc, uint32_t tok_col,
                        : (tc->kind == KIND_LBRACE ? FRAME_BRACE : FRAME_PAREN);
     /* `with ( ... ) in body`: the `in` belongs to the clause, so it must
        not close an enclosing `let` block. */
-    uint16_t flag = 0;
-    if (kind == FRAME_PAREN && s->with_paren_pending) flag = 1;
-    if (kind == FRAME_PAREN && s->do_provider_pending) flag = 2;
-    s->with_paren_pending = false;
+    uint16_t flag = DELIM_PLAIN;
+    if (kind == FRAME_PAREN && with_group) flag = DELIM_BEFORE_IN;
+    if (kind == FRAME_PAREN && s->do_provider_pending) flag = DELIM_PROVIDER;
     s->do_provider_pending = false;
     push_frame(s, kind, flag);
   }
@@ -1789,9 +1903,9 @@ static void layout_machine(Scanner *s, const TokenClass *tc, uint32_t tok_col,
   s->prev_tok_valid = true;
 }
 
-/* Decide what the token at the cursor opens, and set the pending flags. */
+/* Record what the scan of the next token depends on. */
 static void note_token(Scanner *s, const TokenClass *tc, bool tok_line_start,
-                       uint32_t tok_col, TSLexer *lexer) {
+                       uint32_t tok_col) {
   bool is_word = tc->kind == KIND_WORD;
 
   if (is_word) {
@@ -1808,7 +1922,8 @@ static void note_token(Scanner *s, const TokenClass *tc, bool tok_line_start,
     /* `prim` starts fragment capture once its body begins. */
     if (strcmp(w, "prim") == 0 && is_kw) {
       s->prim_active = true;
-      s->prim_col = (uint16_t)tok_col;
+      s->prim_col = s->prev_symbol == KW_UNSAFE ? s->prefix_col
+                                                : (uint16_t)tok_col;
       s->prim_seen_colon = false;
       s->prim_in_body = false;
     }
@@ -1838,117 +1953,118 @@ static void note_token(Scanner *s, const TokenClass *tc, bool tok_line_start,
   }
 
   s->bang_pending = tc->symbol == BANG;
+}
 
-  if (!is_word) return;
+static void expect_block(Scanner *s, bool is_let) {
+  s->pending_layout = true;
+  s->pending_layout_is_let = is_let;
+}
 
-  /* A word in path position is a path segment, not a keyword: `data/list`,
-     `crypto/type`, `machine/foo`. */
-  if (s->word_before_slash || s->after_qual_slash) return;
+/* The next token after this header's first line opens the body, if it's
+   indented farther than `col`. */
+static void expect_body(Scanner *s, uint32_t col, bool is_prim) {
+  s->header_pending = true;
+  s->header_depth = (uint16_t)s->n_frames;
+  s->header_is_prim = is_prim;
+  s->header_col = (uint16_t)col;
+}
 
-  const char *w = tc->word;
-
-  /* Header-triggered blocks. */
-  bool opens_header = false;
-  bool is_type_header = false;
-  bool is_prim_header = false;
-  bool is_named_instance = false;
-  bool is_handler_header = false;
-  if (strcmp(w, "module") == 0) {
-    /* `export module word` names a nested module in an export list. */
-    opens_header = s->prev_was_export == 0;
-  } else if (strcmp(w, "instance") == 0 && s->prev_was_type) {
-    /* `type instance F a = b`: an equation, not an instance declaration. */
-  } else if (strcmp(w, "signature") == 0 || strcmp(w, "instance") == 0 ||
-             strcmp(w, "effect") == 0) {
-    opens_header = true;
-    /* `named instance n: ...`: the header starts at `named`. */
-    if (strcmp(w, "instance") == 0) {
-      is_named_instance = true;
+/* Set the pending flags for the block that a keyword opens (the end of
+   `layout_inner` in seed/src/layout.rs). `symbol` is the terminal that the
+   parser accepted, so a field called `module` or a variable called `handler`
+   opens nothing. Type headers (`data`, `type`, `extend`) open nothing either:
+   their body starts at `=`, `|` or an explicit `{ ... }`. */
+static void open_blocks(Scanner *s, int symbol, uint32_t tok_col,
+                        uint32_t tok_line, const TokenClass *next,
+                        uint32_t next_line) {
+  bool next_is_effect = next->kind == KIND_WORD && next->word[0] >= 'A' &&
+                        next->word[0] <= 'Z';
+  switch (symbol) {
+  case KW_MODULE:
+    /* `module (n: Nat)` gives the file's parameters, and `export module word`
+       names a module. */
+    if (s->at_boundary && next->kind != KIND_LPAREN) {
+      expect_body(s, tok_col, false);
     }
-  } else if (strcmp(w, "prim") == 0) {
-    opens_header = true;
-    is_prim_header = true;
-  } else if (strcmp(w, "machine") == 0) {
-    opens_header = true;
-  } else if (strcmp(w, "handler") == 0) {
-    /* A `handler Eff e` value's clause block is indented past the
-       enclosing block, not past the keyword (`(handler Throw e` + clauses
-       sits mid-expression). */
-    opens_header = true;
-    is_handler_header = true;
-  } else if (strcmp(w, "data") == 0 || strcmp(w, "codata") == 0 ||
-             strcmp(w, "type") == 0) {
-    /* Type headers take `=`, `|`, or a body block (a `{` in the header is an
-       implicit binder). */
-    opens_header = true;
-    is_type_header = true;
-  } else if (strcmp(w, "extend") == 0) {
-    opens_header = true;
-    is_type_header = true;
-  }
-  if (opens_header) {
-    s->header_pending = true;
-    s->header_depth = (uint16_t)s->n_frames;
-    s->header_is_prim = is_prim_header;
-    s->header_is_type = is_type_header;
-    s->header_is_module = strcmp(w, "module") == 0;
-    /* `module (` is the root parameter header; `module name` a nested
-       module. */
-    s->module_header_is_root =
-        s->header_is_module && next_is_lparen(s, lexer);
-    /* `named instance n: ...`: the header starts at `named`. */
-    s->header_col = (uint16_t)(is_named_instance ? s->named_col : tok_col);
-    if (is_handler_header) s->header_col = (uint16_t)enclosing_block_col(s);
-  }
-
-  /* `of`/`do`/`let`/`letrec`/`where`/`quote-*` open their block directly. */
-  if (strcmp(w, "of") == 0 || strcmp(w, "where") == 0) {
-    s->pending_layout = true;
-    s->pending_layout_is_let = false;
-  } else if (strcmp(w, "let") == 0 || strcmp(w, "letrec") == 0) {
-    s->pending_layout = true;
-    s->pending_layout_is_let = true;
-  } else if (strcmp(w, "do") == 0) {
-    /* `do (Provider)` puts the block after the provider paren. */
-    char c = peekc(s, lexer);
-    while (c == ' ' || c == '\t') {
-      take(s, lexer, false);
-      c = peekc(s, lexer);
+    break;
+  case KW_INSTANCE:
+    /* `type instance F a = b` is an equation. In `named instance n: ...` the
+       header starts at `named`. */
+    if (s->prev_symbol == KW_TYPE) break;
+    expect_body(s,
+                s->prev_symbol == KW_NAMED || s->prev_symbol == KW_RESOLVE
+                    ? s->prefix_col
+                    : tok_col,
+                false);
+    break;
+  case KW_RESOLVE:
+    if (s->prev_symbol == KW_NAMED) break; /* the header starts at `named` */
+    s->prefix_col = (uint16_t)tok_col;
+    break;
+  case KW_NAMED:
+  case KW_UNSAFE:
+    s->prefix_col = (uint16_t)tok_col;
+    break;
+  case KW_SIGNATURE:
+  case KW_EFFECT:
+  case KW_MACHINE:
+    expect_body(s, tok_col, false);
+    break;
+  case KW_PRIM:
+    /* `unsafe prim` starts at `unsafe`. */
+    expect_body(s, s->prev_symbol == KW_UNSAFE ? s->prefix_col : tok_col, true);
+    break;
+  case KW_HANDLER:
+    /* The clauses are indented past the enclosing block, not past the
+       keyword: `(handler Throw e` sits in the middle of an expression. */
+    expect_body(s, enclosing_block_col(s), false);
+    break;
+  case KW_HANDLE:
+    if (s->n_handles < MAX_OPEN) s->handles[s->n_handles++] = s->n_frames;
+    break;
+  case KW_WITH:
+    if (s->n_handles > 0 && s->handles[s->n_handles - 1] == s->n_frames) {
+      /* `handle e with L` + clauses, or `handle e with h`. */
+      s->n_handles--;
+      if (next_is_effect) expect_body(s, enclosing_block_col(s), false);
+    } else {
+      /* `with (x = e) in body` */
+      s->with_paren_pending = true;
     }
-    if (c == '(') {
-      /* The provider paren: its close opens the statement block. */
+    break;
+  case KW_TRY:
+    if (s->n_tries < MAX_OPEN) s->tries[s->n_tries++] = s->n_frames;
+    expect_block(s, false);
+    break;
+  case KW_OF:
+  case KW_CATCH:
+  case KW_WHERE:
+  case KW_QUOTE_DECLS:
+  case KW_QUOTE_TYPE:
+  case KW_QUOTE_INSTANCE:
+  case KW_QUOTE_VALUE:
+    expect_block(s, false);
+    break;
+  case KW_LET:
+  case KW_LETREC:
+    expect_block(s, true);
+    break;
+  case KW_DO:
+    if (next->kind == KIND_LPAREN && next_line == tok_line) {
       s->do_provider_pending = true;
     } else {
-      s->pending_layout = true;
-      s->pending_layout_is_let = false;
+      expect_block(s, false);
     }
-  } else if (strcmp(w, "quote-decls") == 0 || strcmp(w, "quote-type") == 0 ||
-             strcmp(w, "quote-instance") == 0 || strcmp(w, "quote-value") == 0) {
-    s->pending_layout = true;
-    s->pending_layout_is_let = false;
+    break;
+  default:
+    break;
   }
+}
 
-  s->prev_was_type = strcmp(w, "type") == 0;
-  s->prev_was_export = strcmp(w, "export") == 0;
-
-  /* `handle` remembers its enclosing column for the `with` that opens an
-     inline handler's clause block. */
-  if (strcmp(w, "handle") == 0) {
-  } else if (strcmp(w, "named") == 0) {
-    s->named_col = tok_col;
-  } else if (strcmp(w, "with") == 0) {
-    /* `handle e with L` opens the handler's clause block; `with (x = e)
-       in body` is the capability supply and opens nothing. The lookahead
-       distinguishes them by the next token. */
-    if (with_starts_effect_path(s, lexer)) {
-      s->header_pending = true;
-      s->header_depth = (uint16_t)s->n_frames;
-      s->header_is_prim = false;
-      s->header_is_type = false;
-      s->header_is_module = false;
-      s->header_col = (uint16_t)enclosing_block_col(s);
-    }
-  }
+/* Does the token after `symbol` start a declaration? */
+static bool starts_declaration(const Scanner *s, int symbol, int kind) {
+  if (s->q_len > s->q_head) return s->queue[s->q_len - 1] != LAYOUT_CLOSE;
+  return symbol == LBRACE || symbol == SEMICOLON || kind == KIND_ATTR_CLOSE;
 }
 
 /* Classify the next real token mark-free (comments are trivia; end of
@@ -2023,8 +2139,11 @@ bool tree_sitter_cinch_external_scanner_scan(void *payload, TSLexer *lexer,
      otherwise an implicit block opens zero-width at the first declaration's
      column. Inner attributes are ordinary block items. */
   if (!s->root_open) {
-    s->root_open = true;
-    if (peekc(s, lexer) != '{' && valid_symbols[LAYOUT_OPEN]) {
+    s->at_boundary = true;
+    s->prev_symbol = -1;
+    /* A `{` can start a `{-` comment as well; what follows that decides. */
+    s->root_open = peekc(s, lexer) != '{';
+    if (s->root_open && valid_symbols[LAYOUT_OPEN]) {
       push_frame(s, FRAME_BLOCK, (uint16_t)s->cur_col);
       s->bang_pending = false;
       s->marks.on = true;
@@ -2040,7 +2159,7 @@ bool tree_sitter_cinch_external_scanner_scan(void *payload, TSLexer *lexer,
       memset(&eof_tc, 0, sizeof(eof_tc));
       eof_tc.kind = KIND_EOF;
       s->marks.on = false;
-      layout_machine(s, &eof_tc, s->cur_col, s->cur_line, lexer);
+      layout_machine(s, &eof_tc, s->cur_col, s->cur_line);
       s->marks.on = true;
       s->machine_done = true;
     }
@@ -2090,12 +2209,17 @@ bool tree_sitter_cinch_external_scanner_scan(void *payload, TSLexer *lexer,
     return true;
   }
 
+  s->root_open = true;
   if (!s->machine_done) {
     /* Input start: the machine for this token could not run in an earlier
-       lookahead. It queues no virtual tokens here. */
-    layout_machine(s, &tc, tok_col, tok_line, lexer);
+       lookahead. It queues no virtual tokens here. The root block opened
+       before any leading comments, and this token gives its column. */
+    if (s->n_frames == 1 && s->frames[0].kind == FRAME_BLOCK) {
+      s->frames[0].col = (uint16_t)tok_col;
+    }
+    layout_machine(s, &tc, tok_col, tok_line);
   }
-  note_token(s, &tc, tok_line_start, tok_col, lexer);
+  note_token(s, &tc, tok_line_start, tok_col);
   s->machine_done = false;
 
   /* Classify the next real token mark-free; its class feeds both the
@@ -2113,10 +2237,19 @@ bool tree_sitter_cinch_external_scanner_scan(void *payload, TSLexer *lexer,
   if (tc.kind == KIND_WORD) {
     symbol = word_symbol(valid_symbols, tc.word,
                          next_tc.kind == KIND_EOF ? NULL : &next_tc,
-                         s->after_qual_slash, followed_by_qual_slash);
+                         s->after_qual_slash, followed_by_qual_slash,
+                         next_line == tok_line);
+  } else if (next_tc.kind == KIND_LPAREN) {
+    /* `%1 (A -> B)` is a type of its own. In `A %1 -> B` the multiplicity
+       belongs to the arrow. */
+    if (symbol == MULT_ONE && valid_symbols[CLOSURE_ONE]) symbol = CLOSURE_ONE;
+    if (symbol == MULT_AFF && valid_symbols[CLOSURE_AFF]) symbol = CLOSURE_AFF;
   }
 
-  layout_machine(s, &next_tc, next_col, next_line, lexer);
+  open_blocks(s, symbol, tok_col, tok_line, &next_tc, next_line);
+  s->prev_symbol = (int16_t)symbol;
+  layout_machine(s, &next_tc, next_col, next_line);
+  s->at_boundary = starts_declaration(s, symbol, tc.kind);
   s->machine_done = true;
   s->marks.on = true;
 

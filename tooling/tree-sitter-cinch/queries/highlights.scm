@@ -9,6 +9,7 @@
   (kw_asm)
   (kw_attr)
   (kw_case)
+  (kw_catch)
   (kw_ccall)
   (kw_clr)
   (kw_codata)
@@ -24,6 +25,7 @@
   (kw_erased)
   (kw_export)
   (kw_extend)
+  (kw_extending)
   (kw_fact)
   (kw_family)
   (kw_forall)
@@ -58,6 +60,7 @@
   (kw_open)
   (kw_own)
   (kw_prim)
+  (kw_resolve)
   (kw_proof)
   (kw_quote_decls)
   (kw_quote_instance)
@@ -71,13 +74,16 @@
   (kw_signature)
   (kw_snapshot)
   (kw_spec)
+  (kw_syntax)
   (kw_table)
   (kw_test)
   (kw_then)
+  (kw_try)
   (kw_type)
   (kw_unsafe)
   (kw_use)
   (kw_uses)
+  (kw_using)
   (kw_via)
   (kw_wasm)
   (kw_when)
@@ -149,6 +155,8 @@
 (symbol_literal) @string.special.symbol
 
 (attr_name) @attribute
+
+(comment) @comment
 
 [
   (lparen)

@@ -229,12 +229,19 @@ tooling/check-real-files-parse.sh --core  # parse Core samples/goldens with zero
 tooling/check-real-files-parse.sh --surface
 ```
 
-- **Surface grammar (`tree-sitter-cinch/`):** targets [`specifications/surface-syntax-and-grammar.md`](../specifications/surface-syntax-and-grammar.md) and [`specifications/surface-grammar-local-amendments.md`](../specifications/surface-grammar-local-amendments.md). `src/scanner.c` ports `seed/src/lexer.rs` and `seed/src/layout.rs` to handle context-sensitive rules (kebab-case dashes vs minus, negative literals, `'a'` vs `'sym`, `$` operator runs, layout blocks, and balanced verbatim fragments). Comments stay scanner trivia so the LSP highlights them via semantic tokens.
+- **Surface grammar (`tree-sitter-cinch/`):** targets [`specifications/surface-syntax-and-grammar.md`](../specifications/surface-syntax-and-grammar.md) and [`specifications/surface-grammar-local-amendments.md`](../specifications/surface-grammar-local-amendments.md). `src/scanner.c` ports `seed/src/lexer.rs` and `seed/src/layout.rs` to handle context-sensitive rules (kebab-case dashes vs minus, negative literals, `'a'` vs `'sym`, `$` operator runs, layout blocks, and balanced verbatim fragments).
 - **Core grammar (`tree-sitter-cinch-core/`):** scannerless grammar targeting [`design/core-output.md`](../design/core-output.md) sections 4 and 10 (`source.cinch-core`, `.core`, `core 1` file signature, `--` line comments as named `comment` nodes).
 
 ### Known surface-grammar gaps
 - Tree-sitter cannot reproduce two hard lexer rejections: tabs in indentation and newlines between `#[` and an attribute name.
-- `check-real-files-parse.sh --surface` still reports parse errors on prelude files using newer refinement syntax not yet added to `grammar.js`.
+- Forms that don't parse yet include:
+  - declarations: `syntax`, `static`, `fact Name ...`, `use meta Name`, `opaque data %1`, `snapshot:`, `export name (..)`, `import mod (lib/x) as m` with module arguments, module paths such as `text/ALG` with a capitalised segment, and a `module` with no body
+  - headers: binders in braces in a `signature` or an `instance`, attributes on clause patterns, comparisons beside a named constraint, operators as type arguments, and an explicit `{ ... }` body for an `instance` or a `resolve instance`
+  - terms: heredocs (a simple one can parse as an infix chain), `handler path/Effect`, `with (x via y) in e`, type arguments with an arrow in `@{ a = ... }`, infix expressions as map keys, and syntax islands whose text holds an unbalanced bracket
+  - `$(# fields ...)` in a record declaration, and `]` in the string of an attribute
+  - an explicit `{` root after a `--` comment
+  - reserved words in parentheses as names, such as `(in)`
+  - the proof forms in `examples/proofs` (`have`, `prop`, `axiom`, `by`, `==>`)
 
 ---
 
@@ -259,7 +266,7 @@ cargo build --release --manifest-path seed/Cargo.toml
 tooling/editors/zed/sync-grammar.sh
 ```
 
-Then in Zed: `zed: extensions` -> `Install Dev Extension` -> select `tooling/editors/zed`. Enable combined semantic tokens so LSP highlights comments and resolved symbols alongside Tree-sitter:
+Then in Zed: `zed: extensions` -> `Install Dev Extension` -> select `tooling/editors/zed`. Enable combined semantic tokens so LSP highlights resolved symbols alongside Tree-sitter:
 
 ```json
 { "languages": { "Cinch": { "semantic_tokens": "combined" } } }

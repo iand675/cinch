@@ -19,11 +19,8 @@
 //   layout pass (virtual `{`, `;`, `}` around header-triggered blocks,
 //   `of`/`do`/`let` blocks, `in` closing `let` blocks).
 //
-// * Infix chains use the prelude/base-library fixity table as precedence
-//   layers (prelude `infixl 9 *` through `infixr 1 ||`, plus `<>`, `<*>`,
-//   `<$>`, `<|>`, `>>=`, and `infixr 5 :`). Operators outside that table
-//   parse in one flat layer directly above `$` and are resolved by the
-//   compiler's fixity pass from `fixity` declarations.
+// * An infix chain is one flat run of operands and operators. The compiler's
+//   fixity pass groups it, from the prelude's table and `fixity` declarations.
 
 /// Build one layout block rule: either an implicit block (scanner-inserted
 /// `_layout_open` ... `_layout_close`, with `_layout_semi` separators) or an
@@ -46,66 +43,12 @@ function block($, item) {
   );
 }
 
-/// One left-associative infix layer: `operand (op operand)*`, or just the
-/// operand.
-function infixLeft($, layer, precedence, ops, operand) {
-  return choice(
-    operand,
-    prec.left(precedence, seq(layer, choice(...ops.map((op) => $[op])), operand)),
-  );
-}
-
-/// One right-associative infix layer.
-function infixRight($, layer, precedence, ops, operand) {
-  return choice(
-    operand,
-    prec.right(precedence, seq(operand, choice(...ops.map((op) => $[op])), layer)),
-  );
-}
-
-/// One non-associative infix layer: a single operator, no chaining.
-function infixNonassoc($, precedence, ops, operand) {
-  return choice(
-    operand,
-    prec(precedence, seq(operand, choice(...ops.map((op) => $[op])), operand)),
-  );
-}
-
-// The documented fixity table (prelude/prelude.cinch and the base library).
-// Higher numbers bind tighter. The second sub-level of a shared level keeps
-// a clashing associativity (`&` vs `<>`, `:` vs `^`, `<|>` vs comparisons,
-// `>>=` vs `||`) expressible; the compiler's fixity pass rejects programs
-// that mix the two in one unparenthesized chain.
-const PREC = {
-  mul: 90, // infixl 9 *, /, %
-  add: 80, // infixl 8 +, -
-  shift: 70, // infixl 7 <<, >>
-  band: 61, // infixl 6 &
-  concat: 60, // infixr 6 <>
-  cons: 55, // infixr 5 :
-  bxor: 50, // infixl 5 ^
-  bor: 40, // infixl 4 |, <*>, <$>
-  alt: 31, // infixl 3 <|>
-  cmp: 30, // infix 3 ==, /=, <, <=, >, >= (nonassociative)
-  and: 20, // infixr 2 &&
-  bind: 11, // infixl 1 >>=
-  or: 10, // infixr 1 ||
-  generic: 5, // undeclared operators: one flat layer
-  dollar: 1, // `$`: reserved right-associative application
-  prefix: 95, // prefix `-`: one postfixed atomic term
-};
-
-/// The term-level operator layers over one operand rule.
-function termChain($, operand) {
-  return prec(PREC.generic, $._term_chain);
-}
-
 module.exports = grammar({
   name: 'cinch',
 
   externals: ($) => [
-    // Comments are trivia (hidden, in extras).
-    $._comment,
+    // Comments are extras: they can stand between any two tokens.
+    $.comment,
 
     // Layout (virtual tokens inserted by the scanner; hidden).
     $._layout_open,
@@ -142,6 +85,8 @@ module.exports = grammar({
     $.kw_do,
     $.kw_handle,
     $.kw_with,
+    $.kw_try,
+    $.kw_catch,
     $.kw_prim,
     $.kw_law,
     $.kw_justify,
@@ -174,8 +119,12 @@ module.exports = grammar({
     $.kw_open,
     $.kw_extend,
     $.kw_named,
+    $.kw_resolve,
+    $.kw_extending,
     $.kw_scoped,
     $.kw_use,
+    $.kw_using,
+    $.kw_syntax,
     $.kw_snapshot,
     $.kw_quote_decls,
     $.kw_quote_type,
@@ -217,6 +166,8 @@ module.exports = grammar({
     $.mult_zero,
     $.mult_one,
     $.mult_aff,
+    $._closure_one, // `%1` and `%aff` before `(`
+    $._closure_aff,
     $.mult_many,
     $.bang,
     $.at,
@@ -252,8 +203,8 @@ module.exports = grammar({
     $.symbol_literal, // `'foo` (Symbol)
     $.type_name_literal, // `''T` (type Name)
 
-    // Operators. The fixity-table spellings get their own symbols so the
-    // documented precedence can be encoded; everything else is `operator`.
+    // Operators. The fixity-table spellings get their own symbols; everything
+    // else is `operator`.
     $.operator,
     $.op_star,
     $.op_slash,
@@ -285,8 +236,8 @@ module.exports = grammar({
 
   // The scanner consumes whitespace and comments (it must see every
   // character for the tightness rules); these extras only smooth error
-  // recovery. Comments scan as hidden trivia tokens.
-  extras: ($) => [/[ \t\n\r]/, $._comment],
+  // recovery.
+  extras: ($) => [/[ \t\n\r]/, $.comment],
 
   // The scanner resolves the tightness rules (typing versus cons, module
   // qualification versus division, projection versus optics), so the
@@ -324,12 +275,13 @@ module.exports = grammar({
     [$.capability_value, $._type_atom],
     [$._annotation],
     [$._value_name, $.implicit_binder],
-    [$.constraint_item, $._type_add_expr],
+    [$.constraint_item, $._type_infix],
     [$.constraint_item, $.type_variable],
     [$.typed_binder, $.constraint_item],
     [$.constraint_item],
     [$.method_signature, $.equation],
     [$.machine_clause, $._atom],
+    [$.machine_clause, $._value_name],
     [$.inline_handler, $._atom],
     [$.instance_name, $.type_variable],
     [$.instance_name, $.constructor_path],
@@ -350,6 +302,19 @@ module.exports = grammar({
     [$.typed_binder, $.meta_lattice],
     [$.instance_name, $._type_application],
     [$.instance_declaration, $._type_application],
+    [$.resolve_clause, $.type_variable],
+    [$.instance_name, $._type_atom],
+    [$.declaration_block, $.type_block],
+    [$._value_name, $.type_variable],
+    [$._value_name, $.constraint_item],
+    [$._value_name, $._type_atom],
+    [$.declaration_block, $.term_block],
+    [$._value_name, $.variable],
+    [$._value_name, $._atom],
+    [$._value_name, $.operator_value],
+    [$.projection, $.splice],
+    [$._value_name, $.constructor_pattern],
+    [$.resolve_clause],
   ],
 
   rules: {
@@ -369,6 +334,7 @@ module.exports = grammar({
         $.module_declaration,
         $.signature_declaration,
         $.instance_declaration,
+        $.resolve_instance_declaration,
         $.data_declaration,
         $.shape_declaration,
         $.effects_declaration,
@@ -437,7 +403,7 @@ module.exports = grammar({
       seq(
         optional($._attribute_list),
         $.kw_import,
-        optional(choice($.kw_table, $.kw_lattice)),
+        optional(choice($.kw_table, $.kw_lattice, $.kw_syntax)),
         choice($.module_path, $.constructor),
         optional(choice($.import_clause, $.hiding_clause)),
         optional(seq($.kw_as, choice($.identifier, $.constructor))),
@@ -552,26 +518,89 @@ module.exports = grammar({
         $.instance_block,
       ),
 
-    instance_name: ($) => choice($.identifier, $.constructor),
+    instance_name: ($) => choice($.identifier, $.constructor, $.splice),
 
     // Methods and their signatures may interleave (`(-): T` then
     // `(-) x y = ...`).
     instance_block: ($) => block($, $.instance_item),
 
-    instance_item: ($) => choice($.method_signature, $.equation),
+    instance_item: ($) =>
+      choice($.method_signature, $.equation, $.representation_equation),
+
+    // The items that only `Represent` instances have: `MkId w = w`,
+    // `justify MkId w = refl`, `justify view w = refl`.
+    representation_equation: ($) =>
+      choice(
+        seq(
+          $.constructor,
+          repeat($._atomic_pattern),
+          $.equals,
+          $._term,
+        ),
+        seq(
+          $.kw_justify,
+          choice($.constructor, $.identifier),
+          repeat($._atomic_pattern),
+          $.equals,
+          $._term,
+        ),
+      ),
+
+    // `resolve instance Codec a` + `| clause`s, tried in order.
+    resolve_instance_declaration: ($) =>
+      seq(
+        optional($._attribute_list),
+        optional($.kw_named),
+        $.kw_resolve,
+        $.kw_instance,
+        optional(seq($.instance_name, repeat($._type_binder), $.colon)),
+        $._type_application,
+        optional(seq($.kw_extending, $._type_application)),
+        $.resolve_block,
+      ),
+
+    resolve_block: ($) => block($, $.resolve_clause),
+
+    // `| name (before other): a ~ Int => method = e`
+    resolve_clause: ($) =>
+      seq(
+        $.pipe,
+        optional(
+          seq(
+            $.identifier,
+            optional(seq($.lparen, sepBy1($.comma, $.resolve_order), $.rparen)),
+            $.colon,
+          ),
+        ),
+        $._type_application,
+        optional(seq($.tilde, $._type_application)),
+        $.darrow,
+        choice($.method_signature, $.equation),
+        repeat(seq($.semicolon, choice($.method_signature, $.equation))),
+      ),
+
+    // `before int`, `after unit`
+    resolve_order: ($) => seq($.identifier, $._value_name),
 
     // `data Shape | Circle Nat | Rect Nat Nat`,
     // `data Vec (n: Nat) a | Nil: Vec 0 a | Cons: a -> Vec k a -> Vec (k+1) a`,
-    // `data Point = { x: Int, y: Int }`, `data Span = MkSpan { ... }`.
+    // `data Point = { x: Int, y: Int }`, `data Span = MkSpan { ... }`,
+    // `data %1 Handle | Handle I64`, `data Point deriving (Eq) = { ... }`.
     data_declaration: ($) =>
       seq(
         optional($._attribute_list),
         $.kw_data,
-        $.constructor,
+        optional($._multiplicity),
+        $._constructor_name,
         choice(repeat($._parameter), $.type_slots),
         optional(seq($.colon, $._type)),
-        optional(choice($.record_body, $.constructor_body)),
         repeat($.deriving_clause),
+        optional(
+          seq(
+            choice($.record_body, $.constructor_body),
+            repeat($.deriving_clause),
+          ),
+        ),
       ),
 
     type_slots: ($) =>
@@ -624,19 +653,22 @@ module.exports = grammar({
       ),
 
     // A field name is an ordinary value name.
-    _field_name: ($) => $._name,
+    _field_name: ($) => choice($._name, $.splice),
 
-    // `| Ctor atomic*` (ADT shorthand) or `| Ctor: signature` (GADT).
+    // A quoted declaration can splice the name in: `data $(name) | $(c)`.
+    _constructor_name: ($) => choice($.constructor, $.splice),
+
+    // `| Ctor`, `| Ctor atomic*` (ADT shorthand) or `| Ctor: signature` (GADT).
     constructor_body: ($) => repeat1($.constructor_branch),
 
     constructor_branch: ($) =>
       seq(
         $.pipe,
         optional($._attribute_list),
-        $.constructor,
+        $._constructor_name,
         choice(
           seq($.colon, $._type),
-          repeat1($._type_atom),
+          repeat($._type_atom),
         ),
       ),
 
@@ -784,7 +816,11 @@ module.exports = grammar({
         $.machine_block,
       ),
 
-    machine_block: ($) => block($, $.machine_clause),
+    // Clauses, and the properties to verify (`#[invariant]` functions).
+    machine_block: ($) => block($, $._machine_item),
+
+    _machine_item: ($) =>
+      choice(prec.dynamic(1, $.machine_clause), $.method_signature, $.equation),
 
     machine_clause: ($) =>
       seq($.identifier, $.equals, choice($._term, $.int_literal)),
@@ -925,7 +961,7 @@ module.exports = grammar({
       ),
 
     _value_name: ($) =>
-      choice($.identifier, seq($.lparen, $._operator_lexeme, $.rparen)),
+      choice($.identifier, $.splice, seq($.lparen, $._operator_lexeme, $.rparen)),
 
     // ------------------------------------------------- relational meta
 
@@ -1109,21 +1145,8 @@ module.exports = grammar({
     // ------------------------------------------------------------ terms
 
     _term: ($) =>
-      choice(
-        $.lambda,
-        $.let_expression,
-        $.letrec_expression,
-        $.if_expression,
-        $.case_expression,
-        $.do_expression,
-        $.handle_expression,
-        $.with_expression,
-        $.forall_expression,
-        $.sigma_expression,
-        $._annotation,
-      ),
+      choice($.forall_expression, $.sigma_expression, $._annotation),
 
-    // `e: T` binds looser than every expression operator.
     // `e: T` binds looser than `$`, so `f $ g: T` is `(f $ g): T`.
     _annotation: ($) =>
       choice(
@@ -1131,79 +1154,66 @@ module.exports = grammar({
         $._dollar_expr,
       ),
 
-    // The non-annotation term forms.
+    // A term without an annotation of its own.
     _term_operand: ($) =>
+      choice($.forall_expression, $.sigma_expression, $._dollar_expr),
+
+    // An operand of an infix chain. The block forms need no parentheses:
+    // `a || case x of ...`, `act >>= \x -> ...`.
+    _operand: ($) =>
       choice(
+        $.application,
         $.lambda,
         $.let_expression,
         $.letrec_expression,
         $.if_expression,
         $.case_expression,
         $.do_expression,
+        $.try_expression,
         $.handle_expression,
         $.with_expression,
-        $.forall_expression,
-        $.sigma_expression,
-        $._dollar_expr,
       ),
-
 
     // `$` is reserved right-associative application below all ordinary
     // infix operators; its right side is a whole term.
     _dollar_expr: ($) =>
       prec.right(
-        PREC.dollar,
         choice(
-          seq($._generic_expr, $.dollar, $._term_operand),
-          $._generic_expr,
+          seq($._infix_expr, $.dollar, $._term_operand),
+          $._infix_expr,
         ),
       ),
 
-    // Operators outside the documented table: one flat layer above `$`.
-    _generic_expr: ($) => infixLeft($, $._generic_expr, PREC.generic, ['operator'], $._or_expr),
+    // An infix chain is a flat run of operands and operators. Fixity
+    // declarations can regroup it, so the compiler's fixity pass decides what
+    // binds tighter and the tree doesn't guess.
+    _infix_expr: ($) =>
+      prec.right(seq($._operand, repeat(seq($._infix_operator, $._operand)))),
 
-    // The documented fixity table (see PREC).
-    _or_expr: ($) => infixRight($, $._or_expr, PREC.or, ['op_barbar'], $._bind_expr),
-    _bind_expr: ($) => infixLeft($, $._bind_expr, PREC.bind, ['op_bind'], $._and_expr),
-    _and_expr: ($) => infixRight($, $._and_expr, PREC.and, ['op_andand'], $._cmp_expr),
-    _cmp_expr: ($) =>
-      infixNonassoc(
-        $,
-        PREC.cmp,
-        ['op_eqeq', 'op_slasheq', 'op_lt', 'op_le', 'op_gt', 'op_ge'],
-        $._alt_expr,
+    _infix_operator: ($) =>
+      choice(
+        $.operator, $.op_barbar, $.op_bind, $.op_andand, $.op_eqeq,
+        $.op_slasheq, $.op_lt, $.op_le, $.op_gt, $.op_ge, $.op_ltbar, $.pipe,
+        $.op_ltstar, $.op_stargt, $.op_caret, $.op_cons, $.op_amp, $.op_ltgt,
+        $.op_ltlt, $.op_gtgt, $.op_plus, $.op_minus, $.op_star, $.op_slash,
+        $.op_percent,
       ),
-    _alt_expr: ($) => infixLeft($, $._alt_expr, PREC.alt, ['op_ltbar'], $._bor_expr),
-    _bor_expr: ($) =>
-      infixLeft($, $._bor_expr, PREC.bor, ['pipe', 'op_ltstar', 'op_stargt'], $._bxor_expr),
-    _bxor_expr: ($) => infixLeft($, $._bxor_expr, PREC.bxor, ['op_caret'], $._cons_expr),
-    // `x : xs` (spaced `:`) is list cons at `infixr 5`.
-    _cons_expr: ($) => infixRight($, $._cons_expr, PREC.cons, ['op_cons'], $._band_expr),
-    _band_expr: ($) => infixLeft($, $._band_expr, PREC.band, ['op_amp'], $._concat_expr),
-    _concat_expr: ($) => infixRight($, $._concat_expr, PREC.concat, ['op_ltgt'], $._shift_expr),
-    _shift_expr: ($) =>
-      infixLeft($, $._shift_expr, PREC.shift, ['op_ltlt', 'op_gtgt'], $._add_expr),
-    _add_expr: ($) => infixLeft($, $._add_expr, PREC.add, ['op_plus', 'op_minus'], $._mul_expr),
-    _mul_expr: ($) =>
-      infixLeft($, $._mul_expr, PREC.mul, ['op_star', 'op_slash', 'op_percent'], $.application),
 
     // Prefix negation binds to one postfixed atomic term (`- f x` is
     // `App(Neg(f), [x])`; write `-(f x)` for the application result).
-    _unary_expr: ($) =>
-      prec(
-        PREC.prefix,
-        choice(
-          seq(repeat1($.op_minus), $._postfix_expr),
-          $._postfix_expr,
-        ),
-      ),
+    _unary_expr: ($) => seq(repeat($.op_minus), $._postfix_expr),
 
     // `atomic_term { projection | type_argument | named_supply }`
     _postfix_expr: ($) =>
       prec.right(
         seq(
           $._atom,
-          repeat(choice($.projection, $.type_argument, $.capability_supply)),
+          repeat(choice(
+            $.projection,
+            $.type_argument,
+            $.capability_supply,
+            $.witness_supply,
+          )),
         ),
       ),
 
@@ -1217,6 +1227,10 @@ module.exports = grammar({
         seq($.proj_dot, $.splice_open, $._term, $.rparen),
       ),
     type_argument: ($) => seq($.at, $._type_argument_atom),
+    // `throw @{Retryable, Status} e`
+    witness_supply: ($) =>
+      seq($.at, $.lbrace, sepBy1($.comma, $.constructor_path), $.rbrace),
+
     capability_supply: ($) =>
       seq($.at, $.lbrace, sepBy($.comma, $._assignment), $.rbrace),
     macro_invocation: ($) => seq($.variable, $.bang, $.token_tree),
@@ -1358,21 +1372,26 @@ module.exports = grammar({
       seq($.lbrace, sepBy($.comma, seq($._atom, $.darrow, $._term)), $.rbrace),
 
     // `quote-decls { ... }`, `quote-type { ... }`, `quote-instance { ... }`,
-    // `quote-value { ... }`. The block's items are declarations; the
-    // checker restricts which kinds each variant admits.
+    // `quote-value { ... }`. The block's items are declarations, or one type
+    // or expression; the checker restricts which kinds each variant admits.
     quote_block: ($) =>
-      seq($._quote_keyword, $.declaration_block),
-
-    _quote_keyword: ($) =>
       choice(
-        $.kw_quote_decls,
-        $.kw_quote_type,
-        $.kw_quote_instance,
-        $.kw_quote_value,
+        seq($.kw_quote_decls, $.declaration_block),
+        seq($.kw_quote_instance, $.declaration_block),
+        seq($.kw_quote_type, choice($.declaration_block, $.type_block)),
+        seq($.kw_quote_value, choice($.declaration_block, $.term_block)),
       ),
 
+    type_block: ($) => block($, $._type),
+
+    term_block: ($) => block($, $._term),
+
     // `$(code)`; the scanner emits `splice_open` only for a tight `$(`.
-    splice: ($) => seq($.splice_open, $._term, $.rparen),
+    // `$(# alts code)` splices a list into the slot that it names.
+    splice: ($) =>
+      seq($.splice_open, optional($.splice_slot), $._term, $.rparen),
+
+    splice_slot: ($) => seq($.operator, $.identifier),
 
     // `handler Eff [arg]` + clauses: a first-class handler value. The
     // argument is the effect's region or type parameter (`Throw e`,
@@ -1381,9 +1400,12 @@ module.exports = grammar({
       seq(
         $.kw_handler,
         $.constructor_path,
-        optional($.identifier),
+        optional($._handler_argument),
         $.handler_block,
       ),
+
+    _handler_argument: ($) =>
+      choice($.identifier, $.constructor_path, $.parenthesized_type, $.tuple_type),
 
     // First-class optic: `.a.b.[i]`, `.Some`, `.users.[].name`
     optic_literal: ($) =>
@@ -1439,12 +1461,15 @@ module.exports = grammar({
     alternative_block: ($) => block($, $.alternative),
 
     alternative: ($) =>
-      seq(
-        optional($._attribute_list),
-        $._pattern,
-        optional(seq($.pipe, optional($._attribute_list_semi), $._term)),
-        $.arrow,
-        $._term,
+      choice(
+        seq(
+          optional($._attribute_list),
+          $._pattern,
+          optional(seq($.pipe, optional($._attribute_list_semi), $._term)),
+          $.arrow,
+          $._term,
+        ),
+        $.splice,
       ),
 
     // `do [(Provider)]` + statements.
@@ -1458,8 +1483,38 @@ module.exports = grammar({
     do_statement: ($) =>
       choice(
         seq($.kw_let, $.local_block),
+        $.using_statement,
+        // `meta note`: attach metadata to what the block throws.
+        seq($.kw_meta, optional($.witness_supply), $._term),
         seq($._pattern, $.larrow, $._term),
         seq($._pattern, $.larrow_opt, $._term),
+        $._term,
+      ),
+
+    // `using x <- acquire with release`: the release is optional.
+    using_statement: ($) =>
+      seq(
+        $.kw_using,
+        $._pattern,
+        $.larrow,
+        $._term,
+        optional(seq($.kw_with, $._term)),
+      ),
+
+    // `try` + statements, `catch` + arms.
+    try_expression: ($) =>
+      seq($.kw_try, $.do_block, $.kw_catch, $.catch_block),
+
+    catch_block: ($) => block($, $.catch_arm),
+
+    // `pattern [: T] [| guard] [with trace] -> e`
+    catch_arm: ($) =>
+      seq(
+        $._pattern,
+        optional(seq($.colon, $._type_atom)),
+        optional(seq($.pipe, $._term)),
+        optional(seq($.kw_with, $._value_name)),
+        $.arrow,
         $._term,
       ),
 
@@ -1479,7 +1534,7 @@ module.exports = grammar({
         1,
         seq(
           $.constructor_path,
-          optional(choice($.identifier, $.constructor)),
+          optional($._handler_argument),
           $.handler_block,
         ),
       ),
@@ -1529,7 +1584,7 @@ module.exports = grammar({
       ),
 
     constructor_pattern: ($) =>
-      seq($.constructor_path, repeat1($._atomic_pattern)),
+      seq(choice($.constructor_path, $.splice), repeat1($._atomic_pattern)),
 
     _atomic_pattern: ($) =>
       choice(
@@ -1547,6 +1602,7 @@ module.exports = grammar({
         $.tuple_pattern,
         $.list_pattern,
         $.as_pattern,
+        $.splice,
       ),
 
     negation_pattern: ($) => seq($.op_minus, $._atomic_pattern),
@@ -1683,31 +1739,23 @@ module.exports = grammar({
         $.constructor,
       ),
 
-    // Type-level infix chains mirror the term layers over the same fixity
-    // table. `|` is deliberately absent: it separates `data` constructor
-    // branches and closes refinement predicates, so a type never swallows
-    // it.
-    _type_infix: ($) => $._type_or_expr,
-
-    _type_or_expr: ($) =>
-      infixRight($, $._type_or_expr, PREC.or, ['op_barbar'], $._type_and_expr),
-    _type_and_expr: ($) =>
-      infixRight($, $._type_and_expr, PREC.and, ['op_andand'], $._type_cmp_expr),
-    _type_cmp_expr: ($) =>
-      infixNonassoc(
-        $,
-        PREC.cmp,
-        ['op_eqeq', 'op_slasheq', 'op_lt', 'op_le', 'op_gt', 'op_ge'],
-        $._type_add_expr,
+    // Type-level infix chains are flat too. `|` is deliberately absent: it
+    // separates `data` constructor branches and closes refinement predicates,
+    // so a type never swallows it. So is `operator`, as before.
+    _type_infix: ($) =>
+      prec.right(
+        seq(
+          $._type_application,
+          repeat(seq($._type_operator, $._type_application)),
+        ),
       ),
-    _type_add_expr: ($) =>
-      infixLeft(
-        $, $._type_add_expr,
-        PREC.add,
-        ['op_plus', 'op_minus', 'op_star', 'op_slash', 'op_percent', 'op_ltgt',
-         'op_amp', 'op_caret', 'op_cons', 'op_ltlt', 'op_gtgt', 'op_ltbar',
-         'op_ltstar', 'op_stargt', 'op_bind'],
-        $._type_application,
+
+    _type_operator: ($) =>
+      choice(
+        $.op_barbar, $.op_bind, $.op_andand, $.op_eqeq, $.op_slasheq, $.op_lt,
+        $.op_le, $.op_gt, $.op_ge, $.op_ltbar, $.op_ltstar, $.op_stargt,
+        $.op_caret, $.op_cons, $.op_amp, $.op_ltgt, $.op_ltlt, $.op_gtgt,
+        $.op_plus, $.op_minus, $.op_star, $.op_slash, $.op_percent,
       ),
 
     // `Vec n a`, and a bracketed effect row as a prefix computation type
@@ -1738,7 +1786,18 @@ module.exports = grammar({
         $.named_application,
         $.effect_row,
         $.type_name_literal,
+        $.closure_type,
         $.splice,
+      ),
+
+    // `%1 (A -> B)`: a function that can be called once.
+    closure_type: ($) =>
+      seq(
+        choice(
+          alias($._closure_one, $.mult_one),
+          alias($._closure_aff, $.mult_aff),
+        ),
+        $.parenthesized_type,
       ),
 
     shape_type: ($) =>
@@ -1800,9 +1859,9 @@ module.exports = grammar({
         choice(
           seq(
             sepBy($.comma, choice($._type, $.shape_spread)),
-            optional(seq($.comma, $.effect_row_tail)),
+            repeat(seq($.comma, $.effect_row_tail)),
           ),
-          $.effect_row_tail,
+          sepBy1($.comma, $.effect_row_tail),
         ),
         $.rbracket,
       ),

@@ -1054,3 +1054,383 @@ sum-from n acc = go n
                     (application
                       (int_literal))
                     (rparen)))))))))))
+
+===============================
+data: constructors without arguments, multiplicities and deriving before the body
+===============================
+data Colour | Red | Green
+data Shape
+  | Circle Nat
+  | Empty
+  deriving (Eq)
+data %1 Handle
+  | Handle I64
+data %aff Ticket
+  | Ticket: Int -> Ticket
+data Point deriving (Eq, ToJSON) = { x: Int, y: Int }
+
+---
+
+(source_file
+  (declaration_block
+    (declaration
+      (data_declaration
+        (kw_data)
+        (constructor)
+        (constructor_body
+          (constructor_branch
+            (pipe)
+            (constructor))
+          (constructor_branch
+            (pipe)
+            (constructor)))))
+    (declaration
+      (data_declaration
+        (kw_data)
+        (constructor)
+        (constructor_body
+          (constructor_branch
+            (pipe)
+            (constructor)
+            (constructor_path
+              (constructor)))
+          (constructor_branch
+            (pipe)
+            (constructor)))
+        (deriving_clause
+          (kw_deriving)
+          (lparen)
+          (constructor_path
+            (constructor))
+          (rparen))))
+    (declaration
+      (data_declaration
+        (kw_data)
+        (mult_one)
+        (constructor)
+        (constructor_body
+          (constructor_branch
+            (pipe)
+            (constructor)
+            (constructor_path
+              (constructor))))))
+    (declaration
+      (data_declaration
+        (kw_data)
+        (mult_aff)
+        (constructor)
+        (constructor_body
+          (constructor_branch
+            (pipe)
+            (constructor)
+            (colon)
+            (constructor_path
+              (constructor))
+            (arrow_head
+              (arrow))
+            (constructor_path
+              (constructor))))))
+    (declaration
+      (data_declaration
+        (kw_data)
+        (constructor)
+        (deriving_clause
+          (kw_deriving)
+          (lparen)
+          (constructor_path
+            (constructor))
+          (comma)
+          (constructor_path
+            (constructor))
+          (rparen))
+        (record_body
+          (equals)
+          (field_block
+            (lbrace)
+            (field_declaration
+              (identifier)
+              (colon)
+              (constructor_path
+                (constructor)))
+            (comma)
+            (field_declaration
+              (identifier)
+              (colon)
+              (constructor_path
+                (constructor)))
+            (rbrace)))))))
+
+===============================
+machine: properties beside the clauses
+===============================
+machine Counter
+  init = Zero
+  actions = [step]
+  #[invariant]
+  bounded: State -> Bool
+  bounded _ = True
+
+---
+
+(source_file
+  (declaration_block
+    (declaration
+      (machine_declaration
+        (kw_machine)
+        (constructor)
+        (machine_block
+          (machine_clause
+            (identifier)
+            (equals)
+            (application
+              (constructor_path
+                (constructor))))
+          (machine_clause
+            (identifier)
+            (equals)
+            (application
+              (list_literal
+                (lbracket)
+                (application
+                  (variable
+                    (identifier)))
+                (rbracket))))
+          (method_signature
+            (attr_open)
+            (attr_name)
+            (rbracket)
+            (identifier)
+            (colon)
+            (constructor_path
+              (constructor))
+            (arrow_head
+              (arrow))
+            (constructor_path
+              (constructor)))
+          (equation
+            (identifier)
+            (wildcard)
+            (equals)
+            (application
+              (constructor_path
+                (constructor)))))))))
+
+===============================
+instance: representation equations and justifications
+===============================
+instance BToInt: Represent Beta Int
+  MkBeta x = x
+  view i = MkBeta i
+  justify MkBeta x = refl
+  justify view i = refl
+
+---
+
+(source_file
+  (declaration_block
+    (declaration
+      (instance_declaration
+        (kw_instance)
+        (instance_name
+          (constructor))
+        (colon)
+        (constructor_path
+          (constructor))
+        (constructor_path
+          (constructor))
+        (constructor_path
+          (constructor))
+        (instance_block
+          (instance_item
+            (representation_equation
+              (constructor)
+              (identifier)
+              (equals)
+              (application
+                (variable
+                  (identifier)))))
+          (instance_item
+            (equation
+              (identifier)
+              (identifier)
+              (equals)
+              (application
+                (constructor_path
+                  (constructor))
+                (variable
+                  (identifier)))))
+          (instance_item
+            (representation_equation
+              (kw_justify)
+              (constructor)
+              (identifier)
+              (equals)
+              (application
+                (variable
+                  (identifier)))))
+          (instance_item
+            (representation_equation
+              (kw_justify)
+              (identifier)
+              (identifier)
+              (equals)
+              (application
+                (variable
+                  (identifier))))))))))
+
+===============================
+resolve instance: named, ordered and extending clauses
+===============================
+resolve instance Codec App b extending (Codec Base b)
+  | special (before int, after unit): b ~ Int => tag _ = 9
+  | Mark b => tag x = mark x; size x = 1
+named resolve instance Alternate: Codec a
+  | unit: a ~ Unit => tag _ = 3
+resolve x = x
+
+---
+
+(source_file
+  (declaration_block
+    (declaration
+      (resolve_instance_declaration
+        (kw_resolve)
+        (kw_instance)
+        (constructor_path
+          (constructor))
+        (constructor_path
+          (constructor))
+        (type_variable
+          (identifier))
+        (kw_extending)
+        (parenthesized_type
+          (lparen)
+          (constructor_path
+            (constructor))
+          (constructor_path
+            (constructor))
+          (type_variable
+            (identifier))
+          (rparen))
+        (resolve_block
+          (resolve_clause
+            (pipe)
+            (identifier)
+            (lparen)
+            (resolve_order
+              (identifier)
+              (identifier))
+            (comma)
+            (resolve_order
+              (identifier)
+              (identifier))
+            (rparen)
+            (colon)
+            (type_variable
+              (identifier))
+            (tilde)
+            (constructor_path
+              (constructor))
+            (darrow)
+            (equation
+              (identifier)
+              (wildcard)
+              (equals)
+              (application
+                (int_literal))))
+          (resolve_clause
+            (pipe)
+            (constructor_path
+              (constructor))
+            (type_variable
+              (identifier))
+            (darrow)
+            (equation
+              (identifier)
+              (identifier)
+              (equals)
+              (application
+                (variable
+                  (identifier))
+                (variable
+                  (identifier))))
+            (semicolon)
+            (equation
+              (identifier)
+              (identifier)
+              (equals)
+              (application
+                (int_literal)))))))
+    (declaration
+      (resolve_instance_declaration
+        (kw_named)
+        (kw_resolve)
+        (kw_instance)
+        (instance_name
+          (constructor))
+        (colon)
+        (constructor_path
+          (constructor))
+        (type_variable
+          (identifier))
+        (resolve_block
+          (resolve_clause
+            (pipe)
+            (identifier)
+            (colon)
+            (type_variable
+              (identifier))
+            (tilde)
+            (constructor_path
+              (constructor))
+            (darrow)
+            (equation
+              (identifier)
+              (wildcard)
+              (equals)
+              (application
+                (int_literal)))))))
+    (declaration
+      (equation
+        (identifier)
+        (identifier)
+        (equals)
+        (application
+          (variable
+            (identifier)))))))
+
+===============================
+import syntax, and a module called syntax
+===============================
+import syntax web/html as html
+import syntax
+import foo
+
+---
+
+(source_file
+  (declaration_block
+    (declaration
+      (import_declaration
+        (kw_import)
+        (kw_syntax)
+        (module_path
+          (module_segment
+            (identifier))
+          (qual_slash)
+          (module_segment
+            (identifier)))
+        (kw_as)
+        (identifier)))
+    (declaration
+      (import_declaration
+        (kw_import)
+        (module_path
+          (module_segment
+            (identifier)))))
+    (declaration
+      (import_declaration
+        (kw_import)
+        (module_path
+          (module_segment
+            (identifier)))))))

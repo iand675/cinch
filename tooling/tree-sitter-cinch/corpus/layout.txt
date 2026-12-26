@@ -120,3 +120,255 @@ f = let x = 1
           (application
             (variable
               (identifier))))))))
+
+===============================
+names that are keywords elsewhere open no block
+===============================
+data Site = { module: String, span: Span }
+home site = site.module
+machine: Header -> Machine
+machine h = case h of
+  Header m -> m
+keep = \handler -> case handler of
+  Some x -> x
+  None -> machine handler
+
+---
+
+(source_file
+  (declaration_block
+    (declaration
+      (data_declaration
+        (kw_data)
+        (constructor)
+        (record_body
+          (equals)
+          (field_block
+            (lbrace)
+            (field_declaration
+              (identifier)
+              (colon)
+              (constructor_path
+                (constructor)))
+            (comma)
+            (field_declaration
+              (identifier)
+              (colon)
+              (constructor_path
+                (constructor)))
+            (rbrace)))))
+    (declaration
+      (equation
+        (identifier)
+        (identifier)
+        (equals)
+        (application
+          (variable
+            (identifier))
+          (projection
+            (proj_dot)
+            (identifier)))))
+    (declaration
+      (value_signature
+        (identifier)
+        (colon)
+        (constructor_path
+          (constructor))
+        (arrow_head
+          (arrow))
+        (constructor_path
+          (constructor))))
+    (declaration
+      (equation
+        (identifier)
+        (identifier)
+        (equals)
+        (case_expression
+          (kw_case)
+          (application
+            (variable
+              (identifier)))
+          (kw_of)
+          (alternative_block
+            (alternative
+              (constructor_pattern
+                (constructor_path
+                  (constructor))
+                (identifier))
+              (arrow)
+              (application
+                (variable
+                  (identifier))))))))
+    (declaration
+      (equation
+        (identifier)
+        (equals)
+        (lambda
+          (backslash)
+          (identifier)
+          (arrow)
+          (case_expression
+            (kw_case)
+            (application
+              (variable
+                (identifier)))
+            (kw_of)
+            (alternative_block
+              (alternative
+                (constructor_pattern
+                  (constructor_path
+                    (constructor))
+                  (identifier))
+                (arrow)
+                (application
+                  (variable
+                    (identifier))))
+              (alternative
+                (constructor_path
+                  (constructor))
+                (arrow)
+                (application
+                  (variable
+                    (identifier))
+                  (variable
+                    (identifier)))))))))))
+
+===============================
+let: the in after a handler in parentheses closes the block
+===============================
+main =
+  let result = handle walk with (handler Pick
+        return x -> x
+        pick a resume k -> k a)
+  in result
+
+---
+
+(source_file
+  (declaration_block
+    (declaration
+      (equation
+        (identifier)
+        (equals)
+        (let_expression
+          (kw_let)
+          (local_block
+            (local_declaration
+              (pattern_binding
+                (identifier)
+                (equals)
+                (handle_expression
+                  (kw_handle)
+                  (application
+                    (variable
+                      (identifier)))
+                  (kw_with)
+                  (application
+                    (tuple_expression
+                      (lparen)
+                      (application
+                        (handler_expression
+                          (kw_handler)
+                          (constructor_path
+                            (constructor))
+                          (handler_block
+                            (handler_clause
+                              (kw_return)
+                              (identifier)
+                              (arrow)
+                              (application
+                                (variable
+                                  (identifier))))
+                            (handler_clause
+                              (identifier)
+                              (identifier)
+                              (kw_resume)
+                              (identifier)
+                              (arrow)
+                              (application
+                                (variable
+                                  (identifier))
+                                (variable
+                                  (identifier)))))))
+                      (rparen)))))))
+          (kw_in)
+          (application
+            (variable
+              (identifier))))))))
+
+===============================
+unsafe prim: the body is indented past unsafe
+===============================
+unsafe prim peek: Int -> Int
+  llvm { ret i64 %0 }
+
+---
+
+(source_file
+  (declaration_block
+    (declaration
+      (prim_declaration
+        (kw_unsafe)
+        (kw_prim)
+        (identifier)
+        (colon)
+        (constructor_path
+          (constructor))
+        (arrow_head
+          (arrow))
+        (constructor_path
+          (constructor))
+        (prim_body_block
+          (prim_body
+            (target_family
+              (kw_llvm))
+            (prim_fragment)))))))
+
+===============================
+the first declaration, not the comment above it, sets the root column
+===============================
+-- generated
+  export a
+  a = 1
+
+---
+
+(source_file
+  (declaration_block
+    (comment)
+    (declaration
+      (export_declaration
+        (kw_export)
+        (export_item
+          (identifier))))
+    (declaration
+      (equation
+        (identifier)
+        (equals)
+        (application
+          (int_literal))))))
+
+===============================
+a block comment before an indented file
+===============================
+{- generated -}
+  a = 1
+  b = 2
+
+---
+
+(source_file
+  (comment)
+  (declaration_block
+    (declaration
+      (equation
+        (identifier)
+        (equals)
+        (application
+          (int_literal))))
+    (declaration
+      (equation
+        (identifier)
+        (equals)
+        (application
+          (int_literal))))))

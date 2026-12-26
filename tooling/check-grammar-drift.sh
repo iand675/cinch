@@ -18,7 +18,7 @@
 #   tooling/check-grammar-drift.sh            # surface
 #   tooling/check-grammar-drift.sh --core     # Core
 #
-# Requirements: the tree-sitter CLI on PATH (0.26 tested; `npx
+# Requirements: the tree-sitter CLI on PATH (0.27 tested; `npx
 # tree-sitter-cli` also works via TREE_SITTER below) and a C compiler.
 set -euo pipefail
 
