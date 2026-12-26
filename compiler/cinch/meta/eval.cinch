@@ -588,6 +588,11 @@ apply-meta-val fuel st fv av =
 fst-eval: (MetaVal, MetaEvalState) -> MetaVal
 fst-eval (v, _) = v
 
+lookup-meta: MetaVal -> List MetaVal -> Option MetaVal
+lookup-meta key entries = case entries of
+  MVTuple [k, value] : more -> if meta-val-eq key k then Some value else lookup-meta key more
+  _ -> None
+
 try-clause-arity: List (List Pat, Expr) -> List MetaVal -> Bool
 try-clause-arity clauses args = case clauses of
   [] -> True
@@ -665,7 +670,7 @@ meta-library-binary =
   , "data/result.map", "data/list.map", "category/foldable.fold-map", "data/list.filter", "data/list.find"
   , "category/foldable.find", "data/list.any", "category/foldable.any", "data/list.all", "category/foldable.all"
   , "data/list.partition", "data/list.drop", "data/list.take", "data/list.nth", "data/list.zip", "data/list.append"
-  , "data/list.sort-by"
+  , "data/list.sort-by", "data/list.lookup"
   ]
 
 meta-library-ternary: List String
@@ -785,6 +790,9 @@ apply-builtin fuel st name args =
     _ -> (MVUnit, st)
   else if name == "function/combinators.fst" then case args of [MVTuple [a, _]] -> (a, st); _ -> (MVUnit, st)
   else if name == "function/combinators.snd" then case args of [MVTuple [_, b]] -> (b, st); _ -> (MVUnit, st)
+  else if name == "data/list.lookup" then case args of
+    [key, MVList entries] -> (MVOption (lookup-meta key entries), st)
+    _ -> (MVUnit, st)
   else if name == "data/list.reverse" then case args of [MVList xs] -> (MVList (reverse xs), st); _ -> (MVList [], st)
   else if name == "data/list.length-nat" || elem name ["data/string.length", "data/list.length", "category/foldable.length"] then case args of
     [MVList xs] -> (MVNat (len-vals xs), st)
@@ -916,7 +924,7 @@ attr-flag-matches aname args key = any (attr-flag-matches-one aname key) args
 
 attr-flag-matches-one: String -> String -> MetaVal -> Bool
 attr-flag-matches-one aname key v = case v of
-  MVCon c [MVString flag] | last-qual-seg c == "Flag" -> aname <> "-" <> flag == key
+  MVCon c [MVString flag] | last-qual-seg c == "AttrFlag" -> aname <> "-" <> flag == key
   _ -> False
 
 any-attr-matches: List MetaVal -> String -> Bool
@@ -950,7 +958,7 @@ find-keyed-arg args key = case find (keyed-arg-matches key) args of
 
 keyed-arg-matches: String -> MetaVal -> Bool
 keyed-arg-matches key v = case v of
-  MVCon c [MVString k, _] | last-qual-seg c == "Keyed" -> k == key
+  MVCon c [MVString k, _] | last-qual-seg c == "AttrKeyed" -> k == key
   _ -> False
 
 make-diag-row: String -> MetaVal -> MetaVal -> MetaVal -> MetaVal
@@ -1718,7 +1726,7 @@ eval-query-expr fuel st env rhs = case rhs of
     let rows = table-rows tname (st.eval-tables)
         filters = eval-query-filters fuel st env fields
     in map MVRecord (filter-rows-by filters rows)
-  EApp _ (EVar _ fname) inner | last-qual-seg fname == "to-list" ->
+  EApp _ (EVar _ "to-list") inner ->
     [MVList (eval-query-expr fuel st env inner)]
   EApp _ (EApp _ (EVar _ fname) keyfn-expr) inner | names-definition fname "data/list.sort-by" ->
     let vals = eval-query-expr fuel st env inner in

@@ -1,3 +1,4 @@
+-- expect: run 42
 
 data Vec3 = {
   x: F64,
@@ -22,7 +23,7 @@ sum-ray r = case r of
 
 loop-ray: I64 -> I64 -> I64
 loop-ray i acc =
-  if i == 0 then acc
+  if i <= 0 then acc
   else
     let r = make-ray 3.0 4.0 in
     let s = sum-ray r in

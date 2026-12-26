@@ -1667,22 +1667,27 @@ expand-module-deriving: String -> List Decl -> List Decl
 expand-module-deriving mod-name ds =
   expand-decls-deriving (trace-declarations ds ds [] [] None) []
 
+-- An attribute can wrap a deriving clause. Keep the attribute on its
+-- declaration and expose the generated requests to the module pass.
+expand-decl-deriving: Decl -> List Decl
+expand-decl-deriving d = case d of
+  DGeneratedGroup sp "__cinch_meta_attr__" raw (DDecl at inner (DDeclsEnd end)) ->
+    (case expand-decl-deriving inner of
+      head : requests -> DGeneratedGroup sp "__cinch_meta_attr__" raw (decl-spine sp [head]) : requests
+      [] -> [d])
+  DGeneratedGroup sp owner _ _ | owner == derive-marker-owner || owner == json-marker-owner ->
+    case unwrap-derive-and-json d of
+      (classes, jraws, inner) ->
+        let tname = (case inner of DData _ n _ _ -> n; DRecord _ n _ _ -> n; _ -> "")
+            attr-stubs = map (\jraw -> DGeneratedGroup sp "__cinch_attr__" (tname <> ":json:" <> jraw) (decl-spine sp [])) jraws
+            req-stubs = map (\cls -> DGeneratedGroup sp "__cinch_derive_req__" (tname <> ":" <> cls) (decl-spine sp [])) classes
+        in if tname == "" then [inner] else inner : (attr-stubs <> req-stubs)
+  _ -> [d]
+
 expand-decls-deriving: List Decl -> List Decl -> List Decl
 expand-decls-deriving ds acc = case ds of
   [] -> reverse acc
-  d : rest -> case d of
-    DGeneratedGroup sp owner _ _ | owner == derive-marker-owner || owner == json-marker-owner ->
-      case unwrap-derive-and-json d of
-        (classes, jraws, inner) ->
-          let is-type-decl = (case inner of DData _ _ _ _ -> True; DRecord _ _ _ _ -> True; _ -> False) in
-          if not is-type-decl then
-            expand-decls-deriving rest (inner : acc)
-          else
-            let tname = (case inner of DData _ n _ _ -> n; DRecord _ n _ _ -> n; _ -> "") in
-            let attr-stubs = map (\jraw -> DGeneratedGroup sp "__cinch_attr__" (tname <> ":json:" <> jraw) (decl-spine sp [])) jraws
-                req-stubs = map (\cls -> DGeneratedGroup sp "__cinch_derive_req__" (tname <> ":" <> cls) (decl-spine sp [])) classes
-            in expand-decls-deriving rest ((reverse req-stubs) <> (reverse attr-stubs) <> (inner : acc))
-    _ -> expand-decls-deriving rest (d : acc)
+  d : rest -> expand-decls-deriving rest (reverse (expand-decl-deriving d) <> acc)
 
 -- Parse generated declaration source text for `Syntax.parseDeclarations`.
 indent-stage-lines: List String -> String

@@ -1,0 +1,34 @@
+-- expect: run 0
+import data/machine
+
+-- Four channels and a sum discriminator fit inside one payload word.
+data Rgba = {
+  red: U8,
+  green: U8,
+  blue: U8,
+  alpha: U8,
+}
+
+data Colour
+  | Clear: Colour
+  | Pixel: Rgba -> Colour
+
+data Packet
+  | Packet: Colour -> I64 -> Packet
+
+#[inline(never)]
+paint: U8 -> Colour
+paint n = Pixel (Rgba { red = n, green = 2, blue = 3, alpha = 255 })
+
+#[inline(never)]
+packet: Colour -> Packet
+packet c = Packet c 7
+
+#[inline(never)]
+valid: Packet -> Bool
+valid p = case p of
+  Packet Clear _ -> False
+  Packet (Pixel c) n -> c.red == 5 && c.alpha == 255 && n == 7
+
+main: Int
+main = if valid (packet (paint 5)) then 0 else 1

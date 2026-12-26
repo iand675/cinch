@@ -1,0 +1,25 @@
+-- expect: run 0
+import data/machine
+
+-- Two physically identical blocks allocated in the same worker.
+data Ticket
+  | Ticket: I64 -> I64 -> Ticket
+
+data Seat
+  | Seat: I64 -> I64 -> Seat
+
+data Booking
+  | Booking: Ticket -> Seat -> Booking
+
+#[inline(never)]
+book: I64 -> Booking
+book n = Booking (Ticket n 3) (Seat n 5)
+
+#[inline(never)]
+verify: Booking -> I64
+verify booking = case booking of
+  Booking (Ticket a b) (Seat c d) ->
+    wrapping-add-i64 (wrapping-add-i64 a b) (wrapping-add-i64 c d)
+
+main: Int
+main = if verify (book 7) == 22 then 0 else 1

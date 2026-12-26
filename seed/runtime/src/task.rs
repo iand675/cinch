@@ -129,6 +129,8 @@ struct CancelHooks {
 
 /// One spawned task's shared state.
 pub struct TaskState {
+    /// Runtime trace slot follows this task across scheduler threads.
+    pub(crate) span: usize,
     /// The cooperative cancellation request (section 4).
     cancel: AtomicBool,
     /// Set once the body has returned; the cleanup acknowledgment.
@@ -144,8 +146,9 @@ pub struct TaskState {
 }
 
 impl TaskState {
-    pub(crate) fn new() -> TaskState {
+    pub(crate) fn new(name: &'static str) -> TaskState {
         TaskState {
+            span: crate::otel::spawn(name),
             cancel: AtomicBool::new(false),
             done: AtomicBool::new(false),
             result: AtomicI64::new(0),
@@ -169,6 +172,7 @@ impl TaskState {
     /// cancellable wait reads the flag before it suspends.
     pub(crate) fn request_cancel(&self) {
         if !self.cancel.swap(true, Ordering::SeqCst) {
+            crate::otel::cancel(self.span);
             if let Some(p) = self.parker.get() {
                 p.unpark();
             }
@@ -275,7 +279,7 @@ impl Scope {
                 crate::arena::mark_mt_all_active();
             }
         }
-        let state = Arc::new(TaskState::new());
+        let state = Arc::new(TaskState::new("cinch.task"));
         let handle = Arc::into_raw(state.clone()) as i64;
         self.lock().children.push(state.clone());
         let scope = Arc::clone(self);
@@ -288,7 +292,9 @@ impl Scope {
         crate::sched::spawn(
             state,
             Box::new(move || {
+                crate::otel::resume("cinch.task.start");
                 let result = unsafe { apply_closure(closure, UNIT_WORD) };
+                crate::otel::finish(result_tag(result) == TASK_ERR_TAG);
                 scope.finish(&task, result);
             }),
         );
@@ -324,7 +330,7 @@ impl Scope {
         // The lock is not held across the park: the caller may resume on
         // another thread.
         drop(inner);
-        crate::park::park();
+        crate::park::park_for("join");
     }
 
     /// `joinAllOrCancel` (section 2): wait for every task in `handles`,
@@ -554,6 +560,17 @@ thread_local! {
     /// The scheduler exchanges it at every switch ([`swap_current`]), so
     /// it is the running fiber's task, not the thread's.
     static CURRENT_TASK: Cell<Option<Arc<TaskState>>> = const { Cell::new(None) };
+}
+
+/// Borrow just the telemetry index. Never keep a TLS address across a switch.
+#[inline(never)]
+pub(crate) fn current_span() -> Option<usize> {
+    CURRENT_TASK.with(|c| {
+        let cur = c.take();
+        let index = cur.as_ref().map(|s| s.span);
+        c.set(cur);
+        index
+    })
 }
 
 /// Make `task` the calling thread's running task and answer the one it

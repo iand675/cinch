@@ -321,6 +321,10 @@
       "symbol": "data/vector.Filterable_Vector"
     },
     {
+      "classes": "",
+      "symbol": "data/vector.Foldable_Vector"
+    },
+    {
       "classes": "O",
       "symbol": "data/vector.FromList_Vector"
     },
@@ -583,6 +587,10 @@
       "symbol": "data/mutable/vec.with-capacity"
     },
     {
+      "classes": "T",
+      "symbol": "data/vector.append"
+    },
+    {
       "classes": "O",
       "symbol": "data/vector.empty"
     },
@@ -653,6 +661,10 @@
     {
       "classes": "T",
       "symbol": "data/vector.push-front"
+    },
+    {
+      "classes": "T",
+      "symbol": "data/vector.replicate"
     },
     {
       "classes": "O",

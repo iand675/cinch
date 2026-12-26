@@ -1,0 +1,14 @@
+-- expect: run 42
+data Envelope a
+  | Closed
+  | Present a
+
+bump: Int %aff -> Int
+bump n = n + 3
+
+main: Int
+main =
+  let v = review .Present 39
+  in case preview .Present (over .Present bump v) of
+    Some x -> x
+    None -> 0

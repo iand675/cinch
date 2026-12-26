@@ -1,6 +1,4 @@
 -- expect: run 0
--- The seed defines no constructors for refinement types.
--- expect-broken: seed
 import data/nat as nat
 import data/int as int
 per: Nat -> Nat -> Nat

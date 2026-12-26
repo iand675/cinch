@@ -79,7 +79,7 @@ pub(crate) mod fair_lock {
                 w
             };
             while !waiter.granted.load(Ordering::Acquire) {
-                park::park();
+                park::park_for("mutex");
             }
             FairMutexGuard { mutex: self }
         }
@@ -389,7 +389,7 @@ fn cancelled() -> bool {
 
 #[cfg(not(target_family = "wasm"))]
 fn suspend(_waiter: &Waiter, _mode: i64) {
-    park::park();
+    park::park_for("mvar");
 }
 
 #[cfg(target_family = "wasm")]

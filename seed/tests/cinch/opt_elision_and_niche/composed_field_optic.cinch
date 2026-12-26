@@ -1,0 +1,13 @@
+-- expect: run 42
+data Point = { x: Int, y: Int }
+data Boxed = { point: Point, amount: Int }
+
+bump: Int %1 -> Int
+bump n = n + 1
+
+main: Int
+main =
+  let start = Boxed (Point 3 2) 1
+      changed = set (.point >>> .x) 38 start
+      shifted = over .point.y bump changed
+  in get .point.x shifted + get (.point >>> .y) shifted + shifted.amount

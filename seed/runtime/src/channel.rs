@@ -427,9 +427,9 @@ fn wait_for_token(token: &SelectToken, mode: i64, deadline: Option<Instant>) -> 
                 }
                 continue;
             }
-            park::park_timeout(dl - now);
+            park::park_timeout_for("channel", dl - now);
         } else {
-            park::park();
+            park::park_for("channel");
         }
     }
 }

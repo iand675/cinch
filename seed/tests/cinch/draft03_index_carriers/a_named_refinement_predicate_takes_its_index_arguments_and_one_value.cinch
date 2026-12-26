@@ -1,3 +1,4 @@
+-- expect: check
 type InRange (lo: Int) (hi: Int) a = { x: a | lo <= x && x <= hi }
 
 byte: { r: Nat | InRange 0 255 r }

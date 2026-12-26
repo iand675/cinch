@@ -1,2 +1,3 @@
+-- expect: check
 add-finite: (x: { x: F32 | Finite x }) -> (y: { y: F32 | Finite y }) -> { r: F32 | NotNaN r }
 add-finite x y = x

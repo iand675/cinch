@@ -459,7 +459,9 @@ export-entries: String -> list/List (String, String, String) -> Json -> ExportEn
 export-entries home rows exports =
   ExportEntries
     (row-table "symbol" (field "values" exports))
-    (row-table-into "identity" (field "type_aliases" exports) (row-table "identity" (field "types" exports)))
+    -- A transparent refinement is present in both tables. Its checked
+    -- carrier and predicate take precedence over the display-only RHS.
+    (row-table-into "identity" (field "types" exports) (row-table "identity" (field "type_aliases" exports)))
     (row-table "identity" (field "signatures" exports))
     (constructor-table (field "types" exports))
     (method-table (field "signatures" exports))

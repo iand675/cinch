@@ -1,6 +1,4 @@
 -- expect: refuse "E-LINT-FORBIDDEN-ALLOW"
--- Only Stage 3 has this check.
--- expect-broken: seed
 import algebra/arithmetic ((*), (+), (-))
 import data/result (Err, Ok, Result)
 import relation/ord ((>))

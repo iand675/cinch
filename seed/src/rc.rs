@@ -3274,6 +3274,7 @@ fn small_literal(e: &Core) -> bool {
 /// The class of a computed argument, when it is known. Only a saturated
 /// call has its callee's result class: fewer arguments build a closure, an
 /// `Obj`, and more apply the result, whose class is not known here.
+#[crate::grows_stack]
 fn argument_class(e: &Core, cx: &Callees<'_>, classes: &HashMap<usize, Class>) -> Option<Class> {
     let applied = |given: usize, arity: usize, result: Option<Class>| match given.cmp(&arity) {
         std::cmp::Ordering::Equal => result,
@@ -3281,6 +3282,9 @@ fn argument_class(e: &Core, cx: &Callees<'_>, classes: &HashMap<usize, Class>) -
         std::cmp::Ordering::Greater => None,
     };
     match e {
+        // A nested call can already have its own argument temporaries.
+        // Look through them with the same result and arity information.
+        Core::Let(_, _, _, body) => argument_class(body, cx, classes),
         // A positive-arity global is a static closure; a zero-arity
         // global executes its thunk and owns the resulting value.
         Core::Global(g, _) => cx.arity.get(g.as_str()).and_then(|a| {

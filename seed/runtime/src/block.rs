@@ -141,9 +141,9 @@ unsafe fn shaped_has_counted_slots(field: u32, ext: Option<u64>) -> bool {
 /// counting global allocator ([`crate::heap`]) never answers null, so a
 /// refused allocation never returns here either.
 unsafe fn allocate_block(payload: usize, header: u64, ext: Option<u64>, immortal: bool, zeroed: bool) -> *mut u8 {
-    if !immortal && ext.is_none() && crate::heap::fast_alloc_enabled() {
+    if !immortal && ext.is_none() {
         if let Some(total) = payload.checked_add(HEADER_BYTES) {
-            if let Some(base) = unsafe { crate::heap::alloc_block_fast_small(total) } {
+            if let Some(base) = unsafe { crate::heap::alloc_block_fast_small(total, header) } {
                 let p = unsafe { base.add(HEADER_BYTES) };
                 if zeroed {
                     unsafe { p.write_bytes(0, payload) };
@@ -197,6 +197,7 @@ unsafe fn allocate_block(payload: usize, header: u64, ext: Option<u64>, immortal
         None => unsafe { base.add(HEADER_BYTES) },
     };
     unsafe { write_header(p, header) };
+    unsafe { crate::otel::allocation(p, layout.size(), header) };
     if !immortal {
         unsafe { crate::arena::note_escape_heap_alloc(p, layout.size()) };
         unsafe { crate::allocator::note_mortal_alloc(p) };
@@ -246,8 +247,8 @@ pub unsafe fn allocate_shaped(size: usize, kind: u8, field: u32, zeroed: bool) -
     }
     let hdr = header(RC_FRESH, kind, field);
     let total = payload + HEADER_BYTES;
-    if !zeroed && total <= crate::small::MAX_SMALL && crate::heap::fast_alloc_enabled() {
-        if let Some(base) = unsafe { crate::heap::alloc_block_fast_small(total) } {
+    if !zeroed && total <= crate::small::MAX_SMALL {
+        if let Some(base) = unsafe { crate::heap::alloc_block_fast_small(total, hdr) } {
             let p = unsafe { base.add(HEADER_BYTES) };
             unsafe { write_header(p, hdr) };
             return p;
@@ -305,12 +306,10 @@ pub unsafe fn allocate_ctor(size: usize, field: u32, zeroed: bool) -> *mut u8 {
 pub unsafe fn allocate_ctor_fixed<const PAYLOAD: usize>(field: u32) -> *mut u8 {
     let hdr = header(RC_FRESH, KIND_CTOR, field);
     let total = PAYLOAD + HEADER_BYTES;
-    if crate::heap::fast_alloc_enabled() {
-        if let Some(base) = unsafe { crate::heap::alloc_block_fast_small(total) } {
-            let p = unsafe { base.add(HEADER_BYTES) };
-            unsafe { write_header(p, hdr) };
-            return p;
-        }
+    if let Some(base) = unsafe { crate::heap::alloc_block_fast_small(total, hdr) } {
+        let p = unsafe { base.add(HEADER_BYTES) };
+        unsafe { write_header(p, hdr) };
+        return p;
     }
     unsafe { allocate_ctor_fixed_slow::<PAYLOAD>(field, hdr, total) }
 }
@@ -334,6 +333,7 @@ unsafe fn allocate_ctor_fixed_slow<const PAYLOAD: usize>(field: u32, hdr: u64, t
     crate::alloc_kinds::note(KIND_CTOR, total);
     let p = unsafe { base.add(HEADER_BYTES) };
     unsafe { write_header(p, hdr) };
+    unsafe { crate::otel::allocation(p, total, hdr) };
     unsafe { crate::arena::note_escape_heap_alloc(p, total) };
     unsafe { crate::allocator::note_mortal_alloc(p) };
     if !crate::small::owns(base)
@@ -753,6 +753,7 @@ pub unsafe fn free(p: *mut u8) {
 #[inline(always)]
 pub(crate) unsafe fn free_in(p: *mut u8, h: u64, debug: bool, local: Option<&crate::small::Heap>) {
     if !crate::heap::fast_free_enabled() {
+        crate::otel::released(p);
         crate::arena::note_escape_heap_free(p);
         crate::allocator::note_mortal_free(p);
     }

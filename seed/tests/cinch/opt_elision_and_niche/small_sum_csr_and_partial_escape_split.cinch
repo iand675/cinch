@@ -1,10 +1,13 @@
+-- expect: run 42
 safe-step: I64 -> Option I64
-safe-step n = if n == 0 then None else Some (wrapping-sub-i64 n 1)
+safe-step n = if n <= 0 then None else Some (wrapping-sub-i64 n 1)
 
 go: I64 -> I64 -> I64
 go n acc = case safe-step n of
   None -> acc
-  Some prev -> go prev (wrapping-add-i64 acc 1)
+  Some prev ->
+    if n <= 0 then acc
+    else go (wrapping-sub-i64 n 1) (wrapping-add-i64 acc (wrapping-sub-i64 n prev))
 
 main: Int
 main = if go 2000 0 == 2000 then 42 else 1

@@ -221,6 +221,145 @@ cinch-alloc: blocks=9 bytes=284 peak=196 header-blocks=3 header-bytes=72 immorta
 
 Heap, stack, and thread exhaustion all exit `73` with one stderr line naming the exhausted resource.
 
+## Native execution tracing and profiling
+
+Run a compiled native Cinch executable with [the local profiler](../tooling/cinch_profile.py). The command uses Python 3.9+ and [Samply](https://github.com/mstange/samply) for CPU sampling. The runtime alone can capture tasks, waits and heap blocks. Capture is disabled by default.
+
+```sh
+# Start with the task timeline and sampled CPU stacks. Use a fresh directory per run.
+tooling/cinch_profile.py record -o before -- ./worker input
+tooling/cinch_profile.py record -o after -- ./worker input
+tooling/cinch_profile.py diff before after
+
+# Keep all in-process hooks disabled, or run the runtime without the native sampler.
+tooling/cinch_profile.py record --cpu-only --rate 500 -o spin -- ./worker input
+tooling/cinch_profile.py record --runtime-only --heap 65536 -o heap -- ./worker input
+tooling/cinch_profile.py record --heap exact -o small -- ./small-reproducer
+
+# Direct runtime capture works without Python or Samply.
+OTEL_SERVICE_NAME=worker CINCH_OTEL_DIR=./capture CINCH_OTEL_HEAP=off ./worker input
+tooling/cinch_profile.py summary capture
+tooling/cinch_profile.py report capture -o capture.html
+```
+
+Open the recording's `index.html` locally. Select a signal, click a task and drag over a time interval. The cards summarize the full run. The graph and table show the selection. Click a frame to isolate a branch or use **Bottom up** to find callers of a hot leaf. The table counts a recursive function once per stack for inclusive cost. The CLI comparison reports absolute differences. Use the same input, flags, sampling rate and amount of work, and repeat noisy measurements. See the [reproducible benchmark](../benchmarks/runtime/README.md).
+
+### Allocation and reuse
+
+Start with `--heap 65536` on a representative run. **Allocated** weights stacks by bytes. **Blocks allocated** divides each observation's weight by the physical block size, so sampled counts are estimates and can be fractional. A leaf such as `data/core.Cons #1 · 24 B` describes the constructor at allocation, including its header. Tags are local to the type. The name describes the original allocation even when a later reuse changes the tag. **Native frames** shows the original stack, including allocator internals.
+
+For a small reproducer, use `--heap exact`. **Freed within 1 ms** groups bytes by the allocation stack of blocks observed to die in less than one millisecond. Click the lifetime chart to see which allocations were still live at that point. Compare with peak and return snapshots. Flight recordings estimate churn and survivors within the retained window. Lost lifetimes disable those views. These measurements include recorder time. A long-lived cell can have held several different values.
+
+#### Application constructors
+
+Use the ordinary unstripped executable and the exact Stage 3 application LLVM text used to build it. Keep the `cinch.ctor` comments, which bind checked names to allocation results. The [worked example](../benchmarks/runtime/README.md#ownership-probes) builds `cells.ll` and `plain`.
+
+```sh
+tooling/cinch_profile.py application-map build/cells.ll --executable build/plain
+tooling/cinch_profile.py record --runtime-only --heap 65536 -o sampled -- ./build/plain copies
+# This also works for a recording made before the map existed.
+tooling/cinch_profile.py report sampled --executable build/plain -o named.html
+```
+
+The map defaults to `build/plain.ctors.json`. Use `-o` for another location and pass that path with `--application-map` to `record`, `report`, `summary` or `unpack`. For replay, supply the original `--executable`. Its SHA-256 must match the map. Generating a map and rendering a report leave the executable and the recording untouched. New recordings with a map store `cinch.heap.constructor_name` during conversion. Click a name to filter its stacks. The report shows the share of recorded constructor bytes with names. Compare runs with the same coverage.
+
+Both map commands support macOS arm64 and Linux x86-64 and arm64. Use the same Clang as the native `-O2` build and a DWARF line reader (`llvm-dwarfdump`, macOS `dwarfdump` or GNU `readelf` on Linux). Linux also uses `ld` to combine object sections. PIE executables work without `-rdynamic` when the recorded stack identifies both the recorder and allocator. Keep the ELF symbol table. Missing or ambiguous frames retain numeric labels such as `ctor #1`.
+
+The tool compiles temporary objects to locate inlined allocation calls and verifies their machine code against the executable. It checks the call offset, allocator, physical block size and tag, including the larger headers used by application constructors with external descriptors. Naming adds no instructions to the program. Stack capture and optional ownership counters still have a cost. See [measurements and limitations](../benchmarks/runtime/README.md#constructor-names).
+
+#### Ownership counters
+
+For ownership analysis, make a **separate profiling executable** from the Stage 3 LLVM file. The bootstrap compiler uses generic branch labels and supports heap capture only for this analysis. The tool uses Clang and the matching base object and runtime archive. Defaults are the adjacent `.library.o` and the local release runtime. Use `--library` and `--runtime` to override them.
+
+```sh
+# Names and ownership counters together
+tooling/cinch_profile.py instrument build/cells.ll --source benchmarks/runtime/ownership.cinch -o build/probed
+tooling/cinch_profile.py record --runtime-only --heap exact -o unique -- ./build/probed unique
+tooling/cinch_profile.py record --runtime-only --heap exact -o joined -- ./build/probed joined
+tooling/cinch_profile.py diff unique joined -o changes.html
+```
+
+- `instrument` builds an application map from the LLVM text after inserting counters. Use `--no-constructor-names` to skip map creation. For convenience, `--constructors-only` links the original text and emits its map with no counters. Add the [library map](#precompiled-library-constructors) to include precompiled calls.
+- **Cell reused** and **Fresh cell** count taken branches at recognized reuse guards. A non-exclusive reset is a separate observation. A fallback can be necessary for correctness. Inspect the input's other owners before changing code. For arrays, slots and bytes, probes compare the input and returned storage. Growth can require new storage even for a unique owner.
+- **Request dup/drop** counts calls. Generated helper counters distinguish actual header updates and last drops. A fused increment can represent several references. A request can also skip the write entirely. Use `--reuse-only` on the instrument command to omit reset, allocation and reference-count probes.
+- The optional `--source` supplies unique Main declaration lines and signatures. Site locations use original LLVM lines and debug lines when available. Choose a function in the report to filter its allocation stacks. A symbol can cover several sites. Inlining and tail calls can remove frames.
+- The counters cover recognized operations in the emitted application module. They exclude precompiled library bodies, recursive runtime releases and operations erased by optimization. The probe pass depends on the compiler's IR conventions. It cannot infer every reuse opportunity. Compact tail loops batch counts locally and publish on return. Other sites use atomic increments. The separate `ownership.json` contains whole-run totals on normal exit, independent of task and time filters. The ordinary executable has no site probes.
+- The comparison aligns whole symbol paths and collapses unknown absolute addresses. Width represents the larger value per path. Red indicates additional cost and teal indicates savings. Different sampling periods are skipped. Ownership changes aggregate operations present in both builds by function, so moving a site within a function preserves the comparison.
+
+#### Precompiled library constructors
+
+The library map works with captures from an ordinary executable, including recordings made before the map existed. Use the original unstripped executable, its linked library object and the matching ABI 10 provider. Keep `provider.json`, `library.ll`, `library.o` and `library.cpk` together. Map generation uses the bootstrap package inspector and the [application map tools](#application-constructors). Build the map once per provider.
+
+```sh
+tooling/cinch_profile.py library-map "$PROVIDER/provider.json" -o build/library-map.json
+
+# Add library names to an existing report without modifying the recording.
+tooling/cinch_profile.py report joined --executable build/probed \
+    --library build/cells.library.o --library-map build/library-map.json -o library.html
+
+# Persist names in new profiles, including flight captures.
+tooling/cinch_profile.py record --runtime-only --heap exact --library build/cells.library.o \
+    --library-map build/library-map.json -o mapped -- ./build/probed joined
+```
+
+`summary` and `unpack` accept the same lookup arguments as `report`. The library object defaults to the executable path with its suffix replaced by `.library.o`. For a differential graph, record both runs with maps, or unpack each flight journal with its own executable and map first.
+
+The tool checks the provider hashes and reads constructor identities from the packed interfaces. A temporary copy of the library IR carries synthetic line numbers through inlining. The profiler transfers sites only where instructions and relocations match the shipped object. During conversion it checks the linked function, allocator call target, adjacent return address, block size and tag. One supported two-way return sequence can share a call between constructors such as `Err` and `Ok`. The recorded tag selects between those two verified arms. Missing frames, changed code, ambiguous sites and escaped library descriptors keep their numeric labels. A mismatched library object is an error.
+
+A [packed value](31-memory-layout.md) held entirely in a register allocates nothing. A value stored inline in a containing block contributes to that block's payload. The map uses the allocator's payload size and checks the header's low eight layout bits separately from the counted-pointer mask. Counting source fields would overcharge some records. Library mapping adds no instrumentation to the running program and leaves the scope of ownership counters unchanged.
+
+### Rolling flight recordings
+
+Use the flight recorder when the interesting incident could occur hours into a process. For a bounded capture without an external sampler, use the runtime alone.
+
+```sh
+# Start the service in one terminal. Keep the output directory private.
+tooling/cinch_profile.py record --flight --runtime-only --events 8192 \
+  --trigger-ms 20 -o run -- ./worker input
+
+# In another terminal, seal the recent history or read the existing incident.
+tooling/cinch_profile.py snapshot run -o inspection
+
+# Add CPU stacks and sampled block lifetimes to a short reproduction.
+tooling/cinch_profile.py record --flight --rate 500 --heap 65536 \
+  --trigger-ms 20 -o repro -- ./worker input
+```
+
+Open `inspection/index.html` immediately. The process continues running. On normal exit the recording command writes `run/index.html` for the latest history and `run/incident/index.html` for the sealed incident, if one exists. External CPU stacks are available after Samply exits. Its raw files grow with recording time. A runtime-only recording works without Samply and uses no network service.
+
+For direct capture, set `CINCH_OTEL_DIR` and `CINCH_OTEL_FLIGHT=1` on the executable. The native runtime writes compact `*.flight.json` journals. To convert a journal into local OpenTelemetry trace and profile JSON plus an offline report, run `tooling/cinch_profile.py unpack path/to/file.flight.json -o analysis`. The `summary` and `report` commands also accept a journal path.
+
+| CLI option | Runtime setting | Meaning |
+| --- | --- | --- |
+| `--events` | `CINCH_FLIGHT_EVENTS` | 16 through 65,536 records per worker, default 8,192 |
+| `--trigger-ms` | `CINCH_FLIGHT_TRIGGER_MS` | Seal at the first timer service delay or ready-to-dispatch interval at least this long |
+| `--trigger-bytes` | `CINCH_FLIGHT_TRIGGER_BYTES` | Seal when a monitor observes this many live bytes in the runtime heap counter |
+| `--heap` | `CINCH_OTEL_HEAP` | Off by default in flight mode. A byte interval enables sampled lifetimes |
+
+The first automatic or manual trigger wins. Zero disables a threshold. A timer triggers when serviced, a queue delay when dispatched. A worker stuck indefinitely may need a manual snapshot. The monitor polls the manual request and heap counter about every 20 ms, so it can miss short spikes. The byte threshold includes recorder memory. The sampled lifetime chart covers Cinch blocks only.
+
+**Reading a delay.** Select an entry under **Scheduling delays** to zoom the task and worker timelines and filter the CPU stacks to the same interval. The timer's requested deadline splits an observed timer wake into elapsed wait and late service. Ready time runs until dispatch. A wake token that arrives early may be consumed without a switch. Wakes identify the signaling task when known. A handoff during the parking transition can have an unknown source. A worker bar shows which task occupied the thread, including time the OS may have descheduled it. Overlap on the servicing worker is a lead. The CPU samples tell you what actually ran. Idle intervals come from scheduler condition-variable waits. Blank space has no recorded owner. The fiber backend supplies dispatch, stealing and timer details. The OS-thread fallback has fewer events.
+
+**Retention.** Each participating OS thread owns a circular history and a second bank for continued recording after a trigger. The hot path avoids the global trace mutex. The recorder admits at most 128 threads and 1,048,576 entries per bank across all threads. The register of participating threads lasts for the recording. A larger per-thread capacity can reduce the number of admitted threads. Reports disclose lost events and overwrites. For wrapped histories the decoder intersects the retained windows, marks partial task lifetimes with an asterisk and leaves missing execution states unknown. Flight mode omits the detailed recorder's per-task CPU clocks and park stack unwinds. Use the ordinary capture for those measurements.
+
+**Memory.** The optional sampled lifetime tracker retains up to 4,096 live samples and the most recent 4,096 released samples. A sampled block keeps its original task, stack and weight across worker changes. Click the chart to examine survivors from the retained allocation window. The live snapshot also includes tracked blocks born before that window, with missing owners left unlinked. Retiring a sample makes space for a new one. Exceeding live capacity invalidates the live estimate and suppresses that snapshot. Small intervals and free tracking can materially increase costs.
+
+### Reading a detailed recording
+
+- **CPU** uses Samply in save-only mode (tested with 0.13.1 on Apple silicon). The default rate is 250 Hz. Keep symbols in the executable. The importer uses measured thread CPU deltas, preserves inline frames where available, and retains relative addresses, module names and code IDs. On macOS an unambiguous arm64 entry branch from a Cinch function can identify its private tail loop. CPU-only mode covers the first recorded process, including startup and shutdown. Combined mode takes samples ending inside the runtime window for that PID. The first delta may include earlier work. The link needs a known thread and a complete interval between sample timestamps inside one running task with 100 µs clearance at either end. Boundary samples and ambiguous ownership stay unlinked. That margin cannot correct large clock offsets. Compare sampled CPU with the `cinch.task.cpu_time_ns` span totals, especially on short runs.
+- **Tasks** start at creation. A `cinch.task.start` event marks body entry. Native thread IDs are recorded for the main span and each start or resumption on macOS and Linux x86-64/arm64. The runtime closes thread CPU accounting before park and yield, then restarts it on the resuming worker. On 64-bit Linux and macOS this measures CPU consumed while the task runs, including instrumentation. A scoped child returning `Err` has error status. Parentage survives migration, nested spawns and helping on the program thread. Cancel requests are events.
+- **Park calls** shows elapsed time inside scheduler park calls lasting at least 10 µs. A stack is unwound on return. A park may consume an available wake or run another task while waiting. This is neither a measurement of kernel off-CPU time nor proof of lock contention. Timelines include shorter calls, yields and scheduling delay. Concurrent waits can overlap. A parent waiting for a child can overlap that child's entire execution.
+- **Allocated** counts Cinch heap header blocks including headers. Excludes arenas, external buffer storage, stack blocks and allocator internals. `--heap 65536` draws one random byte in each 64 KiB interval per allocation stream. A large block contributes a multiple of the period with a single unwind. Once the buffer fills, weighted random replacement preserves the total estimate. Timestamps, task links and stacks then represent groups of observations. This adds uncertainty to small selections. Generated inline allocation is disabled in heap modes. Sampled mode retains the runtime's fast small allocator and only locks for observations.
+- **Live at peak** and **Live at return** require `--heap exact`. Both link live blocks to the allocating task. The first snapshot is the earliest high-water mark by tracked bytes, the second is taken when the program body returns. These cover observed block lifetimes, not process RSS or a leak verdict. The recorder omits both snapshots if the allocation log overflows. Exact mode observes every allocation and free up to its limit and can substantially slow allocation-heavy code. The CLI defaults to heap capture off. Direct `CINCH_OTEL_DIR` capture defaults to exact. Set `CINCH_OTEL_HEAP` to `off`, `exact` or a byte period from 2 through 1073741824.
+
+### Data, costs and limits
+
+On normal return the runtime writes `<traceId>.traces.json` and `<traceId>.profiles.json` with the same resource and `cinch.runtime` scope. The CLI adds a `cinch.samply` profile when CPU sampling is selected. It retains the raw native capture and any symbol sidecar. CPU-only mode writes `cpu.profiles.json` without a trace. Use one runtime capture per directory. The tool starts no server. Treat files as private. They can contain source paths, addresses and program structure. A crash or early exit can leave no runtime data. An output error reports a diagnostic without changing the executable's return value.
+
+The local sink follows the [OpenTelemetry trace model](https://opentelemetry.io/docs/specs/otel/trace/api/) and the [experimental Profiles dictionary](https://github.com/open-telemetry/opentelemetry-proto/blob/v1.12.0/opentelemetry/proto/profiles/v1development/profiles.proto) at development version 1. Follow `stackIndex` into `stackTable` and then `locationIndices` in leaf-first order. Follow `linkIndex` into `linkTable` for trace and span IDs. Zero means unknown. Paired `values` and `timestampsUnixNano` are grouped by stack, attributes and link. The local `cinch.park` signal uses nanoseconds. Allocation profiles use `allocated_space` and `inuse_space` in bytes. No OTLP transport, protobuf dependency or application context propagation is involved.
+
+The detailed in-process recorder retains up to 4,096 spans including the root, 16,384 events, 4,096 allocation records and 4,096 park records. Check the root's `cinch.runtime.dropped_*`, `cinch.runtime.merged_allocation_samples` and each span's `droppedEventsCount`. Truncated event intervals have unknown state. Runtime unwinding captures up to 32 frames on macOS and glibc Linux. The runtime serializes event updates and uses memory charged against the program's heap limit. Native recording size and offline analysis memory grow with run length and sampling frequency.
+
 # Runtime I/O
 
 Four compiler-installed builtins provide minimal runtime I/O:

@@ -1,6 +1,4 @@
 -- expect: run 0
--- The seed defines no constructors for refinement types.
--- expect-broken: seed
 import data/list as list
 type SizedAscii = { xs: list/List Char | length xs > 1 && length xs <= 200 && Ascii xs }
 

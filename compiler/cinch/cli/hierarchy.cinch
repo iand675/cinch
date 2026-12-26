@@ -72,6 +72,7 @@ native-help command =
   <> "\n  cinch --interfaces BASE.cpk --objects CONFIG " <> command
   <> " [--clang PATH] RUNTIME PREFIX SOURCE"
   <> (if command == "run" then " [-- ARGS...]" else "")
+  <> "\n\nWith explicit stage inputs, build writes PREFIX.exe and run also executes it."
   <> "\n\nZero-config invocations automatically discover or materialize the matching host\n"
   <> "base artifact (`base.cpk`, `base.o`, `libcinchruntime.a`).\n"
   <> "Use `cinch base-artifact [--out DIR]` to inspect or export the base artifact directory.\n"

@@ -1,6 +1,4 @@
 -- expect: run 0
--- The seed's ownership check wrongly rejects `data/string.pack-copy`.
--- expect-broken: seed
 -- modules: wire.cinch
 import wire
 import text/json/aeson (ToJSON, FromJSON, encode, encode-string, either-decode)

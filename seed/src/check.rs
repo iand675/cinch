@@ -15930,14 +15930,16 @@ impl Checker {
                 span,
                 crate::diagnostic!(
                     "integer literal {} is not a {}: its predicate `{}` is false (a refined value needs its predicate to hold)",
-                    digits, ty, stmt
+                    digits, self.refinement_spelling(&base, &pred).map(|(name, _)| name)
+                        .unwrap_or_else(|| ty.to_string()), stmt
                 ),
             )),
             _ => Err(Error::at(
                 span,
                 crate::diagnostic!(
                     "integer literal {} at {}: its predicate `{}` cannot be decided at compile time (construct the value with `decide` and the transparent constructor)",
-                    digits, ty, stmt
+                    digits, self.refinement_spelling(&base, &pred).map(|(name, _)| name)
+                        .unwrap_or_else(|| ty.to_string()), stmt
                 ),
             )),
         }
@@ -22265,6 +22267,26 @@ impl Checker {
         }
     }
 
+    /// Recover a source spelling for a transparent refinement. Require
+    /// both the predicate and its carrier to match. Resolve ties stably.
+    fn refinement_spelling(&self, base: &Ty, pred: &PTerm) -> Option<(String, String)> {
+        self.expanded_type_aliases.borrow().iter().filter_map(|(key, (rhs, _))| {
+            let alias = self.qualified_type_aliases.get(key)?;
+            let ast::Type::Refine { binder, .. } = &alias.rhs_ast else { return None };
+            let view = self.refine_view(rhs)?;
+            let carrier = view.base?;
+            if !pred_alpha_eq(&view.pred, pred) { return None; }
+            let name = match alias.params.as_slice() {
+                [] if &carrier == base => alias.name.clone(),
+                [p] if matches!(carrier, Ty::Param(ref n) if n.as_str() == p) => {
+                    format!("{} {base}", alias.name)
+                }
+                _ => return None,
+            };
+            Some((name, binder.text.clone()))
+        }).min()
+    }
+
     /// A range refinement: a numeric container (`Nat`, `Int`, a machine
     /// integer, `Char`) under comparisons and their conjunctions only
     /// (`InRange 0 255 Nat`, `refined (r < d) Nat`). Such a value is a
@@ -26673,8 +26695,13 @@ impl Checker {
             // type's own parameter order for `C (T a b)`), then any the
             // context alone mentions.
             binders = self.collect_free_auto_binders(&inst.target, &[]);
-            if !inst.ctx.is_empty() {
-                let whole = ast::Type::Constraint(inst.ctx.clone(), Box::new(inst.target.clone()), inst.span);
+            // Predicate formers bind their own value (Ordered xs). Only
+            // dictionary constraints can introduce more type parameters.
+            let dictionaries: Vec<_> = inst.ctx.iter().filter(|item| {
+                matches!(item, ast::Oblig::Class(c) if c.name.is_some() || self.lookup_sig(&c.class).is_ok())
+            }).cloned().collect();
+            if !dictionaries.is_empty() {
+                let whole = ast::Type::Constraint(dictionaries, Box::new(inst.target.clone()), inst.span);
                 for b in self.collect_free_auto_binders(&whole, &[]) {
                     if !binders.iter().any(|h| h.name.text == b.name.text) {
                         binders.push(b);
@@ -28659,7 +28686,23 @@ impl Checker {
                     if call.args.iter().any(|(_, ty, _)| self.static_discharge(ty, &obl)) {
                         continue;
                     }
-                    self.discharge_oblig(&call.evidence, &obl, call.span)?;
+                    if let Err(mut error) = self.discharge_oblig(&call.evidence, &obl, call.span) {
+                        let mut requirement = p.clone();
+                        for i in 0..call.args.len() {
+                            requirement = requirement.subst(
+                                &format!("$a{i}"), &ITerm::Var(format!("arg{}", i + 1).into()),
+                            );
+                        }
+                        // A synthetic index is scoped to this call. Name the
+                        // argument positions instead of exposing that index.
+                        let detail = if error.message.contains("$call-argument:") {
+                            error.message.replace(&obl.to_string(), &requirement.to_string())
+                        } else {
+                            error.message
+                        };
+                        error.message = format!("`{mname}` needs `{requirement}`: {detail}");
+                        return Err(error);
+                    }
                 }
             }
             if obligs.is_empty() {

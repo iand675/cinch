@@ -567,7 +567,7 @@ fn accounted_effect(head: &str) -> bool {
 /// it remains a legal, independently handleable source effect, never kernel authority.
 fn declared_effect_head(module: &str, name: &ast::Name) -> String {
     if name.declaration_binding().is_some() || accounted_effect(&name.text)
-        || matches!(name.text.as_str(), "Async" | "Cancel" | "Eval" | "Mut" | "MVar" | "STM" | "Channel") {
+        || matches!(name.text.as_str(), "Async" | "Cancel" | "Eval" | "Mut" | "MVar" | "STM" | "Channel" | "Throw") {
         format!("{module}.{}", name.text)
     } else {
         name.text.clone()
@@ -8000,6 +8000,12 @@ impl Checker {
                 }
                 for code in codes {
                     if attr_name == "allow" {
+                        // Match the native frontend's default inline suppression policy.
+                        if code.starts_with("arch/") || code.starts_with("slop/") {
+                            return Err(Error::at(attr_span, format!(
+                                "E-LINT-FORBIDDEN-ALLOW: inline `#[allow({code})]` is forbidden"
+                            )));
+                        }
                         self.meta_state
                             .allow_lint_details
                             .insert((code.clone(), target.clone()), (reason.clone(), attr_span));
@@ -9920,6 +9926,20 @@ impl Checker {
                                         span: data.name.span,
                                     },
                                 );
+                            } else if params.is_empty()
+                                && !data.is_prop()
+                                && ctor_name.text == data.name.text
+                                && !self.embedded_modules.contains(&module)
+                            {
+                                // Native records have their own declaration path, separate
+                                // from sums. Plan packing before flattening nested products.
+                                let candidate = (module.clone(), data.name.text.clone(), data.name.span);
+                                if runtime_arity >= 2
+                                    && !self.unpack_requests.contains_key(&fn_id(&module, &data.name.text))
+                                {
+                                    self.auto_niche_candidates.push(candidate.clone());
+                                }
+                                self.auto_unpack_candidates.push(candidate);
                             }
                             let entry = self
                                 .types
@@ -27598,7 +27618,8 @@ impl Checker {
     /// and the bound-corner witnesses decide what they can; the rest is
     /// reported `not checked`, never claimed as verified.
     fn check_transfer(&mut self, ob: &TransferOblig) -> Result<()> {
-        let point_name = self.point_name(&ob.point, &ob.pred);
+        let (point_name, binder) = self.refinement_spelling(&ob.base, &ob.pred)
+            .unwrap_or_else(|| (self.point_name(&ob.point, &ob.pred), ob.binder.clone()));
         let law_name = format!("{}.preserve-{}", point_name, ob.method);
         let post_name = format!("{}.post-{}", point_name, ob.method);
         let scope = ob.container.clone();
@@ -27790,6 +27811,7 @@ impl Checker {
                 }
             }
             if let Some(c) = failing {
+                let c = c.subst(&ob.binder, &ITerm::Var(binder.clone().into()));
                 let mut sample_text = String::new();
                 for i in 0..arg_tys.len() {
                     if !sample_text.is_empty() {

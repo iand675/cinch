@@ -1,6 +1,4 @@
 -- expect: run 0
--- The seed defines no constructors for refinement types.
--- expect-broken: seed
 import data/list as list
 import data/bytes as bytes2
 type TwoChars = { xs: list/List Char | length xs == 2 }

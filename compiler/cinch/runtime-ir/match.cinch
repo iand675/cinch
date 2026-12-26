@@ -22,7 +22,7 @@ import cinch/object (
 import cinch/ownership (alts-have-reuse-alloc, arm-has-reuse-alloc, term-uses-id)
 import cinch/report
 import cinch/runtime-ir/alloc (
-  ExprHooks, allocate, allocate-typed, allocate-typed-fields, borrowed-projected-field-word,
+  named-allocation, ExprHooks, allocate, allocate-typed, allocate-typed-fields, borrowed-projected-field-word,
   bundled-let, concrete-ctor-descriptor, demand-worker, emit-memcmp-eq, eval-borrow-args,
   match-fields-for, match-parameters-for, match-pattern-with-tag, request-demand,
   runtime-source-inline, specialize-local
@@ -899,7 +899,7 @@ rebuild-case-cell definitions locals w ty value pointer is-uniq pattern body = i
               UniformData -> case source-scheme-classes (w.context) (scheme-params (c.constructor-scheme)) params of
                 Some classes | not (val-code classes) && all-i64-llvms (value-llvms (w.context) (term-types args)) -> (case rebuilding-fields definitions locals w fields args of
                   Some moves -> (case request-data sp d classes w of
-                    (planned, descriptor) -> Some (emit-rebuilt-cell planned ty value pointer is-uniq (concrete-ctor-descriptor planned (data-descriptor descriptor tag) tag (term-types args)) (value-llvms (w.context) (term-types args)) moves))
+                    (planned, descriptor) -> Some (emit-rebuilt-cell name planned ty value pointer is-uniq (concrete-ctor-descriptor planned (data-descriptor descriptor tag) tag (term-types args)) (value-llvms (w.context) (term-types args)) moves))
                   None -> None)
                 other -> None
               other -> None)
@@ -918,8 +918,8 @@ store-rebuilt-fields w pointer index words moves = case (words, moves) of
             insn-parts pointed ["  store ", ty, " ", value, ", ptr ", slot, ", align 8, !tbaa !12"] in
     store-rebuilt-fields next-w pointer (index + (if ty == "i128" then 2 else 1)) more-words more-moves
   other -> w
-emit-rebuilt-cell: Writer -> UType -> String -> String -> Bool -> BlockShape -> list/List String -> list/List FieldMove -> (Writer, String)
-emit-rebuilt-cell w ty value pointer is-uniq descriptor types moves =
+emit-rebuilt-cell: String -> Writer -> UType -> String -> String -> Bool -> BlockShape -> list/List String -> list/List FieldMove -> (Writer, String)
+emit-rebuilt-cell name w ty value pointer is-uniq descriptor types moves =
   if is-uniq then
     (case evaluate-fields moves w of
       (ready, values) ->
@@ -941,7 +941,7 @@ emit-rebuilt-cell w ty value pointer is-uniq descriptor types moves =
         let branched = insn6 six "  br i1 " unique ", label %" reuse ", label %" create
             filled = store-rebuilt-fields (line-label branched reuse) pointer 0 words moves
             left = insn2 filled "  br label %" join
-        in (case allocate-typed (line-label left create) descriptor words of
+        in (case named-allocation name (allocate-typed (line-label left create) descriptor words) of
           (allocated, result) -> let both = line-label (insn2 allocated "  br label %" join) join in
             let (done, selected) = fresh both "%v" in
             (insn-parts done ["  ", selected, " = phi i64 [ ", value, ", %", reuse, " ], [ ", result, ", %", create, " ]"], selected))
@@ -1097,7 +1097,11 @@ expression-with-reuse-rem hooks definitions locals w is-uniq arity old-desc old-
                   split = stamp-reuse-header hit-entry rptr old-desc new-desc
                   filled = insn2 (store-reuse-words split rptr 0 old-fvals w-words) "  br label %" done-l
                   miss-start = line-label filled miss-l
-              in case allocate-typed miss-start new-desc w-words of
+                  fresh-cell = allocate-typed miss-start new-desc w-words
+                  marked = case head term of
+                    CUse _ _ (GlobalSymbol name) "constructor" _ -> named-allocation name fresh-cell
+                    other -> fresh-cell
+              in case marked of
                 (allocated, fresh-val) ->
                   let merged = (line-label (insn2 allocated "  br label %" done-l) done-l) in
                   let (done, out-v) = fresh merged "%v" in

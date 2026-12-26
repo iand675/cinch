@@ -1,3 +1,4 @@
+-- expect: run 42
 import data/non-zero
 
 #[repr(niche)]
@@ -7,7 +8,7 @@ data OptNZ
 
 wrap: I64 -> OptNZ
 wrap n = case decide (NonZero n) of
-  Yes w -> NZSome (NonZero n w)
+  Yes _ -> NZSome n
   No _ -> NZNone
 
 unwrap-or: OptNZ -> I64 -> I64

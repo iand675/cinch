@@ -9,7 +9,7 @@ import cinch/core/bytes (
   indexed-source-body, normalize-prior-clauses, seal-definition-with-checked-contracts,
   seal-definition-with-effects
 )
-import cinch/core/contract-ops (reflexive-equality)
+import cinch/core/contract-ops (is-refined-binder, reflexive-equality)
 import cinch/core/grind/simplex (
   PriorClause, core-alternative-covers, core-definition-identical, with-proof-core-sources
 )
@@ -30,7 +30,7 @@ import cinch/core/syntax (
   core-effects, core-type, term-children
 )
 import cinch/dictionary (
-  DictTable, InstanceInventory, resolve-inventory-definition, resolve-tabled-definition
+  DictTable, InstanceInventory, same-refinement, resolve-inventory-definition, resolve-tabled-definition
 )
 import cinch/document
 import cinch/elaboration (
@@ -65,7 +65,7 @@ import cinch/infer/body (
 )
 import cinch/infer/context (
   ByteObservation, CheckedBodiesObservation, ImportedSyntax, RawProofHeaderObservation, TypeContext,
-  context-kind, context-type-families, env-proof-core-scope, field, find-refinement, proof-context,
+  context-aliases, context-kind, context-type-families, env-proof-core-scope, field, find-refinement, proof-context,
   root-name
 )
 import cinch/infer/expr (check-required, erased-argument-checked, infer)
@@ -77,7 +77,7 @@ import cinch/infer/imports (
 import cinch/infer/pattern (
   body-covers, guarded-field-names, patterns-names, refl-failure, snapshot-proof-goal, take-types
 )
-import cinch/infer/promoted (convert-predicate, imported-scheme, make-scheme, parameters)
+import cinch/infer/promoted (instantiate-refinement, convert-predicate, imported-scheme, make-scheme, parameters)
 import cinch/infer/proof (
   bind-requirements, context-add-identity, identity-scheme, imported-kinds, normalize-patterns
 )
@@ -96,7 +96,7 @@ import cinch/logical (
   proof-scc-sct-reason
 )
 import cinch/nominal (GlobalSymbol)
-import cinch/nominal (interface-global)
+import cinch/nominal (global-data-core-list, interface-global)
 import cinch/parallel (CompileTuning, chunk-list, flatten-lists, tuning-chunk-size)
 import cinch/promote
 import cinch/proof-goals (
@@ -124,7 +124,7 @@ import cinch/type/subst (
 import cinch/type/syntax (
   IntrinsicOrigin, KProp, KRegion, KRow, KType, Kind, Quant, Store, UApp, UBound, UCompare, UCon,
   UEnd, UForall, UFun, UFunEff, UIndex, UMeta, UPi, UProofFun, UQual, URefine, URigid, URow,
-  URowJoin, UType, add-error, index-of-type, store-error-count, value-carrier
+  BufferLength, UIndexMeasure, UPropAnd, type-text, URowJoin, UType, add-error, index-of-type, store-error-count, value-carrier
 )
 import cinch/usage (UsageShape)
 import data/array as array
@@ -206,6 +206,39 @@ close-performed-tails sp row st = case row of
   UMeta id KRow -> unify sp row (URow UEnd) st
   URowJoin first second -> close-performed-tails sp second (close-performed-tails sp first st)
   other -> st
+-- Explain a failed append transfer using the source alias and the finite
+-- bound that must hold for the sum of the two input lengths. Do this only
+-- after evidence search fails, without admitting a dictionary by analogy.
+append-limit: Nat -> String -> UType -> Option String
+append-limit id binder pred = case pred of
+  UPropAnd a b -> case append-limit id binder a of
+    Some limit -> Some limit
+    None -> append-limit id binder b
+  UCompare op (UIndexMeasure BufferLength input) rhs | is-refined-binder id input && (op == "<=" || op == "<") ->
+    Some ("length " <> binder <> " " <> op <> " " <> type-text rhs)
+  _ -> None
+
+append-alias: TypeContext -> Store -> UType -> list/List Decl -> Option String
+append-alias kinds st expected aliases = case aliases of
+  [] -> None
+  DRefine sp name [] binder pred : rest ->
+    case instantiate-refinement sp kinds [] binder pred st of
+      (actual, checked) | same-refinement expected (normalize checked actual) -> Some (diagnostic-member-name name)
+      _ -> append-alias kinds st expected rest
+  _ : rest -> append-alias kinds st expected rest
+
+append-error: TypeContext -> Expr -> UType -> Store -> Store
+append-error kinds body expected st = case (body, normalize st expected) of
+  (EApp at (EApp _ (EVar _ method) _) _, refined @(URefine id binder (UApp (UCon base _) _) pred))
+      | base == global-data-core-list && method == interface-global "algebra/semigroup.Semigroup.<>"
+      && any (\err -> string-starts-with "dictionary instance resolution failed" ((err: Diagnostic).message)) (store-errors st) ->
+    case append-limit id binder pred of
+      Some limit -> case append-alias kinds st refined (context-aliases kinds) of
+        Some name -> add-error at (name <> ".preserve-<>: cannot establish " <> limit <> " for the combined length") st
+        None -> st
+      None -> st
+  _ -> st
+
 check-equation: list/List (String, Kind) -> TypeContext -> ConstructorFamilies -> list/List CheckedBinding -> list/List (String, UType) -> list/List PriorClause -> list/List CorePattern -> list/List Pat -> Expr -> UType -> UType -> Store -> (list/List CorePattern, CoreTerm, Store)
 check-equation classes kinds families env locals earlier reversed ps body expected allowed st = case ps of
   [] -> let patterns = reverse reversed in
@@ -224,7 +257,7 @@ check-equation classes kinds families env locals earlier reversed ps body expect
           [] -> if store-error-count checked > store-error-count ss then
             add-error site "a nullary definition must be pure" checked else checked
           other -> checked) in
-        (patterns, rhs, finished))
+        (patterns, rhs, if store-error-count finished > store-error-count st then append-error kinds body expected finished else finished))
   p : rest -> case bind-arrow-pattern classes kinds families env locals p expected (include-effects (pat-span p) allowed (URow UEnd) st) of
     (bound, pattern, row, result, checked) -> check-equation classes kinds families bound locals earlier (pattern : reversed) rest body result row checked
 check-clauses: list/List (String, Kind) -> TypeContext -> ConstructorFamilies -> list/List CheckedBinding -> list/List (String, UType) -> UType -> list/List PriorClause -> list/List (list/List Pat, Expr) -> Store -> (list/List CoreClause, Store)

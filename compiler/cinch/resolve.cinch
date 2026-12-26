@@ -22,7 +22,7 @@ import cinch/load (
   validate-interface-set
 )
 import cinch/nominal (GlobalSymbol)
-import cinch/nominal (global-data-bool-not, interface-global, stage-quotation-module)
+import cinch/nominal (global-data-bool-not, global-data-string-length, interface-global, stage-quotation-module)
 import cinch/parse/island (try-resolve-syntax-island)
 import cinch/parse/resolve-order (Ladder, expand-ladders)
 import cinch/parse/shapes (carrier-name)
@@ -342,12 +342,12 @@ rename-decision-syntax visible locals syntax = case syntax of
     (case rename-decision-syntax visible locals arguments of (args, errors) -> (ECon sp name args, errors)) else rename-expr visible locals syntax
   EApp sp (ECon at name (EArgsEnd end)) input -> if has-name name ["NonZero", "NotNull", "Ascii", "Ordered", "NotNaN", "Finite", "Positive", "NonNegative", "Not"] then
     (case rename-decision-syntax visible locals input of (argument, errors) -> (EApp sp (ECon at name (EArgsEnd end)) argument, errors)) else rename-expr visible locals syntax
-  -- `length` is the baked measure of a list or `Bytes` here, and needs no
-  -- import. A `length` in scope from anywhere but `data/list` or the prelude's
-  -- `Foldable` is an ordinary function: the string library's counts characters.
-  EApp sp (EVar at name) input | (name == "length") && not (has-name name locals) && (case visible-lookup name visible of
-    Some binding -> elem (binding-symbol binding) [interface-global "data/list.length", interface-global "category/foldable.Foldable.length"]
-    None -> True) -> (case rename-expr visible locals input of
+  -- Keep the same reserved measure as in refinement types. An ordinary
+  -- function named length remains available outside decision syntax.
+  -- The library's String measure has its own checked index and witness.
+  EApp sp (EVar at "length") input | (case visible-lookup "length" visible of
+      Some binding -> binding-symbol binding /= global-data-string-length
+      None -> True) -> (case rename-expr visible locals input of
     (argument, errors) -> (EApp sp (EVar at "#kernel.length") argument, errors))
   EApp sp (EVar at name) input -> if name == "Not" then (case rename-decision-syntax visible locals input of (argument, errors) -> (EApp sp (EVar at name) argument, errors)) else rename-expr visible locals syntax
   EBin sp operation first second -> if has-name operation ["+", "-", "*", "<", "<=", ">", ">=", "==", "/=", "&&", "||"] then
@@ -489,6 +489,8 @@ rename-expr visible locals e = case e of
       (more, others) -> (ERecordSpread s rspread more, serrs <> others)
   EProject s value name -> case rename-expr visible locals value of
     (renamed, errors) -> (EProject s renamed name, errors)
+  EVar s ">>>" | builtin-optic visible locals ">>>" ->
+    (ELam s [PVar s "#before", PVar s "#after"] (composed-getter s (EVar s "#before") (EVar s "#after")), [])
   EVar s name -> if name == "#try-catch" || name == "#caught-trace" then (e, []) else case resolve-use s False visible locals name of
     (symbol, errors) -> (EVar s symbol, errors)
   ECon s name args -> case resolve-use s True visible [] name of
@@ -513,6 +515,35 @@ rename-expr visible locals e = case e of
   ESupplied s callee supplies -> case rename-expr visible locals callee of
     (head, errors) -> case rename-expr visible locals supplies of
       (fields, more) -> (ESupplied s head fields, errors <> more)
+  EApp s (EApp _ (EVar _ op) (EOptic _ (OpticCtor ctor) (EOpticEnd _))) arg
+      | (op == "preview" || op == "review") && builtin-optic visible locals op ->
+    rename-expr visible locals (constructor-optic s op ctor (EUnit s) arg)
+  EApp s (EApp _ (EVar _ "preview") (EOptic _ (OpticIx index) (EOpticEnd _))) base
+      | builtin-optic visible locals "preview" ->
+    list-optic visible locals s "nth" index base
+  EApp s (EApp _ (EVar _ "get") path) base | builtin-optic visible locals "get" ||
+      (not (has-name "get" locals) && (case (visible-lookup "get" visible, field-path path) of
+        (Some binding, Some _) -> binding-symbol binding == interface-global "data/bytes.get"
+        _ -> False)) ->
+    case field-path path of
+      Some labels -> rename-expr visible locals (project-path s base labels)
+      None -> rename-expr visible locals (EApp s path base)
+  EApp s (EApp _ (EApp _ (EVar _ op) path) value) base
+      | (op == "set" || op == "over") && builtin-optic visible locals op ->
+    case field-path path of
+      Some labels ->
+        let tmp = "#optic-base"
+            input = EVar s tmp
+            rhs = if op == "set" then value else EApp s value (project-path s input labels)
+            fields = ERecordSpread s input (ERecordInit s labels (Some rhs) (EArgsEnd s))
+        in rename-expr visible locals (ELet s (EBinding s tmp base (EBindingsEnd s)) (ERecord s "" fields))
+      None -> case path of
+        EOptic _ (OpticCtor ctor) (EOpticEnd _) ->
+          rename-expr visible locals (constructor-optic s op ctor value base)
+        EOptic _ OpticEach (EOpticEnd _) ->
+          let fn = if op == "set" then ELam s [PWild s] value else value in
+          list-optic visible locals s "map" fn base
+        _ -> (e, fail s "record update needs a field optic")
   EApp s f a -> case try-resolve-syntax-island e of
     Some (fn-name, tag-var, parts-list, holes) ->
       rename-syntax-island visible locals s fn-name tag-var parts-list holes
@@ -529,6 +560,12 @@ rename-expr visible locals e = case e of
                 ELitStr sp plan -> (EApp s head (ELitStr sp (resolve-tactic-plan sp visible locals plan)), errors <> more)
                 other -> (EApp s head arg, errors <> more))
               other -> (EApp s head arg, errors <> more)))
+  EBin s ">>>" a b | builtin-optic visible locals ">>>" ->
+    case field-path e of
+      Some labels -> (field-getter s labels, [])
+      None -> case rename-expr visible locals a of
+        (first, errors) -> case rename-expr visible locals b of
+          (second, more) -> (composed-getter s first second, errors <> more)
   EBin s op a b -> case rename-expr visible locals a of
     (left, errors) -> case rename-expr visible locals b of
       (right, more) ->
@@ -619,17 +656,62 @@ rename-expr visible locals e = case e of
       rename-expr (Visible (LexicalScope origin True order index aliases) homes remaining scopes abstracts) names body
     other -> (e, fail s "macro argument outside its expansion"))
   ESplice s expression -> (e, fail s "a splice is only meaningful inside a quotation")
-  EOptic s seg rest -> case optic-field-proj (EVar s "__optic_arg") (EOptic s seg rest) of
-    Some body -> (ELam s [PVar s "__optic_arg"] body, [])
+  EOptic s seg rest -> case field-path e of
+    Some labels -> (field-getter s labels, [])
     None -> (e, fail s "this optic literal requires further elaboration")
   EUnmodeled s text -> (e, fail s (cat ["unmodeled expression: ", text]))
   other -> (e, fail (expr-span e) "this expression requires further namespace elaboration")
 
-optic-field-proj: Expr -> Expr -> Option Expr
-optic-field-proj acc optic = case optic of
-  EOpticEnd _ -> Some acc
-  EOptic s (OpticField field) rest -> optic-field-proj (EProject s acc field) rest
+composed-getter: Span -> Expr -> Expr -> Expr
+composed-getter sp first second =
+  ELam sp [PVar sp "#input"] (EApp sp second (EApp sp first (EVar sp "#input")))
+
+-- Use the checked library operations. Keep their definition-site identity
+-- even when the caller uses an import alias or shadows map or nth.
+list-optic: Visible -> list/List String -> Span -> String -> Expr -> Expr -> (Expr, list/List Diagnostic)
+list-optic visible locals sp method arg base =
+  case rename-expr visible locals arg of
+    (first, errors) -> case rename-expr visible locals base of
+      (xs, more) ->
+        let fn = EVar sp (interface-global ("data/list." <> method)) in
+        (EApp sp (EApp sp fn first) xs, errors <> more)
+
+-- A unary constructor focuses its payload. Preserve the unmatched branch
+-- on updates and turn a miss into None on preview.
+constructor-optic: Span -> String -> String -> Expr -> Expr -> Expr
+constructor-optic sp op ctor value base =
+  let wrap = \name x -> ECon sp name (EArg sp x (EArgsEnd sp))
+      focus = EVar sp "#focus"
+      pat = PCon sp ctor (PArg sp (PVar sp "#focus") (PArgsEnd sp))
+      changed = if op == "set" then value else EApp sp value focus
+      hit = if op == "preview" then wrap "Some" focus else wrap ctor changed
+      miss = if op == "preview" then ECon sp "None" (EArgsEnd sp) else EVar sp "#miss"
+      tail = EAlt sp (PVar sp "#miss") miss (EAltsEnd sp)
+  in if op == "review" then wrap ctor base else ECase sp base (EAlt sp pat hit tail)
+
+-- Field optics share record projection and update elaboration, including
+-- checked deep paths. A local or imported function keeps its normal meaning.
+builtin-optic: Visible -> list/List String -> String -> Bool
+builtin-optic visible locals name =
+  not (has-name name locals) && (case visible-lookup name visible of None -> True; Some _ -> False)
+
+field-path: Expr -> Option (list/List String)
+field-path path = case path of
+  EOpticEnd _ -> Some []
+  EOptic _ (OpticField field) rest -> case field-path rest of
+    Some more -> Some (field : more)
+    None -> None
+  EBin _ ">>>" left right -> case (field-path left, field-path right) of
+    (Some a, Some b) -> Some (a <> b)
+    _ -> None
   _ -> None
+
+project-path: Span -> Expr -> list/List String -> Expr
+project-path sp base labels = foldl (\value field -> EProject sp value field) base labels
+
+field-getter: Span -> list/List String -> Expr
+field-getter sp labels =
+  ELam sp [PVar sp "#optic-arg"] (project-path sp (EVar sp "#optic-arg") labels)
 
 rename-clauses: Visible -> list/List (list/List Pat, Expr) -> (list/List (list/List Pat, Expr), list/List Diagnostic)
 rename-clauses visible clauses = rename-member-clauses visible [] clauses
@@ -713,6 +795,36 @@ extend-generated bindings index = case bindings of
   [] -> index
   entry : rest -> hash-map/insert (entry.name) entry (extend-generated rest index)
 
+-- Close a unary instance predicate over each carrier argument before
+-- checking the method. The ordinary conditional-method checker verifies
+-- the specialized signature, its implementation and every application.
+carrier-contract: String -> TypeExpr -> TypeExpr -> String -> TypeExpr -> (TypeExpr, list/List (String, TypeExpr))
+carrier-contract parameter carrier predicate fresh ty = case ty of
+  TFun sp (TName at name) result | name == parameter ->
+    let (tail, obligations) = carrier-contract parameter carrier predicate (fresh <> "'") result
+        domain = TBound at fresh carrier (TBoundsEnd at)
+        claim = TApp at predicate (type-arg-spine at [TName at fresh])
+    in (TFun sp domain tail, ("", claim) : obligations)
+  TFun sp other result -> case carrier-contract parameter carrier predicate fresh result of
+    (tail, obligations) -> (TFun sp other tail, obligations)
+  TName _ name | name == parameter -> (carrier, [])
+  _ -> (ty, [])
+
+instance-contracts: list/List Decl -> TypeExpr -> Option (String, TypeExpr, list/List Decl)
+instance-contracts declarations syntax = case syntax of
+  TUsing sp (TBound _ "" (TApp _ (TName at pred) (TArg _ (TName _ binder) (TArgsEnd _))) (TBoundsEnd _))
+      (TApp site (TName owner cls) (TArg pos carrier (TArgsEnd end)))
+      | elem pred ["Ordered", "NotNull", "NonZero", "Ascii", "Finite", "NotNaN"] ->
+    find-map (\decl -> case decl of
+      DClass _ name [param] members | name == cls ->
+        let signatures = foldr (\member acc -> case member of
+              DSig s method ty -> case carrier-contract param.name carrier (TName at pred) "#carrier" ty of
+                (specialized, obligations) -> DSig s method (TUsing s (type-bound-spine s obligations) specialized) : acc
+              _ -> acc) [] (decls-of members)
+        in Some (binder, TApp site (TName owner cls) (TArg pos carrier (TArgsEnd end)), signatures)
+      _ -> None) declarations
+  _ -> None
+
 #[diverges]
 rename-decl: MachineIndex -> String -> Visible -> list/List Decl -> HashMap String (list/List String) -> Decl -> (list/List Decl, list/List Diagnostic)
 rename-decl machines home visible declarations methods d = case d of
@@ -730,6 +842,19 @@ rename-decl machines home visible declarations methods d = case d of
   DOpaque s name params kind -> if opaque-name-reserved name then ([], fail s "an opaque declaration cannot redefine a builtin type") else
     ([DOpaque s (global-name home name) (rename-params visible [] params)
       (rename-type visible (parameter-names params) kind)], [])
+  -- A local open type has a complete constructor set once the module
+  -- has been read. Check the combined declaration exactly as ordinary data.
+  DOpenData s name scope params ctors | scope == "" || scope == "local" ->
+    let extra = foldr (\decl acc -> case decl of
+          DExtend _ owner more | owner == name -> more <> acc
+          _ -> acc) [] declarations
+        close = \(ctor, ty) ->
+          let names = foldl (\acc n -> if elem n acc then acc else acc <> [n]) (parameter-names params) (pattern-type-vars ty)
+              hidden = filter (\n -> not (elem n (parameter-names params))) names
+          in case hidden of
+            [] -> (ctor, ty)
+            _ -> (ctor, TForall s (forall-param-spine s (map (\n -> TypeParam s n None True) hidden)) ty)
+    in rename-decl machines home visible declarations methods (DData s name params (map close (ctors <> extra)))
   DData s name params ctors -> if has-name name ["TVar", "MVarCell", "AtomicCell", "RwLockCell", "ChannelCell", "SelectCell"] then ([], fail s ("the builtin kernel " <> name <> " carrier cannot be redefined")) else if has-name name ["Array", "Tensor", "Columnar"] then ([], fail s "a builtin array primitive cannot be redefined")
     else if has-name name ["Ref", "Mut", "Thunk", "Lazy", "Later"] then ([], fail s "a builtin ownership type cannot be redefined")
     else ([DData s (global-name home name) (rename-params visible [] params)
@@ -744,6 +869,9 @@ rename-decl machines home visible declarations methods d = case d of
     ([DTypeInstance s (type-name visible [] fam) (rename-type visible pvars args) (rename-type visible pvars rhs)], [])
   DDataFamily s name params ->
     ([DDataFamily s (global-name home name) (rename-params visible [] params)], [])
+  DExtend s target ctors | any (\decl -> case decl of
+      DOpenData _ name scope _ _ -> name == target && (scope == "" || scope == "local")
+      _ -> False) declarations -> ([], [])
   DExtend s target ctors ->
     ([DExtend s (type-name visible [] target) (rename-ctors home visible [] ctors)], [])
   DDataInstance s fam args ctors ->
@@ -782,9 +910,13 @@ rename-decl machines home visible declarations methods d = case d of
              (rename-type visible locals target) inherited renamed], errors)
   DInstance s only name params class-app members -> if structural-class-head class-app then
       ([], fail s "Copy and Share are compiler-known classes and take no source instance")
-    else case rename-instance-members visible (instance-head-names class-app <> parameter-names params) members of
-      (renamed, errors) -> ([DInstance s only (global-name home name) (rename-params visible [] params)
-        (rename-type visible (parameter-names params) class-app) renamed], errors)
+    else let (ps, head, body) = case instance-contracts declarations class-app of
+               Some (binder, target, signatures) ->
+                 (filter (\p -> (p: TypeParam).name /= binder) params, target, decl-spine s (signatures <> decls-of members))
+               None -> (params, class-app, members)
+         in case rename-instance-members visible (instance-head-names head <> parameter-names ps) body of
+           (renamed, errors) -> ([DInstance s only (global-name home name) (rename-params visible [] ps)
+             (rename-type visible (parameter-names ps) head) renamed], errors)
   DForeign s direction abi symbol name ty ->
     if direction == "import" then ([DForeign s direction abi symbol (global-name home name) (rename-type visible [] ty)], [])
     else case resolve-use s False visible [] name of

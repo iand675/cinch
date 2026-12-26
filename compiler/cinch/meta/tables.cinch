@@ -946,15 +946,15 @@ parse-attr-value raw =
   else if s == "true" then MVCon "AttrBool" [MVBool True]
   else if s == "false" then MVCon "AttrBool" [MVBool False]
   else if all-chars-digits (unpack s) then MVCon "AttrInt" [MVInt (to-int (parse-attr-nat (unpack s) 0))]
-  else MVCon "Text" [MVString s]
+  else MVCon "AttrText" [MVString s]
 
 parse-attr-arg: String -> MetaVal
 parse-attr-arg item = case find-top-eq (unpack item) 0 False False [] of
-  Some (k, v) -> MVCon "Keyed" [MVString k, parse-attr-value v]
+  Some (k, v) -> MVCon "AttrKeyed" [MVString k, parse-attr-value v]
   None ->
     if string-starts-with "\"" item && string-ends-with "\"" item then
       MVCon "AttrString" [MVString (unquote-attr-str item)]
-    else MVCon "Flag" [MVString (string-strip item)]
+    else MVCon "AttrFlag" [MVString (string-strip item)]
 
 split-parens-name-body: List Char -> List Char -> Option (String, String)
 split-parens-name-body cs acc = case cs of
@@ -1004,18 +1004,18 @@ unwrap-attr-arg-val: MetaVal -> MetaVal
 unwrap-attr-arg-val v = case v of
   MVCon c [inner] ->
     let seg = last-slash-seg c in
-    if seg == "AttrString" || seg == "AttrBool" || seg == "AttrInt" || seg == "Text" || seg == "Flag" then inner
+    if seg == "AttrString" || seg == "AttrBool" || seg == "AttrInt" || seg == "AttrText" || seg == "AttrFlag" then inner
     else v
   _ -> v
 
 collect-attr-keyed: List MetaVal -> List (String, MetaVal)
 collect-attr-keyed args = filter-map (\v -> case v of
-  MVCon c [MVString k, inner] | last-slash-seg c == "Keyed" -> Some (k, unwrap-attr-arg-val inner)
+  MVCon c [MVString k, inner] | last-slash-seg c == "AttrKeyed" -> Some (k, unwrap-attr-arg-val inner)
   _ -> None) args
 
 collect-attr-positional: List MetaVal -> List MetaVal
 collect-attr-positional args = filter-map (\v -> case v of
-  MVCon c [MVString _, _] | last-slash-seg c == "Keyed" -> None
+  MVCon c [MVString _, _] | last-slash-seg c == "AttrKeyed" -> None
   _ -> Some (unwrap-attr-arg-val v)) args
 
 has-keyed-param: String -> List (String, MetaVal) -> Bool
@@ -1038,7 +1038,7 @@ collect-type-attrs-map mname ds acc = case ds of
   [] -> acc
   DWrapperLayout sp tname repr _ : rest ->
     let parts = map string-strip (string-split-on "," repr) in
-    let items = map (\x -> MVCon "Flag" [MVString x]) parts in
+    let items = map (\x -> MVCon "AttrFlag" [MVString x]) parts in
     let prev = case hash-map/lookup tname acc of Some xs -> xs; None -> [] in
     let extra = if elem "transparent" parts then [(sp, "repr-transparent", [])] else [] in
     collect-type-attrs-map mname rest (hash-map/insert tname (prev <> [(sp, "repr", items)] <> extra) acc)

@@ -771,6 +771,7 @@ list-pat-items-f fuel sp toks src acc =
 
 starts-atom: Token -> Bool
 starts-atom k = case k of
+  lex/TOpticDot -> True
   TVar s -> True
   TCon s -> True
   TInt s -> True

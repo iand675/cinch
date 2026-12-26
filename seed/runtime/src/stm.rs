@@ -287,7 +287,7 @@ pub extern "C" fn cinch_stm_wait_park(cancellable: i64) -> i64 {
 /// Stop running until the context's token arrives ([`park::park`]).
 #[cfg(not(target_family = "wasm"))]
 fn suspend(_w: &Waiter) {
-    park::park();
+    park::park_for("stm");
 }
 
 /// The cooperative backend has one thread and no context to switch to

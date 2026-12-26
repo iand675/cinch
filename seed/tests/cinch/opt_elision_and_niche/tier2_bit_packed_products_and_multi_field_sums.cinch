@@ -1,3 +1,4 @@
+-- expect: run 42
 
 data Rgba = {
   r: U8,
@@ -121,7 +122,7 @@ score-node n = case n of
 
 loop: I64 -> String -> I64 -> I64
 loop i s acc =
-  if i == 0 then acc
+  if i <= 0 then acc
   else
     let c = SomeRgba (make-rgba (10: U8) (20: U8) (30: U8) (40: U8)) in
     let s1 = add64 (sum-rgba c) (sum-rgba NoRgba) in
@@ -130,7 +131,7 @@ loop i s acc =
     let s3 = add64 (add64 (score-event (mk-event 0)) (score-event (mk-event 1)))
                    (add64 (score-event (mk-event 2)) (score-event (mk-event 3))) in
     let s4 = add64 (add64 (score-node (mk-node 0 s)) (score-node (mk-node 1 s))) (score-node (mk-node 2 s)) in
-    loop (sub64 i 1) s (add64 acc (add64 (add64 s1 s2) (add64 s3 s4)))
+    loop (wrapping-sub-i64 i 1) s (add64 acc (add64 (add64 s1 s2) (add64 s3 s4)))
 
 main: Int
 main =

@@ -6,7 +6,7 @@
 
 import algebra/semigroup ((<>))
 import cinch/ast (
-  DFun, DGeneratedGroup, DMeta, Decl, EAlt, EAnn, EApp, EArg, EBin, EBind, EBinding, ECase, EDo,
+  DFun, DGeneratedGroup, DInlineHint, DModuleProfile, DMeta, Decl, EAlt, EAnn, EApp, EArg, EBin, EBind, EBinding, ECase, EDo,
   EDoLet, EIf, ELam, ELet, ELetScope, EList, ELocalGroup, ELocalMemo, ELocalStrict, ENeg, EProject,
   EQuote, ERecord, ERecordField, ERecordInit, ERecordSpread, ETuple, EVar, Expr, MetaDecl, Module,
   Pat, Program, TApp, TArg, TArgsEnd, TFun, TFunEff, TIndex, TList, TName, TStrLit, TTuple,
@@ -28,6 +28,7 @@ import data/nat hiding (
 )
 import data/option (None, Option, Some, from)
 import data/ordering (EQ, GT, LT, Ordering)
+import data/result (Ok)
 import data/string (compare)
 import prim/machine (gt-i64, lt-i64)
 import relation/eq (Eq, (/=), (==))
@@ -374,6 +375,8 @@ any-decl-meta: List Decl -> Bool
 any-decl-meta ds = case ds of
   [] -> False
   DMeta _ _ : _ -> True
+  DInlineHint _ _ (Ok hint) : _ | string-starts-with "allow:" hint -> True
+  DModuleProfile _ profile : _ | string-starts-with "mod-allow:" profile -> True
   DGeneratedGroup _ owner _ inner : rest ->
     owner == "__cinch_derive_req__" || owner == "__cinch_attr__" || owner == "__cinch_mod_attr__" || any-decl-meta (decls-of inner <> rest)
   DFun _ _ clauses : rest -> clauses-have-eval-quote clauses || any-decl-meta rest

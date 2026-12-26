@@ -5,5 +5,3 @@ spin x = spin x
 main: Int
 main = 0
 -- expect: refuse "Nonempty"
--- The seed accepts the argument as evidence.
--- expect-broken: seed

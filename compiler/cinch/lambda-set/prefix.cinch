@@ -3,7 +3,7 @@
 -- and branch-selective scalarization across CIf and CCase (CT-022..024, CT-034).
 import algebra/semigroup
 import cinch/core/syntax (
-  CAlternative, CAlternativesEnd, CCase, CGuard, CIf, CLet, CLocal, CPAs, CPConstructor, CPField,
+  CAlternative, CAlternativesEnd, CApply, CApplyEff, CCase, CGuard, CIf, CLet, CLocal, CPAs, CPConstructor, CPField,
   CPTuple, CPVar, CPWild, CUse, CorePattern, CoreTerm, core-type
 )
 import cinch/lambda-set/analysis (
@@ -61,6 +61,16 @@ saturate sp nid id worker prefix arity term = case term of
     else case saturate sp nid id worker prefix arity body of
       Some (rest, nid1) -> Some (CLet at ty key name sc rhs rest, nid1)
       None -> None
+  -- The only call of the captured prefix may compute an argument of
+  -- another call. Keep both evaluation sites, including the outer row.
+  CApply at ty fn arg | term-uses-id id arg && not (term-uses-id id fn) ->
+    (case saturate sp nid id worker prefix arity arg of
+      Some (value, next) -> Some (CApply at ty fn value, next)
+      None -> None)
+  CApplyEff at ty row fn arg | term-uses-id id arg && not (term-uses-id id fn) ->
+    (case saturate sp nid id worker prefix arity arg of
+      Some (value, next) -> Some (CApplyEff at ty row fn value, next)
+      None -> None)
   _ -> case pe-spine term [] of
     (CLocal _ _ key _ [], args) | key == id && length-nat prefix + length-nat args == arity && not (any (term-uses-id id) args) ->
       case pe-rebuild-spine sp worker (prefix <> args) of

@@ -96,7 +96,7 @@ import text/lex/token (Span)
 import text/scan (string-split-on)
 import text/show (int-to-string, nat-to-string)
 
-export ExprHooks (..), allocate, allocate-typed, allocate-typed-fields, borrowed-operand,
+export ExprHooks (..), named-allocation, allocate, allocate-typed, allocate-typed-fields, borrowed-operand,
   borrowed-projected-field-root, borrowed-projected-field-word, bundled-let, captures-from-patterns,
   closure, closure-with, concrete-ctor-descriptor, decimal,
   demand-worker, emit-load-at, emit-memcmp-eq, emit-store-at, eval-borrow-args,
@@ -1069,6 +1069,14 @@ captures-from-patterns patterns body all locals = filter-map (\l -> case l of
   KnownSelf key owner classes context -> if given-uses key body then Some (KnownSelf key owner classes context) else None
   SelfValue owner slot ty value -> if self-values-used owner body all then Some (SelfValue owner slot ty value) else None
   other -> None) locals
+-- Keep the resolved constructor on the result SSA value for the offline
+-- profiler. A tag alone is ambiguous between types. Comments survive the
+-- text IR build and disappear at assembly without changing the block ABI.
+named-allocation: String -> (Writer, String) -> (Writer, String)
+named-allocation name result = case result of
+  (w, value) -> if static-operand value then result else
+    (insn-parts w ["  ; cinch.ctor ", value, " ", name], value)
+
 allocate: Writer -> BlockShape -> list/List String -> (Writer, String)
 allocate w descriptor values = allocate-typed w descriptor (typed-words values)
 allocate-typed-fields: Writer -> BlockShape -> list/List UType -> list/List String -> (Writer, String)

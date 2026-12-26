@@ -2629,7 +2629,7 @@ impl Checker {
                 if let Some((segs, ospan)) = Self::extract_literal_optic_chain(env, term) {
                     return self.infer_optic_term(env, &segs, ospan);
                 }
-                if let Some(v) = self.optic_builtin(env, f) {
+                if let Some(v) = self.optic_builtin(env, f, args) {
                     return self.elab_optic_builtin_app(env, &v, args, *span);
                 }
                 // A constructor application is type-directed even in
@@ -9478,6 +9478,41 @@ impl Checker {
         result
     }
 
+    // A refinement alias has no runtime constructor declaration. Give the
+    // normal dependent constructor checker its logical signature so it can
+    // check the witness against this particular value and erase it.
+    fn refinement_alias_ctor(&self, path: &ast::ConPath, span: ast::Span) -> Result<Option<ValueInfo>> {
+        let Some(alias) = self.lookup_type_alias_path(path) else { return Ok(None) };
+        if !matches!(alias.rhs_ast, ast::Type::Refine { .. })
+            || !alias.param_kinds.iter().all(|k| matches!(k, ParamKind::Type))
+        {
+            return Ok(None);
+        }
+        let params: Vec<_> = alias.params.iter().map(|p| Ty::Param(p.clone().into())).collect();
+        let result = self.expand_type_alias_ty(&alias, &params, span)?;
+        let Some(RefineView { base: Some(base), binder, pred }) = self.refine_view(&result) else {
+            return Ok(None);
+        };
+        let arg = "$refined-value";
+        let proof = Ty::Prp(Box::new(pred.subst(&binder, &ITerm::Var(arg.into()))));
+        let ty = Ty::pi(arg, base.clone(), Mult::Many, EffRow::pure(),
+            Ty::fun_mult(proof.clone(), Mult::Zero, EffRow::pure(), result));
+        let mut scheme = Scheme::mono(ty);
+        scheme.params = alias.params.clone();
+        Ok(Some(ValueInfo {
+            module: alias.module,
+            name: alias.name.clone(),
+            scheme: Arc::new(scheme.sync_legacy_quantifiers()),
+            kind: ValueKind::Ctor {
+                tag: 0, arity: 2, runtime_arity: 1,
+                field_tys: vec![base, proof], field_erased: vec![false, true],
+                field_binders: vec![arg.to_string(), "_".into()],
+                ty_params: alias.params, local_idx: vec![], res_args: params,
+                refine: Some(alias.name),
+            },
+        }))
+    }
+
     #[crate::grows_stack]
     fn ctor_app_with_insts(
         &mut self,
@@ -9501,7 +9536,11 @@ impl Checker {
                 return Ok((ECore::Var(l), ty));
             }
         }
-        let v = self.resolve_ctor_for(path, Some(expected), span)?;
+        let v = match self.resolve_ctor_for(path, Some(expected), span) {
+            Err(e) if args.len() == 2 && e.message.starts_with("unknown name ") =>
+                self.refinement_alias_ctor(path, span)?.ok_or(e)?,
+            other => other?,
+        };
         if args.is_empty() {
             self.record_constructor_allocation(path, Some(&v));
         }
@@ -22653,6 +22692,13 @@ impl Checker {
         // a fresh branch-local rigid parameter ([`Self::promote_local_metas`]).
         if let ValueKind::Ctor { ty_params, .. } = &v.kind {
             for tp in v.scheme.params.iter().filter(|p| !ty_params.contains(p)) {
+                // A parameter absent from the result is existential. The
+                // scrutinee provides no equation for it, so a branch must
+                // never solve it by using the payload at a concrete type.
+                if !parts.res_args.iter().any(|arg| ty_mentions(arg, tp)) {
+                    meta_of.insert(tp.clone(), self.fresh_gadt_ty_param());
+                    continue;
+                }
                 let m = self.uni.fresh();
                 if let Ty::Meta(mid) = m {
                     local_ty_metas.push(mid);
@@ -23950,7 +23996,7 @@ impl Checker {
         if matches!(f, ast::Term::TypeApp(..) | ast::Term::CapApply { .. }) {
             return self.cps_instantiated_app(env, f, args, kv, span);
         }
-        if let Some(v) = self.optic_builtin(env, f) {
+        if let Some(v) = self.optic_builtin(env, f, args) {
             if !args.iter().any(|a| self.term_may_dispatch(a)) {
                 let (core, ty) = self.elab_optic_builtin_app(env, &v, args, span)?;
                 self.flow_cont(kv, &ty, span)?;

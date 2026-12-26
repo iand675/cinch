@@ -21,7 +21,7 @@ import cinch/partial-eval/closed-loop (remove-tail-alias)
 import cinch/report
 import cinch/runtime-ir/accumulator (accumulator-loop)
 import cinch/runtime-ir/alloc (
-  allocate-typed, borrowed-projected-field-root, borrowed-projected-field-word, bundled-let,
+  named-allocation, allocate-typed, borrowed-projected-field-root, borrowed-projected-field-word, bundled-let,
   closure-with, demand-worker, emit-memcmp-eq, eval-borrow-args, fuse-scoped-arity,
   fuse-scoped-call, match-fields-for, register-site, request-demand, simple-word-let,
   specialize-local
@@ -894,7 +894,7 @@ constructor-worker name classes w = case constructor name (writer-program w) of
             case request-data (Span 0 0 1 1) d classes scoped of
               (planned, descriptor) ->
                 let started = line (line planned (cat ["define ", worker-linkage planned (specialized-name name classes), "i64 ", symbol (specialized-name name classes), "(", join (typed-arguments typed), ")", worker-open w])) "entry:" in
-                case allocate-constructor-fields d started (data-descriptor descriptor tag) fields values of
+                case named-allocation name (allocate-constructor-fields d started (data-descriptor descriptor tag) fields values) of
                   (allocated, result) -> line (insn2 allocated "  ret i64 " result) "}"
           else
             case class-vector context (storage-fields d c) of
@@ -902,7 +902,7 @@ constructor-worker name classes w = case constructor name (writer-program w) of
               Some codes ->
                 let desc = shape-description 1 tag (word-codes codes)
                     started = line (line scoped (cat ["define ", worker-linkage scoped (specialized-name name classes), "i64 ", symbol (specialized-name name classes), "(", join (typed-arguments typed), ")", worker-open w])) "entry:"
-                in case allocate-constructor-fields d started desc fields values of
+                in case named-allocation name (allocate-constructor-fields d started desc fields values) of
                   (allocated, result) -> line (insn2 allocated "  ret i64 " result) "}"
       None -> refuse w (Span 0 0 1 1) "constructor worker needs representation specialization"
     None -> refuse w (Span 0 0 1 1) "constructor worker has no defining data"
@@ -1482,8 +1482,8 @@ trmc-eval-fields definitions locals roots w idx hole-idx args next-args = case a
           case expression definitions locals w first of
             (w1, val) -> case trmc-eval-fields definitions locals roots w1 (idx + 1) hole-idx rest next-args of
               (done, more, rem2) -> (done, val : more, rem2)
-trmc-emit-reuse-or-alloc: Writer -> CoreData -> list/List Nat -> Nat -> list/List (String, String) -> Option (String, Bool, Nat, BlockShape, list/List (Option Nat, UType, String)) -> (Writer, String)
-trmc-emit-reuse-or-alloc w d classes tag words reuse-tok =
+trmc-emit-reuse-or-alloc: String -> Writer -> CoreData -> list/List Nat -> Nat -> list/List (String, String) -> Option (String, Bool, Nat, BlockShape, list/List (Option Nat, UType, String)) -> (Writer, String)
+trmc-emit-reuse-or-alloc name w d classes tag words reuse-tok =
   case request-data (Span 0 0 1 1) d classes w of
     (planned, descriptor) ->
       let desc = data-descriptor descriptor tag in
@@ -1504,12 +1504,12 @@ trmc-emit-reuse-or-alloc w d classes tag words reuse-tok =
                 split = stamp-reuse-header hit-entry rptr old-desc desc
                 filled = insn2 (store-reuse-words split rptr 0 old-fvals words) "  br label %" done-l
                 miss-start = line-label filled miss-l
-            in (case allocate-typed miss-start desc words of
+            in (case named-allocation name (allocate-typed miss-start desc words) of
               (allocated, fresh-val) ->
                 let merged = (line-label (insn2 allocated "  br label %" done-l) done-l) in
                 let (done, out-v) = fresh merged "%v" in
                 (insn-parts done ["  ", out-v, " = phi i64 [ ", tok, ", %", hit-l, " ], [ ", fresh-val, ", %", miss-l, " ]"], out-v))
-        other -> allocate-typed planned desc words
+        other -> named-allocation name (allocate-typed planned desc words)
 emit-tail-trmc-step: list/List CoreDefinition -> list/List Local -> list/List Local -> TailContext -> Writer -> TrmcStep -> Writer
 emit-tail-trmc-step definitions locals roots context w step = case context of
   TrmcTail self-name self-classes arity loop mask root-slot hole-slot reuse-tok ->
@@ -1520,7 +1520,7 @@ emit-tail-trmc-step definitions locals roots context w step = case context of
         case evaled of
           (evaluated, next-vals, remaining) ->
             let word-pairs = typed-words field-vals in
-            case trmc-emit-reuse-or-alloc evaluated (step.trmc-data) (step.trmc-classes) (step.trmc-tag) word-pairs reuse-tok of
+            case trmc-emit-reuse-or-alloc (step.trmc-ctor.constructor-name) evaluated (step.trmc-data) (step.trmc-classes) (step.trmc-tag) word-pairs reuse-tok of
               (alloced, cell-word) ->
                 let dropped = drop-locals remaining alloced in
                 let (w1, hole-prev) = fresh dropped "%trmc.prev" in

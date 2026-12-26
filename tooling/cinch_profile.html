@@ -1,0 +1,1065 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'"
+  />
+  <title>Cinch · Local profile</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --ink: #eeeff4;
+      --dim: #a7b3c1;
+      --panel: #19232f;
+      --line: #354251;
+      --mint: #63dfbe;
+      --gold: #ffbf68;
+    }
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0 auto;
+      background: #101721;
+      color: var(--ink);
+      font:
+        14px/1.5 system-ui,
+        sans-serif;
+      max-width: 1600px;
+      padding: 3vw;
+    }
+    h1,
+    h2,
+    p {
+      margin: 0;
+    }
+    h1 {
+      font-size: 26px;
+      letter-spacing: -0.7px;
+    }
+    h2 {
+      font-size: 17px;
+    }
+    header,
+    .row,
+    .tools {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    header,
+    .row {
+      justify-content: space-between;
+    }
+    header {
+      margin-bottom: 20px;
+    }
+    small,
+    .hint,
+    #notes {
+      color: var(--dim);
+    }
+    small {
+      font-size: 12px;
+    }
+    #brand {
+      color: var(--mint);
+      letter-spacing: 2px;
+      font: 600 11px monospace;
+    }
+    #notes {
+      margin-top: 10px;
+    }
+    button,
+    input,
+    select {
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      background: var(--panel);
+      color: inherit;
+      font: inherit;
+      padding: 6px 10px;
+      max-width: 100%;
+    }
+    button,
+    select {
+      cursor: pointer;
+    }
+    button:hover,
+    button[aria-pressed="true"] {
+      border-color: var(--mint);
+      color: var(--mint);
+    }
+    #signals {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+      gap: 10px;
+    }
+    #signals button {
+      text-align: left;
+      padding: 13px 15px;
+    }
+    strong {
+      font-variant-numeric: tabular-nums;
+    }
+    #signals strong {
+      display: block;
+      font-size: 23px;
+    }
+    section {
+      margin-top: 25px;
+      border-top: 1px solid var(--line);
+      padding-top: 16px;
+    }
+    #timeline {
+      max-height: 264px;
+      overflow: auto;
+      margin: 10px 0;
+    }
+    .lane {
+      display: grid;
+      grid-template-columns: 155px 1fr;
+      align-items: center;
+      padding: 2px 0;
+    }
+    .lane > button {
+      text-align: left;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-size: 12px;
+    }
+    .track {
+      height: 23px;
+      position: relative;
+      background: var(--panel);
+      margin-left: 10px;
+      overflow: hidden;
+      cursor: crosshair;
+      touch-action: none;
+    }
+    .track canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+    #insights {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      margin: 12px 0;
+    }
+    #insights button {
+      text-align: left;
+    }
+    #insights strong {
+      color: #ff9087;
+    }
+    #workers {
+      max-height: 160px;
+      overflow: auto;
+    }
+    #wakes {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+      margin: 10px 0;
+    }
+    #memory canvas {
+      width: 100%;
+      height: 80px;
+      background: var(--panel);
+      cursor: crosshair;
+      display: block;
+      margin: 10px 0;
+    }
+    #hover {
+      min-height: 22px;
+      color: var(--gold);
+      overflow-wrap: anywhere;
+    }
+    #details {
+      min-height: 22px;
+      overflow-wrap: anywhere;
+      color: var(--gold);
+    }
+    .tools {
+      margin: 10px 0;
+    }
+    #focus {
+      overflow-wrap: anywhere;
+      color: var(--mint);
+    }
+    #graph {
+      position: relative;
+      overflow: auto;
+      max-height: 520px;
+      margin: 12px 0;
+    }
+    #graph button {
+      position: absolute;
+      border-radius: 4px;
+      padding: 3px 6px;
+      border: 1px solid #101721;
+      overflow: hidden;
+      white-space: nowrap;
+      text-overflow: ellipsis;
+      text-align: left;
+      font:
+        12px/18px ui-monospace,
+        monospace;
+      color: #081d27;
+    }
+    #graph button:hover {
+      border-color: white;
+      filter: brightness(1.13);
+    }
+    table {
+      border-collapse: collapse;
+      width: 100%;
+      table-layout: fixed;
+    }
+    td,
+    th {
+      padding: 7px 4px;
+      border-bottom: 1px solid var(--line);
+      text-align: right;
+      font-variant-numeric: tabular-nums;
+      width: 20%;
+    }
+    th:first-child,
+    td:first-child {
+      width: 60%;
+      text-align: left;
+    }
+    td button {
+      font:
+        12px ui-monospace,
+        monospace;
+      background: none;
+      border: 0;
+      text-align: left;
+      overflow-wrap: anywhere;
+    }
+    #ownership {
+      overflow-wrap: anywhere;
+    }
+    #sites {
+      max-height: 340px;
+      overflow: auto;
+    }
+    #sites td {
+      vertical-align: top;
+    }
+    #sites small {
+      display: block;
+    }
+    #sites tr td:nth-child(2) {
+      color: var(--mint);
+    }
+    #sites tr td:nth-child(3) {
+      color: #ffaf82;
+    }
+    #sites td strong {
+      display: block;
+      font-size: 15px;
+    }
+    #sites td button {
+      padding: 0 0 4px;
+      color: var(--mint);
+    }
+    #sites td button:hover {
+      text-decoration: underline;
+    }
+    #sites td,
+    #sites th {
+      width: 27%;
+    }
+    #sites td:first-child,
+    #sites th:first-child {
+      width: 46%;
+    }
+    @media (max-width: 680px) {
+      .lane {
+        grid-template-columns: 105px 1fr;
+      }
+      td,
+      th {
+        font-size: 11px;
+        width: 25%;
+      }
+      td:first-child,
+      th:first-child {
+        width: 50%;
+      }
+      body {
+        padding: 16px;
+      }
+    }
+  </style>
+  <header>
+    <div>
+      <div id="brand">CINCH &nbsp; / &nbsp; LOCAL PROFILE</div>
+      <h1 id="service"></h1>
+    </div>
+    <div id="elapsed"></div>
+  </header>
+  <div id="signals"></div>
+  <div id="notes"></div>
+  <section id="ownership" hidden>
+    <div class="row">
+      <h2>Allocation and reuse</h2>
+      <strong id="rate"></strong>
+    </div>
+    <p class="hint">
+      Full run · Definition and IR lines identify each site. Select a Cinch function to inspect its allocation
+      stacks.
+    </p>
+    <div id="sites">
+      <table>
+        <thead>
+          <tr>
+            <th>Site</th>
+            <th>Observed</th>
+            <th>Fallback</th>
+          </tr>
+        </thead>
+        <tbody id="counts"></tbody>
+      </table>
+    </div>
+    <button id="expand">Show RC and allocation sites</button>
+    <small id="rc"></small>
+  </section>
+  <section id="scheduler">
+    <div class="row">
+      <h2>Scheduling delays</h2>
+      <small id="stats"></small>
+    </div>
+    <div id="insights"></div>
+    <div class="row">
+      <h2>Workers</h2>
+      <small>Select an interval to inspect its task</small>
+    </div>
+    <div id="workers"></div>
+  </section>
+  <section id="memory">
+    <div class="row">
+      <h2 id="life-title">Sampled block lifetimes</h2>
+      <strong id="memory-value"></strong>
+    </div>
+    <canvas id="history" aria-label="Estimated bytes still live from observed allocations"></canvas>
+    <p class="hint">
+      Only blocks allocated inside the retained window are included. Click the chart to see which allocation
+      stacks still held these bytes.
+    </p>
+  </section>
+  <section id="tasks">
+    <div class="row">
+      <h2>Task timeline</h2>
+      <div class="tools">
+        <button id="previous">Previous</button><button id="next">Next</button
+        ><button id="unlinked">Unlinked</button><button id="all">All tasks</button
+        ><button id="reset">Full duration</button>
+      </div>
+    </div>
+    <div class="row hint">
+      <span
+        ><span style="color: var(--mint)">Running</span> · <span style="color: var(--gold)">Parked</span> ·
+        <span style="color: #889bee">Queued or yielded</span> ·
+        <span style="color: #ff9087">Timer late</span></span
+      ><span id="window"></span>
+    </div>
+    <div id="timeline"></div>
+    <div id="hover"></div>
+    <div id="wakes"></div>
+    <p class="hint">Click a task to isolate it. Drag across a lane to zoom. Concurrent waits overlap.</p>
+  </section>
+  <section>
+    <div class="row">
+      <h2 id="metric"></h2>
+      <div class="tools">
+        <button id="native" hidden aria-pressed="false">Native frames</button>
+        <input type="search" id="search" placeholder="Filter stacks…" aria-label="Filter stacks" /><select
+          aria-label="Stack direction"
+          id="direction"
+        >
+          <option>Call tree</option>
+          <option>Bottom up</option></select
+        ><button id="unzoom">Reset stack</button>
+      </div>
+    </div>
+    <div id="focus"></div>
+    <div id="details" aria-live="polite"></div>
+    <div id="graph"></div>
+    <p class="hint" id="help"></p>
+  </section>
+  <section>
+    <div class="row">
+      <h2>Hot functions</h2>
+      <small>Click a function to filter. Recursive frames count once per stack.</small>
+    </div>
+    <table>
+      <thead>
+        <tr>
+          <th>Function</th>
+          <th>Self</th>
+          <th>Inclusive</th>
+        </tr>
+      </thead>
+      <tbody id="hot"></tbody>
+    </table>
+  </section>
+  <script type="application/json" id="data">
+    /*CAPTURE*/
+  </script>
+  <script>
+    "use strict";
+    const capture = JSON.parse(document.getElementById("data").textContent);
+    const $ = (id) => document.getElementById(id);
+    const titles = {
+      cpu: "CPU",
+      allocated_space: "Allocated",
+      allocated_objects: "Blocks allocated",
+      churn: "Freed within 1 ms",
+      peak: "Live at peak",
+      return: "Live at return",
+      "cinch.park": "Park calls",
+      "cinch.scheduler": "Task waits",
+      live: "Estimated live",
+    };
+    const { tasks, stacks, signals } = capture;
+    const duration = Math.max(1, capture.duration);
+    const compare = !!capture.comparison;
+    let native = false;
+    let signal =
+        signals.allocated_space && (compare || capture.ownership || !signals.cpu?.rows.length)
+          ? "allocated_space"
+          : signals.cpu?.rows.length
+            ? "cpu"
+            : Object.keys(signals)[0],
+      task = -2,
+      lo = 0,
+      hi = duration,
+      path = [];
+    function element(tag, parent, text) {
+      const node = document.createElement(tag);
+      if (text !== undefined) node.textContent = text;
+      parent.append(node);
+      return node;
+    }
+    function button(parent, text, action, active) {
+      const n = element("button", parent, text);
+      n.onclick = action;
+      if (active !== undefined) n.setAttribute("aria-pressed", active);
+      return n;
+    }
+    function ms(n) {
+      return n < 1000 ? n + " ns" : n < 1e6 ? (n / 1000).toFixed(2) + " µs" : (n / 1e6).toFixed(2) + " ms";
+    }
+    function fmt(n, kind = signal) {
+      if (signals[kind].unit === "blocks")
+        return n.toLocaleString("en", { maximumFractionDigits: 2 }) + " blocks";
+      return signals[kind].unit === "bytes" ? n.toLocaleString("en") + " B" : ms(n);
+    }
+    function delta(n, kind = signal) {
+      return (n > 0 ? "+" : n < 0 ? "−" : "") + fmt(Math.abs(n), kind);
+    }
+    function showAllocations(query) {
+      task = -2;
+      lo = 0;
+      hi = duration;
+      cursor = null;
+      signal = "allocated_space";
+      native = false;
+      $("search").value = query;
+      refresh();
+      $("metric").scrollIntoView({ block: "start" });
+    }
+    function ownership(expanded = false) {
+      if (capture.ownershipChanges?.length) {
+        $("ownership").hidden = false;
+        $("ownership").querySelector(".hint").textContent =
+          "Whole runs · Changes in operations instrumented in both builds, grouped by function.";
+        const changes = capture.ownershipChanges;
+        $("expand").hidden = changes.length <= 3;
+        $("expand").textContent = expanded
+          ? "Show top three changes"
+          : "Show all " + changes.length + " changes";
+        $("expand").onclick = () => ownership(!expanded);
+        $("counts").replaceChildren();
+        const names = ["Function and operation", "Before → after", "Change"];
+        $("sites")
+          .querySelectorAll("th")
+          .forEach((el, i) => (el.textContent = names[i]));
+        for (const [fn, op, a, b] of expanded ? changes : changes.slice(0, 3)) {
+          const row = element("tr", $("counts")),
+            place = element("td", row, fn);
+          element("small", place, op);
+          element("td", row, a.toLocaleString("en") + " → " + b.toLocaleString("en"));
+          element("td", row, (b - a).toLocaleString("en", { signDisplay: "always" }));
+        }
+        return;
+      }
+      const sites = capture.ownership || [];
+      if (!sites.length) return;
+      $("ownership").hidden = false;
+      const decisions = sites.filter((r) => r[4] && r[3] !== "Unique reset");
+      const sum = (rows, i) => rows.reduce((a, r) => a + r[i], 0);
+      const hits = sum(decisions, 5),
+        misses = sum(decisions, 6);
+      $("rate").textContent =
+        hits + misses
+          ? ((100 * hits) / (hits + misses)).toFixed(2) +
+            "% reused · " +
+            misses.toLocaleString("en") +
+            " fallbacks"
+          : "No guarded reuse observed";
+      const writes = sites.filter((r) => r[3].startsWith("RC ") && r[3] !== "RC last drop");
+      $("rc").textContent = writes.length
+        ? "  " + sum(writes, 5).toLocaleString("en") + " RC header updates"
+        : "";
+      $("expand").hidden = !decisions.length || decisions.length === sites.length;
+      $("expand").textContent = expanded ? "Show reuse decisions only" : "Show RC and allocation sites";
+      $("expand").onclick = () => ownership(!expanded);
+      $("counts").replaceChildren();
+      const leaves = new Set(
+        (signals.allocated_space?.rows || []).map((r) => stacks[r[2]][0].split(" #")[0]),
+      );
+      for (const [fn, src, ir, op, other, a, b] of expanded || !decisions.length ? sites : decisions) {
+        const row = element("tr", $("counts")),
+          place = element("td", row);
+        const query = fn.split("#")[0];
+        if (
+          signals.allocated_space &&
+          !fn.startsWith("rc.") &&
+          stacks.some((s) => s.some((f) => f.includes(query)))
+        ) {
+          button(place, fn, () => showAllocations(query));
+        } else element("span", place, fn);
+        element("small", place, [src, ir].filter(Boolean).join(" · "));
+        const primary = element("td", row),
+          fallback = element("td", row);
+        element("strong", primary, a.toLocaleString("en"));
+        const ctor = op.match(/^Allocate (\S+)/)?.[1];
+        if (ctor && ctor !== "ctor" && leaves.has(ctor)) {
+          const link = button(primary, op, () => showAllocations(ctor + " #"));
+          link.title = "Show all allocations of " + ctor;
+        } else element("small", primary, op);
+        if (other) {
+          element("strong", fallback, b.toLocaleString("en"));
+          element("small", fallback, other);
+        }
+      }
+    }
+    function describe(node, text) {
+      node.title = text;
+      node.onmouseenter = node.onfocus = () => {
+        $("details").textContent = text;
+      };
+    }
+    const sched = capture.schedule;
+    let page = 0;
+    const limit = 80;
+    const colors = {
+      running: "#63dfbe",
+      queued: "#889bee",
+      yield: "#889bee",
+      dispatch: "#bba8ff",
+      unknown: "#576071",
+      idle: "#465468",
+      "timer late": "#ff9087",
+    };
+    function inspect(start, end, owner = -2) {
+      lo = start;
+      hi = Math.max(start + 1, end);
+      task = owner;
+      if (task >= 0) page = Math.floor(task / limit);
+      if (signals.cpu?.rows.length) signal = "cpu";
+      $("search").value = "";
+      refresh();
+    }
+    function lane(parent, label, segments, worker, owner) {
+      const row = element("div", parent);
+      row.className = "lane";
+      if (worker) element("small", row, label);
+      else {
+        const name = button(
+          row,
+          label,
+          () => {
+            task = task === owner ? -2 : owner;
+            refresh();
+          },
+          task === owner,
+        );
+        const t = tasks[owner];
+        describe(
+          name,
+          t.id +
+            (t.cpu === null ? "" : " · CPU " + ms(t.cpu)) +
+            (t.parent === null ? "" : " · parent #" + t.parent),
+        );
+      }
+      const track = element("div", row);
+      track.className = "track";
+      const canvas = element("canvas", track);
+      const width = track.clientWidth,
+        scale = window.devicePixelRatio || 1;
+      canvas.width = Math.max(1, width * scale);
+      canvas.height = 23 * scale;
+      const ctx = canvas.getContext("2d");
+      ctx.scale(scale, scale);
+      ctx.font = "12px ui-monospace,monospace";
+      function x(t) {
+        return Math.max(0, Math.min(width, (width * (t - lo)) / (hi - lo)));
+      }
+      const visible = [];
+      for (const [a, b, state, tid] of segments) {
+        if (a >= hi || b <= lo || a >= b) continue;
+        const text = worker ? (state === -1 ? "idle" : "task #" + state) : state + (tid ? " · " + tid : "");
+        const left = x(a),
+          size = x(b) - left;
+        ctx.fillStyle = worker
+          ? state === -1
+            ? colors.idle
+            : "hsl(" + (150 + ((state * 57) % 145)) + " 60% 65%)"
+          : colors[state] || "#ffbf68";
+        ctx.fillRect(left, 0, Math.max(1, size - 0.7), 23);
+        if (size > text.length * 8 + 10) {
+          ctx.fillStyle = state === -1 ? "#fff" : "#101721";
+          ctx.fillText(text, left + 6, 16);
+        }
+        visible.push([a, b, text, state]);
+      }
+      const position = (e) =>
+        Math.round(
+          lo + (hi - lo) * Math.max(0, Math.min(1, (e.clientX - track.getBoundingClientRect().left) / width)),
+        );
+      const hit = (e) => {
+        const t = position(e);
+        return visible.find(([a, b]) => a <= t && t < b);
+      };
+      track.onpointermove = (e) => {
+        const item = hit(e);
+        $("hover").textContent = item
+          ? label +
+            " · " +
+            item[2] +
+            " · " +
+            ms(item[1] - item[0]) +
+            " · " +
+            ms(item[0]) +
+            " – " +
+            ms(item[1])
+          : "";
+      };
+      track.onpointerdown = (e) => {
+        const start = position(e);
+        track.setPointerCapture(e.pointerId);
+        track.onpointerup = (up) => {
+          const stop = position(up);
+          if (Math.abs(stop - start) > (hi - lo) * 0.005) {
+            [lo, hi] = [Math.min(start, stop), Math.max(start, stop)];
+            refresh();
+          } else if (worker) {
+            const item = hit(up);
+            if (item && item[3] >= 0) inspect(item[0], item[1], item[3]);
+          }
+        };
+      };
+    }
+    let cursor = null;
+    function lifetimes() {
+      const canvas = $("history");
+      const samples = capture.lifetimes.filter((r) => task === -2 || task === r[3]);
+      $("memory").hidden = !samples.length || !(signals.live || signals.return);
+      if (signals.return) $("life-title").textContent = "Block lifetimes";
+      if ($("memory").hidden) return;
+      const scale = window.devicePixelRatio || 1,
+        w = canvas.clientWidth;
+      canvas.width = w * scale;
+      canvas.height = 80 * scale;
+      const ctx = canvas.getContext("2d");
+      ctx.scale(scale, scale);
+      const points = samples.flatMap(([birth, death, value]) =>
+        death === null
+          ? [[birth, value]]
+          : [
+              [birth, value],
+              [death, -value],
+            ],
+      );
+      points.sort((a, b) => a[0] - b[0]);
+      const series = [];
+      let sum = 0,
+        peak = 0;
+      for (const [t, value] of points) {
+        if (t > hi) break;
+        sum += value;
+        if (t >= lo) {
+          series.push([t, sum]);
+          peak = Math.max(peak, sum);
+        } else {
+          series[0] = [lo, sum];
+          peak = sum;
+        }
+      }
+      const x = (t) => Math.max(0, Math.min(w, (w * (t - lo)) / (hi - lo)));
+      const y = (v) => 76 - (70 * v) / Math.max(1, peak);
+      ctx.beginPath();
+      ctx.moveTo(0, 76);
+      let prev = 0;
+      for (const [t, v] of series) {
+        ctx.lineTo(x(t), y(prev));
+        ctx.lineTo(x(t), y(v));
+        prev = v;
+      }
+      ctx.lineTo(w, y(prev));
+      ctx.strokeStyle = "#63dfbe";
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      ctx.lineTo(w, 76);
+      ctx.fillStyle = "#63dfbe30";
+      ctx.fill();
+      if (cursor !== null) {
+        ctx.beginPath();
+        ctx.moveTo(x(cursor), 0);
+        ctx.lineTo(x(cursor), 80);
+        ctx.strokeStyle = "#ffbf68";
+        ctx.stroke();
+      }
+      function position(e) {
+        return Math.round(lo + ((hi - lo) * (e.clientX - canvas.getBoundingClientRect().left)) / w);
+      }
+      function label(t) {
+        const value = samples.reduce(
+          (acc, [born, freed, v]) => acc + (born <= t && (freed === null || freed > t) ? v : 0),
+          0,
+        );
+        $("memory-value").textContent = fmt(value, signals.live ? "live" : "return") + " at " + ms(t);
+      }
+      canvas.onpointermove = (e) => label(position(e));
+      canvas.onpointerleave = () => label(cursor ?? hi);
+      canvas.onclick = (e) => {
+        cursor = position(e);
+        signal = signals.live ? "live" : "return";
+        $("search").value = "";
+        refresh();
+      };
+      label(cursor ?? hi);
+    }
+    function timeline() {
+      lifetimes();
+      $("tasks").hidden = !tasks.length;
+      $("scheduler").hidden = !Object.keys(sched.workers).length;
+      $("workers").replaceChildren();
+      $("timeline").replaceChildren();
+      $("window").textContent = ms(lo) + " – " + ms(hi);
+      $("previous").hidden = page === 0;
+      $("next").hidden = tasks.length <= (page + 1) * limit;
+      for (const [tid, segments] of Object.entries(sched.workers))
+        lane($("workers"), "Thread " + tid, segments, true, null);
+      for (let i = page * limit; i < Math.min(tasks.length, (page + 1) * limit); i++) {
+        const t = tasks[i];
+        lane($("timeline"), (t.error ? "⚠ " : "") + t.name + (t.partial ? " *" : ""), t.states, false, i);
+      }
+      $("wakes").replaceChildren();
+      const edges = sched.wakes.filter(
+        ([t, a, b]) => lo <= t && t <= hi && (task < 0 || task === a || task === b),
+      );
+      if (edges.length) element("small", $("wakes"), "Wake sources · " + edges.length);
+      for (const [when, from, to] of edges.slice(-8)) {
+        button($("wakes"), "#" + from + " woke #" + to + " · " + ms(when), () => {
+          task = from;
+          page = Math.floor(from / limit);
+          refresh();
+        });
+      }
+      $("hover").textContent = tasks.some((t) => t.partial)
+        ? "* Task lifetime extends outside the retained history"
+        : "";
+    }
+    $("previous").onclick = () => {
+      page--;
+      timeline();
+    };
+    $("next").onclick = () => {
+      page++;
+      timeline();
+    };
+    window.addEventListener("resize", timeline);
+    $("stats").textContent = sched.queue.count
+      ? "Ready to run · p50 " +
+        ms(sched.queue.p50) +
+        " · p99 " +
+        ms(sched.queue.p99) +
+        " · " +
+        sched.queue.count +
+        " samples"
+      : "";
+    for (const d of sched.delays.filter((d) => d.end - d.start >= 100000).slice(0, 3)) {
+      const n = button($("insights"), "Task #" + d.task + " · " + d.kind + " ", () =>
+        inspect(d.start, d.end),
+      );
+      element("strong", n, ms(d.end - d.start));
+      if (d.owner !== null)
+        element(
+          "span",
+          n,
+          " · task #" + d.owner + " overlapped for " + ms(d.overlap) + " on thread " + d.thread,
+        );
+      if (d.hot) element("span", n, " · " + d.hot);
+    }
+    if (!$("insights").children.length)
+      element("small", $("insights"), "No observed scheduler delays above 100 µs.");
+    function refresh() {
+      path = [];
+      if ((signal !== "live" && signal !== "return") || cursor < lo || cursor > hi) cursor = null;
+      $("native").hidden =
+        !capture.native ||
+        !Object.keys(capture.native).length ||
+        !["allocated_space", "allocated_objects", "churn", "live", "return", "peak"].includes(signal);
+      $("native").setAttribute("aria-pressed", native);
+      timeline();
+      $("signals").replaceChildren();
+      $("unlinked").setAttribute("aria-pressed", task === -1);
+      $("unlinked").hidden = !signals[signal].rows.some((r) => r[3] === -1) && task !== -1;
+      for (const [key, data] of Object.entries(signals)) {
+        const card = button(
+          $("signals"),
+          titles[key] || key,
+          () => {
+            cursor = null;
+            signal = key;
+            refresh();
+          },
+          signal === key,
+        );
+        element(
+          "strong",
+          card,
+          compare
+            ? delta(
+                data.rows.reduce((s, r) => s + r[7] - r[6], 0),
+                key,
+              )
+            : fmt(
+                data.rows.reduce((s, r) => s + r[1], 0),
+                key,
+              ),
+        );
+        element(
+          "small",
+          card,
+          compare
+            ? fmt(
+                data.rows.reduce((s, r) => s + r[6], 0),
+                key,
+              ) +
+                " → " +
+                fmt(
+                  data.rows.reduce((s, r) => s + r[7], 0),
+                  key,
+                )
+            : data.rows.length.toLocaleString("en") +
+                (data.rows.length === 1 ? " observation" : " observations"),
+        );
+      }
+      draw();
+    }
+    function draw() {
+      const query = $("search").value.toLowerCase(),
+        reverse = $("direction").selectedIndex === 1;
+      const root = { name: "All frames", value: 0, old: 0, current: 0, children: new Map() },
+        hot = new Map();
+      let points = 0,
+        unlinked = 0;
+      const rows =
+        cursor === null
+          ? signals[signal].rows
+          : capture.lifetimes
+              .filter(([a, b]) => a <= cursor && (b === null || cursor < b))
+              .map(([, , weight, i, stack]) => [cursor, weight, stack, i, ""]);
+      for (const [time, weight, index, owner, reason, , old = 0, current = 0] of rows) {
+        if (task !== -2 && task !== owner) continue;
+        let value = weight;
+        if (reason) value = Math.max(0, Math.min(hi, time + weight) - Math.max(lo, time));
+        else if (time < lo || time > hi) continue;
+        if (!value) continue;
+        let frames = stacks[native ? (capture.native?.[index] ?? index) : index].slice();
+        const cost = compare ? current - old : value;
+        if (signal !== "cpu")
+          while (frames.length > 1 && frames[0].startsWith("cinchruntime::otel::")) frames.shift();
+        if (reason) {
+          if (index === 0) frames = [];
+          frames.unshift("wait · " + reason);
+        }
+        if (query && !frames.some((f) => f.toLowerCase().includes(query))) continue;
+        const leaf = frames[0];
+        if (!reverse) frames.reverse();
+        if (path.some((f, i) => frames[i] !== f)) continue;
+        points++;
+        if (owner === -1) unlinked += value;
+        for (const f of new Set(frames)) {
+          if (!hot.has(f)) hot.set(f, { self: 0, total: 0 });
+          hot.get(f).total += cost;
+        }
+        hot.get(leaf).self += cost;
+        let node = root;
+        node.value += value;
+        node.old += old;
+        node.current += current;
+        for (const f of frames.slice(path.length)) {
+          if (!node.children.has(f))
+            node.children.set(f, { name: f, value: 0, old: 0, current: 0, children: new Map() });
+          node = node.children.get(f);
+          node.value += value;
+          node.old += old;
+          node.current += current;
+        }
+      }
+      $("metric").textContent = compare
+        ? (titles[signal] || signal) +
+          " · " +
+          fmt(root.old) +
+          " → " +
+          fmt(root.current) +
+          " (" +
+          delta(root.current - root.old) +
+          ")"
+        : (cursor === null ? "" : "At " + ms(cursor) + " · ") +
+          (cursor !== null && signal === "return" ? "Live" : titles[signal] || signal) +
+          " · " +
+          fmt(root.value) +
+          " · " +
+          points +
+          (points === 1 ? " observation" : " observations");
+      $("focus").textContent = [
+        compare ? "Whole runs" : task === -2 ? "All tasks" : task === -1 ? "Unlinked" : tasks[task].name,
+        ...path,
+      ].join("  ›  ");
+      $("details").textContent = compare
+        ? "Hover a frame to compare its cost"
+        : unlinked
+          ? fmt(unlinked) + " without a task link"
+          : "";
+      $("graph").replaceChildren();
+      let levels = 0;
+      const pixels = $("graph").clientWidth;
+      function layer(node, x, width, depth, prefix) {
+        const children = [...node.children.values()].sort((a, b) => b.value - a.value);
+        for (const child of children) {
+          const size = (width * child.value) / node.value;
+          if (size * pixels >= 2) {
+            levels = Math.max(levels, depth + 1);
+            const next = prefix.concat(child.name);
+            const box = button($("graph"), child.name, () => {
+              path = next;
+              draw();
+            });
+            let hash = 0;
+            for (const c of child.name) hash = (hash * 31 + c.charCodeAt(0)) | 0;
+            const hue = (signal === "cinch.park" ? 25 : 155) + (Math.abs(hash) % 35);
+            box.style.cssText =
+              "top:" +
+              depth * 26 +
+              "px;left:" +
+              x * 100 +
+              "%;width:" +
+              size * 100 +
+              "%;background:hsl(" +
+              hue +
+              " 60% " +
+              (60 + (depth % 4) * 5) +
+              "%)";
+            if (compare)
+              box.style.background =
+                child.current > child.old ? "#ff937c" : child.current < child.old ? "#58d6bd" : "#abb9c5";
+            describe(
+              box,
+              compare
+                ? child.name +
+                    " · " +
+                    fmt(child.old) +
+                    " → " +
+                    fmt(child.current) +
+                    " (" +
+                    delta(child.current - child.old) +
+                    ")"
+                : child.name +
+                    " · " +
+                    fmt(child.value) +
+                    " · " +
+                    ((100 * child.value) / root.value).toFixed(1) +
+                    "%",
+            );
+            layer(child, x, size, depth + 1, next);
+          }
+          x += size;
+        }
+      }
+      layer(root, 0, 1, 0, path);
+      $("graph").style.height = levels * 26 + "px";
+      $("help").textContent = !points
+        ? "No observations for this selection."
+        : compare
+          ? "Red costs more, teal costs less. Click any frame to focus its branch."
+          : signal === "cinch.park"
+            ? "Park durations are clipped to the selected interval. The leaf shows the wait reason."
+            : "Click a frame to focus its branch. Width represents weight. The table includes subpixel frames.";
+      $("hot").replaceChildren();
+      for (const [name, weight] of [...hot]
+        .sort(
+          (a, b) => Math.abs(b[1].self) - Math.abs(a[1].self) || Math.abs(b[1].total) - Math.abs(a[1].total),
+        )
+        .slice(0, 100)) {
+        const row = element("tr", $("hot"));
+        button(element("td", row), name, () => {
+          $("search").value = name;
+          path = [];
+          draw();
+        });
+        element("td", row, (compare ? delta : fmt)(weight.self));
+        element("td", row, (compare ? delta : fmt)(weight.total));
+      }
+    }
+    $("service").textContent = capture.service;
+    ownership();
+    $("native").onclick = () => {
+      native = !native;
+      refresh();
+    };
+    if (compare) $("brand").textContent = "CINCH   /   DIFFERENTIAL PROFILE";
+    $("elapsed").textContent = compare
+      ? "Before → After"
+      : ms(capture.duration) + " elapsed · " + tasks.length + " tasks";
+    $("notes").textContent = capture.notes.join("  ");
+    $("unlinked").onclick = () => {
+      task = -1;
+      refresh();
+    };
+    $("all").onclick = () => {
+      task = -2;
+      refresh();
+    };
+    $("reset").onclick = () => {
+      lo = 0;
+      hi = duration;
+      cursor = null;
+      refresh();
+    };
+    $("unzoom").onclick = () => {
+      path = [];
+      $("search").value = "";
+      draw();
+    };
+    $("direction").onchange = $("search").oninput = () => {
+      path = [];
+      draw();
+    };
+    refresh();
+  </script>
+</html>

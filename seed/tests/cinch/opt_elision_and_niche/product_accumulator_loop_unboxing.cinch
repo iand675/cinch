@@ -1,10 +1,11 @@
+-- expect: run 42
 data Acc
   | Acc: I64 -> I64 -> Acc
 
 run: Acc -> I64 -> I64
 run a n = case a of
   Acc x y ->
-    if n == 0 then wrapping-add-i64 x y
+    if n <= 0 then wrapping-add-i64 x y
     else run (Acc (wrapping-add-i64 x 1) (wrapping-add-i64 y 2)) (wrapping-sub-i64 n 1)
 
 main: Int

@@ -11,6 +11,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use super::Stats;
+use crate::otel::flight;
 use crate::stack::{self, Zone};
 use crate::task::TaskState;
 
@@ -105,6 +106,10 @@ impl Locals {
 /// runs. Storing `PARKED` gives the ownership up: any thread may queue
 /// the fiber from then on.
 pub(crate) struct Fiber {
+    // Readable even by a remote waker while the saved locals are inaccessible.
+    span: usize,
+    // Native clock ticks with YIELD_BIT. Converted at snapshot or trigger check.
+    ready_stamp: AtomicU64,
     state: AtomicU8,
     token: AtomicBool,
     /// How many blocking regions the fiber's code is inside.
@@ -119,6 +124,33 @@ pub(crate) struct Fiber {
     zone: UnsafeCell<Zone>,
     body: UnsafeCell<Option<Box<dyn FnOnce() + Send>>>,
     locals: UnsafeCell<Locals>,
+}
+
+// A cooperative yield is runnable as soon as its registers are saved.
+// Record one interval from that transition to dispatch. The ordinary park
+// path still needs separate wake, handoff and resumed-body timestamps.
+const YIELD_BIT: u64 = 1 << 63;
+
+impl Fiber {
+    #[inline]
+    fn became_ready(&self, cause: &'static str, timer: Option<Instant>, journal: Option<&flight::Scheduler>) {
+        if flight::enabled() {
+            let at = if self.ready_stamp.load(Relaxed) == YIELD_BIT {
+                // A remote wake can win PARKED -> RUNNABLE even for a
+                // yielding task. Record on the winning thread in either case.
+                let at = match journal {
+                    Some(local) => local.yielded(self.span),
+                    None => flight::ready(self.span, "yield_ready", None),
+                };
+                at | YIELD_BIT
+            } else {
+                flight::ready(self.span, cause, timer)
+            };
+            self.ready_stamp.store(at, Relaxed);
+        } else {
+            crate::otel::ready(self.span, cause);
+        }
+    }
 }
 
 // SAFETY: the non-atomic fields have one owner at a time (see the type's
@@ -358,6 +390,11 @@ impl Context {
                 // waits, so a notification under the lock cannot fall
                 // between its check and its wait.
                 if !helper.token.swap(true, SeqCst) {
+                    if flight::enabled() {
+                        flight::ready(0, "wake", None);
+                    } else {
+                        crate::otel::ready(0, "wake");
+                    }
                     let _held = lock();
                     helper.wake.notify_one();
                 }
@@ -365,6 +402,7 @@ impl Context {
             Context::Fiber(fiber) => {
                 fiber.token.store(true, SeqCst);
                 if fiber.state.compare_exchange(PARKED, RUNNABLE, SeqCst, SeqCst).is_ok() {
+                    fiber.became_ready("wake", None, None);
                     enqueue(Arc::clone(fiber), true);
                 }
             }
@@ -562,6 +600,7 @@ fn steal_from_peers(my_idx: usize, dst: Option<&WorkerSlot>) -> Option<Arc<Fiber
         if let Some(fiber) = stolen {
             QUEUED.fetch_sub(1, Relaxed);
             STEALS.fetch_add(1, Relaxed);
+            flight::target(fiber.span, "steal", idx as u64);
             return Some(fiber);
         }
     }
@@ -725,12 +764,13 @@ impl Shared {
     fn fire(&mut self, now: Instant) -> bool {
         let mut fired = false;
         while self.timers.first_key_value().is_some_and(|(key, _)| key.0 <= now) {
-            let Some((_, fiber)) = self.timers.pop_first() else {
+            let Some(((deadline, _), fiber)) = self.timers.pop_first() else {
                 break;
             };
             fired = true;
             fiber.token.store(true, SeqCst);
             if fiber.state.compare_exchange(PARKED, RUNNABLE, SeqCst, SeqCst).is_ok() {
+                fiber.became_ready("timer", Some(deadline), None);
                 self.push_global(fiber);
             }
         }
@@ -774,6 +814,7 @@ fn start_worker() {
 fn worker() {
     let _slot_guard = SlotGuard::enter();
     let (my_idx, my_slot) = RUN.with(|run| (run.slot_idx.get(), run.slot.get()));
+    let mut journal = flight::Scheduler::default();
     {
         let mut shared = lock();
         shared.arrive();
@@ -782,7 +823,7 @@ fn worker() {
         if !my_slot.is_null() {
             let slot = unsafe { &*my_slot };
             if let Some(fiber) = next_lockfree(my_idx, slot) {
-                run(fiber);
+                run(fiber, &mut journal, my_idx);
                 continue;
             }
         }
@@ -793,7 +834,7 @@ fn worker() {
         match shared.next() {
             Ok(fiber) => {
                 drop(shared);
-                run(fiber);
+                run(fiber, &mut journal, my_idx);
             }
             Err(sleep) => {
                 if shared.workers > shared.allowed() {
@@ -820,14 +861,16 @@ fn worker() {
                 if let Some(fiber) = stolen {
                     SLEEPERS.fetch_sub(1, SeqCst);
                     drop(shared);
-                    run(fiber);
+                    run(fiber, &mut journal, my_idx);
                     continue;
                 }
                 shared.idle += 1;
+                flight::event("idle", my_idx as u64);
                 shared = match sleep {
                     Some(timeout) => IDLE.wait_timeout(shared, timeout).unwrap_or_else(|e| e.into_inner()).0,
                     None => IDLE.wait(shared).unwrap_or_else(|e| e.into_inner()),
                 };
+                flight::event("active", my_idx as u64);
                 shared.arrive();
                 SLEEPERS.fetch_sub(1, SeqCst);
                 drop(shared);
@@ -839,7 +882,12 @@ fn worker() {
 /// Switch into `fiber` on the calling thread and, once it switches back,
 /// finish the transition it asked for. The caller took `fiber` from a
 /// queue, so it is the only thread that holds it.
-fn run(fiber: Arc<Fiber>) {
+fn run(fiber: Arc<Fiber>, journal: &mut flight::Scheduler, slot: usize) {
+    if flight::enabled() {
+        let at = fiber.ready_stamp.load(Relaxed);
+        fiber.ready_stamp.store(0, Relaxed);
+        journal.dispatch(fiber.span, at & !YIELD_BIT, at & YIELD_BIT != 0, slot);
+    }
     unsafe {
         if *fiber.stack.get() == 0 {
             let base = obtain_stack();
@@ -879,6 +927,7 @@ fn run(fiber: Arc<Fiber>) {
             if fiber.token.load(SeqCst)
                 && fiber.state.compare_exchange(PARKED, RUNNABLE, SeqCst, SeqCst).is_ok()
             {
+                fiber.became_ready("handoff", None, Some(journal));
                 enqueue(fiber, false);
             }
         }
@@ -1052,7 +1101,10 @@ pub(crate) fn park_timeout(timeout: Duration) {
         if this.token.swap(false, SeqCst) {
             return;
         }
-        let timer = deadline.map(|at| add_timer(at, unsafe { share(fiber) }));
+        let timer = deadline.map(|at| {
+            crate::otel::deadline(at);
+            add_timer(at, unsafe { share(fiber) })
+        });
         park_fiber(this);
         if let Some(key) = timer {
             let mut shared = lock();
@@ -1061,6 +1113,7 @@ pub(crate) fn park_timeout(timeout: Duration) {
             }
         }
     } else if !helper.is_null() {
+        if let Some(at) = deadline { crate::otel::deadline(at); }
         help(helper, deadline);
     } else {
         std::thread::park_timeout(timeout);
@@ -1082,13 +1135,31 @@ fn add_timer(at: Instant, fiber: Arc<Fiber>) -> (Instant, u64) {
     key
 }
 
+// A helper observes its own deadline while servicing other tasks. It
+// never enters the shared timer queue, so capture the winning check here.
+fn helper_ready(this: &Helper, deadline: Option<Instant>) -> bool {
+    if this.token.swap(false, SeqCst) {
+        return true;
+    }
+    if deadline.is_some_and(|at| Instant::now() >= at) {
+        if flight::enabled() {
+            flight::ready(0, "timer", deadline);
+        } else {
+            crate::otel::ready(0, "timer");
+        }
+        return true;
+    }
+    false
+}
+
 /// A helping thread's park: run fibers until the thread's own token
 /// arrives or `deadline` passes, and sleep while there is none to run.
 fn help(helper: *const Helper, deadline: Option<Instant>) {
     let this = unsafe { &*helper };
+    let mut journal = flight::Scheduler::default();
     let (my_idx, my_slot) = RUN.with(|run| (run.slot_idx.get(), run.slot.get()));
     loop {
-        if this.token.swap(false, SeqCst) || deadline.is_some_and(|at| Instant::now() >= at) {
+        if helper_ready(this, deadline) {
             if QUEUED.load(Relaxed) > 0 {
                 let mut shared = lock();
                 if shared.unclaimed() {
@@ -1103,7 +1174,7 @@ fn help(helper: *const Helper, deadline: Option<Instant>) {
             let slot = unsafe { &*my_slot };
             if let Some(fiber) = next_lockfree(my_idx, slot) {
                 RUN.with(|run| run.deadline.set(deadline));
-                run(fiber);
+                run(fiber, &mut journal, my_idx);
                 RUN.with(|run| run.deadline.set(None));
                 continue;
             }
@@ -1111,7 +1182,7 @@ fn help(helper: *const Helper, deadline: Option<Instant>) {
 
         let mut shared = lock();
         let fiber = loop {
-            if this.token.swap(false, SeqCst) || deadline.is_some_and(|at| Instant::now() >= at) {
+            if helper_ready(this, deadline) {
                 // A queued fiber may have woken this thread for itself:
                 // the thread is leaving, so another one is asked to look.
                 if shared.unclaimed() {
@@ -1145,10 +1216,12 @@ fn help(helper: *const Helper, deadline: Option<Instant>) {
                     };
                     let me = unsafe { share(helper) };
                     shared.asleep.push(Arc::clone(&me));
+                    flight::event("idle", my_idx as u64);
                     shared = match timeout {
                         Some(t) => this.wake.wait_timeout(shared, t).unwrap_or_else(|e| e.into_inner()).0,
                         None => this.wake.wait(shared).unwrap_or_else(|e| e.into_inner()),
                     };
+                    flight::event("active", my_idx as u64);
                     SLEEPERS.fetch_sub(1, SeqCst);
                     // Still listed: the thread woke for its own token or
                     // a deadline. Taken off the list: a queued fiber
@@ -1163,7 +1236,7 @@ fn help(helper: *const Helper, deadline: Option<Instant>) {
         };
         drop(shared);
         RUN.with(|run| run.deadline.set(deadline));
-        run(fiber);
+        run(fiber, &mut journal, my_idx);
         RUN.with(|run| run.deadline.set(None));
     }
 }
@@ -1197,10 +1270,12 @@ pub(crate) fn yield_now() {
                 lock().next().ok()
             };
             if let Some(next) = next {
+                flight::event("yield", 0);
                 // The fiber gives the thread back at its next yield.
                 RUN.with(|run| run.deadline.set(Some(Instant::now())));
-                run(next);
+                run(next, &mut flight::Scheduler::default(), my_idx);
                 RUN.with(|run| run.deadline.set(None));
+                flight::event("resume", 0);
             }
         }
         return;
@@ -1213,6 +1288,9 @@ pub(crate) fn yield_now() {
     // A yield is a park whose wake has already happened: the scheduler
     // finds the token and queues the fiber behind the ones waiting.
     let fiber = unsafe { &*fiber };
+    if flight::enabled() {
+        fiber.ready_stamp.store(YIELD_BIT, Relaxed);
+    }
     fiber.token.store(true, SeqCst);
     park_fiber(fiber);
 }
@@ -1220,6 +1298,8 @@ pub(crate) fn yield_now() {
 /// Run `body` as a fiber with `task` as its running task.
 pub(crate) fn spawn(task: Arc<TaskState>, body: Box<dyn FnOnce() + Send>) {
     let fiber = Arc::new(Fiber {
+        span: task.span,
+        ready_stamp: AtomicU64::new(0),
         state: AtomicU8::new(RUNNABLE),
         token: AtomicBool::new(false),
         blocking: AtomicU32::new(0),
@@ -1233,6 +1313,9 @@ pub(crate) fn spawn(task: Arc<TaskState>, body: Box<dyn FnOnce() + Send>) {
     // recorded before the fiber is queued.
     task.set_parker(crate::park::Parker::of(Context::Fiber(Arc::clone(&fiber))));
     SPAWNED.fetch_add(1, Relaxed);
+    if flight::enabled() {
+        fiber.ready_stamp.store(flight::ready(fiber.span, "enqueue", None), Relaxed);
+    }
     let owned = RUN.with(|run| !run.fiber.get().is_null() || !run.helper.get().is_null());
     if owned {
         enqueue(fiber, true);
