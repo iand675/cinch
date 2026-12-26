@@ -2893,6 +2893,18 @@ fn spine_only(e: &Core, l: LocalId, spine: bool) -> bool {
     }
 }
 
+/// Whether a write or an initialization in `e` names `l` as its place. The
+/// place is a name, not a child term, so only another local can stand there.
+#[crate::grows_stack]
+fn names_place(e: &Core, l: LocalId) -> bool {
+    if matches!(e, Core::RefSet(x, ..) | Core::BoxInit(x, ..) | Core::LazyInit(x, _) if *x == l) {
+        return true;
+    }
+    let mut found = false;
+    visit_children(e, &mut |child| found = found || names_place(child, l));
+    found
+}
+
 /// Whether discarding an expression discards nothing observable: a value,
 /// or a field read from one. A count operation is not here (it changes the
 /// count), and neither is a dictionary selection, which hands out an owned
@@ -3501,6 +3513,7 @@ fn pass(
             && !count.in_join
             && !scope.gvn_hits.contains(l)
             && speculatable(value, tables)
+            && (matches!(**value, Core::Var(_)) || !names_place(body, *l))
             && spine_only(body, *l, true)
         {
             let (l, value) = (*l, (**value).clone());
@@ -3897,6 +3910,10 @@ fn expr_mentions_any(e: &Core, ids: &[LocalId]) -> bool {
         Core::Var(l) => ids.contains(l),
         Core::App(head, args) => {
             expr_mentions_any(head, ids) || args.iter().any(|a| expr_mentions_any(a, ids))
+        }
+        // The cell a write names is a use of it, though it is no child.
+        Core::RefSet(l, v, _) | Core::BoxInit(l, v, _) | Core::LazyInit(l, v) => {
+            ids.contains(l) || expr_mentions_any(v, ids)
         }
         _ => child_slots_imm(e).into_iter().any(|c| expr_mentions_any(c, ids)),
     }
