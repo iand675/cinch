@@ -23844,21 +23844,6 @@ impl Checker {
             loop {
                 match e {
                     ECore::WithRepr { body, .. } | ECore::LitFold { body, .. } | ECore::At(_, body) => e = body,
-                    ECore::App(_, _) => {
-                        let (head, args) = flatten_app(e);
-                        let is_nonzero = matches!(
-                            head,
-                            ECore::Ctor(gid, _)
-                                if gid.symbol() == "algebra/arithmetic.NonZero" || gid.symbol() == "data/nonzero.NonZero"
-                        );
-                        if is_nonzero {
-                            if let Some(val) = args.iter().find(|a| !is_erased_prefix_arg(a)) {
-                                e = val;
-                                continue;
-                            }
-                        }
-                        return e;
-                    }
                     _ => return e,
                 }
             }
@@ -24218,14 +24203,6 @@ impl Checker {
                         }
                     }
                     match cur {
-                        ECore::Ctor(gid, _)
-                            if gid.symbol() == "algebra/arithmetic.NonZero" || gid.symbol() == "data/nonzero.NonZero" =>
-                        {
-                            if let Some(val) = flat.iter().find(|a| !is_erased_prefix_arg(a)) {
-                                return term_origins(checker, val, origins, aliases, ctors, positive_vars, depth + 1);
-                            }
-                            Vec::new()
-                        }
                         ECore::Ctor(gid, _) => {
                             ctor_reconstruction_origins(checker, gid, &flat, origins, aliases, ctors, positive_vars, depth + 1)
                         }
@@ -32967,15 +32944,6 @@ impl<'a> FactWalk<'a> {
                 | ast::Term::Forget { value: inner, .. }
                 | ast::Term::Narrow { value: inner, .. }
                 | ast::Term::CpsWrap(inner, _) => t = inner,
-                ast::Term::App(f, args, _) if !args.is_empty() => {
-                    if let ast::Term::Con(p) = &**f {
-                        if p.parts().last().copied() == Some("NonZero") {
-                            t = &args[0];
-                            continue;
-                        }
-                    }
-                    return t;
-                }
                 _ => return t,
             }
         }

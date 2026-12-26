@@ -207,7 +207,7 @@ spec-unwrap-value term = case term of
   CPolyElim _ _ inner _ -> spec-unwrap-value inner
   CQualElim _ _ inner _ -> spec-unwrap-value inner
   CApply _ _ _ _ -> case spec-unwind-apply term [] of
-    (CUse _ _ (GlobalSymbol sym) _ _, first : _) | sym == "NonZero" || sym == global-algebra-arithmetic-nonzero || sym == "data/core.NonZero" || sym == interface-global "data/core.NonZero" || string-ends-with ".NonZero" sym ->
+    (CUse _ _ (GlobalSymbol sym) _ _, first : _) | sym == global-algebra-arithmetic-nonzero ->
       spec-unwrap-value first
     other -> term
   other -> term
