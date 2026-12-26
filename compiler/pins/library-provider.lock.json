@@ -1,9 +1,9 @@
 {
-  "commit": "d186a669e8a5a6bd3bdcb9ad051af13249c1c9ef",
-  "description": "ABI 10 library-provider with SoA compiler architecture, Share FrozenCol, and restricted ADT multiplicity checks.",
-  "revision": "d186a669e8a5a6bd3bdcb9ad051af13249c1c9ef",
+  "commit": "7237ff5e06d7a302b7eae4e3134f988bcdb3df22",
+  "description": "ABI 10 library-provider with Wave 1 runtime soundness, demand-driven .cpk, region/rank-2 specialization, and frontend/LSP parity.",
+  "revision": "7237ff5e06d7a302b7eae4e3134f988bcdb3df22",
   "runtime_abi": 10,
   "schema": 1,
-  "source_hash": "f068f0c2c6f23b59b7b419befa856284b9df3839c3d2faa98e7b4a573a03610b",
-  "source_sha256": "f068f0c2c6f23b59b7b419befa856284b9df3839c3d2faa98e7b4a573a03610b"
+  "source_hash": "84e26048be38c34a2638e1863e10a85192913b43f9925eca722bcd6f495b03e2",
+  "source_sha256": "84e26048be38c34a2638e1863e10a85192913b43f9925eca722bcd6f495b03e2"
 }

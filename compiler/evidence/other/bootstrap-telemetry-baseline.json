@@ -1,21 +1,21 @@
 {
   "artifact_updates": {
     "base.cpk": {
-      "library_provider": "d186a669e8a5a6bd3bdcb9ad051af13249c1c9ef",
-      "recorded_at": "2026-12-25T22:00:09Z",
-      "revision": "d186a669e8a5a6bd3bdcb9ad051af13249c1c9ef",
-      "sha256": "618c1b7dadc4d1da1fbabae3d4dbfbeeb034e9f426daf735f7d731f617f0b109"
+      "library_provider": "7237ff5e06d7a302b7eae4e3134f988bcdb3df22",
+      "recorded_at": "2026-12-26T05:27:01Z",
+      "revision": "7237ff5e06d7a302b7eae4e3134f988bcdb3df22",
+      "sha256": "b8558cb89993114097fe51237933b26802afcc39cdf35a7f6e69ff144c3fcc2f"
     }
   },
-  "recorded_at": "2026-12-25T22:00:09Z",
-  "revision": "d186a669e8a5a6bd3bdcb9ad051af13249c1c9ef",
+  "recorded_at": "2026-12-26T05:27:01Z",
+  "revision": "7237ff5e06d7a302b7eae4e3134f988bcdb3df22",
   "schema": 1,
   "stage0": {
     "artifacts_bytes": {
-      "cinch": 57526080
+      "cinch": 57564944
     },
     "config": {
-      "jobs": 9,
+      "jobs": 12,
       "opt_level": 2,
       "pgo": false,
       "shards": 24
@@ -38,28 +38,28 @@
       {
         "argv0": "cargo",
         "exit_code": 0,
-        "max_rss_bytes": 6233686016,
+        "max_rss_bytes": 6232948736,
         "name": "cargo_build_seed",
-        "sys_cpu_ms": 11334,
-        "user_cpu_ms": 657189,
-        "wall_ms": 724121
+        "sys_cpu_ms": 10017,
+        "user_cpu_ms": 569690,
+        "wall_ms": 628094
       }
     ],
-    "timestamp_utc": "2026-12-25T21:34:42Z",
+    "timestamp_utc": "2026-12-26T04:26:32Z",
     "totals": {
-      "peak_rss_bytes": 6233686016,
-      "sys_cpu_ms": 11334,
-      "user_cpu_ms": 657189,
-      "wall_ms": 724163
+      "peak_rss_bytes": 6232948736,
+      "sys_cpu_ms": 10017,
+      "user_cpu_ms": 569690,
+      "wall_ms": 628169
     }
   },
   "stage1": {
     "artifacts_bytes": {
-      "cinch": 122123704,
-      "modules_ir_total": 676174207
+      "cinch": 122811288,
+      "modules_ir_total": 688658239
     },
     "config": {
-      "jobs": 9,
+      "jobs": 12,
       "opt_level": 2,
       "pgo": false,
       "shards": 24
@@ -70,9 +70,9 @@
       "system": "Darwin"
     },
     "ir_stats": {
-      "define_count": 51398,
-      "global_count": 216231,
-      "max_fn_bytes": 4968708,
+      "define_count": 52436,
+      "global_count": 220059,
+      "max_fn_bytes": 6905296,
       "max_fn_name": "cinch/partial-eval/online.pe-app#tail",
       "pgo_hash_mismatch_warnings": 0
     },
@@ -82,58 +82,58 @@
       {
         "argv0": "cargo",
         "exit_code": 0,
-        "max_rss_bytes": 20168704,
+        "max_rss_bytes": 20201472,
         "name": "build_seed_runtime",
-        "sys_cpu_ms": 11,
-        "user_cpu_ms": 13,
-        "wall_ms": 555
+        "sys_cpu_ms": 15,
+        "user_cpu_ms": 16,
+        "wall_ms": 563
       },
       {
         "argv0": "/Users/ian/Code/personal/designing-a-safe-language/build/bootstrap/stage0/cinch",
         "exit_code": 0,
-        "max_rss_bytes": 4574478336,
+        "max_rss_bytes": 4648009728,
         "name": "emit_ir_per_module",
-        "sys_cpu_ms": 5423,
-        "user_cpu_ms": 255540,
-        "wall_ms": 247515
+        "sys_cpu_ms": 5717,
+        "user_cpu_ms": 269363,
+        "wall_ms": 261413
       },
       {
         "argv0": "clang",
         "exit_code": 0,
-        "max_rss_bytes": 355483648,
+        "max_rss_bytes": 365789184,
         "name": "clang_compile_modules",
-        "sys_cpu_ms": 7446,
-        "user_cpu_ms": 251146,
-        "wall_ms": 148638
+        "sys_cpu_ms": 8555,
+        "user_cpu_ms": 275292,
+        "wall_ms": 169873
       },
       {
         "argv0": "clang",
         "exit_code": 0,
-        "max_rss_bytes": 566329344,
+        "max_rss_bytes": 572669952,
         "name": "clang_link",
-        "sys_cpu_ms": 343,
-        "user_cpu_ms": 546,
-        "wall_ms": 987
+        "sys_cpu_ms": 224,
+        "user_cpu_ms": 571,
+        "wall_ms": 977
       }
     ],
-    "timestamp_utc": "2026-12-25T21:54:31Z",
+    "timestamp_utc": "2026-12-26T04:47:08Z",
     "totals": {
-      "peak_rss_bytes": 4574478336,
-      "sys_cpu_ms": 13223,
-      "user_cpu_ms": 507245,
-      "wall_ms": 401812
+      "peak_rss_bytes": 4648009728,
+      "sys_cpu_ms": 14511,
+      "user_cpu_ms": 545242,
+      "wall_ms": 436668
     }
   },
   "stage2": {
     "artifacts_bytes": {
       "base.cpk": 51077107,
-      "cinch": 23872280,
-      "compiler.ll.cpk": 98570859,
-      "modules_ir_total": 246585168,
-      "modules_o_total": 51792192
+      "cinch": 24237032,
+      "compiler.ll.cpk": 99950741,
+      "modules_ir_total": 251812261,
+      "modules_o_total": 52596160
     },
     "config": {
-      "jobs": 9,
+      "jobs": 12,
       "opt_level": 2,
       "pgo": true,
       "shards": 24
@@ -144,11 +144,11 @@
       "system": "Darwin"
     },
     "ir_stats": {
-      "define_count": 102427,
-      "global_count": 86819,
+      "define_count": 103978,
+      "global_count": 88789,
       "max_fn_bytes": 315918,
       "max_fn_name": "cinch.typed.m.cinch$2fresolve.rename$2ddecl#b",
-      "pgo_hash_mismatch_warnings": 1911
+      "pgo_hash_mismatch_warnings": 3547
     },
     "schema": 1,
     "stage": 2,
@@ -156,58 +156,58 @@
       {
         "argv0": "/Users/ian/Code/personal/designing-a-safe-language/build/bootstrap/stage1/cinch",
         "exit_code": 0,
-        "max_rss_bytes": 1108230144,
+        "max_rss_bytes": 1049640960,
         "name": "module_frontend",
-        "sys_cpu_ms": 13154,
-        "user_cpu_ms": 521318,
-        "wall_ms": 1162651
+        "sys_cpu_ms": 12206,
+        "user_cpu_ms": 552874,
+        "wall_ms": 1596278
       },
       {
         "argv0": "/usr/bin/clang",
         "exit_code": 0,
-        "max_rss_bytes": 147832832,
+        "max_rss_bytes": 141639680,
         "name": "module_clang",
-        "sys_cpu_ms": 1991,
-        "user_cpu_ms": 59732,
-        "wall_ms": 114673
+        "sys_cpu_ms": 3014,
+        "user_cpu_ms": 86297,
+        "wall_ms": 219433
       },
       {
         "argv0": "/usr/bin/clang",
         "exit_code": 0,
-        "max_rss_bytes": 307183616,
+        "max_rss_bytes": 310067200,
         "name": "clang_link",
-        "sys_cpu_ms": 143,
-        "user_cpu_ms": 361,
-        "wall_ms": 1039
+        "sys_cpu_ms": 139,
+        "user_cpu_ms": 354,
+        "wall_ms": 990
       },
       {
         "argv0": "/Users/ian/Code/personal/designing-a-safe-language/build/bootstrap/stage2/cinch",
         "exit_code": 1,
-        "max_rss_bytes": 2621440,
+        "max_rss_bytes": 2605056,
         "name": "startup_check",
         "sys_cpu_ms": 1,
         "user_cpu_ms": 0,
-        "wall_ms": 517
+        "wall_ms": 528
       }
     ],
-    "timestamp_utc": "2026-12-25T21:56:55Z",
+    "timestamp_utc": "2026-12-26T04:49:38Z",
     "totals": {
-      "peak_rss_bytes": 1108230144,
-      "sys_cpu_ms": 15289,
-      "user_cpu_ms": 581411,
-      "wall_ms": 136031
+      "peak_rss_bytes": 1049640960,
+      "sys_cpu_ms": 15360,
+      "user_cpu_ms": 639525,
+      "wall_ms": 141824
     }
   },
   "stage3": {
     "artifacts_bytes": {
       "base.cpk": 51077107,
-      "cinch": 23872280,
-      "compiler.ll.cpk": 98570859,
-      "modules_ir_total": 246585168,
-      "modules_o_total": 51792192
+      "cinch": 24237032,
+      "compiler.ll.cpk": 99950741,
+      "modules_ir_total": 251812261,
+      "modules_o_total": 52596160
     },
     "config": {
-      "jobs": 9,
+      "jobs": 12,
       "opt_level": 2,
       "pgo": true,
       "shards": 24
@@ -218,8 +218,8 @@
       "system": "Darwin"
     },
     "ir_stats": {
-      "define_count": 102427,
-      "global_count": 86819,
+      "define_count": 103978,
+      "global_count": 88789,
       "max_fn_bytes": 315918,
       "max_fn_name": "cinch.typed.m.cinch$2fresolve.rename$2ddecl#b",
       "pgo_hash_mismatch_warnings": 0
@@ -230,11 +230,11 @@
       {
         "argv0": "/Users/ian/Code/personal/designing-a-safe-language/build/bootstrap/stage2/cinch",
         "exit_code": 0,
-        "max_rss_bytes": 1202929664,
+        "max_rss_bytes": 1157824512,
         "name": "module_frontend",
-        "sys_cpu_ms": 17658,
-        "user_cpu_ms": 418664,
-        "wall_ms": 978227
+        "sys_cpu_ms": 18840,
+        "user_cpu_ms": 393044,
+        "wall_ms": 1158128
       },
       {
         "argv0": "/usr/bin/clang",
@@ -248,28 +248,28 @@
       {
         "argv0": "/usr/bin/clang",
         "exit_code": 0,
-        "max_rss_bytes": 306200576,
+        "max_rss_bytes": 309264384,
         "name": "clang_link",
-        "sys_cpu_ms": 154,
-        "user_cpu_ms": 357,
-        "wall_ms": 1015
+        "sys_cpu_ms": 179,
+        "user_cpu_ms": 348,
+        "wall_ms": 1067
       },
       {
         "argv0": "/Users/ian/Code/personal/designing-a-safe-language/build/bootstrap/stage3/cinch",
         "exit_code": 1,
-        "max_rss_bytes": 2621440,
+        "max_rss_bytes": 2605056,
         "name": "startup_check",
-        "sys_cpu_ms": 1,
-        "user_cpu_ms": 0,
-        "wall_ms": 405
+        "sys_cpu_ms": 2,
+        "user_cpu_ms": 1,
+        "wall_ms": 451
       }
     ],
-    "timestamp_utc": "2026-12-25T21:58:55Z",
+    "timestamp_utc": "2026-12-26T04:51:27Z",
     "totals": {
-      "peak_rss_bytes": 1202929664,
-      "sys_cpu_ms": 17813,
-      "user_cpu_ms": 419021,
-      "wall_ms": 114912
+      "peak_rss_bytes": 1157824512,
+      "sys_cpu_ms": 19021,
+      "user_cpu_ms": 393393,
+      "wall_ms": 103855
     }
   }
 }
