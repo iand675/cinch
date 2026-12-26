@@ -129,6 +129,25 @@ fn non_terminating_multi_arg_and_swapped_and_mutual_cycles_are_rejected() {
 }
 
 #[test]
+fn a_constructor_named_nonzero_is_not_the_number() {
+    // A program's own `NonZero` is a constructor like any other.
+    for name in [
+        "a_constructor_named_nonzero_is_not_the_number",
+        "a_constructor_named_nonzero_is_not_the_number_2",
+        "a_constructor_named_nonzero_is_not_the_number_3",
+    ] {
+        refuses("a program's own `NonZero`", common::cinch_corpus::source("sct_termination", name), "terminat");
+    }
+}
+
+// A control: these calls do get smaller, and must still be accepted.
+#[test]
+fn a_constructor_named_nonzero_still_descends() {
+    let source = common::cinch_corpus::source("sct_termination", "a_constructor_named_nonzero_still_descends");
+    assert_eq!(run_source(source).unwrap(), 42);
+}
+
+#[test]
 fn temporal_recurrence_accepts_lexicographic_permuted_and_nat_sct() {
     let source = common::cinch_corpus::source("sct_termination", "temporal_recurrence_accepts_lexicographic_permuted_and_nat_sct");
     check_sources(source, "sct-temporal-recurrence-ok.cinch")
