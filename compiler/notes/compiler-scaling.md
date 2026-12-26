@@ -441,6 +441,88 @@ module without named value records. The compilers also agreed on emitted
 IR and rejection diagnostics in 42 generated family cases and 48 record
 and array cases covering order, alignment and bounds.
 
+### Global identities and wide scalar checks
+
+[Compiler profiling](compiler-profiling.md) describes the two captures on
+the 7,061,856-byte source bundle from `a96e3a6e7`. The workload was
+`--emit-ir-only` with that build's packed base and object manifest. Stage 1
+compiled both source trees with the same provider. The comparison uses the
+baseline Stage 2 and the revised Stage 3. Both used four shards, LLVM 20
+at `-O2` and no PGO. The revised Stage 2 and Stage 3 executables matched.
+
+The automatic differentiation prepass walks ordinary programs too. It
+classified each global use with three predicates that could each decode
+the same string. `ad-call` now decodes once and dispatches in both the
+prepass and the lowering pass. Exporting a name used to build and reverse
+character lists. The exporter now scans byte ranges for the owner and
+member, writes each decoded component to one buffer and validates UTF-8
+once. An escaped dot stays inside the component. Object admission still
+rejects escaped plain bytes such as `$41` even though export accepts them.
+
+The other frequent question was whether a type travels as `i128`. For an
+ordinary bare or unary nominal type, the layout lookup can distinguish GC
+classes or return a by-value layout, but cannot yield the wide scalar
+class. The width test still runs the reducer because a family or promoted
+call can reduce to a wide scalar. Borrowed types, singleton types and
+representation variables retain the full classification path.
+
+| Inclusive frame | Before, CPU samples | After, CPU samples |
+| --- | ---: | ---: |
+| `ExportType.export-global` | 996 (6.97%) | 209 (1.48%) |
+| `Ad.term-mentions-ad` | 367 (2.57%) | 37 (0.26%) |
+| `RuntimeIr.word-class` | 728 (5.09%) | 484 (3.42%) |
+| `RuntimeIr.wide-type` | 337 (2.36%) | 61 (0.43%) |
+| `RuntimeIr.data-declaration` | 163 (1.14%) | 95 (0.67%) |
+
+The gperftools captures contained 14,292 and 14,148 samples at a
+nominal 150 Hz. Rows overlap. The new `nominal-wide-type` helper appears
+in 27 samples. Tail calls, inlining and shard placement can change which
+frames appear. The recorder from PR #409 estimated 3.39 GB versus 0.29 GB
+of allocations on stacks containing `export-global`. Its sampling interval
+was 16 MB. Both CPU captures and both allocation captures reproduced the
+ordinary compiler's output exactly.
+
+| Ordinary compiler counters | Before | After | Change |
+| --- | ---: | ---: | ---: |
+| Allocation requests | 1,153,957,078 | 979,826,994 | −15.09% |
+| Cumulative bytes | 34,110,885,340 | 30,007,998,636 | −12.03% |
+| Peak live bytes | 748,477,963 | 748,477,980 | +17 bytes |
+
+Both instrumented runs reported zero leaks. Four pairs of uninstrumented
+runs emitted the same 79,933,854 bytes of LLVM. Execution order was
+new/old, old/new, old/new, new/old. Mean wall time fell from 87.27 to
+82.84 seconds (5.1%) and mean process CPU time from 158.31 to 148.14
+seconds (6.4%). CPU time fell in all four pairs. Wall-time changes were
++0.7%, −11.1%, −6.3% and −3.5%. The second batch ran more slowly for
+both builds, so compare within pairs.
+
+In the 16-sample alternating run of `bench_compiler_scaling.py`, every
+case used fewer bytes (4.1% to 19.3% less), 13 of 16 had lower median
+wall time and 11 had lower median CPU time. The median wall-time change
+across workloads was −4.8%. Three wall-time regressions were visible.
+
+| Workload, LLVM emission | Before (ms) | After (ms) | Change |
+| --- | ---: | ---: | ---: |
+| 1 of 256 records by value | 756.27 | 778.66 | +3.0% |
+| 64 workers, no type families | 100.56 | 110.58 | +10.0% |
+| 8 branches, ineligible for CSR | 36.51 | 37.97 | +4.0% |
+
+The first two were also slower in a five-sample run. The third changed
+direction. Repeated timings varied on the shared host. The builds used
+the same shard policy but emitted different numbers of internal function
+copies, so the timings include code placement effects. Cache misses were
+not measured. All compared output bytes matched and the allocation probes
+reported no leaks.
+
+The bootstrap smokes, interface self-check and changed-source probe
+passed. The two self-hosted compilers agreed on all 105 test outcomes
+across 12 suites, with 91 passes and the same 14 failures in
+`primitive_length_identity` (6), `wide` (7) and `opt_elision_and_niche` (1).
+The Rust seed passed all 418 library tests and 104 of 105 integration
+tests. The `effect_identity` failure at line 135 reproduced on the
+original tree. The new identity fixture passed in both frontends. Another
+42 generated family cases agreed on diagnostics, exit status and LLVM.
+
 ## Rust seed
 
 ### Product parameter specialization
@@ -562,11 +644,18 @@ for the allocator comparison.
 
 ## Remaining costs
 
-The two largest modules during a traced pinned-seed check were
-`Cinch.Infer` and `Cinch.RuntimeIr`. Those timings measure the Rust compiler
-processing their source. They do not identify which functions in the resulting
-compiler take the most time. Measuring the self-hosted compiler separately
-is important before splitting more modules or changing representation again.
+The optimized self-hosted profile now points to parsing. After the changes,
+`Parse.parse-program-with-index-tuned` appeared in 7.14% of CPU samples
+and its parallel module worker in 6.86%. `Parse.parse-scheme` appeared
+in another 3.92%. These are inclusive shares and may overlap.
+`parse-program-with-index-tuned` lexes the whole bundle for headers.
+`parse-modules-parallel` then copies the source into each chunk and
+`parse-range-chunk` calls `lex-source-slice` on each module. Compare
+retaining immutable token ranges with re-lexing before changing this path.
+String tokens contain mutable `Bytes`, and the slice lexer rebases spans,
+so a shared representation must preserve isolation and exact locations.
+The native reference-count release walk still appears in 22.61% of CPU
+samples across many different callers.
 
 The sum planner still starts a fresh request at each consumer. This
 avoids retaining plans across workers. The table uses an ordered index over
@@ -581,7 +670,7 @@ Stage 1 runs at `-O0` with different levels of contention. Their overall
 sample counts were 6,023 and 10,528. These counts include time in native
 callees. Use the matched optimized runs above for timing comparisons.
 
-The next place to measure is the successful structural lookup. It found
+The structural lookup remains frequent. It found
 a declaration in 6,031,042 of 6,033,054 calls. Of those hits, 1,074,830
 were for String, 1,062,048 for List and 872,104 for UType. Possible costs
 include computing the string hash, following the balanced tree over
