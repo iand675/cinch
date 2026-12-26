@@ -39,7 +39,7 @@ module Cinch.RuntimeIr where
   import Cinch.Document
   import Cinch.Target (TargetProfile, host-profile, selection-arch, target-ir-header, isa-llvm-features)
   import Data.List (split-at)
-  import Data.HashMap (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup, hash-map-to-list)
+  import Data.HashMap (HashMap, hash-map-empty, hash-map-is-empty, hash-map-insert, hash-map-lookup, hash-map-to-list)
 
   export emit-runtime-program, emit-runtime-program-with-object, emit-runtime-program-counting, check-runtime-entry
   export emit-runtime-program-mode, emit-runtime-program-with-object-mode, emit-runtime-program-counting-mode
@@ -190,12 +190,25 @@ module Cinch.RuntimeIr where
     types :: HashMap String CoreData
     constructors :: HashMap String (String, Nat, CoreConstructor)
     unpacked :: Bool
+    value-layouts :: HashMap String (Nat, Nat)
   index-data :: List CoreData -> DataIndex
-  index-data datas = case index-data-rows datas of (types, constructors) -> DataIndex datas types constructors (includes-unpacked datas)
-  includes-unpacked :: List CoreData -> Bool
-  includes-unpacked datas = case datas of
-    [] -> False
-    d : rest -> (case core-data-layout d of UnpackedRecord fields -> True; other -> includes-unpacked rest)
+  index-data datas = case index-data-rows datas of
+    (types, constructors) -> case index-layouts datas types False hash-map-empty of
+      (unpacked, layouts) -> DataIndex datas types constructors unpacked layouts
+
+  -- Only named value records contribute a size and alignment. Resolve their
+  -- names through the completed index so an earlier non-value still wins.
+  index-layouts :: List CoreData -> HashMap String CoreData -> Bool -> HashMap String (Nat, Nat) -> (Bool, HashMap String (Nat, Nat))
+  index-layouts rows types unpacked layouts = case rows of
+    [] -> (unpacked, layouts)
+    d : rest -> case core-data-layout d of
+      UnpackedRecord fields -> index-layouts rest types True layouts
+      ValueData _ _ _ _ ->
+        let name = core-data-name d in
+        case value-layout-from-data (hash-map-lookup name types) of
+          Some (_, sz, al, _) -> index-layouts rest types unpacked (hash-map-insert name (sz, al) layouts)
+          None -> index-layouts rest types unpacked layouts
+      other -> index-layouts rest types unpacked layouts
 
   index-data-rows :: List CoreData -> (HashMap String CoreData, HashMap String (String, Nat, CoreConstructor))
   index-data-rows rows = case rows of
@@ -457,7 +470,7 @@ module Cinch.RuntimeIr where
   writer-program :: Writer -> ProgramInfo
   writer-program w = case w.context of RuntimeContext info bounds rigids queue inlining -> info
   program-data :: ProgramInfo -> List CoreData
-  program-data info = case info.index-of of DataIndex datas types constructors unpacked -> datas
+  program-data info = case info.index-of of DataIndex datas _ _ _ _ -> datas
   program-callable-bindings :: ProgramInfo -> CallableBindings
   program-callable-bindings info = case info of
     ProgramInfo datas descriptions instances (BindingIndex callable foreigns hints definitions borrows) versions provider exposed effects tail-groups reclaim wasm32 reducer -> callable
@@ -777,7 +790,7 @@ module Cinch.RuntimeIr where
     [] -> False
     binding : rest -> checked-method-matches binding name owner slot || matches-method name owner slot rest
   data-declaration :: String -> ProgramInfo -> Option CoreData
-  data-declaration name info = case info.index-of of DataIndex datas types constructors unpacked -> hash-map-lookup name types
+  data-declaration name info = case info.index-of of DataIndex _ types _ _ _ -> hash-map-lookup name types
   type-head :: UType -> UType
   type-head ty = case base ty of UApp f x -> type-head f; other -> other
   representation :: Nat -> List (Nat, Nat) -> Option Nat
@@ -847,11 +860,14 @@ module Cinch.RuntimeIr where
             case representation id rigids of
               Some code | is-val-class code -> Some (val-class-size code, val-class-align code)
               other -> None)
-        other -> case type-head ty of
-          UCon name KType -> (case value-layout-from-data (data-declaration name (context.info)) of
-            Some (repr, sz, al, fs) -> Some (sz, al)
-            None -> None)
-          other -> None
+        -- Fixed arrays and representation variables above can be values
+        -- even when there are no named value records. Borrow the layout map.
+        other -> case context of
+          RuntimeContext info _ _ _ _ -> case info.index-of of
+            DataIndex _ _ _ _ layouts ->
+              if hash-map-is-empty layouts then None else case type-head ty of
+                UCon name KType -> hash-map-lookup name layouts
+                other -> None
   is-value-type :: RuntimeContext -> UType -> Bool
   is-value-type context ty = case type-value-size-align context ty of Some pair -> True; None -> False
   is-indirect-value :: RuntimeContext -> UType -> Bool
@@ -1702,7 +1718,7 @@ module Cinch.RuntimeIr where
     [] -> 0
     first : rest -> if tag == 0 then first else data-descriptor rest (tag - 1)
   constructor :: String -> ProgramInfo -> Option (String, Nat, CoreConstructor)
-  constructor name info = case info.index-of of DataIndex datas types constructors unpacked -> hash-map-lookup name constructors
+  constructor name info = case info.index-of of DataIndex _ _ constructors _ _ -> hash-map-lookup name constructors
   -- Preserve first-definition lookup order for both source workers and
   -- dictionary fields. The index never determines emitted worker order.
   index-definitions :: List CoreDefinition -> HashMap String CoreDefinition -> HashMap String CoreDefinition
@@ -10660,7 +10676,7 @@ module Cinch.RuntimeIr where
   largest-pattern-id patterns = case patterns of [] -> 0; p : rest -> handler-largest (handler-pattern-id p) (largest-pattern-id rest)
   prepare-match :: List CorePattern -> CoreTerm -> List Local -> Writer -> (List CorePattern, CoreTerm, Writer)
   prepare-match patterns body locals w = case (writer-program w).index-of of
-    DataIndex datas types ctors unpacked -> if not unpacked || not (needs-unpacked-patterns (unpacked-slots w) patterns) then (patterns, body, w) else
+    DataIndex _ _ _ unpacked _ -> if not unpacked || not (needs-unpacked-patterns (unpacked-slots w) patterns) then (patterns, body, w) else
       let next = 1 + handler-largest (handler-term-id body) (handler-largest (handler-local-id locals) (largest-pattern-id patterns)) in
       (case lower-unpacked-patterns term-uses (unpacked-slots w) patterns body next of
         Some (physical, rebuilt) -> (physical, rebuilt, w)

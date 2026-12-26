@@ -286,6 +286,49 @@ module Main where
 }
 
 #[test]
+fn same_fields_have_distinct_boxed_and_value_abis() {
+    let src = r#"
+module Main where
+  record Box where
+    left :: U64
+    right :: U64
+
+  #[repr(value)]
+  record Pair where
+    left :: U64
+    right :: U64
+
+  #[inline(never)]
+  flipPair :: Pair -> Pair
+  flipPair p = case p of Pair x y -> Pair y x
+
+  #[inline(never)]
+  flipBox :: Box -> Box
+  flipBox p = case p of Box x y -> Box y x
+
+  #[inline(never)]
+  makeBox :: U64 -> Box
+  makeBox x = Box x 21
+
+  #[inline(never)]
+  makePair :: U64 -> Pair
+  makePair x = Pair x 12
+
+  main :: Unit -> Int
+  main _ =
+    let p = flipPair (makePair 11) in
+    let b = flipBox (makeBox 20) in
+    if p.left == 12 && p.right == 11 && b.left == 21 && b.right == 20 then 0 else 1
+"#;
+    let ir = emit_ir(src).expect("emit mixed record layouts");
+    let boxed = define_of(&ir, "Main.flipBox");
+    let pair = define_of(&ir, "Main.flipPair");
+    assert!(boxed.contains("i64 @\"") && boxed.contains("(i64 "), "{boxed}");
+    assert!(pair.contains("{ i64, i64 } @\"") && pair.contains("({ i64, i64 } "), "{pair}");
+    assert_eq!(run_source(src).expect("run mixed record layouts"), 0);
+}
+
+#[test]
 fn repr_value_large_and_overaligned_sret_and_nrvo() {
     let src = r#"
 module Main where
@@ -507,6 +550,23 @@ module Main where
 // =========================================================================
 // Part 1 & 4: FixedArray n a
 // =========================================================================
+
+#[test]
+fn fixed_array_layout_without_named_value_records() {
+    let src = r#"
+module Main where
+  #[inline(never)]
+  fill :: U64 -> FixedArray 4 U64
+  fill n = fixedArrayRepeat 4 n
+
+  main :: Unit -> Int
+  main _ = if fixedArrayGet (fill 37) 3 == 37 then 0 else 1
+"#;
+    let ir = emit_ir(src).expect("emit standalone fixed array");
+    let fill = define_of(&ir, "Main.fill");
+    assert!(fill.contains("sret([32 x i8])") && fill.contains("align 8"), "{fill}");
+    assert_eq!(run_source(src).expect("run standalone fixed array"), 0);
+}
 
 #[test]
 fn fixed_array_scalar_and_nested_no_alloc() {

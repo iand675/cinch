@@ -58,6 +58,25 @@ def backend_module(count):
     return "\n".join(lines) + "\n"
 
 
+def layout_module(count, values):
+    # Hold the field types and call graph fixed while varying how many
+    # declarations contribute a by-value layout.
+    lines = ["module Main where"]
+    for i in range(count):
+        if i < values:
+            lines.append("  #[repr(value)]")
+        lines.extend([f"  record Pair{i} where", "    left :: U64", "    right :: U64"])
+    # Keep the aggregate ABI visible across worker specialization.
+    for i in range(count):
+        body = "x" if i == 0 else f"f{i-1} (make{i-1} y x)"
+        lines.extend(["  #[inline(never)]", f"  make{i} :: U64 -> U64 -> Pair{i}",
+                      f"  make{i} x y = Pair{i} x y",
+                      "  #[inline(never)]", f"  f{i} :: Pair{i} -> U64",
+                      f"  f{i} t = case t of", f"    Pair{i} x y -> {body}"])
+    lines.extend(["  main :: Int", f"  main = if f{count-1} (make{count-1} 1 2) == 1 then 1 else 2"])
+    return "\n".join(lines) + "\n"
+
+
 def representation_module(families):
     # Hold the worker graph and reduced argument types constant. Only P0
     # applies, so increasing the rule count measures unrelated lookups too.
@@ -208,6 +227,10 @@ def main():
         source.write_text(backend_module(args.types))
         print(f"{args.types} data types --emit-ir-only", flush=True)
         compare(compilers, directory, "--emit-ir-only", args.samples)
+        for values in sorted({0, 1, args.types // 2, args.types}):
+            source.write_text(layout_module(args.types, values))
+            print(f"{values} of {args.types} records by value --emit-ir-only", flush=True)
+            compare(compilers, directory, "--emit-ir-only", args.samples)
         for families in (0, args.families):
             source.write_text(representation_module(families))
             print(f"{families} type families, 64 workers --emit-ir-only", flush=True)

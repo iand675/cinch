@@ -324,6 +324,123 @@ Bool. It checks both LLVM signatures and runs the result. Across 42
 additional generated cases with varying declaration order, family counts
 and nesting, both compilers produced identical IR or rejection diagnostics.
 
+### Named value layouts
+
+The input for this comparison is the compiler bundle from `a7c2bce6`.
+The previous table used an earlier source snapshot. Temporary probes at
+`data-declaration` call sites recorded the caller, result tag and name
+bytes. Adjacency below means successive probes on the same thread.
+The probes were linked at `-O0` and excluded from timing runs.
+
+| Caller | Declaration found | Missing | Total |
+| --- | ---: | ---: | ---: |
+| `normalized-layout` | 6,650,222 | 1,401,646 | 8,051,868 |
+| `structural-word-class` | 6,031,042 | 2,012 | 6,033,054 |
+| All other callers | 808,156 | 63,618 | 871,774 |
+
+Of the 14,956,696 requests, 4,577,772 layout probes were immediately
+followed by structural classification looking up the same name.
+`String`, `UType` and `Span` account for 46.8% of the layout probes.
+A successful lookup still had to inspect the declaration to discover
+whether it had a by-value layout. Caching the last declaration would still
+require a layout check. The program already has an immutable index shared
+by its workers, so it can store the answer directly.
+
+The pass that identified unpacked records now also prepares a size and
+alignment map for named `ValueData` records. Only those candidates need
+a lookup in the completed declaration index. This preserves first-name
+precedence even if an earlier ordinary declaration hides a value record.
+Emission still follows the original list. Field paths still resolve full
+declarations. The extra space is proportional to the number of distinct
+visible value records. The scan now runs to the end even when an unpacked
+record appears early.
+
+After the fixed-array and bound or rigid variable cases, an empty map
+skips both the type-head walk and the name search. Otherwise only heads
+of kind `Type` query the smaller map. This leaves the second normalization
+pass intact. Pattern matching borrows the map directly. In the generated
+IR the equivalent chain of field projections added two reference-count
+increment/decrement pairs on this path.
+
+The new count on this bundle is 6,904,828 full declaration lookups, down
+53.8%. Structural and other callers retained the same hit and miss counts.
+The type checks on this workload need no named value records. To exercise
+both branches, `layout_module` generates 256 records, each with two U64
+fields and separate non-inlined producer and consumer functions. Direct
+constructor arguments let the optimizer specialize away some of the very
+calls being measured. The table counts only the name probes inside
+`normalized-layout`. The two indexes answer different questions, so a
+former hit on a boxed record becomes a miss in the new index.
+
+| By-value records | Old probes | Old hits | New probes | New hits |
+| ---: | ---: | ---: | ---: | ---: |
+| 0 | 27,661 | 8,192 | 0 | 0 |
+| 1 | 27,628 | 8,184 | 27,628 | 24 |
+| 128 | 23,310 | 7,168 | 23,310 | 3,072 |
+| 256 | 18,958 | 6,144 | 18,958 | 6,144 |
+
+With any by-value records the number of probes stays the same. The
+ordered hash index searches among value records only and a hit reuses
+the stored pair. The all-value case pays for a second index as large as
+the first one. These counts do not measure hardware cache misses.
+
+The following are medians in milliseconds of 20 alternating pairs per
+record mix on the optimized binaries. The first five-sample run suggested
+a slowdown with one by-value record (400.49 to 452.68 ms), so the longer
+run included the half-value mix as well. Each pair compiles the entire
+module, including parsing, checking and lowering. Allocation and leak
+measurements run separately.
+
+| By-value records | Wall before | Wall after | CPU before | CPU after | Allocated bytes saved |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 | 541.98 | 513.82 | 690.55 | 664.37 | 131,024 |
+| 1 | 478.51 | 505.33 | 624.72 | 649.39 | 132,632 |
+| 128 | 464.48 | 473.09 | 615.49 | 620.83 | 291,824 |
+| 256 | 558.55 | 571.53 | 722.56 | 729.57 | 439,296 |
+
+The empty case was 5.2% faster on wall time. One value record was 5.6%
+slower. The other mixed and all-value medians rose by 1.9% and 2.3%.
+All four workloads allocated less overall. The largest increase in peak
+live storage was 20,504 bytes with 256 value records.
+
+A second 20-pair comparison pinned both compilers to one CPU with
+`taskset -c 2`. For 0, 1, 128 and 256 value records the median wall
+changes were respectively −1.3%, +0.3%, +4.4% and −1.3%. Median CPU
+changes were +0.7%, +1.7%, +0.9% and −1.4%. Scheduling and load affect
+these short runs. The savings in allocation bytes were identical in both
+comparisons. The results support skipping empty maps and leave mixed
+programs as a performance concern.
+
+For full LLVM IR emission, both optimized Stage 3 compilers read the
+same baseline source, interfaces and object configuration. Native
+compilation and linking are excluded. All runs produced IR with SHA-256
+`0a3566163924d335b31cd8df90fe664b60027752fabffd427ef68e824c9792b0`.
+
+| Run order | Wall before (s) | Wall after (s) | CPU before (s) | CPU after (s) |
+| --- | ---: | ---: | ---: | ---: |
+| Revised first | 69.561 | 70.444 | 127.231 | 125.738 |
+| Original first | 69.731 | 67.694 | 126.362 | 122.808 |
+
+Mean CPU time fell from 126.80 to 124.27 seconds (2.0%). Wall time
+averaged 69.65 versus 69.07 seconds. The wall-time differences went in
+opposite directions, so two pairs do not establish a reliable speedup.
+Separate runs with allocation counters recorded 1,160,560,507 versus
+1,153,910,287 requests and 34,216,105,672 versus 34,109,702,160 bytes.
+This saves 106.4 MB of cumulative allocation (0.31%). Peak live storage
+was effectively unchanged at 748 MB. Both runs reported zero leaks.
+
+The bootstrap smoke tests, interface self-check and changed-source
+probe passed. The Stage 2 and 3 executable SHA-256 was
+`0aac4d0405fcd9ead34405c045102fc8d666e91c3fedd7513b49d3cb2d3b52ad`.
+The Rust seed passed 418 library and 88 integration tests. Both Stage 3
+builds passed the same 80 of 88 integration tests, with the same seven
+failures in `wide` and one in `opt_elision_and_niche` described above.
+The two additions exercise distinct boxed and by-value calling conventions
+for records with identical fields, and a fixed-array return buffer in a
+module without named value records. The compilers also agreed on emitted
+IR and rejection diagnostics in 42 generated family cases and 48 record
+and array cases covering order, alignment and bounds.
+
 ## Rust seed
 
 ### Product parameter specialization
@@ -457,15 +574,20 @@ hashes and a linear scan of the successful specializations of one name.
 Inputs with many different class vectors for the same worker merit separate
 measurement before changing that representation.
 
-In the first build with shared reduction state, 289 of 1,731 runnable stacks
-containing a runtime IR frame had `data-declaration` as the innermost
-Cinch frame. This was one complete Stage 1 source-to-IR run, with 6,023
-runnable thread samples in total. The Stage 1 build used `-O0`. These
-counts include time in native callees of the lookup. Confirm the cost on
-the optimized build before changing the index. In particular, measure
-how often the layout and structural classification of the same type both
-look up its declaration. Reuse must respect the second normalization pass
-and the kind checks on the type head.
+After sharing reduction state, 289 of 1,731 runnable stacks containing
+a runtime IR frame had `data-declaration` as the innermost Cinch frame.
+With the sparse layout index this was 307 of 3,801. These were separate
+Stage 1 runs at `-O0` with different levels of contention. Their overall
+sample counts were 6,023 and 10,528. These counts include time in native
+callees. Use the matched optimized runs above for timing comparisons.
+
+The next place to measure is the successful structural lookup. It found
+a declaration in 6,031,042 of 6,033,054 calls. Of those hits, 1,074,830
+were for String, 1,062,048 for List and 872,104 for UType. Possible costs
+include computing the string hash, following the balanced tree over
+hashes, constructing the result option and inspecting the layout. Class
+selection for polymorphic niches depends on the argument representations,
+so a final class cached solely by name would be unsound.
 
 Another candidate is temporary vectors in mutable Core visitors. To isolate
 locality from algorithmic effects, compare hardware cache misses and
