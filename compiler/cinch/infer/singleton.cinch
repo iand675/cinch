@@ -290,15 +290,23 @@ case-proof-value: Nat -> list/List (Nat, UType) -> Option UType
 case-proof-value id values = case values of
   [] -> None
   (key, value) : rest -> if key == id then Some value else case-proof-value id rest
+-- | The name a refined scrutinee is bound under: its own, or a hidden one where a pattern variable has taken that name.
+case-alias-name: String -> Nat -> list/List CheckedBinding -> String
+case-alias-name name id env =
+  let visible = (case lookup-binding name env of
+    Some (MkLocalBinding found sc key level) -> key == id
+    Some (MkValueBinding found sc key level value) -> key == id
+    other -> False)
+  in if visible then name else string/concat "#case-scrutinee:" (int-to-string (to-int id))
 proof-case-alias: list/List CheckedBinding -> CoreTerm -> CorePattern -> Store -> list/List CheckedBinding
 proof-case-alias env term pattern st = case term of
   CLocal sp ty id display [] ->
     let scope = scope-case-pattern (proof-context env st) (proof-facts env) term pattern in
     case (find-local-id id env, case-proof-value id (scope.values)) of
       (Some (MkLocalBinding name sc key level), Some value) ->
-        (MkValueBinding name sc key level value) : env
+        (MkValueBinding (case-alias-name name key env) sc key level value) : env
       (Some (MkValueBinding name sc key level prior), Some value) ->
-        (MkValueBinding name sc key level value) : env
+        (MkValueBinding (case-alias-name name key env) sc key level value) : env
       other -> env
   other -> env
 proof-case-env: Span -> list/List CheckedBinding -> CoreTerm -> CorePattern -> Bool -> Store -> list/List CheckedBinding

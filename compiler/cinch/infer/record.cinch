@@ -416,7 +416,7 @@ lookup-proof-var-name env prefix wanted = case env of
     if string/concat prefix (nat-to-string id) == wanted then Some name
     else lookup-proof-var-name rest prefix wanted
   (MkValueBinding name _ id _ _) : rest ->
-    if string/concat prefix (nat-to-string id) == wanted then Some name
+    if string/concat prefix (nat-to-string id) == wanted && bool/not (string-starts-with "#case-scrutinee:" name) then Some name
     else lookup-proof-var-name rest prefix wanted
   (MkRefinedLocal name _ _ id _) : rest ->
     if string/concat prefix (nat-to-string id) == wanted then Some name
