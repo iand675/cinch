@@ -1,0 +1,17 @@
+-- expect: refuse "the non-associative operator `<~>` cannot be chained at precedence 6"
+
+infixl 6 <+>
+infixr 6 <*>
+infix 6 <~>
+
+(<+>): Int -> Int -> Int
+(<+>) x y = x - y
+
+(<*>): Int -> Int -> Int
+(<*>) x y = x - y
+
+(<~>): Int -> Int -> Int
+(<~>) x y = x - y
+
+main: Int
+main = 8 <+> 4 <~> 2

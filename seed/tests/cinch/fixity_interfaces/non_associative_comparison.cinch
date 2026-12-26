@@ -1,0 +1,4 @@
+-- expect: refuse "the non-associative operator `==` cannot be chained" "add parentheses"
+
+main: Int
+main = if True == False == False then 0 else 1

@@ -707,7 +707,7 @@ parse-expr-f fuel toks src fix =
         POk e rest -> POk e rest
         PBad -> case parse-have-by (fuel - 1) toks src fix of
           POk e rest -> POk e rest
-          PBad -> case parse-chain (fuel - 1) toks src 0 fix of
+          PBad -> case parse-chain (fuel - 1) toks src 0 None fix of
             POk raw rest -> let e = section raw in case rest of
               t : rest2 ->
                 if is-colon-t (lt-token t) then
@@ -719,16 +719,32 @@ parse-expr-f fuel toks src fix =
             PBad -> PBad
 
 #[decreases(fuel)]
-parse-chain: Nat -> List LToken -> Bytes -> Nat -> List (String, Fix) -> Ps Expr
-parse-chain fuel toks src minp fix =
+parse-chain: Nat -> List LToken -> Bytes -> Nat -> Option String -> List (String, Fix) -> Ps Expr
+parse-chain fuel toks src minp right-of fix =
   if fuel == 0 then PBad
   else case parse-app (fuel - 1) toks src fix of
-    POk lhs rest -> chain-loop (fuel - 1) lhs rest src minp fix
+    POk lhs rest -> chain-loop (fuel - 1) lhs rest src minp right-of None fix
     PBad -> PBad
 
+-- The Rust seed compares equal-precedence operators before reducing its
+-- operator stack. In precedence climbing the earlier operator can be a
+-- completed left operand, or an enclosing right-associative operator.
+-- As in Rust RFC 558, parentheses start a fresh chain.
+-- https://rust-lang.github.io/rfcs/0558-require-parentheses-for-chained-comparisons.html
+chain-conflict: String -> String -> Nat -> String -> String -> Option String
+chain-conflict op assoc prec prior prior-assoc =
+  if prior-assoc == "none" || assoc == "none" then
+    let name = if prior-assoc == "none" then prior else op in
+    Some (concat-all ["the non-associative operator `", name,
+      "` cannot be chained at precedence ", nat-to-string prec, "; add parentheses"])
+  else if assoc /= prior-assoc then
+    Some (concat-all ["the operators `", prior, "` and `", op,
+      "` at equal precedence ", nat-to-string prec, " have incompatible associativity; add parentheses"])
+  else None
+
 #[decreases(fuel)]
-chain-loop: Nat -> Expr -> List LToken -> Bytes -> Nat -> List (String, Fix) -> Ps Expr
-chain-loop fuel lhs toks src minp fix =
+chain-loop: Nat -> Expr -> List LToken -> Bytes -> Nat -> Option String -> Option (String, Fix) -> List (String, Fix) -> Ps Expr
+chain-loop fuel lhs toks src minp right-of previous fix =
   if fuel == 0 then PBad
   else case toks of
     t : rest -> case op-expr-of (lt-token t) of
@@ -736,33 +752,42 @@ chain-loop fuel lhs toks src minp fix =
         Fix assoc prec ->
           if assoc == "undeclared" then
             (case parse-app (fuel - 1) rest src fix of
-              POk rhs remaining -> chain-loop (fuel - 1)
+              POk _ remaining -> chain-loop (fuel - 1)
                 (EUnmodeled (sp-of t) (concat-all ["undeclared operator `", op, "`"]))
-                remaining src minp fix
+                remaining src minp right-of None fix
               PBad -> PBad)
           else if lt-i64 (cmp prec minp) 0 then POk lhs toks
-          else if assoc == "right" then chain-right (fuel - 1) lhs op rest src prec minp fix
-          else chain-left (fuel - 1) lhs op rest src prec minp fix
+          else
+            let
+              conflict = case previous of
+                Some (prior, Fix prior-assoc prior-prec) | prec == prior-prec ->
+                  chain-conflict op assoc prec prior prior-assoc
+                _ -> case right-of of
+                  Some prior | prec == minp -> chain-conflict op assoc prec prior "right"
+                  _ -> None
+            in chain-operand (fuel - 1) lhs t op assoc prec rest src minp right-of conflict fix
       None -> POk lhs toks
     [] -> POk lhs toks
 
--- Infix Boolean syntax short-circuits before name resolution. Prefix
--- (&&)/(||) remain ordinary function values, as in the native parser.
 #[decreases(fuel)]
-chain-right: Nat -> Expr -> String -> List LToken -> Bytes -> Nat -> Nat -> List (String, Fix) -> Ps Expr
-chain-right fuel lhs op toks src prec minimum fix =
+chain-operand: Nat -> Expr -> LToken -> String -> String -> Nat -> List LToken -> Bytes -> Nat -> Option String -> Option String -> List (String, Fix) -> Ps Expr
+chain-operand fuel lhs token op assoc prec toks src minimum right-of conflict fix =
   if fuel == 0 then PBad
-  else case parse-chain (fuel - 1) toks src prec fix of
-    POk rhs rest2 -> chain-loop (fuel - 1) (infix-expression (span-join (expr-span lhs) (expr-span rhs)) op lhs rhs) rest2 src minimum fix
-    PBad -> POk lhs toks
-
-#[decreases(fuel)]
-chain-left: Nat -> Expr -> String -> List LToken -> Bytes -> Nat -> Nat -> List (String, Fix) -> Ps Expr
-chain-left fuel lhs op toks src prec minimum fix =
-  if fuel == 0 then PBad
-  else case parse-chain (fuel - 1) toks src (prec + 1) fix of
-    POk rhs rest2 -> chain-loop (fuel - 1) (infix-expression (span-join (expr-span lhs) (expr-span rhs)) op lhs rhs) rest2 src minimum fix
-    PBad -> POk lhs toks
+  else
+    let
+      right = assoc == "right"
+      rhs-min = if right then prec else prec + 1
+      enclosing = if right then Some op else None
+    in case parse-chain (fuel - 1) toks src rhs-min enclosing fix of
+      POk rhs rest ->
+        let
+          combined = case conflict of
+            Some message -> case lhs of
+              EUnmodeled _ _ -> lhs
+              _ -> EUnmodeled (sp-of token) message
+            None -> infix-expression (span-join (expr-span lhs) (expr-span rhs)) op lhs rhs
+        in chain-loop (fuel - 1) combined rest src minimum right-of (Some (op, Fix assoc prec)) fix
+      PBad -> POk lhs toks
 
 #[decreases(fuel)]
 parse-app: Nat -> List LToken -> Bytes -> List (String, Fix) -> Ps Expr

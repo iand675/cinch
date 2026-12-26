@@ -1,0 +1,17 @@
+-- expect: refuse "the operators `<*>` and `<+>` at equal precedence 6 have incompatible associativity"
+
+infixl 6 <+>
+infixr 6 <*>
+infix 6 <~>
+
+(<+>): Int -> Int -> Int
+(<+>) x y = x - y
+
+(<*>): Int -> Int -> Int
+(<*>) x y = x - y
+
+(<~>): Int -> Int -> Int
+(<~>) x y = x - y
+
+main: Int
+main = 8 <*> 4 * 3 <+> 2

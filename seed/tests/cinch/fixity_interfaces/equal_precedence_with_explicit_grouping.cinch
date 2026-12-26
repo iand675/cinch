@@ -1,0 +1,25 @@
+-- expect: run 0
+
+infixl 6 <+>
+infixr 6 <*>
+infix 6 <~>
+
+(<+>): Int -> Int -> Int
+(<+>) x y = x - y
+
+(<*>): Int -> Int -> Int
+(<*>) x y = x - y
+
+(<~>): Int -> Int -> Int
+(<~>) x y = x - y
+
+main: Int
+main =
+  let
+    left = 8 <+> 4 <+> 2
+    right = 8 <*> 4 <*> 2
+    grouped-left = (8 <~> 4) <~> 2
+    grouped-right = 8 <~> (4 <+> 2)
+    mixed = (8 <*> 4) <+> 2
+    tighter = 10 <~> 2 * 3
+  in if left == 2 && right == 6 && grouped-left == 2 && grouped-right == 6 && mixed == 2 && tighter == 4 then 0 else 1
