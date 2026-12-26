@@ -252,11 +252,25 @@ module Main where
     case p of
       Vec2 px py -> Vec2 (wrapping-add-u64 px q.x) (wrapping-add-u64 py q.y)
 
+  -- Direct constructor calls can specialize to scalar workers. Also pass
+  -- opaque inputs to keep the aggregate ABI under test in the emitted IR.
+  #[inline(never)]
+  makeSmall :: U32 -> U32 -> Small8
+  makeSmall x y = Small8 x y
+
+  #[inline(never)]
+  makeVec2 :: U64 -> U64 -> Vec2
+  makeVec2 x y = Vec2 x y
+
   main :: Unit -> Int
   main _ =
     let s = addSmall (Small8 10 20) (Small8 30 40) in
     let v = addVec2 (Vec2 100 200) (Vec2 5 7) in
-    if s.a == 40 && s.b == 60 && v.x == 105 && v.y == 207 then 0 else 1
+    let st = addSmall (makeSmall 10 20) (makeSmall 30 40) in
+    let vt = addVec2 (makeVec2 100 200) (makeVec2 5 7) in
+    if s.a == 40 && s.b == 60 && v.x == 105 && v.y == 207
+      && st.a == s.a && st.b == s.b && vt.x == v.x && vt.y == v.y
+    then 0 else 1
 "#;
 
     let ir = emit_ir(src).expect("emit IR");
@@ -299,11 +313,24 @@ module Main where
   bumpCache :: CacheLine -> CacheLine
   bumpCache c = CacheLine (wrapping-add-u64 c.val 1)
 
+  -- Keep the indirect value parameters observable after specialization.
+  #[inline(never)]
+  makeBig :: U64 -> U64 -> U64 -> U64 -> Big4
+  makeBig a b c d = Big4 a b c d
+
+  #[inline(never)]
+  makeCache :: U64 -> CacheLine
+  makeCache x = CacheLine x
+
   main :: Unit -> Int
   main _ =
     let r = addBig (Big4 1 2 3 4) (Big4 10 20 30 40) in
     let c = bumpCache (CacheLine 41) in
-    if r.a == 11 && r.b == 22 && r.c == 33 && r.d == 44 && c.val == 42 then 0 else 1
+    let rt = addBig (makeBig 1 2 3 4) (makeBig 10 20 30 40) in
+    let ct = bumpCache (makeCache 41) in
+    if r.a == 11 && r.b == 22 && r.c == 33 && r.d == 44 && c.val == 42
+      && rt.a == r.a && rt.b == r.b && rt.c == r.c && rt.d == r.d && ct.val == c.val
+    then 0 else 1
 "#;
 
     let ir = emit_ir(src).expect("emit IR");
