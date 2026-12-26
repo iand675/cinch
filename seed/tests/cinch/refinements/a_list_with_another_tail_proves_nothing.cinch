@@ -1,0 +1,10 @@
+-- expect: refuse "refinement predicate is not established for this value"
+-- The seed takes only numbers in a refinement's comparison.
+-- expect-broken: seed
+import data/core
+
+claim: List Int -> { x: List Int | Eq (Cons 1 x) (Cons 1 Nil) }
+claim n = n
+
+main: Int
+main = 0

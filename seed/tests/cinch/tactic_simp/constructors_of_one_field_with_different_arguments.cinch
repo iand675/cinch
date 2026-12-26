@@ -1,0 +1,12 @@
+-- expect: refuse "simp"
+-- The seed has no `simp` for data types and refuses them with another message.
+-- expect-broken: seed
+data Count
+  | Z: Count
+  | S: Count -> Count
+
+proof same: (a: Count) -> (b: Count) -> Eq (S a) (S b)
+same a b = by simp
+
+main: Int
+main = 0
