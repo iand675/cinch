@@ -99,6 +99,114 @@ first occurrence of each name, and the original list still controls emission
 order. A separate benchmark emits LLVM IR for workers taking distinct
 nominal types and requires identical output bytes.
 
+### Constructed sum results
+
+This follow-up uses `a860282e` as its baseline. After indexing layouts,
+364 of 595 sampled runnable stacks in a worker-generation interval included
+`Cinch.RuntimeIr.csr-plan-depth`. The planner checks whether a function can
+return a two-constructor sum in registers. Every return path must qualify.
+Calls can forward another worker's result through at most four edges.
+
+The original planner evaluated both sides of each branch before merging
+their results. A single invalid path could make every sibling irrelevant.
+With b branches forwarding to the same worker at each level, a single
+request could still visit 1 + b + b² + b³ + b⁴ definitions. It also kept
+a list of every forwarded plan and compared them at the end.
+
+The planner now threads the two constructor samples, one agreed plan and a
+table of completed calls through the branches. A failed branch or conflicting
+plan stops the request. Evidence and dictionary checks run only if the
+return paths qualify. Constructor samples still come from the rightmost
+occurrence of each name, and final arms are ordered by tag.
+
+The table belongs to a single root request. Each entry is indexed by worker
+name and checked against the exact class vector and remaining depth.
+`definition-context` derives fresh bounds and rigids for that callee.
+The program and target are fixed during a request. Caching by name alone
+would let a shorter path incorrectly authorize a longer one. Failed results
+need no storage because their first use terminates the search. No shared
+mutable state or invalidation across incremental builds is required.
+
+| Input | Planner calls before | After |
+| --- | ---: | ---: |
+| Eight branches per level, two constructors | 15,374 | 100 |
+| Eight branches per level, one constructor | 4,681 | 5 |
+| Compiler source, root requests | 25,510 | 25,510 |
+| Compiler source, recursive calls | 1,559,608 | 8,358 |
+| Compiler source, total | 1,585,118 | 33,868 |
+
+The counts come from temporary entry probes in the LLVM IR for both
+boxed and register-returning variants of `csr-plan-depth`, linked at
+`-O0`. Grouping by definition object identity, class vector contents and
+remaining depth gave 5,547 distinct combinations in the original build.
+Of the original recursive calls, 1,548,138 returned no plan. The 97.9%
+reduction in planner calls includes both early termination and reuse.
+Early termination avoids even the lookup for the skipped branches.
+
+For the whole compiler, use the same Stage 3 base package and the
+`stage1/compiler.cinch` bundle from `a860282e` with both optimized Stage 3
+executables. Set `BASELINE` to the saved Stage 3 directory. The input
+bundle and library object referenced by its configuration must remain
+available.
+
+```sh
+ulimit -s 262144
+CINCH_HEAP_LIMIT=2G "$COMPILER" --emit-ir-only \
+  --interfaces "$BASELINE/base.cpk" --objects "$BASELINE/base-objects.json" \
+  "$BUNDLE" out.ll
+```
+
+All runs emitted identical LLVM IR with SHA-256
+`47e5c98ed70beb11fb3f4cc362c52de209bb195d424ea7e8f0537f9b07fa41ed`.
+Separate runs with `CINCH_ALLOC_STATS=1` and `CINCH_LEAK_CHECK=1` reported
+zero leaks. Cumulative allocation fell from 51.242 GB to 37.038 GB
+(27.7%), with 1,204,526,942 allocations instead of 1,675,944,434.
+Peak live storage stayed at 748 MB. These measurements cover the full
+source-to-IR pipeline and exclude the native link and the bootstrap ladder.
+
+| Uninstrumented run order | Wall before (s) | Wall after (s) | CPU before (s) | CPU after (s) |
+| --- | ---: | ---: | ---: | ---: |
+| Revised first | 98.291 | 73.226 | 201.129 | 141.668 |
+| Original first | 97.036 | 64.386 | 198.334 | 124.537 |
+
+Mean wall time fell from 97.66 to 68.81 seconds, about 30%. With only
+two pairs and visible run-to-run variation, the magnitude is approximate.
+
+The generated forwarding modules use two-variant sums. Each branch calls
+the same next function with a different argument. The negative case
+reaches just one constructor. Vary `--branches` on
+`tooling/bench_compiler_scaling.py` to reproduce the scaling test.
+
+| Branches per level | Allocated MB before, eligible | After | Allocated MB before, rejected | After |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 1.553 | 1.558 | 1.594 | 1.593 |
+| 2 | 2.261 | 2.007 | 2.090 | 2.040 |
+| 4 | 6.569 | 2.974 | 3.674 | 2.970 |
+| 8 | 56.033 | 5.042 | 15.330 | 4.958 |
+| 12 | 254.347 | 7.210 | 58.116 | 6.954 |
+| 16 | 773.721 | 9.622 | 168.809 | 9.117 |
+
+These are cumulative runtime allocations in decimal MB for the whole
+emission. With equal-length executable paths, peak live storage was
+unchanged at each width. On a single successful path, the table added
+4,656 allocated bytes. At each width both compilers emitted identical IR
+and reported zero leaks. At eight branches the median wall time over five
+alternating runs fell from 171.33 to 27.15 ms for the eligible case and
+from 54.71 to 23.36 ms for the rejected case.
+
+The follow-up passed the bootstrap fixed point, smoke tests, interface
+self-check and changed-source probe. The Stage 2 and Stage 3 executable
+SHA-256 was `8a509f90e8931114a18792b55d489976028614aaa3c06ca739d1db2ad024b20c`.
+All 418 Rust library tests passed. Both frontends passed all 39 tests in
+`csr`, `alloc_fip_bounded`, `unboxed_ptr` and `tail_calls`. The previous
+`csr` signature fixture failed on both self-hosted builds. Its two direct
+self calls use tail workers. The fixture retains both paths and now
+also checks the named register workers for two nonrecursive producers.
+Another test reaches one callee at different depths and checks that
+exhausting the budget still prevents a register return. In a separate
+differential check, 64 generated modules with nested branches, shared
+calls and recursion emitted byte-identical IR.
+
 ## Rust seed
 
 ### Product parameter specialization
@@ -226,19 +334,11 @@ processing their source. They do not identify which functions in the resulting
 compiler take the most time. Measuring the self-hosted compiler separately
 is important before splitting more modules or changing representation again.
 
-A second worker-generation sample after indexing found `csr-plan-depth`
-on 364 of 595 runnable thread stacks. The windows are samples of different
-parts of the build, so their percentages cannot establish a speedup.
-This pass decides whether the callee can return a two-constructor sum in
-registers. It follows calls with a depth budget of four and examines branch
-leaves. Several consumers request the same kind of plan. Branching means
-the depth limit alone does not bound work to four lookups.
-
-Before introducing a cache, count repeated requests by definition, class
-vector, remaining depth and representation context. A plan derived with
-less depth can fail even when a deeper analysis succeeds. If the hit rate
-justifies retention, keep results local to an immutable compilation
-snapshot and test both successful and negative plans against emitted IR.
+The sum planner still starts a fresh request at each consumer. This
+avoids retaining plans across workers. The table uses an ordered index over
+hashes and a linear scan of the successful specializations of one name.
+Inputs with many different class vectors for the same worker merit separate
+measurement before changing that representation.
 
 Other candidates are temporary vectors in mutable Core visitors and
 repeated type-family reduction during word classification. To isolate

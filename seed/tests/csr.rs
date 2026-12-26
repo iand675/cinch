@@ -8,6 +8,24 @@
 mod common;
 use std::process::Command;
 
+fn assert_register_workers(ir: &str, names: &[&str]) -> &'static str {
+    let suffix = if common::external_frontend::configured().unwrap().is_some() {
+        "#csr"
+    } else {
+        "#cc"
+    };
+    for name in names {
+        let symbol = format!("Main.{name}{suffix}\"");
+        assert!(
+            ir.lines().any(|line| {
+                line.starts_with("define ") && line.contains("{ i8, i64 }") && line.contains(&symbol)
+            }),
+            "missing register worker for {name}"
+        );
+    }
+    suffix
+}
+
 fn run_leak_checked(tag: &str, source: &str) -> String {
     let dir = common::project(tag, &[("Main.cinch", source)]);
     let exe = common::build_executable(&dir, "Main.cinch", "csr-test")
@@ -211,8 +229,25 @@ fn csr_emits_register_pair_ir_for_option_and_result() {
     Err e -> e
     Ok v -> v
 
+  -- Direct self calls use tail workers on the self-hosted backend.
+  -- Scrutinize nonrecursive producers of both sums as well.
+  #[inline(never)]
+  optional :: Int -> Option Int
+  optional n = if n < 0 then None else Some n
+
+  #[inline(never)]
+  checked :: Int -> Result Int Int
+  checked n = if n < 0 then Err (0 - n) else Ok n
+
   main :: Int
-  main = use-div 45 + use-res 5
+  main =
+    let a = case optional (use-div 45) of
+          None -> 0
+          Some v -> v in
+    let b = case checked (use-res 5) of
+          Err e -> e
+          Ok v -> v in
+    a + b
 "#,
         )],
     );
@@ -225,6 +260,7 @@ fn csr_emits_register_pair_ir_for_option_and_result() {
         ir.contains("{ i8, i64 }"),
         "expected unboxed {{ i8, i64 }} CSR signature in IR"
     );
+    assert_register_workers(&ir, &["optional", "checked"]);
     let exe = common::build_executable(&dir, "Main.cinch", "csr-ir")
         .expect("build csr-ir");
     let out = Command::new(&exe)
@@ -234,4 +270,69 @@ fn csr_emits_register_pair_ir_for_option_and_result() {
         .expect("run csr-ir");
     assert_eq!(out.status.code(), Some(42));
     common::cleanup(&dir);
+}
+
+#[test]
+fn forwarding_reuses_only_plans_with_the_same_remaining_depth() {
+    // The short path through mixed reaches pair with three steps left.
+    // The long path reaches it with none, so the self-hosted planner must
+    // reject mixed even after seeing a successful plan for pair.
+    let source = r#"module Main where
+  data Choice where
+    Yes :: Int -> Choice
+    No :: Int -> Choice
+
+  #[inline(never)]
+  input :: Int -> Int
+  input x = x + 1
+
+  #[inline(never)]
+  choose :: Int -> Choice
+  choose x = if x < 0 then No x else Yes x
+
+  #[inline(never)]
+  pair :: Int -> Choice
+  pair x = if x < 0 then choose (x + 1) else choose (x - 1)
+
+  #[inline(never)]
+  step :: Int -> Choice
+  step x = pair (x + 1)
+
+  #[inline(never)]
+  more :: Int -> Choice
+  more x = step (x + 1)
+
+  #[inline(never)]
+  last :: Int -> Choice
+  last x = more (x + 1)
+
+  #[inline(never)]
+  mixed :: Int -> Choice
+  mixed x = if x < 0 then pair x else last x
+
+  #[inline(never)]
+  fallback :: Int -> Choice -> Choice
+  fallback x other = if x < 0 then other else pair x
+
+  main :: Int
+  main =
+    let a = case last (input 9) of
+          Yes x -> x
+          No x -> 0 in
+    let b = case mixed (input 9) of
+          Yes x -> x
+          No x -> 0 in
+    let c = case fallback (input (0 - 4)) (choose (input 17)) of
+          Yes x -> x
+          No x -> 0 in
+    a + b + c
+"#;
+    let ir = common::source_frontend::emit_ir(source).expect("emit forwarding IR");
+    let suffix = assert_register_workers(&ir, &["choose", "pair", "step", "more", "last"]);
+    // The Rust seed has its own forwarding policy without this depth limit.
+    if suffix == "#csr" {
+        assert!(!ir.contains("Main.mixed#csr"));
+    }
+    assert!(!ir.contains(&format!("Main.fallback{suffix}")));
+    run_leak_checked("csr-forwarding", source);
 }

@@ -11136,75 +11136,103 @@ module Cinch.RuntimeIr where
   csr-plan-eq :: CsrPlan -> CsrPlan -> Bool
   csr-plan-eq a b = a.csr-words == b.csr-words && csr-arm-eq (a.arm0) (b.arm0) && csr-arm-eq (a.arm1) (b.arm1)
 
-  csr-add-ctor :: (String, List CoreTerm) -> List (String, List CoreTerm) -> Option (List (String, List CoreTerm))
-  csr-add-ctor item acc = case (item, acc) of
-    ((na, aa), []) -> Some [(na, aa)]
-    ((na, aa), (nb, ab) : rest) ->
-      if na == nb then (if list-length aa == list-length ab then Some ((nb, ab) : rest) else None)
-      else case csr-add-ctor item rest of
-        Some more -> if list-length more < 2 then Some ((nb, ab) : more) else None
-        None -> None
+  -- One table per root query. definition-context rebuilds the callee's
+  -- bounds and rigids from its own scheme and classes. The program and
+  -- target stay fixed, but a shorter path can leave more fuel for a callee.
+  -- Only completed successes need entries. A failure ends the whole query.
+  record CsrEntry where
+    fuel :: Nat
+    classes :: List Nat
+    plan :: CsrPlan
 
-  csr-merge-list :: List (String, List CoreTerm) -> List (String, List CoreTerm) -> Option (List (String, List CoreTerm))
-  csr-merge-list xs acc = case xs of
-    [] -> Some acc
-    first : rest -> case csr-add-ctor first acc of
-      Some next -> csr-merge-list rest next
+  record CsrLeaves where
+    ctors :: List (String, List CoreTerm)
+    forwarded :: Option CsrPlan
+    checked :: HashMap String (List CsrEntry)
+
+  csr-cached :: Nat -> List Nat -> List CsrEntry -> Option CsrPlan
+  csr-cached fuel classes entries = case entries of
+    [] -> None
+    (CsrEntry depth codes plan) : rest ->
+      if fuel == depth && same-nat-list classes codes then Some plan else csr-cached fuel classes rest
+
+  csr-forward :: CsrLeaves -> CsrPlan -> HashMap String (List CsrEntry) -> Option CsrLeaves
+  csr-forward leaves plan checked = case leaves.forwarded of
+    Some previous | not (csr-plan-eq previous plan) -> None
+    other -> Some (CsrLeaves (leaves.ctors) (Some plan) checked)
+
+  csr-follow :: Nat -> Writer -> CoreDefinition -> List Nat -> CsrLeaves -> Option CsrLeaves
+  csr-follow fuel scoped d classes leaves =
+    let checked = leaves.checked in
+    let known = case hash-map-lookup (d.name) checked of
+          Some entries -> csr-cached fuel classes entries
+          None -> None in
+    case known of
+      Some plan -> csr-forward leaves plan checked
+      None -> case csr-plan-depth fuel scoped d classes checked of
+        None -> None
+        Some (plan, next) -> csr-forward leaves plan (prepend-binding (d.name) (CsrEntry fuel classes plan) next)
+
+  -- Keep the rightmost argument sample for each constructor, as in the
+  -- original right-biased merge. There can be at most two distinct arms.
+  csr-add-ctor :: String -> List CoreTerm -> CsrLeaves -> Option CsrLeaves
+  csr-add-ctor name args leaves =
+    let item = (name, args) in
+    let updated = case leaves.ctors of
+          [] -> Some [item]
+          (a, xs) : rest | name == a -> if list-length args == list-length xs then Some (item : rest) else None
+          [first] -> Some [first, item]
+          [first, (b, ys)] | name == b && list-length args == list-length ys -> Some [first, item]
+          other -> None in
+    case updated of
+      Some ctors -> Some (CsrLeaves ctors (leaves.forwarded) (leaves.checked))
       None -> None
 
-  csr-merge-leaves :: Option (List (String, List CoreTerm), List CsrPlan) -> Option (List (String, List CoreTerm), List CsrPlan) -> Option (List (String, List CoreTerm), List CsrPlan)
-  csr-merge-leaves a b = case (a, b) of
-    (Some (ca, pa), Some (cb, pb)) -> (case csr-merge-list ca cb of
-      Some cs -> Some (cs, pa <> pb)
-      None -> None)
-    other -> None
-
-  csr-term-leaves :: Nat -> Writer -> String -> CoreTerm -> Option (List (String, List CoreTerm), List CsrPlan)
-  csr-term-leaves fuel scoped self-name term = case term of
-    CIf sp ty test yes no -> csr-merge-leaves (csr-term-leaves fuel scoped self-name yes) (csr-term-leaves fuel scoped self-name no)
-    CCase sp ty value alts -> csr-alts-leaves fuel scoped self-name alts
-    CGuard sp ty cond body -> csr-term-leaves fuel scoped self-name body
+  csr-term-leaves :: Nat -> Writer -> String -> CoreTerm -> CsrLeaves -> Option CsrLeaves
+  csr-term-leaves fuel scoped self-name term leaves = case term of
+    CIf sp ty test yes no -> case csr-term-leaves fuel scoped self-name yes leaves of
+      None -> None
+      Some next -> csr-term-leaves fuel scoped self-name no next
+    CCase sp ty value alts -> csr-alts-leaves fuel scoped self-name alts leaves
+    CGuard sp ty cond body -> csr-term-leaves fuel scoped self-name body leaves
     CLet sp ty id name sc rhs body -> case scheme-params sc of
-      [] -> if scheme-supported (scoped.context) sc && word-type (scoped.context) (scheme-body sc) then csr-term-leaves fuel scoped self-name body else None
+      [] -> if scheme-supported (scoped.context) sc && word-type (scoped.context) (scheme-body sc) then csr-term-leaves fuel scoped self-name body leaves else None
       other -> None
-    CRequire sp ty body -> csr-term-leaves fuel scoped self-name body
-    CProved sp ty ev body -> csr-term-leaves fuel scoped self-name body
-    CRefine sp ty ev body -> csr-term-leaves fuel scoped self-name body
-    CRefineProof sp ty witness body -> csr-term-leaves fuel scoped self-name body
-    CDischarge sp ty ev _ body -> csr-term-leaves fuel scoped self-name body
-    CForget sp ty body -> csr-term-leaves fuel scoped self-name body
-    CCast sp ty body -> csr-term-leaves fuel scoped self-name body
+    CRequire sp ty body -> csr-term-leaves fuel scoped self-name body leaves
+    CProved sp ty ev body -> csr-term-leaves fuel scoped self-name body leaves
+    CRefine sp ty ev body -> csr-term-leaves fuel scoped self-name body leaves
+    CRefineProof sp ty witness body -> csr-term-leaves fuel scoped self-name body leaves
+    CDischarge sp ty ev _ body -> csr-term-leaves fuel scoped self-name body leaves
+    CForget sp ty body -> csr-term-leaves fuel scoped self-name body leaves
+    CCast sp ty body -> csr-term-leaves fuel scoped self-name body leaves
     other -> case erased-constructor-call term [] of
-      Some (name, actuals, args) -> Some ([(name, args)], [])
+      Some (name, actuals, args) -> csr-add-ctor name args leaves
       None -> case term of
-        CUse sp ty name role actuals | role == "constructor" -> Some ([(name, [])], [])
+        CUse sp ty name role actuals | role == "constructor" -> csr-add-ctor name [] leaves
         other2 -> if fuel == 0 then None else (case call-spine term [] of
           Some (g, actuals, args) | g /= self-name -> (case worker-definition g scoped of
             Some gd | list-length args == list-length (definition-parameters gd) ->
               (case source-scheme-classes (scoped.context) (scheme-params (gd.scheme)) actuals of
-                Some gclasses -> (case csr-plan-depth (fuel - 1) scoped gd gclasses of
-                  Some gplan -> Some ([], [gplan])
-                  None -> None)
+                Some gclasses -> csr-follow (fuel - 1) scoped gd gclasses leaves
                 None -> None)
             other3 -> None)
           other3 -> None)
 
-  csr-alts-leaves :: Nat -> Writer -> String -> CoreTerm -> Option (List (String, List CoreTerm), List CsrPlan)
-  csr-alts-leaves fuel scoped self-name alts = case alts of
-    CAlternative sp pat body (CAlternativesEnd end) -> csr-term-leaves fuel scoped self-name body
-    CAlternative sp pat body rest -> csr-merge-leaves (csr-term-leaves fuel scoped self-name body) (csr-alts-leaves fuel scoped self-name rest)
+  csr-alts-leaves :: Nat -> Writer -> String -> CoreTerm -> CsrLeaves -> Option CsrLeaves
+  csr-alts-leaves fuel scoped self-name alts leaves = case alts of
+    CAlternative sp pat body (CAlternativesEnd end) -> csr-term-leaves fuel scoped self-name body leaves
+    CAlternative sp pat body rest -> case csr-term-leaves fuel scoped self-name body leaves of
+      None -> None
+      Some next -> csr-alts-leaves fuel scoped self-name rest next
     other -> None
 
-  csr-clauses-leaves :: Nat -> Writer -> String -> List CoreClause -> Option (List (String, List CoreTerm), List CsrPlan)
-  csr-clauses-leaves fuel scoped self-name clauses = case clauses of
-    [CoreClause sp pats body] -> csr-term-leaves fuel scoped self-name body
-    (CoreClause sp pats body) : rest -> csr-merge-leaves (csr-term-leaves fuel scoped self-name body) (csr-clauses-leaves fuel scoped self-name rest)
+  csr-clauses-leaves :: Nat -> Writer -> String -> List CoreClause -> CsrLeaves -> Option CsrLeaves
+  csr-clauses-leaves fuel scoped self-name clauses leaves = case clauses of
+    [CoreClause sp pats body] -> csr-term-leaves fuel scoped self-name body leaves
+    (CoreClause sp pats body) : rest -> case csr-term-leaves fuel scoped self-name body leaves of
+      None -> None
+      Some next -> csr-clauses-leaves fuel scoped self-name rest next
     [] -> None
-
-  csr-all-plans-eq :: CsrPlan -> List CsrPlan -> Bool
-  csr-all-plans-eq wanted plans = case plans of
-    [] -> True
-    p : rest -> csr-plan-eq wanted p && csr-all-plans-eq wanted rest
 
   csr-ctors-match-plan :: Writer -> CsrPlan -> List (String, List CoreTerm) -> Bool
   csr-ctors-match-plan scoped plan ctors = case ctors of
@@ -11228,34 +11256,45 @@ module Cinch.RuntimeIr where
     other -> None
 
   csr-plan :: Writer -> CoreDefinition -> List Nat -> Option CsrPlan
-  csr-plan w d classes = csr-plan-depth 4 w d classes
+  csr-plan w d classes = case csr-plan-depth 4 w d classes hash-map-empty of
+    Some (plan, _) -> Some plan
+    None -> None
 
-  csr-plan-depth :: Nat -> Writer -> CoreDefinition -> List Nat -> Option CsrPlan
-  csr-plan-depth fuel w d classes = case definition-context d classes w of
+  csr-plan-depth :: Nat -> Writer -> CoreDefinition -> List Nat -> HashMap String (List CsrEntry) -> Option (CsrPlan, HashMap String (List CsrEntry))
+  csr-plan-depth fuel w d classes checked = case definition-context d classes w of
     None -> None
     Some ctx ->
       let scoped = (case ctx of RuntimeContext datas bounds rigids queue inlining -> with-representations bounds rigids w) in
-      if not (scheme-supported (scoped.context) (d.scheme)) || definition-uses-ev d then None
-      else if list-non-empty (runtime-givens scoped d) || list-non-empty (definition-value-dependencies scoped d) || list-non-empty (d.openings) then None
+      if list-non-empty (d.openings) || not (scheme-supported (scoped.context) (d.scheme)) then None
       else case d.clauses of
         (CoreClause at patterns body) : rest ->
           if list-length (proof-stage-arities patterns 0) /= 1 || list-null (runtime-parameters patterns) then None
-          else (case csr-clauses-leaves fuel scoped (d.name) (d.clauses) of
-            Some (ctors, p0 : more-plans) ->
-              if csr-all-plans-eq p0 more-plans && csr-ctors-match-plan scoped p0 ctors then Some p0 else None
-            Some ([(c0, a0), (c1, a1)], []) ->
-              (case (csr-check-arm scoped c0 a0, csr-check-arm scoped c1 a1) of
-                (Some (o0, arm0), Some (o1, arm1)) | o0 == o1 && arm0.csr-tag /= arm1.csr-tag ->
-                  let n0 = list-length (arm0.csr-classes) in
-                  let n1 = list-length (arm1.csr-classes) in
-                  let maxw = if n0 > n1 then n0 else n1 in
-                  if maxw >= 1 && maxw <= 2 then
-                    if arm0.csr-tag < arm1.csr-tag then Some (CsrPlan arm0 arm1 maxw)
-                    else Some (CsrPlan arm1 arm0 maxw)
-                  else None
-                other -> None)
-            other -> None)
+          else (case csr-clauses-leaves fuel scoped (d.name) (d.clauses) (CsrLeaves [] None checked) of
+            None -> None
+            Some leaves -> case csr-finish scoped (leaves.ctors) (leaves.forwarded) of
+              None -> None
+              -- Defer whole-body evidence and dictionary scans until the
+              -- return paths actually admit a register result.
+              Some plan -> if definition-uses-ev d || list-non-empty (runtime-givens scoped d) || list-non-empty (definition-value-dependencies scoped d) then None
+                else Some (plan, leaves.checked))
         [] -> None
+
+  csr-finish :: Writer -> List (String, List CoreTerm) -> Option CsrPlan -> Option CsrPlan
+  csr-finish scoped ctors forwarded = case forwarded of
+    Some plan -> if csr-ctors-match-plan scoped plan ctors then Some plan else None
+    None -> case ctors of
+      [(c0, a0), (c1, a1)] ->
+        (case (csr-check-arm scoped c0 a0, csr-check-arm scoped c1 a1) of
+          (Some (o0, arm0), Some (o1, arm1)) | o0 == o1 && arm0.csr-tag /= arm1.csr-tag ->
+            let n0 = list-length (arm0.csr-classes) in
+            let n1 = list-length (arm1.csr-classes) in
+            let maxw = if n0 > n1 then n0 else n1 in
+            if maxw >= 1 && maxw <= 2 then
+              if arm0.csr-tag < arm1.csr-tag then Some (CsrPlan arm0 arm1 maxw)
+              else Some (CsrPlan arm1 arm0 maxw)
+            else None
+          other -> None)
+      other -> None
 
   csr-emit-extract-words :: Writer -> String -> String -> Nat -> Nat -> (Writer, List String)
   csr-emit-extract-words w agg-ty agg count index =

@@ -58,6 +58,24 @@ def backend_module(count):
     return "\n".join(lines) + "\n"
 
 
+def forwarding_module(branches, eligible):
+    # Four calls exhaust the backend's forwarding budget. Vary the arguments
+    # to keep the branches distinct without specializing away the workers.
+    lines = ["module Main where", "  data Choice where",
+             "    Yes :: Int -> Choice", "    No :: Int -> Choice"]
+    for i in range(5):
+        if i == 0:
+            body = "if x < 0 then Yes x else " + ("No x" if eligible else "Yes (x + 1)")
+        else:
+            body = "".join(f"if x < {j} then f{i-1} (x + {j+1}) else "
+                           for j in range(branches - 1)) + f"f{i-1} (x - 1)"
+        lines.extend(["  #[inline(never)]", f"  f{i} :: Int -> Choice", f"  f{i} x = {body}"])
+    lines.extend(["  #[inline(never)]", "  input :: Int -> Int", "  input x = x + 1",
+                  "  main :: Int", "  main = case f4 (input 14) of",
+                  "    Yes x -> x", "    No y -> y"])
+    return "\n".join(lines) + "\n"
+
+
 def seed_inputs(root):
     """Write standalone seed workloads for phase tracing or allocator profiling."""
     workers, folds = root / "workers", root / "folds"
@@ -151,6 +169,7 @@ def main():
     parser.add_argument("--widths", nargs="+", type=positive, default=[256, 512, 1024])
     parser.add_argument("--array-size", type=positive, default=67108865)
     parser.add_argument("--types", type=positive, default=256)
+    parser.add_argument("--branches", type=positive, default=8)
     args = parser.parse_args()
     if args.write_seed_inputs:
         seed_inputs(args.write_seed_inputs)
@@ -170,6 +189,12 @@ def main():
         source.write_text(backend_module(args.types))
         print(f"{args.types} data types --emit-ir-only", flush=True)
         compare(compilers, directory, "--emit-ir-only", args.samples)
+        for eligible in (True, False):
+            source.write_text(forwarding_module(args.branches, eligible))
+            print(f"{args.branches} branches, CSR eligible={eligible} --emit-ir-only", flush=True)
+            compare(compilers, directory, "--emit-ir-only", args.samples)
+            if (b"Main.f4#csr" in (directory / "out").read_bytes()) != eligible:
+                raise RuntimeError("unexpected register return for forwarding workload")
         source.write_text(array_module(args.array_size))
         print(f"{args.array_size} array elements --emit-interfaces", flush=True)
         compare(compilers, directory, "--emit-interfaces", args.samples)
