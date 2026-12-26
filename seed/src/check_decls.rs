@@ -25028,7 +25028,7 @@ fn check_program_multi_full_prepared_impl(
         c.install_wit_api(wit, &prelude_name)?;
         c.stage_mode = scx.mode;
         c.module_files = scx.files.clone();
-        c.fold_scx = Some(scx.clone());
+        c.fold_scx = Some(Arc::new(scx.clone()));
         c.prelude_default = prelude_name.clone();
         c.prelude_module = prelude_name.clone();
         c.module_preludes = module_preludes.clone();
@@ -25515,7 +25515,10 @@ pub struct StageReport {
 
 /// The compile-time evaluation context: everything the interpreter needs
 /// beyond the checker itself.
-struct StageCx {
+struct StageCx<'a> {
+    /// Share the immutable build inputs across folds. Only interpreter state
+    /// (captured inputs, budgets, children, etc.) is local to an evaluation.
+    settings: &'a StagingCx,
     code_types: StageTypeBindings,
     invocations: HashMap<String, (GlobalId, StageTypeBindings)>,
     /// Function definitions available to interpretation (compiled units).
@@ -25540,27 +25543,20 @@ struct StageCx {
     snapshot: Vec<String>,
     /// Inputs captured so far.
     inputs: Vec<StageInput>,
-    /// Captured inputs of the previous build (replay mode).
-    prior: Vec<StageInput>,
     /// Call and expansion depth guard.
     depth: usize,
     /// Maximum nested call depth permitted in this evaluation context.
     max_depth: usize,
     /// Evaluation step budget (the staging termination policy).
     steps: u64,
-    /// The entry directory: file capabilities resolve against it.
-    workdir: std::path::PathBuf,
-    /// Per-module fixity tables, for parsing spliced `Syntax`.
-    fixities: HashMap<String, crate::parser::FixityTable>,
     /// Spawned subprocesses, killed if the stage fails (resource release).
     children: Vec<std::process::Child>,
-    /// The database schema introspection tool (decision D65).
-    schema_tool: Option<String>,
 }
 
-impl StageCx {
-    fn new(scx: &StagingCx) -> StageCx {
+impl<'a> StageCx<'a> {
+    fn new(settings: &'a StagingCx) -> Self {
         StageCx {
+            settings,
             code_types: StageTypeBindings::default(),
             invocations: HashMap::new(),
             fns: HashMap::new(),
@@ -25573,14 +25569,10 @@ impl StageCx {
             emitted: Vec::new(),
             snapshot: Vec::new(),
             inputs: Vec::new(),
-            prior: scx.prior_inputs.clone(),
             depth: 0,
             max_depth: 2048,
             steps: 8_000_000,
-            workdir: scx.workdir.clone(),
-            fixities: scx.fixities.clone(),
             children: Vec::new(),
-            schema_tool: scx.schema_tool.clone(),
         }
     }
 }
@@ -25588,7 +25580,7 @@ impl StageCx {
 /// Kill any subprocess still running when the stage ends (modules
 /// specification section 10: cancellation and stage failure release
 /// resources).
-impl Drop for StageCx {
+impl Drop for StageCx<'_> {
     fn drop(&mut self) {
         for c in &mut self.children {
             let _ = c.kill();
@@ -29555,7 +29547,7 @@ impl Checker {
                 require_file_write(&args[0])?;
                 let path = str_of(&args[1], "a file path")?;
                 let contents = str_of(&args[2], "file contents")?;
-                let full = cx.workdir.join(&path);
+                let full = cx.settings.workdir.join(&path);
                 if let Some(parent) = full.parent() {
                     std::fs::create_dir_all(parent).map_err(|e| {
                         Error::plain(format!("cannot create {}: {e}", parent.display()))
@@ -29626,7 +29618,7 @@ impl Checker {
                 // running a tool, not from a new network stack (decision
                 // D65). The credential travels in the tool's environment
                 // and never enters the captured input.
-                let tool = cx.schema_tool.clone().ok_or_else(|| {
+                let tool = cx.settings.schema_tool.clone().ok_or_else(|| {
                     Error::plain(
                         "no schema introspection tool is configured for `Stage.withDatabase` (modules specification section 11 delegates introspection to a tool run over the subprocess capability; decision D65)",
                     )
@@ -29732,7 +29724,7 @@ impl Checker {
                 let scope = binding
                     .map(|binding| scope.under_binding(binding))
                     .unwrap_or_else(|| scope.clone());
-                let fixities = cx.fixities.get(origin).cloned().unwrap_or_default();
+                let fixities = cx.settings.fixities.get(origin).cloned().unwrap_or_default();
                 let captured = crate::syntax::CapturedTerm::parse(tokens, scope, &fixities)?;
                 let mut tree = captured.into_datum();
                 self.expand_macros_in_term(cx, origin, &mut tree)?;
@@ -29829,7 +29821,7 @@ impl Checker {
                 else {
                     unreachable!()
                 };
-                let fixities = cx.fixities.get(origin).cloned().unwrap_or_default();
+                let fixities = cx.settings.fixities.get(origin).cloned().unwrap_or_default();
                 let mut fields = crate::parser::parse_record_fields_tokens(tokens, &fixities)?;
                 for (_, value) in &mut fields {
                     *value =
@@ -29842,7 +29834,7 @@ impl Checker {
                 let Value::Syntax { tokens, origin, scope } = &args[0] else {
                     return Err(Error::plain("Syntax.captureType takes captured Syntax"));
                 };
-                let fixities = cx.fixities.get(origin).cloned().unwrap_or_default();
+                let fixities = cx.settings.fixities.get(origin).cloned().unwrap_or_default();
                 let ty = crate::parser::parse_type_tokens(tokens, &fixities)?;
                 Ok(Value::TypeSyntax(crate::syntax::CapturedType::capture(&ty, scope.clone())?.into_datum()))
             }
@@ -29974,7 +29966,7 @@ impl Checker {
                 let (Value::Name(source), Value::Syntax { tokens, origin, scope }, Value::Decls(template)) = (&args[0], &args[1], &args[2]) else {
                     return Err(Error::plain("Syntax.specializeDeclarationType takes an owned slot Name, captured type Syntax and a declaration group"));
                 };
-                let fixities = cx.fixities.get(origin).cloned().unwrap_or_default();
+                let fixities = cx.settings.fixities.get(origin).cloned().unwrap_or_default();
                 let ty = crate::parser::parse_type_tokens(tokens, &fixities)?;
                 let captured = crate::syntax::CapturedType::capture(&ty, scope.clone())?;
                 Ok(Value::Decls(crate::syntax::declarations::specialize_type(source, captured.datum(), template)?))
@@ -30022,7 +30014,7 @@ impl Checker {
                 if !name.text.starts_with(|c: char| c.is_ascii_uppercase()) {
                     return Err(Error::at(span, "a generated record's name must be a constructor identifier"));
                 }
-                let fixities = cx.fixities.get(origin).cloned().unwrap_or_default();
+                let fixities = cx.settings.fixities.get(origin).cloned().unwrap_or_default();
                 let mut fields = crate::parser::parse_record_declaration_fields_tokens(tokens, &fixities)?;
                 let own_types = vec![name.text.clone()];
                 let mut preceding_fields = Vec::new();
@@ -30133,9 +30125,10 @@ impl Checker {
     /// A file read under the build mode (modules specification section 10).
     fn stage_read(&mut self, cx: &mut StageCx, path: &str) -> Result<String> {
         let snapshot = cx.snapshot.last().cloned().unwrap_or_default();
-        let full = cx.workdir.join(path);
+        let full = cx.settings.workdir.join(path);
         let prior = cx
-            .prior
+            .settings
+            .prior_inputs
             .iter()
             .find(|i| i.kind == "file" && i.name == path && i.snapshot == snapshot)
             .cloned();
@@ -30205,7 +30198,8 @@ impl Checker {
             format!("{tool} {} env:{env_name}", argv.join(" "))
         };
         let prior = cx
-            .prior
+            .settings
+            .prior_inputs
             .iter()
             .find(|i| i.kind == "subprocess" && i.name == key && i.snapshot == snapshot)
             .cloned();
@@ -30220,8 +30214,8 @@ impl Checker {
         }
         let mut cmd = std::process::Command::new(tool);
         cmd.args(argv);
-        if !cx.workdir.as_os_str().is_empty() {
-            cmd.current_dir(&cx.workdir);
+        if !cx.settings.workdir.as_os_str().is_empty() {
+            cmd.current_dir(&cx.settings.workdir);
         }
         if !env_name.is_empty() {
             cmd.env(env_name, env_value);
@@ -30721,6 +30715,7 @@ impl Checker {
                 Value::Code(t) => terms.push(CapturedTerm::new(t.clone(), SyntaxScope::new(cx.origin.clone()))),
                 Value::Syntax { tokens, origin, scope } => {
                     let fix = cx
+                        .settings
                         .fixities
                         .get(origin)
                         .cloned()
@@ -32289,7 +32284,8 @@ mod staged_word_boundary_tests {
     fn evaluate(bits: u32, op: PrimOp, args: &[i64]) -> Value {
         let mut checker = Checker::new();
         checker.usize_bits = bits;
-        let mut cx = StageCx::new(&StagingCx::default());
+        let settings = StagingCx::default();
+        let mut cx = StageCx::new(&settings);
         let values = args.iter().copied().map(Value::Word).collect::<Vec<_>>();
         checker.eval_prim(&mut cx, op, &values).unwrap()
     }

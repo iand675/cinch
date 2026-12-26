@@ -7598,7 +7598,7 @@ struct Driver<'a> {
     /// unfolding decision does not walk the callee's whole body per call.
     def_sizes: &'a HashMap<String, usize>,
     instances: &'a [InstanceDef],
-    rules: &'a [RewriteRule],
+    rules: &'a [(&'a RewriteRule, HashSet<LocalId>)],
     caller: &'a FnDef,
     stack: Vec<String>,
     sites: Vec<OptSite>,
@@ -7939,16 +7939,10 @@ impl<'a> Driver<'a> {
     /// and its barriers hold; the template's weights replace the target's
     /// entirely (attribute annotations specification section 2.4).
     fn try_rules(&mut self, e: &mut Core) -> bool {
-        // The rule table is shared with the caller and never mutated here, so
-        // the reference is copied out instead of the rules (whose patterns
-        // and templates are whole Core trees) being cloned per node.
-        let rules: &'a [RewriteRule] = self.rules;
-        for rule in rules {
-            let holes: std::collections::HashSet<LocalId> =
-                rule.holes.iter().copied().collect();
+        for &(rule, ref holes) in self.rules {
             let mut binds: HashMap<LocalId, Core> = HashMap::new();
             let mut cb: Vec<Option<Class>> = Vec::new();
-            if !match_pat(&rule.pattern, &holes, e, &mut binds, &mut cb) {
+            if !match_pat(&rule.pattern, holes, e, &mut binds, &mut cb) {
                 continue;
             }
             if self.fuel_left == 0 {
@@ -7987,7 +7981,7 @@ impl<'a> Driver<'a> {
             // pattern met; a parameter the pattern does not mention has no
             // word in the residual's space and stays uncounted.
             let cv: Vec<Class> = cb.iter().map(|c| c.unwrap_or(Class::Raw)).collect();
-            let inst = instantiate(&rule.template, &holes, &binds, &mut next, &cv);
+            let inst = instantiate(&rule.template, holes, &binds, &mut next, &cv);
             self.fresh = next.max(self.fresh);
             *e = inst;
             self.changed = true;
@@ -8002,11 +7996,7 @@ impl<'a> Driver<'a> {
         // Constant folding of total primitives on known arguments.
         if let Core::App(h, args) = e {
             if let Core::Prim(op) = &**h {
-                let ctors = FoldCtors {
-                    none: self.cx.ctors.none.clone(),
-                    some: self.cx.ctors.some.clone(),
-                };
-                if let Some(v) = fold_prim(op.resolve_widths(self.cx.usize_bits), args, &ctors) {
+                if let Some(v) = fold_prim(op.resolve_widths(self.cx.usize_bits), args, &self.cx.ctors) {
                     if !self.spend_fuel() {
                         return;
                     }
@@ -8893,6 +8883,11 @@ pub fn optimize(program: &Program, profile: &TargetProfile) -> Result<(Program, 
         measure: profile.measure,
         fuel: profile.fuel,
     };
+    // Hole membership is invariant across all nodes and all driving rounds.
+    // Keep source order so the first applicable rewrite still wins.
+    let rules: Vec<_> = program.rewrites.iter()
+        .map(|rule| (rule, rule.holes.iter().copied().collect()))
+        .collect();
     let mut out = program.skeleton();
     out.checked_builtin_constructors = Some(checked_builtin_constructors);
     out.instances = program.instances.clone();
@@ -8911,7 +8906,7 @@ pub fn optimize(program: &Program, profile: &TargetProfile) -> Result<(Program, 
             defs: &defs,
             def_sizes: &def_sizes,
             instances: &program.instances,
-            rules: &program.rewrites,
+            rules: &rules,
             caller: orig,
             stack: Vec::new(),
             sites: Vec::new(),
@@ -9017,7 +9012,7 @@ pub(crate) fn child_slots_imm(e: &Core) -> Vec<&Core> {
 
 /// Visit a term's immediate children in `child_slots` order without
 /// collecting them.
-fn each_child<'a>(e: &'a Core, visit: &mut impl FnMut(&'a Core)) {
+pub(crate) fn each_child<'a>(e: &'a Core, visit: &mut impl FnMut(&'a Core)) {
     match e {
         Core::Int(_) | Core::Wide(_) | Core::ConstBig { .. } | Core::ConstBytes(_) | Core::ConstString { .. } | Core::ConstSym(_) | Core::Bool(_) | Core::Unit | Core::Global(..)
         | Core::Ctor(..) | Core::Prim(_) | Core::Foreign(_) | Core::SpliceVal(_) | Core::Fault | Core::EvAllocEntry | Core::Bubble | Core::Zero(_) | Core::LazyAlloc | Core::BoxAlloc | Core::SyntaxLit(..)

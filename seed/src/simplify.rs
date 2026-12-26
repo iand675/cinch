@@ -1163,11 +1163,7 @@ fn visit_children<'a>(e: &'a Core, f: &mut impl FnMut(&'a Core)) {
                 f(body);
             }
         }
-        _ => {
-            for child in child_slots_imm(e) {
-                f(child);
-            }
-        }
+        _ => crate::core::each_child(e, f),
     }
 }
 
@@ -6925,95 +6921,74 @@ fn unbox_product_params(program: &mut Program, tables: &mut Tables, fresh: &mut 
     struct Candidate {
         fn_idx: usize,
         name: String,
+        worker: String,
+        arity: usize,
         param_idx: usize,
         tag: usize,
         fields: Vec<LocalId>,
         classes: Vec<Class>,
     }
 
-    fn has_matching_ctor_call(
-        e: &Core,
-        target: &str,
-        arity: usize,
-        param_idx: usize,
-        tag: usize,
-        k: usize,
-        tables: &Tables,
-        plans: &std::collections::BTreeMap<String, crate::core::CtorLayout>,
-    ) -> bool {
-        if let Core::App(h, args) = e {
-            if matches!(&**h, Core::Global(g, _) if g.0 == target) && args.len() == arity {
-                if let Core::App(ch, cargs) = &args[param_idx] {
-                    if let Core::Ctor(cid, _) = &**ch {
-                        if tables.ctors.get(&cid.0) == Some(&(tag, k))
-                            && cargs.len() == k
-                            && !plans.contains_key(&cid.0)
-                        {
-                            return true;
-                        }
-                    }
-                }
-            }
-        }
-        let mut found = false;
-        visit_children(e, &mut |child| {
-            if !found && has_matching_ctor_call(child, target, arity, param_idx, tag, k, tables, plans) {
-                found = true;
-            }
-        });
-        found
+    // One entry per eligible callee, independent of the number of calls.
+    // Discovery and rewriting must accept exactly the same application.
+    struct Calls<'a> {
+        targets: HashMap<&'a str, &'a Candidate>,
+        ctors: &'a HashMap<String, (usize, usize)>,
+        plans: &'a std::collections::BTreeMap<String, crate::core::CtorLayout>,
     }
 
-    fn rewrite_direct_calls(
-        e: &mut Core,
-        target: &str,
-        ww: &str,
-        arity: usize,
-        param_idx: usize,
-        tag: usize,
-        k: usize,
-        tables: &Tables,
-        plans: &std::collections::BTreeMap<String, crate::core::CtorLayout>,
-    ) {
-        if let Core::App(h, args) = e {
-            for a in args.iter_mut() {
-                rewrite_direct_calls(a, target, ww, arity, param_idx, tag, k, tables, plans);
+    impl Calls<'_> {
+        fn matching(&self, head: &Core, args: &[Core]) -> Option<&Candidate> {
+            let Core::Global(g, _) = head else { return None };
+            let cand = *self.targets.get(g.0.as_str())?;
+            if args.len() != cand.arity {
+                return None;
             }
-            if matches!(&**h, Core::Global(g, _) if g.0 == target) && args.len() == arity {
-                let matches_ctor = match &args[param_idx] {
-                    Core::App(ch, cargs) => matches!(&**ch, Core::Ctor(cid, _)
-                        if tables.ctors.get(&cid.0) == Some(&(tag, k))
-                            && cargs.len() == k
-                            && !plans.contains_key(&cid.0)),
-                    _ => false,
-                };
-                if matches_ctor {
-                    let Core::App(_, cargs) = std::mem::replace(&mut args[param_idx], Core::Unit) else {
+            let Core::App(ch, fields) = &args[cand.param_idx] else { return None };
+            let Core::Ctor(cid, _) = &**ch else { return None };
+            let k = cand.fields.len();
+            (fields.len() == k
+                && self.ctors.get(&cid.0) == Some(&(cand.tag, k))
+                && !self.plans.contains_key(&cid.0))
+                .then_some(cand)
+        }
+
+        fn discover(&self, e: &Core, called: &mut [bool]) {
+            if let Core::App(head, args) = e {
+                if let Some(cand) = self.matching(head, args) {
+                    called[cand.fn_idx] = true;
+                }
+            }
+            visit_children(e, &mut |child| self.discover(child, called));
+        }
+
+        fn rewrite(&self, e: &mut Core) {
+            if let Core::App(head, args) = e {
+                self.rewrite(head);
+                for arg in args.iter_mut() {
+                    self.rewrite(arg);
+                }
+                if let Some(cand) = self.matching(head, args) {
+                    let i = cand.param_idx;
+                    let Core::App(_, fields) = std::mem::replace(&mut args[i], Core::Unit) else {
                         unreachable!()
                     };
-                    let mut new_args = Vec::with_capacity(args.len() - 1 + k);
-                    let old_args = std::mem::take(args);
-                    for (i, a) in old_args.into_iter().enumerate() {
-                        if i == param_idx {
-                            new_args.extend(cargs.clone());
-                        } else {
-                            new_args.push(a);
-                        }
-                    }
-                    *h = Box::new(Core::Global(GlobalId(ww.to_string()), vec![]));
-                    *args = new_args;
+                    // Move the existing field expressions, including any nested
+                    // calls just rewritten, without cloning their subtrees.
+                    args.splice(i..=i, fields);
+                    **head = Core::Global(GlobalId(cand.worker.clone()), vec![]);
                 }
             } else {
-                rewrite_direct_calls(h, target, ww, arity, param_idx, tag, k, tables, plans);
+                for child in child_slots(e) {
+                    self.rewrite(child);
+                }
             }
-            return;
-        }
-        for child in child_slots(e) {
-            rewrite_direct_calls(child, target, ww, arity, param_idx, tag, k, tables, plans);
         }
     }
 
-    let existing: HashSet<String> = program.fns.iter().map(|f| f.id.0.clone()).collect();
+    // Generated workers have a word ABI and no value-layout metadata.
+    let non_word = |class: &Class| matches!(class, Class::Wide | Class::Val { .. });
+    let existing: HashSet<&str> = program.fns.iter().map(|f| f.id.0.as_str()).collect();
     let mut candidates: Vec<Candidate> = Vec::new();
     for (idx, f) in program.fns.iter().enumerate() {
         if f.prim.is_some()
@@ -7022,14 +6997,14 @@ fn unbox_product_params(program: &mut Program, tables: &mut Tables, fresh: &mut 
             || program.main.as_ref() == Some(&f.id)
             || f.id.0.matches("#ww").count() >= 2
             || f.repr.params.len() != f.arity()
-            || f.repr.params.contains(&Class::Wide)
-            || f.repr.result == Some(Class::Wide)
+            || f.repr.params.iter().any(non_word)
+            || f.repr.result.as_ref().is_some_and(non_word)
             || carries_quote(&f.body)
         {
             continue;
         }
         let ww_name = format!("{}#ww", f.id.0);
-        if existing.contains(&ww_name) {
+        if existing.contains(ww_name.as_str()) {
             continue;
         }
         let Core::Case { scrut, alts } = &f.body else { continue };
@@ -7046,7 +7021,7 @@ fn unbox_product_params(program: &mut Program, tables: &mut Tables, fresh: &mut 
         }
         let CPat::Con { tag, fields, classes } = &alts[0].pat else { continue };
         let k = fields.len();
-        if k == 0 || k > 3 || classes.len() != k || classes.contains(&Class::Wide) {
+        if k == 0 || k > 3 || classes.len() != k || classes.iter().any(non_word) {
             continue;
         }
         if f.arity() - 1 + k > 8 {
@@ -7055,20 +7030,11 @@ fn unbox_product_params(program: &mut Program, tables: &mut Tables, fresh: &mut 
         if mentions(&alts[0].body, LocalId(pi)) {
             continue;
         }
-        // Only unbox when there is an actual direct constructor-argument call site
-        // (self-recursive accumulator loop or direct caller).
-        let called_with_ctor = program.fns.iter().any(|caller| {
-            caller.prim.is_none()
-                && caller.ctor.is_none()
-                && !caller.meta.prim_body
-                && has_matching_ctor_call(&caller.body, &f.id.0, f.arity(), pi, *tag, k, tables, &program.plans)
-        });
-        if !called_with_ctor {
-            continue;
-        }
         candidates.push(Candidate {
             fn_idx: idx,
             name: f.id.0.clone(),
+            worker: ww_name,
+            arity: f.arity(),
             param_idx: pi,
             tag: *tag,
             fields: fields.clone(),
@@ -7079,14 +7045,32 @@ fn unbox_product_params(program: &mut Program, tables: &mut Tables, fresh: &mut 
         return false;
     }
 
-    let mut new_workers: Vec<FnDef> = Vec::new();
-    let mut rewrites: Vec<(String, String, usize, usize, usize, usize)> = Vec::new();
-    for cand in candidates {
+    // Two whole-program walks per round, not two per candidate. Generate
+    // workers in definition order so fresh binders and output stay stable.
+    let mut calls = Calls {
+        targets: candidates.iter().map(|c| (c.name.as_str(), c)).collect(),
+        ctors: &tables.ctors,
+        plans: &program.plans,
+    };
+    let mut called = vec![false; program.fns.len()];
+    let ordinary = |f: &FnDef| f.prim.is_none() && f.ctor.is_none() && !f.meta.prim_body;
+    for f in &program.fns {
+        if ordinary(f) {
+            calls.discover(&f.body, &mut called);
+        }
+    }
+    calls.targets.retain(|_, c| called[c.fn_idx]);
+    if calls.targets.is_empty() {
+        return false;
+    }
+
+    let mut new_workers = Vec::with_capacity(calls.targets.len());
+    for cand in candidates.iter().filter(|c| called[c.fn_idx]) {
         let f = &mut program.fns[cand.fn_idx];
         let arity = f.arity();
         let k = cand.fields.len();
         let pi = cand.param_idx;
-        let ww_name = format!("{}#ww", cand.name);
+        let ww_name = &cand.worker;
 
         let Core::Case { mut alts, .. } = std::mem::replace(&mut f.body, Core::Unit) else {
             unreachable!()
@@ -7202,7 +7186,7 @@ fn unbox_product_params(program: &mut Program, tables: &mut Tables, fresh: &mut 
                 pat: CPat::Con {
                     tag: cand.tag,
                     fields: wrapper_fields,
-                    classes: cand.classes,
+                    classes: cand.classes.clone(),
                 },
                 body: Box::new(Core::App(Box::new(Core::Global(GlobalId(ww_name.clone()), vec![])), call_args)),
                 weight: None,
@@ -7212,17 +7196,15 @@ fn unbox_product_params(program: &mut Program, tables: &mut Tables, fresh: &mut 
 
         tables.arity.insert(ww_name.clone(), arity - 1 + k);
         tables.params.insert(ww_name.clone(), ww_param_classes);
-        rewrites.push((cand.name, ww_name, arity, pi, cand.tag, k));
         new_workers.push(ww_def);
     }
 
+    // The wrappers only call their fresh worker, which is never a target
+    // this round. The moved bodies can contain recursive and mutual calls.
     program.fns.extend(new_workers);
-    for (target, ww, arity, pi, tag, k) in &rewrites {
-        for f in program.fns.iter_mut() {
-            if f.prim.is_some() || f.ctor.is_some() || f.meta.prim_body || f.id.0 == *target {
-                continue;
-            }
-            rewrite_direct_calls(&mut f.body, target, ww, *arity, *pi, *tag, *k, tables, &program.plans);
+    for f in &mut program.fns {
+        if ordinary(f) {
+            calls.rewrite(&mut f.body);
         }
     }
     true
@@ -7523,6 +7505,60 @@ mod prim_fold_tests {
             prim_bodies: HashSet::new(),
             prims: HashMap::new(),
         }
+    }
+
+    #[test]
+    fn product_workers_rewrite_nested_calls_in_definition_order() {
+        let call = |name: &str, arg| {
+            let pair = Core::App(
+                Box::new(Core::Ctor(GlobalId("Pair".into()), vec![])),
+                vec![arg, Core::Int(7)],
+            );
+            Core::App(Box::new(Core::Global(GlobalId(name.into()), vec![])), vec![pair])
+        };
+        let project = |name: &str| FnDef {
+            id: GlobalId(name.into()),
+            params: vec!["p".into()],
+            body: Core::Case {
+                scrut: Box::new(Core::Var(LocalId(0))),
+                alts: vec![CAlt {
+                    pat: CPat::Con {
+                        tag: 0,
+                        fields: vec![LocalId(1), LocalId(2)],
+                        classes: vec![Class::Raw, Class::Raw],
+                    },
+                    body: Box::new(Core::Var(LocalId(1))),
+                    weight: None,
+                }],
+            },
+            prim: None,
+            ctor: None,
+            hints: Default::default(),
+            meta: Default::default(),
+            repr: crate::core::UnitRepr {
+                params: vec![Class::Obj],
+                result: Some(Class::Raw),
+                ..Default::default()
+            },
+        };
+        let mut caller = project("caller");
+        caller.body = call("outer", call("inner", Core::Int(3)));
+        let mut program = Program::from_functions(vec![
+            project("inner"), project("unused"), project("outer"), caller,
+        ]);
+        let mut tables = Tables::new(&program);
+        tables.ctors.insert("Pair".into(), (0, 2));
+        let mut fresh = Fresh { local: 3, join: 0 };
+        assert!(unbox_product_params(&mut program, &mut tables, &mut fresh));
+        let workers: Vec<_> = program.fns[4..].iter().map(|f| f.id.0.as_str()).collect();
+        assert_eq!(workers, ["inner#ww", "outer#ww"]);
+        let Core::App(head, args) = &program.fns[3].body else { panic!() };
+        assert!(matches!(&**head, Core::Global(g, _) if g.0 == "outer#ww"));
+        assert!(matches!(args.as_slice(), [Core::App(_, _), Core::Int(7)]));
+        let Core::App(head, args) = &args[0] else { panic!() };
+        assert!(matches!(&**head, Core::Global(g, _) if g.0 == "inner#ww"));
+        assert!(matches!(args.as_slice(), [Core::Int(3), Core::Int(7)]));
+        assert!(!unbox_product_params(&mut program, &mut tables, &mut fresh));
     }
 
     fn run_pass(mut e: Core) -> Core {

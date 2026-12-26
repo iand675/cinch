@@ -4639,7 +4639,7 @@ struct Checker {
     literal_folds: Vec<LitFold>,
     /// The staging context the literal fold evaluates in (the D92
     /// evaluator's file and replay inputs).
-    fold_scx: Option<StagingCx>,
+    fold_scx: Option<Arc<StagingCx>>,
     /// Implicit index arguments awaiting their solved values, in creation
     /// order (insert-and-solve, dependent core kernel design, section 2).
     idx_pends: Vec<IdxPend>,

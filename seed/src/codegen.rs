@@ -4395,19 +4395,28 @@ fn tail_units(p: &Program, reg: &Registry, arch: &str) -> HashSet<String> {
     let blocked: HashSet<&str> = p
         .fns
         .iter()
-        .filter(|f| has_stack_wide_param(f, reg, arch))
+        // The tail entry forwards scalar arguments. Aggregate signatures
+        // already have their own entry with value parameters or sret.
+        .filter(|f| reg.val_sigs.contains_key(&f.id.0) || has_stack_wide_param(f, reg, arch))
         .map(|f| f.id.0.as_str())
         .collect();
-    fn result(reg: &Registry, unit: &str) -> (Option<String>, Option<(String, String)>, &'static str) {
+    fn result<'a>(reg: &'a Registry, unit: &str) -> (Option<&'a str>, Option<(&'a str, &'a str)>, &'static str) {
         (
-            reg.cpr.get(unit).map(|c| c.ctor.clone()),
-            reg.csr.get(unit).map(|s| (s.arms[0].ctor.clone(), s.arms[1].ctor.clone())),
+            reg.cpr.get(unit).map(|c| c.ctor.as_str()),
+            reg.csr.get(unit).map(|s| (s.arms[0].ctor.as_str(), s.arms[1].ctor.as_str())),
             reg.narrow_sigs.get(unit).map_or(Cross::WORD, |s| s.ret).ty(),
         )
     }
     /// The unit's known tail callees that could be guaranteed, and whether
     /// it makes an unknown tail call.
-    fn walk(e: &Core, unit: &str, reg: &Registry, blocked: &HashSet<&str>, known: &mut Vec<String>, unknown: &mut bool) {
+    fn walk<'a>(
+        e: &'a Core,
+        unit: &str,
+        reg: &Registry,
+        blocked: &HashSet<&str>,
+        known: &mut Vec<&'a str>,
+        unknown: &mut bool,
+    ) {
         match e {
             Core::App(head, args) => match &**head {
                 Core::Global(g, _) => {
@@ -4417,7 +4426,7 @@ fn tail_units(p: &Program, reg: &Registry, arch: &str) -> HashSet<String> {
                         && reg.fn_units.contains(&g.0)
                         && result(reg, &g.0) == result(reg, unit)
                     {
-                        known.push(g.0.clone());
+                        known.push(&g.0);
                     }
                 }
                 Core::Ctor(..) | Core::Prim(_) | Core::Foreign(_) => {}
@@ -4448,32 +4457,44 @@ fn tail_units(p: &Program, reg: &Registry, arch: &str) -> HashSet<String> {
             _ => {}
         }
     }
-    let mut edges: HashMap<&str, (Vec<String>, bool)> = HashMap::new();
-    for f in &p.fns {
+    // Number functions once. A long acyclic chain used to remove one
+    // vertex per full scan. With reverse edges each call is retired once.
+    let indices: HashMap<&str, usize> = p.fns.iter().enumerate()
+        .map(|(i, f)| (f.id.0.as_str(), i))
+        .collect();
+    let mut callers = vec![Vec::new(); p.fns.len()];
+    let mut live = vec![0usize; p.fns.len()];
+    let mut known = Vec::new();
+    for (i, f) in p.fns.iter().enumerate() {
         if !reg.fn_units.contains(&f.id.0) || blocked.contains(f.id.0.as_str()) {
             continue;
         }
-        let (mut known, mut unknown) = (Vec::new(), false);
+        let mut unknown = false;
         walk(&f.body, &f.id.0, reg, &blocked, &mut known, &mut unknown);
-        if unknown || !known.is_empty() {
-            edges.insert(f.id.0.as_str(), (known, unknown));
+        // An unknown tail call is a permanent edge. Cycles survive as well.
+        live[i] = usize::from(unknown);
+        for callee in known.drain(..) {
+            if let Some(&j) = indices.get(callee) {
+                callers[j].push(i);
+                live[i] += 1;
+            }
         }
     }
-    let mut out: HashSet<String> = edges.keys().map(|u| u.to_string()).collect();
-    loop {
-        let gone: Vec<String> = out
-            .iter()
-            .filter(|u| {
-                let (known, unknown) = &edges[u.as_str()];
-                !unknown && !known.iter().any(|g| out.contains(g))
-            })
-            .cloned()
-            .collect();
-        if gone.is_empty() {
-            return out;
-        }
-        for u in gone {
-            out.remove(&u);
+    retire_terminal_calls(&callers, &mut live);
+    p.fns.iter().zip(live)
+        .filter(|(_, n)| *n != 0)
+        .map(|(f, _)| f.id.0.clone())
+        .collect()
+}
+
+fn retire_terminal_calls(callers: &[Vec<usize>], live: &mut [usize]) {
+    let mut pending: Vec<_> = (0..live.len()).filter(|&i| live[i] == 0).collect();
+    while let Some(callee) = pending.pop() {
+        for &caller in &callers[callee] {
+            live[caller] -= 1;
+            if live[caller] == 0 {
+                pending.push(caller);
+            }
         }
     }
 }
@@ -6413,46 +6434,8 @@ fn stub_saturate(
     tail: bool,
 ) {
     stub_take_saved(b, reg, name, arity, frame, nf);
-    // The twin's exactly saturated call of a `tailcc` unit replaces its own
-    // frame; the over-applied path keeps the ordinary call. `musttail`
-    // under `tailcc` lets the parameters differ from the twin's, but the
-    // value is what the twin returns, so a narrowed result keeps the
-    // ordinary call.
     let narrow = reg.narrow_sigs.get(name);
     let vsig = reg.val_sigs.get(name);
-    //
-    // A unit that lends a counted parameter is entered with the ordinary
-    // call too: the twin owns the frame words, and the lent ones are its to
-    // release once the call returns ([`drop_lent`]), which a `musttail`
-    // call leaves no room for.
-    if tail
-        && vsig.is_none()
-        && reg.tailcc.contains(name)
-        && !reg.cpr.contains_key(name)
-        && !reg.csr.contains_key(name)
-        && !reg.lends_counted(name)
-        && narrow.is_none_or(|s| s.ret.is_word())
-    {
-        let ex = b.reg();
-        b.line(&format!("{ex} = sub i64 {total}, {arity_words}"));
-        let exact = b.reg();
-        b.line(&format!("{exact} = icmp eq i64 {ex}, 0"));
-        let lexact = b.label();
-        let lmore = b.label();
-        b.line(&format!("br i1 {exact}, label %{lexact}, label %{lmore}"));
-        b.start(&lexact);
-        let mut words = Vec::with_capacity(arity);
-        for i in 0..arity {
-            let w = b.load_at(frame, i * 8);
-            let c = narrow.map_or(Cross::WORD, |s| s.param(i));
-            let n = c.narrow(b, &w);
-            words.push(format!("{} {n}", c.ty()));
-        }
-        let r = b.reg();
-        b.line(&format!("{r} = musttail call tailcc i64 @{}({})", quote(&tailcc_body(name)), words.join(", ")));
-        b.line(&format!("ret i64 {r}"));
-        b.start(&lmore);
-    }
     let (sym, cc) = reg.direct(name, name.to_string());
     let r = if let Some(vsig) = vsig {
         let mut args = Vec::with_capacity(arity + 1);
@@ -6566,8 +6549,30 @@ fn stub_saturate(
         }
         let ret = narrow.map_or(Cross::WORD, |s| s.ret);
         let ret_ty = ret.ty();
+        let args = args.join(", ");
+        // Both exits consume the same frame. Split only after converting
+        // every argument, including taking ownership of boxed i128 values.
+        // A musttail exit cannot widen a result or release lent arguments.
+        if tail
+            && reg.tailcc.contains(name)
+            && !reg.cpr.contains_key(name)
+            && !reg.csr.contains_key(name)
+            && !reg.lends_counted(name)
+            && ret.is_word()
+        {
+            let exact = b.reg();
+            b.line(&format!("{exact} = icmp eq i64 {total}, {arity_words}"));
+            let lexact = b.label();
+            let lmore = b.label();
+            b.line(&format!("br i1 {exact}, label %{lexact}, label %{lmore}"));
+            b.start(&lexact);
+            let r = b.reg();
+            b.line(&format!("{r} = musttail call tailcc i64 @{}({args})", quote(&tailcc_body(name))));
+            b.line(&format!("ret i64 {r}"));
+            b.start(&lmore);
+        }
         let r = b.reg();
-        b.line(&format!("{r} = call {cc}{ret_ty} @{}({})", quote(&sym), args.join(", ")));
+        b.line(&format!("{r} = call {cc}{ret_ty} @{}({args})", quote(&sym)));
         // The stub owns every frame word; the ones the unit borrows are its to
         // release once the call returns.
         drop_lent(b, reg, name, &words);
@@ -16034,6 +16039,15 @@ mod tests {
             nat: true,
             digits: s.to_string(),
         }
+    }
+
+    #[test]
+    fn terminal_tail_chains_preserve_cycles_and_indirect_edges() {
+        // 0 -> 1 -> 2 (twice), 3 <-> 4, 4 -> 1, 5 -> 2 plus an indirect call.
+        let callers = [vec![], vec![0, 4], vec![1, 1, 5], vec![4], vec![3], vec![]];
+        let mut live = [1, 2, 0, 1, 2, 2];
+        retire_terminal_calls(&callers, &mut live);
+        assert_eq!(live, [0, 0, 0, 1, 1, 1]);
     }
 
     fn main_prog(mut fns: Vec<FnDef>, body: Core) -> Program {
