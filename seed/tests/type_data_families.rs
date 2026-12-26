@@ -708,3 +708,41 @@ fn promoted_data_and_ndarray_compile_time_rejections() {
         &["promoted constructor", "expected"],
     );
 }
+
+#[test]
+fn nested_family_results_select_wide_and_word_calling_conventions() {
+    // The first equation reduces through a nullary family. The catch-all
+    // equation for the other argument must still produce a single word.
+    let source = r#"module Main where
+  type family Large = I128
+
+  type family Payload a where
+    Payload Int = Large
+    Payload _ = Bool
+
+  type family Wrapped a where
+    Wrapped a = Payload a
+
+  #[inline(never)]
+  preserve :: Wrapped Int -> Wrapped Int
+  preserve x = x
+
+  #[inline(never)]
+  fallback :: Wrapped Bool -> Wrapped Bool
+  fallback x = x
+
+  main :: Int
+  main = if fallback True && preserve 18446744073709551616 == (18446744073709551616 :: I128) then 42 else 1
+"#;
+    let ir = common::source_frontend::emit_ir(source).expect("emit nested family calls");
+    for (name, ty) in [("preserve", "i128"), ("fallback", "i64")] {
+        let signature = format!("Main.{name}\"({ty} ");
+        assert!(
+            ir.lines().any(|line| {
+                line.starts_with("define ") && line.contains(&format!(" {ty} @")) && line.contains(&signature)
+            }),
+            "missing {ty} argument and return type for {name}"
+        );
+    }
+    assert_eq!(common::source_frontend::run_source(source).unwrap(), 42);
+}

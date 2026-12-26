@@ -66,7 +66,7 @@ module Cinch.Infer where
   export scalar-intrinsic-scheme, scalar-promise-matches
   export scalar-interface-contract-matches
   export elaboration-declarations, elaboration-data, elaboration-effects, elaboration-classes, elaboration-class-context, elaboration-instances
-  export elaboration-type-families, elaboration-data-families, elaboration-promoted-ctors, elaboration-data-param-kinds, elaboration-promoted-fns
+  export elaboration-reducer, elaboration-type-families, elaboration-data-families, elaboration-promoted-ctors, elaboration-data-param-kinds, elaboration-promoted-fns
   export PromotedDataKind, PDKType, PDKNat, PDKString, PDKList, PDKTuple, PDKData, PDKArg, PDKEnd
   export PromotedCtorInfo
   export DataFamilyInfo
@@ -501,6 +501,12 @@ module Cinch.Infer where
   elaboration-class-context e = case e of Elaboration [] bindings contexts core datas effects descriptions instances declarations observations rewrites temporal fams todos goals -> descriptions; other -> CoreClassContext [] []
   elaboration-instances :: Elaboration -> List CoreInstance
   elaboration-instances e = case e of Elaboration [] bindings contexts core datas effects descriptions instances declarations observations rewrites temporal fams todos goals -> instances; other -> []
+  -- Retain only immutable reduction inputs, never the solver's cells or errors.
+  elaboration-reducer :: Elaboration -> Store
+  elaboration-reducer e = case e of
+    Elaboration [] bindings contexts core datas effects descriptions instances declarations observations rewrites temporal fams todos goals ->
+      with-indexed-families (fams.tfs) (fams.findex.tfs-map) (fams.pfs) (empty-store "type-family")
+    other -> empty-store "type-family"
   elaboration-type-families :: Elaboration -> List TypeFamilyRuleSet
   elaboration-type-families e = case e of Elaboration [] bindings contexts core datas effects descriptions instances declarations observations rewrites temporal fams todos goals -> fams.tfs; other -> []
   elaboration-data-families :: Elaboration -> List DataFamilyInfo
@@ -739,10 +745,15 @@ module Cinch.Infer where
   is-list-type-name name = name == "List" || name == "Data.Core.List" || name == global-data-core-list
   is-scalar-carrier-name :: String -> Bool
   is-scalar-carrier-name name = has name ["Nat", "Int", "I8", "I16", "I32", "I64", "I128", "U8", "U16", "U32", "U64", "U128", "Isize", "Usize", "F32", "F64", "Char", "Bytes", "Sym", "Unit", "()", "String", "Data.String.String"] || name == global-data-string-string
-  is-type-family-in :: String -> List TypeFamilyRuleSet -> Bool
-  is-type-family-in name fams = case fams of
+  is-type-family-in :: String -> TypeContext -> Bool
+  is-type-family-in name kinds = case context-type-families kinds of
     [] -> False
-    fs : rest -> name == fs.identity || is-type-family-in name rest
+    other -> case hash-map-lookup name ((context-family-index kinds).tfs-map) of
+      Some _ -> True
+      None -> False
+  with-context-families :: TypeContext -> List PromotedFn -> Store -> Store
+  with-context-families kinds proms st =
+    with-indexed-families (context-type-families kinds) ((context-family-index kinds).tfs-map) proms st
   is-promoted-data-type :: TypeContext -> String -> Bool
   is-promoted-data-type kinds name =
     if is-scalar-carrier-name name || has name ["Type", "Prop", "Region", "Effect", "Row", "Ref", "Mut", "Thunk", "Lazy", "Later", "Copy", "Kernel", "Boxed", "Share", "Array", "Sing", "Same", "b.Io", "b.Scope", "b.Task", "b.Dec", "(->)"]
@@ -750,7 +761,7 @@ module Cinch.Infer where
     else case find-refinement name kinds of
       Some _ -> False
       None -> case context-kind name kinds of
-        Some _ -> not (is-type-family-in name (context-type-families kinds))
+        Some _ -> not (is-type-family-in name kinds)
         None -> False
   parse-pdk-args :: TypeContext -> TypeExpr -> Option PromotedDataKind
   parse-pdk-args kinds args = case args of
@@ -1203,7 +1214,7 @@ module Cinch.Infer where
               None -> case expected of
                 None -> convert external kinds locals ty st
                 Some exp-pdk ->
-                  if is-type-family-in name (context-type-families kinds) then
+                  if is-type-family-in name kinds then
                     (case convert external kinds locals ty st of
                       (raw, sr) -> let red = normalize sr raw in
                         if reduced-fits-pdk red exp-pdk then (raw, sr)
@@ -1869,7 +1880,7 @@ module Cinch.Infer where
   convert-index-application external kinds locals sp name args st =
     if name == "SizeOf" || name == "AlignOf" || name == "OffsetOf" then
       convert-layout-index external kinds locals sp name args st
-    else if is-type-family-in name (context-type-families kinds) then
+    else if is-type-family-in name kinds then
       (case convert external kinds locals (TApp sp (TName sp name) args) st of
         (value, checked) -> (normalize checked value, checked))
     else case lookup-promoted-rejection kinds name of
@@ -2010,7 +2021,7 @@ module Cinch.Infer where
     TUnmodeled at message | message /= "" -> bad at message st
     TStrLit sp text -> (UCon ("\"" <> text <> "\"") KType, st)
     TApp sp (TName at name) arguments ->
-      if is-type-family-in name (context-type-families kinds) then
+      if is-type-family-in name kinds then
         (case convert external kinds locals syntax st of
           (value, checked) -> let reduced = normalize checked value in
             if is-promoted-value-utype reduced then (reduced, checked)
@@ -2030,7 +2041,7 @@ module Cinch.Infer where
           (UCon "ctor:True" KType, st)
         else if name == "False" && same-shape (normalize st carrier) (primitive-type "Bool") then
           (UCon "ctor:False" KType, st)
-        else if is-type-family-in name (context-type-families kinds) then
+        else if is-type-family-in name kinds then
           (case convert external kinds locals syntax st of
             (value, checked) -> let reduced = normalize checked value in
               (reduced, unify-kind sp (type-kind reduced) (value-kind carrier) checked))
@@ -3570,7 +3581,7 @@ module Cinch.Infer where
       || data-patterns-overlap fams pvars cand rest
   collect-type-family-rules :: List Decl -> TypeContext -> Store -> (TypeContext, Store)
   collect-type-family-rules ds kinds st = case ds of
-    [] -> (kinds, with-type-families (context-type-families kinds) st)
+    [] -> (kinds, with-context-families kinds (st.promoted) st)
     (DTypeFamily sp name ps rkind closed eqs) : rest ->
       let fk = case context-kind name kinds of Some k -> k; None -> KType in
       let param-ks = kind-domains fk in
@@ -3578,14 +3589,14 @@ module Cinch.Infer where
       let ret-idx = case value-carrier ret-k of Some _ -> True; None -> False in
       let param-pdks = param-data-kinds-of kinds ps in
       let ret-pdk = case rkind of Some rk -> parse-promoted-data-kind kinds rk; None -> None in
-      let synced = with-type-families (context-type-families kinds) st in
+      let synced = with-context-families kinds (st.promoted) st in
       case compile-family-equations kinds name param-ks param-pdks ret-k ret-pdk eqs synced of
         (rules, s1) ->
           let fs = TypeFamilyRuleSet name (list-length param-ks) closed ret-idx rules in
           let next-kinds = context-set-type-families (upsert-type-family fs (context-type-families kinds)) kinds in
-          collect-type-family-rules rest next-kinds (with-type-families (context-type-families next-kinds) s1)
+          collect-type-family-rules rest next-kinds (with-context-families next-kinds (s1.promoted) s1)
     (DTypeInstance sp name pat-args rhs) : rest ->
-      let synced = with-type-families (context-type-families kinds) st in
+      let synced = with-context-families kinds (st.promoted) st in
       case find-type-family-ruleset name (context-type-families kinds) of
         None -> collect-type-family-rules rest kinds (add-error sp ("unknown type family: " <> diagnostic-member-name name) synced)
         Some fs ->
@@ -3603,7 +3614,7 @@ module Cinch.Infer where
                 else
                   let upd = TypeFamilyRuleSet name (fs.arity) False (fs.returns-idx) [rule] in
                   let next-kinds = context-set-type-families (upsert-type-family upd (context-type-families kinds)) kinds in
-                  collect-type-family-rules rest next-kinds (with-type-families (context-type-families next-kinds) s1)
+                  collect-type-family-rules rest next-kinds (with-context-families next-kinds (s1.promoted) s1)
     _ : rest -> collect-type-family-rules rest kinds st
   collect-data-family-instances :: List Decl -> TypeContext -> Store -> (TypeContext, Store)
   collect-data-family-instances ds kinds st = case ds of
@@ -4109,7 +4120,7 @@ module Cinch.Infer where
     let k0 = collect-promoted-rejections ds kinds in
     let k1 = collect-pdk-and-promoted ds k0 in
     let k2 = collect-promoted-fns ds ds k1 in
-    let s0 = with-families-and-promoted (context-type-families k2) (context-promoted-fns k2) st in
+    let s0 = with-context-families k2 (context-promoted-fns k2) st in
     case collect-type-family-rules ds k2 s0 of
       (k3, s1) -> collect-data-family-instances ds k3 s1
   -- Search lexical bindings first. The cache seals the suffix below it:
@@ -8846,7 +8857,7 @@ module Cinch.Infer where
     if not (store-collect-goals st) then st
     else
       let norm-goal = normalize st expected in
-      let red-goal = reduce-types (st.type-families) (st.promoted) norm-goal in
+      let red-goal = reduce-types (store-type-families st) (st.promoted) norm-goal in
       let goal-str = obligation-text norm-goal in
       let red-str = obligation-text red-goal in
       let reduced-opt = if red-str /= goal-str then Some red-str else None in
@@ -10385,7 +10396,7 @@ module Cinch.Infer where
             other -> (refs, unify sp a b st))
           other -> (refs, unify sp a b st)
   types-coverage-apart :: Store -> UType -> UType -> Bool
-  types-coverage-apart st a b = coverage-index-apart a b || types-apart (st.type-families) a b
+  types-coverage-apart st a b = coverage-index-apart a b || types-apart (store-type-families st) a b
   pattern-local-id :: CorePattern -> List Nat
   pattern-local-id pat = case pat of
     CPVar _ _ id _ -> [id]
@@ -13255,7 +13266,7 @@ module Cinch.Infer where
     let admitted-bodies = (case interfaces of Ok checked -> Some checked; Err message -> None) in
     let (import-kinds, import-body-store) = collect-body-contracts admitted-bodies ds classes class-kinds class-store in
     let (method-kinds, method-store) = collect-imported-total-methods interfaces total-instances ds rows classes import-kinds import-body-store in
-    PreparedModule unkinded ds specs clauses classes (prepare-record-scopes method-kinds) (with-families-and-promoted (context-type-families method-kinds) (context-promoted-fns method-kinds) method-store)
+    PreparedModule unkinded ds specs clauses classes (prepare-record-scopes method-kinds) (with-context-families method-kinds (context-promoted-fns method-kinds) method-store)
 
   finish-module :: ElaborationImports -> Bool -> String -> PreparedModule -> List BodyBinding -> Elaboration
   finish-module imports retain home prepared bodies = finish-module-tuned default-tuning hash-map-empty imports retain home prepared bodies
@@ -14692,7 +14703,7 @@ module Cinch.Infer where
       Some ty -> value-carrier (type-kind ty)
       None ->
         if name == "True" || name == "False" then Some (primitive-type "Bool")
-        else if is-type-family-in name (context-type-families kinds) then
+        else if is-type-family-in name kinds then
           (case context-kind name kinds of Some k -> value-carrier (kind-result k); None -> None)
         else case lookup-bv-index-sig kinds name of
           Some ([], ret) -> Some ret
@@ -14702,7 +14713,7 @@ module Cinch.Infer where
     TApp sp (TName at name) arguments -> (case lookup-local name locals of
       Some shadow -> None
       None -> if byte-length-binding name kinds || string-length-binding name kinds then Some (primitive-type "Nat")
-        else if is-type-family-in name (context-type-families kinds) then
+        else if is-type-family-in name kinds then
           (case context-kind name kinds of Some k -> value-carrier (kind-result k); None -> None)
         else if is-promoted-length-call kinds locals name arguments then Some (primitive-type "Nat")
         else if (case lookup-promoted-fn-in kinds name of Some (_, _, True) -> True; other -> False) then Some (primitive-type "Nat")
@@ -14735,7 +14746,7 @@ module Cinch.Infer where
     None -> primitive-type "Int"
   predicate-arithmetic-input :: TypeContext -> List (String, UType) -> TypeExpr -> Bool
   predicate-arithmetic-input kinds locals syntax = case syntax of
-    TApp sp (TName at name) arguments -> has name ["SizeOf", "AlignOf", "OffsetOf"] || index-observer-name name kinds || string-length-binding name kinds || is-type-family-in name (context-type-families kinds) || is-promoted-length-call kinds locals name arguments || (case lookup-promoted-fn-in kinds name of Some (_, _, True) -> True; other -> False) || (case context-total-observation name kinds of
+    TApp sp (TName at name) arguments -> has name ["SizeOf", "AlignOf", "OffsetOf"] || index-observer-name name kinds || string-length-binding name kinds || is-type-family-in name kinds || is-promoted-length-call kinds locals name arguments || (case lookup-promoted-fn-in kinds name of Some (_, _, True) -> True; other -> False) || (case context-total-observation name kinds of
       Some binding -> has (total-result (binding-function binding)) ["Nat", "Int"]
       None -> False)
     -- A local fixed-width value can be read as mathematical Int in a type
@@ -14761,7 +14772,7 @@ module Cinch.Infer where
     TApp sp (TName at name) arguments ->
       let use-legacy =
             name == "SizeOf" || name == "AlignOf" || name == "OffsetOf"
-            || is-type-family-in name (context-type-families kinds)
+            || is-type-family-in name kinds
             || (case lookup-promoted-rejection kinds name of Some _ -> True; None -> False)
             || is-promoted-length-call kinds locals name arguments
             || (case lookup-promoted-fn-in kinds name of Some (_, _, True) -> True; other -> False)

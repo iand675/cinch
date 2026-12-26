@@ -207,6 +207,123 @@ exhausting the budget still prevents a register return. In a separate
 differential check, 64 generated modules with nested branches, shared
 calls and recursion emitted byte-identical IR.
 
+### Type reduction and runtime representation
+
+This comparison starts at `a00e2446`. The cost of the old type-family
+path depended on what was in scope. All 19,099,458 backend calls to
+`reduce-types` while emitting the compiler's own IR had an empty family
+list and a nonempty promoted-function list. Each request built a fresh
+solver store, even when the input needed no normalization. Meanwhile
+`value-word-class` checked individual scalar names by stripping the same
+refinements for each candidate, even on functions and applied types.
+
+* Each program now prepares a reduction store from the elaboration's
+  immutable rules, name index and promoted functions. It starts with no
+  solver cells or errors. Bounds, rigids, target size and foreign layouts
+  still come from the current runtime context.
+* Reduction reports when it skipped normalization. Only then can layout
+  classification reuse the input directly. A pass that spent its 64 steps
+  may still leave a reducible type, so the existing second layout pass
+  remains available. The no-rules, no-promotions path still returns the
+  original type.
+* Scalar classification unwraps a type once and checks the constructor
+  name only for a constructor of kind Type. The complete type remains
+  available for foreign ABI and immediate-range checks.
+* The normalization precheck used to walk back to the head from each
+  nested application to recognize promoted calls. For a spine with n
+  arguments this could visit O(n²) nodes. The recursive check now examines
+  the head on the innermost application, giving O(n) spine visits.
+* Inference and emission share the existing immutable family index.
+  Finding an applied family now returns its rule set directly. The old
+  lookup walked the rule list for every miss and walked it twice on a hit.
+  The prelude hash map uses an ordered index over hashes. The declaration
+  list remains the source of equation order and apartness checks. One-off
+  callers that have only the list can still use it without building a map.
+
+Temporary counters at call sites in the backend's LLVM IR produced
+these counts for the same compiler bundle. Both instrumented modules
+were linked at `-O0`. The rows overlap and measure calls. Timings use separate runs.
+
+| Calls from Cinch.RuntimeIr | Before | After |
+| --- | ---: | ---: |
+| Reduction requests | 19,099,458 | 11,768,186 |
+| `refinement-view` | 211,584,306 | 44,663,800 |
+| `named` | 131,509,140 | 363,652 |
+| Data declaration lookups | 14,951,976 | 14,951,976 |
+
+The drop in `named` counts reflects moving comparisons onto the extracted
+name. Scalar names are still compared. The 7,331,272 avoided reduction
+requests reflect skipping the redundant layout precheck. The self-host
+workload does not measure lookup speed with actual family rules in scope.
+
+An intermediate build introduced 30,734 extra allocations while checking
+1,024 functions. The helper wrapping a store update held a second reference
+to the input across the call. Its generated uniqueness check therefore
+could not reuse the original block. Destructuring the store in the update
+function itself restored reuse. The check went from 8,624,083 allocations
+to 8,654,817 in the intermediate build and back to 8,624,083 after the fix.
+
+The family workload holds 64 non-inlined functions and eight nested
+applications of a box type constant. Only one family is referenced when
+rules are present. Use `--families N` on `tooling/bench_compiler_scaling.py`
+to compare N families and the no-family control. These are whole-module
+timings including the cost of checking the declarations.
+
+| Families | Wall ms before | Wall ms after | CPU ms before | CPU ms after | Allocated MB before | Allocated MB after |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 | 66.71 | 63.25 | 85.07 | 85.47 | 21.14 | 20.46 |
+| 1 | 93.79 | 83.65 | 131.07 | 141.32 | 24.78 | 24.08 |
+| 8 | 104.09 | 92.04 | 167.18 | 154.07 | 25.10 | 24.40 |
+| 32 | 165.02 | 93.52 | 301.93 | 171.02 | 26.39 | 25.69 |
+| 64 | 236.51 | 126.80 | 477.04 | 229.94 | 28.43 | 27.73 |
+
+Times are medians of five alternating runs with optimized Stage 3
+executables. Allocation counters and leak checks ran separately. The
+largest two workloads improved by 43% and 46% in wall time. Small inputs
+gave mixed results. With one family the median CPU time rose by 10 ms.
+Across the unrelated 256 to 1,024 function checks and exports, allocation
+counts and bytes were identical and wall times varied in both directions.
+For example, the 512-function check went from 254 to 328 ms while the
+1,024-function check went from 542 to 508 ms.
+
+For the full source-to-IR comparison, use the same command as for
+constructed sum results, with the bundle and base package from
+`a00e2446`. Both compilers used LLVM 20, four shards, `-O2` and no PGO.
+The timer covers the whole self-hosted pipeline through LLVM IR emission,
+excluding native compilation and linking.
+
+| Uninstrumented run order | Wall before (s) | Wall after (s) | CPU before (s) | CPU after (s) |
+| --- | ---: | ---: | ---: | ---: |
+| Revised first | 78.812 | 75.164 | 154.610 | 140.488 |
+| Original first | 86.220 | 71.131 | 163.314 | 132.922 |
+
+Mean wall time fell from 82.52 to 73.15 seconds (11.4%) and mean CPU time
+fell from 158.96 to 136.71 seconds (14.0%). The two pairs give a rough
+estimate. Machine load and the input bundle differ from the earlier
+comparison, so compare only within each table. Separate instrumented
+runs showed 37.040 GB versus 34.185 GB allocated (7.7% less) and
+1,204,594,986 versus 1,160,033,650 allocation requests. Peak live storage
+remained about 748 MB and both leak reports were clean. Every full run
+emitted identical IR with SHA-256
+`d12c65532fb98fb4d29390b50d54dc6293628f8aaefe00f127503bb0fcbaa4b0`.
+
+The bootstrap passed its smoke tests, interface self-check, changed-source
+probe and fixed point. Both executables had SHA-256
+`b16925ca43ba0977d0720a70a87141cd81781d70fef99e785346a8e738406e30`.
+All 418 Rust library tests and 71 targeted Rust integration tests passed.
+Both Stage 3 builds passed the same 63 of 71 tests. All tests passed in
+`type_data_families`, `repr_classes`, `unboxed_ptr` and `csr`. Seven
+existing failures in `wide` cover dictionaries, temporary buffers, tail
+returns, foreign exports, conversions, numeric indices and closures.
+The existing failure in `opt_elision_and_niche` concerns allocation in a
+loop over polymorphic sums and products. No expected output was changed.
+
+The new calling-convention regression test checks a nested family that
+selects a nullary family returning I128 and a catch-all equation returning
+Bool. It checks both LLVM signatures and runs the result. Across 42
+additional generated cases with varying declaration order, family counts
+and nesting, both compilers produced identical IR or rejection diagnostics.
+
 ## Rust seed
 
 ### Product parameter specialization
@@ -340,8 +457,17 @@ hashes and a linear scan of the successful specializations of one name.
 Inputs with many different class vectors for the same worker merit separate
 measurement before changing that representation.
 
-Other candidates are temporary vectors in mutable Core visitors and
-repeated type-family reduction during word classification. To isolate
+In the first build with shared reduction state, 289 of 1,731 runnable stacks
+containing a runtime IR frame had `data-declaration` as the innermost
+Cinch frame. This was one complete Stage 1 source-to-IR run, with 6,023
+runnable thread samples in total. The Stage 1 build used `-O0`. These
+counts include time in native callees of the lookup. Confirm the cost on
+the optimized build before changing the index. In particular, measure
+how often the layout and structural classification of the same type both
+look up its declaration. Reuse must respect the second normalization pass
+and the kind checks on the type head.
+
+Another candidate is temporary vectors in mutable Core visitors. To isolate
 locality from algorithmic effects, compare hardware cache misses and
 instructions for the binding change alone on a host with performance
 counters available.

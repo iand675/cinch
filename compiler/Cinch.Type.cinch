@@ -2,6 +2,7 @@
 -- only after a diagnostic; they are not evidence of type equality.
 module Cinch.Type where
 
+  import Data.HashMap (HashMap, hash-map-lookup)
   import Cinch.Report (Diagnostic)
   import Cinch.ProofGoals (ProofGoalSnapshot)
   import Text.Lex (Span)
@@ -44,6 +45,7 @@ module Cinch.Type where
   export map-scheme-types, open-qualified
   export instantiate-params, map-quant-kinds, has-forall, quant-id-list, quant-names-text, same-quant-kinds, rename-quants, remove-ids
   export pending-number, pending-float, pending-comparison, default-numbers-for, finish-numbers
+  export store-type-families, with-indexed-families, store-has-family, reduce-if-needed
   export Store, empty-store, store-errors, store-error-count, enter-level, restore-level
   export with-law-scope
   export with-let-depth
@@ -816,6 +818,32 @@ module Cinch.Type where
 
   implicit instance Monoid_ErrorLog :: Monoid ErrorLog where
     mempty = ErrorLog 0 [] False "" []
+  -- Keep the ordered equations for apartness and overlap checks. Inference
+  -- already maintains an index for each declaration snapshot. One-off
+  -- callers with only a list can still reduce without building a table.
+  data FamilyRules where
+    NoFamilies :: FamilyRules
+    FamilyRows :: List TypeFamilyRuleSet -> FamilyRules
+    IndexedFamilies :: List TypeFamilyRuleSet -> HashMap String TypeFamilyRuleSet -> FamilyRules
+
+  family-rows :: FamilyRules -> List TypeFamilyRuleSet
+  family-rows rules = case rules of
+    NoFamilies -> []
+    FamilyRows rows -> rows
+    IndexedFamilies rows index -> rows
+
+  family-lookup :: String -> FamilyRules -> Option TypeFamilyRuleSet
+  family-lookup name rules = case rules of
+    NoFamilies -> None
+    FamilyRows rows -> lookup-type-family name rows
+    IndexedFamilies rows index -> hash-map-lookup name index
+
+  store-has-family :: Store -> String -> Bool
+  store-has-family st name = case family-lookup name (st.family-rules) of Some _ -> True; None -> False
+
+  store-type-families :: Store -> List TypeFamilyRuleSet
+  store-type-families st = family-rows (st.family-rules)
+
   record Store where
     label :: String
     next :: Nat
@@ -825,15 +853,24 @@ module Cinch.Type where
     numbers :: List PendingNumber
     law-scope :: Bool
     let-depth :: Nat
-    type-families :: List TypeFamilyRuleSet
+    family-rules :: FamilyRules
     promoted :: List PromotedFn
     solve-epoch :: Nat
 
   empty-store :: String -> Store
-  empty-store label = Store label 0 0 EmptyCells (ErrorLog 0 [] False "" []) [] False 0 [] [] 0
+  empty-store label = Store label 0 0 EmptyCells (ErrorLog 0 [] False "" []) [] False 0 NoFamilies [] 0
+  -- Destructure the store here so a unique input can supply the result
+  -- block. Forwarding it through another call keeps a second owner alive.
+  with-indexed-families :: List TypeFamilyRuleSet -> HashMap String TypeFamilyRuleSet -> List PromotedFn -> Store -> Store
+  with-indexed-families fams index proms st = case st of
+    Store label next level cells errors numbers in-law depth old-f old-p epoch ->
+      Store label next level cells errors numbers in-law depth (case fams of [] -> NoFamilies; other -> IndexedFamilies fams index) proms epoch
+  rules-from-list :: List TypeFamilyRuleSet -> FamilyRules
+  rules-from-list fams = case fams of [] -> NoFamilies; other -> FamilyRows fams
   with-type-families :: List TypeFamilyRuleSet -> Store -> Store
   with-type-families fams st = case st of
-    Store label next level cells errors numbers in-law depth old proms epoch -> Store label next level cells errors numbers in-law depth fams proms epoch
+    Store label next level cells errors numbers in-law depth old proms epoch ->
+      Store label next level cells errors numbers in-law depth (rules-from-list fams) proms epoch
   with-promoted :: List PromotedFn -> Store -> Store
   with-promoted proms st = case st of
     Store label next level cells errors numbers in-law depth fams old epoch -> Store label next level cells errors numbers in-law depth fams proms epoch
@@ -842,7 +879,8 @@ module Cinch.Type where
     Store label next level cells errors numbers in-law depth fams proms epoch -> Store label next level cells errors numbers in-law depth fams (fn : proms) epoch
   with-families-and-promoted :: List TypeFamilyRuleSet -> List PromotedFn -> Store -> Store
   with-families-and-promoted fams proms st = case st of
-    Store label next level cells errors numbers in-law depth old-f old-p epoch -> Store label next level cells errors numbers in-law depth fams proms epoch
+    Store label next level cells errors numbers in-law depth old-f old-p epoch ->
+      Store label next level cells errors numbers in-law depth (rules-from-list fams) proms epoch
   with-let-depth :: Nat -> Store -> Store
   with-let-depth depth st = case st of
     Store label next level cells errors numbers in-law previous fams proms epoch -> Store label next level cells errors numbers in-law depth fams proms epoch
@@ -1076,7 +1114,9 @@ module Cinch.Type where
     UApp f x ->
       has-fams
       || (case f of UApp (UCon name (KFun KType (KFun KType KType))) _ -> same-tag name "(->)"; other -> False)
-      || is-promoted-fn-head f
+      -- The recursive check of f reaches the head of any nested
+      -- application. Walking back to it at each argument is quadratic.
+      || (case f of UCon name _ -> is-promoted-fn-name name; other -> False)
       || needs-normalize has-fams st f
       || needs-normalize has-fams st x
     UFun a b -> needs-normalize has-fams st a || needs-normalize has-fams st b
@@ -1093,10 +1133,13 @@ module Cinch.Type where
     UArg x rest -> needs-normalize has-fams st x || needs-normalize has-fams st rest
     other -> False
 
+  normalization-fuel :: Nat
+  normalization-fuel = 64
+
   normalize :: Store -> UType -> UType
   normalize st ty =
-    let has-fams = case st.type-families of [] -> False; other -> True in
-    if needs-normalize has-fams st ty then normalize-with 64 st ty else ty
+    let has-fams = case st.family-rules of NoFamilies -> False; other -> True in
+    if needs-normalize has-fams st ty then normalize-with normalization-fuel st ty else ty
 
   normalize-with :: Nat -> Store -> UType -> UType
   normalize-with fuel st ty = case ty of
@@ -1137,8 +1180,8 @@ module Cinch.Type where
           KValue carrier -> UIndex carrier (IMeta id)
           other -> UMeta id other
     UCon name k ->
-      case st.type-families of
-        [] -> if kind-is-ground k then ty else normalized-variable st ty
+      case st.family-rules of
+        NoFamilies -> if kind-is-ground k then ty else normalized-variable st ty
         fams ->
           if fuel > 0 then
             (case reduce-nullary-family fams name of
@@ -1152,8 +1195,8 @@ module Cinch.Type where
     UApp f x ->
       let applied = type-application (normalize-with fuel st f) (normalize-with fuel st x) in
       if fuel > 0 then
-        case st.type-families of
-          [] ->
+        case st.family-rules of
+          NoFamilies ->
             if is-promoted-fn-head applied then
               (case reduce-promoted-app (st.promoted) applied of
                 Some reduced -> if same-shape reduced applied then applied else normalize-with (fuel - 1) st reduced
@@ -1187,6 +1230,15 @@ module Cinch.Type where
   reduce-type-families fams ty = case fams of
     [] -> ty
     other -> normalize (with-type-families fams (empty-store "type-family")) ty
+
+  -- Backend queries share a cell-free store. None means that normalization
+  -- did no work, so even the layout check can reuse the original type.
+  -- A completed pass can exhaust its fuel and must not imply a fixed point.
+  reduce-if-needed :: Store -> UType -> Option UType
+  reduce-if-needed st ty =
+    let has-fams = case st.family-rules of NoFamilies -> False; other -> True in
+    if not has-fams && (case st.promoted of [] -> True; other -> False) then None
+    else if needs-normalize has-fams st ty then Some (normalize-with normalization-fuel st ty) else None
 
   reduce-types :: List TypeFamilyRuleSet -> List PromotedFn -> UType -> UType
   reduce-types fams proms ty = case fams of
@@ -1304,13 +1356,10 @@ module Cinch.Type where
     UApp f x -> is-type-family-head fams f
     other -> False
 
-  reduce-nullary-family :: List TypeFamilyRuleSet -> String -> Option UType
-  reduce-nullary-family fams name = case fams of
-    [] -> None
-    other -> case lookup-type-family name fams of
-      Some (TypeFamilyRuleSet id arity closed returns-idx rules) ->
-        if arity == 0 then try-family-rules fams closed rules UEnd else None
-      None -> None
+  reduce-nullary-family :: FamilyRules -> String -> Option UType
+  reduce-nullary-family fams name = case family-lookup name fams of
+    Some (TypeFamilyRuleSet id 0 closed returns-idx rules) -> try-family-rules (family-rows fams) closed rules UEnd
+    other -> None
 
   unwrap-app-spine :: UType -> List UType -> (UType, List UType)
   unwrap-app-spine ty acc = case ty of
@@ -1330,28 +1379,21 @@ module Cinch.Type where
       x : rest -> case split-args-at (n - 1) rest of
         (spine, tail) -> (UArg x spine, tail)
 
-  has-type-family-head :: List TypeFamilyRuleSet -> UType -> Bool
-  has-type-family-head fams ty = case ty of
-    UCon name k -> case lookup-type-family name fams of Some _ -> True; None -> False
-    UApp f x -> has-type-family-head fams f
-    other -> False
+  family-at-head :: FamilyRules -> UType -> Option TypeFamilyRuleSet
+  family-at-head fams ty = case ty of
+    UCon name k -> family-lookup name fams
+    UApp f x -> family-at-head fams f
+    other -> None
 
-  reduce-type-family-app :: List TypeFamilyRuleSet -> UType -> Option UType
-  reduce-type-family-app fams ty = case fams of
-    [] -> None
-    other -> if has-type-family-head fams ty then
-      (case unwrap-app-spine ty [] of
-        (UCon name k, args) -> case lookup-type-family name fams of
-          Some (TypeFamilyRuleSet id arity closed returns-idx rules) ->
-            if list-length args >= arity then
-              case split-args-at arity args of
-                (matched-args, excess) -> case try-family-rules fams closed rules matched-args of
-                  Some reduced -> Some (apply-app-spine reduced excess)
-                  None -> None
-            else None
-          None -> None
-        other2 -> None)
-      else None
+  reduce-type-family-app :: FamilyRules -> UType -> Option UType
+  reduce-type-family-app fams ty = case family-at-head fams ty of
+    None -> None
+    Some (TypeFamilyRuleSet id arity closed returns-idx rules) -> case unwrap-app-spine ty [] of
+      (_, args) -> if list-length args < arity then None else
+        (case split-args-at arity args of
+          (matched-args, excess) -> case try-family-rules (family-rows fams) closed rules matched-args of
+            Some reduced -> Some (apply-app-spine reduced excess)
+            None -> None)
 
   try-family-rules :: List TypeFamilyRuleSet -> Bool -> List TypeFamilyRule -> UType -> Option UType
   try-family-rules fams closed rules args = case rules of

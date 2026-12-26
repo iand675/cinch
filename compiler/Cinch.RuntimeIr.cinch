@@ -5,8 +5,8 @@
 module Cinch.RuntimeIr where
   import Cinch.Ast (Module, module-decls, Decl, DInlineHint, DUnrollHint, DTestAttr, TestSpec, declaration-test-attrs, test-spec-is-test, test-spec-is-test-only, test-spec-ignored, test-spec-ignore-reason, test-spec-should-fail, test-spec-fail-expected, test-spec-timeout-ms, test-spec-retries, test-spec-serial, test-spec-tags, DBenchAttr, BenchSpec, declaration-bench-attrs, bench-spec-is-bench, bench-spec-is-bench-only, bench-spec-ignored, bench-spec-ignore-reason, bench-spec-group, bench-spec-tags, bench-spec-warmup-ms, bench-spec-measurement-ms, bench-spec-sample-size, bench-spec-throughput-bytes, bench-spec-throughput-elements)
   import Cinch.Check (CheckedProgram)
-  import Cinch.Infer (elaboration-core, elaboration-data, elaboration-effects, elaboration-classes, elaboration-instances, elaboration-bindings, elaboration-type-families, elaboration-promoted-fns, CheckedBinding, checked-name, checked-scheme, checked-role, checked-method-matches, checked-conditional-target, checked-foreign-plan, checked-c-exports, checked-intrinsic-symbol, scalar-intrinsic-scheme, checked-body-binding)
-  import Cinch.Promote (PromotedFn, is-promoted-fn-name)
+  import Cinch.Infer (elaboration-reducer, elaboration-core, elaboration-data, elaboration-effects, elaboration-classes, elaboration-instances, elaboration-bindings, elaboration-type-families, elaboration-promoted-fns, CheckedBinding, checked-name, checked-scheme, checked-role, checked-method-matches, checked-conditional-target, checked-foreign-plan, checked-c-exports, checked-intrinsic-symbol, scalar-intrinsic-scheme, checked-body-binding)
+  import Cinch.Promote (is-promoted-fn-name)
   import Cinch.BodyContract (binding-name, binding-native, binding-function)
   import Cinch.Total (TotalFunction, TotalTerm, TotalArguments, total-term, total-parameters, total-result, term-node, argument-node, LocalTerm, NumberTerm, PrimitiveTerm, NextArgument, NoArguments)
   import Cinch.Object (RuntimeObject, RuntimeUnit, LentContract, object-unit, object-variant, object-dictionary, object-family, object-conditional-unit, object-closed-method-unit, object-specialized-method-unit, object-string-layout, object-lent-fns, object-lent-methods, llvm-object-symbol, llvm-data-bytes)
@@ -235,8 +235,7 @@ module Cinch.RuntimeIr where
     tail-groups :: HashMap String (Nat, Nat)
     reclaim :: Bool
     caps :: TargetCaps
-    type-families :: List TypeFamilyRuleSet
-    promoted-fns :: List PromotedFn
+    reducer :: Store
   -- The units a sweep may copy at their call sites, whether copying is on
   -- at all, and the unfolding stack. The names are fixed before emission, so
   -- the decision at a site depends on nothing but the unit's name; the stack
@@ -441,38 +440,42 @@ module Cinch.RuntimeIr where
   base ty = case refinement-view ty of URefine id name carrier predicate -> base carrier; URequire predicates body -> base body; other -> ty
   named :: UType -> String -> Bool
   named ty name = case base ty of UCon actual KType -> actual == name; other -> False
+  number-name :: String -> Bool
+  number-name name = name == "Int" || name == "Nat"
+  raw-integer-name :: String -> Bool
+  raw-integer-name name = name == "I8" || name == "I16" || name == "I32" || name == "I64" || name == "Isize" || name == "U8" || name == "U16" || name == "U32" || name == "U64" || name == "Usize"
+  wide-name :: String -> Bool
+  wide-name name = name == "I128" || name == "U128"
+  scalar-name :: String -> Bool
+  scalar-name name = number-name name || name == "Bool" || name == "Unit" || raw-integer-name name || name == "Char"
   number :: UType -> Bool
-  number ty = named ty "Int" || named ty "Nat"
+  number ty = case base ty of UCon name KType -> number-name name; other -> False
   raw-integer :: UType -> Bool
-  raw-integer ty = named ty "I8" || named ty "I16" || named ty "I32" || named ty "I64" || named ty "Isize" || named ty "U8" || named ty "U16" || named ty "U32" || named ty "U64" || named ty "Usize"
+  raw-integer ty = case base ty of UCon name KType -> raw-integer-name name; other -> False
   scalar :: UType -> Bool
-  scalar ty = number ty || named ty "Bool" || named ty "Unit" || raw-integer ty || named ty "Char"
+  scalar ty = case base ty of UCon name KType -> scalar-name name; other -> False
   writer-program :: Writer -> ProgramInfo
   writer-program w = case w.context of RuntimeContext info bounds rigids queue inlining -> info
   program-data :: ProgramInfo -> List CoreData
   program-data info = case info.index-of of DataIndex datas types constructors unpacked -> datas
-  is-type-family-name :: String -> List TypeFamilyRuleSet -> Bool
-  is-type-family-name name families = case families of
-    [] -> False
-    fs : rest -> name == fs.identity || is-type-family-name name rest
   program-callable-bindings :: ProgramInfo -> CallableBindings
   program-callable-bindings info = case info of
-    ProgramInfo datas descriptions instances (BindingIndex callable foreigns hints definitions borrows) versions provider exposed effects tail-groups reclaim wasm32 families promoted -> callable
+    ProgramInfo datas descriptions instances (BindingIndex callable foreigns hints definitions borrows) versions provider exposed effects tail-groups reclaim wasm32 reducer -> callable
   -- The first binding of this name still controls foreign lookup, even if
   -- a later binding of the same name carries a foreign plan.
   program-foreign-binding :: String -> ProgramInfo -> Option ForeignPlan
   program-foreign-binding name info = case info of
-    ProgramInfo datas descriptions instances (BindingIndex callable (ForeignBindings names symbols pointers isa-masks) hints definitions borrows) versions provider exposed effects tail-groups reclaim wasm32 families promoted -> case hash-map-lookup name names of
+    ProgramInfo datas descriptions instances (BindingIndex callable (ForeignBindings names symbols pointers isa-masks) hints definitions borrows) versions provider exposed effects tail-groups reclaim wasm32 reducer -> case hash-map-lookup name names of
       Some plan -> plan
       None -> None
   foreign-symbol-plans :: String -> ProgramInfo -> List ForeignPlan
   foreign-symbol-plans symbol info = case info of
-    ProgramInfo datas descriptions instances (BindingIndex callable (ForeignBindings names symbols pointers isa-masks) hints definitions borrows) versions provider exposed effects tail-groups reclaim wasm32 families promoted -> case hash-map-lookup symbol symbols of
+    ProgramInfo datas descriptions instances (BindingIndex callable (ForeignBindings names symbols pointers isa-masks) hints definitions borrows) versions provider exposed effects tail-groups reclaim wasm32 reducer -> case hash-map-lookup symbol symbols of
       Some plans -> plans
       None -> []
   foreign-pointer-types :: ProgramInfo -> List UType
   foreign-pointer-types info = case info of
-    ProgramInfo datas descriptions instances (BindingIndex callable (ForeignBindings names symbols pointers isa-masks) hints definitions borrows) versions provider exposed effects tail-groups reclaim wasm32 families promoted -> pointers
+    ProgramInfo datas descriptions instances (BindingIndex callable (ForeignBindings names symbols pointers isa-masks) hints definitions borrows) versions provider exposed effects tail-groups reclaim wasm32 reducer -> pointers
   index-bindings :: CheckedProgram -> List CoreDefinition -> BindingIndex
   index-bindings checked definitions =
     let bindings = reverse (elaboration-bindings (checked.elaboration)) in
@@ -482,11 +485,11 @@ module Cinch.RuntimeIr where
     BindingIndex callable foreigns (collect-function-hints (checked.surface.modules) None) (index-definitions (reverse definitions) hash-map-empty) empty-ownership-plan
   program-ownership :: ProgramInfo -> OwnershipPlan
   program-ownership info = case info of
-    ProgramInfo datas descriptions instances (BindingIndex callable foreigns hints definitions plan) versions provider exposed effects tail-groups reclaim wasm32 families promoted -> plan
+    ProgramInfo datas descriptions instances (BindingIndex callable foreigns hints definitions plan) versions provider exposed effects tail-groups reclaim wasm32 reducer -> plan
   with-ownership-plan :: OwnershipPlan -> ProgramInfo -> ProgramInfo
   with-ownership-plan plan info = case info of
-    ProgramInfo datas descriptions instances (BindingIndex callable foreigns hints definitions old) versions provider exposed effects tail-groups reclaim wasm32 families promoted ->
-      ProgramInfo datas descriptions instances (BindingIndex callable foreigns hints definitions plan) versions provider exposed effects tail-groups reclaim wasm32 families promoted
+    ProgramInfo datas descriptions instances (BindingIndex callable foreigns hints definitions old) versions provider exposed effects tail-groups reclaim wasm32 reducer ->
+      ProgramInfo datas descriptions instances (BindingIndex callable foreigns hints definitions plan) versions provider exposed effects tail-groups reclaim wasm32 reducer
   program-borrow-modes :: ProgramInfo -> HashMap String (List Bool)
   program-borrow-modes info = case program-ownership info of
     OwnershipPlan borrows consumed arenas concurrent ret-uniq -> borrows
@@ -552,7 +555,7 @@ module Cinch.RuntimeIr where
     other : rest -> index-function-hints rest hints
   function-hints :: ProgramInfo -> String -> FunctionHints
   function-hints info name = case info of
-    ProgramInfo datas descriptions instances (BindingIndex callable foreigns (Some hints) definitions borrows) versions provider exposed effects tail-groups reclaim wasm32 families promoted -> lookup-hints name hints
+    ProgramInfo datas descriptions instances (BindingIndex callable foreigns (Some hints) definitions borrows) versions provider exposed effects tail-groups reclaim wasm32 reducer -> lookup-hints name hints
     other -> FunctionHints "" False None False
   function-hint :: ProgramInfo -> String -> String
   function-hint info name = case function-hints info name of FunctionHints inline cold loop mv -> inline
@@ -663,20 +666,20 @@ module Cinch.RuntimeIr where
     [] -> tail
     first : rest -> add-pointer-type first (add-pointer-types rest tail)
   with-versions :: List MethodVersion -> ProgramInfo -> ProgramInfo
-  with-versions versions info = case info of ProgramInfo datas descriptions instances bindings old provider exposed effects tail-groups reclaim wasm32 families promoted -> ProgramInfo datas descriptions instances bindings versions provider exposed effects tail-groups reclaim wasm32 families promoted
+  with-versions versions info = case info of ProgramInfo datas descriptions instances bindings old provider exposed effects tail-groups reclaim wasm32 reducer -> ProgramInfo datas descriptions instances bindings versions provider exposed effects tail-groups reclaim wasm32 reducer
   -- Whether this emission counts references (`--no-reclaim` and
   -- `CINCH_RECLAIM=0` select the other arm): the one switch every
   -- ownership operation reads, so a leak-baseline build emits none of
   -- them and every block it allocates stays live until exit.
   with-tail-groups :: HashMap String (Nat, Nat) -> ProgramInfo -> ProgramInfo
   with-tail-groups groups info = case info of
-    ProgramInfo datas descriptions instances bindings versions provider exposed effects old reclaim wasm32 families promoted ->
-      ProgramInfo datas descriptions instances bindings versions provider exposed effects groups reclaim wasm32 families promoted
+    ProgramInfo datas descriptions instances bindings versions provider exposed effects old reclaim wasm32 reducer ->
+      ProgramInfo datas descriptions instances bindings versions provider exposed effects groups reclaim wasm32 reducer
   exposed-worker :: String -> List String -> Bool
   exposed-worker name names = case names of [] -> False; first : rest -> name == first || exposed-worker name rest
   worker-linkage :: Writer -> String -> String
   worker-linkage w name = case writer-program w of
-    ProgramInfo datas descriptions instances bindings versions provider exposed effects tail-groups reclaim wasm32 families promoted -> case exposed of
+    ProgramInfo datas descriptions instances bindings versions provider exposed effects tail-groups reclaim wasm32 reducer -> case exposed of
       None -> ""
       Some names -> if exposed-worker name names then "" else "internal "
   same-classes :: List Nat -> List Nat -> Bool
@@ -782,7 +785,9 @@ module Cinch.RuntimeIr where
   -- Kernel Dec stores a tag only. Its checked proposition is erased;
   -- source datatypes cannot supply this builtin identity or its layout.
   decision-word-type :: UType -> Bool
-  decision-word-type ty = case base ty of
+  decision-word-type ty = decision-base (base ty)
+  decision-base :: UType -> Bool
+  decision-base ty = case ty of
     UApp (UCon name kind) predicate -> name == "b.Dec" && kind-equal kind (KFun KProp KType) && kind-equal (type-kind predicate) KProp && valid-type predicate
     other -> False
   foreign-type-equal :: UType -> UType -> Bool
@@ -819,9 +824,16 @@ module Cinch.RuntimeIr where
   val-code classes = case classes of [] -> False; code : rest -> is-val-class code || val-code rest
   val-refusal :: String
   val-refusal = "unboxed value type cannot occupy a uniform-word runtime container (wrap in Box)"
+  runtime-type :: RuntimeContext -> UType -> UType
+  runtime-type context ty = case reduce-if-needed (context.info.reducer) ty of
+    Some reduced -> reduced
+    None -> ty
+
   type-value-size-align :: RuntimeContext -> UType -> Option (Nat, Nat)
-  type-value-size-align context raw-ty =
-    let ty = base (reduce-types (context.info.type-families) (context.info.promoted-fns) raw-ty) in
+  type-value-size-align context ty = normalized-layout context (base (runtime-type context ty))
+
+  normalized-layout :: RuntimeContext -> UType -> Option (Nat, Nat)
+  normalized-layout context ty =
     case fixed-array-parts ty of
       Some pair -> pod-type-layout (program-word-bits (context.info)) (context.info.index-of.datas) ty
       None -> case ty of
@@ -860,7 +872,7 @@ module Cinch.RuntimeIr where
           Some _ -> Some 1
           None -> value-word-class context ty
   handler-word-type :: UType -> Bool
-  handler-word-type ty = case handler-parts (base ty) of Some parts -> True; None -> False
+  handler-word-type ty = case handler-parts ty of Some parts -> True; None -> False
   index-term-int-const :: IndexTerm -> Option Int
   index-term-int-const term = case term of
     IInteger n -> Some n
@@ -959,50 +971,69 @@ module Cinch.RuntimeIr where
 
   -- Sym is an immortal runtime handle, classified Raw by the object ABI.
   value-word-class :: RuntimeContext -> UType -> Option Nat
-  value-word-class context raw-ty =
-    let ty = reduce-types (context.info.type-families) (context.info.promoted-fns) raw-ty in
-    case sing-type-parts (base ty) of
+  value-word-class context raw-ty = case reduce-if-needed (context.info.reducer) raw-ty of
+    None -> reduced-value-word-class context raw-ty False
+    Some ty -> reduced-value-word-class context ty True
+
+  -- Inspect the unwrapped type once. Retain the original refinement for
+  -- immediate-range checks and the complete type for foreign ABI matching.
+  reduced-value-word-class :: RuntimeContext -> UType -> Bool -> Option Nat
+  reduced-value-word-class context ty ran-reduction =
+    let b = base ty in
+    case sing-type-parts b of
       Some (carrier, val) -> value-word-class context carrier
-      None -> case same-type-parts (base ty) of
+      None -> case same-type-parts b of
         Some _ -> Some 0
-        None -> case type-value-size-align context ty of
-          Some (sz, al) -> Some (encode-val-class sz al)
-          None -> if foreign-pointer ty || opaque-foreign-word ty (foreign-pointer-types (context.info)) then Some 0 else if decision-word-type ty || handler-word-type ty then Some 1 else if number ty then (if refinement-fits-immediate (program-wasm32 (context.info)) ty then Some 0 else Some 2) else if wide-scalar ty then Some 3 else if named ty "Bool" || named ty "Unit" || raw-integer ty || named ty "Char" || named ty "Sym" || named ty "F32" || named ty "F64" then Some 0 else case context of
-            RuntimeContext datas bounds rigids queue inlining -> case base ty of
-              -- Structural Copy/Kernel/Boxed witnesses travel as Unit, even in a polymorphic closure.
-              UApp (UCon name (KFun KType KType)) carrier | (name == "Copy") -> Some 0
-              UApp (UCon name (KFun KType KType)) carrier | (name == "Kernel") -> Some 0
-              UApp (UCon name (KFun KType KType)) carrier | (name == "Boxed") -> Some 0
-              UBound id name KType -> representation id bounds
-              URigid id name level KType -> (case representation id rigids of
-                Some code -> Some code
-                None -> if (ge-i64 (string-compare name "$gadt_") 0 && lt-i64 (string-compare name "$gadt`") 0)
-                  || (ge-i64 (string-compare name "$sing_") 0 && lt-i64 (string-compare name "$sing`") 0) then Some 1 else None)
-              UIndex carrier idx -> Some 0
-              UIndexMath op left right -> Some 0
-              UFun domain result -> Some 1
-              UFunEff domain row result -> Some 1
-              UUsageArrow usage arrow -> Some 1
-              UProofFun predicate row result -> Some 1
-              UPi id name domain row result -> Some 1
-              -- A polymorphic value is its class-indexed bundle: one block.
-              UForall qs body -> Some 1
-              UQual qs body -> Some 1
-              UTuple fields -> if field-types context fields 0 then Some 1 else None
-              USigma id name domain body -> if field-types context (UArg domain (UArg body UEnd)) 0 then Some 1 else None
-              other -> case type-head ty of
-                UCon name kind -> if (name == "b.Io" && kind-equal kind (KFun KRegion KType)) || (name == "b.Scope" && kind-equal kind scope-kind) || (name == "b.Task" && kind-equal kind task-kind) then Some 0
-                  else if promoted-ctor-name name || promoted-str-name name || is-promoted-fn-name name then Some 0
-                  else if is-type-family-name name (datas.type-families) then Some 1
-                  else if (array-type-name name || cell-type-name name) && kind-equal kind (KFun KType KType) then Some 1
-                  else if (name == "Bytes" || name == "String" || name == "AtomicCell") && kind-equal kind KType then Some 1 else
-                  (case data-declaration name datas of
-                    Some d -> Some (data-applied-word-class context d ty)
-                    None -> if kind-equal kind KType && checked-string-word name datas then Some 1
-                      else case find-class name (datas.classes) of Some description -> Some 1; None -> None)
-                UBound id name kind -> applied-former-class ty kind (representation id bounds)
-                URigid id name level kind -> applied-former-class ty kind (representation id rigids)
-                other -> None
+        None ->
+          let layout = if ran-reduction then type-value-size-align context ty else normalized-layout context b in
+          case layout of
+            Some (sz, al) -> Some (encode-val-class sz al)
+            None ->
+              if foreign-pointer ty || opaque-foreign-word ty (foreign-pointer-types (context.info)) then Some 0
+              else if decision-base b || handler-word-type b then Some 1
+              else case b of
+                UCon name KType | number-name name -> if refinement-fits-immediate (program-wasm32 (context.info)) ty then Some 0 else Some 2
+                UCon name KType | wide-name name -> Some 3
+                UCon name KType | scalar-name name || name == "Sym" || name == "F32" || name == "F64" -> Some 0
+                other -> structural-word-class context ty b
+
+  structural-word-class :: RuntimeContext -> UType -> UType -> Option Nat
+  structural-word-class context ty b = case context of
+    RuntimeContext datas bounds rigids queue inlining -> case b of
+      -- Structural Copy/Kernel/Boxed witnesses travel as Unit, even in a polymorphic closure.
+      UApp (UCon name (KFun KType KType)) carrier | (name == "Copy") -> Some 0
+      UApp (UCon name (KFun KType KType)) carrier | (name == "Kernel") -> Some 0
+      UApp (UCon name (KFun KType KType)) carrier | (name == "Boxed") -> Some 0
+      UBound id name KType -> representation id bounds
+      URigid id name level KType -> (case representation id rigids of
+        Some code -> Some code
+        None -> if (ge-i64 (string-compare name "$gadt_") 0 && lt-i64 (string-compare name "$gadt`") 0)
+          || (ge-i64 (string-compare name "$sing_") 0 && lt-i64 (string-compare name "$sing`") 0) then Some 1 else None)
+      UIndex carrier idx -> Some 0
+      UIndexMath op left right -> Some 0
+      UFun domain result -> Some 1
+      UFunEff domain row result -> Some 1
+      UUsageArrow usage arrow -> Some 1
+      UProofFun predicate row result -> Some 1
+      UPi id name domain row result -> Some 1
+      -- A polymorphic value is its class-indexed bundle: one block.
+      UForall qs body -> Some 1
+      UQual qs body -> Some 1
+      UTuple fields -> if field-types context fields 0 then Some 1 else None
+      USigma id name domain body -> if field-types context (UArg domain (UArg body UEnd)) 0 then Some 1 else None
+      other -> case type-head b of
+        UCon name kind -> if (name == "b.Io" && kind-equal kind (KFun KRegion KType)) || (name == "b.Scope" && kind-equal kind scope-kind) || (name == "b.Task" && kind-equal kind task-kind) then Some 0
+          else if promoted-ctor-name name || promoted-str-name name || is-promoted-fn-name name then Some 0
+          else if store-has-family (datas.reducer) name then Some 1
+          else if (array-type-name name || cell-type-name name) && kind-equal kind (KFun KType KType) then Some 1
+          else if (name == "Bytes" || name == "String" || name == "AtomicCell") && kind-equal kind KType then Some 1 else
+          (case data-declaration name datas of
+            Some d -> Some (data-applied-word-class context d b)
+            None -> if kind-equal kind KType && checked-string-word name datas then Some 1
+              else case find-class name (datas.classes) of Some description -> Some 1; None -> None)
+        UBound id name kind -> applied-former-class ty kind (representation id bounds)
+        URigid id name level kind -> applied-former-class ty kind (representation id rigids)
+        other -> None
   type-arg-list :: UType -> List UType -> List UType
   type-arg-list ty acc = case ty of
     UApp f a -> type-arg-list f (a : acc)
@@ -1095,13 +1126,13 @@ module Cinch.RuntimeIr where
   -- cell) refuses it by name rather than encode code 3, which the runtime's
   -- pointer map reserves as invalid.
   wide-scalar :: UType -> Bool
-  wide-scalar ty = named ty "I128" || named ty "U128"
+  wide-scalar ty = case base ty of UCon name KType -> wide-name name; other -> False
   wide-type :: RuntimeContext -> UType -> Bool
   wide-type context ty = case word-class context ty of Some 3 -> True; other -> False
   -- The LLVM type a value of this type travels as.
   value-llvm :: RuntimeContext -> UType -> String
   value-llvm context ty =
-    let b = base (reduce-types (context.info.type-families) (context.info.promoted-fns) ty) in
+    let b = base (runtime-type context ty) in
     if foreign-pointer b then "ptr"
     else case borrow-type-parts b of
       Some (is-mut, region, carrier) | is-value-type context carrier -> "ptr"
@@ -1680,7 +1711,7 @@ module Cinch.RuntimeIr where
     d : rest -> index-definitions rest (hash-map-insert (d.name) d table)
   worker-definition :: String -> Writer -> Option CoreDefinition
   worker-definition name w = case writer-program w of
-    ProgramInfo datas descriptions instances (BindingIndex callable foreigns hints definitions borrows) versions provider exposed effects groups reclaim wasm32 families promoted -> hash-map-lookup name definitions
+    ProgramInfo datas descriptions instances (BindingIndex callable foreigns hints definitions borrows) versions provider exposed effects groups reclaim wasm32 reducer -> hash-map-lookup name definitions
   borrowed-local-word :: List Local -> CoreTerm -> Option String
   borrowed-local-word locals term = case term of
     CForget sp ty inner -> borrowed-local-word locals inner
@@ -10183,7 +10214,7 @@ module Cinch.RuntimeIr where
 
   emit-store-at :: Writer -> String -> Nat -> UType -> String -> Writer
   emit-store-at w base-ptr off raw-ty val =
-    let ty = base (reduce-types (w.context.info.type-families) (w.context.info.promoted-fns) raw-ty) in
+    let ty = base (runtime-type (w.context) raw-ty) in
     let ptr-bytes = program-ptr-bytes (writer-program w) in
     case emit-gep-offset w base-ptr off of
       (w1, slot) ->
@@ -10227,7 +10258,7 @@ module Cinch.RuntimeIr where
 
   emit-load-at :: Writer -> String -> Nat -> UType -> (Writer, String)
   emit-load-at w base-ptr off raw-ty =
-    let ty = base (reduce-types (w.context.info.type-families) (w.context.info.promoted-fns) raw-ty) in
+    let ty = base (runtime-type (w.context) raw-ty) in
     let ptr-bytes = program-ptr-bytes (writer-program w) in
     case emit-gep-offset w base-ptr off of
       (w1, slot) ->
@@ -10878,7 +10909,7 @@ module Cinch.RuntimeIr where
   def-isa-mask info definitions d =
     if program-wasm32 info then 0
     else case info of
-      ProgramInfo datas descriptions instances (BindingIndex callable (ForeignBindings names symbols pointers isa-masks) hints defs borrows) versions provider exposed effects tail-groups reclaim wasm32 families promoted ->
+      ProgramInfo datas descriptions instances (BindingIndex callable (ForeignBindings names symbols pointers isa-masks) hints defs borrows) versions provider exposed effects tail-groups reclaim wasm32 reducer ->
         case hash-map-lookup (d.name) isa-masks of
           Some m -> m
           None -> 0
@@ -13625,7 +13656,7 @@ module Cinch.RuntimeIr where
   emit-runtime-library-with-object-mode inlining checked provider roots =
     let typed = checked.elaboration in
     let definitions = elaboration-core typed <> instance-definitions (elaboration-instances typed) in
-    let info = ProgramInfo (index-data (elaboration-data typed)) (elaboration-classes typed) (elaboration-instances typed) (index-bindings checked definitions) [] provider (Some (root-symbols roots)) (elaboration-effects typed) hash-map-empty True (target-caps-of-wasm False) (elaboration-type-families typed) (elaboration-promoted-fns typed) in
+    let info = ProgramInfo (index-data (elaboration-data typed)) (elaboration-classes typed) (elaboration-instances typed) (index-bindings checked definitions) [] provider (Some (root-symbols roots)) (elaboration-effects typed) hash-map-empty True (target-caps-of-wasm False) (elaboration-reducer typed) in
     let plan = inline-plan inlining definitions info in
     let exports = checked-c-exports (elaboration-bindings typed) in
     case workers definitions (foreign-export-bridges exports (settled-workers-with-plan plan definitions (roots <> foreign-export-roots exports) info)) of
@@ -13762,7 +13793,7 @@ module Cinch.RuntimeIr where
   runtime-library-unit-roots checked demands =
     let typed = checked.elaboration in
     let definitions = elaboration-core typed <> library-intrinsic-definitions (elaboration-bindings typed) in
-    let info = ProgramInfo (index-data (elaboration-data typed)) (elaboration-classes typed) (elaboration-instances typed) (index-bindings checked []) [] None (Some []) (elaboration-effects typed) hash-map-empty True (target-caps-of-wasm False) (elaboration-type-families typed) (elaboration-promoted-fns typed) in
+    let info = ProgramInfo (index-data (elaboration-data typed)) (elaboration-classes typed) (elaboration-instances typed) (index-bindings checked []) [] None (Some []) (elaboration-effects typed) hash-map-empty True (target-caps-of-wasm False) (elaboration-reducer typed) in
     case (library-default-definitions definitions, library-default-constructors (elaboration-data typed) (empty-writer info)) of
       (Ok ordinary, Ok constructors) -> case library-requested-units demands definitions (elaboration-data typed) of
         Ok requested -> Ok (ordinary <> constructors <> requested)
@@ -13919,7 +13950,7 @@ module Cinch.RuntimeIr where
     let typed = checked.elaboration in
     let definitions = elaboration-core typed <> library-intrinsic-definitions (elaboration-bindings typed) <> instance-definitions (elaboration-instances typed) in
     let selected = library-selected-roots roots in
-    let info = ProgramInfo (index-data (elaboration-data typed)) (elaboration-classes typed) (elaboration-instances typed) (index-bindings checked definitions) [] provider (Some []) (elaboration-effects typed) hash-map-empty True caps (elaboration-type-families typed) (elaboration-promoted-fns typed) in
+    let info = ProgramInfo (index-data (elaboration-data typed)) (elaboration-classes typed) (elaboration-instances typed) (index-bindings checked definitions) [] provider (Some []) (elaboration-effects typed) hash-map-empty True caps (elaboration-reducer typed) in
     let plan = inline-plan inlining definitions info in
     let exports = checked-c-exports (elaboration-bindings typed) in
     case library-bridges definitions roots [] (foreign-export-bridges exports (settled-workers-with-plan-tuned tuning plan definitions (selected <> foreign-export-roots exports) info)) of
@@ -13971,7 +14002,7 @@ module Cinch.RuntimeIr where
     let binding-names = map checked-name (elaboration-bindings typed) in
     let ad-definitions = lower-ad-program datas (elaboration-type-families typed) (elaboration-promoted-fns typed) binding-names raw-definitions in
     let definitions = partial-eval-program datas ad-definitions in
-    let info = ProgramInfo (index-data datas) (elaboration-classes typed) (elaboration-instances typed) (index-bindings checked definitions) [] provider None (elaboration-effects typed) hash-map-empty reclaim caps (elaboration-type-families typed) (elaboration-promoted-fns typed) in
+    let info = ProgramInfo (index-data datas) (elaboration-classes typed) (elaboration-instances typed) (index-bindings checked definitions) [] provider None (elaboration-effects typed) hash-map-empty reclaim caps (elaboration-reducer typed) in
     let exports = checked-c-exports (elaboration-bindings typed) in
     let roots = foreign-export-roots exports in
     let plan = inline-plan inlining definitions info in
@@ -14498,7 +14529,7 @@ module Cinch.RuntimeIr where
         let binding-names = map checked-name (elaboration-bindings typed) in
         let ad-definitions = lower-ad-program datas (elaboration-type-families typed) (elaboration-promoted-fns typed) binding-names raw-definitions in
         let definitions = partial-eval-program datas ad-definitions in
-        let info = ProgramInfo (index-data datas) (elaboration-classes typed) (elaboration-instances typed) (index-bindings checked definitions) [] provider None (elaboration-effects typed) hash-map-empty reclaim caps (elaboration-type-families typed) (elaboration-promoted-fns typed) in
+        let info = ProgramInfo (index-data datas) (elaboration-classes typed) (elaboration-instances typed) (index-bindings checked definitions) [] provider None (elaboration-effects typed) hash-map-empty reclaim caps (elaboration-reducer typed) in
         let roots = test-worker-roots tests in
         let plan = inline-plan inlining definitions info in
         let concurrent = program-uses-concurrency definitions in
@@ -14723,7 +14754,7 @@ module Cinch.RuntimeIr where
     let raw-definitions = elaboration-core typed <> instance-definitions (elaboration-instances typed) in
     let datas = elaboration-data typed in
     let caps = target-caps-of-profile profile in
-    let info = ProgramInfo (index-data datas) (elaboration-classes typed) (elaboration-instances typed) (index-bindings checked raw-definitions) [] None None (elaboration-effects typed) hash-map-empty True caps (elaboration-type-families typed) (elaboration-promoted-fns typed) in
+    let info = ProgramInfo (index-data datas) (elaboration-classes typed) (elaboration-instances typed) (index-bindings checked raw-definitions) [] None None (elaboration-effects typed) hash-map-empty True caps (elaboration-reducer typed) in
     RuntimeContext info [] [] empty-queue NoInline
 
   discover-benchmarks :: TargetProfile -> CheckedProgram -> Result (List Diagnostic) (List DiscoveredBench)
@@ -15164,7 +15195,7 @@ module Cinch.RuntimeIr where
         let binding-names = map checked-name (elaboration-bindings typed) in
         let ad-definitions = lower-ad-program datas (elaboration-type-families typed) (elaboration-promoted-fns typed) binding-names raw-definitions in
         let definitions = partial-eval-program datas ad-definitions in
-        let info = ProgramInfo (index-data datas) (elaboration-classes typed) (elaboration-instances typed) (index-bindings checked definitions) [] provider None (elaboration-effects typed) hash-map-empty reclaim caps (elaboration-type-families typed) (elaboration-promoted-fns typed) in
+        let info = ProgramInfo (index-data datas) (elaboration-classes typed) (elaboration-instances typed) (index-bindings checked definitions) [] provider None (elaboration-effects typed) hash-map-empty reclaim caps (elaboration-reducer typed) in
         let roots = bench-worker-roots benches definitions in
         let plan = inline-plan inlining definitions info in
         let concurrent = program-uses-concurrency definitions in

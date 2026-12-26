@@ -58,6 +58,24 @@ def backend_module(count):
     return "\n".join(lines) + "\n"
 
 
+def representation_module(families):
+    # Hold the worker graph and reduced argument types constant. Only P0
+    # applies, so increasing the rule count measures unrelated lookups too.
+    lines = ["module Main where", "  data Boxed a where", "    Wrap :: a -> Boxed a"]
+    for i in range(families):
+        lines.extend([f"  type family P{i} a where", f"    P{i} Int = Int", f"    P{i} _ = Bool"])
+    ty = "P0 Int" if families else "Int"
+    value, pattern = "42", "x"
+    for _ in range(8):
+        ty = f"Boxed ({ty})"
+        value, pattern = f"Wrap ({value})", f"Wrap ({pattern})"
+    for i in range(64):
+        body = "x" if i == 0 else f"f{i-1} x"
+        lines.extend(["  #[inline(never)]", f"  f{i} :: {ty} -> {ty}", f"  f{i} x = {body}"])
+    lines.extend(["  main :: Int", f"  main = case f63 ({value}) of", f"    {pattern} -> x"])
+    return "\n".join(lines) + "\n"
+
+
 def forwarding_module(branches, eligible):
     # Four calls exhaust the backend's forwarding budget. Vary the arguments
     # to keep the branches distinct without specializing away the workers.
@@ -170,6 +188,7 @@ def main():
     parser.add_argument("--array-size", type=positive, default=67108865)
     parser.add_argument("--types", type=positive, default=256)
     parser.add_argument("--branches", type=positive, default=8)
+    parser.add_argument("--families", type=positive, default=32)
     args = parser.parse_args()
     if args.write_seed_inputs:
         seed_inputs(args.write_seed_inputs)
@@ -189,6 +208,10 @@ def main():
         source.write_text(backend_module(args.types))
         print(f"{args.types} data types --emit-ir-only", flush=True)
         compare(compilers, directory, "--emit-ir-only", args.samples)
+        for families in (0, args.families):
+            source.write_text(representation_module(families))
+            print(f"{families} type families, 64 workers --emit-ir-only", flush=True)
+            compare(compilers, directory, "--emit-ir-only", args.samples)
         for eligible in (True, False):
             source.write_text(forwarding_module(args.branches, eligible))
             print(f"{args.branches} branches, CSR eligible={eligible} --emit-ir-only", flush=True)
