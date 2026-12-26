@@ -22,7 +22,8 @@ module Cinch.Infer where
   import Data.String (string-compare, string-byte-length, string-slice, string-utf8-first)
   import Prim.Machine (ge-i64, lt-i64)
   import Cinch.Core
-  import Cinch.Layout (check-layouts, check-layouts-for, is-value-repr, fixed-array-parts, pod-type-layout, value-layout-of)
+  import Cinch.Layout (align-up, check-layouts, check-layouts-for, is-value-repr, fixed-array-parts)
+  import Cinch.ValueRules (check-value-rules)
   import Cinch.Logical (specification-names, split-specifications, check-specification)
   import Cinch.Unpack (check-unpacked-records)
   import Cinch.Instance
@@ -342,20 +343,10 @@ module Cinch.Infer where
     MkForeignExport :: String -> ForeignPlan -> CheckedBinding
     MkForeignBinding :: String -> Scheme -> ForeignPlan -> CheckedBinding
     MkBodyBinding :: BodyBinding -> CheckedBinding
-    -- The module environment's cache entry: the checked body contracts, the
-    -- position of each name's first binding in the rest of the list, the
-    -- rest of the list as a balanced tree, and the projections above. A
-    -- binding cannot live in the map directly: a recursive occurrence nested
-    -- inside another type constructor is outside the positivity discipline.
-    -- So the map gives a position and the tree, which is built from this
-    -- family's own constructor, turns the position into the binding in a
-    -- number of steps logarithmic in the module rather than linear in it.
-    MkBodyContext :: BodyBindings -> HashMap String Nat -> CheckedBinding -> EnvCache -> CheckedBinding
-    -- An interior node of that tree: the number of bindings under the left
-    -- branch, then the two branches. A leaf is the binding itself. A node
-    -- lives only under a cache entry and is never an element of an
-    -- environment.
-    MkBindingIndex :: Nat -> CheckedBinding -> CheckedBinding -> CheckedBinding
+    -- At the module boundary names point to the first matching slot in
+    -- an immutable snapshot. The sealed Array payload preserves strict
+    -- positivity, so the slots can hold CheckedBinding references directly.
+    MkBodyContext :: BodyBindings -> HashMap String Nat -> Array CheckedBinding -> EnvCache -> CheckedBinding
     -- Temporary lookup boundary used only while adding a declaration's
     -- bindings. Pure algebraic data (name -> slot index + binary trie over
     -- slots) so `CheckedBinding` and `Elaboration` satisfy `Share`.
@@ -379,11 +370,11 @@ module Cinch.Infer where
     MkCapabilityBinding :: String -> CheckedBinding
     MkBvContext :: Nat -> List SpecDef -> List SpecRecordDef -> List (String, String) -> CheckedBinding
   checked-name :: CheckedBinding -> String
-  checked-name b = case b of MkBodyContext context names index cache -> ""; MkBindingIndex half left right -> ""; MkRegistrationLookup names trie -> ""; MkRegNode value zero one -> ""; MkRegistrationMissing -> ""; MkBodyBinding binding -> binding-name binding; MkCheckedBinding name sc role -> name; MkForeignExport name plan -> ""; MkForeignBinding name sc plan -> name; MkMethodBinding name sc owner slot -> name; MkConditionalBinding origin name owner slot dictionary head sc guarded -> name; MkGivenBinding name ty symbol -> name; MkLocalBinding name sc id level -> name; MkRefinedLocal name orig ref id level -> name; MkMemoBinding name ty id -> name; MkValueBinding name sc id level value -> name; MkIntrinsicBinding name sc symbol -> name; MkProofBinding origin invalidated fact -> ""; MkErasedBinding name predicate id origin invalidated -> name; MkOverloadBinding name candidates -> name; MkSyntaxBinding name -> name; MkCapabilityBinding name -> ""; MkBvContext wb defs recs cache -> ""
+  checked-name b = case b of MkBodyContext context names index cache -> ""; MkRegistrationLookup names trie -> ""; MkRegNode value zero one -> ""; MkRegistrationMissing -> ""; MkBodyBinding binding -> binding-name binding; MkCheckedBinding name sc role -> name; MkForeignExport name plan -> ""; MkForeignBinding name sc plan -> name; MkMethodBinding name sc owner slot -> name; MkConditionalBinding origin name owner slot dictionary head sc guarded -> name; MkGivenBinding name ty symbol -> name; MkLocalBinding name sc id level -> name; MkRefinedLocal name orig ref id level -> name; MkMemoBinding name ty id -> name; MkValueBinding name sc id level value -> name; MkIntrinsicBinding name sc symbol -> name; MkProofBinding origin invalidated fact -> ""; MkErasedBinding name predicate id origin invalidated -> name; MkOverloadBinding name candidates -> name; MkSyntaxBinding name -> name; MkCapabilityBinding name -> ""; MkBvContext wb defs recs cache -> ""
   checked-scheme :: CheckedBinding -> Scheme
-  checked-scheme b = case b of MkBodyContext context names index cache -> mono UError; MkBindingIndex half left right -> mono UError; MkRegistrationLookup names trie -> mono UError; MkRegNode value zero one -> mono UError; MkRegistrationMissing -> mono UError; MkBodyBinding binding -> binding-scheme binding; MkCheckedBinding name sc role -> sc; MkForeignExport name plan -> mono UError; MkForeignBinding name sc plan -> sc; MkMethodBinding name sc owner slot -> sc; MkConditionalBinding origin name owner slot dictionary head sc guarded -> sc; MkGivenBinding name ty symbol -> mono ty; MkLocalBinding name sc id level -> sc; MkRefinedLocal name orig ref id level -> mono ref; MkMemoBinding name ty id -> mono ty; MkValueBinding name sc id level value -> sc; MkIntrinsicBinding name sc symbol -> sc; MkProofBinding origin invalidated fact -> mono UError; MkErasedBinding name predicate id origin invalidated -> mono predicate; MkOverloadBinding name candidates -> mono UError; MkSyntaxBinding name -> mono UError; MkCapabilityBinding name -> mono UError; MkBvContext wb defs recs cache -> mono UError
+  checked-scheme b = case b of MkBodyContext context names index cache -> mono UError; MkRegistrationLookup names trie -> mono UError; MkRegNode value zero one -> mono UError; MkRegistrationMissing -> mono UError; MkBodyBinding binding -> binding-scheme binding; MkCheckedBinding name sc role -> sc; MkForeignExport name plan -> mono UError; MkForeignBinding name sc plan -> sc; MkMethodBinding name sc owner slot -> sc; MkConditionalBinding origin name owner slot dictionary head sc guarded -> sc; MkGivenBinding name ty symbol -> mono ty; MkLocalBinding name sc id level -> sc; MkRefinedLocal name orig ref id level -> mono ref; MkMemoBinding name ty id -> mono ty; MkValueBinding name sc id level value -> sc; MkIntrinsicBinding name sc symbol -> sc; MkProofBinding origin invalidated fact -> mono UError; MkErasedBinding name predicate id origin invalidated -> mono predicate; MkOverloadBinding name candidates -> mono UError; MkSyntaxBinding name -> mono UError; MkCapabilityBinding name -> mono UError; MkBvContext wb defs recs cache -> mono UError
   checked-role :: CheckedBinding -> String
-  checked-role b = case b of MkBodyContext context names index cache -> "body-context"; MkBindingIndex half left right -> "binding-index"; MkRegistrationLookup names trie -> "registration-lookup"; MkRegNode value zero one -> "registration-node"; MkRegistrationMissing -> "registration-missing"; MkBodyBinding binding -> binding-role binding; MkCheckedBinding name sc role -> role; MkForeignExport name plan -> "foreign-export"; MkForeignBinding name sc plan -> "foreign"; MkMethodBinding name sc owner slot -> "method"; MkConditionalBinding origin name owner slot dictionary head sc guarded -> conditional-role origin; MkGivenBinding name ty symbol -> "dictionary"; MkLocalBinding name sc id level -> "local"; MkRefinedLocal name orig ref id level -> "local"; MkMemoBinding name ty id -> "local"; MkValueBinding name sc id level value -> "local"; MkIntrinsicBinding name sc symbol -> "intrinsic"; MkProofBinding origin invalidated fact -> "proof"; MkErasedBinding name predicate id origin invalidated -> "erased-proof"; MkOverloadBinding name candidates -> "overload"; MkSyntaxBinding name -> "builtin-syntax"; MkCapabilityBinding name -> "capability"; MkBvContext wb defs recs cache -> "bv-context"
+  checked-role b = case b of MkBodyContext context names index cache -> "body-context"; MkRegistrationLookup names trie -> "registration-lookup"; MkRegNode value zero one -> "registration-node"; MkRegistrationMissing -> "registration-missing"; MkBodyBinding binding -> binding-role binding; MkCheckedBinding name sc role -> role; MkForeignExport name plan -> "foreign-export"; MkForeignBinding name sc plan -> "foreign"; MkMethodBinding name sc owner slot -> "method"; MkConditionalBinding origin name owner slot dictionary head sc guarded -> conditional-role origin; MkGivenBinding name ty symbol -> "dictionary"; MkLocalBinding name sc id level -> "local"; MkRefinedLocal name orig ref id level -> "local"; MkMemoBinding name ty id -> "local"; MkValueBinding name sc id level value -> "local"; MkIntrinsicBinding name sc symbol -> "intrinsic"; MkProofBinding origin invalidated fact -> "proof"; MkErasedBinding name predicate id origin invalidated -> "erased-proof"; MkOverloadBinding name candidates -> "overload"; MkSyntaxBinding name -> "builtin-syntax"; MkCapabilityBinding name -> "capability"; MkBvContext wb defs recs cache -> "bv-context"
   -- Retain the declaring instance/slot for backend authorization. This
   -- does not introduce a source binding for the private implementation.
   checked-conditional-target :: CheckedBinding -> Option (String, String, Nat)
@@ -1787,7 +1778,7 @@ module Cinch.Infer where
           Err msg -> Err msg
           Ok (fsz, fnat) ->
             let eff-al = case packed-opt of Some cap -> layout-min-nat fnat cap; None -> fnat in
-            let off = prelim-align-up offset eff-al in
+            let off = align-up offset eff-al in
             layout-record-fields-loop ptr-bytes kinds seen packed-opt rest (off + fsz) (prelim-max-nat natural eff-al) ((fname, off) : acc)
 
   layout-query-record :: Nat -> TypeContext -> List String -> String -> Result String (Nat, Nat, List (String, Nat))
@@ -1813,7 +1804,7 @@ module Cinch.Infer where
                           None -> case packed-opt of
                             Some cap -> layout-min-nat natural cap
                             None -> natural in
-                    let total-sz = prelim-align-up raw-end type-al in
+                    let total-sz = align-up raw-end type-al in
                     Ok (total-sz, type-al, offsets)
 
   layout-query-type :: Nat -> TypeContext -> List String -> UType -> Result String (Nat, Nat)
@@ -1823,7 +1814,7 @@ module Cinch.Infer where
     other -> case fixed-array-parts other of
       Some (n, elem) -> (case layout-query-type ptr-bytes kinds seen elem of
         Err msg -> Err msg
-        Ok (esz, eal) -> Ok (n * prelim-align-up esz eal, eal))
+        Ok (esz, eal) -> Ok (n * align-up esz eal, eal))
       None -> case other of
         UCon name KType ->
           if name == "Unit" || name == "()" then Ok (0, 1)
@@ -4121,11 +4112,9 @@ module Cinch.Infer where
     let s0 = with-families-and-promoted (context-type-families k2) (context-promoted-fns k2) st in
     case collect-type-family-rules ds k2 s0 of
       (k3, s1) -> collect-data-family-instances ds k3 s1
-  -- The first binding named `name`. Below the module environment's cache
-  -- entry the name index gives its position in the list and the entry's
-  -- tree gives the binding at that position. The entry seals what is below
-  -- it: `invalidate-proof-bindings` stops there and every other walk either
-  -- stops or reads, so the tree built at the seal is the list.
+  -- Search lexical bindings first. The cache seals the suffix below it:
+  -- invalidate-proof-bindings stops here, and all other walks only read
+  -- that suffix. The name index and slot array use the same list order.
   lookup-binding :: String -> List CheckedBinding -> Option CheckedBinding
   lookup-binding name env = case env of
     [] -> None
@@ -4137,7 +4126,7 @@ module Cinch.Infer where
     b : rest -> if name == checked-name b then Some b else case b of
       MkBodyContext context names index cache -> (case hash-map-lookup name names of
         None -> None
-        Some position -> binding-at index position)
+        Some position -> array-get index position)
       other -> lookup-binding name rest
   reg-trie-lookup :: Nat -> CheckedBinding -> CheckedBinding
   reg-trie-lookup key trie = case trie of
@@ -4151,27 +4140,6 @@ module Cinch.Infer where
     other -> if key == 0 then MkRegNode binding MkRegistrationMissing MkRegistrationMissing
       else if key % 2 == 0 then MkRegNode MkRegistrationMissing (reg-trie-insert (key / 2) binding MkRegistrationMissing) MkRegistrationMissing
       else MkRegNode MkRegistrationMissing MkRegistrationMissing (reg-trie-insert (key / 2) binding MkRegistrationMissing)
-  binding-at :: CheckedBinding -> Nat -> Option CheckedBinding
-  binding-at index position = case index of
-    MkBindingIndex half left right -> if half <= position then binding-at right (position - half) else binding-at left position
-    leaf -> if position == 0 then Some leaf else None
-  -- The balanced tree over the first `count` bindings of `env`, and the
-  -- bindings after them. Splitting the count rather than the list keeps the
-  -- build one pass.
-  binding-tree :: Nat -> List CheckedBinding -> (CheckedBinding, List CheckedBinding)
-  binding-tree count env =
-    if count <= 1 then (case env of
-      b : rest -> (b, rest)
-      -- An empty environment has an empty name index, so nothing asks.
-      [] -> (MkSyntaxBinding "", []))
-    else let half = count / 2 in
-      (case binding-tree half env of
-        (left, after) -> (case binding-tree (half + count % 2) after of
-          (right, remaining) -> (MkBindingIndex half left right, remaining)))
-  binding-count :: List CheckedBinding -> Nat -> Nat
-  binding-count env count = case env of [] -> count; b : rest -> binding-count rest (count + 1)
-  binding-index :: List CheckedBinding -> CheckedBinding
-  binding-index env = case binding-tree (binding-count env 0) env of (index, remaining) -> index
   add-binding :: Span -> String -> Scheme -> String -> List CheckedBinding -> Store -> (List CheckedBinding, Store)
   add-binding sp name sc role env st = case lookup-binding name env of
     Some prior -> (env, add-error sp (if role == "value" && checked-role prior == "value" then
@@ -5744,12 +5712,6 @@ module Cinch.Infer where
     (DRecord sp name ps fields) : rest -> if name == wanted then Some fields else find-record-fields wanted rest
     other : rest -> find-record-fields wanted rest
 
-  prelim-mod-nat :: Nat -> Nat -> Nat
-  prelim-mod-nat n a = if a <= 1 then 0 else if a <= n then prelim-mod-nat (n - a) a else n
-
-  prelim-align-up :: Nat -> Nat -> Nat
-  prelim-align-up n a = if a <= 1 then n else let r = prelim-mod-nat n a in if r == 0 then n else if r <= a then n + (a - r) else n
-
   prelim-max-nat :: Nat -> Nat -> Nat
   prelim-max-nat a b = if a >= b then a else b
 
@@ -5770,7 +5732,7 @@ module Cinch.Infer where
     UApp (UCon name kind) pointee | has name ["RawPtr", "Borrowed", "MaybeNull"] -> Some (ptr-bytes, ptr-bytes)
     other -> case fixed-array-parts other of
       Some (n, elem) -> (case prelim-type-layout ptr-bytes decls kinds seen elem of
-        Some (esz, eal) -> Some (n * prelim-align-up esz eal, eal)
+        Some (esz, eal) -> Some (n * align-up esz eal, eal)
         None -> None)
       None -> case other of
         UCon name KType -> (case prelim-scalar-size ptr-bytes name of
@@ -5780,10 +5742,10 @@ module Cinch.Infer where
 
   prelim-fields-layout :: Nat -> List Decl -> TypeContext -> List String -> List (String, TypeExpr) -> Nat -> Nat -> Option (Nat, Nat)
   prelim-fields-layout ptr-bytes decls kinds seen fields offset natural = case fields of
-    [] -> Some (prelim-align-up offset natural, natural)
+    [] -> Some (align-up offset natural, natural)
     (fname, fty) : rest -> case convert False kinds [] fty (empty-store "prelim-value") of
       (ut, st1) -> case prelim-type-layout ptr-bytes decls kinds seen (normalize st1 ut) of
-        Some (fsz, fal) -> let off = prelim-align-up offset fal in
+        Some (fsz, fal) -> let off = align-up offset fal in
           prelim-fields-layout ptr-bytes decls kinds seen rest (off + fsz) (prelim-max-nat natural fal)
         None -> None
 
@@ -6688,7 +6650,7 @@ module Cinch.Infer where
   cache-body-context :: List CheckedBinding -> Store -> (List CheckedBinding, Store)
   cache-body-context env st = case check-body-bindings (env-body-bindings env) of
     Some context -> if contains-lexical-binding env then (env, st)
-      else ((MkBodyContext context (binding-names env) (binding-index env) (env-cache env)) : env, st)
+      else ((MkBodyContext context (binding-names env) (array-from-list env) (env-cache env)) : env, st)
     None -> (env, add-error zero "conflicting body contracts in proof context" st)
   -- The marker seals module declarations. A lexical environment still uses
   -- the ordinary walks so every proof keeps its identity and write history.
@@ -11715,7 +11677,6 @@ module Cinch.Infer where
   finish-binding st b = case b of
     MkBodyBinding binding -> b
     MkBodyContext context names index cache -> b
-    MkBindingIndex half left right -> b
     MkRegistrationLookup names trie -> b
     MkRegNode value zero one -> b
     MkRegistrationMissing -> b
@@ -13357,521 +13318,6 @@ module Cinch.Infer where
       (MkSpecDef nm (spec-pat-names pats) body) : (collect-spec-defs rest)
     (DSpec sp inner) : rest -> collect-spec-defs (inner : rest)
     other : rest -> collect-spec-defs rest
-
-  is-unboxed-value-type :: List CoreData -> UType -> Bool
-  is-unboxed-value-type datas ty = case refinement-view ty of
-    URefine id nm base pred -> is-unboxed-value-type datas base
-    other -> case fixed-array-parts other of
-      Some pair -> True
-      None -> case root-name other of
-        Some owner -> (case value-layout-of owner datas of Some layout -> True; None -> False)
-        None -> False
-
-  any-unboxed-value-type :: List CoreData -> List UType -> Bool
-  any-unboxed-value-type datas types = case types of
-    [] -> False
-    first : rest -> is-unboxed-value-type datas first || any-unboxed-value-type datas rest
-
-  any-unboxed-free-local :: List CoreData -> List (Nat, UType) -> Bool
-  any-unboxed-free-local datas free = case free of
-    [] -> False
-    (id, ty) : rest -> is-unboxed-value-type datas ty || any-unboxed-free-local datas rest
-
-  find-value-field :: String -> List ValueField -> Option ValueField
-  find-value-field wanted fields = case fields of
-    [] -> None
-    vf : rest -> if vf.vf-name == wanted then Some vf else find-value-field wanted rest
-
-  resolve-value-field-path :: List CoreData -> UType -> List String -> Nat -> Option (Nat, Nat, UType)
-  resolve-value-field-path datas carrier labels acc-off = case labels of
-    [] -> None
-    label : rest -> case root-name carrier of
-      None -> None
-      Some owner -> case value-layout-of owner datas of
-        None -> None
-        Some (repr, sz, al, vfields) -> case find-value-field label vfields of
-          None -> None
-          Some vf -> let next-off = acc-off + vf.vf-offset in
-            case rest of
-              [] -> Some (next-off, vf.vf-align, vf.vf-type)
-              more -> resolve-value-field-path datas (vf.vf-type) more next-off
-
-  core-data-span :: CoreData -> Span
-  core-data-span d = case d of
-    MkCoreData s name k qs cs -> s
-    WithLayout layout bare -> core-data-span bare
-
-  ends-with-text :: String -> String -> Bool
-  ends-with-text s suf =
-    let n = string-length s in
-    let m = string-length suf in
-    n >= m && string-drop (n - m) s == suf
-
-  uniform-container-name :: String -> Bool
-  uniform-container-name name =
-    has name ["TVar", "MVarCell", "RwLockCell", "Array", "Lazy", "Later"]
-    || ends-with-text name ".MVar" || ends-with-text name "$2eMVar"
-    || ends-with-text name ".RwLock" || ends-with-text name "$2eRwLock"
-    || ends-with-text name ".TVar" || ends-with-text name "$2eTVar"
-
-  has-unboxed-uniform-container :: List CoreData -> UType -> Bool
-  has-unboxed-uniform-container datas ty = case refinement-view ty of
-    URefine id nm base pred -> has-unboxed-uniform-container datas base
-    UApp (UCon name k) elem ->
-      (uniform-container-name name && is-unboxed-value-type datas elem)
-      || has-unboxed-uniform-container datas elem
-    UApp f x -> has-unboxed-uniform-container datas f || has-unboxed-uniform-container datas x
-    UTuple fields -> has-unboxed-uniform-container datas fields
-    UArg first rest -> has-unboxed-uniform-container datas first || has-unboxed-uniform-container datas rest
-    USigma id name dom body -> has-unboxed-uniform-container datas dom || has-unboxed-uniform-container datas body
-    UFun a b -> has-unboxed-uniform-container datas a || has-unboxed-uniform-container datas b
-    UFunEff a row b -> has-unboxed-uniform-container datas a || has-unboxed-uniform-container datas b
-    UUsageArrow u inner -> has-unboxed-uniform-container datas inner
-    URequire p body -> has-unboxed-uniform-container datas body
-    other -> False
-
-  check-boxed-evidence :: List CoreData -> CoreEvidence -> Store -> Store
-  check-boxed-evidence datas ev st = case ev of
-    CEBoxed sp carrier ->
-      if is-unboxed-value-type datas carrier then
-        add-error sp (string-concat-all ["no Boxed evidence for ", type-text carrier, ": unboxed value type (wrap in Box)"]) st
-      else st
-    CEInstance sp ty name actuals args -> check-boxed-evidence datas args st
-    CEArgument sp first rest -> check-boxed-evidence datas rest (check-boxed-evidence datas first st)
-    other -> st
-
-  check-boxed-evidences :: List CoreData -> List CoreEvidence -> Store -> Store
-  check-boxed-evidences datas evs st = case evs of
-    [] -> st
-    first : rest -> check-boxed-evidences datas rest (check-boxed-evidence datas first st)
-
-  check-value-terms :: Span -> Nat -> Bool -> Bool -> List CoreData -> List CoreTerm -> Store -> Store
-  check-value-terms def-sp word-bits no-alloc no-raw-ptr datas terms st = case terms of
-    [] -> st
-    first : rest -> check-value-terms def-sp word-bits no-alloc no-raw-ptr datas rest (check-value-term def-sp word-bits no-alloc no-raw-ptr datas first st)
-
-  check-value-term :: Span -> Nat -> Bool -> Bool -> List CoreData -> CoreTerm -> Store -> Store
-  check-value-term def-sp word-bits no-alloc no-raw-ptr datas term st =
-    let s0 = (if has-unboxed-uniform-container datas (core-type term) then add-error def-sp "unboxed value type cannot be stored in uniform-word runtime container (wrap in Box)" st else st) in
-    case term of
-      CPrimitive sp ty "val-mut-as-ptr" args ->
-        let s1 = if no-raw-ptr then add-error sp "mutAsPtr is forbidden in #[no-raw-ptr] functions" s0 else s0 in
-        check-value-term sp word-bits no-alloc no-raw-ptr datas args s1
-      CPrimitive sp ty "mut-borrow" args ->
-        let s1 = if no-alloc then add-error sp "heap allocation is forbidden in #[no-alloc] functions" s0 else s0 in
-        check-value-term sp word-bits no-alloc no-raw-ptr datas args s1
-      CPrimitive sp ty "val-place-subborrow" (CArgument at place (CArgument bt (CString st2 sty path) (CArgumentsEnd end))) ->
-        let s1 = (case borrow-type-parts (core-type place) of
-          Some (is-mut, region, carrier) -> (case resolve-value-field-path datas carrier (string-split-on "." path) 0 of
-            Some (off, fnat, fty) ->
-              if fnat > 1 && prelim-mod-nat off fnat /= 0 then
-                add-error sp "cannot take an interior reference to a misaligned field of a packed struct" s0
-              else s0
-            None -> s0)
-          None -> s0) in
-        check-value-term sp word-bits no-alloc no-raw-ptr datas place s1
-      CPrimitive sp ty "val-fixed-repeat" args ->
-        let s1 = (case fixed-array-parts ty of
-          Some (n, elem) -> (case pod-type-layout word-bits datas elem of
-            Some pair -> s0
-            None -> add-error sp "FixedArray requires a POD (non-refcounted) element type" s0)
-          None -> s0) in
-        check-value-term sp word-bits no-alloc no-raw-ptr datas args s1
-      CQualifiedUse sp ty name role actuals evidence ->
-        check-boxed-evidences datas evidence s0
-      CMethod sp ty name owner slot actuals evidence ->
-        check-boxed-evidences datas evidence s0
-      CScope sp ty region evidence callback ->
-        check-value-term sp word-bits no-alloc no-raw-ptr datas callback (check-boxed-evidence datas evidence s0)
-      other -> check-value-terms def-sp word-bits no-alloc no-raw-ptr datas (term-children other) s0
-
-  check-value-clauses :: Nat -> Bool -> Bool -> List CoreData -> List CoreClause -> Store -> Store
-  check-value-clauses word-bits no-alloc no-raw-ptr datas clauses st = case clauses of
-    [] -> st
-    (CoreClause sp ps body) : rest ->
-      check-value-clauses word-bits no-alloc no-raw-ptr datas rest (check-value-term sp word-bits no-alloc no-raw-ptr datas body st)
-
-  -- ------------------------------------------------------------------
-  -- Compile-time `#[alloc("bounded(n)")]` and `#[fip]` safety checks
-  -- ------------------------------------------------------------------
-
-  parse-decimal-nat-chars :: List Char -> Nat -> Option Nat
-  parse-decimal-nat-chars chars acc = case chars of
-    [] -> Some acc
-    ch : rest -> let code = char-code ch in
-      if code < 48 || code > 57 then None
-      else parse-decimal-nat-chars rest (acc * 10 + (code - 48))
-
-  parse-alloc-bounded-hint :: String -> Option Nat
-  parse-alloc-bounded-hint hint =
-    if string-starts-with "alloc=bounded(" hint then
-      let n = string-length hint in
-      if n >= 15 then
-        let inner = string-slice hint 14 (n - 1) in
-        if string-length inner == 0 then None
-        else parse-decimal-nat-chars (unpack inner) 0
-      else None
-    else None
-
-  decl-explicit-alloc-bound :: String -> List Decl -> Option Nat
-  decl-explicit-alloc-bound wanted decls = case decls of
-    [] -> None
-    (DInlineHint sp name (Ok h)) : rest ->
-      if name == wanted then
-        case parse-alloc-bounded-hint h of
-          Some k -> Some k
-          None -> decl-explicit-alloc-bound wanted rest
-      else decl-explicit-alloc-bound wanted rest
-    other : rest -> decl-explicit-alloc-bound wanted rest
-
-  decl-callee-alloc-bound :: String -> List Decl -> Option Nat
-  decl-callee-alloc-bound wanted decls = case decls of
-    [] -> None
-    (DInlineHint sp name (Ok h)) : rest ->
-      if name == wanted || ends-with-text wanted ("." <> name) then
-        if h == "no-alloc" || h == "fip" then Some 0
-        else if h == "alloc=once" then Some 1
-        else case parse-alloc-bounded-hint h of
-          Some k -> Some k
-          None -> decl-callee-alloc-bound wanted rest
-      else decl-callee-alloc-bound wanted rest
-    other : rest -> decl-callee-alloc-bound wanted rest
-
-  decl-is-fip-or-no-alloc :: String -> List Decl -> Bool
-  decl-is-fip-or-no-alloc wanted decls = case decls of
-    [] -> False
-    (DInlineHint sp name (Ok h)) : rest ->
-      ((name == wanted || ends-with-text wanted ("." <> name)) && (h == "no-alloc" || h == "fip"))
-        || decl-is-fip-or-no-alloc wanted rest
-    other : rest -> decl-is-fip-or-no-alloc wanted rest
-
-  is-elided-ctor-in-datas :: List CoreData -> String -> Bool
-  is-elided-ctor-in-datas datas cname = case datas of
-    [] -> False
-    d : rest ->
-      let elided = (case core-data-layout d of
-        ValueData repr sz al fs -> True
-        UnboxedData _ _ _ _ -> True
-        NicheData _ _ -> True
-        PolyNicheData _ _ -> True
-        TransparentData _ _ _ -> True
-        other -> False) in
-      if elided && ctor-list-has cname (core-data-constructors d) then True
-      else is-elided-ctor-in-datas rest cname
-
-  ctor-list-has :: String -> List CoreConstructor -> Bool
-  ctor-list-has wanted ctors = case ctors of
-    [] -> False
-    c : rest -> (c.constructor-name == wanted || ends-with-text wanted ("." <> c.constructor-name)) || ctor-list-has wanted rest
-
-  core-zero-alloc-callee :: String -> Bool
-  core-zero-alloc-callee name =
-    name == "+" || name == "-" || name == "*" || name == "/" || name == "%"
-      || name == "==" || name == "/=" || name == "<" || name == "<=" || name == ">" || name == ">="
-      || name == "&&" || name == "||" || name == "not" || name == "negate"
-      || name == "decide" || name == "ignore" || name == "id"
-      || ends-with-text name ".+" || ends-with-text name ".-" || ends-with-text name ".*"
-      || ends-with-text name ".==" || ends-with-text name "./=" || ends-with-text name ".<"
-      || ends-with-text name ".<=" || ends-with-text name ".>" || ends-with-text name ".>="
-      || ends-with-text name ".&&" || ends-with-text name ".||" || ends-with-text name ".not"
-      || ends-with-text name ".wrapping-add-i64" || ends-with-text name ".wrapping-sub-i64"
-      || ends-with-text name ".wrapping-mul-i64" || ends-with-text name ".eq-i64"
-      || string-starts-with "i.Prim$2eMachine$2e" name || string-starts-with "i.Data$2eMachine$2e" name
-      || string-starts-with "i.Prim$2eWide$2e" name || string-starts-with "i.Data$2eWide$2e" name
-      || string-starts-with "Prim.Machine." name || string-starts-with "Data.Machine." name
-      || string-starts-with "Prim.Wide." name || string-starts-with "Data.Wide." name
-      || ends-with-text name ".lt-i64" || ends-with-text name ".le-i64"
-      || ends-with-text name ".nat-to-int" || ends-with-text name ".int-to-nat"
-      || ends-with-text name ".nat-sub" || ends-with-text name ".nat-cmp"
-      || ends-with-text name ".decide" || ends-with-text name ".ignore"
-
-  core-allocating-prim :: String -> Bool
-  core-allocating-prim op =
-    op == "mut-borrow" || op == "bytes-new" || op == "array-new"
-      || op == "array-replicate" || op == "array-tabulate"
-      || op == "string-concat" || op == "string-from-bytes" || op == "string-to-bytes"
-
-  unwrap-core-app :: CoreTerm -> List CoreTerm -> (CoreTerm, List CoreTerm)
-  unwrap-core-app term args = case term of
-    CApply sp ty fn arg -> unwrap-core-app fn (arg : args)
-    CApplyEff sp ty row fn arg -> unwrap-core-app fn (arg : args)
-    CErasedApply sp ty row fn arg -> unwrap-core-app fn args
-    CPolyElim sp ty fn actuals -> unwrap-core-app fn args
-    CQualElim sp ty fn evs -> unwrap-core-app fn args
-    other -> (other, args)
-
-  core-args-list :: CoreTerm -> List CoreTerm
-  core-args-list args = case args of
-    CArgument sp first rest -> first : (core-args-list rest)
-    other -> []
-
-  core-max-nat :: Nat -> Nat -> Nat
-  core-max-nat a b = if a >= b then a else b
-
-  -- Evaluate worst-case allocation sites along any single non-recursive path.
-  eval-bounded-terms :: String -> Nat -> List Decl -> List CoreData -> List CoreTerm -> Store -> (Nat, Store)
-  eval-bounded-terms def-name cap ds datas terms st = case terms of
-    [] -> (0, st)
-    first : rest ->
-      let (n1, s1) = eval-bounded-term def-name cap ds datas first st in
-      let (n2, s2) = eval-bounded-terms def-name cap ds datas rest s1 in
-      (n1 + n2, s2)
-
-  eval-bounded-alts :: String -> Nat -> List Decl -> List CoreData -> CoreTerm -> Store -> (Nat, Store)
-  eval-bounded-alts def-name cap ds datas alts st = case alts of
-    CAlternative sp pat body rest ->
-      let (n1, s1) = eval-bounded-term def-name cap ds datas body st in
-      let (n2, s2) = eval-bounded-alts def-name cap ds datas rest s1 in
-      (core-max-nat n1 n2, s2)
-    other -> (0, st)
-
-  eval-bounded-term :: String -> Nat -> List Decl -> List CoreData -> CoreTerm -> Store -> (Nat, Store)
-  eval-bounded-term def-name cap ds datas term st = case term of
-    CApply sp ty fn arg -> eval-bounded-app sp def-name cap ds datas term st
-    CApplyEff sp ty row fn arg -> eval-bounded-app sp def-name cap ds datas term st
-    CIf sp ty cond t1 t2 ->
-      let (nc, s1) = eval-bounded-term def-name cap ds datas cond st in
-      let (nt, s2) = eval-bounded-term def-name cap ds datas t1 s1 in
-      let (ne, s3) = eval-bounded-term def-name cap ds datas t2 s2 in
-      (nc + core-max-nat nt ne, s3)
-    CCase sp ty scrut alts ->
-      let (ns, s1) = eval-bounded-term def-name cap ds datas scrut st in
-      let (na, s2) = eval-bounded-alts def-name cap ds datas alts s1 in
-      (ns + na, s2)
-    CLet sp ty id name sc rhs body ->
-      let (n1, s1) = eval-bounded-term def-name cap ds datas rhs st in
-      let (n2, s2) = eval-bounded-term def-name cap ds datas body s1 in
-      (n1 + n2, s2)
-    CGuard sp ty g body ->
-      let (n1, s1) = eval-bounded-term def-name cap ds datas g st in
-      let (n2, s2) = eval-bounded-term def-name cap ds datas body s1 in
-      (n1 + n2, s2)
-    CTuple sp ty fields ->
-      let items = core-args-list fields in
-      let (n1, s1) = eval-bounded-terms def-name cap ds datas items st in
-      (n1 + (if list-length items == 0 then 0 else 1), s1)
-    CLambda sp ty pat body ->
-      let (nb, s1) = eval-bounded-term def-name cap ds datas body st in
-      if nb > 0 then
-        (1, add-error sp ("`#[alloc \"bounded(" <> int-to-string (nat-to-int cap) <> ")\"]` on " <> def-name <> " asserts bounded allocation: allocating closure is forbidden") s1)
-      else (1, s1)
-    CPrimitive sp ty op args ->
-      let items = core-args-list args in
-      let (na, s1) = eval-bounded-terms def-name cap ds datas items st in
-      (na + (if core-allocating-prim op then 1 else 0), s1)
-    CRecursiveValues sp ty reg binds body ->
-      let (nb, s1) = eval-bounded-term def-name cap ds datas body st in
-      (nb + 1, s1)
-    CRecursiveFunctions sp ty binds body ->
-      let (nb, s1) = eval-bounded-term def-name cap ds datas body st in
-      (nb + 1, s1)
-    CUse sp ty name role actuals ->
-      if name == def-name then
-        (0, add-error sp ("`#[alloc \"bounded(" <> int-to-string (nat-to-int cap) <> ")\"]` on " <> def-name <> " asserts bounded allocation: unbounded recursion is forbidden") st)
-      else (0, st)
-    other -> eval-bounded-terms def-name cap ds datas (term-children other) st
-
-  eval-bounded-app :: Span -> String -> Nat -> List Decl -> List CoreData -> CoreTerm -> Store -> (Nat, Store)
-  eval-bounded-app sp def-name cap ds datas term st =
-    let (head, args) = unwrap-core-app term [] in
-    let (na, s1) = eval-bounded-terms def-name cap ds datas args st in
-    case head of
-      CUse hsp hty cname "constructor" actuals ->
-        let cost = if list-length args == 0 || is-elided-ctor-in-datas datas cname then 0 else 1 in
-        (na + cost, s1)
-      CQualifiedUse hsp hty cname "constructor" actuals evs ->
-        let cost = if list-length args == 0 || is-elided-ctor-in-datas datas cname then 0 else 1 in
-        (na + cost, s1)
-      CUse hsp hty callee role actuals ->
-        if callee == def-name then
-          (na, add-error hsp ("`#[alloc \"bounded(" <> int-to-string (nat-to-int cap) <> ")\"]` on " <> def-name <> " asserts bounded allocation: unbounded recursion is forbidden") s1)
-        else case decl-callee-alloc-bound callee ds of
-          Some k -> (na + k, s1)
-          None -> if core-zero-alloc-callee callee then (na, s1)
-            else (na, add-error hsp ("`#[alloc \"bounded(" <> int-to-string (nat-to-int cap) <> ")\"]` on " <> def-name <> " asserts bounded allocation: callee `" <> callee <> "` has no verified allocation bound") s1)
-      CQualifiedUse hsp hty callee role actuals evs ->
-        if callee == def-name then
-          (na, add-error hsp ("`#[alloc \"bounded(" <> int-to-string (nat-to-int cap) <> ")\"]` on " <> def-name <> " asserts bounded allocation: unbounded recursion is forbidden") s1)
-        else case decl-callee-alloc-bound callee ds of
-          Some k -> (na + k, s1)
-          None -> if core-zero-alloc-callee callee then (na, s1)
-            else (na, add-error hsp ("`#[alloc \"bounded(" <> int-to-string (nat-to-int cap) <> ")\"]` on " <> def-name <> " asserts bounded allocation: callee `" <> callee <> "` has no verified allocation bound") s1)
-      CMethod hsp hty mname owner slot actuals evs ->
-        if core-zero-alloc-callee mname then (na, s1)
-        else case decl-callee-alloc-bound mname ds of
-          Some k -> (na + k, s1)
-          None -> (na, s1)
-      CLocal hsp hty id lname actuals ->
-        (na, add-error hsp ("`#[alloc \"bounded(" <> int-to-string (nat-to-int cap) <> ")\"]` on " <> def-name <> " asserts bounded allocation: indirect call to `" <> lname <> "` has no static allocation bound") s1)
-      other ->
-        let (nh, s2) = eval-bounded-term def-name cap ds datas head s1 in
-        (na + nh, s2)
-
-  eval-bounded-clauses :: String -> Nat -> List Decl -> List CoreData -> List CoreClause -> Store -> (Nat, Store)
-  eval-bounded-clauses def-name cap ds datas clauses st = case clauses of
-    [] -> (0, st)
-    (CoreClause sp ps body) : rest ->
-      let (n1, s1) = eval-bounded-term def-name cap ds datas body st in
-      let (n2, s2) = eval-bounded-clauses def-name cap ds datas rest s1 in
-      (core-max-nat n1 n2, s2)
-
-  -- `#[fip]` (fully in-place) credit-accounting checker over CoreTerm.
-  count-cp-fields :: CorePattern -> Nat
-  count-cp-fields p = case p of
-    CPField sp first rest -> 1 + count-cp-fields rest
-    other -> 0
-
-  collect-cp-credits :: List CoreData -> CorePattern -> CoreTerm -> List Nat -> List Nat
-  collect-cp-credits datas pat body acc = case pat of
-    CPAs sp ty id name inner ->
-      if recursive-member-use id body then acc
-      else collect-cp-credits datas inner body acc
-    CPConstructor sp ty cname actuals rty fields ->
-      let arity = count-cp-fields fields in
-      let acc1 = if arity == 0 || is-elided-ctor-in-datas datas cname then acc else arity : acc in
-      collect-cp-field-credits datas fields body acc1
-    CPTuple sp ty fields ->
-      let arity = count-cp-fields fields in
-      let acc1 = if arity == 0 then acc else arity : acc in
-      collect-cp-field-credits datas fields body acc1
-    other -> acc
-
-  collect-cp-field-credits :: List CoreData -> CorePattern -> CoreTerm -> List Nat -> List Nat
-  collect-cp-field-credits datas fields body acc = case fields of
-    CPField sp first rest ->
-      collect-cp-field-credits datas rest body (collect-cp-credits datas first body acc)
-    other -> acc
-
-  collect-clause-pat-credits :: List CoreData -> List CorePattern -> CoreTerm -> List Nat -> List Nat
-  collect-clause-pat-credits datas pats body acc = case pats of
-    [] -> acc
-    p : rest -> collect-clause-pat-credits datas rest body (collect-cp-credits datas p body acc)
-
-  consume-fip-credit :: Nat -> List Nat -> Option (List Nat)
-  consume-fip-credit arity credits = case credits of
-    [] -> None
-    c : rest ->
-      if c == arity then Some rest
-      else case consume-fip-credit arity rest of
-        Some remaining -> Some (c : remaining)
-        None -> None
-
-  check-fip-terms :: String -> List Decl -> List CoreData -> List CoreTerm -> List Nat -> Store -> (List Nat, Store)
-  check-fip-terms def-name ds datas terms credits st = case terms of
-    [] -> (credits, st)
-    first : rest ->
-      let (c1, s1) = check-fip-term def-name ds datas first credits st in
-      check-fip-terms def-name ds datas rest c1 s1
-
-  check-fip-alts :: String -> List Decl -> List CoreData -> Option Nat -> CoreTerm -> List Nat -> Store -> Store
-  check-fip-alts def-name ds datas scrut-id alts credits st = case alts of
-    CAlternative sp pat body rest ->
-      let earned = (case scrut-id of
-        Some sid -> if recursive-member-use sid body then [] else collect-cp-credits datas pat body []
-        None -> []) in
-      let (_, s1) = check-fip-term def-name ds datas body (earned <> credits) st in
-      check-fip-alts def-name ds datas scrut-id rest credits s1
-    other -> st
-
-  check-fip-term :: String -> List Decl -> List CoreData -> CoreTerm -> List Nat -> Store -> (List Nat, Store)
-  check-fip-term def-name ds datas term credits st = case term of
-    CApply sp ty fn arg -> check-fip-app sp def-name ds datas term credits st
-    CApplyEff sp ty row fn arg -> check-fip-app sp def-name ds datas term credits st
-    CIf sp ty cond t1 t2 ->
-      let (c1, s1) = check-fip-term def-name ds datas cond credits st in
-      let (_, s2) = check-fip-term def-name ds datas t1 c1 s1 in
-      let (_, s3) = check-fip-term def-name ds datas t2 c1 s2 in
-      ([], s3)
-    CCase sp ty scrut alts ->
-      let (scrut-id, c1, s1) = (case scrut of
-        CLocal lsp lty sid sname sact -> (Some sid, credits, st)
-        other -> let (cs, ss) = check-fip-term def-name ds datas scrut credits st in (None, cs, ss)) in
-      ([], check-fip-alts def-name ds datas scrut-id alts c1 s1)
-    CLet sp ty id name sc rhs body ->
-      let (c1, s1) = check-fip-term def-name ds datas rhs credits st in
-      check-fip-term def-name ds datas body c1 s1
-    CGuard sp ty g body ->
-      let (c1, s1) = check-fip-term def-name ds datas g credits st in
-      check-fip-term def-name ds datas body c1 s1
-    CTuple sp ty fields ->
-      let items = core-args-list fields in
-      let arity = list-length items in
-      let (c1, s1) = check-fip-terms def-name ds datas items credits st in
-      if arity == 0 then (c1, s1)
-      else case consume-fip-credit arity c1 of
-        Some c2 -> (c2, s1)
-        None -> (c1, add-error sp ("`#[fip]` on " <> def-name <> " asserts fully in-place execution: tuple construction requires a matching in-place reuse credit") s1)
-    CLambda sp ty pat body ->
-      (credits, add-error sp ("`#[fip]` on " <> def-name <> " asserts fully in-place execution: closure allocation is forbidden") st)
-    CPrimitive sp ty op args ->
-      let items = core-args-list args in
-      let (c1, s1) = check-fip-terms def-name ds datas items credits st in
-      if core-allocating-prim op then
-        (c1, add-error sp ("`#[fip]` on " <> def-name <> " asserts fully in-place execution: allocating primitive `" <> op <> "` is forbidden") s1)
-      else (c1, s1)
-    CRecursiveValues sp ty reg binds body ->
-      (credits, add-error sp ("`#[fip]` on " <> def-name <> " asserts fully in-place execution: recursive value box allocation is forbidden") st)
-    CRecursiveFunctions sp ty binds body ->
-      (credits, add-error sp ("`#[fip]` on " <> def-name <> " asserts fully in-place execution: local recursive closure allocation is forbidden") st)
-    other -> check-fip-terms def-name ds datas (term-children other) credits st
-
-  check-fip-app :: Span -> String -> List Decl -> List CoreData -> CoreTerm -> List Nat -> Store -> (List Nat, Store)
-  check-fip-app sp def-name ds datas term credits st =
-    let (head, args) = unwrap-core-app term [] in
-    let (c1, s1) = check-fip-terms def-name ds datas args credits st in
-    let arity = list-length args in
-    case head of
-      CUse hsp hty cname "constructor" actuals ->
-        if arity == 0 || is-elided-ctor-in-datas datas cname then (c1, s1)
-        else case consume-fip-credit arity c1 of
-          Some c2 -> (c2, s1)
-          None -> (c1, add-error hsp ("`#[fip]` on " <> def-name <> " asserts fully in-place execution: constructor `" <> cname <> "` requires a matching in-place reuse credit") s1)
-      CQualifiedUse hsp hty cname "constructor" actuals evs ->
-        if arity == 0 || is-elided-ctor-in-datas datas cname then (c1, s1)
-        else case consume-fip-credit arity c1 of
-          Some c2 -> (c2, s1)
-          None -> (c1, add-error hsp ("`#[fip]` on " <> def-name <> " asserts fully in-place execution: constructor `" <> cname <> "` requires a matching in-place reuse credit") s1)
-      CUse hsp hty callee role actuals ->
-        if callee == def-name || core-zero-alloc-callee callee || decl-is-fip-or-no-alloc callee ds then (c1, s1)
-        else (c1, add-error hsp ("`#[fip]` on " <> def-name <> " asserts fully in-place execution: callee `" <> callee <> "` is not verified `#[no-alloc]` or `#[fip]`") s1)
-      CQualifiedUse hsp hty callee role actuals evs ->
-        if callee == def-name || core-zero-alloc-callee callee || decl-is-fip-or-no-alloc callee ds then (c1, s1)
-        else (c1, add-error hsp ("`#[fip]` on " <> def-name <> " asserts fully in-place execution: callee `" <> callee <> "` is not verified `#[no-alloc]` or `#[fip]`") s1)
-      CMethod hsp hty mname owner slot actuals evs ->
-        if core-zero-alloc-callee mname || decl-is-fip-or-no-alloc mname ds then (c1, s1)
-        else (c1, s1)
-      CLocal hsp hty id lname actuals ->
-        (c1, add-error hsp ("`#[fip]` on " <> def-name <> " asserts fully in-place execution: indirect call to `" <> lname <> "` is not verified `#[no-alloc]` or `#[fip]`") s1)
-      other -> check-fip-term def-name ds datas head c1 s1
-
-  check-fip-clauses :: String -> List Decl -> List CoreData -> List CoreClause -> Store -> Store
-  check-fip-clauses def-name ds datas clauses st = case clauses of
-    [] -> st
-    (CoreClause sp ps body) : rest ->
-      let earned = collect-clause-pat-credits datas ps body [] in
-      let (_, s1) = check-fip-term def-name ds datas body earned st in
-      check-fip-clauses def-name ds datas rest s1
-
-  check-value-defs :: Nat -> List Decl -> List CoreData -> List CoreDefinition -> Store -> Store
-  check-value-defs word-bits ds datas defs st = case defs of
-    [] -> st
-    (CoreDefinition sp name sc openings givens private clauses) : rest ->
-      let no-alloc = decl-has-hint name "no-alloc" ds in
-      let no-raw-ptr = decl-has-hint name "no-raw-ptr" ds in
-      let s1 = check-value-clauses word-bits no-alloc no-raw-ptr datas clauses st in
-      let s2 = (case decl-explicit-alloc-bound name ds of
-        Some cap ->
-          let (measured, sb) = eval-bounded-clauses name cap ds datas clauses s1 in
-          if measured > cap then
-            add-error sp ("`#[alloc \"bounded(" <> int-to-string (nat-to-int cap) <> ")\"]` on " <> name <> " asserts bounded allocation: worst-case path allocates " <> int-to-string (nat-to-int measured) <> " site(s), above the bound of " <> int-to-string (nat-to-int cap)) sb
-          else sb
-        None -> s1) in
-      let s3 = if decl-has-hint name "fip" ds then check-fip-clauses name ds datas clauses s2 else s2 in
-      check-value-defs word-bits ds datas rest s3
-
-  check-value-rules :: Nat -> List Decl -> List CoreData -> List CoreDefinition -> Store -> Store
-  check-value-rules word-bits ds datas core st =
-    check-value-defs word-bits ds datas core st
 
   finish-module-tuned :: CompileTuning -> HashMap String CoreDefinition -> ElaborationImports -> Bool -> String -> PreparedModule -> List BodyBinding -> Elaboration
   finish-module-tuned tuning cached imports retain home (PreparedModule unkinded ds specs clauses classes method-kinds method-store) bodies =

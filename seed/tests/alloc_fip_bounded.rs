@@ -501,3 +501,29 @@ module Main where
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn wide_module_retains_exact_safety_facts_and_lexical_shadowing() {
+    // Cross the wide-registration cutoff. Mix annotated and unannotated
+    // definitions and export in reverse order to exercise canonicalization.
+    let mut src = String::from("module Main where\n");
+    for i in (0..300).rev() {
+        src.push_str(&format!("  export f{i:03}\n"));
+    }
+    for i in 0..300 {
+        if i % 3 == 0 {
+            src.push_str("  #[no-raw-ptr]\n  #[no-alloc]\n");
+        }
+        src.push_str(&format!("  f{i:03} :: Int -> Int\n  f{i:03} x = x\n"));
+    }
+    src.push_str(
+        "  #[alloc(\"bounded(0)\")]\n  caller :: Int -> Int\n  caller f001 = f000 (f297 f001)\n  main :: Int\n  main = f299 (caller 0)\n",
+    );
+    let interfaces = check_source_interfaces(&src, "Main.cinch").expect("wide module");
+    let main = interfaces.iter().find(|i| i.module == "Main").unwrap();
+    assert_eq!(main.assertions.len(), 100);
+    for (i, row) in main.assertions.iter().enumerate() {
+        assert_eq!(row.name, format!("f{:03}", i * 3));
+        assert_eq!(row.facts, ["no-alloc", "no-raw-ptr"]);
+    }
+}

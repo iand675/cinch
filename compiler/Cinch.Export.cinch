@@ -4,8 +4,11 @@ module Cinch.Export where
   import Cinch.Builtin (array-plan, mvar-plan, total-primitive, scalar-intrinsic)
   import Algebra.Semigroup
   import Cinch.Check (CheckedProgram)
-  import Cinch.Ast (Program, Module, Decl, TypeExpr, TypeParam, module-decls, DClass, DInstance, DForeign, DExternal, DRefine, DRecord, DCodata, DEffect, DLaw, DTypeFamily, DCapability, DInlineHint, decls-of, source-clauses-document, source-law-document, portable-law-syntax, qualify-default-clauses, TName, TApp, TArg, TArgsEnd)
+  import Cinch.Ast (Program, Module, Decl, TypeExpr, TypeParam, module-decls, DClass, DInstance, DForeign, DExternal, DRefine, DRecord, DCodata, DEffect, DLaw, DTypeFamily, DCapability, decls-of, source-clauses-document, source-law-document, portable-law-syntax, qualify-default-clauses, TName, TApp, TArg, TArgsEnd)
   import Cinch.Infer (guarded-members, source-method-symbol, source-conditional-head, Elaboration, elaboration-bindings, elaboration-core, elaboration-data, elaboration-effects, elaboration-classes, elaboration-instances, elaboration-declarations, elaboration-law-observations, elaboration-rewrite-assumptions, elaboration-proof-todos, TemporalRow, elaboration-type-families, elaboration-data-families, elaboration-promoted-ctors, elaboration-data-param-kinds, elaboration-promoted-fns, PromotedDataKind, PDKType, PDKNat, PDKString, PDKList, PDKTuple, PDKData, PDKArg, PDKEnd, PromotedCtorInfo, DataFamilyInfo, CheckedBinding, checked-name, checked-scheme, checked-role, checked-method-matches, checked-body-binding, checked-foreign-plan, checked-c-export, checked-intrinsic-symbol, scalar-promise-matches, source-class-default-symbol, source-class-default-clauses, portable-default-export-global)
+  import Cinch.ValueRules (SafetyFacts, safety-hints, facts-for)
+  import Data.List (sort-by)
+  import Data.Ordering (Ordering, LT, EQ, GT)
   import Cinch.Unpack (unpacked-abi)
   import Cinch.Logical (specification-names)
   import Cinch.Core (CoreEffect, CoreData, DataLayout, UniformData, UnboxedData, TransparentData, UnpackedRecord, ValueData, ValueField, CStructData, NicheData, PolyNicheData, core-data-layout, CoreConstructor, CoreDefinition, core-data-name, core-data-params, core-data-constructors, core-method-total-function, core-definition-closed)
@@ -28,7 +31,7 @@ module Cinch.Export where
   import Data.Nat (nat-from-int, nat-to-int)
   import Text.Lex (bytes-slice, Span)
   import Data.Array
-  import Data.HashMap (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup)
+  import Data.HashMap (HashMap, hash-map-empty, hash-map-is-empty, hash-map-insert, hash-map-lookup)
   import Cinch.Parallel (CompileTuning, default-tuning, tuning-chunk-size, chunk-list, flatten-lists)
 
   export export-interfaces, export-interfaces-aliased, export-object-interfaces, interface-hash, build-manifest, build-profile-manifest, build-generated-manifest, checked-primitive-rows, checked-temporal-rows, checked-proof-cache-entries
@@ -56,8 +59,24 @@ module Cinch.Export where
   insert-row key row rows = case rows of
     JArr first rest -> if string-compare (text (field key row)) (text (field key first)) < 0 then JArr row rows else JArr first (insert-row key row rest)
     other -> JArr row JArrEnd
+  -- Extract keys once. The old right fold inserted after ties, so
+  -- feed rows to the stable merge sort in reverse input order.
+  keyed-rows :: String -> Json -> List (String, Json) -> List (String, Json)
+  keyed-rows key rows acc = case rows of
+    JArr row rest -> keyed-rows key rest ((text (field key row), row) : acc)
+    other -> acc
+  compare-text :: String -> String -> Ordering
+  compare-text a b =
+    let order = string-compare a b in
+    if order < 0 then LT else if order > 0 then GT else EQ
+  compare-rows :: (String, Json) -> (String, Json) -> Ordering
+  compare-rows (a, x) (b, y) = compare-text a b
+  unkey-rows :: List (String, Json) -> Json
+  unkey-rows rows = case rows of
+    [] -> JArrEnd
+    (key, row) : rest -> JArr row (unkey-rows rest)
   sort-rows :: String -> Json -> Json
-  sort-rows key rows = case rows of JArr row rest -> insert-row key row (sort-rows key rest); other -> JArrEnd
+  sort-rows key rows = unkey-rows (sort-by compare-rows (keyed-rows key rows []))
   append :: Json -> Json -> Json
   append first second = case first of JArr row rest -> JArr row (append rest second); other -> second
   resolved-basic-scheme :: Elaboration -> List LoadedInterface -> Scheme -> Result String Json
@@ -518,12 +537,16 @@ module Cinch.Export where
             (JObj "ctors" constructors (JObj "fields" labels (JObj "refinement" JNull tail2))))))))
       (Err error, other) -> Err error
       (other, Err error) -> Err error
-  constructor-present :: String -> List CoreData -> Bool
-  constructor-present symbol declarations = case declarations of
-    [] -> False
-    declaration : rest -> constructors-have symbol (core-data-constructors declaration) || constructor-present symbol rest
-  constructors-have :: String -> List CoreConstructor -> Bool
-  constructors-have symbol constructors = case constructors of [] -> False; constructor : rest -> symbol == constructor.constructor-name || constructors-have symbol rest
+  index-constructors :: List CoreData -> HashMap String () -> HashMap String ()
+  index-constructors datas seen = case datas of
+    [] -> seen
+    d : rest -> index-constructors rest (add-constructors (core-data-constructors d) seen)
+  add-constructors :: List CoreConstructor -> HashMap String () -> HashMap String ()
+  add-constructors ctors seen = case ctors of
+    [] -> seen
+    c : rest -> add-constructors rest (hash-map-insert (c.constructor-name) () seen)
+  constructor-present :: String -> ExportIndex -> Bool
+  constructor-present symbol index = case hash-map-lookup symbol (index.constructors) of Some _ -> True; None -> False
   equation-method-present :: String -> List CoreClass -> Bool
   equation-method-present symbol classes = case classes of
     [] -> False
@@ -912,9 +935,12 @@ module Cinch.Export where
     references :: DeclarationReferences
     layouts :: HashMap String DataLayout
     guarded :: List Decl
+    constructors :: HashMap String ()
+    hints :: HashMap String SafetyFacts
   export-index :: Bool -> Bool -> Elaboration -> ExportIndex
   export-index require-worker alias-display typed = ExportIndex require-worker alias-display (binding-index (elaboration-bindings typed)) (data-index (elaboration-data typed))
     (declaration-reference-index (elaboration-declarations typed)) (unboxed-layouts (elaboration-data typed)) (guarded-instances (elaboration-declarations typed))
+    (index-constructors (elaboration-data typed) hash-map-empty) (safety-hints (elaboration-declarations typed))
   guarded-instances :: List Decl -> List Decl
   guarded-instances ds = case ds of
     [] -> []
@@ -930,9 +956,9 @@ module Cinch.Export where
   data-index :: List CoreData -> HashMap String CoreData
   data-index rows = case rows of [] -> hash-map-empty; row : rest -> hash-map-insert (core-data-name row) row (data-index rest)
   indexed-binding :: String -> ExportIndex -> Option CheckedBinding
-  indexed-binding name index = case index of ExportIndex require-worker alias-display bindings datas references physical guarded -> hash-map-lookup name bindings
+  indexed-binding name index = hash-map-lookup name (index.bindings)
   indexed-data :: String -> ExportIndex -> Option CoreData
-  indexed-data name index = case index of ExportIndex require-worker alias-display bindings datas references physical guarded -> hash-map-lookup name datas
+  indexed-data name index = hash-map-lookup name (index.datas)
   -- Source effect labels belong to the handler table. The public interface
   -- exposes their operations as values with display-only schemes.
   declared-effect :: String -> List CoreEffect -> Bool
@@ -942,24 +968,28 @@ module Cinch.Export where
   -- Constructors and erased equation methods have their own checked
   -- tables. Neither needs an ordinary value row.
   exports :: Elaboration -> ExportIndex -> List LoadedInterface -> Json -> Json -> Result String (Json, Json)
-  exports typed index interfaces surface rows = let references = index.references in case rows of
+  exports typed index interfaces surface rows = case collect-exports typed index interfaces surface rows of
+    Err error -> Err error
+    Ok (values, types) -> Ok (sort-rows "name" values, sort-rows "name" types)
+  collect-exports :: Elaboration -> ExportIndex -> List LoadedInterface -> Json -> Json -> Result String (Json, Json)
+  collect-exports typed index interfaces surface rows = let references = index.references in case rows of
     JArr row rest -> let name = text (field "name" row) in let symbol = text (field "symbol" row) in
-      case exports typed index interfaces surface rest of
+      case collect-exports typed index interfaces surface rest of
         Err error -> Err error
         Ok (values, types) -> case indexed-data symbol index of
           Some declaration -> case type-row typed interfaces references surface name declaration of
             Err error -> Err error
-            Ok actual -> Ok (values, insert-row "name" actual types)
+            Ok actual -> Ok (values, JArr actual types)
           None -> case find-class symbol (elaboration-classes typed) of
             Some description -> case class-nominal description of
-              Ok nominal -> Ok (values, insert-row "name" (abstract-type-row name nominal) types)
+              Ok nominal -> Ok (values, JArr (abstract-type-row name nominal) types)
               Err error -> Err error
             None -> case indexed-abstract-type (elaboration-declarations typed) references symbol of
-              Some (Ok nominal) -> Ok (values, insert-row "name" (abstract-type-row name nominal) types)
+              Some (Ok nominal) -> Ok (values, JArr (abstract-type-row name nominal) types)
               Some (Err error) -> Err error
               None -> case imported-refinement-type interfaces symbol of
-                Some row -> Ok (values, insert-row "name" (set-field "name" (JStr name) row) types)
-                None -> if constructor-present symbol (elaboration-data typed) then Ok (values, types)
+                Some row -> Ok (values, JArr (set-field "name" (JStr name) row) types)
+                None -> if constructor-present symbol index then Ok (values, types)
                   else case indexed-binding symbol index of
                     None -> if equation-method-present symbol (elaboration-classes typed) || declared-effect symbol (elaboration-effects typed) || guarded-instance-name symbol (index.guarded) || promoted-ctor-present symbol (elaboration-promoted-ctors typed) then Ok (values, types)
                       else Err (string-concat "export has no retained checked declaration: " name)
@@ -968,7 +998,7 @@ module Cinch.Export where
                       if role == "method" || role == "instance" || role == "implicit-instance" then Ok (values, types)
                       else case value-row (index.requires-worker) (index.alias-display) typed interfaces references name symbol binding of
                         Err error -> Err error
-                        Ok actual -> Ok (insert-row "name" actual values, types)
+                        Ok actual -> Ok (JArr actual values, types)
     JArrEnd -> Ok (JArrEnd, JArrEnd)
     other -> Err "module has no retained public export table"
   symbols :: Json -> Json
@@ -980,8 +1010,18 @@ module Cinch.Export where
     JArr (JStr first) rest -> let order = string-compare name first in
       if order == 0 then rows else if order < 0 then JArr (JStr name) rows else JArr (JStr first) (insert-string name rest)
     other -> JArr (JStr name) JArrEnd
+  string-items :: Json -> List String -> List String
+  string-items rows acc = case rows of
+    JArr (JStr name) rest -> string-items rest (name : acc)
+    other -> acc
+  distinct-strings :: List String -> Json
+  distinct-strings items = case items of
+    [] -> JArrEnd
+    first : rest -> case rest of
+      next : more | first == next -> distinct-strings rest
+      other -> JArr (JStr first) (distinct-strings rest)
   sorted-strings :: Json -> Json
-  sorted-strings rows = case rows of JArr (JStr name) rest -> insert-string name (sorted-strings rest); other -> JArrEnd
+  sorted-strings rows = distinct-strings (sort-by compare-text (string-items rows []))
   unboxed-layouts :: List CoreData -> HashMap String DataLayout
   unboxed-layouts datas = case datas of
     [] -> hash-map-empty
@@ -1348,8 +1388,8 @@ module Cinch.Export where
 
   attach-optional-field :: String -> Json -> Json -> Json
   attach-optional-field key val obj = case val of JArrEnd -> obj; other -> JObj key val obj
-  document :: Elaboration -> HashMap String DataLayout -> Json -> String -> Json -> Json -> Json -> Json -> Json -> Json -> Json -> Json -> Json
-  document typed layout-index context source-hash dependencies values types signatures instances checked-assumptions foreign-rows laws =
+  document :: Elaboration -> ExportIndex -> Json -> String -> Json -> Json -> Json -> Json -> Json -> Json -> Json -> Json -> Json
+  document typed index context source-hash dependencies values types signatures instances checked-assumptions foreign-rows laws =
     let mod-name = text (field "module" context) in
     let tf-rows = export-type-families-json context (elaboration-declarations typed) (elaboration-type-families typed) in
     let df-rows = export-data-families-json context (elaboration-data-families typed) in
@@ -1365,7 +1405,7 @@ module Cinch.Export where
               (attach-optional-field "data_param_kinds" pk-rows
                 (attach-optional-field "promoted_fns" pf-rows base-exports)))) in
     let contract-rows = module-contract-facts mod-name typed.temporal in
-    let assertion-rows = module-assertion-rows mod-name values (elaboration-declarations typed) in
+    let assertion-rows = if hash-map-is-empty (index.hints) then JArrEnd else module-assertion-rows mod-name values (index.hints) in
     attach-optional-field "prim_proofs" pp-rows
       (JObj "schema" (JNum (nat-to-int iface-schema-version)) (JObj "runtime_abi" (JNum runtime-abi-int)
         (JObj "language" (JStr "draft-0.2+amendments") (JObj "compiler" (JStr "cinch-self-hosted")
@@ -1373,32 +1413,21 @@ module Cinch.Export where
             (JObj "imports" dependencies (JObj "params" JArrEnd
               (JObj "exports" full-exports
                 (JObj "abi" (JObj "convention" (JStr "uniform-word, curried apply stub")
-                  (JObj "symbols" (sorted-strings (symbols values)) (JObj "layouts" (layouts layout-index types) JObjEnd)))
+                  (JObj "symbols" (sorted-strings (symbols values)) (JObj "layouts" (layouts (index.layouts) types) JObjEnd)))
                   (JObj "assumptions" checked-assumptions (JObj "assertions" assertion-rows
                     (JObj "contracts" contract-rows (JObj "must_use" JArrEnd (JObj "laws" laws
                       (JObj "upgrades" JArrEnd (JObj "units" JArrEnd JObjEnd)))))))))))))))))
-  is-safety-fact-hint :: String -> Bool
-  is-safety-fact-hint hint =
-    hint == "no-alloc" || hint == "fip" || hint == "alloc=once" || hint == "no-raw-ptr"
-      || (case foreign-drop-prefix (unpack "alloc=bounded(") (unpack hint) of Some _ -> True; None -> False)
-  collect-safety-hints-for :: String -> List Decl -> List String -> List String
-  collect-safety-hints-for wanted decls acc = case decls of
-    [] -> acc
-    (DInlineHint sp name (Ok h)) : rest ->
-      if name == wanted && is-safety-fact-hint h then collect-safety-hints-for wanted rest (h : acc)
-      else collect-safety-hints-for wanted rest acc
-    other : rest -> collect-safety-hints-for wanted rest acc
-  module-assertion-rows :: String -> Json -> List Decl -> Json
-  module-assertion-rows mod-name values decls = case values of
+  -- Values are already in name order. Filtering them preserves that order.
+  module-assertion-rows :: String -> Json -> HashMap String SafetyFacts -> Json
+  module-assertion-rows mod-name values hints = case values of
     JArr row rest ->
       let local = text (field "name" row) in
-      let more = module-assertion-rows mod-name rest decls in
-      let qwanted = string-concat-all [mod-name, ".", local] in
-      let mwanted = string-concat-all ["m.", mod-name, ".", local] in
-      let facts = collect-safety-hints-for local decls (collect-safety-hints-for qwanted decls (collect-safety-hints-for mwanted decls [])) in
+      let more = module-assertion-rows mod-name rest hints in
+      let qualified = string-concat-all [mod-name, ".", local] in
+      let facts = (facts-for local hints).facts <> (facts-for qualified hints).facts <> (facts-for ("m." <> qualified) hints).facts in
       case facts of
         [] -> more
-        _ -> insert-row "name" (JObj "facts" (sorted-strings (strings facts)) (JObj "name" (JStr local) JObjEnd)) more
+        _ -> JArr (JObj "facts" (sorted-strings (strings facts)) (JObj "name" (JStr local) JObjEnd)) more
     other -> JArrEnd
   temporal-display-identity :: String -> String
   temporal-display-identity raw = case export-global raw of
@@ -1614,7 +1643,7 @@ module Cinch.Export where
               (other, Err error, more) -> Err error
               (other, more, Err error) -> Err error
               (Ok dependencies, Ok foreign-rows, Ok laws) ->
-                let doc = document typed (index.layouts) context hash dependencies values types signatures instances (interface-assumptions context typed foreign-rows) foreign-rows laws in
+                let doc = document typed index context hash dependencies values types signatures instances (interface-assumptions context typed foreign-rows) foreign-rows laws in
                 Ok (position, name, doc, interface-hash doc)
 
   collect-wave-outputs :: List (Result String (Nat, String, Json, String)) -> List (String, String) -> HashMap String Nat -> HashMap String Json -> Result String (List (String, String), HashMap String Nat, HashMap String Json)

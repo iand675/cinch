@@ -15,7 +15,7 @@ module Cinch.RuntimeIr where
   import Cinch.PartialEval (partial-eval-program)
   import Cinch.Core
   import Cinch.Foreign
-  import Cinch.Layout (fixed-array-parts, pod-type-layout, value-layout-of)
+  import Cinch.Layout (align-up, fixed-array-parts, pod-type-layout, value-layout-of)
   import Data.Nat (nat-rem, nat-to-i64)
   import Cinch.Builtin (array-plan, array-type-name, mvar-plan, cell-type-name, mvar-arity, mvar-consumes, mvar-optional, nat-arithmetic-extern, u32-wrapping-operation, fast-bytes-intrinsic, platform-intrinsic, ScalarShape, ScalarOperation, scalar-intrinsic)
   import Cinch.Index
@@ -10175,12 +10175,6 @@ module Cinch.RuntimeIr where
     "  store i64 %value, ptr %cache\n  store i64 2, ptr %p\n  ret i64 %value\n",
     "done:\n  %cached = load i64, ptr %cache\n  ret i64 %cached\n",
     "bad:\n  call void @cinch_blackhole()\n  unreachable\n}\n"]
-  value-mod-nat :: Nat -> Nat -> Nat
-  value-mod-nat n a = if a <= 1 then 0 else if a <= n then value-mod-nat (n - a) a else n
-
-  value-align-up :: Nat -> Nat -> Nat
-  value-align-up n a = if a <= 1 then n else let r = value-mod-nat n a in if r == 0 then n else if r <= a then n + (a - r) else n
-
   emit-gep-offset :: Writer -> String -> Nat -> (Writer, String)
   emit-gep-offset w base-ptr off =
     if off == 0 then (w, base-ptr)
@@ -10465,7 +10459,7 @@ module Cinch.RuntimeIr where
         (Some (count, elem), CArgument at init-term (CArgumentsEnd end)) ->
           (case pod-type-layout word-bits datas elem of
             Some (esz, eal) ->
-              let stride = value-align-up esz eal in
+              let stride = align-up esz eal in
               let total = count * stride in
               let alloc-sz = if total == 0 then 1 else total in
               case expression definitions locals w init-term of
@@ -10485,7 +10479,7 @@ module Cinch.RuntimeIr where
           (case fixed-array-parts arr-ty of
             Some (count, elem) -> (case pod-type-layout word-bits datas elem of
               Some (esz, eal) ->
-                let stride = value-align-up esz eal in
+                let stride = align-up esz eal in
                 let (w1, base-ptr) = if is-borrowed then eval-place-ptr definitions locals w arr-term
                       else (case expression definitions locals w arr-term of
                         (wa, val) -> materialize-value-ptr wa arr-ty val) in
@@ -10505,7 +10499,7 @@ module Cinch.RuntimeIr where
             Some (region, arr-ty) -> (case fixed-array-parts arr-ty of
               Some (count, elem) -> (case pod-type-layout word-bits datas elem of
                 Some (esz, eal) ->
-                  let stride = value-align-up esz eal in
+                  let stride = align-up esz eal in
                   case eval-place-ptr definitions locals w place of
                     (w1, base-ptr) -> case expression definitions locals w1 idx-term of
                       (w2, idx-val) -> case expression definitions locals w2 val-term of
@@ -10525,7 +10519,7 @@ module Cinch.RuntimeIr where
             Some (is-mut, region, arr-ty) -> (case fixed-array-parts arr-ty of
               Some (count, elem) -> (case pod-type-layout word-bits datas elem of
                 Some (esz, eal) ->
-                  let stride = value-align-up esz eal in
+                  let stride = align-up esz eal in
                   case eval-place-ptr definitions locals w place of
                     (w1, base-ptr) -> case expression definitions locals w1 idx-term of
                       (w2, idx-val) ->

@@ -1141,3 +1141,32 @@ module Main where
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn large_fixed_array_field_alignment_and_tail_padding() {
+    // Checking a layout must scale with the field count, even when the
+    // value is much too large to materialize on the stack.
+    let src = r#"
+module Main where
+  export Block
+
+  #[repr(C, value)]
+  record Block where
+    payload :: FixedArray 67108865 U8
+    stamp :: U64
+    flag :: U8
+
+  main :: Int
+  main = 0
+"#;
+    let interfaces = check_source_interfaces(src, "Main.cinch").expect("large array layout");
+    let block = interfaces
+        .iter()
+        .find(|iface| iface.module == "Main")
+        .and_then(|iface| iface.layouts.iter().find(|row| row.name == "Block"))
+        .expect("Block layout");
+    assert_eq!(block.fields[1].offset, 67_108_872);
+    assert_eq!(block.fields[2].offset, 67_108_880);
+    assert_eq!(block.align, 8);
+    assert_eq!(block.size, 67_108_888);
+}

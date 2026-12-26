@@ -19,7 +19,7 @@ module Cinch.Layout where
   import Text.Scan (string-split-on, string-strip, string-starts-with, string-ends-with, string-index-of, string-take, string-drop)
   import Text.Show (nat-to-string)
 
-  export check-layouts, check-layouts-for
+  export check-layouts, check-layouts-for, align-up
   export is-value-repr, fixed-array-parts, pod-type-layout, value-layout-of
 
   record Request where
@@ -150,12 +150,11 @@ module Cinch.Layout where
   is-pow2 :: Nat -> Bool
   is-pow2 n = n == 1 || n == 2 || n == 4 || n == 8 || n == 16 || n == 32 || n == 64 || n == 128 || n == 256 || n == 512 || n == 1024 || n == 2048 || n == 4096
 
-  mod-nat :: Nat -> Nat -> Nat
-  mod-nat n a = if a <= 1 then 0 else if a <= n then mod-nat (n - a) a else n
-
+  -- Size can include a large FixedArray. Rounding must not walk its
+  -- elements. The guard also covers the unspecified alignment (zero).
   align-up :: Nat -> Nat -> Nat
   align-up n a = if a <= 1 then n else
-    let r = mod-nat n a in
+    let r = n % a in
     if r == 0 then n else if r <= a then n + (a - r) else n
 
   max-nat :: Nat -> Nat -> Nat
