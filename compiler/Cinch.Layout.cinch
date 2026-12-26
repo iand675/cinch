@@ -20,7 +20,7 @@ module Cinch.Layout where
   import Text.Show (nat-to-string)
 
   export check-layouts, check-layouts-for, align-up
-  export is-value-repr, fixed-array-parts, pod-type-layout, value-layout-of
+  export is-value-repr, fixed-array-parts, pod-type-layout, value-layout-of, value-layout-from-data
 
   record Request where
     field0 :: Span
@@ -239,7 +239,11 @@ module Cinch.Layout where
       Err msg -> None
 
   value-layout-of :: String -> List CoreData -> Option (String, Nat, Nat, List ValueField)
-  value-layout-of name datas = case data-for name datas of
+  value-layout-of name datas = value-layout-from-data (data-for name datas)
+
+  -- Backends that already resolved the declaration can skip the list scan.
+  value-layout-from-data :: Option CoreData -> Option (String, Nat, Nat, List ValueField)
+  value-layout-from-data decl = case decl of
     Some d -> (case core-data-layout d of
       ValueData repr sz al fs -> Some (repr, sz, al, fs)
       other -> None)

@@ -15,7 +15,7 @@ module Cinch.RuntimeIr where
   import Cinch.PartialEval (partial-eval-program)
   import Cinch.Core
   import Cinch.Foreign
-  import Cinch.Layout (align-up, fixed-array-parts, pod-type-layout, value-layout-of)
+  import Cinch.Layout (align-up, fixed-array-parts, pod-type-layout, value-layout-from-data)
   import Data.Nat (nat-rem, nat-to-i64)
   import Cinch.Builtin (array-plan, array-type-name, mvar-plan, cell-type-name, mvar-arity, mvar-consumes, mvar-optional, nat-arithmetic-extern, u32-wrapping-operation, fast-bytes-intrinsic, platform-intrinsic, ScalarShape, ScalarOperation, scalar-intrinsic)
   import Cinch.Index
@@ -836,7 +836,7 @@ module Cinch.RuntimeIr where
               Some code | is-val-class code -> Some (val-class-size code, val-class-align code)
               other -> None)
         other -> case type-head ty of
-          UCon name KType -> (case value-layout-of name (context.info.index-of.datas) of
+          UCon name KType -> (case value-layout-from-data (data-declaration name (context.info)) of
             Some (repr, sz, al, fs) -> Some (sz, al)
             None -> None)
           other -> None
@@ -10362,16 +10362,16 @@ module Cinch.RuntimeIr where
     [] -> None
     vf : rest -> if vf.vf-name == wanted then Some vf else find-runtime-value-field wanted rest
 
-  resolve-runtime-value-path :: List CoreData -> UType -> List String -> Nat -> Option (Nat, UType)
-  resolve-runtime-value-path datas carrier labels acc = case labels of
+  resolve-runtime-value-path :: ProgramInfo -> UType -> List String -> Nat -> Option (Nat, UType)
+  resolve-runtime-value-path info carrier labels acc = case labels of
     [] -> None
     label : rest -> case type-head (base carrier) of
-      UCon owner KType -> (case value-layout-of owner datas of
+      UCon owner KType -> (case value-layout-from-data (data-declaration owner info) of
         Some (repr, sz, al, vfields) -> (case find-runtime-value-field label vfields of
           Some vf -> let off = acc + vf.vf-offset in
             case rest of
               [] -> Some (off, vf.vf-type)
-              more -> resolve-runtime-value-path datas (vf.vf-type) more off
+              more -> resolve-runtime-value-path info (vf.vf-type) more off
           None -> None)
         None -> None)
       other -> None
@@ -10424,7 +10424,7 @@ module Cinch.RuntimeIr where
       (case args of
         CArgument at place (CArgument bt (CString st sty path) (CArgumentsEnd end)) ->
           (case borrow-type-parts (base (core-type place)) of
-            Some (is-mut, region, carrier) -> (case resolve-runtime-value-path datas carrier (string-split-on "." path) 0 of
+            Some (is-mut, region, carrier) -> (case resolve-runtime-value-path (writer-program w) carrier (string-split-on "." path) 0 of
               Some (off, fty) -> case eval-place-ptr definitions locals w place of
                 (w1, base-ptr) -> emit-load-at w1 base-ptr off fty
               None -> unsupported w sp ("unknown value field path: " <> path))
@@ -10434,7 +10434,7 @@ module Cinch.RuntimeIr where
       (case args of
         CArgument at place (CArgument bt (CString st sty path) (CArgument ct val-term (CArgumentsEnd end))) ->
           (case mutable-borrow (base (core-type place)) of
-            Some (region, carrier) -> (case resolve-runtime-value-path datas carrier (string-split-on "." path) 0 of
+            Some (region, carrier) -> (case resolve-runtime-value-path (writer-program w) carrier (string-split-on "." path) 0 of
               Some (off, fty) -> case eval-place-ptr definitions locals w place of
                 (w1, base-ptr) -> case expression definitions locals w1 val-term of
                   (w2, val-reg) -> (emit-store-at w2 base-ptr off fty val-reg, "0")
@@ -10445,7 +10445,7 @@ module Cinch.RuntimeIr where
       (case args of
         CArgument at place (CArgument bt (CString st sty path) (CArgumentsEnd end)) ->
           (case borrow-type-parts (base (core-type place)) of
-            Some (is-mut, region, carrier) -> (case resolve-runtime-value-path datas carrier (string-split-on "." path) 0 of
+            Some (is-mut, region, carrier) -> (case resolve-runtime-value-path (writer-program w) carrier (string-split-on "." path) 0 of
               Some (off, fty) -> case eval-place-ptr definitions locals w place of
                 (w1, base-ptr) -> case emit-gep-offset w1 base-ptr off of
                   (w2, sub-ptr) ->
