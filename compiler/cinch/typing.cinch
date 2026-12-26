@@ -6,8 +6,7 @@ import cinch/core/contract-ops (
   facts-after-writes, forgotten-tuple-fields, reflexive-equality, required-body, writes-move-nothing
 )
 import cinch/core/grind/simplex (
-  PriorCaseGuard, PriorClause, pattern-result, recursive-proof-scope,
-  with-guarded-bindings
+  PriorCaseGuard, PriorClause, pattern-result, recursive-proof-scope, with-guarded-bindings
 )
 import cinch/core/obligations (
   erasable-value-argument, make-proof-scope, volatile-borrow-index, with-checked-body-bindings
@@ -52,9 +51,9 @@ import cinch/nominal (GlobalSymbol)
 import cinch/nominal (interface-global, interface-identity)
 import cinch/proof (Proposition)
 import cinch/type (
-  Scheme, arrow-shape, closure-arrow, qualified-closure, clocked-later-parts, deferral-parts, erased-value-arrow, lazy-parts, mono,
-  number-literal-carrier, scheme-body, scheme-params, scheme-requirements, sing-type-parts,
-  substitute-bound, thunk-parts, uquals-list
+  Scheme, arrow-shape, clocked-later-parts, closure-arrow, deferral-parts, erased-value-arrow,
+  lazy-parts, mono, number-literal-carrier, qualified-closure, scheme-body, scheme-params,
+  scheme-requirements, sing-type-parts, substitute-bound, thunk-parts, uquals-list
 )
 import cinch/type/pretty (display-type-text)
 import cinch/type/subst (borrow-type-parts, kind-equal, refinement-view, type-kind, union-effects)
@@ -68,8 +67,12 @@ import cinch/typing/context (
   MayInterrupt, TypingContext, Uninterrupted, actual-types, add-type-rigids, application-result
 )
 import cinch/typing/context (
-  alias-usage-error, pattern-usage-error-after, context-has-type-mults, context-type-is-restricted, context-type-mult,
-  local-use-count, record-linear-fields-error, record-place, use-count-fits
+  PlaceUses, binder-uses, linear-fields-error, no-uses, place-use-count, then-uses
+)
+import cinch/typing/context (
+  alias-usage-error, context-has-type-mults, context-type-is-restricted, context-type-mult,
+  guard-local-error, local-use-count, pattern-usage-error-after, record-linear-fields-error,
+  record-place, use-count-fits
 )
 import cinch/typing/context (
   arrow-domain, arrow-pattern-scope, borrow-checked, char-value, checked-memo-primitive,
@@ -112,9 +115,16 @@ import cinch/typing/context (
   typing-fixed-array-elem, typing-ptr-decays, typing-ptr-pointee, usage-detail, use-count
 )
 import cinch/typing/context (use-count-sequence, wf, with-copy-givens, with-typing-core-sources)
-import cinch/typing/transfer as transfer
+import cinch/typing/guard-usage (
+  GuardPath, GuardRows, add-row, empty-rows, guard-fields, guard-head, guard-tail, guards-before,
+  incoming-uses, left-fields-error
+)
 import cinch/typing/loans (loans-definition-error)
-import cinch/typing/mult (contains-closure, signature-honesty-call-error, signature-honesty-def-error)
+import cinch/typing/match-rows (guard-row, matching-rows, row-prefix)
+import cinch/typing/mult (
+  contains-closure, signature-honesty-call-error, signature-honesty-def-error
+)
+import cinch/typing/transfer as transfer
 import data/hash-map as hash-map
 import data/list (all, any, concat-map, filter, filter-map, find, find-map, foldr, map)
 import data/list as list
@@ -122,7 +132,6 @@ import data/option (is-none, is-some)
 import data/string as string
 import text/lex/token (Span)
 import text/scan (string-drop, string-starts-with)
-import cinch/typing/guard-usage (GuardRow, GuardPath, guard-row, guards-before, guard-head, guard-tail, guard-fields, incoming-uses)
 
 export checked-definition-error, par-definition-error, task-definition-error
 export task-definition-safe, typing-definition-closed
@@ -584,11 +593,11 @@ no-ordinary-scope regions = all (\region -> is-some (knot-region-name region)) r
 -- None marks a use captured by a closure with unknown invocation count.
 annotated-arrow: UType -> Bool
 annotated-arrow ty = case ty of UUsageArrow usage arrow -> True; other -> False
-parameter-prefix: TypingContext -> UType -> CorePattern -> list/List GuardPath -> Option (Nat, Nat)
+parameter-prefix: TypingContext -> UType -> CorePattern -> list/List GuardPath -> PlaceUses
 parameter-prefix context function pattern guards = case function of
-  UUsageArrow UsageMany _ -> Some (0, 0)
+  UUsageArrow UsageMany _ -> no-uses
   UUsageArrow _ _ -> incoming-uses context pattern (guard-head guards)
-  _ -> Some (0, 0)
+  _ -> no-uses
 usage-parameter-error: TypingContext -> Span -> list/List GuardPath -> UType -> list/List CorePattern -> CoreTerm -> Option (Span, String)
 usage-parameter-error context sp guards function patterns body = case patterns of
   [] -> None
@@ -607,14 +616,14 @@ has-annotated-parameter ty = case ty of
   UPi id name domain row result -> has-annotated-parameter result
   UProofFun predicate row result -> has-annotated-parameter result
   other -> False
-usage-equations-error: TypingContext -> UType -> list/List GuardRow -> list/List CoreClause -> Option (Span, String)
+usage-equations-error: TypingContext -> UType -> GuardRows -> list/List CoreClause -> Option (Span, String)
 usage-equations-error context function earlier clauses = case clauses of
   [] -> None
   (CoreClause sp patterns body) : rest ->
     let row = guard-row sp patterns in
-    case usage-parameter-error context sp (guards-before row earlier) function patterns body of
+    case usage-parameter-error context sp (guards-before context row earlier) function patterns body of
       Some error -> Some error
-      None -> usage-equations-error context function (GuardRow row body : earlier) rest
+      None -> usage-equations-error context function (add-row row body earlier) rest
 #[diverges]
 affine-thunk: UType -> Bool
 affine-thunk ty = case clocked-later-parts (task-base ty) of
@@ -622,30 +631,31 @@ affine-thunk ty = case clocked-later-parts (task-base ty) of
   None -> case deferral-parts (task-base ty) of Some parts -> True; None -> False
 thunk-use-error: Span -> String -> Option (Span, String)
 thunk-use-error sp detail = Some (sp, string/concat "multiplicity %aff: a thunk must be used at most once" detail)
-task-bound-error-with: TypingContext -> Bool -> Option (Nat, Nat) -> Span -> Nat -> UType -> CoreTerm -> Option (Span, String)
+task-bound-error-with: TypingContext -> Bool -> PlaceUses -> Span -> Nat -> UType -> CoreTerm -> Option (Span, String)
 task-bound-error-with context allow-many before sp id ty body =
-  if task-handle-type ty then (case use-count-sequence before (use-count Uninterrupted id body) of
+  if task-handle-type ty then (case use-count-sequence (place-use-count before) (use-count Uninterrupted id body) of
     Some (1, 1) -> None
     Some (0, 0) -> task-drop-error sp
     other -> task-use-error sp)
-  else if not allow-many && affine-thunk ty then (case use-count-sequence before (use-count MayInterrupt id body) of
+  else if not allow-many && affine-thunk ty then (case use-count-sequence (place-use-count before) (use-count MayInterrupt id body) of
     Some (low, high) -> if high <= 1 then None else thunk-use-error sp (usage-detail (Some (low, high)))
     None -> thunk-use-error sp (usage-detail None))
   else if not allow-many && (context-has-type-mults context || contains-closure ty) then
     (case context-type-mult context ty of
       UsageOne ->
-        let count = use-count-sequence before (local-use-count context id body) in
+        let uses = then-uses before (binder-uses context id body)
+            count = place-use-count uses in
         if use-count-fits UsageOne count then
-          first-task-error (record-linear-fields-error context sp id ty body) (alias-usage-error context UsageOne id body)
+          first-task-error (linear-fields-error context sp ty uses) (alias-usage-error context UsageOne id body)
         else Some (sp, "multiplicity %1: value must be used exactly once on every path" <> usage-detail count)
       UsageAffine ->
-        let count = use-count-sequence before (local-use-count context id body) in
+        let count = place-use-count (then-uses before (binder-uses context id body)) in
         if use-count-fits UsageAffine count then alias-usage-error context UsageAffine id body
         else Some (sp, "multiplicity %aff: value must be used at most once on every path" <> usage-detail count)
       _ -> None)
   else None
 task-bound-error: TypingContext -> Span -> Nat -> UType -> CoreTerm -> Option (Span, String)
-task-bound-error context = task-bound-error-with context False (Some (0, 0))
+task-bound-error context = task-bound-error-with context False no-uses
 binding-bound-error: TypingContext -> Span -> Nat -> String -> UType -> CoreTerm -> Option (Span, String)
 binding-bound-error context sp id name ty body =
   if string-starts-with "#using:" name then
@@ -655,25 +665,40 @@ binding-bound-error context sp id name ty body =
       (case count of
         Some (_, high) | high > 1 -> Some (sp, concat-all ["using resource ", binder, " must be used at most once, but is used ", usage-detail count])
         other -> Some (sp, concat-all ["using resource ", binder, " is consumed on some continuing paths but not others; consume it on every continuing path or none"]))
-  else task-bound-error context sp id ty body
-binding-prefix: TypingContext -> UType -> CorePattern -> list/List GuardPath -> Option (Nat, Nat)
+  else
+    let usage = task-bound-error context sp id ty body in
+    if context-has-type-mults context || contains-closure ty then (case context-type-mult context ty of
+      UsageOne -> first-task-error usage (guard-local-error context sp id ty body)
+      _ -> usage)
+    else usage
+binding-prefix: TypingContext -> UType -> CorePattern -> list/List GuardPath -> PlaceUses
 binding-prefix context ty p guards = case guards of
-  [] -> Some (0, 0)
+  [] -> no-uses
   _ | task-handle-type ty || affine-thunk ty || context-type-is-restricted context ty -> incoming-uses context p guards
-  _ -> Some (0, 0)
+  _ -> no-uses
+-- A row that stops at a value an earlier guarded row destructured answers
+-- for the fields that row left.
+left-by-guards: TypingContext -> Bool -> Span -> UType -> list/List GuardPath -> Option (Span, String)
+left-by-guards context allow-many sp ty guards = case guards of
+  [] -> None
+  _ | not allow-many && (context-has-type-mults context || contains-closure ty) && context-type-is-restricted context ty -> left-fields-error context sp guards
+  _ -> None
 pattern-bindings-error: TypingContext -> Bool -> list/List GuardPath -> CorePattern -> CoreTerm -> Option (Span, String)
 pattern-bindings-error context allow-many guards p body = case p of
-  CPVar sp ty id name -> task-bound-error-with context allow-many (binding-prefix context ty p guards) sp id ty body
+  CPVar sp ty id name -> first-task-error (task-bound-error-with context allow-many (binding-prefix context ty p guards) sp id ty body)
+    (left-by-guards context allow-many sp ty guards)
   CPWild sp ty ->
-    let count = binding-prefix context ty p guards in
+    let before = binding-prefix context ty p guards
+        count = place-use-count before in
     if task-handle-type ty then (if use-count-fits UsageOne count then None else task-drop-error sp)
     else if not allow-many && (context-has-type-mults context || contains-closure ty) && (case context-type-mult context ty of UsageOne -> True; _ -> False) then
-      require-task (use-count-fits UsageOne count) sp ("multiplicity %1: linear value must be used exactly once on every path" <> usage-detail count)
+      first-task-error (require-task (use-count-fits UsageOne count) sp ("multiplicity %1: linear value must be used exactly once on every path" <> usage-detail count))
+        (first-task-error (linear-fields-error context sp ty before) (left-by-guards context allow-many sp ty guards))
     else None
   CPAs sp ty id name inner ->
     let bound = task-bound-error-with context allow-many (binding-prefix context ty p guards) sp id ty body in
     case inner of
-      CPWild _ _ -> bound
+      CPWild _ _ -> first-task-error bound (left-by-guards context allow-many sp ty guards)
       _ | not allow-many && (affine-thunk ty || ((context-has-type-mults context || contains-closure ty) && context-type-is-restricted context ty)) ->
         (case context-type-mult context ty of
           UsageOne -> Some (sp, "multiplicity %1: linear value cannot be aliased with `@` while destructuring")
@@ -687,7 +712,7 @@ pattern-bindings-error context allow-many guards p body = case p of
     (pattern-bindings-error context allow-many (guard-tail guards) rest body)
   other -> None
 split-use-error: TypingContext -> Span -> UType -> CorePattern -> list/List GuardPath -> Option (Span, String)
-split-use-error context sp ty p guards = case binding-prefix context ty p guards of
+split-use-error context sp ty p guards = case place-use-count (binding-prefix context ty p guards) of
   Some (_, 0) -> None
   _ -> case context-type-mult context ty of
     UsageOne -> Some (sp, "multiplicity %1: cannot destructure a value already consumed in a guard")
@@ -1018,7 +1043,7 @@ task-trace-position context env scopes consuming escaping term =
     CCase sp ty value alts -> let input = task-trace context env scopes False value in
       -- Only a local's field uses are checked at its binder. For a
       -- temporary, the projection itself must discharge the pattern.
-      let result = task-alternatives-trace context env scopes consuming input (is-some (record-place term)) [] alts in
+      let result = task-alternatives-trace context env scopes consuming input (is-some (record-place term)) empty-rows alts in
       TaskTrace (first-task-error (input.trace-error) (result.trace-error)) (result.trace-regions) (result.trace-shared)
     CUse sp ty _ role actuals -> task-global-trace context env scopes sp ty term []
     CQualifiedUse sp ty _ role actuals evidence -> task-global-trace context env scopes sp ty term evidence
@@ -1159,15 +1184,15 @@ task-constructor-call term = case term of
 task-argument-values: CoreTerm -> list/List CoreTerm
 task-argument-values terms = case terms of CArgumentsEnd sp -> []; CArgument sp first rest -> first : (task-argument-values rest); other -> []
 #[diverges]
-task-alternatives-trace: TypingContext -> list/List TaskLocal -> list/List UType -> Bool -> TaskTrace -> Bool -> list/List GuardRow -> CoreTerm -> TaskTrace
+task-alternatives-trace: TypingContext -> list/List TaskLocal -> list/List UType -> Bool -> TaskTrace -> Bool -> GuardRows -> CoreTerm -> TaskTrace
 task-alternatives-trace context env scopes consuming input local-projection earlier alts = case alts of
   CAlternativesEnd sp -> TaskTrace None [] True
   CAlternative sp p body rest ->
     let inside = task-trace context (task-pattern-env p (input.trace-regions) (input.trace-shared) False env) scopes consuming body
-        guards = guards-before p earlier
+        guards = guards-before context p earlier
         pat-err = if local-projection then None else pattern-bindings-error context False guards p body
         failure = first-task-error pat-err (inside.trace-error)
-    in task-traces-merge (TaskTrace failure (inside.trace-regions) (inside.trace-shared)) (task-alternatives-trace context env scopes consuming input False (GuardRow p body : earlier) rest)
+    in task-traces-merge (TaskTrace failure (inside.trace-regions) (inside.trace-shared)) (task-alternatives-trace context env scopes consuming input False (add-row p body earlier) rest)
   other -> TaskTrace (Some (Span 0 0 1 1, "malformed task case alternatives")) [] False
 #[diverges]
 task-code-present: TypingContext -> CoreTerm -> Bool
@@ -1229,11 +1254,11 @@ task-definition-error outer d =
       honesty = signature-honesty-def-error (context.data-map) (context.usage) (def-is-constructor context (d.name)) d
   in case honesty of
     Some error -> Some error
-    None -> case (if annotated then usage-equations-error context opened [] clauses else None) of
+    None -> case (if annotated then usage-equations-error context opened empty-rows clauses else None) of
       Some error -> Some error
       None ->
         let task-err = if context-task-forwarder context (d.name) && task-source-forwarder d then None
-              else task-clauses-error (with-copy-givens context (d.givens)) (opening-value-patterns (Span 0 0 1 1) (d.openings)) opened [] clauses
+              else task-clauses-error (with-copy-givens context (d.givens)) (opening-value-patterns (Span 0 0 1 1) (d.openings)) opened empty-rows clauses
         in first-task-error task-err (loans-definition-error context d)
 -- The capture rule for parallel callbacks (design/parallel-evaluation.md
 -- section 2.3), applied at the definition's end where the checked data
@@ -1481,7 +1506,7 @@ linear-across-abort context exact-labels ids after term = case term of
   CErasedApply sp ty row f witness -> (after && row-has-unhandled-abort-effect (context.effects) exact-labels row) || linear-across-abort context exact-labels ids after f
   CIf sp ty condition yes no -> linear-across-abort context exact-labels ids (after || linear-reference ids yes || linear-reference ids no) condition
     || linear-across-abort context exact-labels ids after yes || linear-across-abort context exact-labels ids after no
-  CAlternative sp pat body rest -> linear-abort-arm context exact-labels ids after body rest || linear-across-abort context exact-labels ids after rest
+  CAlternative _ _ _ _ -> linear-abort-rows context exact-labels ids after [] term
   CHandle sp ty inner residual body handled-by ->
     let next-exact = if handler-is-exact context handled-by then inner : exact-labels else exact-labels in
     (after && row-has-unhandled-abort-effect (context.effects) exact-labels (core-effects term))
@@ -1499,11 +1524,19 @@ linear-abort-sequence context exact-labels ids after terms = case terms of
   [] -> False
   first : rest -> linear-across-abort context exact-labels ids (after || linear-suffix ids rest) first || linear-abort-sequence context exact-labels ids after rest
 #[diverges]
-linear-abort-arm: TypingContext -> list/List UType -> list/List Nat -> Bool -> CoreTerm -> CoreTerm -> Bool
-linear-abort-arm context exact-labels ids after arm rest = case arm of
-  CGuard sp ty guard body -> linear-across-abort context exact-labels ids (after || linear-reference ids body || linear-reference ids rest) guard
-    || linear-across-abort context exact-labels ids after body
-  other -> linear-across-abort context exact-labels ids after arm
+linear-abort-rows: TypingContext -> list/List UType -> list/List Nat -> Bool -> list/List CorePattern -> CoreTerm -> Bool
+linear-abort-rows context exact-labels ids after taken alts = case alts of
+  CAlternative _ p body rest ->
+    linear-across-abort context exact-labels ids after body ||
+      (case row-prefix body of
+        None -> linear-abort-rows context exact-labels ids after (p : taken) rest
+        Some prefix ->
+          -- The committed path was checked above. Inspect the failure
+          -- continuation only if the prefix could interrupt it.
+          (not after && linear-abort-sequence context exact-labels ids True prefix
+            && linear-reference ids (matching-rows (context.data-map) taken p rest))
+          || linear-abort-rows context exact-labels ids after taken rest)
+  _ -> False
 #[diverges]
 resource-across-multishot: list/List CoreEffect -> list/List Nat -> Bool -> CoreTerm -> Bool
 resource-across-multishot effects ids after term = case term of
@@ -1616,14 +1649,14 @@ par-name bound id ty = case bound of
   [] -> type-text ty
   (key, name, carrier) : rest -> if key == id then (if string/length name == 0 then type-text ty else name) else par-name rest id ty
 
-task-clauses-error: TypingContext -> list/List CorePattern -> UType -> list/List GuardRow -> list/List CoreClause -> Option (Span, String)
+task-clauses-error: TypingContext -> list/List CorePattern -> UType -> GuardRows -> list/List CoreClause -> Option (Span, String)
 task-clauses-error context prefix declared earlier clauses = case clauses of
   [] -> None
   (CoreClause sp patterns body) : rest -> let bound = prefix <> patterns in
     let row = guard-row sp patterns in
     let failure = (if context-has-type-mults context || task-code-present context body || task-patterns-present context bound then
-      task-pattern-error context [] (task-transfer-patterns declared patterns) (length-nat prefix) (guards-before row earlier) declared bound body else None) in
-    case failure of Some error -> failure; None -> task-clauses-error context prefix declared (GuardRow row body : earlier) rest
+      task-pattern-error context [] (task-transfer-patterns declared patterns) (length-nat prefix) (guards-before context row earlier) declared bound body else None) in
+    case failure of Some error -> failure; None -> task-clauses-error context prefix declared (add-row row body earlier) rest
 task-patterns-present: TypingContext -> list/List CorePattern -> Bool
 task-patterns-present context patterns = any (\p -> contains-closure (pattern-type p) || task-scoped-type (pattern-type p) || affine-thunk (pattern-type p) || (context-has-type-mults context && context-type-is-restricted context (pattern-type p))) patterns
 #[diverges]
@@ -1756,11 +1789,11 @@ clauses-typed: TypingContext -> TypeScope -> UType -> list/List CoreClause -> Bo
 clauses-typed context scope expected clauses = clauses-typed-with context scope [] expected clauses
 clauses-typed-with: TypingContext -> TypeScope -> list/List (Nat, UType) -> UType -> list/List CoreClause -> Bool
 clauses-typed-with context scope values expected clauses =
-  clauses-typed-prior context scope values expected empty-row [] [] clauses
+  clauses-typed-prior context scope values expected empty-row [] empty-rows clauses
 clauses-typed-with-row: TypingContext -> TypeScope -> list/List (Nat, UType) -> UType -> UType -> list/List CoreClause -> Bool
 clauses-typed-with-row context scope values expected row clauses =
-  clauses-typed-prior context scope values expected row [] [] clauses
-clauses-typed-prior: TypingContext -> TypeScope -> list/List (Nat, UType) -> UType -> UType -> list/List PriorClause -> list/List GuardRow -> list/List CoreClause -> Bool
+  clauses-typed-prior context scope values expected row [] empty-rows clauses
+clauses-typed-prior: TypingContext -> TypeScope -> list/List (Nat, UType) -> UType -> UType -> list/List PriorClause -> GuardRows -> list/List CoreClause -> Bool
 clauses-typed-prior context scope values expected row earlier guards clauses = case clauses of
   [] -> True
   (CoreClause sp patterns body) : rest ->
@@ -1768,8 +1801,8 @@ clauses-typed-prior context scope values expected row earlier guards clauses = c
         row-gamma = proof-patterns patterns base-scope
         eq-facts = scoped-prior-equation-facts row-gamma earlier patterns
         guard-pattern = guard-row sp patterns
-    in clause-typed context scope base-scope eq-facts expected row (guards-before guard-pattern guards) patterns body
-      && clauses-typed-prior context scope values expected row (extend-equation-prefix-with row-gamma eq-facts patterns body earlier) (GuardRow guard-pattern body : guards) rest
+    in clause-typed context scope base-scope eq-facts expected row (guards-before context guard-pattern guards) patterns body
+      && clauses-typed-prior context scope values expected row (extend-equation-prefix-with row-gamma eq-facts patterns body earlier) (add-row guard-pattern body guards) rest
 typing-definition-closed: TypingContext -> CoreDefinition -> Bool
 typing-definition-closed context definition =
   typing-definition-contracts-closed context definition

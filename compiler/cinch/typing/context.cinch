@@ -3,7 +3,7 @@ import cinch/body-contract
 import cinch/builtin (array-type-name, cell-type-name)
 import cinch/core (core-definition-typed-contracts-closed)
 import cinch/core/grind/simplex (
-  core-alternative-covers, pattern-result, with-guarded-bindings, with-proof-core-sources
+  pattern-result, with-guarded-bindings, with-proof-core-sources
 )
 import cinch/core/obligations (make-proof-scope, pattern-type, with-checked-body-bindings)
 import cinch/core/ops (
@@ -16,7 +16,7 @@ import cinch/core/scheme (scheme-equivalent)
 import cinch/core/syntax (
   CAlternative, CAlternativesEnd, CApply, CApplyEff, CArgument, CArgumentsEnd, CCase, CCast,
   CDischarge, CEArgument, CEArgumentsEnd, CEBoxed, CECopy, CEGiven, CEInstance, CEKernel,
-  CENonempty, CEProperty, CEShare, CErasedApply, CForget, CGuard, CHandle, CHandler, CHandlerEnd,
+  CENonempty, CEProperty, CEShare, CErasedApply, CForget, CHandle, CHandler, CHandlerEnd,
   CHandlerOperation, CIf, CLambda, CLet, CLocal, CMemoScope, CPAs, CPChar, CPConstructor, CPDone,
   CPErasedValue, CPField, CPInt, CPProof, CPString, CPSymbol, CPTuple, CPVar, CPWild, CPolyElim,
   CPrimitive, CProved, CQualElim, CQualifiedUse, CRecursiveBinding, CRecursiveBindingsEnd,
@@ -41,11 +41,11 @@ import cinch/promote (PromotedFn)
 import cinch/proof (Proposition)
 import cinch/target (TargetProfile)
 import cinch/type (
-  Requirement, Scheme, TypeReduction, arrow-shape, closure-parts, qualified-closure, borrow-regions, boxed-marker-carrier,
-  copy-marker-carrier, deferral-parts, erased-value-arrow, kernel-marker-carrier, later-parts,
-  lazy-parts, map-kind-types, mono, nonempty-marker-carrier, pattern-constructor-type,
-  prepare-reduction, reduce-prepared, scheme-body, scheme-params, scheme-requirements,
-  share-marker-carrier, strip-via, substitute-bound, thunk-type
+  Requirement, Scheme, TypeReduction, arrow-shape, borrow-regions, boxed-marker-carrier,
+  closure-parts, copy-marker-carrier, deferral-parts, erased-value-arrow, kernel-marker-carrier,
+  later-parts, lazy-parts, map-kind-types, mono, nonempty-marker-carrier, pattern-constructor-type,
+  prepare-reduction, qualified-closure, reduce-prepared, scheme-body, scheme-params,
+  scheme-requirements, share-marker-carrier, strip-via, substitute-bound, thunk-type
 )
 import cinch/type/pretty (empty-store, unwrap-app-spine)
 import cinch/type/subst (
@@ -59,6 +59,7 @@ import cinch/type/syntax (
   UTuple, UType, UUsageArrow, UVia, UsageAffine, UsageMany, UsageOne, UsageZero, arrow-usage-text,
   cell, has-forall, integer-carrier, quants-of, value-kind, wide-carrier
 )
+import cinch/typing/match-rows (arriving, catch-all, guarded-row, passes, row-prefix, useful)
 import cinch/typing/mult (
   annotate-usage-restriction-certificate, contains-closure, declared-nominal-mult, structural-type-is-restricted,
   structural-type-is-unique-resource, structural-type-mult, usage-has-type-mults
@@ -69,7 +70,9 @@ import cinch/usage (
 )
 import data/hash-map (HashMap, empty)
 import data/hash-map as hash-map
-import data/list (all, any, concat-map, elem, filter-map, find, find-map, foldl, indexed, map)
+import data/list (
+  all, any, concat-map, elem, filter, filter-map, find, find-map, foldl, indexed, map
+)
 import data/list as list
 import data/string as string
 import text/lex/token (Span)
@@ -105,7 +108,11 @@ export mutation-copyable, with-typing-core-sources, with-typing-rules
 export data-is-structurally-share, append-typing-forwarders
 export pattern-usage-error-after, use-count-choice, use-count-sequence
 export interrupts-usage
-export alias-usage-error, context-has-type-mults, context-type-is-restricted, context-type-is-unique, context-type-mult, local-use-count, record-linear-fields-error, record-place, use-count-fits
+export PlaceUses (..), binder-uses, linear-fields-error, no-uses, place-use-count, projected-places,
+  then-uses, use-count-list
+export alias-usage-error, guard-local-error, context-has-type-mults, context-type-is-restricted,
+  context-type-is-unique, context-type-mult, local-use-count, record-linear-fields-error,
+  record-place, use-count-fits
 
 data TypingContext = {
   kinds: KindIndex,
@@ -1368,33 +1375,50 @@ task-free-ids body = case task-free [] body of
   free -> par-free-ids free
 par-free-ids: list/List (Nat, UType) -> list/List Nat
 par-free-ids free = case free of [] -> []; (id, ty) : rest -> id : (par-free-ids rest)
-use-pattern-total: CorePattern -> Bool
-use-pattern-total p = case p of CPWild sp ty -> True; CPVar sp ty id name -> True; CPAs sp ty id name inner -> use-pattern-total inner; other -> False
+-- Count both exits of the guard in one traversal. The same prefix runs
+-- whether the row commits or falls through. A possible interruption can
+-- still skip everything after that term on either path.
 #[diverges]
-use-count-row: UseInterruptions -> Nat -> CoreTerm -> CoreTerm -> Option (Nat, Nat)
-use-count-row interrupted id body rest = case body of
-  CGuard sp ty guard value ->
-    let branch = use-count interrupted id value
-        next = if core-alternative-covers body then branch else use-count-choice branch (use-count-alternatives interrupted id rest)
-    in use-count-after interrupted guard (use-count interrupted id guard) next
-  CLet sp ty key name sc rhs value -> use-count-after interrupted rhs (use-count interrupted id rhs) (use-count-row interrupted id value rest)
-  CMemoScope sp ty region value -> use-count-row interrupted id value rest
-  CRequire sp ty value -> use-count-row interrupted id value rest
-  CDischarge sp ty evidence _ value -> use-count-row interrupted id value rest
-  CProved sp ty evidence value -> use-count-row interrupted id value rest
-  CRefine sp ty evidence value -> use-count-row interrupted id value rest
-  CRefineProof sp ty witness value -> use-count-row interrupted id value rest
-  CForget sp ty value -> use-count-row interrupted id value rest
-  CCast sp ty value -> use-count-row interrupted id value rest
-  other -> use-count interrupted id body
+guard-counts: UseInterruptions -> Nat -> list/List (Option Nat, CoreTerm) -> CoreTerm -> (Option (Nat, Nat), Option (Nat, Nat))
+guard-counts policy id terms success = case terms of
+  [] -> (use-count policy id success, Some (0, 0))
+  (_, term) : rest ->
+    let here = use-count policy id term
+        (yes, no) = guard-counts policy id rest success
+    in (use-count-after policy term here yes, use-count-after policy term here no)
+
+-- Each successful row contributes one alternative. Only a prefix that
+-- used this binder can change the count on a later row, so ordinary
+-- matches need no overlap tests. Never recurse into a suffix twice.
+#[diverges]
+row-totals: UseInterruptions -> Nat -> list/List CorePattern -> list/List (CorePattern, Option (Nat, Nat)) -> CoreTerm -> list/List (Option (Nat, Nat))
+row-totals policy id taken guarded alts = case alts of
+  CAlternative _ p body rest ->
+    let bound = task-id-present id (task-pattern-ids p)
+        prefix = guarded-row body
+        (inside, moved) = (case prefix of
+          _ | bound -> (Some (0, 0), Some (0, 0))
+          Some (terms, success) -> guard-counts policy id terms success
+          None -> (use-count policy id body, Some (0, 0)))
+        next = (case moved of Some (0, 0) -> guarded; _ -> (p, moved) : guarded)
+        later = (case prefix of
+          None -> if catch-all p then [] else row-totals policy id (p : taken) next rest
+          Some _ -> row-totals policy id taken next rest)
+    in case guarded of
+      [] -> inside : later
+      _ ->
+        let datas = case context-of-interruptions policy of Some context -> context.data-map; None -> empty
+            entered = filter (\(prior, _) -> passes datas taken p prior) guarded
+        in if useful datas (map (\prior -> [prior]) taken) [p] then
+          use-count-sequence (arriving datas taken p entered) inside : later
+        else later
+  _ -> []
 #[diverges]
 use-count-alternatives: UseInterruptions -> Nat -> CoreTerm -> Option (Nat, Nat)
-use-count-alternatives interrupted id alts = case alts of
-  CAlternative sp p body (CAlternativesEnd end) -> use-count interrupted id body
-  CAlternative sp p body rest -> if task-id-present id (task-pattern-ids p) then use-count-alternatives interrupted id rest
-    else if use-pattern-total p then use-count-row interrupted id body rest
-    else use-count-choice (use-count-row interrupted id body rest) (use-count-alternatives interrupted id rest)
-  other -> None
+use-count-alternatives policy id alts = case row-totals policy id [] [] alts of
+  [] -> None
+  first : rest -> foldl use-count-choice first rest
+
 -- Pattern matching consumes the outer value of a destructuring pattern.
 -- A variable, or an alias for a wildcard, instead exposes that value to
 -- the body. Other alias forms need joint accounting for the alias and
@@ -1441,23 +1465,39 @@ projected-places root terms = case terms of
       [] -> projected-places root rest
       _ -> path : projected-places root rest
     _ -> projected-places root (runtime-term-children first) <> projected-places root rest)
-max-place-uses: UseInterruptions -> Nat -> CoreTerm -> list/List (list/List Nat) -> Nat -> Nat -> Option (Nat, Nat)
-max-place-uses policy id body paths min-uses max-uses = case paths of
+local-use-count: TypingContext -> Nat -> CoreTerm -> Option (Nat, Nat)
+local-use-count context id body = place-use-count (binder-uses context id body)
+
+-- The uses of one value by a stretch of code, asked place by place: the
+-- record places the code projects, and a count that takes a place and
+-- whether uses below it count as well.
+data PlaceUses
+  | PlaceUses: list/List (list/List Nat) -> (list/List Nat -> Bool -> Option (Nat, Nat)) -> PlaceUses
+no-uses: PlaceUses
+no-uses = PlaceUses [] (\place subtree -> Some (0, 0))
+binder-uses: TypingContext -> Nat -> CoreTerm -> PlaceUses
+binder-uses context id body = let policy = ResumingContext context empty-row in
+  PlaceUses (projected-places id [body]) (\place subtree -> case (place, subtree) of
+    ([], True) -> use-count policy id body
+    _ -> use-count (CountingPlace place subtree policy) id body)
+then-uses: PlaceUses -> PlaceUses -> PlaceUses
+then-uses (PlaceUses first before) (PlaceUses second after) =
+  PlaceUses (first <> second) (\place subtree -> use-count-sequence (before place subtree) (after place subtree))
+max-place-count: (list/List Nat -> Bool -> Option (Nat, Nat)) -> list/List (list/List Nat) -> Nat -> Nat -> Option (Nat, Nat)
+max-place-count count places min-uses max-uses = case places of
   [] -> Some (min-uses, max-uses)
-  path : rest -> case use-count (CountingPlace path False policy) id body of
-    Some (low, high) -> max-place-uses policy id body rest (if low > min-uses then low else min-uses) (if high > max-uses then high else max-uses)
+  place : rest -> case count place False of
+    Some (low, high) -> max-place-count count rest (if low > min-uses then low else min-uses) (if high > max-uses then high else max-uses)
     None -> None
 -- Any use consumes the root at least once. On each path the most-used
 -- field counts repeated transfers, while disjoint fields share one split.
-local-use-count: TypingContext -> Nat -> CoreTerm -> Option (Nat, Nat)
-local-use-count context id body = let policy = ResumingContext context empty-row in
-  let direct = use-count policy id body in case direct of
-    Some (low, high) | high > 1 -> (case projected-places id [body] of
-      [] -> direct
-      paths -> (case max-place-uses policy id body paths (if low == 0 then 0 else 1) 0 of
-        Some bounds -> Some bounds
-        None -> None))
-    other -> direct
+place-use-count: PlaceUses -> Option (Nat, Nat)
+place-use-count (PlaceUses places count) = case count [] True of
+  Some (low, high) -> if high > 1 then (case places of
+      [] -> Some (low, high)
+      _ -> max-place-count count places (if low == 0 then 0 else 1) 0)
+    else Some (low, high)
+  None -> None
 pattern-use-count: TypingContext -> CorePattern -> CoreTerm -> Option (Nat, Nat)
 pattern-use-count context pattern body = case pattern of
   CPVar sp ty id name -> local-use-count context id body
@@ -1496,6 +1536,19 @@ returns-local id value = case value of
   CForget _ _ inner -> returns-local id inner
   _ -> False
 
+-- A fallible guard can exit the scope of a strict local before the
+-- body runs. Count the remaining initializers and guard field by field.
+guard-local-error: TypingContext -> Span -> Nat -> UType -> CoreTerm -> Option (Span, String)
+guard-local-error context sp id ty rest = case row-prefix rest of
+  None -> None
+  Some prefix ->
+    let policy = ResumingContext context empty-row
+        uses = PlaceUses (projected-places id prefix) (\place subtree ->
+          use-count-list (CountingPlace place subtree policy) id prefix)
+        count = place-use-count uses
+    in if use-count-fits UsageOne count then linear-fields-error context sp ty uses
+       else Some (sp, usage-message UsageOne <> usage-detail count)
+
 -- A strict alias moves the value and inherits the original use obligation.
 #[diverges]
 alias-usage-error: TypingContext -> ArrowUsage -> Nat -> CoreTerm -> Option (Span, String)
@@ -1510,9 +1563,11 @@ alias-usage-error context usage id term = case term of
   CLet sp ty key name sc value body | returns-local id value ->
     let count = local-use-count context key body in
     if not (use-count-fits usage count) then Some (sp, usage-message usage <> usage-detail count)
-    else (case alias-usage-error context usage key body of
+    else case (case usage of UsageOne -> guard-local-error context sp key (scheme-body sc) body; _ -> None) of
       Some error -> Some error
-      None -> alias-usage-error context usage id body)
+      None -> case alias-usage-error context usage key body of
+        Some error -> Some error
+        None -> alias-usage-error context usage id body
   CPrimitive sp ty name (CArgument at value (CArgumentsEnd end)) | (name == "copy-out") ->
     case borrow-type-parts (task-base (core-type value)) of
       None -> if copies-place id value then Some (sp, "multiplicity " <> arrow-usage-text usage <> ": copyOut would duplicate a restricted value")
@@ -1556,47 +1611,63 @@ record-fields context ty = case task-type-spine (task-base ty) [] of
   _ -> []
 
 #[diverges]
-check-linear-record-slots: TypingContext -> Span -> Nat -> CoreTerm -> list/List Nat -> list/List (list/List Nat) -> UType -> Option (Span, String)
-check-linear-record-slots context sp id body prefix paths ty =
+check-linear-record-slots: TypingContext -> Span -> (list/List Nat -> Option (Nat, Nat)) -> list/List Nat -> list/List (list/List Nat) -> UType -> Option (Span, String)
+check-linear-record-slots context sp touches prefix paths ty =
   find-map (\(idx, field) -> case context-type-mult context field of
     UsageOne ->
       let path = prefix <> [idx]
           children = filter-map (\p -> case p of
             i : j : rest | i == idx -> Some (j : rest)
             _ -> None) paths
-          count = use-count (CountingPlace path True (ResumingContext context empty-row)) id body
+          count = touches path
       -- local-use-count already checks overlapping moves. Disjoint children
       -- can produce several uses of this subtree, but every path needs one.
       in case count of
         Some (low, _) | low > 0 -> case children of
           [] -> None
-          _ -> check-linear-record-slots context sp id body path children field
+          _ -> check-linear-record-slots context sp touches path children field
         _ -> Some (sp, "multiplicity %1: linear record field must be used exactly once on every path" <> usage-detail count)
     _ -> None) (indexed (record-fields context ty))
 
 record-linear-fields-error: TypingContext -> Span -> Nat -> UType -> CoreTerm -> Option (Span, String)
 record-linear-fields-error context sp id ty body =
   if not (context-has-type-mults context || contains-closure ty) then None
-  else case projected-places id [body] of
-    [] -> None
-    paths -> check-linear-record-slots context sp id body [] paths ty
+  else linear-fields-error context sp ty (binder-uses context id body)
+
+linear-fields-error: TypingContext -> Span -> UType -> PlaceUses -> Option (Span, String)
+linear-fields-error context sp ty (PlaceUses places count) = case places of
+  [] -> None
+  _ -> check-linear-record-slots context sp (\path -> count path True) [] places ty
 
 pattern-usage-error: TypingContext -> Span -> UType -> CorePattern -> CoreTerm -> Option (Span, String)
-pattern-usage-error context = pattern-usage-error-after context (Some (0, 0))
-pattern-usage-error-after: TypingContext -> Option (Nat, Nat) -> Span -> UType -> CorePattern -> CoreTerm -> Option (Span, String)
+pattern-usage-error context = pattern-usage-error-after context no-uses
+pattern-uses: TypingContext -> PlaceUses -> CorePattern -> CoreTerm -> Option PlaceUses
+pattern-uses context before pattern body = case pattern of
+  CPVar sp ty id name -> Some (then-uses before (binder-uses context id body))
+  CPErasedValue sp ty id name -> Some (then-uses before (binder-uses context id body))
+  CPAs sp ty id name (CPWild at inner) -> Some (then-uses before (binder-uses context id body))
+  CPWild sp ty -> Some before
+  other -> None
+pattern-usage-error-after: TypingContext -> PlaceUses -> Span -> UType -> CorePattern -> CoreTerm -> Option (Span, String)
 pattern-usage-error-after context before sp function pattern body = case function of
   UUsageArrow usage arrow ->
     let site = case pattern of CPVar at ty id name -> at; CPErasedValue at ty id name -> at; CPWild at ty -> at; CPAs at ty id name inner -> at; other -> sp in
     if (case usage of UsageMany -> True; other -> False) then None else
-    let count = use-count-sequence before (pattern-use-count context pattern body) in
+    let uses = pattern-uses context before pattern body
+        count = case uses of
+          Some joined -> place-use-count joined
+          None -> use-count-sequence (place-use-count before) (pattern-use-count context pattern body) in
     if not (use-count-fits usage count) then Some (site, usage-message usage <> usage-detail count)
     else (case pattern of
       CPVar at ty id name ->
-        (case (case usage of UsageOne -> record-linear-fields-error context at id ty body; _ -> None) of
-          Some err -> Some err
-          None -> alias-usage-error context usage id body)
+        (case (usage, uses) of
+          (UsageOne, Some joined) -> (case linear-fields-error context at ty joined of
+            Some err -> Some err
+            None -> alias-usage-error context usage id body)
+          _ -> alias-usage-error context usage id body)
       CPErasedValue at ty id name -> alias-usage-error context usage id body
       CPAs at ty id name (CPWild inner carrier) -> alias-usage-error context usage id body
+      CPWild at ty -> (case usage of UsageOne -> linear-fields-error context at ty before; _ -> None)
       other -> None)
   other -> None
 -- Before a guard commits to this equation, a later equation can still

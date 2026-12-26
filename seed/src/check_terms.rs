@@ -20125,7 +20125,12 @@ impl Checker {
         })?;
         let mut later = later.to_vec();
         let facts = Self::branch_facts(&reading, &BranchKey::Bool(false));
+        // The matrix has already split these columns on this path.
+        // Later rows share the same fields. Charge the split only once,
+        // while counting ordinary uses of the owner and fields as usual.
+        let opened = &row.consumed;
         for row in &mut later {
+            row.consumed.retain(|local| !opened.contains(local));
             self.bind_row_guard_facts(row, &facts, reading.end, guard_span)?;
             if guard_dirty {
                 if let RowBody::Fallthrough { effects_dirty, .. } = &mut row.body {
