@@ -1219,10 +1219,12 @@ rename-cell-effects visible locals labels = case labels of
   TArg sp label rest -> TArg sp (rename-type visible locals label) (rename-cell-effects visible locals rest)
   other -> rename-type visible locals labels
 
+-- Every form is listed, so a new one cannot be forgotten here.
 pattern-names: Pat -> list/List String
 pattern-names p = case p of
   PVar s name -> [name]
   PCon s name args -> pattern-names args
+  PFamilyCon s fallback candidate args -> pattern-names args
   PRecord s name fields -> pattern-names fields
   PRecordField s name value rest -> pattern-names value <> pattern-names rest
   PTuple s args -> pattern-names args
@@ -1231,7 +1233,13 @@ pattern-names p = case p of
   PAs s name inner -> name : (pattern-names inner)
   PAnn s inner ty -> pattern-names inner
   PArg s first rest -> pattern-names first <> pattern-names rest
-  other -> []
+  PArgsEnd s -> []
+  PWild s -> []
+  PLitInt s text -> []
+  PLitStr s text -> []
+  PLitChar s text -> []
+  PLitSym s text -> []
+  PUnmodeled s text -> []
 
 patterns-names: list/List Pat -> list/List String
 patterns-names ps = concat-map pattern-names ps

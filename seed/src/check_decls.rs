@@ -23787,7 +23787,14 @@ impl Checker {
         type Origins = HashMap<LocalId, Vec<(usize, SizeRel)>>;
         type Aliases = HashMap<LocalId, LocalId>;
         type PositiveVars = HashSet<LocalId>;
-        type CtorPattern = (usize, Vec<LocalId>, Vec<(usize, SizeRel)>);
+        #[derive(Clone)]
+        struct CtorPattern {
+            /// The variable matched, when the scrutinee is one.
+            scrut: Option<LocalId>,
+            tag: usize,
+            fields: Vec<LocalId>,
+            origins: Vec<(usize, SizeRel)>,
+        }
         type InlineCtorInfo = (Option<usize>, Vec<(Option<LocalId>, Vec<(usize, SizeRel)>)>);
         #[derive(Clone, Default)]
         struct CtorCtx {
@@ -24227,11 +24234,11 @@ impl Checker {
                             Vec::new()
                         }
                         ECore::Ctor(gid, _) => {
-                            ctor_reconstruction_origins(checker, gid, &flat, origins, aliases, ctors, positive_vars, depth + 1)
+                            ctor_reconstruction_origins(checker, gid, &flat, aliases, ctors, depth + 1)
                         }
                         ECore::Global(gid, _) if gid.symbol() == "data/list.:" => {
                             let cons_gid = GlobalId::new("data/core.Cons");
-                            ctor_reconstruction_origins(checker, &cons_gid, &flat, origins, aliases, ctors, positive_vars, depth + 1)
+                            ctor_reconstruction_origins(checker, &cons_gid, &flat, aliases, ctors, depth + 1)
                         }
                         _ => Vec::new(),
                     }
@@ -24240,15 +24247,17 @@ impl Checker {
             }
         }
 
+        /// Whether `arg` is the value bound to `field`: the same variable, or a
+        /// constructor rebuilt from the pattern that took `field` apart. Two
+        /// values can share an origin and still differ, so origins prove nothing
+        /// here.
         #[crate::grows_stack]
         fn arg_matches_field(
             checker: &Checker,
             arg: &ECore,
             field: LocalId,
-            origins: &Origins,
             aliases: &Aliases,
             ctors: &CtorCtx,
-            positive_vars: &PositiveVars,
             depth: usize,
         ) -> bool {
             if depth > 32 {
@@ -24258,34 +24267,31 @@ impl Checker {
                 ECore::Var(v) => resolve_alias(*v, aliases) == resolve_alias(field, aliases),
                 ECore::App(_, _) => {
                     let (cur, flat) = flatten_app(arg);
-                    let field_origins = origins.get(&field).map(|v| v.as_slice()).unwrap_or(&[]);
-                    let reconstructed = match cur {
-                        ECore::Ctor(gid, _) => {
-                            ctor_reconstruction_origins(checker, gid, &flat, origins, aliases, ctors, positive_vars, depth + 1)
-                        }
-                        ECore::Global(gid, _) if gid.symbol() == "data/list.:" => {
-                            let cons_gid = GlobalId::new("data/core.Cons");
-                            ctor_reconstruction_origins(checker, &cons_gid, &flat, origins, aliases, ctors, positive_vars, depth + 1)
-                        }
+                    let cons_gid = GlobalId::new("data/core.Cons");
+                    let gid = match cur {
+                        ECore::Ctor(gid, _) => gid,
+                        ECore::Global(gid, _) if gid.symbol() == "data/list.:" => &cons_gid,
                         _ => return false,
                     };
-                    !field_origins.is_empty() && reconstructed == field_origins
+                    let root = resolve_alias(field, aliases);
+                    reconstructed_patterns(checker, gid, &flat, aliases, ctors, depth + 1)
+                        .iter()
+                        .any(|pattern| pattern.scrut.is_some_and(|scrut| resolve_alias(scrut, aliases) == root))
                 }
                 _ => false,
             }
         }
 
+        /// The enclosing patterns that `gid args` rebuilds field by field.
         #[crate::grows_stack]
-        fn ctor_reconstruction_origins(
+        fn reconstructed_patterns<'a>(
             checker: &Checker,
             gid: &GlobalId,
             args: &[&ECore],
-            origins: &Origins,
             aliases: &Aliases,
-            ctors: &CtorCtx,
-            positive_vars: &PositiveVars,
+            ctors: &'a CtorCtx,
             depth: usize,
-        ) -> Vec<(usize, SizeRel)> {
+        ) -> Vec<&'a CtorPattern> {
             let Some((module, cname)) = gid.parts() else {
                 return Vec::new();
             };
@@ -24298,18 +24304,32 @@ impl Checker {
             if args.len() != *runtime_arity {
                 return Vec::new();
             }
+            ctors
+                .destructured
+                .iter()
+                .filter(|pattern| {
+                    pattern.tag == *tag
+                        && pattern.fields.len() == args.len()
+                        && args
+                            .iter()
+                            .zip(&pattern.fields)
+                            .all(|(a, &f)| arg_matches_field(checker, a, f, aliases, ctors, depth + 1))
+                })
+                .collect()
+        }
+
+        fn ctor_reconstruction_origins(
+            checker: &Checker,
+            gid: &GlobalId,
+            args: &[&ECore],
+            aliases: &Aliases,
+            ctors: &CtorCtx,
+            depth: usize,
+        ) -> Vec<(usize, SizeRel)> {
             let mut best = Vec::new();
-            for (pat_tag, pat_fields, pat_origins) in &ctors.destructured {
-                if pat_tag == tag
-                    && pat_fields.len() == args.len()
-                    && args
-                        .iter()
-                        .zip(pat_fields)
-                        .all(|(a, &f)| arg_matches_field(checker, a, f, origins, aliases, ctors, positive_vars, depth + 1))
-                {
-                    for &(col, rel) in pat_origins {
-                        merge_origin_vec(&mut best, col, rel);
-                    }
+            for pattern in reconstructed_patterns(checker, gid, args, aliases, ctors, depth) {
+                for &(col, rel) in &pattern.origins {
+                    merge_origin_vec(&mut best, col, rel);
                 }
             }
             best
@@ -25117,7 +25137,12 @@ impl Checker {
                                     for field in fields {
                                         nested_origins.insert(*field, strict_origins.clone());
                                     }
-                                    nested_ctors.destructured.push((*tag, fields.to_vec(), scrut_origins.clone()));
+                                    nested_ctors.destructured.push(CtorPattern {
+                                        scrut: scrut_root,
+                                        tag: *tag,
+                                        fields: fields.to_vec(),
+                                        origins: scrut_origins.clone(),
+                                    });
                                 } else if let Some((known_tag, comps)) = &scrut_inline {
                                     if known_tag.is_none_or(|kt| kt == *tag) && fields.len() == comps.len() {
                                         for (field, (opt_root, comp_o)) in fields.iter().zip(comps) {

@@ -1,0 +1,16 @@
+-- expect: refuse "must terminate"
+-- `S m2` is `n` again: `m2` is `S k`.
+data Count
+  | Z: Count
+  | S: Count -> Count
+
+spec same: Count -> Bool
+same n = case n of
+  Z -> True
+  S m -> case m of
+    Z -> True
+    S k -> case S k of
+      m2 -> same (S m2)
+
+main: Int
+main = 0

@@ -291,20 +291,19 @@ core-proof-pattern-ctors-list column patterns = case patterns of
     CPProof sp predicate id name -> core-proof-pattern-ctors-list column rest
     other -> core-proof-pattern-ctors [(column, False)] first <> core-proof-pattern-ctors-list (column + 1) rest
 
-core-proof-args-match-ids: list/List CoreTerm -> list/List Nat -> list/List (Nat, list/List (Nat, Bool)) -> Bool
-core-proof-args-match-ids args ids origins = case (args, ids) of
+-- The rebuilt constructor holds the pattern's own locals. Two locals can share an origin and still hold different values.
+core-proof-args-match-ids: list/List CoreTerm -> list/List Nat -> Bool
+core-proof-args-match-ids args ids = case (args, ids) of
   ([], []) -> True
-  (CLocal _ _ arg-id _ [] : more-args, fid : more-ids) ->
-    (arg-id == fid || (let ao = core-proof-lookup-origin arg-id origins in let fo = core-proof-lookup-origin fid origins in case (ao, fo) of ((c1, s1) : _, (c2, s2) : _) -> c1 == c2 && s1 == s2; other -> False))
-      && core-proof-args-match-ids more-args more-ids origins
+  (CLocal _ _ arg-id _ [] : more-args, fid : more-ids) -> arg-id == fid && core-proof-args-match-ids more-args more-ids
   other -> False
 
-core-proof-ctor-match: String -> list/List CoreTerm -> list/List (Nat, list/List (Nat, Bool)) -> list/List CoreCtorOrigin -> list/List (Nat, Bool)
-core-proof-ctor-match symbol args origins ctors = case ctors of
+core-proof-ctor-match: String -> list/List CoreTerm -> list/List CoreCtorOrigin -> list/List (Nat, Bool)
+core-proof-ctor-match symbol args ctors = case ctors of
   [] -> []
   (CoreCtorOrigin cname ids cols) : rest ->
-    if cname == symbol && core-proof-args-match-ids args ids origins then cols
-    else core-proof-ctor-match symbol args origins rest
+    if cname == symbol && core-proof-args-match-ids args ids then cols
+    else core-proof-ctor-match symbol args rest
 
 core-proof-term-origins: list/List (Nat, list/List (Nat, Bool)) -> list/List CoreCtorOrigin -> CoreTerm -> list/List (Nat, Bool)
 core-proof-term-origins origins ctors term = case term of
@@ -313,8 +312,8 @@ core-proof-term-origins origins ctors term = case term of
   CCast _ _ inner -> core-proof-term-origins origins ctors inner
   CApply _ _ _ _ -> case structural-core-spine term [] of
     (CUse _ _ (GlobalSymbol symbol) role _, args) ->
-      if role == "constructor" then core-proof-ctor-match symbol args origins ctors
-      else if symbol == "data/list.:" || symbol == interface-global "data/list.:" then core-proof-ctor-match global-data-core-cons args origins ctors
+      if role == "constructor" then core-proof-ctor-match symbol args ctors
+      else if symbol == "data/list.:" || symbol == interface-global "data/list.:" then core-proof-ctor-match global-data-core-cons args ctors
       else []
     other -> []
   other -> []
