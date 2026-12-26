@@ -1165,7 +1165,8 @@ check-refined-binding classes kinds families env locals sp at name rest body exp
   other ->
     if let-result-escapes value then (case value of
       CLet s ty id display sc rhs inner ->
-        let binding = MkLocalBinding display sc id level
+        let hidden = string/concat "#let-witness:" (int-to-string (to-int id))
+            binding = MkLocalBinding hidden sc id level
             bound = proof-let-env env binding id sc rhs st
         in case check-refined-binding classes kinds families bound locals sp at name rest body expected level (eligible && strict-value-pure value st) (map-term-types (relocate-local-index id level) (normalize-term-types st inner)) st of
           (result, done) -> (CLet s expected id display sc rhs result, done)
@@ -1451,7 +1452,8 @@ infer-let-binding classes kinds families env locals sp at name rest body level w
   other ->
     if let-result-escapes value then (case value of
       CLet s ty id display sc rhs inner ->
-        let binding = MkLocalBinding display sc id level
+        let hidden = string/concat "#let-witness:" (int-to-string (to-int id))
+            binding = MkLocalBinding hidden sc id level
             bound = proof-let-env env binding id sc rhs st
         in case infer-let-binding classes kinds families bound locals sp at name rest body level wanted (eligible && strict-value-pure value st) (map-term-types (relocate-local-index id level) (normalize-term-types st inner)) st of
           (result, done) -> (CLet s (core-type result) id display sc rhs result, done)
@@ -1891,7 +1893,7 @@ check-provider-bind owner classes kinds families env locals sp name value rest e
 bind-do-value: list/List (String, Kind) -> TypeContext -> ConstructorFamilies -> list/List CheckedBinding -> list/List (String, UType) -> Span -> Span -> String -> CoreTerm -> Expr -> UType -> Store -> (CoreTerm, Store)
 bind-do-value classes kinds families env locals sp at name value rest expected st = case value of
   CLet location ty id display scheme rhs inner -> if let-result-escapes value then
-    (case bind-do-value classes kinds families (proof-let-env env (MkLocalBinding display scheme id (st.level)) id scheme rhs st) locals sp at name inner rest expected st of
+    (case bind-do-value classes kinds families (proof-let-env env (MkLocalBinding (string/concat "#let-witness:" (int-to-string (to-int id))) scheme id (st.level)) id scheme rhs st) locals sp at name inner rest expected st of
       (body, done) -> (CLet location expected id display scheme rhs body, done))
     else finish-do-value classes kinds families env locals sp at name value rest expected st
   other -> finish-do-value classes kinds families env locals sp at name value rest expected st
