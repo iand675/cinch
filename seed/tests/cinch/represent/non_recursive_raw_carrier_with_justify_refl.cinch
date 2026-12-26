@@ -25,8 +25,8 @@ instance PackedPair: Represent BoolPair U8
   BP a b = pack-pair a b
   view w = case unpack-pair w of
     PS a b -> BP a b
-  justify BP a b = PairLaws.bp-sec a b
-  justify view w = PairLaws.bp-ret w
+  justify BP a b = PairLaws/bp-sec a b
+  justify view w = PairLaws/bp-ret w
 
 score: BoolPair -> Int
 score p = case p of

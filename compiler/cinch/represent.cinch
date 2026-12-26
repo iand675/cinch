@@ -26,15 +26,17 @@ import cinch/ast
 import cinch/ast as ast
 import cinch/core/ops (CoreClause, CoreDefinition, map-pattern-types, map-term-types)
 import cinch/core/syntax (
-  CAlternative, CApply, CApplyEff, CArgument, CArgumentsEnd, CCase, CCast, CDischarge, CErasedApply,
-  CForget, CGuard, CIf, CLambda, CLet, CLocal, CMethod, CPAs, CPChar, CPConstructor, CPErasedValue,
-  CPField, CPInt, CPProof, CPString, CPSymbol, CPTuple, CPVar, CPWild, CPolyElim, CPolyIntro,
-  CPrimitive, CProved, CQualElim, CQualIntro, CQualifiedUse, CRefine, CRefineProof, CRequire,
-  CTuple, CUse, CWith, CorePattern, CoreTerm, core-type, map-evidences, map-givens
+  CAlternative, CAlternativesEnd, CApply, CApplyEff, CArgument, CArgumentsEnd, CCase, CCast,
+  CDischarge, CEArgument, CEInstance, CErasedApply, CForget, CGuard, CIf, CLambda, CLet, CLocal,
+  CMethod, CPAs, CPChar, CPConstructor, CPDone, CPErasedValue, CPField, CPInt, CPProof, CPString,
+  CPSymbol, CPTuple, CPVar, CPWild, CPolyElim, CPolyIntro, CPrimitive, CProved, CQualElim,
+  CQualIntro, CQualifiedUse, CRefine, CRefineProof, CRequire, CTuple, CUse, CWith, CoreEvidence,
+  CorePattern, CoreTerm, core-type, evidence-type, map-evidences, map-givens, term-children
 )
 import cinch/document
 import cinch/nominal (
-  decode-identity, global-data-core-list, interface-global, qualify-resolved, resolved-text
+  decode-identity, global-data-core-list, global-data-fromlist-fromlist-from-list, interface-global,
+  qualify-resolved, resolved-text
 )
 import cinch/nominal (GlobalSymbol)
 import cinch/parse/type (parse-scheme)
@@ -48,18 +50,19 @@ import cinch/type (
   Scheme, map-requirements, map-scheme-types, qualified, scheme-body, scheme-params,
   scheme-requirements, strip-via, substitute-bound
 )
-import cinch/type/pretty (repr-type-key)
+import cinch/type/pretty (display-type-text, repr-type-key)
 import cinch/type/subst (substitute-rigid-types)
 import cinch/type/syntax (
-  KType, Quant, UApp, UArg, UCon, UError, UForall, UFun, UFunEff, UPi, UProofFun, UQCons, UQEnd,
-  UQual, UQuals, URigid, USigma, UTuple, UType, UUsageArrow, UVia, mapped
+  KType, Quant, UApp, UArg, UBound, UCon, UError, UForall, UFun, UFunEff, UPi, UProofFun, UQCons,
+  UQEnd, UQual, UQuals, URigid, USigma, UTuple, UType, UUsageArrow, UVia, mapped, quants-list
 )
 import data/bool as bool
 import data/hash-map (HashMap, empty)
 import data/hash-map as hash-map
-import data/list (any, elem, find, map, reverse)
+import data/list (any, elem, find, foldl, map, reverse)
 import data/list as list
 import data/machine (wrapping-add-u64)
+import data/option (is-some)
 import data/string (length, to-bytes)
 import text/lex/token (Span)
 import text/parse (Failed, Outcome, Parsed)
@@ -487,7 +490,17 @@ synthesize-repr-decls rspec =
         , DFun sp "represent-from" [([], EVar sp (rspec.repr-from-carrier-id))]
         ] in
   let dict-inst = DInstance sp (rspec.repr-implicit) (rspec.repr-id) [] dict-head dict-members in
-  [view-data] <> builder-decls <> [view-sig, view-fun] <> spec-decls <> [step-sig, step-fun, from-sig, from-fun, mat-sig, mat-fun, inj-sig, inj-fun, dict-inst]
+  [view-data] <> builder-decls <> [view-sig, view-fun] <> spec-decls <> walk-hints rspec <> [step-sig, step-fun, from-sig, from-fun, mat-sig, mat-fun, inj-sig, inj-fun, dict-inst]
+
+-- For a recursive target, `_proxy_step`, `_from_carrier` and `_materialize`
+-- go through the carrier with `view`. The termination check can't see that its
+-- result is smaller, so they are marked like a function of the user's would be.
+walk-hints: ReprSpec -> list/List Decl
+walk-hints rspec =
+  let walk = \name -> DInlineHint (rspec.repr-span) name (Ok "diverges")
+  in if any (\c -> any (\r -> r) (c.ctor-rec-flags)) (rspec.repr-ctors) then
+    [walk (rspec.repr-proxy-step-id), walk (rspec.repr-from-carrier-id), walk (rspec.repr-materialize-id)]
+  else []
 
 synthesize-builders: Span -> TypeExpr -> list/List ReprCtorSpec -> list/List Decl
 synthesize-builders sp carrier-ast ctors = case ctors of
@@ -617,6 +630,8 @@ find-lr-by-inst inst lrs = case lrs of
 active-lr-for: list/List LowerRepr -> list/List (String, LowerRepr) -> UType -> Option LowerRepr
 active-lr-for all-lrs scope ty = case ty of
   UVia _ inst -> find-lr-by-inst inst all-lrs
+  -- The key of an argument list with one element is that of the element.
+  UArg _ _ -> None
   other -> lookup-pair (repr-type-key ty) scope
 
 implicit-lr-scope: list/List LowerRepr -> list/List (String, LowerRepr)
@@ -691,31 +706,42 @@ data LowerState = {
   ls-spec-counter: Nat,
   ls-sites: list/List (String, String),
   ls-used-proxy: Bool,
+  ls-declared: String -> Option Scheme,
+  ls-method: UType -> Nat -> Option Scheme,
+  ls-refused: list/List Diagnostic,
+  ls-next-local: Nat,
 }
 record-spec-site: String -> String -> String -> LowerState -> LowerState
 record-spec-site unit inst-id target-id ls =
   let site = (readable-symbol-name unit, "represent:" <> readable-symbol-name inst-id <> "." <> readable-symbol-name target-id) in
-  LowerState (ls.ls-all-lrs) (ls.ls-orig-defs) (ls.ls-extra-defs) (ls.ls-spec-cache) (ls.ls-spec-counter) (site : (ls.ls-sites)) (ls.ls-used-proxy)
+  LowerState { ..ls, ls-sites = site : ls.ls-sites }
 
 mark-used-proxy: LowerState -> LowerState
-mark-used-proxy ls =
-  LowerState (ls.ls-all-lrs) (ls.ls-orig-defs) (ls.ls-extra-defs) (ls.ls-spec-cache) (ls.ls-spec-counter) (ls.ls-sites) True
+mark-used-proxy ls = LowerState { ..ls, ls-used-proxy = True }
+
+-- Report code that is compiled for the plain type of `lr` and would get its carrier.
+refuse-plain: Span -> String -> LowerRepr -> LowerState -> LowerState
+refuse-plain sp name lr ls =
+  let message = "`" <> readable-symbol-name name <> "` is compiled for a plain `" <> display-type-text (lr.lr-target-ty)
+        <> "`, and `" <> readable-symbol-name (lr.lr-spec.repr-id) <> "` stores the one that it would get here as `"
+        <> display-type-text (lr.lr-carrier-ty) <> "`; define what it does in this program instead"
+  in LowerState { ..ls, ls-refused = repr-err sp message : ls.ls-refused }
 
 -- Main entry for Phase R3: lower all `CoreDefinition`s for `Represent`.
-lower-represent-program: list/List ReprSpec -> list/List CoreDefinition -> (list/List CoreDefinition, list/List (String, String))
-lower-represent-program specs defs = case specs of
-  [] -> (defs, [])
+lower-represent-program: (String -> Option Scheme) -> (UType -> Nat -> Option Scheme) -> list/List ReprSpec -> list/List CoreDefinition -> (list/List CoreDefinition, list/List (String, String), list/List Diagnostic)
+lower-represent-program declared method specs defs = case specs of
+  [] -> (defs, [], [])
   _ : _ ->
     let lrs = build-lower-reprs specs defs in
     case lrs of
-      [] -> (defs, [])
+      [] -> (defs, [], [])
       _ : _ ->
         let init-scope = implicit-lr-scope lrs in
-        let ls0 = LowerState lrs defs [] empty 0 [] False in
+        let ls0 = LowerState lrs defs [] empty 0 [] False declared method [] 0 in
         let (lowered, ls1) = lower-defs-loop init-scope defs ls0 [] in
         let combined = lowered <> reverse (ls1.ls-extra-defs)
             final-defs = if ls1.ls-used-proxy then map (patch-repr-runtime-def lrs) combined else combined
-        in (final-defs, reverse (ls1.ls-sites))
+        in (final-defs, reverse (ls1.ls-sites), reverse (ls1.ls-refused))
 
 lower-defs-loop: list/List (String, LowerRepr) -> list/List CoreDefinition -> LowerState -> list/List CoreDefinition -> (list/List CoreDefinition, LowerState)
 lower-defs-loop scope defs ls acc = case defs of
@@ -731,33 +757,177 @@ lower-defs-loop scope defs ls acc = case defs of
 lower-one-def: list/List (String, LowerRepr) -> CoreDefinition -> LowerState -> (CoreDefinition, LowerState)
 lower-one-def scope d ls =
   let lrs = ls.ls-all-lrs in
-  let (clauses1, ls1) = lower-clauses (d.name) scope (d.clauses) ls [] in
+  let unused = foldl (\next (CoreClause _ pats body) -> after-term (foldl after-pattern next pats) body) (ls.ls-next-local) (d.clauses) in
+  let (clauses1, ls1) = lower-clauses (d.name) scope (d.clauses) (LowerState { ..ls, ls-next-local = unused }) [] in
   let sc1 = rewrite-scheme lrs scope (d.scheme)
       givens1 = map-givens (rewrite-utype lrs scope) (d.givens)
   in (CoreDefinition (d.s) (d.name) sc1 (d.openings) givens1 (d.private-types) clauses1, ls1)
+
+larger: Nat -> Nat -> Nat
+larger a b = if a > b then a else b
+
+-- The first number after `next` and those of the locals in `pat`.
+after-pattern: Nat -> CorePattern -> Nat
+after-pattern next pat = case pat of
+  CPVar _ _ id _ -> larger next (id + 1)
+  CPProof _ _ id _ -> larger next (id + 1)
+  CPErasedValue _ _ id _ -> larger next (id + 1)
+  CPAs _ _ id _ inner -> after-pattern (larger next (id + 1)) inner
+  CPConstructor _ _ _ _ _ fields -> after-pattern next fields
+  CPTuple _ _ fields -> after-pattern next fields
+  CPField _ first rest -> after-pattern (after-pattern next first) rest
+  other -> next
+
+#[diverges]
+after-term: Nat -> CoreTerm -> Nat
+after-term next term =
+  let here = case term of
+        CLocal _ _ id _ _ -> larger next (id + 1)
+        CLet _ _ id _ _ _ _ -> larger next (id + 1)
+        CLambda _ _ pat _ -> after-pattern next pat
+        CAlternative _ pat _ _ -> after-pattern next pat
+        other -> next
+  in foldl after-term here (term-children term)
 
 #[diverges]
 lower-clauses: String -> list/List (String, LowerRepr) -> list/List CoreClause -> LowerState -> list/List CoreClause -> (list/List CoreClause, LowerState)
 lower-clauses unit scope clauses ls acc = case clauses of
   [] -> (reverse acc, ls)
   (CoreClause sp pats body) : rest ->
-    let lrs = ls.ls-all-lrs in
-    let pats1 = map (rewrite-pat-types lrs scope) pats in
-    let (body1, ls1) = lower-term unit scope body ls in
-    lower-clauses unit scope rest ls1 ((CoreClause sp pats1 body1) : acc)
+    let (pats1, opened, ls0) = open-patterns scope pats ls in
+    let (body1, ls1) = lower-term unit scope body ls0 in
+    lower-clauses unit scope rest ls1 ((CoreClause sp pats1 (open-row sp opened body1)) : acc)
 
-rewrite-pat-types: list/List LowerRepr -> list/List (String, LowerRepr) -> CorePattern -> CorePattern
-rewrite-pat-types lrs scope p = case p of
-  CPWild sp ty -> CPWild sp (rewrite-utype lrs scope ty)
-  CPVar sp ty id n -> CPVar sp (rewrite-utype lrs scope ty) id n
-  CPProof sp ty id n -> CPProof sp (rewrite-utype lrs scope ty) id n
-  CPErasedValue sp ty id n -> CPErasedValue sp (rewrite-utype lrs scope ty) id n
-  CPAs sp ty id n inner -> CPAs sp (rewrite-utype lrs scope ty) id n (rewrite-pat-types lrs scope inner)
-  CPConstructor sp ty n actuals sc fields ->
-    CPConstructor sp (rewrite-utype lrs scope ty) n (map (rewrite-utype lrs scope) actuals) (rewrite-utype lrs scope sc) (rewrite-pat-types lrs scope fields)
-  CPTuple sp ty fields -> CPTuple sp (rewrite-utype lrs scope ty) (rewrite-pat-types lrs scope fields)
-  CPField sp first rest -> CPField sp (rewrite-pat-types lrs scope first) (rewrite-pat-types lrs scope rest)
-  other -> p
+-- A constructor of a represented type below the scrutinee of a `case`. A
+-- variable takes its place, and a `case` on the view of that variable opens it.
+data Opened = {
+  opened-at: Span,
+  opened-view: CoreTerm,
+  opened-pattern: CorePattern,
+  opened-inside: list/List Opened,
+  opened-always: Bool,
+}
+
+open-patterns: list/List (String, LowerRepr) -> list/List CorePattern -> LowerState -> (list/List CorePattern, list/List Opened, LowerState)
+open-patterns scope pats ls = case pats of
+  [] -> ([], [], ls)
+  pat : rest ->
+    let (pat1, opened, ls1) = open-pattern scope pat ls
+        (rest1, more, ls2) = open-patterns scope rest ls1
+    in (pat1 : rest1, opened <> more, ls2)
+
+#[diverges]
+open-pattern: list/List (String, LowerRepr) -> CorePattern -> LowerState -> (CorePattern, list/List Opened, LowerState)
+open-pattern scope pat ls =
+  let ty1 = rewrite-utype (ls.ls-all-lrs) scope
+  in case pat of
+    CPConstructor sp ty _ _ _ _ | is-some (represented-constructor scope pat ls) ->
+      let id = ls.ls-next-local
+      in open-pattern scope (CPAs sp ty id "opened" pat) (LowerState { ..ls, ls-next-local = id + 1 })
+    CPConstructor sp ty name actuals sc fields ->
+      let (fields1, opened, ls1) = open-pattern scope fields ls
+      in (CPConstructor sp (ty1 ty) name (map ty1 actuals) (ty1 sc) fields1, opened, ls1)
+    CPAs sp ty id name inner -> case represented-constructor scope inner ls of
+      Some (lr, ctor, fields) ->
+        let (pattern, inside, ls1) = view-constructor scope sp lr ctor fields ls
+            (view, ls2) = view-call scope sp lr (CLocal sp (ty1 ty) id name []) ls1
+            always = list/length (lr.lr-spec.repr-ctors) == 1 && always-matches pattern
+        in (CPVar sp (ty1 ty) id name, [Opened sp view pattern inside always], ls2)
+      None ->
+        let (inner1, opened, ls1) = open-pattern scope inner ls
+        in (CPAs sp (ty1 ty) id name inner1, opened, ls1)
+    CPTuple sp ty fields ->
+      let (fields1, opened, ls1) = open-pattern scope fields ls
+      in (CPTuple sp (ty1 ty) fields1, opened, ls1)
+    CPField sp first rest ->
+      let (first1, opened, ls1) = open-pattern scope first ls
+          (rest1, more, ls2) = open-pattern scope rest ls1
+      in (CPField sp first1 rest1, opened <> more, ls2)
+    other -> (map-pattern-types ty1 other, [], ls)
+
+represented-constructor: list/List (String, LowerRepr) -> CorePattern -> LowerState -> Option (LowerRepr, ReprCtorSpec, CorePattern)
+represented-constructor scope pat ls = case pat of
+  CPConstructor _ ty name _ _ fields -> do
+    lr <-? active-lr-for (ls.ls-all-lrs) scope ty
+    ctor <-? find-ctor-by-orig name (lr.lr-spec.repr-ctors)
+    Some (lr, ctor, fields)
+  other -> None
+
+-- The pattern for this constructor of the view.
+#[diverges]
+view-constructor: list/List (String, LowerRepr) -> Span -> LowerRepr -> ReprCtorSpec -> CorePattern -> LowerState -> (CorePattern, list/List Opened, LowerState)
+view-constructor scope sp lr ctor fields ls =
+  let view-ty = lr.lr-view-adt-ty
+      sc = build-core-fun-type (map (rewrite-utype (ls.ls-all-lrs) scope) (field-types-of fields)) view-ty
+      (fields1, opened, ls1) = open-pattern scope fields ls
+  in (CPConstructor sp view-ty (ctor.ctor-view-id) [] sc fields1, opened, ls1)
+
+view-call: list/List (String, LowerRepr) -> Span -> LowerRepr -> CoreTerm -> LowerState -> (CoreTerm, LowerState)
+view-call scope sp lr value ls = case carrier-helper scope lr (lr.lr-spec.repr-view-fn-id) ls of
+  (view, input, ls1) ->
+    let view-ty = lr.lr-view-adt-ty
+    in (CApply sp view-ty (CUse sp (UFun input view-ty) (GlobalSymbol view) "value" []) value, ls1)
+
+always-matches: CorePattern -> Bool
+always-matches pat = case pat of
+  CPWild _ _ -> True
+  CPVar _ _ _ _ -> True
+  CPAs _ _ _ _ inner -> always-matches inner
+  CPConstructor _ _ _ _ _ fields -> always-matches fields
+  CPTuple _ _ fields -> always-matches fields
+  CPField _ first rest -> always-matches first && always-matches rest
+  CPDone _ -> True
+  other -> False
+
+#[diverges]
+can-miss: list/List Opened -> Bool
+can-miss opened = any (\one -> bool/not one.opened-always || can-miss (one.opened-inside)) opened
+
+-- `body` where all of these match, and `missed` where one doesn't.
+#[diverges]
+in-opened: list/List Opened -> Option CoreTerm -> CoreTerm -> CoreTerm
+in-opened opened missed body = case opened of
+  [] -> body
+  one : rest ->
+    let sp = one.opened-at
+        end = CAlternativesEnd sp
+        otherwise = case missed of
+          Some term | bool/not one.opened-always -> CAlternative sp (CPWild sp (core-type (one.opened-view))) term end
+          other -> end
+        inner = in-opened (one.opened-inside <> rest) missed body
+    in CCase sp (core-type body) (one.opened-view) (CAlternative sp (one.opened-pattern) inner otherwise)
+
+-- The body of a row that these belong to. If one can miss, it's tested in the
+-- row's guard, so that the next row is tried.
+open-row: Span -> list/List Opened -> CoreTerm -> CoreTerm
+open-row sp opened body = case (opened, row-test body) of
+  ([], _) -> body
+  (_, None) | bool/not (can-miss opened) -> in-opened opened None body
+  (_, test) ->
+    let truth = \name -> CUse sp row-bool (GlobalSymbol name) "constructor" []
+        condition = case test of
+          Some condition -> condition
+          None -> truth "True"
+    in CGuard sp (core-type body) (in-opened opened (Some (truth "False")) condition) (in-opened opened None (row-value body))
+
+row-bool: UType
+row-bool = UCon "Bool" KType
+
+row-test: CoreTerm -> Option CoreTerm
+row-test body = case body of
+  CGuard _ _ condition _ -> Some condition
+  CLet sp _ id name sc value rest -> case row-test rest of
+    Some condition -> Some (CLet sp row-bool id name sc value condition)
+    None -> None
+  CRequire _ _ rest -> row-test rest
+  other -> None
+
+row-value: CoreTerm -> CoreTerm
+row-value body = case body of
+  CGuard _ _ _ value -> value
+  CLet sp ty id name sc value rest -> CLet sp ty id name sc value (row-value rest)
+  CRequire sp ty rest -> CRequire sp ty (row-value rest)
+  other -> body
 
 -- Parse `#with-repr:<key>:<inst>` primitive tag.
 parse-with-repr-op: String -> Option (String, String)
@@ -837,15 +1007,6 @@ lower-term unit scope term ls =
           lower-term unit next-scope inner ls
         None -> lower-term unit scope inner ls
 
-    -- Nullary constructor (e.g. `Nil`)
-    CUse sp ty (GlobalSymbol name) role actuals | role == "constructor" ->
-      case active-lr-for lrs scope ty of
-        Some lr -> case find-ctor-by-orig name (lr.lr-spec.repr-ctors) of
-          Some c -> case carrier-helper scope lr (c.ctor-builder-id) ls of
-            (builder, out, next) -> (CUse sp out (GlobalSymbol builder) "value" [], next)
-          None -> (CUse sp (rewrite-utype lrs scope ty) (GlobalSymbol name) role (map (rewrite-utype lrs scope) actuals), ls)
-        None -> (CUse sp (rewrite-utype lrs scope ty) (GlobalSymbol name) role (map (rewrite-utype lrs scope) actuals), ls)
-
     -- Application spine: Tier 1 constructors, Tier 1 `specialize`,
     -- Tier 2 polymorphic specialization, Tier 3 Rank-2 / external proxy boundary!
     CApply _ _ _ _ -> lower-app-spine unit scope term ls
@@ -856,26 +1017,20 @@ lower-term unit scope term ls =
       let (scrut1, ls1) = lower-term unit scope scrut ls in
       let ret-ty1 = rewrite-utype lrs scope ret-ty in
       case active-lr-for lrs scope scrut-orig-ty of
-        Some lr | alts-match-repr-ctors alts (lr.lr-spec.repr-ctors) ->
-          case carrier-helper scope lr (lr.lr-spec.repr-view-fn-id) ls1 of
-            (view-id, input, next) ->
-              let view-call = CApply sp (lr.lr-view-adt-ty)
-                    (CUse sp (UFun input (lr.lr-view-adt-ty)) (GlobalSymbol view-id) "value" []) scrut1
-                  (alts1, ls2) = lower-view-alts unit scope lr alts next in
-              (CCase sp ret-ty1 view-call alts1, ls2)
+        Some lr | all-constructors alts ->
+          let (view, ls2) = view-call scope sp lr scrut1 ls1 in
+          let (alts1, ls3) = lower-alts unit scope (open-view-pattern scope lr) alts ls2 in
+          (CCase sp ret-ty1 view alts1, ls3)
         other ->
-          let (alts1, ls2) = lower-alts unit scope alts ls1 in
+          let (alts1, ls2) = lower-alts unit scope (open-pattern scope) alts ls1 in
           (CCase sp ret-ty1 scrut1 alts1, ls2)
 
     -- Recursive structural traversal for all other CoreTerm forms:
     CLocal sp ty id n actuals ->
       (CLocal sp (rewrite-utype lrs scope ty) id n (map (rewrite-utype lrs scope) actuals), ls)
-    CUse sp ty (GlobalSymbol n) role actuals ->
-      (CUse sp (rewrite-utype lrs scope ty) (GlobalSymbol n) role (map (rewrite-utype lrs scope) actuals), ls)
-    CQualifiedUse sp ty (GlobalSymbol n) role actuals evs ->
-      (CQualifiedUse sp (rewrite-utype lrs scope ty) (GlobalSymbol n) role (map (rewrite-utype lrs scope) actuals) (map-evidences (rewrite-utype lrs scope) evs), ls)
-    CMethod sp ty cls m slot actuals evs ->
-      (CMethod sp (rewrite-utype lrs scope ty) cls m slot (map (rewrite-utype lrs scope) actuals) (map-evidences (rewrite-utype lrs scope) evs), ls)
+    CUse _ _ _ _ _ -> lower-app-spine unit scope term ls
+    CQualifiedUse _ _ _ _ _ _ -> lower-app-spine unit scope term ls
+    CMethod _ _ _ _ _ _ _ -> lower-app-spine unit scope term ls
     CApplyEff sp ty row f a ->
       let (f1, ls1) = lower-term unit scope f ls in
       let (a1, ls2) = lower-term unit scope a ls1 in
@@ -885,8 +1040,9 @@ lower-term unit scope term ls =
       let (a1, ls2) = lower-term unit scope a ls1 in
       (CErasedApply sp (rewrite-utype lrs scope ty) (rewrite-utype lrs scope row) f1 a1, ls2)
     CLambda sp ty pat body ->
-      let (body1, ls1) = lower-term unit scope body ls in
-      (CLambda sp (rewrite-utype lrs scope ty) (rewrite-pat-types lrs scope pat) body1, ls1)
+      let (pat1, opened, ls0) = open-pattern scope pat ls in
+      let (body1, ls1) = lower-term unit scope body ls0 in
+      (CLambda sp (rewrite-utype lrs scope ty) pat1 (in-opened opened None body1), ls1)
     CLet sp ty id n sc val body ->
       let (val1, ls1) = lower-term unit scope val ls in
       let (body1, ls2) = lower-term unit scope body ls1 in
@@ -910,7 +1066,7 @@ lower-term unit scope term ls =
       (CQualIntro sp (rewrite-utype lrs scope ty) (map-givens (rewrite-utype lrs scope) gs) body1, ls1)
     CQualElim sp ty inner evs ->
       let (inner1, ls1) = lower-term unit scope inner ls in
-      (CQualElim sp (rewrite-utype lrs scope ty) inner1 (map-evidences (rewrite-utype lrs scope) evs), ls1)
+      (CQualElim sp (rewrite-utype lrs scope ty) inner1 (map-evidences (rewrite-utype lrs scope) evs), check-evidences lrs scope sp evs ls1)
     CPrimitive sp ty op args ->
       let (args1, ls1) = lower-arg-spine unit scope args ls in
       (CPrimitive sp (rewrite-utype lrs scope ty) op args1, ls1)
@@ -955,42 +1111,31 @@ lower-arg-spine unit scope args ls = case args of
     (CArgument sp a1 rest1, ls2)
   other -> (args, ls)
 
+-- `open` replaces the pattern of a row.
 #[diverges]
-lower-alts: String -> list/List (String, LowerRepr) -> CoreTerm -> LowerState -> (CoreTerm, LowerState)
-lower-alts unit scope alts ls = case alts of
+lower-alts: String -> list/List (String, LowerRepr) -> (CorePattern -> LowerState -> (CorePattern, list/List Opened, LowerState)) -> CoreTerm -> LowerState -> (CoreTerm, LowerState)
+lower-alts unit scope open alts ls = case alts of
   CAlternative sp pat body rest ->
-    let lrs = ls.ls-all-lrs in
-    let pat1 = rewrite-pat-types lrs scope pat in
-    let (body1, ls1) = lower-term unit scope body ls in
-    let (rest1, ls2) = lower-alts unit scope rest ls1 in
-    (CAlternative sp pat1 body1 rest1, ls2)
+    let (pat1, opened, ls0) = open pat ls in
+    let (body1, ls1) = lower-term unit scope body ls0 in
+    let (rest1, ls2) = lower-alts unit scope open rest ls1 in
+    (CAlternative sp pat1 (open-row sp opened body1) rest1, ls2)
   other -> (alts, ls)
 
-alts-match-repr-ctors: CoreTerm -> list/List ReprCtorSpec -> Bool
-alts-match-repr-ctors alts ctors = case alts of
-  CAlternative _ (CPConstructor _ _ cname _ _ _) _ rest ->
-    (case find-ctor-by-orig cname ctors of Some _ -> True; None -> False)
-    || alts-match-repr-ctors rest ctors
-  CAlternative _ _ _ rest -> alts-match-repr-ctors rest ctors
-  other -> False
+-- Whether each row has a constructor or `_`. The view can then take the place of
+-- the scrutinee, and is computed once.
+all-constructors: CoreTerm -> Bool
+all-constructors alts = case alts of
+  CAlternative _ pat _ rest -> (case pat of
+    CPConstructor _ _ _ _ _ _ -> True
+    CPWild _ _ -> True
+    other -> False) && all-constructors rest
+  other -> True
 
-#[diverges]
-lower-view-alts: String -> list/List (String, LowerRepr) -> LowerRepr -> CoreTerm -> LowerState -> (CoreTerm, LowerState)
-lower-view-alts unit scope lr alts ls = case alts of
-  CAlternative sp pat body rest ->
-    let lrs = ls.ls-all-lrs in
-    let pat1 = case pat of
-          CPConstructor psp _ cname _ _ fields ->
-            (case find-ctor-by-orig cname (lr.lr-spec.repr-ctors) of
-              Some c ->
-                let v-sc = build-core-fun-type (map (rewrite-utype lrs scope) (field-types-of fields)) (lr.lr-view-adt-ty) in
-                CPConstructor psp (lr.lr-view-adt-ty) (c.ctor-view-id) [] v-sc (rewrite-pat-types lrs scope fields)
-              None -> rewrite-pat-types lrs scope pat)
-          other -> rewrite-pat-types lrs scope pat in
-    let (body1, ls1) = lower-term unit scope body ls in
-    let (rest1, ls2) = lower-view-alts unit scope lr rest ls1 in
-    (CAlternative sp pat1 body1 rest1, ls2)
-  other -> (alts, ls)
+open-view-pattern: list/List (String, LowerRepr) -> LowerRepr -> CorePattern -> LowerState -> (CorePattern, list/List Opened, LowerState)
+open-view-pattern scope lr pat ls = case (pat, represented-constructor scope pat ls) of
+  (CPConstructor sp _ _ _ _ _, Some (_, ctor, fields)) -> view-constructor scope sp lr ctor fields ls
+  other -> (map-pattern-types (\_ -> lr.lr-view-adt-ty) pat, [], ls)
 
 repr-pat-type: CorePattern -> UType
 repr-pat-type p = case p of
@@ -1029,55 +1174,48 @@ lower-app-spine unit scope term ls =
   let final-ret-ty = core-type term in
   let (lowered-args, ls1) = lower-app-args unit scope raw-args ls [] in
   case head of
-    -- Tier 1: Saturated constructor application (e.g. `Cons b bs`)
-    CUse sp hty (GlobalSymbol cname) "constructor" actuals ->
-      case active-lr-for lrs scope final-ret-ty of
-        Some lr -> case find-ctor-by-orig cname (lr.lr-spec.repr-ctors) of
-          Some c | length-nat lowered-args == length-nat (c.ctor-carrier-fields) ->
-            case carrier-helper scope lr (c.ctor-builder-id) ls1 of
-              (builder, out, next) ->
-                let bty = build-core-fun-type (map (\e -> case e of (_, _, a) -> core-type a) lowered-args) out in
-                (build-typed-apps sp (CUse sp bty (GlobalSymbol builder) "value" []) lowered-args out, next)
-          other ->
-            (rebuild-rewritten-apps lrs scope (CUse sp (rewrite-utype lrs scope hty) (GlobalSymbol cname) "constructor" (map (rewrite-utype lrs scope) actuals)) lowered-args, ls1)
-        None ->
-          (rebuild-rewritten-apps lrs scope (CUse sp (rewrite-utype lrs scope hty) (GlobalSymbol cname) "constructor" (map (rewrite-utype lrs scope) actuals)) lowered-args, ls1)
+    CUse sp hty (GlobalSymbol cname) "constructor" actuals -> lower-constructor scope sp cname hty actuals lowered-args final-ret-ty ls1
 
-    -- Tier 1 `specialize` / Tier 2 polymorphic specialization / Tier 3 external polymorphic boundary!
-    CUse sp hty (GlobalSymbol fname) role actuals | role /= "constructor" ->
-      -- Check Tier 1 `specialize` first!
-      case find-specialize-entry lrs scope fname raw-arg-tys final-ret-ty of
-        Some (lr, sspec) ->
-          let ls2 = record-spec-site unit (lr.lr-spec.repr-id) fname ls1 in
-          let fty = build-core-fun-type (map (\e -> case e of (_, _, a) -> core-type a) lowered-args) (rewrite-utype lrs scope final-ret-ty) in
-          (build-typed-apps sp (CUse sp fty (GlobalSymbol (sspec.spec-fast-id)) "value" []) lowered-args (rewrite-utype lrs scope final-ret-ty), ls2)
-        None ->
-          -- Check if this is a polymorphic call (`actuals` non-empty) touching an active `Represent` type!
-          if length-nat actuals > 0 && any-ty-represented lrs scope (final-ret-ty : raw-arg-tys) then
-            case find-def fname (ls1.ls-orig-defs) of
-              -- Tier 2: Direct polymorphic call with local `CoreDefinition` -> specialize!
-              Some poly-def | length-nat (scheme-params (poly-def.scheme)) == length-nat actuals ->
-                let (spec-name, ls2) = ensure-poly-spec scope poly-def actuals ls1 in
-                let fty = build-core-fun-type (map (\e -> case e of (_, _, a) -> core-type a) lowered-args) (rewrite-utype lrs scope final-ret-ty) in
-                (build-typed-apps sp (CUse sp fty (GlobalSymbol spec-name) "value" []) lowered-args (rewrite-utype lrs scope final-ret-ty), ls2)
-              -- Tier 3 (external precompiled library): materialize across precompiled boundary
-              other ->
-                (lower-tier3-boundary lrs scope sp head hty raw-arg-tys final-ret-ty lowered-args, ls1)
-          else
-            (rebuild-rewritten-apps lrs scope (CUse sp (rewrite-utype lrs scope hty) (GlobalSymbol fname) role (map (rewrite-utype lrs scope) actuals)) lowered-args, ls1)
+    CUse sp hty symbol role actuals ->
+      let use = \ty name tys -> CUse sp ty (GlobalSymbol name) role tys in
+      lower-call unit scope sp symbol hty actuals use raw-arg-tys final-ret-ty lowered-args ls1
+
+    CQualifiedUse sp hty symbol role actuals evs ->
+      let evs1 = map-evidences (rewrite-utype lrs scope) evs
+          use = \ty name tys -> CQualifiedUse sp ty (GlobalSymbol name) role tys evs1
+      in lower-call unit scope sp symbol hty actuals use raw-arg-tys final-ret-ty lowered-args (check-evidences lrs scope sp evs ls1)
+
+    CMethod sp mty name owner slot actuals evs ->
+      let plain = any (\ev -> is-some (plain-evidence lrs scope ev)) evs
+          method = \evidence ty tys -> CMethod sp ty name owner slot tys evidence
+          method1 = method (map-evidences (rewrite-utype lrs scope) evs)
+          ls2 = if plain then ls1 else check-evidences lrs scope sp evs ls1
+          scheme = case evs of
+            self : _ -> ls1.ls-method (evidence-type self) slot
+            [] -> None
+      in case (plain, lowered-args, scheme) of
+        -- A list literal is a list already.
+        (True, [(_, _, items)], _) | name == global-data-fromlist-fromlist-from-list && is-some (active-lr-for lrs scope final-ret-ty) -> (items, ls1)
+        -- A method of a generic or a linked instance takes the plain type.
+        (True, _, _) -> cross-call False scope sp name (method evs) [] mty actuals raw-arg-tys final-ret-ty lowered-args ls1
+        -- So does every instance for a `t`, where the method takes a `t a`.
+        (_, _, Some scheme) | is-some (exposed-repr lrs scope (scheme-body scheme) mty) ->
+          cross-call False scope sp name method1 (scheme-params scheme) (scheme-body scheme) actuals raw-arg-tys final-ret-ty lowered-args ls2
+        other ->
+          (rebuild-rewritten-apps lrs scope (method1 (rewrite-utype lrs scope mty) (map (rewrite-utype lrs scope) actuals)) lowered-args, ls2)
 
     -- Tier 3: Rank-2 polymorphic elimination (`CPolyElim sp inst-ty poly-fn actuals`, e.g. `f xs`)!
     CPolyElim sp inst-ty poly-fn actuals ->
-      let (poly-fn1, ls2) = lower-term unit scope poly-fn ls1 in
-      let poly-uninst = case core-type poly-fn of UForall _ body -> body; other -> other in
-      if any-ty-represented lrs scope (final-ret-ty : raw-arg-tys) then
-        (lower-tier3-rank2 lrs scope sp (CPolyElim sp inst-ty poly-fn1 actuals) poly-uninst raw-arg-tys final-ret-ty lowered-args, mark-used-proxy ls2)
-      else
-        (rebuild-rewritten-apps lrs scope (CPolyElim sp (rewrite-utype lrs scope inst-ty) poly-fn1 (map (rewrite-utype lrs scope) actuals)) lowered-args, ls2)
+      let (poly-fn1, ls2) = lower-term unit scope poly-fn ls1
+          (quants, declared) = case core-type poly-fn of UForall qs body -> (quants-list qs, body); other -> ([], inst-ty)
+          elim = \ty tys -> CPolyElim sp ty poly-fn1 tys
+      in case exposed-repr lrs scope declared inst-ty of
+        Some _ -> cross-call True scope sp "function argument" elim quants declared actuals raw-arg-tys final-ret-ty lowered-args (mark-used-proxy ls2)
+        None -> (rebuild-rewritten-apps lrs scope (elim (rewrite-utype lrs scope inst-ty) (map (rewrite-utype lrs scope) actuals)) lowered-args, ls2)
 
     -- Tier 3: Polymorphic local variable (`CLocal sp inst-ty id n actuals`)
-    CLocal sp inst-ty id n actuals | length-nat actuals > 0 && any-ty-represented lrs scope (final-ret-ty : raw-arg-tys) ->
-      (lower-tier3-rank2 lrs scope sp (CLocal sp inst-ty id n actuals) inst-ty raw-arg-tys final-ret-ty lowered-args, mark-used-proxy ls1)
+    CLocal sp inst-ty id n actuals | length-nat actuals > 0 && is-some (exposed-repr lrs scope inst-ty inst-ty) ->
+      cross-call True scope sp n (\ty tys -> CLocal sp ty id n tys) [] inst-ty actuals raw-arg-tys final-ret-ty lowered-args (mark-used-proxy ls1)
 
     other ->
       let (head1, ls2) = lower-term unit scope head ls1 in
@@ -1104,28 +1242,144 @@ rebuild-rewritten-apps lrs scope head args = case args of
   [] -> head
   (sp, ty, a) : rest -> rebuild-rewritten-apps lrs scope (CApply sp (rewrite-utype lrs scope ty) head a) rest
 
-any-ty-represented: list/List LowerRepr -> list/List (String, LowerRepr) -> list/List UType -> Bool
-any-ty-represented lrs scope tys = any (\t -> case active-lr-for lrs scope t of Some _ -> True; None -> False) tys
+-- Tier 1: a constructor of a represented type is its builder, with any number of
+-- the fields: `Nil`, `Cons b bs` or a `Cons` that is passed on as a function.
+lower-constructor: list/List (String, LowerRepr) -> Span -> String -> UType -> list/List UType -> list/List (Span, UType, CoreTerm) -> UType -> LowerState -> (CoreTerm, LowerState)
+lower-constructor scope sp name hty actuals args ret-ty ls =
+  let lrs = ls.ls-all-lrs
+      fields = peel-fun-param-tys hty
+      unchanged = (rebuild-rewritten-apps lrs scope (CUse sp (rewrite-utype lrs scope hty) (GlobalSymbol name) "constructor" (map (rewrite-utype lrs scope) actuals)) args, ls)
+  in case active-lr-for lrs scope (peel-fun-ret-ty hty (length-nat fields)) of
+    None -> unchanged
+    Some lr -> case find-ctor-by-orig name (lr.lr-spec.repr-ctors) of
+      None -> unchanged
+      Some c -> case carrier-helper scope lr (c.ctor-builder-id) ls of
+        (builder, out, next) ->
+          let bty = build-core-fun-type (map (rewrite-utype lrs scope) fields) out in
+          (build-typed-apps sp (CUse sp bty (GlobalSymbol builder) "value" []) args (rewrite-utype lrs scope ret-ty), next)
 
--- Tier 3 boundary for an external precompiled polymorphic `CUse`:
--- wrap outgoing represented arguments with `_repr_materialize` (compatible
--- with precompiled library objects) and incoming represented return values
--- with `_repr_inject`!
-lower-tier3-boundary: list/List LowerRepr -> list/List (String, LowerRepr) -> Span -> CoreTerm -> UType -> list/List UType -> UType -> list/List (Span, UType, CoreTerm) -> CoreTerm
-lower-tier3-boundary lrs scope sp head hty raw-arg-tys final-ret-ty lowered-args =
-  let wrapped-args = wrap-boundary-args False lrs scope raw-arg-tys lowered-args
-      call = build-typed-apps sp head wrapped-args final-ret-ty
-  in inject-path sp (carrier-path lrs scope [] final-ret-ty) call
+-- Tier 1 `specialize`, a Tier 2 copy of a function of this program, or a Tier 3
+-- call of a linked one. `use` makes the head for a type, a name and type arguments.
+#[diverges]
+lower-call: String -> list/List (String, LowerRepr) -> Span -> GlobalSymbol -> UType -> list/List UType -> (UType -> String -> list/List UType -> CoreTerm) -> list/List UType -> UType -> list/List (Span, UType, CoreTerm) -> LowerState -> (CoreTerm, LowerState)
+lower-call unit scope sp (GlobalSymbol name) hty actuals use raw-arg-tys ret-ty args ls =
+  let lrs = ls.ls-all-lrs
+      carriers = map (rewrite-utype lrs scope) actuals
+      ret-ty1 = rewrite-utype lrs scope ret-ty
+      fty = build-core-fun-type (map (\e -> case e of (_, _, a) -> core-type a) args) ret-ty1
+      unchanged = (rebuild-rewritten-apps lrs scope (use (rewrite-utype lrs scope hty) name carriers) args, ls)
+  in case find-specialize-entry lrs scope name raw-arg-tys ret-ty of
+    Some (lr, sspec) ->
+      let fast = CUse sp fty (GlobalSymbol (sspec.spec-fast-id)) "value" [] in
+      (build-typed-apps sp fast args ret-ty1, record-spec-site unit (lr.lr-spec.repr-id) name ls)
+    None | bool/not (is-some (exposed-repr lrs scope hty hty)) -> unchanged
+    None -> case find-def name (ls.ls-orig-defs) of
+      Some def ->
+        -- A function for one type is compiled for the implicit instances already.
+        let compiled = list/is-empty actuals && scope-keys-str scope == scope-keys-str (implicit-lr-scope lrs) in
+        if bool/not compiled && length-nat (scheme-params (def.scheme)) == length-nat actuals && is-some (exposed-repr lrs scope (scheme-body (def.scheme)) hty) then
+          let (copy, ls1) = ensure-poly-spec scope def actuals ls in
+          (build-typed-apps sp (use fty copy []) args ret-ty1, ls1)
+        else unchanged
+      None ->
+        let cross = \quants declared -> cross-call False scope sp name (\ty tys -> use ty name tys) quants declared actuals raw-arg-tys ret-ty args ls
+        in case (ls.ls-declared) name of
+          Some sc -> (case exposed-repr lrs scope (scheme-body sc) hty of
+            Some _ -> cross (scheme-params sc) (scheme-body sc)
+            None -> unchanged)
+          -- A runtime primitive has no declaration.
+          None -> (case unlisted-repr lrs scope (map repr-type-key actuals) hty of
+            Some _ -> cross [] hty
+            None -> unchanged)
 
--- Tier 3 boundary for a Rank-2 `CPolyElim` / polymorphic `CLocal`:
--- wrap outgoing represented args with `_repr_from` (O(1) lazy 1-step
--- ViewProxy), and wrap incoming represented return values with `_repr_inject`
--- (O(1) proxy unwrap)!
-lower-tier3-rank2: list/List LowerRepr -> list/List (String, LowerRepr) -> Span -> CoreTerm -> UType -> list/List UType -> UType -> list/List (Span, UType, CoreTerm) -> CoreTerm
-lower-tier3-rank2 lrs scope sp elim poly-uninst raw-arg-tys final-ret-ty lowered-args =
-  let wrapped-args = wrap-boundary-args True lrs scope raw-arg-tys lowered-args
-      call = build-typed-apps sp elim wrapped-args final-ret-ty
-  in inject-path sp (carrier-path lrs scope [] final-ret-ty) call
+-- Tier 3: call code that is compiled for the plain type. It takes a `List a`
+-- apart, so a represented `List Bool` is converted there, and back on the way
+-- out. What it declares as a bare `a` it can only hand on. That keeps its
+-- representation, and the code is instantiated with the carrier.
+cross-call: Bool -> list/List (String, LowerRepr) -> Span -> String -> (UType -> list/List UType -> CoreTerm) -> list/List Quant -> UType -> list/List UType -> list/List UType -> UType -> list/List (Span, UType, CoreTerm) -> LowerState -> (CoreTerm, LowerState)
+cross-call lazy-proxy scope sp name use quants declared actuals raw-arg-tys ret-ty args ls =
+  let lrs = ls.ls-all-lrs
+      carriers = if list/is-empty quants then actuals else map (rewrite-utype lrs scope) actuals
+      hty = substitute-bound (zip-quant-actuals quants carriers) declared
+      crossed = cross-args lazy-proxy lrs scope declared raw-arg-tys args
+  in case (crossed, crossing-path lrs scope (peel-fun-ret-ty declared (length-nat args)) ret-ty) of
+    (Ok args1, Ok path) ->
+      (inject-path sp path (build-typed-apps sp (use hty carriers) args1 (peel-fun-ret-ty hty (length-nat args))), ls)
+    (Err lr, _) -> (use hty carriers, refuse-plain sp name lr ls)
+    (_, Err lr) -> (use hty carriers, refuse-plain sp name lr ls)
+
+cross-args: Bool -> list/List LowerRepr -> list/List (String, LowerRepr) -> UType -> list/List UType -> list/List (Span, UType, CoreTerm) -> Result LowerRepr (list/List (Span, UType, CoreTerm))
+cross-args lazy-proxy lrs scope declared raw-tys args = case (peel-fun-param-tys declared, raw-tys, args) of
+  (param : _, ty : more, (sp, aty, a) : others) ->
+    (case (crossing-path lrs scope param ty, cross-args lazy-proxy lrs scope (peel-fun-ret-ty declared 1) more others) of
+      (Ok path, Ok rest) -> Ok ((sp, aty, materialize-path lazy-proxy sp path a) : rest)
+      (Err lr, _) -> Err lr
+      (_, Err lr) -> Err lr)
+  other -> Ok args
+
+-- The conversions between a value and the plain type that `declared` takes
+-- apart. An error has a represented type inside the value, out of their reach.
+crossing-path: list/List LowerRepr -> list/List (String, LowerRepr) -> UType -> UType -> Result LowerRepr (list/List LowerRepr)
+crossing-path lrs scope declared ty = case declared of
+  UBound _ _ _ -> Ok []
+  other -> case carrier-path lrs scope [] ty of
+    [] -> (case nested-repr lrs scope declared ty of Some lr -> Err lr; None -> Ok [])
+    path -> Ok path
+
+nested-repr: list/List LowerRepr -> list/List (String, LowerRepr) -> UType -> UType -> Option LowerRepr
+nested-repr lrs scope declared ty = case (declared, ty) of
+  (UBound _ _ _, _) -> None
+  (UApp f x, UApp g y) -> either-repr (exposed-repr lrs scope f g) (exposed-repr lrs scope x y)
+  (UFun a b, UFun c d) -> either-repr (exposed-repr lrs scope a c) (exposed-repr lrs scope b d)
+  (UFunEff a _ b, UFunEff c _ d) -> either-repr (exposed-repr lrs scope a c) (exposed-repr lrs scope b d)
+  (UPi _ _ a _ b, UPi _ _ c _ d) -> either-repr (exposed-repr lrs scope a c) (exposed-repr lrs scope b d)
+  (UTuple xs, UTuple ys) -> nested-repr lrs scope xs ys
+  (UArg x xs, UArg y ys) -> either-repr (exposed-repr lrs scope x y) (nested-repr lrs scope xs ys)
+  other -> None
+
+exposed-repr: list/List LowerRepr -> list/List (String, LowerRepr) -> UType -> UType -> Option LowerRepr
+exposed-repr lrs scope declared ty = case declared of
+  UBound _ _ _ -> None
+  other -> either-repr (active-lr-for lrs scope ty) (nested-repr lrs scope declared ty)
+
+either-repr: Option LowerRepr -> Option LowerRepr -> Option LowerRepr
+either-repr first second = case first of Some lr -> first; None -> second
+
+-- The representation of a type that an instance takes apart in its plain form,
+-- as `Eq (List a)` does for a `List Bool`. Only an instance of this program for
+-- one type is compiled for the representation.
+plain-evidence: list/List LowerRepr -> list/List (String, LowerRepr) -> CoreEvidence -> Option LowerRepr
+plain-evidence lrs scope evidence = case evidence of
+  CEInstance _ ty name actuals _ ->
+    if list/is-empty actuals && bool/not (string-starts-with "i." name) then None
+    else unlisted-repr lrs scope (map repr-type-key actuals) ty
+  other -> None
+
+-- A represented type in `ty` that isn't one of the type arguments.
+unlisted-repr: list/List LowerRepr -> list/List (String, LowerRepr) -> list/List String -> UType -> Option LowerRepr
+unlisted-repr lrs scope actuals ty =
+  if elem (repr-type-key ty) actuals then None
+  else case (active-lr-for lrs scope ty, ty) of
+    (Some lr, _) -> Some lr
+    (_, UApp f x) -> either-repr (unlisted-repr lrs scope actuals f) (unlisted-repr lrs scope actuals x)
+    (_, UFun a b) -> either-repr (unlisted-repr lrs scope actuals a) (unlisted-repr lrs scope actuals b)
+    (_, UFunEff a _ b) -> either-repr (unlisted-repr lrs scope actuals a) (unlisted-repr lrs scope actuals b)
+    (_, UPi _ _ a _ b) -> either-repr (unlisted-repr lrs scope actuals a) (unlisted-repr lrs scope actuals b)
+    (_, UTuple xs) -> unlisted-repr lrs scope actuals xs
+    (_, UArg x rest) -> either-repr (unlisted-repr lrs scope actuals x) (unlisted-repr lrs scope actuals rest)
+    other -> None
+
+check-evidences: list/List LowerRepr -> list/List (String, LowerRepr) -> Span -> list/List CoreEvidence -> LowerState -> LowerState
+check-evidences lrs scope sp evs ls = case evs of
+  [] -> ls
+  ev : rest -> check-evidences lrs scope sp rest (check-evidence lrs scope sp ev ls)
+
+check-evidence: list/List LowerRepr -> list/List (String, LowerRepr) -> Span -> CoreEvidence -> LowerState -> LowerState
+check-evidence lrs scope sp evidence ls = case (plain-evidence lrs scope evidence, evidence) of
+  (Some lr, CEInstance _ _ name _ _) -> refuse-plain sp name lr ls
+  (_, CEInstance _ _ _ _ args) -> check-evidence lrs scope sp args ls
+  (_, CEArgument _ arg rest) -> check-evidence lrs scope sp rest (check-evidence lrs scope sp arg ls)
+  other -> ls
 
 -- The boundary receives the nominal value. Reconstruct from the inside
 -- out and apply injections in the opposite order on the way back.
@@ -1144,13 +1398,6 @@ materialize-path lazy-proxy sp path value = case path of
         f = CUse sp (UFun (lr.lr-carrier-ty) (lr.lr-target-ty)) (GlobalSymbol fn-id) "value" [] in
     CApply sp (lr.lr-target-ty) f (materialize-path lazy-proxy sp rest value)
 
-wrap-boundary-args: Bool -> list/List LowerRepr -> list/List (String, LowerRepr) -> list/List UType -> list/List (Span, UType, CoreTerm) -> list/List (Span, UType, CoreTerm)
-wrap-boundary-args lazy-proxy lrs scope raw-tys args = case (raw-tys, args) of
-  (rty : rrest, (sp, aty, a) : arest) ->
-    let wrapped = materialize-path lazy-proxy sp (carrier-path lrs scope [] rty) a in
-    (sp, aty, wrapped) : (wrap-boundary-args lazy-proxy lrs scope rrest arest)
-  other -> args
-
 -- Tier 2: Demand-driven polymorphic specialization!
 #[diverges]
 ensure-poly-spec: list/List (String, LowerRepr) -> CoreDefinition -> list/List UType -> LowerState -> (String, LowerState)
@@ -1162,7 +1409,7 @@ ensure-poly-spec scope poly-def actuals ls =
       let idx = ls.ls-spec-counter in
       let spec-name = (poly-def.name) <> "_repr_" <> nat-to-string idx in
       let cache1 = hash-map/insert key spec-name (ls.ls-spec-cache) in
-      let ls1 = LowerState (ls.ls-all-lrs) (ls.ls-orig-defs) (ls.ls-extra-defs) cache1 (idx + 1) (ls.ls-sites) (ls.ls-used-proxy) in
+      let ls1 = LowerState { ..ls, ls-spec-cache = cache1, ls-spec-counter = idx + 1 } in
       let bpairs = zip-quant-actuals (scheme-params (poly-def.scheme)) actuals in
       let rpairs = repr-opening-rigid-pairs (scheme-params (poly-def.scheme)) (poly-def.openings) actuals in
       let sub-ty = \t -> substitute-rigid-types rpairs (substitute-bound bpairs t) in
@@ -1173,7 +1420,7 @@ ensure-poly-spec scope poly-def actuals ls =
             CoreClause csp ps body -> CoreClause csp (map (map-pattern-types sub-ty) ps) (map-term-types sub-ty body)) (poly-def.clauses) in
       let mono-def = CoreDefinition (poly-def.s) spec-name mono-sc [] (map-givens sub-ty (poly-def.givens)) [] sub-clauses in
       let (lowered-def, ls2) = lower-one-def scope mono-def ls1 in
-      let ls3 = LowerState (ls2.ls-all-lrs) (ls2.ls-orig-defs) (lowered-def : (ls2.ls-extra-defs)) (ls2.ls-spec-cache) (ls2.ls-spec-counter) (ls2.ls-sites) (ls2.ls-used-proxy) in
+      let ls3 = LowerState { ..ls2, ls-extra-defs = lowered-def : ls2.ls-extra-defs } in
       (spec-name, ls3)
 
 repr-lookup-opening: Nat -> list/List (Nat, UType) -> Option UType

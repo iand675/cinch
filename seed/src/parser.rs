@@ -890,6 +890,7 @@ struct Parser<'a> {
     in_meta: bool,
     stop_at_by: bool,
     stop_at_on: bool,
+    stop_at_justify: bool,
     island_ordinal: u64,
     witness_signatures: std::collections::BTreeSet<String>,
 }
@@ -904,6 +905,7 @@ impl<'a> Parser<'a> {
             in_meta: false,
             stop_at_by: false,
             stop_at_on: false,
+            stop_at_justify: false,
             island_ordinal: 0,
             witness_signatures: Default::default(),
         }
@@ -3211,7 +3213,11 @@ impl<'a> Parser<'a> {
                     pats.push(p.parse_atomic_pattern()?);
                 }
                 p.expect(&Tok::Equals, "`=`")?;
-                let rhs = p.parse_term()?;
+                let prev = p.stop_at_justify;
+                p.stop_at_justify = true;
+                let rhs = p.parse_term();
+                p.stop_at_justify = prev;
+                let rhs = rhs?;
                 let justify = if matches!(p.peek_tok(), Tok::VarId(s) if s == "justify") {
                     p.bump();
                     Some(p.parse_term()?)
@@ -4870,6 +4876,9 @@ impl<'a> Parser<'a> {
 
     #[crate::grows_stack]
     fn starts_postfix(&self) -> bool {
+        if self.stop_at_justify && self.at_kw("justify") {
+            return false;
+        }
         self.at_splice()
             || (self.at(&Tok::LBrace) && !self.peek().virtual_)
             || matches!(

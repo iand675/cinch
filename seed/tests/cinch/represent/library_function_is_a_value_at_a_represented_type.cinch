@@ -1,0 +1,41 @@
+-- expect: run 3
+-- Stage 3 links the library, whose `length` takes a plain list. It converts a
+-- list that it passes to `length` itself, but not one that `map` passes.
+-- expect-broken: stage3
+import data/list (length, map)
+
+data Step
+  | Done: Step
+  | Got: Bool -> Nat -> Step
+
+step: Nat -> Step
+step n = if n == 0 then Done else Got (n % 2 == 0) ((n - 1) / 2)
+
+push: Bool -> Nat -> Nat
+push b n = 2 * n + (if b then 2 else 1)
+
+rebuild: Nat -> Nat
+rebuild n = case step n of
+  Done -> 0
+  Got b rest -> push b rest
+
+signature Laws p
+  law empty: Eq (step 0) Done
+  law pushed: (b: Bool) -> (n: Nat) -> Eq (step (push b n)) (Got b n)
+  law rebuilt: (n: Nat) -> Eq (rebuild n) n
+
+-- Bijective base 2: each list of booleans is one number.
+instance Number: Represent (List Bool) Nat
+  Nil = 0
+  Cons b n = push b n
+  view n = case step n of
+    Done -> Nil
+    Got b rest -> Cons b rest
+  justify Nil = Laws/empty
+  justify Cons b n = Laws/pushed b n
+  justify view n = Laws/rebuilt n
+
+main: Int
+main = case map length [[True, False, True], []] of
+  n : _ -> n
+  [] -> 9

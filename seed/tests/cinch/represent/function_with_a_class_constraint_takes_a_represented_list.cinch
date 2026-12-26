@@ -1,0 +1,39 @@
+-- expect: run 7
+data Step
+  | Done: Step
+  | Got: Bool -> Nat -> Step
+
+step: Nat -> Step
+step n = if n == 0 then Done else Got (n % 2 == 0) ((n - 1) / 2)
+
+push: Bool -> Nat -> Nat
+push b n = 2 * n + (if b then 2 else 1)
+
+rebuild: Nat -> Nat
+rebuild n = case step n of
+  Done -> 0
+  Got b rest -> push b rest
+
+signature Laws p
+  law empty: Eq (step 0) Done
+  law pushed: (b: Bool) -> (n: Nat) -> Eq (step (push b n)) (Got b n)
+  law rebuilt: (n: Nat) -> Eq (rebuild n) n
+
+-- Bijective base 2: each list of booleans is one number.
+instance Number: Represent (List Bool) Nat
+  Nil = 0
+  Cons b n = push b n
+  view n = case step n of
+    Done -> Nil
+    Got b rest -> Cons b rest
+  justify Nil = Laws/empty
+  justify Cons b n = Laws/pushed b n
+  justify view n = Laws/rebuilt n
+
+has: (e: Eq a) => a -> List a -> Bool
+has x ys = case ys of
+  [] -> False
+  y : rest -> if x == y then True else has x rest
+
+main: Int
+main = if has True [False, True] && not (has True [False]) then 7 else 1

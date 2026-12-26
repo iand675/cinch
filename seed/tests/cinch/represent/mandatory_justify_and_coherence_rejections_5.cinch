@@ -1,24 +1,24 @@
   import data/list as list
 {{BITLIST_DEFS}}
   named instance DenseA: Represent (list/List Bool) BitList
-    list/Nil = bit-list-empty
-    list/Cons b bs = bit-list-cons b bs
+    Nil = bit-list-empty
+    Cons b bs = bit-list-cons b bs
     view xs = case bit-list-uncons xs of
-      StepEmpty -> list/Nil
-      StepCons b bs -> list/Cons b bs
-    justify list/Nil = BitListLaws.empty-uncons
-    justify list/Cons b bs = BitListLaws.cons-uncons b bs
-    justify view xs = BitListLaws.uncons-reconstruct xs
+      StepEmpty -> Nil
+      StepCons b bs -> Cons b bs
+    justify Nil = BitListLaws/empty-uncons
+    justify Cons b bs = BitListLaws/cons-uncons b bs
+    justify view xs = BitListLaws/uncons-reconstruct xs
 
   named instance DenseB: Represent (list/List Bool) BitList
-    list/Nil = bit-list-empty
-    list/Cons b bs = bit-list-cons b bs
+    Nil = bit-list-empty
+    Cons b bs = bit-list-cons b bs
     view xs = case bit-list-uncons xs of
-      StepEmpty -> list/Nil
-      StepCons b bs -> list/Cons b bs
-    justify list/Nil = BitListLaws.empty-uncons
-    justify list/Cons b bs = BitListLaws.cons-uncons b bs
-    justify view xs = BitListLaws.uncons-reconstruct xs
+      StepEmpty -> Nil
+      StepCons b bs -> Cons b bs
+    justify Nil = BitListLaws/empty-uncons
+    justify Cons b bs = BitListLaws/cons-uncons b bs
+    justify view xs = BitListLaws/uncons-reconstruct xs
 
   take-b: list/List Bool via DenseB -> Int
   take-b xs = with (list/List Bool via DenseB) in list/length xs

@@ -1,0 +1,48 @@
+-- expect: run 7
+data Seq a
+  | End: Seq a
+  | More: a -> Seq a -> Seq a
+
+data Step
+  | Done: Step
+  | Got: Bool -> Nat -> Step
+
+step: Nat -> Step
+step n = if n == 0 then Done else Got (n % 2 == 0) ((n - 1) / 2)
+
+push: Bool -> Nat -> Nat
+push b n = 2 * n + (if b then 2 else 1)
+
+rebuild: Nat -> Nat
+rebuild n = case step n of
+  Done -> 0
+  Got b rest -> push b rest
+
+signature Laws p
+  law empty: Eq (step 0) Done
+  law pushed: (b: Bool) -> (n: Nat) -> Eq (step (push b n)) (Got b n)
+  law rebuilt: (n: Nat) -> Eq (rebuild n) n
+
+-- Bijective base 2: each list of booleans is one number.
+instance Number: Represent (Seq Bool) Nat
+  End = 0
+  More b n = push b n
+  view n = case step n of
+    Done -> End
+    Got b rest -> More b rest
+  justify End = Laws/empty
+  justify More b n = Laws/pushed b n
+  justify view n = Laws/rebuilt n
+
+same: Seq Bool -> Seq Bool -> Bool
+same xs ys = xs == ys
+
+main: Int
+main = if same (More True (More False End)) (More True (More False End)) && not (same (More True End) End) then 7 else 1
+
+instance Eq_Seq: (e: Eq a) => Eq (Seq a)
+  (==) xs ys = case (xs, ys) of
+    (End, End) -> True
+    (More x more-x, More y more-y) -> x == y && more-x == more-y
+    _ -> False
+  (/=) xs ys = not (xs == ys)

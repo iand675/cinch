@@ -130,7 +130,11 @@ struct PolyReprTemplate {
     param_tys: Vec<Ty>,
     result_ty: Ty,
     local_tys: HashMap<LocalId, Ty>,
+    /// The classes of its dictionaries, which have no type.
+    local_cls: HashMap<LocalId, Class>,
     body: ECore,
+    /// Its local recursive functions.
+    recs: Vec<(GlobalId, ECore)>,
     meta: crate::core::FnMeta,
 }
 
@@ -2374,13 +2378,15 @@ impl Checker {
     }
 
     /// Save a polymorphic function's zonked `ECore` template for demand-driven
-    /// `Represent` specialization (Tier 2).
+    /// `Represent` specialization (Tier 2). It outlives the definition's
+    /// metavariables, so none of them may stay in it.
     fn maybe_save_poly_repr_template(
         &mut self,
         id: &GlobalId,
         tparams: &[String],
         param_ids: &[LocalId],
         body: &ECore,
+        recs: &[(GlobalId, ECore)],
         meta: &crate::core::FnMeta,
     ) {
         if self.represent_instances.is_empty()
@@ -2408,67 +2414,22 @@ impl Checker {
             .as_ref()
             .map(|t| self.uni.zonk(t))
             .unwrap_or(Ty::Unit);
-        #[crate::grows_stack]
-        fn collect_ecore_locals(e: &ECore, out: &mut HashSet<LocalId>) {
-            match e {
-                ECore::Var(l) => { out.insert(*l); }
-                ECore::Let(l, v, b) => {
-                    out.insert(*l);
-                    collect_ecore_locals(v, out);
-                    collect_ecore_locals(b, out);
-                }
-                ECore::Lam { params, body } => {
-                    out.extend(params.iter().copied());
-                    collect_ecore_locals(body, out);
-                }
-                ECore::PolyIntro { body, .. } => collect_ecore_locals(body, out),
-                ECore::LazyInit(l, v) | ECore::BoxInit(l, v, _) | ECore::RefSet(l, v, _) => {
-                    out.insert(*l);
-                    collect_ecore_locals(v, out);
-                }
-                ECore::DictProj(d, ..) | ECore::Proj(d, ..) | ECore::Demand(d, _)
-                | ECore::BoxGet(d, _) | ECore::BoxClear(d, _) | ECore::EffCheck(d, _)
-                | ECore::LitFold { body: d, .. }
-                | ECore::WithRepr { body: d, .. } => collect_ecore_locals(d, out),
-                ECore::InstDict(_, args, _, _) | ECore::MkClos { env: args, .. } | ECore::Perform { args, .. } => {
-                    for a in args { collect_ecore_locals(a, out); }
-                }
-                ECore::App(f, args) => {
-                    collect_ecore_locals(f, out);
-                    for a in args { collect_ecore_locals(a, out); }
-                }
-                ECore::HandleEvidence { handler, body, .. } => {
-                    collect_ecore_locals(handler, out);
-                    collect_ecore_locals(body, out);
-                }
-                ECore::If(c, t, f) => {
-                    collect_ecore_locals(c, out);
-                    collect_ecore_locals(&t.body, out);
-                    collect_ecore_locals(&f.body, out);
-                }
-                ECore::Case { scrut, alts } => {
-                    collect_ecore_locals(scrut, out);
-                    for a in alts {
-                        match &a.pat {
-                            CPat::Var(l, _) => { out.insert(*l); }
-                            CPat::Con { fields, .. } => { out.extend(fields.iter().copied()); }
-                            CPat::Wild => {}
-                        }
-                        collect_ecore_locals(&a.body, out);
-                    }
-                }
-                ECore::Quote { holes, body, .. } => {
-                    for h in holes { collect_ecore_locals(h, out); }
-                    collect_ecore_locals(body, out);
-                }
-                ECore::DeclsQuote { holes, .. } => {
-                    for h in holes { collect_ecore_locals(h, out); }
-                }
-                _ => {}
-            }
-        }
         let mut needed: HashSet<LocalId> = param_ids.iter().copied().collect();
-        collect_ecore_locals(body, &mut needed);
+        let zonked = |e: &ECore| {
+            let mut e = e.clone();
+            zonk_ecore(&mut e, &self.uni.borrow());
+            e
+        };
+        let body = zonked(body);
+        let recs: Vec<(GlobalId, ECore)> =
+            recs.iter().map(|(id, body)| (id.clone(), zonked(body))).collect();
+        for body in std::iter::once(&body).chain(recs.iter().map(|(_, body)| body)) {
+            collect_ecore_locals(body, &mut needed);
+        }
+        let local_cls: HashMap<LocalId, Class> = needed
+            .iter()
+            .filter_map(|k| self.local_cls.get(k).map(|c| (*k, *c)))
+            .collect();
         let local_tys: HashMap<LocalId, Ty> = needed
             .into_iter()
             .filter_map(|k| self.local_tys.get(&k).map(|v| (k, self.uni.zonk(v))))
@@ -2482,7 +2443,9 @@ impl Checker {
                 param_tys,
                 result_ty,
                 local_tys,
-                body: body.clone(),
+                local_cls,
+                body,
+                recs,
                 meta: meta.clone(),
             },
         );
@@ -2498,7 +2461,11 @@ impl Checker {
         body: &mut ECore,
         recs: &mut [(GlobalId, ECore)],
     ) -> Result<()> {
-        if self.represent_instances.is_empty() || self.in_repr_impl.is_some() {
+        // A copy was lowered already, in the scope of the call that needs it.
+        if self.represent_instances.is_empty()
+            || self.in_repr_impl.is_some()
+            || id.as_str().contains("$repr_")
+        {
             return Ok(());
         }
         let scope = self.implicit_reprs.clone();
@@ -2669,84 +2636,12 @@ impl Checker {
                         }
                     }
                 }
-                // Check direct `Global(gid, targs)` call:
-                //   (1) Explicit `specialize` fast path
-                //   (2) Demand-driven polymorphic specialization (Tier 2)
-                //   (3) Opaque polymorphic call -> lazy 1-step view proxy / inject (Tier 3)
-                if let ECore::Global(gid, targs) = head.as_ref() {
-                    let gid_c = gid.clone();
-                    let zargs: Vec<Ty> = targs.iter().map(|t| self.uni.zonk(t)).collect();
-                    // (1) Check explicit `specialize` entry on any active representation in scope.
-                    if let Some((inst_id, spec_fn_id)) =
-                        self.find_represent_specialization(&gid_c, &zargs, scope)
-                    {
-                        self.repr_sites.push(crate::core::OptSite {
-                            fn_id: enclosing.to_string(),
-                            kind: format!("represent:{inst_id}.{}", gid_c.symbol()),
-                            stop: None,
-                        });
-                        *head = Box::new(ECore::Global(spec_fn_id, Vec::new()));
-                        return Ok(());
-                    }
-                    // (2) Demand-driven polymorphic specialization (Tier 2).
-                    if !zargs.is_empty() && self.poly_repr_templates.contains_key(&gid_c) {
-                        if let Some(spec_id) =
-                            self.try_specialize_poly_for_represent(&gid_c, &zargs, scope)?
-                        {
-                            *head = Box::new(ECore::Global(spec_id, Vec::new()));
-                            return Ok(());
-                        }
-                    }
-                    // (3) Opaque polymorphic call (Tier 3): wrap represented args in
-                    //     O(1) lazy 1-step view proxy and inject represented return!
-                    if !zargs.is_empty() {
-                        if let Some(coerced) =
-                            self.coerce_opaque_poly_call(&gid_c, &zargs, args, scope)
-                        {
-                            *e = coerced;
-                            return Ok(());
-                        }
-                    }
-                    return Ok(());
-                }
-                // Check Rank-2 opaque polymorphic dictionary projection `App(DictProj(d, 0, Some((_, targs)), _), args)`:
-                if let ECore::DictProj(_, 0, Some((_, targs)), sel_ty) = head.as_ref() {
-                    let zargs: Vec<Ty> = targs.iter().map(|t| self.uni.zonk(t)).collect();
-                    if !zargs.is_empty() {
-                        let z_sel = self.uni.zonk(sel_ty);
-                        let (p_tys, r_ty) = Self::split_fun_ty(&z_sel);
-                        let mut changed = false;
-                        for (arg, pt) in args.iter_mut().zip(&p_tys) {
-                            if let Some(info) = self.active_repr_for_in(pt, scope).cloned() {
-                                let carrier_class = crate::repr::repr_of(
-                                    &info.carrier_ty,
-                                    &[],
-                                    self,
-                                    &mut |_| {},
-                                );
-                                let old = std::mem::replace(arg, ECore::Unit);
-                                *arg = ECore::App(
-                                    Box::new(ECore::Prim(PrimOp::ViewProxyNew { carrier_class })),
-                                    vec![old, ECore::Global(info.proxy_step_id, Vec::new())],
-                                );
-                                changed = true;
-                            }
-                        }
-                        if let Some(rinfo) = self.active_repr_for_in(&r_ty, scope).cloned() {
-                            let call = std::mem::replace(e, ECore::Unit);
-                            *e = ECore::App(
-                                Box::new(ECore::Global(rinfo.inject_fn_id, Vec::new())),
-                                vec![call],
-                            );
-                            return Ok(());
-                        }
-                        if changed {
-                            return Ok(());
-                        }
-                    }
-                }
-                // Otherwise lower head recursively.
+                // The head is the function itself, a `specialize` entry or a copy
+                // (Tier 2). Convert at a call of any other one (Tier 3).
                 self.lower_represent_ecore(enclosing, head, scope)?;
+                if let Some((name, declared, used)) = self.opaque_callee(head) {
+                    self.coerce_opaque_call(e, &name, &declared, &used, scope)?;
+                }
                 return Ok(());
             }
             ECore::Global(gid, targs) => {
@@ -2773,34 +2668,35 @@ impl Checker {
                 }
                 return Ok(());
             }
-            ECore::Lam { body, .. }
-            | ECore::PolyIntro { body, .. }
-            | ECore::EffCheck(body, _)
-            | ECore::DictProj(body, ..)
-            | ECore::Proj(body, ..)
-            | ECore::Demand(body, _)
-            | ECore::LazyInit(_, body)
-            | ECore::BoxInit(_, body, _)
-            | ECore::BoxGet(body, _)
-            | ECore::BoxClear(body, _)
-            | ECore::RefSet(_, body, _) => {
-                self.lower_represent_ecore(enclosing, body, scope)?;
-            }
-            ECore::Let(_, val, body) => {
-                self.lower_represent_ecore(enclosing, val, scope)?;
-                self.lower_represent_ecore(enclosing, body, scope)?;
-            }
-            ECore::If(c, t, f) => {
-                self.lower_represent_ecore(enclosing, c, scope)?;
-                self.lower_represent_ecore(enclosing, &mut t.body, scope)?;
-                self.lower_represent_ecore(enclosing, &mut f.body, scope)?;
-            }
-            ECore::InstDict(_, args, _, _) | ECore::MkClos { env: args, .. } => {
-                for a in args {
-                    self.lower_represent_ecore(enclosing, a, scope)?;
+            ECore::DictProj(dict, slot, site, _) => {
+                let method = self.specialize_method_for_represent(dict, *slot, site.as_ref(), scope)?;
+                match (method, dict.as_mut()) {
+                    (Some(method), ECore::InstDict(_, dicts, ..)) => {
+                        for dict in dicts.iter_mut() {
+                            self.lower_represent_ecore(enclosing, dict, scope)?;
+                        }
+                        let (method, dicts) = (ECore::Global(method, Vec::new()), std::mem::take(dicts));
+                        *e = if dicts.is_empty() { method } else { ECore::App(Box::new(method), dicts) };
+                    }
+                    (_, dict) => self.lower_represent_ecore(enclosing, dict, scope)?,
                 }
             }
-            _ => {}
+            ECore::InstDict(inst, args, tys, _) => {
+                for a in args.iter_mut() {
+                    self.lower_represent_ecore(enclosing, a, scope)?;
+                }
+                if let Some(spec) = self.specialize_instance_for_represent(inst, tys, scope)? {
+                    *inst = spec;
+                    tys.clear();
+                }
+            }
+            other => {
+                let mut children = Vec::new();
+                push_ecore_children(other, &mut children);
+                for child in children.into_iter().rev() {
+                    self.lower_represent_ecore(enclosing, child, scope)?;
+                }
+            }
         }
         Ok(())
     }
@@ -2867,20 +2763,30 @@ impl Checker {
                 }
             }
             ECore::App(head, args) => {
+                if let Some((_, _, used)) = self.opaque_callee(e) {
+                    return Some(used);
+                }
                 let mut ty = self.ecore_ty_of(head)?;
                 for _ in args {
-                    match ty {
-                        Ty::Fun(_, _, _, res) => ty = *res,
-                        Ty::Pi { cod, .. } => ty = *cod,
-                        _ => return None,
-                    }
+                    ty = Self::split_fun_param(ty)?.1;
                 }
                 Some(ty)
             }
-            ECore::Let(_, _, body) => self.ecore_ty_of(body),
             ECore::LitFold { idx, .. } => {
                 self.literal_folds.get(*idx).map(|f| self.uni.zonk(&f.result_ty))
             }
+            ECore::DictProj(_, _, _, ty)
+            | ECore::Proj(_, _, ty, _)
+            | ECore::EffCheck(_, ty)
+            | ECore::Demand(_, ty)
+            | ECore::BoxGet(_, ty)
+            | ECore::HandleEvidence { out_ty: ty, .. }
+            | ECore::Perform { ret_ty: ty, .. }
+            | ECore::AbortCleanup { ret_ty: ty, .. } => Some(self.uni.zonk(ty)),
+            ECore::At(_, body) | ECore::Let(_, _, body) => self.ecore_ty_of(body),
+            ECore::Join { body, rest, .. } => self.ecore_ty_of(body).or_else(|| self.ecore_ty_of(rest)),
+            ECore::If(_, yes, no) => self.ecore_ty_of(&yes.body).or_else(|| self.ecore_ty_of(&no.body)),
+            ECore::Case { alts, .. } => alts.iter().find_map(|alt| self.ecore_ty_of(&alt.body)),
             _ => None,
         }
     }
@@ -2930,6 +2836,53 @@ impl Checker {
         None
     }
 
+    /// The represented type in `ty` that code for `declared`, the generic form
+    /// of it, has as the plain type. `List a` is one for a `List Bool`. A bare
+    /// `a` isn't, and neither is a type without parameters: code for that one
+    /// uses the representation too.
+    #[crate::grows_stack]
+    fn exposed_repr(
+        &self,
+        declared: &Ty,
+        ty: &Ty,
+        scope: &HashMap<String, String>,
+    ) -> Option<&RepresentInfo> {
+        if matches!(declared, Ty::Param(_)) || ty_is_closed(declared) {
+            return None;
+        }
+        self.active_repr_for_in(ty, scope).or_else(|| self.exposed_repr_inside(declared, ty, scope))
+    }
+
+    #[crate::grows_stack]
+    fn exposed_repr_inside(
+        &self,
+        declared: &Ty,
+        ty: &Ty,
+        scope: &HashMap<String, String>,
+    ) -> Option<&RepresentInfo> {
+        match (declared, &self.uni.zonk(ty)) {
+            (
+                Ty::Fun(a, _, _, b) | Ty::Pi { dom: a, cod: b, .. },
+                Ty::Fun(x, _, _, y) | Ty::Pi { dom: x, cod: y, .. },
+            ) => self.exposed_repr(a, x, scope).or_else(|| self.exposed_repr(b, y, scope)),
+            // In `t a`, the arguments are the last ones of the type that it is.
+            (
+                Ty::Adt(_, args) | Ty::Tuple(args) | Ty::App(_, args),
+                Ty::Adt(_, used) | Ty::Tuple(used) | Ty::App(_, used),
+            ) => args
+                .iter()
+                .rev()
+                .zip(used.iter().rev())
+                .find_map(|(a, x)| self.exposed_repr(a, x, scope)),
+            (Ty::Thunk { inner: a, .. }, Ty::Thunk { inner: x, .. })
+            | (Ty::Lazy { inner: a, .. }, Ty::Lazy { inner: x, .. })
+            | (Ty::Later { inner: a, .. }, Ty::Later { inner: x, .. })
+            | (Ty::Ref(_, a), Ty::Ref(_, x))
+            | (Ty::Mut(_, a), Ty::Mut(_, x)) => self.exposed_repr(a, x, scope),
+            _ => None,
+        }
+    }
+
     /// Demand-driven Tier 2 specialization of a polymorphic function `gid`
     /// instantiated at concrete `targs` when at least one instantiated type
     /// has an active `Represent` instance in `scope`.
@@ -2940,6 +2893,103 @@ impl Checker {
         targs: &[Ty],
         scope: &HashMap<String, String>,
     ) -> Result<Option<GlobalId>> {
+        self.specialize_poly_for_represent(gid, targs, scope, false)
+    }
+
+    /// The instance to use for a represented type that the head of `inst` takes
+    /// apart: a copy of it whose methods are specialized at `tys`, like a
+    /// polymorphic function that is called with the type.
+    fn specialize_instance_for_represent(
+        &mut self,
+        inst: &GlobalId,
+        tys: &[Ty],
+        scope: &HashMap<String, String>,
+    ) -> Result<Option<GlobalId>> {
+        let targs: Vec<Ty> = tys.iter().map(|t| self.uni.zonk(t)).collect();
+        let Some(header) = self.instance_header(inst) else {
+            return Ok(None);
+        };
+        if targs.is_empty()
+            || header.params.len() != targs.len()
+            || !targs.iter().all(ty_is_closed)
+        {
+            return Ok(None);
+        }
+        let sub: HashMap<String, Ty> =
+            header.params.iter().cloned().zip(targs.iter().cloned()).collect();
+        let Some(repr) = header
+            .target
+            .args
+            .iter()
+            .find_map(|head| self.exposed_repr(head, &Self::subst_ty(head, &sub), scope))
+        else {
+            return Ok(None);
+        };
+        let targs_key: Vec<String> = targs.iter().map(crate::types::repr_type_key).collect();
+        let key = (inst.clone(), format!("{}|{}", targs_key.join(","), repr.id));
+        if let Some(existing) = self.repr_poly_specs.get(&key) {
+            return Ok(Some(existing.clone()));
+        }
+        let refusal = format!(
+            "instance `{}` can't be used with `{}`, which `{}` stores as `{}`: one of its methods has type parameters of its own, or needs the function that uses it here",
+            inst.symbol(),
+            repr.target_ty,
+            repr.id,
+            repr.carrier_ty,
+        );
+        let (module, name) = (header.module.clone(), header.name.clone());
+        if module == self.current_module {
+            self.check_pending_instance(&module, &name)?;
+        }
+        let Some(def) = self
+            .instance_defs
+            .iter()
+            .find(|def| def.id == *inst && def.own.iter().all(|own| *own == 0))
+            .cloned()
+        else {
+            return Err(Error::plain(refusal));
+        };
+        let spec = GlobalId::from_interned(
+            format!("{}$repr_{}", inst.symbol(), self.repr_poly_specs.len()).into(),
+        );
+        self.repr_poly_specs.insert(key, spec.clone());
+        let mut methods = Vec::with_capacity(def.methods.len());
+        for method in &def.methods {
+            match self.specialize_poly_for_represent(method, &targs, scope, true)? {
+                Some(method) => methods.push(method),
+                None => return Err(Error::plain(refusal)),
+            }
+        }
+        self.instance_defs.push(InstanceDef { id: spec.clone(), methods, tparams: 0, ..def });
+        Ok(Some(spec))
+    }
+
+    /// The copy of a known instance's method for the types of this selection,
+    /// such as `foldl` of `Foldable List` for a represented `List Bool`.
+    fn specialize_method_for_represent(
+        &mut self,
+        dict: &ECore,
+        slot: usize,
+        site: Option<&(String, Vec<Ty>)>,
+        scope: &HashMap<String, String>,
+    ) -> Result<Option<GlobalId>> {
+        let (ECore::InstDict(inst, _, tys, _), Some((_, own))) = (dict, site) else { return Ok(None) };
+        let Some(def) = self.instance_defs.iter().find(|def| def.id == *inst) else { return Ok(None) };
+        let Some(method) = def.methods.get(slot).cloned() else { return Ok(None) };
+        let targs: Vec<Ty> = tys.iter().chain(own).map(|t| self.uni.zonk(t)).collect();
+        self.try_specialize_poly_for_represent(&method, &targs, scope)
+    }
+
+    /// The copy itself. Without `always`, there is none when no type in the
+    /// function has an active representation.
+    #[crate::grows_stack]
+    fn specialize_poly_for_represent(
+        &mut self,
+        gid: &GlobalId,
+        targs: &[Ty],
+        scope: &HashMap<String, String>,
+        always: bool,
+    ) -> Result<Option<GlobalId>> {
         let Some(tmpl) = self.poly_repr_templates.get(gid).cloned() else {
             return Ok(None);
         };
@@ -2947,7 +2997,7 @@ impl Checker {
             return Ok(None);
         }
         // Only specialize when concrete type args have no free params/metas.
-        if targs.iter().any(|t| t.has_meta() || Self::ty_has_param(t)) {
+        if !targs.iter().all(ty_is_closed) {
             return Ok(None);
         }
         let sub: HashMap<String, Ty> = tmpl
@@ -2981,7 +3031,7 @@ impl Checker {
                 }
             }
         }
-        if active_hits.is_empty() {
+        if active_hits.is_empty() && !always {
             return Ok(None);
         }
         active_hits.sort();
@@ -3001,11 +3051,26 @@ impl Checker {
         self.repr_poly_specs
             .insert((gid.clone(), key_str), spec_id.clone());
 
-        // Instantiate `tmpl.body` by zonking and substituting `sub` into all `ECore` types!
-        let mut spec_body = self.subst_ecore_tys(&tmpl.body, &sub);
+        // The local recursive functions of the copy are its own.
+        let units: HashMap<GlobalId, GlobalId> = tmpl
+            .recs
+            .iter()
+            .map(|(id, _)| {
+                (id.clone(), GlobalId::from_interned(format!("{}$repr_{spec_idx}", id.symbol()).into()))
+            })
+            .collect();
+        let mut spec_body = subst_ev_ecore(&tmpl.body, &sub, &units);
+        let mut spec_recs: Vec<(GlobalId, ECore)> = tmpl
+            .recs
+            .iter()
+            .map(|(id, body)| (units[id].clone(), subst_ev_ecore(body, &sub, &units)))
+            .collect();
 
         // Save/restore checker per-function state cleanly while finishing the copy.
         let saved_locals = std::mem::replace(&mut self.local_tys, inst_locals);
+        let restored_classes: Vec<LocalId> =
+            tmpl.local_cls.keys().filter(|local| !self.local_cls.contains_key(local)).copied().collect();
+        self.local_cls.extend(restored_classes.iter().map(|local| (*local, tmpl.local_cls[local])));
         let saved_tparams = std::mem::replace(&mut self.cur_tparams, Vec::new());
         let saved_res = self.cur_fn_result_ty.replace(inst_ret.clone());
         let saved_wants = std::mem::take(&mut self.wants);
@@ -3013,9 +3078,12 @@ impl Checker {
         let saved_idx = std::mem::take(&mut self.idx_pends);
         let saved_pending_rec = std::mem::take(&mut self.pending_rec);
 
-        let lower_res = self.lower_represent_ecore(&spec_id, &mut spec_body, scope);
-        let finish_res = match lower_res {
-            Ok(()) => self.finish_fn(
+        let lower_res = std::iter::once((&spec_id, &mut spec_body))
+            .chain(spec_recs.iter_mut().map(|(id, body)| (&*id, body)))
+            .try_for_each(|(id, body)| self.lower_represent_ecore(id, body, scope));
+        let finish_res = lower_res.and_then(|()| {
+            self.pending_rec = spec_recs;
+            self.finish_fn(
                 spec_id.clone(),
                 tmpl.param_ids.clone(),
                 spec_body,
@@ -3024,11 +3092,13 @@ impl Checker {
                 false,
                 tmpl.meta.clone(),
                 None,
-            ),
-            Err(e) => Err(e),
-        };
+            )
+        });
 
         self.local_tys = saved_locals;
+        for local in restored_classes {
+            self.local_cls.remove(&local);
+        }
         self.cur_tparams = saved_tparams;
         self.cur_fn_result_ty = saved_res;
         self.wants = saved_wants;
@@ -3040,164 +3110,118 @@ impl Checker {
         Ok(Some(spec_id))
     }
 
-    /// Tier 3 boundary coercion for an opaque/unspecializable polymorphic call:
-    /// wraps represented arguments in O(1) `ViewProxyNew` and injects represented results.
-    fn coerce_opaque_poly_call(
-        &self,
-        gid: &GlobalId,
-        targs: &[Ty],
-        args: &mut [ECore],
-        scope: &HashMap<String, String>,
-    ) -> Option<ECore> {
-        let (m, n) = gid.parts()?;
-        let v = self.qualified.get(&(m.to_string(), n.to_string()))?;
-        if v.scheme.params.is_empty() {
-            return None;
-        }
-        let sub: HashMap<String, Ty> = v
-            .scheme
-            .params
-            .iter()
-            .cloned()
-            .zip(targs.iter().cloned())
-            .collect();
-        let (gen_params, gen_ret) = Self::split_fun_ty(&v.scheme.ty);
-        let mut changed = false;
-        for (arg, gp) in args.iter_mut().zip(&gen_params) {
-            if Self::ty_has_param(gp) {
-                let inst_p = Self::subst_ty(gp, &sub);
-                if let Some(info) = self.active_repr_for_in(&inst_p, scope) {
-                    let carrier_class =
-                        crate::repr::repr_of(&info.carrier_ty, &[], self, &mut |_| {});
-                    let old = std::mem::replace(arg, ECore::Unit);
-                    *arg = ECore::App(
-                        Box::new(ECore::Prim(PrimOp::ViewProxyNew { carrier_class })),
-                        vec![old, ECore::Global(info.proxy_step_id.clone(), Vec::new())],
-                    );
-                    changed = true;
+    /// A function, method or polymorphic value that a call applies to values,
+    /// so with the dictionaries that it takes first: its name, its type as
+    /// declared and its type here.
+    fn opaque_callee(&self, head: &ECore) -> Option<(String, Ty, Ty)> {
+        let (callee, has_dictionaries) = match head {
+            ECore::App(inner, _) => (inner.as_ref(), true),
+            other => (other, false),
+        };
+        match callee {
+            ECore::Global(id, targs) => {
+                let (module, name) = id.parts()?;
+                let scheme = &self.qualified.get(&(module.to_string(), name.to_string()))?.scheme;
+                let takes_dictionaries = !scheme.ctx.is_empty() || !scheme.val_params.is_empty();
+                if scheme.params.is_empty() || takes_dictionaries != has_dictionaries {
+                    return None;
                 }
-            }
-        }
-        if Self::ty_has_param(&gen_ret) {
-            let inst_r = Self::subst_ty(&gen_ret, &sub);
-            if let Some(info) = self.active_repr_for_in(&inst_r, scope) {
-                let call = ECore::App(
-                    Box::new(ECore::Global(gid.clone(), targs.to_vec())),
-                    args.to_vec(),
-                );
-                return Some(ECore::App(
-                    Box::new(ECore::Global(info.inject_fn_id.clone(), Vec::new())),
-                    vec![call],
-                ));
-            }
-        }
-        if changed {
-            Some(ECore::App(
-                Box::new(ECore::Global(gid.clone(), targs.to_vec())),
-                args.to_vec(),
-            ))
-        } else {
-            None
-        }
-    }
-
-    #[crate::grows_stack]
-    fn ty_has_param(ty: &Ty) -> bool {
-        match ty {
-            Ty::Param(_) => true,
-            Ty::Adt(_, args) | Ty::Tuple(args) => args.iter().any(Self::ty_has_param),
-            Ty::Fun(a, _, _, b) | Ty::Pi { dom: a, cod: b, .. } | Ty::Sigma { dom: a, cod: b, .. } => {
-                Self::ty_has_param(a) || Self::ty_has_param(b)
-            }
-            Ty::Thunk { inner, .. }
-            | Ty::Later { inner, .. }
-            | Ty::Lazy { inner, .. }
-            | Ty::Ref(_, inner)
-            | Ty::Mut(_, inner)
-            | Ty::Via(inner, _) => Self::ty_has_param(inner),
-            _ => false,
-        }
-    }
-
-    #[crate::grows_stack]
-    fn subst_ecore_tys(&self, e: &ECore, sub: &HashMap<String, Ty>) -> ECore {
-        let st = |t: &Ty| Self::subst_ty(&self.uni.zonk(t), sub);
-        let go = |x: &ECore| self.subst_ecore_tys(x, sub);
-        match e {
-            ECore::Global(g, ts) => ECore::Global(g.clone(), ts.iter().map(st).collect()),
-            ECore::Ctor(c, ts) => ECore::Ctor(c.clone(), ts.iter().map(st).collect()),
-            ECore::DictProj(d, i, m, ty) => ECore::DictProj(
-                Box::new(go(d)),
-                *i,
-                m.as_ref().map(|(c, ts)| (c.clone(), ts.iter().map(st).collect())),
-                st(ty),
-            ),
-            ECore::Proj(d, f, ty, before) => ECore::Proj(
-                Box::new(go(d)),
-                f.clone(),
-                st(ty),
-                before.iter().map(st).collect(),
-            ),
-            ECore::InstDict(g, args, ts, b) => ECore::InstDict(
-                g.clone(),
-                args.iter().map(go).collect(),
-                ts.iter().map(st).collect(),
-                *b,
-            ),
-            ECore::App(f, args) => ECore::App(Box::new(go(f)), args.iter().map(go).collect()),
-            ECore::Lam { params, body } => ECore::Lam {
-                params: params.clone(),
-                body: Box::new(go(body)),
-            },
-            ECore::PolyIntro { skolems, body, ty } => ECore::PolyIntro {
-                skolems: skolems.clone(),
-                body: Box::new(go(body)),
-                ty: st(ty),
-            },
-            ECore::MkClos { fn_id, env } => ECore::MkClos {
-                fn_id: fn_id.clone(),
-                env: env.iter().map(go).collect(),
-            },
-            ECore::Let(l, v, b) => ECore::Let(*l, Box::new(go(v)), Box::new(go(b))),
-            ECore::If(c, t, f) => ECore::If(
-                Box::new(go(c)),
-                CBranch(Box::new(crate::core::CBranchInner { body: Box::new(go(&t.body)), weight: t.weight })),
-                CBranch(Box::new(crate::core::CBranchInner { body: Box::new(go(&f.body)), weight: f.weight })),
-            ),
-            ECore::Case { scrut, alts } => ECore::Case {
-                scrut: Box::new(go(scrut)),
-                alts: alts
+                let sub = scheme
+                    .params
                     .iter()
-                    .map(|a| CAlt {
-                        pat: a.pat.clone(),
-                        body: Box::new(go(&a.body)),
-                        weight: a.weight,
-                    })
-                    .collect(),
-            },
-            ECore::Demand(d, ty) => ECore::Demand(Box::new(go(d)), st(ty)),
-            ECore::LazyInit(l, b) => ECore::LazyInit(*l, Box::new(go(b))),
-            ECore::BoxInit(l, b, ty) => ECore::BoxInit(*l, Box::new(go(b)), st(ty)),
-            ECore::BoxGet(b, ty) => ECore::BoxGet(Box::new(go(b)), st(ty)),
-            ECore::BoxClear(b, ty) => ECore::BoxClear(Box::new(go(b)), st(ty)),
-            ECore::RefSet(l, b, ty) => ECore::RefSet(*l, Box::new(go(b)), st(ty)),
-            ECore::LitFold { idx, body } => ECore::LitFold {
-                idx: *idx,
-                body: Box::new(go(body)),
-            },
-            ECore::WithRepr {
-                target_key,
-                inst,
-                body,
-                result_ty,
-            } => ECore::WithRepr {
-                target_key: target_key.clone(),
-                inst: inst.clone(),
-                body: Box::new(go(body)),
-                result_ty: st(result_ty),
-            },
-            ECore::EffCheck(b, r) => ECore::EffCheck(Box::new(go(b)), r.clone()),
-            other => other.clone(),
+                    .cloned()
+                    .zip(targs.iter().map(|t| self.uni.zonk(t)))
+                    .collect();
+                Some((id.to_string(), scheme.ty.clone(), Self::subst_ty(&scheme.ty, &sub)))
+            }
+            ECore::DictProj(value, slot, Some((family, _)), used) => {
+                // The constraint of its class comes first in a method's scheme.
+                let (name, scheme, own) = match self.class_sigs.get(family).and_then(|sigs| sigs.first()) {
+                    Some(sig) => {
+                        let (name, scheme) = sig.methods.get(*slot)?;
+                        (format!("{family}.{name}"), scheme.clone(), 1)
+                    }
+                    None => match self.ecore_ty_of(value)? {
+                        Ty::Forall(scheme) => ("the polymorphic argument".into(), *scheme, 0),
+                        _ => return None,
+                    },
+                };
+                let takes_dictionaries = scheme.ctx.len() > own || !scheme.val_params.is_empty();
+                if takes_dictionaries != has_dictionaries {
+                    return None;
+                }
+                let mut used = self.uni.zonk(used);
+                if takes_dictionaries {
+                    // A unit stands for them in the type here.
+                    used = Self::split_fun_param(used)?.1;
+                }
+                Some((name, scheme.ty.clone(), used))
+            }
+            _ => None,
+        }
+    }
+
+    /// Tier 3 boundary coercion for an opaque/unspecializable polymorphic call:
+    /// wraps represented arguments in O(1) `ViewProxyNew` and injects represented
+    /// results, where `declared` takes the type apart. `used` is the type here.
+    fn coerce_opaque_call(
+        &self,
+        call: &mut ECore,
+        name: &str,
+        declared: &Ty,
+        used: &Ty,
+        scope: &HashMap<String, String>,
+    ) -> Result<()> {
+        let ECore::App(_, args) = call else { return Ok(()) };
+        if self.exposed_repr(declared, used, scope).is_none() {
+            return Ok(());
+        }
+        let refusal = |repr: &RepresentInfo| {
+            Error::plain(format!(
+                "`{name}` works on a plain `{}`, and `{}` stores the one inside a value that it gets here as `{}`",
+                repr.target_ty, repr.id, repr.carrier_ty,
+            ))
+        };
+        let crossing = |declared: &Ty, ty: &Ty| match (
+            self.exposed_repr(declared, ty, scope),
+            self.active_repr_for_in(ty, scope),
+        ) {
+            (Some(_), Some(repr)) => Ok(Some(repr.clone())),
+            (Some(repr), None) => Err(refusal(repr)),
+            (None, _) => Ok(None),
+        };
+        let (mut declared, mut used) = (declared.clone(), self.uni.zonk(used));
+        for arg in args.iter_mut() {
+            let (Some((d, declared_rest)), Some((u, used_rest))) =
+                (Self::split_fun_param(declared.clone()), Self::split_fun_param(used.clone()))
+            else {
+                break;
+            };
+            if let Some(repr) = crossing(&d, &u)? {
+                let carrier_class = crate::repr::repr_of(&repr.carrier_ty, &[], self, &mut |_| {});
+                let packed = std::mem::replace(arg, ECore::Unit);
+                *arg = ECore::App(
+                    Box::new(ECore::Prim(PrimOp::ViewProxyNew { carrier_class })),
+                    vec![packed, ECore::Global(repr.proxy_step_id, Vec::new())],
+                );
+            }
+            (declared, used) = (declared_rest, used_rest);
+        }
+        if let Some(repr) = crossing(&declared, &used)? {
+            let plain = std::mem::replace(call, ECore::Unit);
+            *call = ECore::App(
+                Box::new(ECore::Global(repr.inject_fn_id, Vec::new())),
+                vec![plain],
+            );
+        }
+        Ok(())
+    }
+
+    fn split_fun_param(ty: Ty) -> Option<(Ty, Ty)> {
+        match ty {
+            Ty::Fun(param, _, _, result) => Some((*param, *result)),
+            Ty::Pi { dom, cod, .. } => Some((*dom, *cod)),
+            _ => None,
         }
     }
 }

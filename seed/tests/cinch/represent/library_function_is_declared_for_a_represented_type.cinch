@@ -1,0 +1,45 @@
+-- expect: run 3
+import data/string as string
+import text/scan (string-split-on)
+
+-- The constructors are the other way round, so a plain list isn't one of these.
+data Strings
+  | Item: String -> Strings -> Strings
+  | End: Strings
+
+data Step
+  | Stop: Step
+  | More: String -> Strings -> Step
+
+open-up: Strings -> Step
+open-up s = case s of
+  End -> Stop
+  Item x rest -> More x rest
+
+again: Strings -> Strings
+again s = case open-up s of
+  Stop -> End
+  More x rest -> Item x rest
+
+signature Laws p
+  law stop: Eq (open-up End) Stop
+  law more: (x: String) -> (s: Strings) -> Eq (open-up (Item x s)) (More x s)
+  law rebuilt: (s: Strings) -> Eq (again s) s
+
+instance Chain: Represent (List String) Strings
+  Nil = End
+  Cons x s = Item x s
+  view s = case open-up s of
+    Stop -> Nil
+    More x rest -> Cons x rest
+  justify Nil = Laws/stop
+  justify Cons x s = Laws/more x s
+  justify view s = Laws/rebuilt s
+
+count: List String -> Int
+count xs = case xs of
+  [] -> 0
+  _ : rest -> 1 + count rest
+
+main: Int
+main = count (string-split-on "," (string/concat-all ["a,b", ",c"]))

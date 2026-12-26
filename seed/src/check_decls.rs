@@ -25331,7 +25331,7 @@ impl Checker {
         }
         if !erased && prim.is_none() && ctor.is_none() && !meta.prim_body {
             let tparams_snap = self.cur_tparams.clone();
-            self.maybe_save_poly_repr_template(&id, &tparams_snap, &param_ids, &body, &meta);
+            self.maybe_save_poly_repr_template(&id, &tparams_snap, &param_ids, &body, &recs, &meta);
             self.lower_represent_in_fn(&id, &mut body, &mut recs)?;
         }
         if !recs.is_empty() {

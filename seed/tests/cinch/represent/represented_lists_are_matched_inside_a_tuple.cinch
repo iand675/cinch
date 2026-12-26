@@ -1,0 +1,47 @@
+-- expect: run 14
+data Step
+  | Done: Step
+  | Got: Bool -> Nat -> Step
+
+step: Nat -> Step
+step n = if n == 0 then Done else Got (n % 2 == 0) ((n - 1) / 2)
+
+push: Bool -> Nat -> Nat
+push b n = 2 * n + (if b then 2 else 1)
+
+rebuild: Nat -> Nat
+rebuild n = case step n of
+  Done -> 0
+  Got b rest -> push b rest
+
+signature Laws p
+  law empty: Eq (step 0) Done
+  law pushed: (b: Bool) -> (n: Nat) -> Eq (step (push b n)) (Got b n)
+  law rebuilt: (n: Nat) -> Eq (rebuild n) n
+
+-- Bijective base 2: each list of booleans is one number.
+instance Number: Represent (List Bool) Nat
+  Nil = 0
+  Cons b n = push b n
+  view n = case step n of
+    Done -> Nil
+    Got b rest -> Cons b rest
+  justify Nil = Laws/empty
+  justify Cons b n = Laws/pushed b n
+  justify view n = Laws/rebuilt n
+
+count: List Bool -> Int
+count xs = case xs of
+  [] -> 0
+  _ : rest -> 1 + count rest
+
+score: List Bool -> List Bool -> List Bool -> Int
+score xs ys zs = case (xs, ys, zs) of
+  ([], _, _) -> 1
+  (_ : a, [], _) -> 2 + count a
+  (_ : a, _ : b, []) -> 4 + count a + count b
+  (True : a, False : b, True : c) -> 10 + score a b c
+  (_ : a, _ : b, _ : c) -> 20 + score a b c
+
+main: Int
+main = score [True, True] [False, True] [True]

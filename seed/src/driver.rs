@@ -7817,13 +7817,26 @@ pub trait ProductionProofAttachment {
     fn after_count(&mut self, view: CountedProgramView<'_>) -> Result<()>;
 }
 
+/// Whether a module of the program stores a type as another one, with an
+/// `instance` of the compiler's `Represent` class.
+fn declares_representation(project: &Project, tokens: &HashMap<String, Vec<lexer::Token>>) -> bool {
+    project
+        .order
+        .iter()
+        .filter_map(|module| tokens.get(&project.module_file.get(module)?.display().to_string()))
+        .flatten()
+        .any(|token| matches!(&token.tok, lexer::Tok::ConId(name) if name == "Represent"))
+}
+
 /// Whether this compile links the base library from its artifact
 /// (`crate::base_artifact`) instead of emitting the base units it reaches.
 /// That is a native build or run of an ordinary program, with or without
 /// package objects, that installs no WIT adapters into the prelude,
 /// shadows no base module, and asks for no inspection output (core dumps,
 /// per-module IR, proof attachments) that reads
-/// the whole closed program. `CINCH_BASE_ARTIFACT=0` (or `no`, `off`,
+/// the whole closed program. A base function that gets a represented type
+/// has to be compiled for its carrier, so a program that declares one
+/// doesn't use the artifact either. `CINCH_BASE_ARTIFACT=0` (or `no`, `off`,
 /// `false`) switches it off.
 #[allow(clippy::too_many_arguments)]
 fn base_artifact_eligible(
@@ -7834,6 +7847,7 @@ fn base_artifact_eligible(
     order: &[String],
     module_preludes: &HashMap<String, String>,
     proof_attachment: bool,
+    declares_representation: bool,
 ) -> bool {
     let switched_off = std::env::var("CINCH_BASE_ARTIFACT").is_ok_and(|v| {
         matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "no" | "off" | "false")
@@ -7841,6 +7855,7 @@ fn base_artifact_eligible(
     if switched_off
         || !matches!(mode, Mode::Check | Mode::EmitIr | Mode::Build | Mode::Run)
         || proof_attachment
+        || declares_representation
         || opts.shared
         || !opts.emit_modules.is_empty()
         || !opts.lent_objects.is_empty()
@@ -8643,6 +8658,7 @@ fn driver_with_profile_opts_impl(
         &project.order,
         &project.module_preludes,
         proof_attachment.is_some(),
+        declares_representation(&project, &parse_tokens),
     );
     if use_base_artifact && opts.package_objects.is_empty() && emit_modules.is_empty() {
         // Package selection above has already excluded linked modules.
