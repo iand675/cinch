@@ -1,0 +1,59 @@
+-- expect: run 42
+-- A control: these calls do get smaller, and must still be accepted.
+-- `S k` is `m`, `Node c d` is `a` and `x : more` is the rest of the list, each smaller than the argument.
+data Count
+  | Z: Count
+  | S: Count -> Count
+
+data Tree
+  | Leaf: Tree
+  | Node: Tree -> Tree -> Tree
+
+data Pair = { a: Nat, b: Nat }
+
+down: Count -> Count
+down n = case n of
+  Z -> Z
+  S m -> case m of
+    Z -> Z
+    S k -> down (S k)
+
+two-deep: Count -> Count
+two-deep n = case n of
+  S (S (S k)) -> two-deep (S (S k))
+  other -> other
+
+left: Tree -> Tree
+left t = case t of
+  Leaf -> Leaf
+  Node a b -> case a of
+    Leaf -> b
+    Node c d -> left (Node c d)
+
+pairs: List Int -> Int
+pairs xs = case xs of
+  _ : x : more -> 1 + pairs (x : more)
+  other -> 0
+
+proof claim: (n: Count) -> Eq 1 1
+claim Z = refl
+claim (S Z) = refl
+claim (S (S k)) = claim (S k)
+
+-- The second `n` is the smaller one, and `S k` is that one.
+proof reused: (s: Pair) -> (n: Count) -> Eq s.a s.a
+reused s n = case n of
+  Z -> refl
+  S n -> case n of
+    Z -> refl
+    S k -> reused s (S k)
+
+size: Count -> Int
+size n = case n of
+  Z -> 0
+  S m -> 1 + size m
+
+main: Int
+main = case left (Node (Node Leaf (Node Leaf Leaf)) Leaf) of
+  Leaf -> 0
+  Node a b -> 40 + size (down (S (S Z))) + pairs [1, 2, 3]

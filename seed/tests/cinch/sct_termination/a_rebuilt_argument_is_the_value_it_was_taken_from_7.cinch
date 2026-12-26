@@ -1,0 +1,33 @@
+-- expect: refuse "must" "structural" "decrease"
+-- The last arm binds w again, to u, so `Up w` is `t`. The claim is false.
+data Outer (n: Nat) (d: Nat)
+  | Base: (h: n <= 1) -> Outer n d
+  | Up: Inner n d -> Outer n d
+
+data Inner (n: Nat) (d: Nat)
+  | Known: (h: n <= 1) -> Inner n d
+  | Free: (h: 1 <= d) -> Inner n d
+  | More: (e: Nat) -> Outer n e -> Inner n d
+
+data Pair = { a: Nat, b: Nat }
+
+proof small: (s: Pair) -> (b: Eq s.a s.a) -> (n: Nat) -> (d: Nat) -> (z: d == 0) -> (t: Outer n d) -> n <= 1
+small s b n d z t = case t of
+  Base h -> by omega
+  Up u -> case u of
+    Known h -> by omega
+    Free h -> by omega
+    More e v -> case v of
+      Base h -> by omega
+      Up w -> case u of
+        w -> small s b n d z (Up w)
+
+-- Two entries. The evidence says that n is one of them.
+pick: (n: Nat) -> (h: n <= 1) -> Int
+pick n h = if n == 0 then 10 else if n == 1 then 20 else 99
+
+look: (s: Pair) -> (n: Nat) -> Outer n 0 -> Int
+look s n t = pick n (small s refl n 0 (by omega) t)
+
+main: Int
+main = look (Pair { a = 0, b = 0 }) 2 (Up (More 1 (Up (Free (by omega)))))

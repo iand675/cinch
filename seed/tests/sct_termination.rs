@@ -176,3 +176,54 @@ fn only_unreachable_calls_can_skip_the_decrease_check() {
         "decreases",
     );
 }
+
+#[test]
+fn a_rebuilt_argument_is_the_value_it_was_taken_from() {
+    // Each call rebuilds its own argument, or a larger one, from parts that are smaller.
+    refuses(
+        "a false claim that cites itself",
+        common::cinch_corpus::source("sct_termination", "a_rebuilt_argument_is_the_value_it_was_taken_from"),
+        "must terminate",
+    );
+    refuses(
+        "a false claim about a type with a counterexample",
+        common::cinch_corpus::source("sct_termination", "a_rebuilt_argument_is_the_value_it_was_taken_from_5"),
+        "decreas",
+    );
+    for name in [
+        "a_rebuilt_argument_is_the_value_it_was_taken_from_7",
+        "a_rebuilt_argument_is_the_value_it_was_taken_from_8",
+        "a_rebuilt_argument_is_the_value_it_was_taken_from_9",
+        "a_rebuilt_argument_is_the_value_it_was_taken_from_10",
+        "a_rebuilt_argument_is_the_value_it_was_taken_from_11",
+        "a_rebuilt_argument_is_the_value_it_was_taken_from_13",
+        "a_rebuilt_argument_is_the_value_it_was_taken_from_14",
+    ] {
+        refuses("a name bound again to a larger value", common::cinch_corpus::source("sct_termination", name), "decreas");
+    }
+    // The seed refuses it earlier, as a proof whose argument reads a lazy value.
+    refuses(
+        "a lazy name bound again to a larger value",
+        common::cinch_corpus::source("sct_termination", "a_rebuilt_argument_is_the_value_it_was_taken_from_12"),
+        "proof must",
+    );
+    refuses(
+        "a `spec` that never returns",
+        common::cinch_corpus::source("sct_termination", "a_rebuilt_argument_is_the_value_it_was_taken_from_6"),
+        "must terminate",
+    );
+    for (label, name) in [
+        ("rebuilt whole", "a_rebuilt_argument_is_the_value_it_was_taken_from_2"),
+        ("rebuilt through a new name", "a_rebuilt_argument_is_the_value_it_was_taken_from_3"),
+        ("rebuilt larger", "a_rebuilt_argument_is_the_value_it_was_taken_from_4"),
+    ] {
+        refuses(label, common::cinch_corpus::source("sct_termination", name), "terminat");
+    }
+}
+
+// A control: these calls do get smaller, and must still be accepted.
+#[test]
+fn a_constructor_rebuilt_from_its_own_pattern_descends() {
+    let source = common::cinch_corpus::source("sct_termination", "a_constructor_rebuilt_from_its_own_pattern_descends");
+    assert_eq!(run_source(source).unwrap(), 42);
+}

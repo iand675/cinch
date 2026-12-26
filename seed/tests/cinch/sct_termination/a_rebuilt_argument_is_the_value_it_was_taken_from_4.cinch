@@ -1,0 +1,15 @@
+-- expect: refuse "terminat"
+-- `a` is a `Node`, so `Node a a` is larger than `a`, whichever fields `a` has.
+data Tree
+  | Leaf: Tree
+  | Node: Tree -> Tree -> Tree
+
+spin: Tree -> Tree
+spin t = case t of
+  Leaf -> Leaf
+  Node a b -> case a of
+    Leaf -> Leaf
+    Node c d -> spin (Node a a)
+
+main: Int
+main = 0

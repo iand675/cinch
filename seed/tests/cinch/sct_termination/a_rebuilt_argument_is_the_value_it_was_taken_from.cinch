@@ -1,0 +1,25 @@
+-- expect: refuse "must terminate"
+data Count
+  | Z: Count
+  | S: Count -> Count
+
+low: Count -> Bool
+low n = case n of
+  Z -> True
+  S m -> case m of
+    Z -> True
+    S k -> False
+
+-- False from two on; the last arm cites the claim for the same number.
+proof small: (n: Count) -> Eq (low n) True
+small n = case n of
+  Z -> refl
+  S m -> case m of
+    Z -> refl
+    S k -> small (S (S k))
+
+proof boom: Eq False True
+boom = small (S (S Z))
+
+main: Int
+main = 0
