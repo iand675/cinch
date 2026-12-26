@@ -1,0 +1,23 @@
+-- expect: refuse "stale evidence"
+-- The seed accepts this program.
+-- expect-broken: seed
+-- The type of `f` names no cell, and `outer` gives it one that writes `m`.
+import data/core
+
+call: (Unit -> Unit) -> Unit
+call k = k ()
+
+small: (n < 5) => (n: Nat) -> Nat
+small n = n
+
+probe: forall region. Mut region Nat -> (Unit -> Unit) -> Nat
+probe m f = if copyOut m < 5 then do
+    _ <- call f
+    small (copyOut m)
+  else 0
+
+outer: forall region. Mut region Nat -> Nat
+outer m = probe m (\u -> refSet m 9)
+
+main: Int
+main = 0

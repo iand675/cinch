@@ -6,7 +6,7 @@ import cinch/core/contract-ops (facts-after-writes, required-body)
 import cinch/core/grind/simplex (case-pattern-may-prove)
 import cinch/core/obligations (erasable-value-argument, volatile-borrow-index)
 import cinch/core/ops (
-  ProofScope, abstract-term, call-operand-writes, core-mutable-writes, map-term-types,
+  ProofScope, abstract-term, call-operand-writes, evidence-writes, map-term-types,
   memo-demand-type, normalize-pattern-types, normalize-term-types, normalized-fallthrough-writes,
   scope-region-closed, stable-index-source, term-aborts-uninhabited
 )
@@ -270,7 +270,7 @@ proof-env-after-term: list/List CheckedBinding -> CoreTerm -> Store -> list/List
 proof-env-after-term env term st =
   if proof-env-invalidatable env || is-ref-set-term term then
     let normalized = normalize-term-types st term
-        after = (if proof-env-invalidatable env then live-proof-env-after-writes env (core-mutable-writes normalized) st else env)
+        after = (if proof-env-invalidatable env then live-proof-env-after-writes env (evidence-writes normalized) st else env)
     in (case scoped-ref-set-post-fact (proof-context env st) (proof-facts env) normalized of
       Some post -> (MkProofBinding zero None post) : after
       None -> after)
@@ -313,7 +313,7 @@ proof-case-env origin env value pattern positive st =
     in if bool/not (case-pattern-may-prove pattern positive) then proof-env-after-term bound value st
     else let facts = scoped-core-case-facts (proof-context env st) (proof-facts env) term checked-pattern positive in
       let introduced = prepend-proof-facts origin facts bound in
-      if proof-env-invalidatable introduced then live-proof-env-after-writes introduced (core-mutable-writes term) st else introduced
+      if proof-env-invalidatable introduced then live-proof-env-after-writes introduced (evidence-writes term) st else introduced
 proof-case-rest-env: Span -> list/List CheckedBinding -> CoreTerm -> CorePattern -> CoreTerm -> Store -> list/List CheckedBinding
 proof-case-rest-env origin env value pattern body st =
   let candidate = (case body of CGuard sp ty guard rhs -> True; other -> case-pattern-may-prove pattern False) in
@@ -349,7 +349,7 @@ proof-let-env env binding id sc value st =
           let introduced = (case let-fact of
             Some claim -> (MkProofBinding zero None claim) : extended
             None -> extended) in
-          if proof-env-invalidatable introduced then live-proof-env-after-writes introduced (core-mutable-writes term) st else introduced
+          if proof-env-invalidatable introduced then live-proof-env-after-writes introduced (evidence-writes term) st else introduced
         else proof-env-after-term extended value st
       other -> proof-env-after-term extended value st)
     other -> proof-env-after-term extended value st

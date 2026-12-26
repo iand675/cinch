@@ -1,0 +1,17 @@
+-- expect: run 0
+-- passes on base: deciding and making a closure write nothing, so the branch may still use the fact
+-- Deciding the fact and making a closure write nothing.
+import data/core
+
+small: (n: Nat) -> (n < 5) -> Nat
+small n bound = n
+
+probe: forall region. Mut region Nat -> Nat
+probe m = case decide (copyOut m < 5) of
+  Yes bound -> do
+    _ <- (\u -> ()) ()
+    small (copyOut m) bound
+  No _ -> 0
+
+main: Int
+main = if probe (mutBorrow 3) == 3 then 0 else 1

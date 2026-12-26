@@ -1,0 +1,16 @@
+-- expect: refuse "stale evidence"
+-- The function that receives the closure may call it.
+import data/core
+
+call: (Unit -> Unit) -> Unit
+call k = k ()
+
+probe: forall region. Mut region Nat -> Option (Fin 5)
+probe m = case decide (copyOut m < 5) of
+  Yes bound -> do
+    _ <- call (\u -> refSet m 9)
+    Some (Fin (copyOut m) bound)
+  No _ -> None
+
+main: Int
+main = 0
