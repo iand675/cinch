@@ -79,7 +79,7 @@ module Text.Lex where
   export LexError, lex-error-span, lex-error-kind, lex-error-message
   export Lexed, LexedTokens, LexedFail
   export eq-token, token-kind-name, render-token, chars-bytes, bytes-slice
-  export lex-source, lex-source-slice, lex-tokens, layout-tokens
+  export lex-source, lex-source-slice, lex-tokens, lex-window-reversed, layout-tokens
 
 
   -- ---------------------------------------------------------------------------
@@ -1259,45 +1259,65 @@ module Text.Lex where
 
   -- A token's span runs from its first byte to the scanner position
   -- after its last.
-  span-end-at :: Span -> Scan -> Span
-  span-end-at sp s = case sp of
-    Span a b l c -> Span a (scan-off s) l c
+  span-end-at :: Nat -> Span -> Scan -> Span
+  span-end-at offset sp s = case sp of
+    Span a b l c -> Span a (offset + scan-off s) l c
 
   lex-tokens :: Bytes -> Lexed
-  lex-tokens b = scan-all (LexCtx None None None) (Scan b 0 1 1 True None) Nil
+  lex-tokens b = case scan-all 0 (LexCtx None None None) (Scan b 0 1 1 True None) Nil of
+    ScanError sp k -> LexedFail sp k
+    Scanned ctx end acc -> LexedTokens (reverse (Cons (LTok end False TEOF) acc))
 
-  scan-all :: LexCtx -> Scan -> List LToken -> Lexed
-  scan-all ctx s acc = case skip-blank s of
-    SRErr sp k -> LexedFail sp k
+  -- A worker owns the bytes from a line start to the next proposed
+  -- boundary. Return reversed raw tokens so the ordered join can prepend
+  -- them directly before one layout pass. The caller must cut before a
+  -- word at column three. At that column note-token clears any active
+  -- prim at column three or deeper. Refuse ambiguous cuts and lex errors.
+  lex-window-reversed :: Bytes -> Nat -> Nat -> Bool -> Option (List LToken)
+  lex-window-reversed b offset line continued =
+    case scan-all offset (LexCtx None None None) (Scan b 0 line 1 True None) Nil of
+      ScanError sp k -> None
+      Scanned ctx end acc ->
+        if continued then
+          (case lex-ctx-prim ctx of Some (col, seen) | col < 3 -> None; other -> Some acc)
+        else Some (Cons (LTok end False TEOF) acc)
+
+  data ScanResult where
+    ScanError :: Span -> LexErrorKind -> ScanResult
+    Scanned :: LexCtx -> Span -> List LToken -> ScanResult
+
+  scan-all :: Nat -> LexCtx -> Scan -> List LToken -> ScanResult
+  scan-all offset ctx s acc = case skip-blank s of
+    SRErr sp k -> ScanError sp k
     SROk s2 ->
-      let sp0 = scan-span s2 in
+      let sp0 = case s2 of Scan b i l c ld p -> Span (offset + i) (offset + i) l c in
       let at-line-start = scan-leading s2 in
       case peek-char s2 of
-        None -> LexedTokens (reverse (Cons (LTok sp0 False TEOF) acc))
+        None -> Scanned ctx sp0 acc
         Some c ->
           if eq-char c '{' && at-prim-fragment ctx then
             case lex-fragment s2 of
-              FragErr sp k -> LexedFail sp k
+              FragErr sp k -> ScanError sp k
               FragOk text close s3 ->
-                scan-all (set-lex-last ctx None) s3
-                  (Cons (LTok close False (TPunct ("}")))
+                scan-all offset (set-lex-last ctx None) s3
+                  (Cons (LTok (shift-span offset 0 close) False (TPunct ("}")))
                     (Cons (LTok sp0 False (TPrimFrag text))
                       (Cons (LTok sp0 False (TPunct ("{"))) acc)))
           else if eq-char c '$' && is-dollar-paren s2 then
             let s3 = skip-char (skip-char s2) in
-            let sp1 = span-end-at sp0 s3 in
+            let sp1 = span-end-at offset sp0 s3 in
             let ctx1 = note-token at-line-start (span-col sp0) (TPunct ("$")) ctx in
-            scan-all ctx1 s3 (Cons (LTok sp1 False (TPunct ("(")))
+            scan-all offset ctx1 s3 (Cons (LTok sp1 False (TPunct ("(")))
               (Cons (LTok sp1 False (TPunct ("$"))) acc))
           else case scan-token s2 sp0 of
-            ErrAt sp k -> LexedFail sp k
+            ErrAt sp k -> ScanError sp k
             Tok1 s3 t ->
               let ctx1 = note-token at-line-start (span-col sp0) t ctx in
-              scan-all ctx1 s3 (Cons (LTok (span-end-at sp0 s3) False t) acc)
+              scan-all offset ctx1 s3 (Cons (LTok (span-end-at offset sp0 s3) False t) acc)
             Tok2 s3 t1 t2 ->
               let ctx1 = note-token at-line-start (span-col sp0) t1 ctx in
-              let sp1 = span-end-at sp0 s3 in
-              scan-all ctx1 s3 (Cons (LTok sp1 False t2) (Cons (LTok sp1 False t1) acc))
+              let sp1 = span-end-at offset sp0 s3 in
+              scan-all offset ctx1 s3 (Cons (LTok sp1 False t2) (Cons (LTok sp1 False t1) acc))
 
   -- scan_token: the dispatch order is the compiler's exactly.
   scan-token :: Scan -> Span -> TokenStep

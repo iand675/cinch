@@ -5,6 +5,8 @@ module Main where
   import Effect.Fs (fs-read, fs-write)
   import Text.Parse (ParseOutcome, Parsed, Failed)
   import Algebra.Semigroup
+  import Text.Lex (span-start, span-end, span-line)
+  import Text.Show (nat-to-string)
 
   expression :: Expr -> String
   expression value = case value of
@@ -13,6 +15,7 @@ module Main where
     EProject sp value label -> "project(" <> expression value <> ":" <> label <> ")"
     EVar sp name -> name
     ECon sp name args -> "constructor(" <> name <> ":" <> expression args <> ")"
+    EBin sp op left right -> "(" <> expression left <> op <> expression right <> ")"
     EApp sp function argument -> "apply(" <> expression function <> ":" <> expression argument <> ")"
     ELitInt sp digits -> digits
     ELitStr sp text -> "string(" <> text <> ")"
@@ -39,9 +42,15 @@ module Main where
   declarations values = case values of
     Nil -> ""
     Cons (DFun sp name equations) rest -> clauses name equations <> declarations rest
+    Cons (DUnmodeled sp text) rest -> "unmodeled=" <> text <> "\n" <> declarations rest
     Cons other rest -> declarations rest
   modules :: List Module -> String
-  modules values = case values of Nil -> ""; Cons first rest -> declarations (module-decls first) <> modules rest
+  modules values = case values of
+    Nil -> ""
+    Cons first rest ->
+      let sp = first.span in
+      first.name <> " " <> nat-to-string (span-start sp) <> " " <> nat-to-string (span-end sp)
+        <> " " <> nat-to-string (span-line sp) <> "\n" <> declarations (module-decls first) <> modules rest
   main :: Unit ->{IO r} Int
   main unit = with (io = newIO ()) in case fs-read (path-from-string "source.cinch") of
     Err error -> 90

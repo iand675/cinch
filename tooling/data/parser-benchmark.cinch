@@ -1,0 +1,29 @@
+module Main where
+  import Cinch.Parse (parse-program)
+  import Cinch.Ast
+  import Text.Parse (ParseOutcome, Parsed, Failed)
+  import Data.Path (path-from-string)
+  import Data.String
+  import Text.Lex (span-start, span-end, span-line)
+  import Text.Show (nat-to-string)
+  import Effect.Fs (fs-read, fs-write)
+
+  -- Force the program and check module order and source coordinates
+  -- without timing an extra traversal of every declaration.
+  describe :: List Module -> List String
+  describe modules = case modules of
+    [] -> []
+    Module sp name decls : rest ->
+      name : " " : nat-to-string (span-start sp) : " " : nat-to-string (span-end sp)
+        : " " : nat-to-string (span-line sp) : "\n" : describe rest
+
+  main :: Unit ->{IO r} Int
+  main u = with (io = newIO ()) in case fs-read (path-from-string "input.cinch") of
+    Err e -> 1
+    Ok b -> case parse-program "input" b of
+      Failed bundle -> 2
+      Parsed p soft ->
+        let report = string-concat-all (describe (p.modules)) in
+        case fs-write (path-from-string "result.txt") (string-to-bytes report) of
+          Ok done -> 0
+          Err e -> 3

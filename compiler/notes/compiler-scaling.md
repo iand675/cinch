@@ -642,18 +642,84 @@ for the allocator comparison.
 (cd folds && LD_PRELOAD=libjemalloc.so.2 MALLOC_CONF=stats_print:true "$SEED" check Main.cinch)
 ```
 
+## Parallel parsing
+
+The previous profile attributed 7.14% of CPU samples to
+`Parse.parse-program-with-index-tuned` and 6.86% to its parallel module
+worker. Another 3.92% included `Parse.parse-scheme`. These inclusive
+shares can overlap. The original implementation
+lexed the whole bundle for headers, copied the entire source once per
+chunk and lexed each module again. The existing runtime could steal
+chunks during the second pass. It could not steal the initial lex or
+header scan.
+
+The new path hands individual module candidates to `parMap`. The runtime
+publishes ranges on demand when workers are idle. Each worker owns a
+source window and scans it once. Header parsing and body parsing share
+the same local token list. This keeps mutable byte buffers inside the job.
+Spans stay absolute, including byte offsets after multibyte characters.
+Only source text extraction translates the span into window coordinates.
+
+A column-one `module ` line only proposes a cut. The lexer must finish
+cleanly and layout must close the module before the next keyword. Both
+parser passes must consume exactly that module. A worker first resolves
+operators against its own header and the supplied interfaces. An ordered
+join builds the complete module index and verifies every ordered fixity
+table. Explicit fixity declarations, different tables, ambiguous cuts
+and errors use the original whole-source path. This preserves diagnostics
+and forward imports but can duplicate work on those inputs.
+
+For modules over 64 KiB, a second `parMap` offers raw lexing jobs to the
+same pool. It looks for a lowercase word at column three after at least
+32 KiB. Workers return reversed token lists, which are prepended in reverse
+source order to avoid repeated appends. A failed cut retries the module
+unsplit. Layout sees a single ordered stream, so indentation, delimiters
+and `let` scopes can cross lexical windows. Layout and declaration parsing
+remain sequential within each module. Bundles under 4 KiB bypass the scan.
+
+### Measurement
+
+Run `python3 tooling/bench_compiler_parsing.py --workers 1 2 4 --samples 3`
+after bootstrap. The script builds a parser-only executable with the
+selected stage and its pinned library. Save a probe with `--save-probe`
+and supply it via `--baseline` on the next revision to alternate the
+two builds against identical inputs. Use `--source` to replay a saved
+bundle. Timed runs disable allocation and leak counters and compare
+module names, order and spans. They include process startup, reading the
+input, writing a small report and releasing the syntax tree.
+
+Both probes used the same Stage 3 compiler from `16b0e60b4`, the same
+library and runtime, and Clang at `-O2`. The table gives median elapsed
+seconds. Runs alternated revisions on a host with a four-CPU quota. The
+first two inputs have seven samples per configuration. The third has five
+and uses the original 7,063,769-byte compiler bundle from that revision.
+The last column compares one and four workers on the new parser.
+
+| Parser input | Old 1 | Old 2 | Old 4 | New 1 | New 2 | New 4 | Scaling |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 128 modules, 120 functions each | 2.737 | 2.040 | 2.144 | 1.248 | 0.985 | 0.565 | 2.21× |
+| One module, 12,000 functions | 1.287 | 1.354 | 1.228 | 1.287 | 0.911 | 0.672 | 1.92× |
+| Compiler, 87 modules | 17.075 | 11.870 | 11.466 | 8.917 | 5.116 | 3.857 | 2.31× |
+
+Separate four-worker runs with runtime allocation and leak counters showed
+cumulative parser allocations falling from 6.58 GB to 3.20 GB on the
+compiler and from 1.02 GB to 497 MB on the balanced input. The large
+single module rose from 453 MB to 459 MB. A diagnostic build logged
+`par::stats()` after the runtime's parallel array map. It observed 18
+successful steals on the compiler input, 12 on the balanced input and 6
+across the 27 lexical windows of the single module. Counts depend on
+scheduling and include nested jobs.
+
+For a separate end-to-end check, the old and new Stage 3 executables
+compiled the same original bundle with `--emit-ir-only`, the same base
+interfaces and four workers. LLVM IR matched byte for byte. Cumulative
+allocations fell from 30.02 GB to 26.65 GB, with zero leaked blocks.
+Peak live memory remained about 749 MB. The parser timings above exclude
+type checking, lowering and code generation. They do not predict scaling
+of the full compilation or of hosts with more than four cores.
+
 ## Remaining costs
 
-The optimized self-hosted profile now points to parsing. After the changes,
-`Parse.parse-program-with-index-tuned` appeared in 7.14% of CPU samples
-and its parallel module worker in 6.86%. `Parse.parse-scheme` appeared
-in another 3.92%. These are inclusive shares and may overlap.
-`parse-program-with-index-tuned` lexes the whole bundle for headers.
-`parse-modules-parallel` then copies the source into each chunk and
-`parse-range-chunk` calls `lex-source-slice` on each module. Compare
-retaining immutable token ranges with re-lexing before changing this path.
-String tokens contain mutable `Bytes`, and the slice lexer rebases spans,
-so a shared representation must preserve isolation and exact locations.
 The native reference-count release walk still appears in 22.61% of CPU
 samples across many different callers.
 
