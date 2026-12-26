@@ -16,7 +16,7 @@ import data/nat (from-int, to-int, saturating-sub)
 import text/show (int-to-string, nat-to-string)
 import text/scan (string-drop, string-contains, string-starts-with, string-strip)
 import cinch/core/syntax (CAlternative, CAlternativesEnd, CApply, CApplyEff, CArgument, CArgumentsEnd, CCase, CCast, CChar, CDecision, CEArgumentsEnd, CEGiven, CENeeded, CErasedApply, CError, CForget, CGuard, CHandle, CHandler, CHandlerEnd, CHandlerOperation, CIf, CInt, CJoin, CLambda, CLet, CLocal, CMemoScope, CMethod, CPProof, CPVar, CPWild, CPolyElim, CPolyIntro, CPrimitive, CProofComb, CProofRef, CProofRefl, CProofSearch, CProved, CQualElim, CQualIntro, CQualifiedUse, CRecursiveBinding, CRecursiveBindingsEnd, CRecursiveFunctions, CRecursiveValues, CRefineProof, CRequire, CScope, CSpawn, CString, CSymbol, CTuple, CUnit, CUse, CWith, CoreEffect, CoreEvidence, CoreGiven, CoreOperation, CoreTerm, core-effects, core-type, handler-body-direct, handler-clause-type, handler-is-evidence, handler-operation-scheme, handler-parts, handler-residual, handler-type, mutable-borrow)
-import cinch/core/ops (abstract-term, alternative-covers-using, borrowed-carrier, copy-out-type, map-term-types, normalize-pattern-types, normalize-term-types, recursive-value-writes, scope-region-closed, scope-type, task-result-type, task-type, thunk-function-parts)
+import cinch/core/ops (abstract-term, alternative-covers-using, borrowed-carrier, copy-out-type, map-term-types, normalize-pattern-types, normalize-term-types, recursive-evidence-writes, scope-region-closed, scope-type, task-result-type, task-type, thunk-function-parts)
 import cinch/core/obligations (erasable-value-argument, replace-utype)
 import cinch/core/contract-ops (reflexive-equality)
 import cinch/core/grind/simplex (PriorCaseGuard, decision-type)
@@ -1564,7 +1564,7 @@ infer-recursive-values classes kinds families env locals sp id definitions graph
     None -> term-error sp "recursive initializers cannot satisfy their dependencies in source evaluation order" st
     Some ordered ->
       let members = recursive-value-spine ordered
-          live = proof-env-after-writes env (recursive-value-writes members) st
+          live = proof-env-after-writes env (recursive-evidence-writes members) st
           region = URigid id ("#" <> recursive-knot-name definitions graph) (st.level) KRegion
           checked-pure = check-recursive-pure-values sp region members st
       in (case (case wanted of

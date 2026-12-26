@@ -1,0 +1,15 @@
+-- expect: refuse "stale evidence"
+-- Calling a closure runs its body, so the write in it ends the fact.
+import data/core
+
+small: (n < 5) => (n: Nat) -> Nat
+small n = n
+
+probe: forall region. Mut region Nat -> Nat
+probe m = if copyOut m < 5 then do
+    _ <- (\u -> refSet m 9) ()
+    small (copyOut m)
+  else 0
+
+main: Int
+main = 0

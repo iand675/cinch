@@ -25,7 +25,7 @@ import cinch/core/obligations (
 import cinch/core/ops (
   CBFrame, CoreClause, CoreDefinition, CoreObservationFrame, ProofScope, TotalCoreIndex,
   TotalCoreSources, bool-type, byte-length-function, clauses-metas, core-definition-has-proof-todo,
-  core-mutable-writes, freeze-type, given-metas, guard-fallthrough-writes, map-scheme,
+  evidence-writes, freeze-type, given-metas, guard-fallthrough-writes, map-scheme,
   map-term-types, nat-type, normalize-pattern-types, numeric-carrier-view, opening-value-types,
   scheme-concludes-prop, scoped-branch-writes, seal-patterns, total-core-has, unique,
   with-proof-effects, write-branch-literal
@@ -434,7 +434,7 @@ refresh-certificates gamma facts term = case term of
     in if writes-move-nothing next-gamma more then
       CLet s ty id name sc value (refresh-certificates next-gamma (prepend-ref-set-post-fact gamma facts value more) body)
     else
-      let writes = core-mutable-writes value in
+      let writes = evidence-writes value in
       CLet s ty id name sc value (refresh-certificates (proof-after-writes next-gamma writes) (prepend-ref-set-post-fact gamma facts value (facts-after-writes gamma more writes)) body)
   CRecursiveFunctions s ty members body -> let bound = recursive-proof-scope gamma members in
     CRecursiveFunctions s ty (refresh-recursive-functions bound facts members) (refresh-certificates bound facts body)
@@ -619,7 +619,7 @@ proof-scope-types-document types = case types of
 proof-term-refusal: ProofScope -> list/List Proposition -> CoreTerm -> String
 proof-term-refusal gamma facts term = case term of
   CLet sp ty id name sc rhs body -> if not (proof-term gamma facts rhs) then "let " <> name <> ": " <> proof-term-refusal gamma facts rhs
-    else let writes = core-mutable-writes rhs in
+    else let writes = evidence-writes rhs in
       let base = case scoped-core-let-fact gamma facts id sc rhs of Some claim -> claim : facts; None -> facts in
       let introduced = let-abort-narrowing-facts gamma base rhs in
       proof-term-refusal (proof-after-writes (scope-let gamma facts id sc rhs) writes) (prepend-ref-set-post-fact gamma facts rhs (facts-after-writes gamma introduced writes)) body

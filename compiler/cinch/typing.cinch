@@ -13,8 +13,8 @@ import cinch/core/obligations (
   erasable-value-argument, make-proof-scope, volatile-borrow-index, with-checked-body-bindings
 )
 import cinch/core/ops (
-  CoreClause, CoreDefinition, ProofScope, borrowed-carrier, core-mutable-writes,
-  guard-fallthrough-writes, op-head-is-throw, opening-value-types, recursive-value-writes,
+  CoreClause, CoreDefinition, ProofScope, borrowed-carrier, evidence-writes,
+  guard-fallthrough-writes, op-head-is-throw, opening-value-types, recursive-evidence-writes,
   row-has-multishot-effect, row-has-unhandled-abort-effect, scope-region-closed, scope-value,
   scoped-branch-writes, task-join-result, task-parts, task-result-type, term-aborts-uninhabited,
   with-proof-effects
@@ -131,8 +131,8 @@ export task-definition-safe, typing-definition-closed
 checked-application: TypingContext -> TypeScope -> ProofScope -> list/List Proposition -> UType -> UType -> CoreTerm -> CoreTerm -> Bool
 checked-application context scope gamma facts ty row f x =
   let invalidate = not (writes-move-nothing gamma facts)
-      before-argument = if invalidate then core-mutable-writes f else []
-      before-call = if invalidate then before-argument <> core-mutable-writes x else []
+      before-argument = if invalidate then evidence-writes f else []
+      before-call = if invalidate then before-argument <> evidence-writes x else []
   in not (erased-value-arrow (core-type f))
     && checked-term context scope gamma facts f
     && checked-term context scope (proof-after-writes gamma before-argument) (facts-after-writes gamma facts before-argument) x
@@ -166,7 +166,7 @@ alternatives-typed-with context scope gamma facts scrutinee expected priors alte
   CAlternative sp pattern body rest ->
     let row-scope = scope-case-pattern (proof-pattern pattern gamma) facts scrutinee pattern in
     let cf = scoped-core-case-facts row-scope facts scrutinee pattern True in
-    let case-written = case cf of [] -> []; _ -> facts-after-writes row-scope cf (core-mutable-writes scrutinee) in
+    let case-written = case cf of [] -> []; _ -> facts-after-writes row-scope cf (evidence-writes scrutinee) in
     let branch-facts = prior-guard-case-facts row-scope facts scrutinee pattern priors <> case-written <> facts in
     (case pattern-scope context scope (core-type scrutinee) pattern of
       Some bound -> equal-type-scoped context row-scope expected (core-type body) && checked-term context bound row-scope branch-facts body
@@ -221,10 +221,10 @@ checked-term context scope gamma facts term = checked-term-carrier (core-type te
   CDecision sp ty predicate condition -> wf context scope predicate && checked-term context scope gamma facts condition && scoped-decision-valid gamma facts ty predicate condition
   CErasedApply sp ty row f witness -> wf context scope row && checked-term context scope gamma facts f
     && (case reduce-in context (core-type f) of
-      UProofFun predicate effects result -> let writes = core-mutable-writes f in
+      UProofFun predicate effects result -> let writes = evidence-writes f in
         equal-type-in context result ty && equal-type-in context effects row && wf context scope predicate
         && contract-erased-witness (context.promoted) (proof-after-writes gamma writes) (facts-after-writes gamma facts writes) predicate witness
-      UUsageArrow UsageZero arrow -> let writes = core-mutable-writes f in
+      UUsageArrow UsageZero arrow -> let writes = evidence-writes f in
         let next = proof-after-writes gamma writes
             live = facts-after-writes gamma facts writes
         in erasable-value-argument witness && checked-term context scope next live witness
@@ -245,7 +245,7 @@ checked-term context scope gamma facts term = checked-term-carrier (core-type te
   CJoin sp ty token handles -> (case task-join-result token handles of Some result -> equal-type-in context ty result; None -> False) && checked-term context scope gamma facts token && argument-terms context scope gamma facts handles
   CWith sp ty given value body -> wf context scope (given.ty) && equal-type-in context (given.ty) (core-type value)
     && equal-type-in context ty (core-type body) && checked-term context scope gamma facts value
-    && checked-term (with-copy-givens context [given]) scope (proof-after-writes gamma (core-mutable-writes value)) (facts-after-writes gamma facts (core-mutable-writes value)) body
+    && checked-term (with-copy-givens context [given]) scope (proof-after-writes gamma (evidence-writes value)) (facts-after-writes gamma facts (evidence-writes value)) body
   CLet sp ty id name sc rhs body -> checked-let context scope gamma facts ty id sc rhs body
   CRecursiveFunctions sp ty members body -> equal-type-in context ty (core-type body)
     && (case recursive-type-scope context scope members of
@@ -256,7 +256,7 @@ checked-term context scope gamma facts term = checked-term-carrier (core-type te
     && scope-region-closed region ty && scope-region-closed region (core-effects term)
     && (case recursive-type-scope context scope members of
       Some bound ->
-        let writes = recursive-value-writes members
+        let writes = recursive-evidence-writes members
             proofs = proof-after-writes (recursive-proof-scope gamma members) writes
             live = facts-after-writes gamma facts writes
         in checked-recursive-values context bound proofs live members && checked-term context bound proofs live body
@@ -265,7 +265,7 @@ checked-term context scope gamma facts term = checked-term-carrier (core-type te
     && checked-term context scope gamma facts condition
     && checked-term context scope (proof-after-writes gamma (scoped-branch-writes condition True)) (scoped-branch-facts gamma facts condition True) yes
     && checked-term context scope (proof-after-writes gamma (scoped-branch-writes condition False)) (scoped-branch-facts gamma facts condition False) no
-  CCase sp ty value alternatives -> let writes = core-mutable-writes value in
+  CCase sp ty value alternatives -> let writes = evidence-writes value in
     checked-term context scope gamma facts value
       && alternatives-typed context scope (proof-after-writes gamma writes) (facts-after-writes gamma facts writes) value ty alternatives
   CTuple sp ty fields -> (case reduce-in context ty of
@@ -1706,7 +1706,7 @@ checked-let context scope gamma facts ty id sc rhs body =
   && equal-type-scoped context gamma (scheme-body sc) (core-type rhs) && equal-type-scoped context gamma ty (core-type body)
   && (case scheme-type-scope-in (context.kinds) lscope (scheme-params sc) of Some universal -> checked-term context universal gamma facts rhs; None -> False)
   && (case add-local-scheme id sc lscope of
-    Some bound -> let writes = core-mutable-writes rhs in
+    Some bound -> let writes = evidence-writes rhs in
       let next = proof-after-writes (scope-let gamma facts id sc rhs) writes in
       let base = case scoped-core-let-fact gamma facts id sc rhs of Some p -> p : facts; None -> facts in
       let more = (case rhs of

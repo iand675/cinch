@@ -1,0 +1,22 @@
+-- expect: run 0
+-- passes on base: a fact about a value read before the write is not about the cell
+-- The fact is about `v`, which no write to the cell changes.
+import data/core
+
+call: (Unit -> Unit) -> Unit
+call k = k ()
+
+small: (n < 5) => (n: Nat) -> Nat
+small n = n
+
+probe: forall region. Mut region Nat -> (Unit -> Unit) -> Nat
+probe m f =
+  let v = copyOut m in
+  if v < 5 then do
+    _ <- call f
+    _ <- call (\u -> refSet m 9)
+    small v
+  else 0
+
+main: Int
+main = if probe (mutBorrow 3) (\u -> ()) == 3 then 0 else 1
