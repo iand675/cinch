@@ -16,7 +16,7 @@ module Cinch.Nominal where
   import Data.String (string-from-bytes, string-to-bytes)
   import Data.HashMap (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup)
 
-  export interface-global, raw-interface-global, encode-identity, decode-identity, resolved-entry-valid, resolved-nominals
+  export interface-global, raw-interface-global, decode-identity-range, encode-identity, decode-identity, resolved-entry-valid, resolved-nominals
   export resolved-text, qualify-resolved, kernel-type-name, qualify-refinement-predicate, resolved-measures
   export global-data-core-nil, global-data-core-cons, global-data-core-list, global-data-core-result, global-data-core-option, global-data-core-some, global-data-core-none, global-data-core-ok, global-data-core-err, global-data-string-string, global-data-string-length, global-data-fromlist-fromlist, global-data-fromlist-fromlist-from-list, global-relation-ord-ord, global-data-ordering-ordering, global-data-ordering-lt, global-data-ordering-eq, global-data-ordering-gt, global-algebra-arithmetic-nonzero, global-data-bool-not
   export stage-quotation-module, stage-code-type-name, global-stage-code, global-stage-str-nat
@@ -221,34 +221,43 @@ module Cinch.Nominal where
   raw-interface-global name =
     let input = string-to-bytes name in
     if 1 < bytes-len input && bytes-get input 0 == 105 && bytes-get input 1 == 46 then
-      (let output = bytes-new (raw-identity-size input 2 0) in
-        if write-raw-identity input 2 output 0 then string-from-bytes output else None)
+      decode-identity-range input 2 (bytes-len input) True
     else None
-  raw-identity-size :: Bytes -> Nat -> Nat -> Nat
-  raw-identity-size input at size = if at < bytes-len input then
-    raw-identity-size input (at + (if bytes-get input at == 36 then 3 else 1)) (size + 1)
+
+  -- A complete component has no unescaped punctuation. Decode its bytes
+  -- into one buffer and let string-from-bytes validate the UTF-8 once.
+  -- Object admission requires canonical escapes. Export also accepts an
+  -- escaped plain byte, as the character decoder for embedded names does.
+  decode-identity-range :: Bytes -> Nat -> Nat -> Bool -> Option String
+  decode-identity-range input start end canonical =
+    if start > end || end > bytes-len input then None else
+      let output = bytes-new (raw-identity-size input start end 0) in
+      if write-raw-identity input start end canonical output 0 then string-from-bytes output else None
+  raw-identity-size :: Bytes -> Nat -> Nat -> Nat -> Nat
+  raw-identity-size input at end size = if at < end && at < bytes-len input then
+    raw-identity-size input (at + (if bytes-get input at == 36 then 3 else 1)) end (size + 1)
     else size
   raw-identity-hex :: Nat -> InRange 0 16 Nat
   raw-identity-hex code = if code >= 48 && code <= 57 then code - 48
     else if code >= 97 && code <= 102 then code - 87 else 16
-  write-raw-identity :: Bytes -> Nat -> Bytes -> Nat -> Bool
-  write-raw-identity input at output pos =
-    if at < bytes-len input then
+  write-raw-identity :: Bytes -> Nat -> Nat -> Bool -> Bytes -> Nat -> Bool
+  write-raw-identity input at end canonical output pos =
+    if at < end && at < bytes-len input then
       (if pos < bytes-len output then
         (let code = bytes-get input at in
         if plain-code code then
-          (let written = bytes-set output pos code in write-raw-identity input (at + 1) output (pos + 1))
-        else if code == 36 && at + 2 < bytes-len input then
+          (let written = bytes-set output pos code in write-raw-identity input (at + 1) end canonical output (pos + 1))
+        else if code == 36 && at + 2 < end && at + 2 < bytes-len input then
           (let high = raw-identity-hex (bytes-get input (at + 1)) in
           let low = raw-identity-hex (bytes-get input (at + 2)) in
           if high < 16 && low < 16 then
             (let byte = high * 16 + low in
-            if plain-code byte then False
-            else let written = bytes-set output pos byte in write-raw-identity input (at + 3) output (pos + 1))
+            if canonical && plain-code byte then False
+            else let written = bytes-set output pos byte in write-raw-identity input (at + 3) end canonical output (pos + 1))
           else False)
         else False)
       else False)
-    else pos == bytes-len output
+    else at == end && pos == bytes-len output
 
   -- The encoded global of each identity the compiler compares against, in
   -- the spelling `interface-global` defines. A literal is one read-only

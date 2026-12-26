@@ -468,15 +468,26 @@ module Cinch.Ad where
     CQualifiedUse _ _ name role actuals _ -> Some (name, role, actuals)
     other -> None
 
-  is-jvp2-name :: String -> Bool
-  is-jvp2-name name = name == "cinch.ad.jvp2" || canonical-sym name == "Data.AD.jvp2"
+  -- The prepass visits every use, even in programs without AD. Decode
+  -- the defining identity once per use and share the dispatch with lowering.
+  data AdCall where
+    Jvp2Call :: AdCall
+    Vjp2Call :: AdCall
+    AdWrapper :: AdCall
+    OrdinaryCall :: AdCall
 
-  is-vjp2-name :: String -> Bool
-  is-vjp2-name name = name == "cinch.ad.vjp2" || canonical-sym name == "Data.AD.vjp2"
+  ad-call :: String -> AdCall
+  ad-call name =
+    if name == "cinch.ad.jvp2" then Jvp2Call
+    else if name == "cinch.ad.vjp2" then Vjp2Call
+    else let c = canonical-sym name in
+      if c == "Data.AD.jvp2" then Jvp2Call
+      else if c == "Data.AD.vjp2" then Vjp2Call
+      else if ad-wrapper c then AdWrapper
+      else OrdinaryCall
 
-  is-ad-wrapper-name :: String -> Bool
-  is-ad-wrapper-name name =
-    let c = canonical-sym name in
+  ad-wrapper :: String -> Bool
+  ad-wrapper c =
     c == "Data.AD.jvp"
     || c == "Data.AD.vjp"
     || c == "Data.AD.deriv-f32"
@@ -488,10 +499,13 @@ module Cinch.Ad where
     || c == "Data.AD.hvp-f32"
     || c == "Data.AD.hvp-f64"
 
+  mentions-ad :: String -> Bool
+  mentions-ad name = case ad-call name of OrdinaryCall -> False; other -> True
+
   term-mentions-ad :: CoreTerm -> Bool
   term-mentions-ad term = case term of
-    CUse _ _ name _ _ -> is-jvp2-name name || is-vjp2-name name || is-ad-wrapper-name name
-    CQualifiedUse _ _ name _ _ _ -> is-jvp2-name name || is-vjp2-name name || is-ad-wrapper-name name
+    CUse _ _ name _ _ -> mentions-ad name
+    CQualifiedUse _ _ name _ _ _ -> mentions-ad name
     other -> terms-mention-ad (term-children term)
 
   terms-mention-ad :: List CoreTerm -> Bool
@@ -508,7 +522,7 @@ module Cinch.Ad where
   defs-mention-ad ds = case ds of
     [] -> False
     d : rest ->
-      if is-ad-wrapper-name (d.name) then defs-mention-ad rest
+      if ad-wrapper (canonical-sym (d.name)) then defs-mention-ad rest
       else clauses-mention-ad (d.clauses) || defs-mention-ad rest
 
   -- ---------------------------------------------------------------------------
@@ -2631,48 +2645,49 @@ module Cinch.Ad where
               let rebuilt = apply-args sp head1 args1 in
               case head-use-info head1 of
                 Some (name, _, actuals) ->
-                  -- Inline `Data.AD` wrapper calls (`jvp`, `vjp`, `deriv-*`, `grad-*`, `value-and-grad-*`, `hvp-*`)
-                  if is-ad-wrapper-name name then
-                    case find-def name (ctx.defs) of
-                      Some def -> case instantiate-def-body ctx def actuals s2 of
-                        Some (pats, body, s3) ->
-                          if list-len pats == list-len args1 then
-                            case bind-pats-args-st sp pats args1 body s3 of
-                              (inlined, s4) -> (inlined, True, s4)
-                          else (rebuilt, ch-h || ch-a, s3)
+                  case ad-call name of
+                    -- Inline `Data.AD` wrapper calls (`jvp`, `vjp`, `deriv-*`, `grad-*`, `value-and-grad-*`, `hvp-*`)
+                    AdWrapper ->
+                      case find-def name (ctx.defs) of
+                        Some def -> case instantiate-def-body ctx def actuals s2 of
+                          Some (pats, body, s3) ->
+                            if list-len pats == list-len args1 then
+                              case bind-pats-args-st sp pats args1 body s3 of
+                                (inlined, s4) -> (inlined, True, s4)
+                            else (rebuilt, ch-h || ch-a, s3)
+                          None -> (rebuilt, ch-h || ch-a, s2)
                         None -> (rebuilt, ch-h || ch-a, s2)
-                      None -> (rebuilt, ch-h || ch-a, s2)
-                  -- Lower `jvp2 f x dx` once its arguments contain no remaining AD calls
-                  else if is-jvp2-name name then
-                    case args1 of
-                      [fn, x, dx] ->
-                        case resolve-local-fn lenv fn s2 of
-                          (fn-resolved, s2b) ->
-                            if term-mentions-ad fn-resolved || term-mentions-ad x || term-mentions-ad dx then
-                              (rebuilt, ch-h || ch-a, s2b)
-                            else
-                              let (a-ty, b-ty) = case actuals of
-                                    [at, bt] -> (at, bt)
-                                    other -> (core-type x, case core-type rebuilt of UTuple (UArg bt _) -> bt; other2 -> core-type x) in
-                              case lower-jvp2-call ctx sp fn-resolved x dx a-ty b-ty s2b of
-                                (lowered, s3) -> (lowered, True, s3)
-                      other -> (rebuilt, ch-h || ch-a, s2)
-                  -- Lower `vjp2 f x dy` once its arguments contain no remaining AD calls
-                  else if is-vjp2-name name then
-                    case args1 of
-                      [fn, x, dy] ->
-                        case resolve-local-fn lenv fn s2 of
-                          (fn-resolved, s2b) ->
-                            if term-mentions-ad fn-resolved || term-mentions-ad x || term-mentions-ad dy then
-                              (rebuilt, ch-h || ch-a, s2b)
-                            else
-                              let (a-ty, b-ty) = case actuals of
-                                    [at, bt] -> (at, bt)
-                                    other -> (core-type x, core-type dy) in
-                              case lower-vjp2-call ctx sp fn-resolved x dy a-ty b-ty s2b of
-                                (lowered, s3) -> (lowered, True, s3)
-                      other -> (rebuilt, ch-h || ch-a, s2)
-                  else (rebuilt, ch-h || ch-a, s2)
+                    -- Lower `jvp2 f x dx` once its arguments contain no remaining AD calls
+                    Jvp2Call ->
+                      case args1 of
+                        [fn, x, dx] ->
+                          case resolve-local-fn lenv fn s2 of
+                            (fn-resolved, s2b) ->
+                              if term-mentions-ad fn-resolved || term-mentions-ad x || term-mentions-ad dx then
+                                (rebuilt, ch-h || ch-a, s2b)
+                              else
+                                let (a-ty, b-ty) = case actuals of
+                                      [at, bt] -> (at, bt)
+                                      other -> (core-type x, case core-type rebuilt of UTuple (UArg bt _) -> bt; other2 -> core-type x) in
+                                case lower-jvp2-call ctx sp fn-resolved x dx a-ty b-ty s2b of
+                                  (lowered, s3) -> (lowered, True, s3)
+                        other -> (rebuilt, ch-h || ch-a, s2)
+                    -- Lower `vjp2 f x dy` once its arguments contain no remaining AD calls
+                    Vjp2Call ->
+                      case args1 of
+                        [fn, x, dy] ->
+                          case resolve-local-fn lenv fn s2 of
+                            (fn-resolved, s2b) ->
+                              if term-mentions-ad fn-resolved || term-mentions-ad x || term-mentions-ad dy then
+                                (rebuilt, ch-h || ch-a, s2b)
+                              else
+                                let (a-ty, b-ty) = case actuals of
+                                      [at, bt] -> (at, bt)
+                                      other -> (core-type x, core-type dy) in
+                                case lower-vjp2-call ctx sp fn-resolved x dy a-ty b-ty s2b of
+                                  (lowered, s3) -> (lowered, True, s3)
+                        other -> (rebuilt, ch-h || ch-a, s2)
+                    OrdinaryCall -> (rebuilt, ch-h || ch-a, s2)
                 None -> (rebuilt, ch-h || ch-a, s2)
 
   rewrite-clause-once :: AdCtx -> CoreClause -> AdState -> (CoreClause, Bool, AdState)
@@ -2691,7 +2706,7 @@ module Cinch.Ad where
   rewrite-defs-once ctx ds st = case ds of
     [] -> ([], False, st)
     d : rest ->
-      if is-ad-wrapper-name (d.name) then
+      if ad-wrapper (canonical-sym (d.name)) then
         case rewrite-defs-once ctx rest st of
           (r1, ch, s1) -> (d : r1, ch, s1)
       else case d of

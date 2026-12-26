@@ -1143,8 +1143,24 @@ module Cinch.RuntimeIr where
   -- pointer map reserves as invalid.
   wide-scalar :: UType -> Bool
   wide-scalar ty = case base ty of UCon name KType -> wide-name name; other -> False
+  -- A width query does not need the GC class of an ordinary named
+  -- type. Unboxed and niche layouts occupy one word, and value layouts
+  -- have codes >= 4. A family or promoted call can still reduce to Wide.
+  -- Keep borrows, Sing and applied representation variables on the full
+  -- path. None of those is a bare constructor or a unary nominal type.
   wide-type :: RuntimeContext -> UType -> Bool
-  wide-type context ty = case word-class context ty of Some 3 -> True; other -> False
+  wide-type context ty = case ty of
+    UCon name KType | not (wide-name name) -> nominal-wide-type context ty
+    UApp (UCon _ _) _ -> nominal-wide-type context ty
+    other -> case word-class context ty of Some 3 -> True; other -> False
+
+  nominal-wide-type :: RuntimeContext -> UType -> Bool
+  nominal-wide-type context ty = case reduce-if-needed (context.info.reducer) ty of
+    None -> False
+    Some reduced -> case deferral-parts ty of
+      Some _ -> False
+      None -> case reduced-value-word-class context reduced True of Some 3 -> True; other -> False
+
   -- The LLVM type a value of this type travels as.
   value-llvm :: RuntimeContext -> UType -> String
   value-llvm context ty =
