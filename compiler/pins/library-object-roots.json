@@ -387,6 +387,10 @@
     },
     {
       "classes": "OO",
+      "symbol": "Data.HashMap.hash-map-is-empty"
+    },
+    {
+      "classes": "OO",
       "symbol": "Data.HashMap.hash-map-lookup"
     },
     {
