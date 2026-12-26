@@ -862,7 +862,10 @@ infer-raw classes kinds families env locals expr st = case expr of
     (ty, ss) -> case check classes kinds families env locals condition (primitive-type "Bool") ss of
       (c, sc) -> case check classes kinds families (proof-branch (expr-span condition) env c True sc) locals yes ty sc of
         (a, sa) -> case check classes kinds families (proof-branch (expr-span condition) env c False sa) locals no ty sa of
-          (b, sb) -> inferred-if-result env locals s (expr-span condition) c a b ty sb
+          (b, sb) -> case yes of
+            EVar at name | store-error-count sb > store-error-count sa && requires-direct-call (normalize sa (core-type a)) ->
+              term-error at (diagnostic-member-name name <> " must be applied directly to discharge its argument obligations") sb
+            _ -> inferred-if-result env locals s (expr-span condition) c a b ty sb
   ECase s value alts -> case measured-case-binding env s value alts of
     Some scoped -> infer classes kinds families env locals scoped st
     None -> case infer classes kinds families env locals value st of
@@ -972,6 +975,16 @@ check-tuple-elements classes kinds families env locals sp fields types st = case
         (values, done) -> (CArgument at value values, done)))
     other -> term-error sp "tuple literal arity disagrees with its expected type" st)
   other -> term-error sp "tuple literal arity disagrees with its expected type" st
+-- A higher-order use can only keep a conditional function when the
+-- expected type retains its proof requirements.
+requires-direct-call: UType -> Bool
+requires-direct-call ty = case ty of
+  UPi _ _ _ _ result -> requires-direct-call result
+  UFun _ result -> requires-direct-call result
+  UFunEff _ _ result -> requires-direct-call result
+  URequire _ _ -> True
+  _ -> False
+
 check-inferred: list/List (String, Kind) -> TypeContext -> ConstructorFamilies -> list/List CheckedBinding -> list/List (String, UType) -> Expr -> UType -> Store -> (CoreTerm, Store)
 check-inferred classes kinds families env locals expr expected st =
   case try-auto-borrow-arg kinds env expr expected True st of
@@ -982,7 +995,10 @@ check-inferred classes kinds families env locals expr expected st =
         (forced, ready) -> case subsume-term (expr-span expr) forced expected ready of
           (result, done) -> if store-error-count done == store-error-count ready then (result, done)
             else case slot-issue (context-aliases kinds) (normalize ready (core-type forced)) (normalize ready expected) [] of
-              "" -> (result, done)
+              "" -> (case expr of
+                EVar at name | requires-direct-call (normalize ready (core-type forced)) && not (requires-direct-call (normalize ready expected)) ->
+                  (result, add-error at (diagnostic-member-name name <> " must be applied directly to discharge its argument obligations") done)
+                _ -> (result, done))
               message -> (result, add-error (expr-span expr) ("type mismatch: " <> message) ready)
 
 -- A failed nominal unification can otherwise report only its innermost

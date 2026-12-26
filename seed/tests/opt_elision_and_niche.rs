@@ -38,7 +38,7 @@ fn run_checked_with_stats(tag: &str, source: &str, expected_exit: i32) -> (u64, 
                 .find_map(|w| w.strip_prefix("header-blocks="))
                 .and_then(|v| v.parse::<u64>().ok())
         })
-        .unwrap_or(0);
+        .unwrap_or_else(|| panic!("{tag}: missing header-blocks count in {stderr}"));
     let freed = stderr
         .lines()
         .find(|l| l.starts_with("cinch-alloc:"))
@@ -47,7 +47,7 @@ fn run_checked_with_stats(tag: &str, source: &str, expected_exit: i32) -> (u64, 
                 .find_map(|w| w.strip_prefix("freed="))
                 .and_then(|v| v.parse::<u64>().ok())
         })
-        .unwrap_or(0);
+        .unwrap_or_else(|| panic!("{tag}: missing freed count in {stderr}"));
     common::cleanup(&dir);
     (blocks, freed)
 }
@@ -57,7 +57,8 @@ fn niche_refinement_i64_with_multiple_nullaries() {
     let source = common::cinch_corpus::source("opt_elision_and_niche", "niche_refinement_i64_with_multiple_nullaries");
     let (blocks, _) = run_checked_with_stats("niche_i64_nullaries", source, 42);
     assert!(blocks < 64, "niche-fused Lookup loop should allocate zero cells, got {blocks}");
-    let ir = source_frontend::emit_ir(source).expect("emit IR");
+    let ir = source_frontend::emit_project_source_ir_profile(source, &cinch::core::TargetProfile::native())
+        .expect("emit Main.cinch IR");
     let score_fn = ir
         .split("\ndefine ")
         .find(|d| {
@@ -67,7 +68,7 @@ fn niche_refinement_i64_with_multiple_nullaries() {
         })
         .expect("Main.score in IR");
     assert!(
-        !score_fn.contains("cinch_alloc"),
+        !score_fn.contains("cinch_alloc") && !score_fn.contains("cinch.typed.alloc."),
         "niche-fused score must not allocate:\n{score_fn}"
     );
 }
@@ -153,7 +154,8 @@ fn niche_rejects_invalid_definitions() {
 fn refinement_proved_tobj_to_raw_elides_rc() {
     let source = common::cinch_corpus::source("opt_elision_and_niche", "refinement_proved_tobj_to_raw_elides_rc");
     run_checked_with_stats("refinement_tobj_raw", source, 42);
-    let ir = source_frontend::emit_ir(source).expect("emit IR");
+    let ir = source_frontend::emit_project_source_ir_profile(source, &cinch::core::TargetProfile::native())
+        .expect("emit Main.cinch IR");
     let fn_ir = ir
         .split("\ndefine ")
         .find(|d| {
@@ -251,6 +253,15 @@ fn tier2_bit_packed_products_and_multi_field_sums() {
         blocks < 100,
         "2000-iteration loop over bit-packed products, sums, and nested niche wrappers must not allocate, got {blocks} blocks"
     );
+}
+
+#[test]
+fn packed_record_update_preserves_the_other_field() {
+    for case in ["packed_record_update", "packed_field_optic"] {
+        let source = common::cinch_corpus::source("opt_elision_and_niche", case);
+        let (blocks, _) = run_checked_with_stats(case, source, 42);
+        assert_eq!(blocks, 0, "{case} should stay in one word");
+    }
 }
 
 #[test]

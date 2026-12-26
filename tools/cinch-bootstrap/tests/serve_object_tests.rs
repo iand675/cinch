@@ -456,7 +456,7 @@ fn resolved_family_survives_removing_and_replacing_the_provider() {
     let mut child = worker(&suite);
     let mut replies = BufReader::new(child.stdout.take().unwrap()).lines();
     assert_eq!(replies.next().unwrap().unwrap(), "ready");
-    let provider = suite.fixture("serve_object_tests", "family_provider");
+    let provider = suite.fixture("serve_object_tests", "palette");
     let mut publish = |id: &str, source: &str| {
         let path = suite.source("palette.cinch", source);
         assert_eq!(

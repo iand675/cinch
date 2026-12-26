@@ -1,0 +1,11 @@
+-- expect: run 42
+data Pixel = { red: U8, green: U8 }
+
+#[noinline]
+adjust: Pixel -> Pixel
+adjust pixel = Pixel { ..pixel, red = (40: U8) }
+
+main: Int
+main =
+  let pixel = adjust (Pixel (1: U8) (2: U8)) in
+  if wrapping-add-i64 (u8-to-i64 pixel.red) (u8-to-i64 pixel.green) == 42 then 42 else 1

@@ -7,17 +7,11 @@
 //!   of its suite, list a path for each: `-- modules: data/a.cinch b.cinch`
 //!   provides the suite's `a.cinch` as module `data/a`, and `b.cinch` as `b`.
 //!
-//! If a case fails on Stage 3 or on the seed and you cannot fix that now, add
-//! `-- expect-broken: stage3` or `-- expect-broken: seed`, with a comment above
-//! it that says why. The case still runs, but cannot fail the test on that
-//! compiler. Each run lists the marked cases that pass, so that someone can
-//! remove their marks.
-//!
+//! Every declared expectation is mandatory on both compilers.
 //! The Rust seed is the default. For Stage 3, use
 //! `tooling/run-stage-targets.sh --stage 3 --out DIR cinch_corpus`, which
 //! writes the results to `DIR/cinch_corpus.log`. To run a single case, set
-//! `CORPUS_CASE` to its absolute path. The test then fails if the case does,
-//! even if it is marked.
+//! `CORPUS_CASE` to its absolute path.
 
 mod common;
 
@@ -40,24 +34,15 @@ enum Expect {
     Run(i32),
 }
 
-struct Case {
-    expect: Expect,
-    /// The compilers that the case is known to fail on.
-    broken_on: Vec<String>,
-}
-
-fn parse_case(text: &str) -> Result<Option<Case>, String> {
-    let broken_on = directives(text, "expect-broken:");
-    let expect = match directives(text, "expect:").as_slice() {
-        [] if broken_on.is_empty() => return Ok(None),
-        [] => return Err("`-- expect-broken:` needs an `-- expect:` line".into()),
-        [one] => parse_expect(one)?,
-        _ => return Err("more than one `-- expect:` line".into()),
-    };
-    if let Some(other) = broken_on.iter().find(|name| !["seed", "stage3"].contains(name)) {
-        return Err(format!("`-- expect-broken: {other}`: write only `seed` or `stage3`, and the reason in a comment above"));
+fn parse_case(text: &str) -> Result<Option<Expect>, String> {
+    if !directives(text, "expect-broken:").is_empty() {
+        return Err("corpus expectations cannot be disabled with `-- expect-broken:`".into());
     }
-    Ok(Some(Case { expect, broken_on: broken_on.into_iter().map(String::from).collect() }))
+    match directives(text, "expect:").as_slice() {
+        [] => Ok(None),
+        [one] => parse_expect(one).map(Some),
+        _ => Err("more than one `-- expect:` line".into()),
+    }
 }
 
 fn directives<'a>(text: &'a str, name: &str) -> Vec<&'a str> {
@@ -95,11 +80,11 @@ fn quoted(text: &str) -> Result<Vec<String>, String> {
 
 fn cases(root: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
-    for suite in std::fs::read_dir(root).expect("corpus root").flatten() {
+    for suite in std::fs::read_dir(root).expect("corpus root").map(|entry| entry.expect("read suite entry")) {
         if !suite.path().is_dir() {
             continue;
         }
-        for case in std::fs::read_dir(suite.path()).expect("suite directory").flatten() {
+        for case in std::fs::read_dir(suite.path()).expect("suite directory").map(|entry| entry.expect("read case entry")) {
             let path = case.path();
             if path.extension().is_some_and(|ext| ext == "cinch") {
                 out.push(path);
@@ -179,7 +164,7 @@ fn corpus_cases_hold_under_the_selected_frontend() {
         let text = std::fs::read_to_string(&path)
             .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
         match parse_case(&text) {
-            Ok(Some(case)) => selected.push((path, case.broken_on.iter().any(|name| name == compiler))),
+            Ok(Some(_)) => selected.push(path),
             Ok(None) => {}
             Err(e) => failures.push(format!("{}: {e}", case_name(&root, &path))),
         }
@@ -191,45 +176,23 @@ fn corpus_cases_hold_under_the_selected_frontend() {
     let workers = std::thread::available_parallelism().map_or(4, |n| n.get()).min(8);
     let next = Mutex::new(selected.iter());
     let failures = Mutex::new(failures);
-    let repaired = Mutex::new(Vec::new());
     std::thread::scope(|scope| {
         for _ in 0..workers {
             scope.spawn(|| loop {
-                let Some((path, broken)) = next.lock().expect("case queue").next() else { break };
-                let name = case_name(&root, path);
-                match (run_isolated(&exe, path), broken) {
-                    (Some(reason), false) => failures.lock().expect("failures").push(format!("{name}: {reason}")),
-                    (None, true) => repaired.lock().expect("repaired cases").push(name),
-                    _ => {}
+                let Some(path) = next.lock().expect("case queue").next() else { break };
+                if let Some(reason) = run_isolated(&exe, path) {
+                    let name = case_name(&root, path);
+                    failures.lock().expect("failures").push(format!("{name}: {reason}"));
                 }
             });
         }
     });
 
-    let mut repaired = repaired.into_inner().expect("repaired cases");
-    repaired.sort();
-    let repaired = if repaired.is_empty() {
-        String::new()
-    } else {
-        format!(
-            "\nThese cases pass now, so you can remove their `-- expect-broken: {compiler}` line and its comment:\n{}\n",
-            repaired.join("\n")
-        )
-    };
-
     let mut failures = failures.into_inner().expect("failures");
     failures.sort();
-    if failures.is_empty() {
-        // The test harness hides the output of `eprintln!` if the test passes.
-        return write!(std::io::stderr(), "{repaired}").expect("list the repaired cases");
-    }
-    panic!(
-        "{} of {total} corpus cases failed on {compiler}:\n{}\n\
-         Fix them, or add `-- expect-broken: {compiler}` below the `-- expect:` line, \
-         with a comment above it that says why.\n{repaired}",
-        failures.len(),
-        failures.join("\n")
-    );
+    writeln!(std::io::stderr(), "{total} corpus cases on {compiler}, {} failed", failures.len())
+        .expect("report corpus totals");
+    assert!(failures.is_empty(), "{} of {total} corpus cases failed on {compiler}:\n{}", failures.len(), failures.join("\n"));
 }
 
 fn case_name(root: &Path, path: &Path) -> String {
@@ -243,13 +206,13 @@ fn run_one_case(path: &Path) {
         .unwrap_or_else(|e| panic!("{}: {e}", path.display()))
         .unwrap_or_else(|| panic!("{}: no `-- expect:` line", path.display()));
     let suite = path.parent().unwrap().file_name().unwrap().to_str().unwrap();
-    if let Err(e) = judge(&case.expect, &text, suite) {
+    if let Err(e) = judge(&case, &text, suite) {
         panic!("{e}");
     }
 }
 
 fn expect(text: &str) -> Option<Expect> {
-    parse_case(text).unwrap().map(|case| case.expect)
+    parse_case(text).unwrap()
 }
 
 #[test]
@@ -269,10 +232,8 @@ fn expectations_parse() {
 }
 
 #[test]
-fn known_failures_parse() {
-    let case = parse_case("-- expect: run 0\n-- expect-broken: stage3\n-- expect-broken: seed\n");
-    assert_eq!(case.unwrap().unwrap().broken_on, ["stage3", "seed"]);
-    for line in ["", "stage2", "stage3 run 1"] {
+fn exemptions_are_rejected() {
+    for line in ["", "stage2", "seed", "stage3", "stage3 run 1"] {
         assert!(parse_case(&format!("-- expect: run 0\n-- expect-broken: {line}\n")).is_err(), "{line}");
     }
     assert!(parse_case("-- expect-broken: stage3\n").is_err());

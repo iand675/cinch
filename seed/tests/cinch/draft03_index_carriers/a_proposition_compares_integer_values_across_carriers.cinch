@@ -1,6 +1,9 @@
+-- expect: check
 import data/bytes as bytes
-nat-from-i64: (0 <= x) => (x: I64) -> { n: Nat | n == x }
-bytes-len-i64: (b: Bytes) -> { r: I64 | 0 <= r && r == bytes/len b }
+import data/nat as nat
 
-f x = nat-from-i64 x
-g b = bytes-len-i64 b
+nat-from-i64: (0 <= x) => (x: I64) -> { n: Nat | n == x }
+nat-from-i64 x = nat/from-i64 x
+
+bytes-len-i64: (b: Bytes) -> { r: I64 | 0 <= r && r == bytes/len b }
+bytes-len-i64 b = bytes/len-i64 b

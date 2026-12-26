@@ -556,14 +556,26 @@ char-value: String -> Bool
 char-value text = case unpack text of [first] -> True; other -> False
 tuple-fields: UType -> Option UType
 tuple-fields ty = case ty of UTuple fields -> Some fields; UCon name KType -> if name == "Unit" then Some UEnd else None; other -> None
+open-pattern-types: list/List Nat -> TypeScope -> Option TypeScope
+open-pattern-types ids scope = case ids of
+  [] -> Some scope
+  id : more -> case add-rigid-kind id KType scope of
+    None -> None
+    Some bound -> open-pattern-types more bound
+
 pattern-scope: TypingContext -> TypeScope -> UType -> CorePattern -> Option TypeScope
 pattern-scope context scope expected pattern = if not (wf context scope expected && equal-type-in context expected (pattern-type pattern)) then None else if kind-equal (type-kind expected) KProp then (case pattern of CPProof sp predicate id name -> add-local-scheme id (mono predicate) scope; other -> None) else if not (proper-type expected) then None else case pattern of
   CPWild sp ty -> Some scope
   CPVar sp ty id name -> add-local-scheme id (mono ty) scope
   CPAs sp ty id name inner -> case add-local-scheme id (mono ty) scope of Some bound -> pattern-scope context bound expected inner; None -> None
   CPConstructor sp ty name actuals constructor fields ->
-    let gscope = add-type-rigids constructor (add-types-rigids actuals scope) in
-    if wf context gscope constructor && actual-types context gscope actuals then constructor-fields context gscope expected (pattern-constructor-type expected constructor) fields else None
+    case pattern-existentials (context.globals) name actuals of
+      None -> None
+      Some ids -> case open-pattern-types ids scope of
+        None -> None
+        Some opened ->
+          let gscope = add-type-rigids constructor (add-types-rigids actuals opened) in
+          if wf context gscope constructor && actual-types context gscope actuals then constructor-fields context gscope expected (pattern-constructor-type expected constructor) fields else None
   CPTuple sp ty fields -> case reduce-in context ty of
     USigma id name domain body -> (case fields of
       CPField sp1 first (CPField sp2 second (CPDone end)) ->

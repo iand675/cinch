@@ -136,12 +136,19 @@ impl Checker {
         )
     }
 
-    fn optic_builtin(&self, env: &Env, f: &ast::Term) -> Option<ValueInfo> {
+    fn optic_builtin(&self, env: &Env, f: &ast::Term, args: &[ast::Term]) -> Option<ValueInfo> {
         let ast::Term::Var(p) = f else { return None };
         if env.lookup_name(&p.name).is_some() && p.quals.is_empty() {
             return None;
         }
         let v = self.resolve_var(p, p.span()).ok()?;
+        // Prelude also exports the byte-buffer reader. A literal optic
+        // selects the getter, without changing ordinary calls or aliases.
+        if p.quals.is_empty() && p.name.text == "get" && v.module == "data/bytes"
+            && v.name == "get" && args.first().is_some_and(|a| Self::extract_literal_optic_chain(env, a).is_some())
+        {
+            return self.qualified.get(&("optic".into(), "get".into())).cloned();
+        }
         if matches!(v.module.as_str(), "<builtin>" | "optic") && Self::is_optic_builtin_name(&v.name)
         {
             Some(v)
@@ -1009,7 +1016,7 @@ impl Checker {
         } else {
             ECore::Case {
                 scrut: Box::new(ECore::Var(scrut_local)),
-                alts: vec![CAlt::new(CPat::con(ctor_tag, runtime_locals), constructed)],
+                alts: vec![self.optic_ctor_alt(info, scrut_ty, ctor_tag, runtime_locals, constructed)],
             }
         };
 
@@ -1879,6 +1886,40 @@ impl Checker {
         )
     }
 
+    // Optics bind source fields, just like ordinary constructor patterns.
+    // The record may store several slots per field, or all fields in one word.
+    fn optic_ctor_alt(
+        &mut self,
+        info: &TypeKind,
+        ty: &Ty,
+        tag: usize,
+        locals: Vec<LocalId>,
+        body: ECore,
+    ) -> CAlt<ECore> {
+        if let Some(plan) = self.unpacked_record(info).cloned() {
+            let (slots, body) = plan.pattern(locals, body, self);
+            return CAlt::new(CPat::con(tag, slots), body);
+        }
+        if info.fields.is_some() {
+            if let Some([(_, _, NicheCtorPlan::Packed { fields, .. })]) =
+                self.niche_plan(info).map(|p| p.by_tag.as_slice())
+            {
+                let fields = fields.clone();
+                let word = self.fresh_local();
+                self.note_local_ty(word, ty);
+                let bindings = locals.into_iter().zip(&fields)
+                    .map(|(local, field)| (local, decode_packed_field_ecore(field, word)))
+                    .collect();
+                return CAlt::new(CPat::Var(word, Class::Raw), wrap_lets(bindings, body));
+            }
+        }
+        if self.unboxed_payload(info).is_some() && locals.len() == 1 {
+            CAlt::new(CPat::Var(locals[0], Class::Raw), body)
+        } else {
+            CAlt::new(CPat::con(tag, locals), body)
+        }
+    }
+
     fn emit_optic_getter_chain(&mut self, steps: &[OpticStep], mut cur: ECore, span: ast::Span) -> Result<ECore> {
         for step in steps {
             let OpticStep::Field {
@@ -1999,18 +2040,13 @@ impl Checker {
                 };
                 let nil_ty = Ty::Tuple(vec![Ty::Unit, Ty::Unit]);
                 let wild_nil = ECore::Ctor(nil_gid, vec![nil_ty]);
-                let pat = if self.unboxed_payload(info).is_some() && field_locals.len() == 1 {
-                    CPat::Var(field_locals[0], Class::Raw)
-                } else {
-                    CPat::con(*ctor_tag, field_locals)
-                };
                 Ok(ECore::Let(
                     scrut_l,
                     Box::new(cur_core),
                     Box::new(ECore::Case {
                         scrut: Box::new(ECore::Var(scrut_l)),
                         alts: vec![
-                            CAlt::new(pat, match_body),
+                            self.optic_ctor_alt(info, s_ty, *ctor_tag, field_locals, match_body),
                             CAlt::new(CPat::Wild, wild_nil),
                         ],
                     }),
@@ -2456,7 +2492,7 @@ impl Checker {
                 } else {
                     ECore::Case {
                         scrut: Box::new(ECore::Var(scrut_l)),
-                        alts: vec![CAlt::new(CPat::con(ctor_tag, field_locals), rebuilt)],
+                        alts: vec![self.optic_ctor_alt(info, s_ty, ctor_tag, field_locals, rebuilt)],
                     }
                 };
                 Ok(ECore::Let(scrut_l, Box::new(cur_core), Box::new(body)))
@@ -2530,14 +2566,7 @@ impl Checker {
                         )
                     }
                 };
-                let mut alts = vec![CAlt::new(
-                    if self.unboxed_payload(info).is_some() && field_locals.len() == 1 {
-                        CPat::Var(field_locals[0], Class::Raw)
-                    } else {
-                        CPat::con(*ctor_tag, field_locals)
-                    },
-                    rebuilt,
-                )];
+                let mut alts = vec![self.optic_ctor_alt(info, s_ty, *ctor_tag, field_locals, rebuilt)];
                 if *type_changing {
                     for (oc_name, oc_tag) in &info.ctors {
                         if oc_name == ctor_name {

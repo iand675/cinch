@@ -47,9 +47,8 @@ self-hosted compiler.
   `cargo test --test cinch_corpus` exercises it through the selected
   frontend. The seed runs by default; `CINCH_TEST_COMPILER` and
   `CINCH_TEST_INTERFACES` (set by `tooling/run-stage-targets.sh --stage 3`)
-  select the bootstrapped compiler. If a case fails on one compiler and you
-  cannot fix that now, add `-- expect-broken: seed` or
-  `-- expect-broken: stage3`, with a comment above it that says why.
+  select the bootstrapped compiler. Keep every expectation active on both
+  compilers. Fix the failure instead of adding a compiler exemption.
 - Route checking, building, and running through `common::source_frontend::*`
   or `common::drive_with_profile`, never seed-only entry points, so the same
   test passes against both the seed and the Stage 3 compiler. Keep

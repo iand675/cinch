@@ -1,2 +1,3 @@
+-- expect: refuse "shadows an enclosing type or index variable"
 f: forall a. (a -> { a: Nat | 0 <= a })
 f x = 0

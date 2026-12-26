@@ -1,3 +1,4 @@
+-- expect: run 42
 
 data Vec3 = {
   x: F64,
@@ -50,7 +51,7 @@ add-vec3 a b = case a of
 
 loop-csr-and-vec: I64 -> I64 -> I64
 loop-csr-and-vec i acc =
-  if i == 0 then acc
+  if i <= 0 then acc
   else
     let r1 = case checked-step 10 2 of Err _ -> 0; Ok v -> v in
     let r2 = case checked-step 10 0 of Err _ -> 7; Ok _ -> 0 in

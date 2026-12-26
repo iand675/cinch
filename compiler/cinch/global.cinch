@@ -70,7 +70,7 @@ export global-definition-typed-contracts-referenced-in
 export close-globals-with-definitions, close-globals-with-source-data, close-indexed-globals,
   global-bodies-refusal
 export globals-refusal
-export constructor-pattern-supported
+export constructor-pattern-supported, pattern-existentials
 
 data CoreGlobal
   | GlobalValue: String -> String -> Scheme -> CoreGlobal
@@ -491,9 +491,29 @@ constructor-pattern-supported: Scheme -> Bool
 constructor-pattern-supported sc = scheme-closed sc
   && constructor-visible-parameters (scheme-params sc) (constructor-result-parameters (constructor-result (scheme-body sc)))
 
+-- Parameters absent from the result cannot be chosen by the scrutinee.
+-- Each must open as a fresh abstract type for this pattern alone.
+hidden-parameters: list/List Nat -> list/List Quant -> list/List UType -> Option (list/List Nat)
+hidden-parameters visible params actuals = case (params, actuals) of
+  ([], []) -> Some []
+  (q : rest, actual : more) -> case hidden-parameters visible rest more of
+    None -> None
+    Some ids -> if elem (q.id) visible then Some ids else case actual of
+      URigid id _ _ KType | kind-equal (q.kind) KType && bool/not (elem id ids) -> Some (id : ids)
+      _ -> None
+  _ -> None
+
+pattern-existentials: CoreGlobals -> String -> list/List UType -> Option (list/List Nat)
+pattern-existentials (CoreGlobals _ globals _ _ _ _ _) name actuals = case lookup-base-global name globals of
+  Some (GlobalValue _ "constructor" sc) ->
+    hidden-parameters (constructor-result-parameters (constructor-result (scheme-body sc))) (scheme-params sc) actuals
+  _ -> None
+
 constructor-reference: list/List TypeFamilyRuleSet -> list/List PromotedFn -> HashMap String CoreGlobal -> String -> list/List UType -> UType -> Bool
 constructor-reference fams proms globals name actuals ty = case lookup-base-global name globals of
-  Some (GlobalValue symbol role sc) -> role == "constructor" && constructor-pattern-supported sc && (case instantiate-contract sc actuals of Some (expected, []) -> equal-type-in fams proms ty expected; other -> False)
+  Some (GlobalValue symbol role sc) -> role == "constructor" && scheme-closed sc
+    && (case hidden-parameters (constructor-result-parameters (constructor-result (scheme-body sc))) (scheme-params sc) actuals of Some _ -> True; None -> False)
+    && (case instantiate-contract sc actuals of Some (expected, []) -> equal-type-in fams proms ty expected; other -> False)
   other -> False
 pattern-locals: list/List TypeFamilyRuleSet -> list/List PromotedFn -> HashMap String CoreGlobal -> list/List (Nat, Scheme) -> CorePattern -> Option (list/List (Nat, Scheme))
 pattern-locals fams proms globals locals pattern = case pattern of

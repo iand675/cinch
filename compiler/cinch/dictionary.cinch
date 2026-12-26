@@ -2,6 +2,7 @@
 -- separate step: a display instance target is never executable evidence.
 
 import algebra/semigroup
+import cinch/core/contract-ops (is-refined-binder)
 import cinch/core/ops (CoreClause, CoreDefinition)
 import cinch/core/scheme (scheme-equivalent)
 import cinch/core/syntax (
@@ -32,8 +33,8 @@ import cinch/type/subst (
   unify, unify-kind, valid-app-arg-kind, valid-type
 )
 import cinch/type/syntax (
-  KEffect, KFun, KRegion, KRow, KType, Kind, Quant, ReplaceMeta, Store, UApp, UArg, UBound, UCon,
-  UEnd, UError, UFun, UFunEff, UMeta, UProofFun, URigid, URow, URowJoin, USigma, UTuple, UType,
+  BufferLength, UCompare, UIndexMeasure, KEffect, KFun, KRegion, KRow, KType, Kind, Quant, ReplaceMeta, Store, UApp, UArg, UBound, UCon,
+  UEnd, UError, UFun, UFunEff, UMeta, UProofFun, UPropAnd, UPropAscii, URefine, URigid, URow, URowJoin, USigma, UTuple, UType,
   add-error, carrier-tree, effect-head, kind-is-ground, store-error-count, type-text
 )
 import data/char (digit-value)
@@ -55,7 +56,7 @@ export resolve-dictionary-definition, resolve-dictionary-term
 export resolve-dictionary-definition-with, resolve-dictionary-term-with, resolve-ready-term,
   check-instance-coherence
 export DictTable, module-dict-table, resolve-tabled-definition, defer-method-search
-export InstanceInventory, resolve-inventory-term, resolve-inventory-definition
+export same-refinement, InstanceInventory, resolve-inventory-term, resolve-inventory-definition
 export inventory-candidates, inventory-capabilities, empty-inventory, add-factory, add-conditional,
   add-capability
 export law-context-resolves
@@ -1087,6 +1088,58 @@ missing-dictionary ty args original = case ty of
     [] -> "shape mismatch: missing record type"
   _ -> concat "dictionary instance resolution failed: no instance for " (diagnostic-dictionary original)
 
+-- Compare each conjunct under its own binder. This is a conservative
+-- coherence diagnostic, never evidence for calling either implementation.
+refined-parts: Nat -> String -> UType -> UType -> list/List UType
+refined-parts id name base pred = case pred of
+  UPropAnd a b -> refined-parts id name base a <> refined-parts id name base b
+  _ -> [URefine id name base pred]
+
+same-part: UType -> UType -> Bool
+same-part left right = case (left, right) of
+  (URefine i _ a (UCompare op (UIndexMeasure BufferLength x) bound),
+   URefine j _ b (UCompare rel (UIndexMeasure BufferLength y) limit)) ->
+    same-shape a b && op == rel && is-refined-binder i x && is-refined-binder j y && same-shape bound limit
+  (URefine i _ a (UPropAscii x), URefine j _ b (UPropAscii y)) ->
+    same-shape a b && is-refined-binder i x && is-refined-binder j y
+  _ -> same-shape left right
+
+same-refinement: UType -> UType -> Bool
+same-refinement left right = case (left, right) of
+  (URefine i x a p, URefine j y b q) ->
+    let xs = refined-parts i x a p
+        ys = refined-parts j y b q
+    in includes-parts xs ys && includes-parts ys xs
+  _ -> False
+
+includes-parts: list/List UType -> list/List UType -> Bool
+includes-parts facts needs = all (\p -> any (same-part p) facts) needs
+
+matching-refinement: list/List UType -> (String, Scheme) -> Option (String, list/List UType)
+matching-refinement facts (name, sc) = case scheme-body sc of
+  UApp _ (URefine id label base pred) ->
+    let parts = refined-parts id label base pred in
+    if includes-parts facts parts then Some (name, parts) else None
+  _ -> None
+
+more-specific: list/List UType -> (String, list/List UType) -> Bool
+more-specific parts (_, other) = includes-parts other parts && not (includes-parts parts other)
+
+refinement-refusal: InstanceInventory -> UType -> String
+refinement-refusal inventory wanted =
+  let fallback = missing-instance wanted (inventory.conditional) in
+  case wanted of
+    UApp (UCon owner _) (URefine id name base pred) ->
+      let facts = refined-parts id name base pred
+          matches = filter-map (matching-refinement facts) (class-candidates owner inventory)
+          best = filter (\entry -> case entry of (_, parts) -> not (any (more-specific parts) matches)) matches
+      in case best of
+        (a, left) : (b, right) : _ | not (includes-parts left right) && not (includes-parts right left) ->
+          concat-all ["incomparable instances ", diagnostic-member-name a, " and ", diagnostic-member-name b,
+            " both match ", diagnostic-dictionary wanted]
+        _ -> fallback
+    _ -> fallback
+
 missing-instance: UType -> list/List (String, UType) -> String
 missing-instance wanted heads = case heads of
   [] -> missing-dictionary wanted [] wanted
@@ -1160,7 +1213,7 @@ select-instance-head context allowed table sp wanted heads st = case heads of
           DictErr _ next-table done msg root ->
             DictErr (CENeeded sp (normalize done wanted) allowed) next-table done msg root
       else fail-step sp wanted (concat "dictionary instance resolution failed: no applicable instance for " (diagnostic-dictionary (normalize st wanted))) table st
-  [] -> (case context of Resolution kinds (InstanceInventory factories guarded caps _) deferred fuel active -> fail-step sp wanted (missing-instance (normalize st wanted) guarded) table st)
+  [] -> fail-step sp wanted (refinement-refusal (context.instances) (normalize st wanted)) table st
   other ->
     let ambiguous = fail-step sp wanted "ambiguous implicit dictionary instances" table st in
     case allowed of

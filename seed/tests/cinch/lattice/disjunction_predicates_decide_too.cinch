@@ -1,6 +1,4 @@
 -- expect: run 0
--- The seed defines no constructors for refinement types.
--- expect-broken: seed
 type Smallish = { n: Nat | n < 5 || n > 100 }
 
 check1: Int

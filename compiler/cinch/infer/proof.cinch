@@ -318,7 +318,7 @@ validate-refinement: TypeContext -> Decl -> Store -> Store
 validate-refinement kinds declaration st = case declaration of
   DRefine sp name params binder predicate -> case parameters False kinds [] params 0 [] st of
     (qs, prepared) -> let locals = quant-locals qs in
-      if elem (binder.name) (local-value-names locals) then add-error sp "duplicate refinement binder" prepared
+      if elem (binder.name) (local-value-names locals) then add-error sp "duplicate refinement binder: shadows an enclosing type or index variable" prepared
       else if not (refinement-mentions (binder.name) predicate) then add-error sp "a named refinement predicate must mention its binder" prepared
       else if not (refinement-predicate-scope kinds ((binder.name) : (local-value-names locals)) predicate) then add-error sp "named refinement predicate needs checked scope and semantics" prepared
       else case binder.kind of

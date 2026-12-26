@@ -176,6 +176,7 @@ lookup-fix op fix =
   if op == "$" then Fix "right" 0
   else case lookup op fix of
     Some f -> f
+    None | op == ">>>" -> Fix "right" 9
     None -> case lookup "$bootstrap-checked-prelude" fix of
       Some _ -> Fix "undeclared" 0
       None -> case prelude-fix op of

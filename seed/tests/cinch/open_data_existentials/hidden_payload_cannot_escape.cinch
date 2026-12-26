@@ -1,0 +1,11 @@
+-- expect: refuse "type"
+open data Parcel
+extend Parcel
+  | Pack: t -> (t -> Int) -> Parcel
+
+escape: Parcel -> Int
+escape parcel = case parcel of
+  Pack x decode -> x
+
+main: Int
+main = 0

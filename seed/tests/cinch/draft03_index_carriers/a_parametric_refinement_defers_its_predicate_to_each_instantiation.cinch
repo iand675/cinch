@@ -1,4 +1,5 @@
+-- expect: check
 type InRange (lo: Int) (hi: Int) a = { x: a | lo <= x && x <= hi }
 
 mask: I64 -> (m: InRange 0 9223372036854775807 I64) -> { r: I64 | 0 <= r && r <= m }
-mask n m = n
+mask n m = m

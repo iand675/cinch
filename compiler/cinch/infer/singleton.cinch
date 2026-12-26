@@ -634,7 +634,11 @@ wrong-named-evidence remaining env wanted st = case remaining of
       Some (MkErasedBinding visible actual owner origin None) ->
         let stated = normalize st actual in
         if owner == id && bool/not (same-type (without-index-levels stated) (without-index-levels wanted)) then
-          Some (concat-all ["`", visible, "` is evidence of `", obligation-text stated, "`, not of `", obligation-text wanted, "`"])
+          let mismatch = concat-all ["`", visible, "` is evidence of `", obligation-text stated, "`, not of `", obligation-text wanted, "`"] in
+          if any (\id -> elem id (type-all-ids wanted)) (type-all-ids stated) then Some mismatch
+          else (case wrong-named-evidence rest env wanted st of
+            Some closer -> Some closer
+            None -> Some mismatch)
         else wrong-named-evidence rest env wanted st
       other -> wrong-named-evidence rest env wanted st)
   other : rest -> wrong-named-evidence rest env wanted st

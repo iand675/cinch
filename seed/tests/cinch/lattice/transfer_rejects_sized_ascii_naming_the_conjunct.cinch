@@ -1,6 +1,4 @@
 -- expect: refuse "SizedAscii.preserve-<>" "length xs <= 200"
--- The seed's message gives the predicate instead of the name `SizedAscii`.
--- expect-broken: seed
 import data/list as list
 import algebra/semigroup
 

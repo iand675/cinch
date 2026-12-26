@@ -1436,7 +1436,7 @@ predicate-index-value sp carrier value st = case value-carrier (type-kind (norma
     other -> let checked = unify sp actual (normalize st carrier) st in
       if store-error-count checked == store-error-count st then checked-typed-source-index sp value checked
       else if same-type carrier (primitive-type "Int") && predicate-math-carrier actual then checked-typed-source-index sp (UIndexPromote value) st
-      else bad sp (string/concat "proof predicate has incompatible carriers; expected " (type-text (normalize st carrier))) st)
+      else bad sp (string/concat "type mismatch: proof predicate has incompatible carriers; expected " (type-text (normalize st carrier))) st)
   None -> bad sp "a type cannot be used as a predicate value" st
 -- ------------------------------------------------------------------
 -- Coinductive equality (`Bisim`) and codata/pure index conversion

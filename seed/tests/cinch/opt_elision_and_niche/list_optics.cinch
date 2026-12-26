@@ -1,0 +1,12 @@
+-- expect: run 42
+import data/list as list
+
+bump: Int -> Int
+bump x = x + 1
+
+main: Int
+main =
+  let xs = over .[] bump ([1, 41]: list/List Int)
+  in case preview .[(1: Nat)] xs of
+    Some x -> x
+    None -> 0

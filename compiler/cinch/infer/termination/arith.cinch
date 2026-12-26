@@ -1507,7 +1507,13 @@ binder-links-positional: list/List (Nat, Nat, String) -> list/List (Nat, Arithme
 binder-links-positional binders pos-ariths = case binders of
   [] -> []
   (pos, id, _) : rest -> case lookup-pos-arith pos pos-ariths of
-    Some value -> PCompare Equal (arith-var id) value : binder-links-positional rest pos-ariths
+    Some value ->
+      -- A positional binder and its clause variable denote the same
+      -- buffer. The arithmetic solver treats length as a separate atom.
+      let links = case bytes-length-of value of
+            Some size -> [PCompare Equal (bytes-len-var id) size]
+            None -> []
+      in PCompare Equal (arith-var id) value : (links <> binder-links-positional rest pos-ariths)
     None -> binder-links-positional rest pos-ariths
 
 scheme-binder-facts: Scheme -> list/List (String, Arithmetic) -> TermEnv -> TermEnv

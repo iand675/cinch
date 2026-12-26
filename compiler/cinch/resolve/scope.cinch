@@ -288,6 +288,7 @@ collect-own-bindings home ds acc = case ds of
     DMacroBinding s name -> collect-own-bindings home rest (add-macro home name acc)
     DInstance s only name params class-app members -> collect-own-bindings home rest (add-own home name acc)
     DClass s name params members -> collect-own-bindings home rest (own-class-methods home (decls-of members) (add-own home name acc))
+    DOpenData s name scope params ctors -> collect-own-bindings home rest (own-ctors home ctors (add-own home name acc))
     DData s name params ctors -> collect-own-bindings home rest (own-ctors home ctors (add-own home name acc))
     DTypeFamily s name params rk closed eqs -> collect-own-bindings home rest (add-own home name acc)
     DDataFamily s name params -> collect-own-bindings home rest (add-own home name acc)

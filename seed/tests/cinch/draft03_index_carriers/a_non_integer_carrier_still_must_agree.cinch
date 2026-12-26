@@ -1,2 +1,3 @@
+-- expect: refuse "type mismatch"
 f: (b: Bool) -> { n: Nat | n == b }
 f b = 0
