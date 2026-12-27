@@ -594,6 +594,7 @@ can-sink-into-branch id body = case body of
 -- sits above an `if` or `case` (optionally across an intervening pure `let`)
 -- whose scrutinee/condition does not mention it, sink the `let` into only the
 -- branch(es) that mention it.
+-- `may-sink-into-branch` must hold in all these cases, or `rhs` leaks its inputs.
 try-sink-partial-escape: ExprHooks -> list/List CoreDefinition -> list/List Local -> Writer -> Span -> Nat -> String -> Scheme -> CoreTerm -> CoreTerm -> Option (Writer, String)
 try-sink-partial-escape hooks definitions locals w sp id name sc rhs body =
   case (scheme-params sc, scheme-requirements sc, deferred-value (writer-program w) rhs, body) of

@@ -2,7 +2,7 @@ mod common;
 
 use common::cinch_corpus;
 use common::external_frontend;
-use common::source_frontend::{emit_ir, run_source};
+use common::source_frontend::{emit_ir, run_project_source_io, run_source};
 
 fn fn_block<'a>(ir: &'a str, needle: &str) -> &'a str {
     let mut offset = 0usize;
@@ -276,6 +276,14 @@ fn cfg_coalesce_and_tuple_cpr_run_and_stage3_ir() {
             && !use_triple.contains("@cinch.typed.alloc.ctor"),
         "use-triple-stats should unpack {{ i64, i64, i64 }} in registers with 0 heap allocations:\n{use_triple}"
     );
+}
+
+#[test]
+fn values_captured_by_a_sunk_constructor_do_not_leak() {
+    let src = cinch_corpus::source("perceus_coalesce_moves", "sunk_constructor");
+    // Unlike `run_source`, this turns a leak into a different exit code.
+    let (code, _) = run_project_source_io(src, b"", &[]).expect("run sunk_constructor");
+    assert_eq!(code, 0);
 }
 
 #[test]

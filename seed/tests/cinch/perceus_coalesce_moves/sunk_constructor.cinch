@@ -1,0 +1,40 @@
+-- expect: run 0
+import data/nat
+
+data Box
+  | Box: List Nat -> Box
+
+#[noinline]
+first: Box -> Nat
+first box = case box of
+  Box [] -> 0
+  Box (x : _) -> x
+
+#[noinline]
+add: Nat -> Nat -> Nat
+add a b = a + b
+
+-- Only the `else` branch needs `box`, so only that branch builds it.
+-- The other branch must still release `xs`.
+#[noinline]
+in-body: List Nat -> Nat -> Nat
+in-body xs n = let box = Box xs in if n == 0 then 3 else first box
+
+#[noinline]
+in-argument: List Nat -> Nat -> Nat
+in-argument xs n = add n (let box = Box xs in if n == 0 then 3 else first box)
+
+#[noinline]
+in-binding: List Nat -> Nat -> Nat
+in-binding xs n =
+  let m = (let box = Box xs in case n of
+        0 -> 3
+        _ -> first box)
+  in add m m
+
+main: Int
+main =
+  if in-body [5] 0 + in-body [5] 1 /= 8 then 1
+  else if in-argument [5] 0 + in-argument [5] 1 /= 9 then 2
+  else if in-binding [5] 0 + in-binding [5] 1 /= 16 then 3
+  else 0

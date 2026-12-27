@@ -43,7 +43,7 @@ import cinch/runtime-ir/llvm (
   typed-words, unsupported, val-code, value-live-in-body, wide-code
 )
 import cinch/runtime-ir/ownership (
-  apply-word-batch, call-spine, count-line, deferred-let, erased-constructor-call, field-words,
+  apply-word-batch, call-spine, count-line, deferred-let, deferred-value, erased-constructor-call, field-words,
   inline-body-shape, request-layout, runtime-builtin-call-mask, term-fields, term-types, wide-refusal
 )
 import cinch/runtime-ir/plan (
@@ -1526,6 +1526,22 @@ move-field-calls locals roots w before args = if list-null roots then (locals, r
     let (moved, remaining) = move-call-inputs locals roots w arg (before <> rest) in
     move-field-calls moved remaining w (arg : before) rest
 
+-- `try-sink-partial-escape` may build this constructor only in the branches
+-- that use it. The other branches would then leak a value moved into it.
+-- This check is broader than needed: a false positive costs one retain.
+may-sink-into-branch: Writer -> Nat -> CoreTerm -> CoreTerm -> Bool
+may-sink-into-branch w id rhs next = case deferred-value (writer-program w) rhs of
+  Some (_, _, _ : _) -> branches-before-use id next
+  _ -> False
+
+#[diverges]
+branches-before-use: Nat -> CoreTerm -> Bool
+branches-before-use id term = case unwrap-move-term term of
+  CIf _ _ test _ _ -> not (term-uses-id id test)
+  CCase _ _ scrutinee _ -> not (term-uses-id id scrutinee)
+  CLet _ _ _ _ _ _ next -> branches-before-use id next
+  _ -> False
+
 move-result-inputs: list/List Local -> list/List Local -> Writer -> CoreTerm -> (list/List Local, list/List Local)
 move-result-inputs locals roots w body =
   move-result-inputs-with locals roots w [] body
@@ -1545,7 +1561,7 @@ move-result-inputs-with locals roots w live body =
         && not (term-uses-ev rhs)
         && not (term-uses-ev next) ->
       let (moved1, rem1) = move-result-inputs-with locals roots w (rhs : live) next
-      in if deferred-let w id sc rhs next then (moved1, rem1)
+      in if deferred-let w id sc rhs next || may-sink-into-branch w id rhs next then (moved1, rem1)
          else move-call-inputs moved1 rem1 w rhs (next : live)
     CCase _ _ value alts -> move-case-scrut-locals-with locals roots w value alts live
     unwrapped -> move-call-inputs locals roots w unwrapped live
