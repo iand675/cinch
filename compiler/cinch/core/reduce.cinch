@@ -442,6 +442,7 @@ checked-length-index gamma facts result input = if not (nat-type result && lengt
       other -> case literal-spine-length input of
         Some n -> Some (UIndex result (IInteger (to-int n)))
         None -> None)
+#[diverges]
 core-arithmetic: ProofScope -> list/List Proposition -> CoreTerm -> Option Arithmetic
 core-arithmetic gamma facts term = case checked-total-index gamma facts term of Some value -> typed-index-arithmetic gamma value; None -> ordinary-arithmetic gamma facts term
 refinement-equality-arithmetic: ProofScope -> Nat -> UType -> Option Arithmetic
@@ -1059,6 +1060,7 @@ erased-application gamma facts ty row fun witness = proof-term gamma facts fun &
         Some (result, effects) -> contract-equal result ty && contract-equal effects row
         None -> False)
   other -> False)
+#[diverges]
 proof-term: ProofScope -> list/List Proposition -> CoreTerm -> Bool
 proof-term gamma facts term = if is-refinement (core-type term) then proof-refined-term gamma facts term else proof-ordinary-term gamma facts term
 proof-ordinary-term: ProofScope -> list/List Proposition -> CoreTerm -> Bool
@@ -1217,6 +1219,7 @@ forgotten gamma facts carrier body = case refinement-view (core-type body) of
     other -> False)
   other -> False
 
+#[diverges]
 proof-refined-term: ProofScope -> list/List Proposition -> CoreTerm -> Bool
 proof-refined-term gamma facts term = if not (is-refinement (core-type term) && valid-type (core-type term)) then False else case term of
   -- Global references inherit the checked source/interface scheme, just
@@ -2055,6 +2058,7 @@ core-proof-actual-reference-total gamma facts term = case core-proof-spine term 
         Some definition -> core-proof-actual-arguments-total gamma facts arguments
         None -> False)
   other -> False
+#[diverges]
 core-proof-actual-arguments-total: ProofScope -> list/List Proposition -> list/List CoreTerm -> Bool
 core-proof-actual-arguments-total gamma facts arguments = case arguments of
   [] -> True
@@ -2234,6 +2238,7 @@ actual-index gamma facts term = case actual-index-scoped gamma facts term of
 -- Closed Core tracks lexical values by their exact IDs. Its reconstructed
 -- indices use level zero; canonicalize nested dependent carrier indices as
 -- well, rather than mixing them with elaborator-level annotations.
+#[diverges]
 actual-index-scoped: ProofScope -> list/List Proposition -> CoreTerm -> Option UType
 actual-index-scoped gamma facts term = case term of
   CTuple sp carrier fields -> if not (contract-equal (core-effects term) (URow UEnd) && proof-term gamma facts term) then None else
@@ -2428,10 +2433,12 @@ required-call gamma facts term = case core-type term of
     CErasedApply s ty row f witness -> erased-application gamma facts ty row f witness
     other -> False
   other -> False
+#[diverges]
 application-type: ProofScope -> list/List Proposition -> UType -> UType -> CoreTerm -> CoreTerm -> Bool
 application-type gamma facts result row fun argument = application-result gamma facts result row fun argument && application-chain gamma facts fun
 application-result: ProofScope -> list/List Proposition -> UType -> UType -> CoreTerm -> CoreTerm -> Bool
 application-result gamma facts result row fun argument = case arrow-result gamma facts (core-type fun) argument of Some (out, effects) -> (body-types-equal out result || contract-equal (normalize-core-type gamma out) (normalize-core-type gamma result)) && contract-equal row effects; None -> False
+#[diverges]
 application-chain: ProofScope -> list/List Proposition -> CoreTerm -> Bool
 application-chain gamma facts term = case term of
   CApply s ty f x -> application-type gamma facts ty (URow UEnd) f x
@@ -2583,6 +2590,7 @@ structural-core-call-values gamma facts ty inputs = case inputs of
       Some value -> structural-core-call-value gamma facts domain (substitute-bound [(id, value)] result) input rest
       None -> None
     other -> None
+#[diverges]
 structural-core-call-value: ProofScope -> list/List Proposition -> UType -> UType -> CoreTerm -> list/List CoreTerm -> Option (UType, UType)
 structural-core-call-value gamma facts domain result input rest = if not (body-types-equal domain (core-type input) && proof-term gamma facts input) then None else
   case (actual-index gamma facts input, structural-core-call-values gamma facts result rest) of
@@ -2763,6 +2771,7 @@ grind-nonint-index gamma value = case value of
         _ : _ -> Some (ACall key (grind-uapp-args gamma args))
       None -> None
   other -> None
+#[diverges]
 grind-any-index: ProofScope -> UType -> Option Arithmetic
 grind-any-index gamma value = case typed-index-arithmetic gamma value of
   Some a -> Some a
@@ -3164,6 +3173,7 @@ core-proof-certified-call-total formal gamma facts term =
               (case checked-total-index query facts term of Some value -> True; None -> False)) &&
             core-proof-runtime-arguments-total formal gamma facts arguments
           None -> False)
+#[diverges]
 core-proof-runtime-arguments-total: Bool -> ProofScope -> list/List Proposition -> list/List CoreTerm -> Bool
 core-proof-runtime-arguments-total formal gamma facts arguments = case arguments of
   [] -> True
@@ -3190,6 +3200,7 @@ core-proof-universal-branch-facts: ProofScope -> list/List Proposition -> CoreTe
 core-proof-universal-branch-facts gamma facts condition positive =
   let query = core-proof-universal-query-scope gamma in
   if core-proof-universal-scalar query condition then scoped-branch-facts query facts condition positive else facts
+#[diverges]
 core-proof-term-total: ProofScope -> list/List Proposition -> (String -> Option (Nat, Nat)) -> Nat -> Nat -> list/List (Nat, list/List (Nat, Bool)) -> list/List CoreCtorOrigin -> CoreTerm -> Option (list/List SizeGraph)
 core-proof-term-total gamma facts callees self-idx arity origins ctors term = case term of
   CArgumentsEnd sp -> Some []
@@ -3446,6 +3457,7 @@ simp-add-exact-index gamma ty sorts = case typed-index-carrier ty of
         SSorts nv iv nf ifn ((term, result) : exact) heads
 simp-add-index-sorts: ProofScope -> UType -> SSorts -> SSorts
 simp-add-index-sorts gamma ty sorts = simp-add-indices-sorts gamma (proof-lemma-subterms ty) (simp-add-exact-index gamma ty sorts)
+#[diverges]
 simp-add-indices-sorts: ProofScope -> list/List UType -> SSorts -> SSorts
 simp-add-indices-sorts gamma types sorts = case types of [] -> sorts; first : rest -> simp-add-indices-sorts gamma rest (simp-add-index-sorts gamma first sorts)
 simp-proof-index-sorts: ProofScope -> list/List (Nat, UType) -> SSorts -> SSorts
