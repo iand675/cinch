@@ -158,31 +158,36 @@ fn corpus_cases_hold_under_the_selected_frontend() {
         None => "seed",
     };
     let root = common::cinch_corpus::root();
+    let failures = Mutex::new(Vec::new());
+    let report = |path: &Path, reason: String| {
+        let failure = format!("{}: {reason}", case_name(&root, path));
+        // Not `eprintln!`: the test harness holds that back until the test
+        // ends, and a run that hits a time limit would lose it.
+        writeln!(std::io::stderr(), "corpus case failed: {failure}").expect("report corpus failure");
+        failures.lock().expect("failures").push(failure);
+    };
     let mut selected = Vec::new();
-    let mut failures = Vec::new();
     for path in cases(&root) {
         let text = std::fs::read_to_string(&path)
             .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
         match parse_case(&text) {
             Ok(Some(_)) => selected.push(path),
             Ok(None) => {}
-            Err(e) => failures.push(format!("{}: {e}", case_name(&root, &path))),
+            Err(e) => report(&path, e),
         }
     }
-    let total = selected.len() + failures.len();
+    let total = selected.len() + failures.lock().expect("failures").len();
     assert!(!selected.is_empty(), "no `-- expect:` cases under {}", root.display());
 
     let exe = std::env::current_exe().expect("corpus test binary");
     let workers = std::thread::available_parallelism().map_or(4, |n| n.get()).min(8);
     let next = Mutex::new(selected.iter());
-    let failures = Mutex::new(failures);
     std::thread::scope(|scope| {
         for _ in 0..workers {
             scope.spawn(|| loop {
                 let Some(path) = next.lock().expect("case queue").next() else { break };
                 if let Some(reason) = run_isolated(&exe, path) {
-                    let name = case_name(&root, path);
-                    failures.lock().expect("failures").push(format!("{name}: {reason}"));
+                    report(path, reason);
                 }
             });
         }
