@@ -1,0 +1,8 @@
+-- expect: refuse "#[decreases" "spin"
+#[decreases(n)]
+spin: Nat -> Nat
+spin n =
+  letrec
+    go: Nat -> Nat
+    go = \m -> if m == 0 then 0 else spin n + go (m - 1)
+  in go 5
