@@ -20,7 +20,7 @@ import cinch/parse/shapes (derive-lib)
 import cinch/parse/shapes (lower-shapes)
 import cinch/parse/temporal-attribute (unchecked-attributes)
 import cinch/parse/token (
-  Fix, attach-module-hotpatch-name, is-boundary-tok, recover-decl, take-region
+  Fix, is-boundary-tok, recover-decl, take-region
 )
 import cinch/parse/token (hotpatch-attribute, indexed-module-scope-fixes, is-word-t)
 import cinch/parse/token (module-fix-errors, profile-attribute, scan-fixities-table, slice-src)
@@ -208,15 +208,26 @@ partition-submodules body kept nested = case body of
   DDecl _ d rest -> partition-submodules rest (d : kept) nested
   _ -> (reverse kept, reverse nested)
 
+is-module-attribute: Decl -> Bool
+is-module-attribute d = case d of
+  DModuleProfile _ _ -> True
+  DHotpatch _ _ -> True
+  DGeneratedGroup _ "__cinch_mod_attr__" _ _ -> True
+  _ -> False
+
 #[diverges]
 flatten-submodule-list: String -> List (Span, String, List Decl) -> List Module
 flatten-submodule-list parent nested = case nested of
   [] -> []
   (sp, child-name, ds) : rest ->
-    let full-name = if parent == "" || parent == "Main" then child-name else parent <> "/" <> child-name
-        expanded = expand-module-deriving full-name (lower-shapes ds)
-        with-parent = if parent == "" || parent == "Main" then expanded else (DSource sp "#nested-parent" (JStr parent)) : expanded
-        flattened = flatten-module-submodules False (Module sp full-name (decl-spine sp with-parent))
+    let
+      -- `Main` is also the default name of a file, so it does not qualify
+      -- the modules inside, except one that has the same name.
+      unqualified = parent == "" || parent == "Main" && child-name /= "Main"
+      full-name = if unqualified then child-name else parent <> "/" <> child-name
+      expanded = expand-module-deriving full-name (lower-shapes ds)
+      with-parent = if unqualified then expanded else (DSource sp "#nested-parent" (JStr parent)) : expanded
+      flattened = flatten-module-submodules False (Module sp full-name (decl-spine sp with-parent))
     in flattened <> flatten-submodule-list parent rest
 
 #[diverges]
@@ -225,9 +236,10 @@ flatten-module-submodules file-root m = case m of
   Module sp name body ->
     if not (has-submodules body) then [m]
     else case partition-submodules body [] [] of
-      -- A layout block containing only module declarations has no identity
-      -- of its own. This applies only at the file root.
-      ([], first : rest) | file-root -> flatten-submodule-list "" (first : rest)
+      -- A file of only module declarations is not a module of its own.
+      -- Attributes at its top belong to the first of them.
+      (attrs, (at, first-name, ds) : rest) | file-root && all is-module-attribute attrs ->
+        flatten-submodule-list "" ((at, first-name, attrs <> ds) : rest)
       (kept, nested) -> (Module sp name (decl-spine sp kept)) : flatten-submodule-list name nested
 
 #[diverges]
@@ -416,11 +428,11 @@ parse-module-attrs default-name toks src headers fix profiles =
         case parse-module-block default-name toks src headers fix of
           POk ds rest4 -> let finish = case rest4 of next : more -> span-start (sp-of next); [] -> nat-to-u64-clamped (len src) in
             let sp = Span (span-start start) finish (lex/span-line start) (span-col start) in
-            POk (Module sp default-name (decl-spine sp ((attach-module-hotpatch-name default-name (reverse profiles)) <> ds))) rest4
+            POk (Module sp default-name (decl-spine sp (reverse profiles <> ds))) rest4
           PBad -> PBad
       TEOF ->
         let start = sp-of t in
-        POk (Module start default-name (decl-spine start (attach-module-hotpatch-name default-name (reverse profiles)))) toks
+        POk (Module start default-name (decl-spine start (reverse profiles))) toks
       other ->
         if is-word-t (lt-token t) "module" then parse-module-rest (sp-of t) (reverse profiles) rest src headers fix
         else PBad
@@ -435,7 +447,7 @@ parse-module-rest start profiles toks src headers fix =
         case parse-module-block name body-toks src headers fix of
           POk ds rest4 -> let finish = case rest4 of next : more -> span-start (sp-of next); [] -> nat-to-u64-clamped (len src) in
             let sp = Span (span-start start) finish (lex/span-line start) (span-col start) in
-            POk (Module sp name (decl-spine sp ((attach-module-hotpatch-name name profiles) <> ds))) rest4
+            POk (Module sp name (decl-spine sp (profiles <> ds))) rest4
           PBad -> PBad
       [] -> PBad
     PBad -> PBad

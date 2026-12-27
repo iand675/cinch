@@ -40,7 +40,7 @@ export Fix (..), LocalFunction, LocalMemo, LocalSignature, LocalStrict, LocalSyn
   PTBenchOnly, PTErr
 export PTOGroup, PTOIgnore, PTOMeasurement, PTORetries, PTOSamples, PTOSerial, PTOShouldFail, PTOTag
 export PTOThroughputBytes, PTOThroughputElements, PTOTimeout, PTOWarmup, PTOpt, PTTest, PTTestOnly
-export ParsedTestItem, ParsedTestOpt, attach-module-hotpatch-name, compile-fail-attribute,
+export ParsedTestItem, ParsedTestOpt, compile-fail-attribute,
   con-name-p
 export recover-decl, recover-field, exported-fixities, field-attribute-tail, hotpatch-attribute
 export indexed-exported-fixities, indexed-module-scope-fixes, is-boundary-tok, is-eof-t
@@ -649,14 +649,6 @@ profile-attribute raw =
     else if inner-len > 0 then Some inner
     else None
   else None
-
-attach-module-hotpatch-name: String -> List Decl -> List Decl
-attach-module-hotpatch-name mod-name ds = case ds of
-  [] -> []
-  (DHotpatch sp (Ok (MkHotpatchSpec kind name slot strat st-repr ver))) : rest ->
-    let resolved-slot = if slot == "" then mod-name else slot in
-    (DHotpatch sp (Ok (MkHotpatchSpec "module" mod-name resolved-slot strat st-repr ver))) : (attach-module-hotpatch-name mod-name rest)
-  d : rest -> d : (attach-module-hotpatch-name mod-name rest)
 
 strip-quotes-opt: String -> Option String
 strip-quotes-opt raw =

@@ -1,0 +1,6 @@
+-- expect: refuse "redundant"
+#[deny-warnings]
+module Main
+  #[diverges]
+  main: Int
+  main = 0

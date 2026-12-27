@@ -1,0 +1,5 @@
+-- expect: run 0
+module Main
+
+main: Int
+main = 0
