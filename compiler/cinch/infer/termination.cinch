@@ -28,13 +28,15 @@ import cinch/infer/termination/arith (
   scheme-param-facts, scheme-param-positions, term-arith, type-bounds-for-var,
   unboxed-int-wrapper-entries, unwrap-app, unwrap-wrappers, with-helpers, with-hyps
 )
-import cinch/instance (CoreInstance)
+import cinch/instance (
+  CoreClass, CoreDictionaryField, CoreInstance, class-method-name, class-method-slot, find-class,
+  signature-root
+)
 import cinch/instance/calls (
-  Instances, called-definition, index-instances, instance-definitions, passed-methods
+  Instances, add-instance, called-definition, methods-of, no-instances, passed-instances, within
 )
 import cinch/logical (check-local-sct, check-runtime-sct-scc-reason)
-import cinch/nominal (GlobalSymbol, dotted-owner)
-import cinch/nominal (interface-global)
+import cinch/nominal (GlobalSymbol, dotted-owner, interface-global)
 import cinch/parallel (CompileTuning)
 import cinch/proof (
   AArgument, AArgumentsEnd, ACall, AInteger, AMinus, APlus, ATimes, AVariable, Arithmetic, AtLeast,
@@ -47,13 +49,17 @@ import cinch/type/syntax (KType, Store, UCon, UError, UType, add-error)
 import data/bool
 import data/hash-map (HashMap, empty)
 import data/hash-map as hash-map
-import data/list (all, any, concat-map, filter, filter-map, foldl, length-nat, map, reverse, take)
+import data/list (
+  all, any, concat-map, elem, filter, filter-map, find, find-map, foldl, length-nat, map, nub, reverse,
+  take
+)
 import data/list as list
 import data/nat (to-int)
 import data/option (None, Option, Some)
 import data/option as option
 import data/result (Err, Ok, Result)
 import data/string (concat-all, length, pack, unpack)
+import data/string as string
 import effect/sequencing (OptionSequencing)
 import text/lex/token (Span)
 import text/scan (
@@ -383,7 +389,8 @@ collect-term-refs instances definitions summary term =
   in foldl (collect-term-refs instances definitions) here (term-children term)
 
 references: Instances -> CoreTerm -> list/List String
-references instances term = option/to-list (called-definition instances term) <> passed-methods instances term
+references instances term = option/to-list (called-definition instances term)
+  <> map (\(_, name) -> name) (concat-map (methods-of instances) (passed-instances instances term))
 
 collect-clauses-refs: Instances -> HashMap String CoreDefinition -> list/List CoreClause -> CallSummary
 collect-clauses-refs instances definitions =
@@ -472,17 +479,14 @@ calls-in-live-term targets env term =
       [] -> calls-in-live-list targets env (term-children other)
       sites -> (sites, [])
 
--- | The calls into the group made by applying `head`. Code that gets an
--- instance may call its methods with any argument, so those have none here.
 call-sites: list/List String -> TermEnv -> CoreTerm -> list/List CoreTerm -> list/List CallSite
 call-sites targets env head args =
-  let
-    called = case head of
-      CLocal _ _ _ name _ -> Some name
-      _ -> called-definition env.te-instances head
-    site = \actuals name -> CallSite name actuals env
-  in map (site args) (filter (\name -> total-core-has name targets) (option/to-list called))
-    <> map (site []) (filter (\name -> total-core-has name targets) (passed-methods env.te-instances head))
+  let called = case head of
+        CLocal _ _ _ name _ -> Some name
+        _ -> called-definition env.te-instances head
+  in case called of
+    Some name | total-core-has name targets -> [CallSite name args env]
+    _ -> []
 
 #[diverges]
 unwrap-app-calls: list/List String -> TermEnv -> CoreTerm -> list/List CoreTerm -> (TermEnv, CoreTerm, list/List CoreTerm, list/List CallSite, list/List LocalRecGroup)
@@ -598,7 +602,7 @@ lex-step hyps lhs rhs = case (lhs, rhs) of
 check-explicit-measures-for-clause: list/List Decl -> list/List CoreDefinition -> CoreDefinition -> list/List MeasureExpr -> list/List (String, Nat) -> TermEnv -> CoreClause -> Bool
 check-explicit-measures-for-clause ds scc-defs owner measures pos-map base-env clause = case clause of
   CoreClause _ pats body ->
-    let entry-env = pattern-entry-facts pats (scheme-binder-facts-positional (owner.scheme) (clause-pos-ariths 0 pats) (scheme-param-facts (owner.scheme) base-env)) in
+    let entry-env = pattern-entry-facts pats (scheme-binder-facts-positional (owner.scheme) (clause-pos-ariths 0 pats) (scheme-param-facts (owner.scheme) (env-within owner base-env))) in
     let names = map (\d -> (d: CoreDefinition).name) scc-defs in
     let (calls, _) = collect-calls-in-term names entry-env body in
     case calls of
@@ -691,8 +695,8 @@ check-explicit-decreases-def st ds base-env scc-defs def =
             Ok pos-map ->
               if all-clauses-explicit ds scc-defs def measures pos-map base-env (def.clauses) then None
               else if has-structural-measure-component (def.scheme) pos-map measures then
-                -- Support #[decreases(xs)] on structural ADT parameters via SCT
-                case check-runtime-sct-scc-reason st (base-env.te-instances) scc-defs of
+                -- A measure over a data structure is checked by size-change termination.
+                case group-sct-reason st base-env scc-defs of
                   None -> None
                   Some _ -> Some ("could not prove `#[decreases(" <> raw <> ")]` decreases on every recursive call in `" <> short-global-name (def.name) <> "`")
               else Some ("could not prove `#[decreases(" <> raw <> ")]` decreases on every recursive call in `" <> short-global-name (def.name) <> "`")
@@ -828,8 +832,11 @@ zip-pos-ariths-at idx env args = case args of
     let (env2, more) = zip-pos-ariths-at (idx + 1) env1 arest in
     (env2, one <> more)
 
+env-within: CoreDefinition -> TermEnv -> TermEnv
+env-within def env = TermEnv { ..env, te-instances = within def env.te-instances }
+
 def-frames: list/List String -> TermEnv -> CoreDefinition -> list/List Frame
-def-frames names base-env def = clause-frames names def (scheme-param-facts (def.scheme) base-env) (def.clauses)
+def-frames names base-env def = clause-frames names def (scheme-param-facts (def.scheme) (env-within def base-env)) (def.clauses)
 
 clause-frames: list/List String -> CoreDefinition -> TermEnv -> list/List CoreClause -> list/List Frame
 clause-frames names def env clauses = case clauses of
@@ -954,7 +961,7 @@ collect-local-groups-clauses: CoreDefinition -> TermEnv -> list/List CoreClause 
 collect-local-groups-clauses def base-env clauses = case clauses of
   [] -> []
   CoreClause _ pats body : rest ->
-    let entry-env = pattern-entry-facts pats (scheme-binder-facts-positional (def.scheme) (clause-pos-ariths 0 pats) (scheme-param-facts (def.scheme) base-env)) in
+    let entry-env = pattern-entry-facts pats (scheme-binder-facts-positional (def.scheme) (clause-pos-ariths 0 pats) (scheme-param-facts (def.scheme) (env-within def base-env))) in
     let (_, grps) = collect-calls-in-term [] entry-env body in
     grps <> collect-local-groups-clauses def base-env rest
 
@@ -971,6 +978,10 @@ verify-all-local-groups st grps = case grps of
   [] -> True
   g : rest -> verify-local-rec-group st g && verify-all-local-groups st rest
 
+-- | Why size-change termination fails for a group, if it does.
+group-sct-reason: Store -> TermEnv -> list/List CoreDefinition -> Option String
+group-sct-reason st env = check-runtime-sct-scc-reason st (\d -> called-definition (within d env.te-instances))
+
 scc-has-self-or-multi: HashMap String (list/List String) -> list/List String -> Bool
 scc-has-self-or-multi fwd members = case members of
   [] -> False
@@ -978,39 +989,83 @@ scc-has-self-or-multi fwd members = case members of
   _ : _ : _ -> True
 
 verify-scc-terminates: Store -> list/List Decl -> TermEnv -> HashMap String (list/List String) -> list/List CoreDefinition -> Option String
-verify-scc-terminates st ds base-env fwd scc-defs = case scc-defs of
+verify-scc-terminates st ds base-env fwd scc-defs =
+  let names = map (\d -> (d: CoreDefinition).name) scc-defs in
+  if not (scc-has-self-or-multi fwd names) then None
+  else case find-map (passed-instance-reason base-env.te-instances names) scc-defs of
+    Some reason -> Some reason
+    None -> group-failure st ds base-env scc-defs
+
+-- An instance method cannot carry an attribute.
+remedies: list/List CoreDefinition -> String
+remedies group = "structural/size-change descent"
+  <> if has-method group then " or recurse in a `#[diverges]` function"
+    else ", `#[decreases(...)]`, or mark `#[diverges]`"
+
+has-method: list/List CoreDefinition -> Bool
+has-method group = any (\d -> is-method (d: CoreDefinition).name) group
+
+is-method: String -> Bool
+is-method = string-starts-with "#instance-method:"
+
+group-failure: Store -> list/List Decl -> TermEnv -> list/List CoreDefinition -> Option String
+group-failure st ds base-env scc-defs = case scc-defs of
   [] -> None
-  [single] ->
-    let recursive = total-core-has (single.name) (graph-neighbors fwd (single.name)) in
-    if not recursive then None
-    else case find-decreases-hint (single.name) ds of
-      Some _ -> check-explicit-decreases-def st ds base-env [single] single
-      None ->
-        case check-runtime-sct-scc-reason st (base-env.te-instances) [single] of
-          None -> None
-          Some reason ->
-            if synth-group-ok base-env [single] then None
-            else Some ("`" <> short-global-name (single.name) <> "` is not proved terminating"
-              <> (if reason == "" then "" else ": " <> reason)
-              <> "; supply structural/size-change descent, `#[decreases(...)]`, or mark `#[diverges]`")
+  [single] -> case find-decreases-hint (single.name) ds of
+    Some _ -> check-explicit-decreases-def st ds base-env [single] single
+    None ->
+      case group-sct-reason st base-env [single] of
+        None -> None
+        Some reason ->
+          if synth-group-ok base-env [single] then None
+          else Some (quoted (single.name) <> " is not proved terminating"
+            <> (if reason == "" then "" else ": " <> reason)
+            <> "; supply " <> remedies scc-defs)
   many ->
-    -- Check if any/all carry #[decreases(...)] with identical measure string, else SCT
     case check-mutual-explicit st ds base-env many of
       Some None -> None
       Some (Some err) -> Some err
       None ->
-        case check-runtime-sct-scc-reason st (base-env.te-instances) many of
+        case group-sct-reason st base-env many of
           None -> None
           Some reason ->
             if synth-group-ok base-env many then None
-            else Some ("mutually recursive definitions " <> quoted-names many <> " are not proved terminating" <> (if reason == "" then "" else ": " <> reason) <> "; add structural/size-change descent, `#[decreases(...)]`, or mark `#[diverges]`")
+            else Some ("mutually recursive definitions " <> quoted-names many <> " are not proved terminating" <> (if reason == "" then "" else ": " <> reason) <> "; add " <> remedies many)
+
+-- | The refusal for a `definition` that passes on an instance with a method
+-- in `group`: the receiver may call that method with any argument.
+passed-instance-reason: Instances -> list/List String -> CoreDefinition -> Option String
+passed-instance-reason instances group definition =
+  let
+    seen = within definition instances
+    in-group = \name -> any (\(_, method) -> elem method group) (methods-of seen name)
+    refusal = \term name ->
+      quoted (definition.name) <> " is not proved terminating: it passes the instance " <> quoted name
+        <> " to " <> receiver seen term <> ", which may call the instance's methods with any argument"
+        <> "; call the method directly with a smaller argument, or recurse in a `#[diverges]` function"
+  in find-map
+    (\clause -> case clause of
+      CoreClause _ _ body -> find-in-term (\term -> option/map (refusal term) (find in-group (passed-instances seen term))) body)
+    definition.clauses
+
+receiver: Instances -> CoreTerm -> String
+receiver instances term = case term of
+  CQualifiedUse _ _ (GlobalSymbol name) _ _ _ | list/is-empty (methods-of instances name) -> quoted name
+  CMethod _ _ name _ _ _ _ -> quoted name
+  _ -> "other code"
+
+#[diverges]
+find-in-term: forall a. (CoreTerm -> Option a) -> CoreTerm -> Option a
+find-in-term f term = case f term of
+  Some found -> Some found
+  None -> find-map (find-in-term f) (term-children term)
+
+quoted: String -> String
+quoted name = "`" <> short-global-name name <> "`"
 
 -- | The members of a recursive group as a diagnostic names them.
 quoted-names: list/List CoreDefinition -> String
-quoted-names defs = case defs of
-  [] -> ""
-  [d] -> "`" <> short-global-name (d.name) <> "`"
-  d : rest -> "`" <> short-global-name (d.name) <> "`, " <> quoted-names rest
+quoted-names defs = string/join (nub (map (\d -> quoted ((d: CoreDefinition).name)) defs)) ", "
 
 all-defs-have-decreases: list/List Decl -> list/List CoreDefinition -> Bool
 all-defs-have-decreases ds defs = case defs of
@@ -1030,9 +1085,9 @@ check-mutual-explicit: Store -> list/List Decl -> TermEnv -> list/List CoreDefin
 check-mutual-explicit st ds base-env defs =
   if all-defs-have-decreases ds defs then
     Some (check-all-explicit-in-scc st ds base-env defs defs)
-  else case any-def-has-decreases ds defs of
+  else case any-def-has-decreases ds defs && not (has-method defs) of
     True ->
-      case check-runtime-sct-scc-reason st (base-env.te-instances) defs of
+      case group-sct-reason st base-env defs of
         None -> Some None
         Some _ -> Some (Some ("mutually recursive definitions with `#[decreases(...)]` must annotate every member in the cycle"))
     False -> None
@@ -1056,7 +1111,7 @@ data CallGraph = {
 build-call-graph: Instances -> list/List CoreDefinition -> HashMap String CoreDefinition -> CallGraph -> CallGraph
 build-call-graph instances defs indexed graph = case defs of
   [] -> graph
-  d : rest -> case collect-clauses-refs instances indexed (d.clauses) of
+  d : rest -> case collect-clauses-refs (within d instances) indexed (d.clauses) of
     CallSummary edges local ->
       let refs = reverse edges
           fwd = hash-map/insert (d.name) refs (graph.callees)
@@ -1120,7 +1175,7 @@ process-sccs productive tuning home ds st graph base-env all-defs sccs = case sc
         Some reason -> (more-cands, more-proved, add-error (hd.s) reason st2)
         None ->
           if check-all-local-groups st2 (graph.local-owners) scc-defs then (more-cands, more-proved, st2)
-          else (more-cands, more-proved, add-error (hd.s) ("local recursive function in `" <> short-global-name (hd.name) <> "` must terminate (add `#[decreases(...)]` or `#[diverges]`)") st2)
+          else (more-cands, more-proved, add-error (hd.s) ("local recursive function in `" <> short-global-name (hd.name) <> "` must terminate (" <> (if is-method hd.name then "or move it into a top-level `#[diverges]` function" else "add `#[decreases(...)]` or `#[diverges]`") <> ")") st2)
     else
       -- A `#[diverges]` member breaks the cycles through it, but not those
       -- among the other members. The seed is stricter: in most cases it
@@ -1235,12 +1290,13 @@ out-edge-reaches-div self-name refs div-set = case refs of
     Some _ | r /= self-name -> True
     other -> out-edge-reaches-div self-name rest div-set
 
-check-termination-and-redundant-diverges: CompileTuning -> String -> list/List Decl -> (String -> Bool) -> list/List String -> list/List Decl -> list/List CoreData -> list/List CoreInstance -> list/List CoreDefinition -> Store -> (list/List (String, String), list/List (String, String), Store)
-check-termination-and-redundant-diverges tuning home ds productive imported specs datas instance-list all-defs st =
+check-termination-and-redundant-diverges: CompileTuning -> String -> list/List Decl -> (String -> Bool) -> list/List String -> list/List Decl -> list/List CoreData -> list/List CoreClass -> list/List CoreInstance -> list/List CoreDefinition -> Store -> (list/List (String, String), list/List (String, String), Store)
+check-termination-and-redundant-diverges tuning home ds productive imported specs datas classes instance-list all-defs st =
   let skipped = skipped-decl-names ds specs in
   let functions = filter-runtime-defs skipped all-defs in
-  let defs = functions <> filter-runtime-defs skipped (concat-map instance-definitions instance-list) in
-  let instances = index-instances instance-list in
+  let methods = map (\node -> ((node: CoreInstance).name, method-definitions classes node)) instance-list in
+  let defs = functions <> filter-runtime-defs skipped (concat-map (\(_, slots) -> map (\(_, d) -> d) slots) methods) in
+  let instances = foldl (\index (name, slots) -> add-instance name slots index) no-instances methods in
   let names = map (\d -> (d: CoreDefinition).name) defs in
   let indexed = core-def-index defs in
   let graph = build-call-graph instances defs indexed (CallGraph empty empty empty) in
@@ -1265,6 +1321,25 @@ check-termination-and-redundant-diverges tuning home ds productive imported spec
               (reaches, _) -> emit-candidate-warnings ds reaches indexed fwd local-cands reported
       in (warnings, divergence-facts home reach functions, st2)
 
+-- | The method definitions of an instance, by slot. For diagnostics they get
+-- the span of their first clause and the method's name: their own span is
+-- empty, and their own name ends in the slot.
+method-definitions: list/List CoreClass -> CoreInstance -> list/List (Nat, CoreDefinition)
+method-definitions classes node =
+  let
+    methods = case signature-root (scheme-body node.scheme) of
+      Some (name, _) -> (case find-class name classes of Some class -> class.methods; None -> [])
+      None -> []
+    named = \slot -> case find (\m -> class-method-slot m == slot) methods of
+      Some method -> class-method-name method
+      None -> nat-to-string slot
+    span = \definition -> case (definition: CoreDefinition).clauses of
+      CoreClause sp _ _ : _ -> sp
+      [] -> node.s
+    shown = \slot definition -> CoreDefinition { ..definition,
+      s = span definition, name = "#instance-method:" <> node.name <> ":" <> named slot }
+  in map (\field -> ((field: CoreDictionaryField).field-slot, shown field.field-slot field.field-definition)) node.fields
+
 -- | The definitions that refer to an imported diverging one, each with the
 -- imported names it refers to. Imported definitions are not vertices of the
 -- call graph, so their callers enter the reachability walk as roots.
@@ -1273,7 +1348,7 @@ outside-callers instances imported defs = case imported of
   [] -> []
   other ->
     let index = imported-index imported empty in
-    filter-map (\d -> case collect-clauses-refs instances index ((d: CoreDefinition).clauses) of
+    filter-map (\d -> case collect-clauses-refs (within d instances) index ((d: CoreDefinition).clauses) of
       CallSummary [] _ -> None
       CallSummary edges _ -> Some (d.name, edges)) defs
 

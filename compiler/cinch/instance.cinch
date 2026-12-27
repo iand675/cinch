@@ -50,7 +50,7 @@ export class-method-name, class-method-slot, class-method-scheme, class-method-e
   class-closed
 export CoreInstance (..), CoreDictionaryField (..)
 export field-at, find-instance, instance-description
-export find-class, class-target, specialize-method, implementation-scheme,
+export find-class, class-target, signature-root, specialize-method, implementation-scheme,
   default-annotation-bindings
 export dictionary-method-symbol
 export FiniteLawResult, FiniteLawSamples, FiniteLawCounterexample, FiniteLawUnavailable,

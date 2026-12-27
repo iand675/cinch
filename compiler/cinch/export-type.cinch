@@ -95,11 +95,11 @@ diagnostic-member-name symbol = case export-global symbol of
   Ok name -> dotted-member name
   Err message -> symbol
 
--- | The unqualified name of a definition for a diagnostic. A method
--- definition goes by the name of its instance.
+-- | The unqualified name of a definition for a diagnostic. A method is
+-- qualified by its instance, as in `Eq_T.==`.
 short-global-name: String -> String
 short-global-name raw = case string-split-on ":" raw of
-  ["#instance-method", owner, _] -> diagnostic-member-name owner
+  "#instance-method" : owner : method -> diagnostic-member-name owner <> "." <> string/join method ":"
   _ ->
     let decoded = diagnostic-member-name raw in
     if decoded /= raw then decoded

@@ -11,3 +11,7 @@ by-structure k xs ys = case ys of
 #[decreases(n)]
 after-a-proof: (p: 1 <= 2) -> (n: Nat) -> (m: Nat) -> Nat
 after-a-proof p n m = if n == 0 then m else after-a-proof p (n - 1) (m + 1)
+
+#[decreases(n)]
+after-a-precondition: (n > 0) => (k: Nat) %0 -> (n: Nat) -> (m: Nat) -> Nat
+after-a-precondition k n m = if n <= 1 then m else after-a-precondition k (n - 1) (m + 1)

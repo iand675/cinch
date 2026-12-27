@@ -1,0 +1,18 @@
+-- expect: check
+import category/foldable (Foldable)
+import category/functor (Functor)
+
+data Rose a
+  | Rose: a -> List (Rose a) -> Rose a
+
+instance Functor_Rose: Functor Rose
+  map f (Rose x ts) = Rose (f x) (map (\t -> map f t) ts)
+  (<$>) f t = map f t
+
+instance Foldable_Rose: Foldable Rose
+  foldr f z (Rose x ts) = f x (foldr (\t acc -> foldr f acc t) z ts)
+  foldl f z t = z
+  to-list t = foldr (\x acc -> Cons x acc) Nil t
+  null t = False
+  length t = foldr (\x n -> n + 1) 0 t
+  fold-until f z t = z
