@@ -109,7 +109,7 @@ def check(cinch: Path, modules: list[str]) -> tuple[int, str]:
         program = Path(scratch) / "all-base-modules.cinch"
         imports = "".join(f"import {module} as M{index}\n" for index, module in enumerate(modules))
         program.write_text(imports + "\nmain: Int\nmain = 0\n")
-        env = dict(os.environ, CINCH_BASE_ARTIFACT="0", CINCH_BASE_CACHE="0")
+        env = dict(os.environ, CINCH_BASE_ARTIFACT="0")
         done = subprocess.run([str(cinch), "check", str(program)], env=env, capture_output=True, text=True)
         return done.returncode, done.stderr + done.stdout
 
