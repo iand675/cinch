@@ -1,0 +1,18 @@
+-- expect: refuse "not proved terminating"
+signature Step a
+  step: a -> Nat -> Nat
+
+data T
+  | T: T
+
+data Box a
+  | Box: a -> Box a
+
+instance Step_T: Step T
+  step t k = k
+
+instance Step_Box: Step a => Step (Box a)
+  step b k = go k
+
+go: Nat -> Nat
+go k = with (d = Step_Box) in step (Box T) k

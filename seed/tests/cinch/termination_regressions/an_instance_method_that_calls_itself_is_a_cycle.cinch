@@ -1,0 +1,9 @@
+-- expect: refuse "not proved terminating"
+signature Step a
+  step: a -> Nat -> Nat
+
+data T
+  | T: T
+
+instance Step_T: Step T
+  step t k = step t k

@@ -8,7 +8,10 @@ signature Probe a
 instance AtNat: Probe Nat
   observe n = private-helper n
   hidden n = n
-  loop n = loop n
+  loop n = spin n
   generic x = x
 private-helper: Nat -> Nat
 private-helper n = nat/add n 1
+#[diverges]
+spin: Nat -> Nat
+spin n = spin n

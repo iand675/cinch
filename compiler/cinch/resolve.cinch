@@ -1045,8 +1045,10 @@ rename-decl machines home visible declarations methods d = case d of
   DHotpatch s hspec -> (case hspec of
     Err message -> ([], fail s message)
     Ok (MkHotpatchSpec kind name slot strat st-repr ver) ->
-      let resolved-name = if kind == "module" then home else global-name home name in
-      ([DHotpatch s (Ok (MkHotpatchSpec kind resolved-name slot strat st-repr ver))], []))
+      -- The parser leaves the kind empty for an attribute of the module.
+      if kind == "" then
+        ([DHotpatch s (Ok (MkHotpatchSpec "module" home (if slot == "" then home else slot) strat st-repr ver))], [])
+      else ([DHotpatch s (Ok (MkHotpatchSpec kind (global-name home name) slot strat st-repr ver))], []))
   -- The parser could not model this declaration at all, so the text it
   -- could not read is the only useful thing to report. Falling through to
   -- the catch-all below would claim namespace work is missing when the

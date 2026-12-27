@@ -25,8 +25,8 @@ import data/string hiding (
 )
 import data/string as string
 import text/lex (
-  LToken, TEOF, TInt, TOp, TPunct, TVar, TWord, Token, bytes-slice, lt-span, lt-token, lt-virtual,
-  span-col, span-end, span-start
+  LToken, TAttr, TEOF, TInt, TOp, TPunct, TVar, TWord, Token, bytes-slice, lt-span, lt-token,
+  lt-virtual, span-col, span-end, span-start
 )
 import text/lex/token (Span)
 import text/parse (EFail, Error)
@@ -40,14 +40,14 @@ export Fix (..), LocalFunction, LocalMemo, LocalSignature, LocalStrict, LocalSyn
   PTBenchOnly, PTErr
 export PTOGroup, PTOIgnore, PTOMeasurement, PTORetries, PTOSamples, PTOSerial, PTOShouldFail, PTOTag
 export PTOThroughputBytes, PTOThroughputElements, PTOTimeout, PTOWarmup, PTOpt, PTTest, PTTestOnly
-export ParsedTestItem, ParsedTestOpt, attach-module-hotpatch-name, compile-fail-attribute,
+export ParsedTestItem, ParsedTestOpt, compile-fail-attribute,
   con-name-p
 export recover-decl, recover-field, exported-fixities, field-attribute-tail, hotpatch-attribute
 export indexed-exported-fixities, indexed-module-scope-fixes, is-boundary-tok, is-eof-t
 export resolve-keyword-t, resolve-is-tilde, clause-stop, is-word-t, list-end-span, list-start-span,
   lookup-fix, module-fix-errors
-export module-scope-fixes, name-seen, op-expr-of, parse-check-mutations-body, profile-attribute,
-  run-span
+export module-attribute, module-attributes, module-scope-fixes, name-seen, op-expr-of,
+  parse-check-mutations-body, run-span
 export scan-fixities-table, slice-src, str-nat, strip-attr-parens
 export attribute-argument, strip-attr-parens, strip-attr-quotes, take-region, test-attribute
 
@@ -650,14 +650,6 @@ profile-attribute raw =
     else None
   else None
 
-attach-module-hotpatch-name: String -> List Decl -> List Decl
-attach-module-hotpatch-name mod-name ds = case ds of
-  [] -> []
-  (DHotpatch sp (Ok (MkHotpatchSpec kind name slot strat st-repr ver))) : rest ->
-    let resolved-slot = if slot == "" then mod-name else slot in
-    (DHotpatch sp (Ok (MkHotpatchSpec "module" mod-name resolved-slot strat st-repr ver))) : (attach-module-hotpatch-name mod-name rest)
-  d : rest -> d : (attach-module-hotpatch-name mod-name rest)
-
 strip-quotes-opt: String -> Option String
 strip-quotes-opt raw =
   let s = string-strip raw
@@ -1177,3 +1169,22 @@ field-attribute-tail: List LToken -> List LToken
 field-attribute-tail toks = case toks of
   t : rest -> if lt-virtual t && is-punct-t (lt-token t) ";" then rest else toks
   [] -> []
+
+module-attribute: Span -> String -> Decl
+module-attribute at text = case profile-attribute text of
+  Some profile -> DModuleProfile at profile
+  None -> case hotpatch-attribute text of
+    Some parsed -> DHotpatch at parsed
+    None -> DGeneratedGroup at "__cinch_mod_attr__" text (decl-spine at [])
+
+-- | The attributes in front of a module header, and the tokens from `module` on.
+module-attributes: List LToken -> Option (List Decl, List LToken)
+module-attributes toks = case toks of
+  t : rest -> case lt-token t of
+    TWord "module" -> Some ([], toks)
+    TPunct ";" | lt-virtual t -> module-attributes rest
+    TAttr text -> case module-attributes rest of
+      Some (attributes, header) -> Some (module-attribute (sp-of t) text : attributes, header)
+      None -> None
+    _ -> None
+  [] -> None

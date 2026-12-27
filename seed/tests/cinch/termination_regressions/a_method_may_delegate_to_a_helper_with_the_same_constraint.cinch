@@ -1,0 +1,18 @@
+-- `visit` and `visit-chain` each take their own `Applicative` dictionary.
+-- expect: check
+import category/applicative (Applicative, lift-a2, pure)
+
+data Chain a
+  | End
+  | Link a (Chain a)
+
+signature Visit t
+  visit: forall f a b. Applicative f => (a -> f b) -> t a -> f (t b)
+
+visit-chain: forall f a b. Applicative f => (a -> f b) -> Chain a -> f (Chain b)
+visit-chain f chain = case chain of
+  End -> pure End
+  Link x rest -> lift-a2 (\y more -> Link y more) (f x) (visit-chain f rest)
+
+instance Visit_Chain: Visit Chain
+  visit f chain = visit-chain f chain

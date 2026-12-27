@@ -668,7 +668,7 @@ finish-module-context-native-inner inspect-models tuning imports retain home (Pr
         ElaborationImports (Ok loaded) _ _ _ _ _ _ _ -> imported-diverging (list/map (\member -> ((member: LoadedInterface).name, member.doc)) (loaded.set-members))
         other -> [] in
   let (redundant-div-rows, divergence-rows, term-store) = case store-errors verified of
-        [] -> (case check-termination-and-redundant-diverges tuning home ds (is-corec-name kinds) imported-div specs datas core todo-store of
+        [] -> (case check-termination-and-redundant-diverges tuning home ds (is-corec-name kinds) imported-div specs datas descriptions instances core todo-store of
           (rows, facts, checked) -> (rows, facts, check-inhabited datas (collect-initial-div ds core) core checked))
         other -> ([], [], todo-store) in
   let (redundant-pat-rows, pat-store) = case store-errors verified of

@@ -780,6 +780,7 @@ lss-escape-sites ctx sites st = case sites of
               Some fvals -> lss-escape-list ctx fvals st-m in
         lss-escape-sites ctx rest st1
 
+#[diverges]
 lss-escape-list: LssCtx -> list/List LssVal -> LssState -> LssState
 lss-escape-list ctx xs st = case xs of
   [] -> st

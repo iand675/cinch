@@ -13,7 +13,7 @@ import cinch/core/syntax (
   CoreEvidence, CoreTerm, core-constructor-fields, core-data-constructors, core-data-name,
   term-children
 )
-import cinch/infer/termination/arith (short-global-name)
+import cinch/export-type (short-global-name)
 import cinch/type (Requirement, Scheme, scheme-body, scheme-requirements)
 import cinch/type/syntax (
   Store, UApp, UArg, UBound, UCon, UEnd, UForall, UFun, UFunEff, UPi, UProofFun, UQual, URefine,

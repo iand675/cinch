@@ -1,0 +1,11 @@
+-- All three form one cycle, but `ping` and `pong` also loop without `retry`.
+-- expect: refuse "not proved terminating"
+#[diverges]
+retry: Nat -> Nat
+retry n = ping n
+
+ping: Nat -> Nat
+ping n = if n == 1000 then retry n else pong n
+
+pong: Nat -> Nat
+pong n = ping n

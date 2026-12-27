@@ -528,6 +528,7 @@ quote-splice-walk classes kinds families env locals expression found st = case e
     Ok (f1, s1) -> quote-splice-walk classes kinds families env locals rest f1 s1)
   _ -> Ok (found, st)
 
+#[diverges]
 quote-splice-walk-list: list/List (String, Kind) -> TypeContext -> ConstructorFamilies -> list/List CheckedBinding -> list/List (String, UType) -> list/List Expr -> list/List (Span, String) -> Store -> Result String (list/List (Span, String), Store)
 quote-splice-walk-list classes kinds families env locals xs found st = case xs of
   [] -> Ok (found, st)
@@ -785,6 +786,7 @@ visible-application classes kinds env locals head args st = case head of
     (_, result) -> result
   _ -> term-error (expr-span head) "visible type arguments require a named function" st
 
+#[diverges]
 infer-raw: list/List (String, Kind) -> TypeContext -> ConstructorFamilies -> list/List CheckedBinding -> list/List (String, UType) -> Expr -> Store -> (CoreTerm, Store)
 infer-raw classes kinds families env locals expr st = case expr of
   ETypeApp _ head arg -> visible-application classes kinds env locals head [arg] st
@@ -893,11 +895,13 @@ infer-raw classes kinds families env locals expr st = case expr of
   ENeg s value -> infer classes kinds families env locals (EApp s (EVar s (source-method-symbol "algebra/arithmetic.Neg" "negate")) value) st
   EBin s op a b -> infer-operator classes kinds families env locals s op a b st
   other -> term-error (expr-span expr) "expression needs effect, dictionary or dependent elaboration" st
+#[diverges]
 check: list/List (String, Kind) -> TypeContext -> ConstructorFamilies -> list/List CheckedBinding -> list/List (String, UType) -> Expr -> UType -> Store -> (CoreTerm, Store)
 check classes kinds families env locals expr expected st = case normalize st expected of
   UForall qs inner -> check-poly-intro classes kinds families env locals expr (UForall qs inner) st
   UQual qs inner -> check-qual-intro classes kinds families env locals expr (UQual qs inner) st
   other -> check-monotype classes kinds families env locals expr expected st
+#[diverges]
 check-monotype: list/List (String, Kind) -> TypeContext -> ConstructorFamilies -> list/List CheckedBinding -> list/List (String, UType) -> Expr -> UType -> Store -> (CoreTerm, Store)
 check-monotype classes kinds families env locals expr expected st = case expr of
   ELetScope sp body -> scoped-let sp (check classes kinds families env locals body expected) st
@@ -1865,6 +1869,7 @@ check-do classes kinds families env locals sp statements expected st = case sele
   Err message -> term-error sp message st
   Ok owner -> let direct = owner == "effect/sequencing.DirectSequencing" && length-nat (provider-owners (env-givens env)) == 0 in
     check-do-statements direct owner classes kinds families env locals sp statements expected st
+#[diverges]
 check-do-statements: Bool -> String -> list/List (String, Kind) -> TypeContext -> ConstructorFamilies -> list/List CheckedBinding -> list/List (String, UType) -> Span -> Expr -> UType -> Store -> (CoreTerm, Store)
 check-do-statements direct owner classes kinds families env locals sp statements expected st = case statements of
   EArg at first (EArgsEnd end) -> (case first of

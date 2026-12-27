@@ -189,6 +189,7 @@ expression definitions locals w term = case w.globals.source-trace of
   None -> expression-inner definitions locals w term
   Some actual -> case expression-inner definitions locals (runtime-source-push term w) term of
     (done, result) -> (runtime-source-pop done, result)
+#[diverges]
 expression-inner: list/List CoreDefinition -> list/List Local -> Writer -> CoreTerm -> (Writer, String)
 expression-inner definitions locals w input = let term = late-case locals w input in case term of
   CInt sp ty text -> if number ty then decimal w ty text else if raw-integer ty then (w, text)
@@ -675,6 +676,7 @@ box-gadt-constructor definitions locals w sp d cctx c tag args =
           Some codes -> allocate-constructor-fields d ready (shape-description 1 tag (word-codes codes)) arg-tys values
 direct-call: list/List CoreDefinition -> list/List Local -> Writer -> Span -> String -> list/List UType -> list/List CoreTerm -> (Writer, String)
 direct-call definitions locals w sp name actuals args = call-name definitions locals w sp name actuals [] args
+#[diverges]
 call-name: list/List CoreDefinition -> list/List Local -> Writer -> Span -> String -> list/List UType -> list/List String -> list/List CoreTerm -> (Writer, String)
 call-name definitions locals w sp name actuals givens args = if (case program-foreign-binding name (writer-program w) of Some plan -> True; None -> False) then foreign-call definitions locals w sp name givens args else if (case mvar-plan name of Some plan -> True; None -> False) then (mvar-call (expr-hooks ())) definitions locals w sp name actuals givens args else if (case array-plan name of Some plan -> True; None -> False) then (array-call (expr-hooks ())) definitions locals w sp name actuals givens args else if builtin-known name then (builtin-call (expr-hooks ())) definitions locals w sp name actuals givens args else
   case instance-named name ((writer-program w).instances) of
@@ -1179,6 +1181,7 @@ external-call-unit definitions locals w sp unit sc givens args =
           None -> unsupported w sp (cat ["external function lacks concrete checked word representations: ", unit.symbol, " with checked type ", type-text (scheme-body sc)])
         None -> unsupported w sp "external unit arity exceeds its checked function telescope")
       else unsupported w sp "external function context disagrees with its checked scheme"
+#[diverges]
 index-expression: list/List Local -> Writer -> Span -> UType -> (Writer, String)
 index-expression locals w sp value = if not (typed-index-admissible value) then unsupported w sp "implicit value argument has no solved checked index witness" else case value of
   UIndexConstructor name (UCon owner KType) UEnd -> (case constructor name (writer-program w) of

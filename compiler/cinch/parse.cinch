@@ -20,10 +20,10 @@ import cinch/parse/shapes (derive-lib)
 import cinch/parse/shapes (lower-shapes)
 import cinch/parse/temporal-attribute (unchecked-attributes)
 import cinch/parse/token (
-  Fix, attach-module-hotpatch-name, is-boundary-tok, recover-decl, take-region
+  Fix, is-boundary-tok, recover-decl, take-region
 )
-import cinch/parse/token (hotpatch-attribute, indexed-module-scope-fixes, is-word-t)
-import cinch/parse/token (module-fix-errors, profile-attribute, scan-fixities-table, slice-src)
+import cinch/parse/token (indexed-module-scope-fixes, is-word-t, module-attribute)
+import cinch/parse/token (module-fix-errors, scan-fixities-table, slice-src)
 import cinch/parse/token-soa (
   TokenTable, module-eof, module-tokens, split-top-level-module-ranges-soa, token-table-from-list
 )
@@ -213,10 +213,15 @@ flatten-submodule-list: String -> List (Span, String, List Decl) -> List Module
 flatten-submodule-list parent nested = case nested of
   [] -> []
   (sp, child-name, ds) : rest ->
-    let full-name = if parent == "" || parent == "Main" then child-name else parent <> "/" <> child-name
-        expanded = expand-module-deriving full-name (lower-shapes ds)
-        with-parent = if parent == "" || parent == "Main" then expanded else (DSource sp "#nested-parent" (JStr parent)) : expanded
-        flattened = flatten-module-submodules False (Module sp full-name (decl-spine sp with-parent))
+    let
+      -- A file without a header is itself named `Main`, so that name does not
+      -- qualify its nested modules. A nested `Main` is qualified all the same,
+      -- or the two would collide.
+      unqualified = parent == "" || parent == "Main" && child-name /= "Main"
+      full-name = if unqualified then child-name else parent <> "/" <> child-name
+      expanded = expand-module-deriving full-name (lower-shapes ds)
+      with-parent = if unqualified then expanded else (DSource sp "#nested-parent" (JStr parent)) : expanded
+      flattened = flatten-module-submodules False (Module sp full-name (decl-spine sp with-parent))
     in flattened <> flatten-submodule-list parent rest
 
 #[diverges]
@@ -393,41 +398,29 @@ parse-module default-name toks src headers fix =
   parse-module-attrs default-name toks src headers fix []
 
 parse-module-attrs: String -> List LToken -> Bytes -> HashMap String Module -> List (String, Fix) -> List Decl -> Ps Module
-parse-module-attrs default-name toks src headers fix profiles =
+parse-module-attrs default-name toks src headers fix attributes =
   case toks of
     t : rest -> case lt-token t of
-      TAttr text ->
-        let next-profiles = case profile-attribute text of
-              Some prof -> (DModuleProfile (sp-of t) prof) : profiles
-              None -> case hotpatch-attribute text of
-                Some hp -> (DHotpatch (sp-of t) hp) : profiles
-                None -> (DGeneratedGroup (sp-of t) "__cinch_mod_attr__" text (decl-spine (sp-of t) [])) : profiles in
-        parse-module-attrs default-name rest src headers fix next-profiles
-      TInnerAttr text ->
-        let next-profiles = case profile-attribute text of
-              Some prof -> (DModuleProfile (sp-of t) prof) : profiles
-              None -> case hotpatch-attribute text of
-                Some hp -> (DHotpatch (sp-of t) hp) : profiles
-                None -> (DGeneratedGroup (sp-of t) "__cinch_mod_attr__" text (decl-spine (sp-of t) [])) : profiles in
-        parse-module-attrs default-name rest src headers fix next-profiles
-      TPunct ";" -> parse-module-attrs default-name rest src headers fix profiles
+      TAttr text -> parse-module-attrs default-name rest src headers fix (module-attribute (sp-of t) text : attributes)
+      TInnerAttr text -> parse-module-attrs default-name rest src headers fix (module-attribute (sp-of t) text : attributes)
+      TPunct ";" -> parse-module-attrs default-name rest src headers fix attributes
       TPunct "{" ->
         let start = sp-of t in
         case parse-module-block default-name toks src headers fix of
           POk ds rest4 -> let finish = case rest4 of next : more -> span-start (sp-of next); [] -> nat-to-u64-clamped (len src) in
             let sp = Span (span-start start) finish (lex/span-line start) (span-col start) in
-            POk (Module sp default-name (decl-spine sp ((attach-module-hotpatch-name default-name (reverse profiles)) <> ds))) rest4
+            POk (Module sp default-name (decl-spine sp (reverse attributes <> ds))) rest4
           PBad -> PBad
       TEOF ->
         let start = sp-of t in
-        POk (Module start default-name (decl-spine start (attach-module-hotpatch-name default-name (reverse profiles)))) toks
+        POk (Module start default-name (decl-spine start (reverse attributes))) toks
       other ->
-        if is-word-t (lt-token t) "module" then parse-module-rest (sp-of t) (reverse profiles) rest src headers fix
+        if is-word-t (lt-token t) "module" then parse-module-rest (sp-of t) (reverse attributes) rest src headers fix
         else PBad
     [] -> PBad
 
 parse-module-rest: Span -> List Decl -> List LToken -> Bytes -> HashMap String Module -> List (String, Fix) -> Ps Module
-parse-module-rest start profiles toks src headers fix =
+parse-module-rest start attributes toks src headers fix =
   case parse-path toks of
     POk name rest1 -> case rest1 of
       w : rest3 ->
@@ -435,7 +428,7 @@ parse-module-rest start profiles toks src headers fix =
         case parse-module-block name body-toks src headers fix of
           POk ds rest4 -> let finish = case rest4 of next : more -> span-start (sp-of next); [] -> nat-to-u64-clamped (len src) in
             let sp = Span (span-start start) finish (lex/span-line start) (span-col start) in
-            POk (Module sp name (decl-spine sp ((attach-module-hotpatch-name name profiles) <> ds))) rest4
+            POk (Module sp name (decl-spine sp (attributes <> ds))) rest4
           PBad -> PBad
       [] -> PBad
     PBad -> PBad

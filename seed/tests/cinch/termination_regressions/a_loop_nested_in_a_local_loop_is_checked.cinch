@@ -1,0 +1,11 @@
+-- expect: refuse "`count`" "terminat"
+count: Nat -> Nat
+count n =
+  letrec
+    outer: Nat -> Nat
+    outer = \m ->
+      letrec
+        spin: Nat -> Nat
+        spin = \k -> spin k
+      in if m == 0 then 0 else spin m + outer (m - 1)
+  in outer n

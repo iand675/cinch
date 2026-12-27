@@ -1,0 +1,4 @@
+-- Not every `bind` sequences effects.
+-- expect: refuse "not proved terminating"
+bind: Nat -> (Nat -> Nat) -> Nat
+bind n next = bind n (\x -> next x)

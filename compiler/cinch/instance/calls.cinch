@@ -1,0 +1,99 @@
+-- Which definitions a Core term calls, class methods included.
+import algebra/semigroup
+import cinch/core/ops (CoreDefinition)
+import cinch/core/syntax (
+  CEArgument, CEGiven, CEInstance, CMethod, CQualElim, CQualifiedUse, CScope, CUse, CoreEvidence,
+  CoreGiven, CoreTerm
+)
+import cinch/nominal (GlobalSymbol)
+import cinch/type (Requirement, scheme-requirements)
+import data/hash-map (HashMap)
+import data/hash-map as hash-map
+import data/list (List, concat-map, foldl, lookup, map)
+import data/option (None, Option, Some, from, is-some, to-list)
+
+export Instances, add-instance, called-definition, methods-of, no-instances, passed-instances, within
+
+-- | The instances of a module, seen from one of its definitions.
+data Instances = {
+  -- Slot and symbol of each method definition, by the instance's name.
+  methods: HashMap String (List (Nat, String)),
+  -- The dictionary parameter through which a method reaches its own instance,
+  -- and that instance's name, by the symbol of the method definition.
+  selves: HashMap String (String, String),
+  -- The entry of `selves` for the current definition. Dictionary parameter
+  -- names are unique only within a definition, so no other entry may be matched.
+  self: Option (String, String),
+}
+
+no-instances: Instances
+no-instances = Instances hash-map/empty hash-map/empty None
+
+within: CoreDefinition -> Instances -> Instances
+within definition instances =
+  Instances { ..instances, self = hash-map/lookup definition.name instances.selves }
+
+add-instance: String -> List (Nat, CoreDefinition) -> Instances -> Instances
+add-instance name definitions instances = Instances {
+  ..instances,
+  methods = hash-map/insert name (map (\(slot, d) -> (slot, (d: CoreDefinition).name)) definitions) instances.methods,
+  selves = foldl (\selves (_, d) -> add-self name d selves) instances.selves definitions,
+}
+
+add-self: String -> CoreDefinition -> HashMap String (String, String) -> HashMap String (String, String)
+add-self owner definition selves =
+  case self-parameter (scheme-requirements definition.scheme) definition.givens of
+    Some symbol -> hash-map/insert definition.name (symbol, owner) selves
+    None -> selves
+
+self-parameter: List Requirement -> List CoreGiven -> Option String
+self-parameter requirements givens = case (requirements, givens) of
+  (requirement : _, given : _) | requirement.name == "#instance-self" -> Some given.symbol
+  (_ : rest, _ : more) -> self-parameter rest more
+  _ -> None
+
+methods-of: Instances -> String -> List (Nat, String)
+methods-of instances name = from [] (hash-map/lookup name instances.methods)
+
+-- | The definition that a call with this head runs, if the head names one.
+-- A method names one only if its instance is known.
+called-definition: Instances -> CoreTerm -> Option String
+called-definition instances head = case head of
+  CUse _ _ (GlobalSymbol name) role _ | role /= "constructor" -> Some name
+  CQualifiedUse _ _ (GlobalSymbol name) role _ _ | role /= "constructor" -> Some name
+  CMethod _ _ _ _ slot _ (dictionary : _) -> case evidence-instance instances dictionary of
+    Some name -> lookup slot (methods-of instances name)
+    None -> None
+  _ -> None
+
+-- | The instances that this term passes to other code, which may call any of
+-- their methods with any argument.
+passed-instances: Instances -> CoreTerm -> List String
+passed-instances instances term = case term of
+  CUse _ _ (GlobalSymbol name) _ _ -> named-instance instances name
+  CQualifiedUse _ _ (GlobalSymbol name) _ _ evidence ->
+    named-instance instances name <> concat-map (evidence-instances instances) evidence
+  CMethod _ _ _ _ _ _ (CEInstance _ _ _ _ context : evidence) ->
+    concat-map (evidence-instances instances) (context : evidence)
+  CMethod _ _ _ _ _ _ (_ : evidence) -> concat-map (evidence-instances instances) evidence
+  CQualElim _ _ _ evidence -> concat-map (evidence-instances instances) evidence
+  CScope _ _ _ evidence _ -> evidence-instances instances evidence
+  _ -> []
+
+named-instance: Instances -> String -> List String
+named-instance instances name = if is-some (hash-map/lookup name instances.methods) then [name] else []
+
+evidence-instances: Instances -> CoreEvidence -> List String
+evidence-instances instances evidence = to-list (evidence-instance instances evidence)
+  <> case evidence of
+    CEInstance _ _ _ _ context -> evidence-instances instances context
+    CEArgument _ first rest -> evidence-instances instances first <> evidence-instances instances rest
+    _ -> []
+
+evidence-instance: Instances -> CoreEvidence -> Option String
+evidence-instance instances evidence = case evidence of
+  CEInstance _ _ name _ _ -> Some name
+  CEGiven _ _ symbol -> case instances.self of
+    Some (parameter, name) | parameter == symbol -> Some name
+    _ -> None
+  _ -> None
