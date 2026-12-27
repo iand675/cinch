@@ -5,6 +5,7 @@ import data/list as list
 
 import algebra/semigroup
 import cinch/body-contract (ForeignParameter, RuntimePrimVariant)
+import cinch/builtin/names (array-type-name)
 import cinch/core/grind/simplex (core-alternative-covers, erased-pattern)
 import cinch/core/ops (CoreClause, CoreDefinition)
 import cinch/core/syntax (
@@ -72,7 +73,7 @@ import cinch/type/syntax (
 )
 import data/array as data-array
 import data/hash-map (HashMap)
-import data/list (any, concat-map, elem, foldl, map, reverse)
+import data/list (all, any, concat-map, elem, foldl, map, partition, reverse)
 import text/lex/token (Span)
 import text/scan (string-starts-with)
 import text/show (int-to-string, nat-to-string)
@@ -1441,6 +1442,23 @@ has-live-unowned-borrowed locals roots terms =
   list-non-empty terms && any (\loc -> case loc of
     Borrowed lid _ lw -> is-non-param-unowned lw roots && any (term-uses-id lid) terms
     other -> False) locals
+
+-- A live local without a root of its own may point into a cell that a move
+-- gives away, so it blocks the move. Arrays can still move: no pattern
+-- binds into an array, and reading an element returns its own reference.
+move-array-roots: list/List Local -> (list/List Local -> (list/List Local, list/List Local)) -> (list/List Local, list/List Local)
+move-array-roots roots move =
+  let (arrays, others) = partition is-array-root roots
+      (moved, remaining) = move arrays
+  in (moved, remaining <> others)
+
+is-array-root: Local -> Bool
+is-array-root root = case root of
+  Discard ty _ -> (case base ty of
+    UApp (UCon name _) _ -> array-type-name name
+    _ -> False)
+  _ -> False
+
 -- Only a fully applied worker consumes its inputs. Imported calls must
 -- use the selected unit's own lent mask, not a local name or an inferred
 -- source arity. Leave evidence, effects and indirect calls alone.
@@ -1481,8 +1499,9 @@ move-call-inputs locals roots w call live =
   let unchanged = (locals, roots)
       u = unwrap-move-term call
   in if list-null roots || not (move-scope-safe locals) || term-can-yield u || term-uses-ev u
-    || any term-can-yield live || any term-uses-ev live
-    || has-live-unowned-borrowed locals roots live then unchanged
+    || any term-can-yield live || any term-uses-ev live then unchanged
+  else if has-live-unowned-borrowed locals roots live && not (all is-array-root roots) then
+    move-array-roots roots (\arrays -> move-call-inputs locals arrays w u live)
   else case u of
     CTuple _ _ fields ->
       (case term-fields fields of
@@ -1491,6 +1510,15 @@ move-call-inputs locals roots w call live =
             Some (moved, remaining) -> move-field-calls moved remaining w live args
             None -> unchanged)
         None -> unchanged)
+    CLet _ _ id _ sc rhs next
+      | list-null (scheme-params sc)
+        && list-null (scheme-requirements sc)
+        && not (row-guarded next) ->
+      let (moved, remaining) = move-call-inputs locals roots w next (rhs : live)
+      in if deferred-let w id sc rhs next || may-sink-into-branch w id rhs next then (moved, remaining)
+         else move-call-inputs moved remaining w rhs (next : live)
+    CLet _ _ _ _ _ _ _ -> unchanged
+    CCase _ _ scrut alts -> move-case-scrut-locals-with locals roots w scrut alts live
     _ -> (case head u of
       CUse _ _ (GlobalSymbol name) role actuals | role == "value" || role == "external" || role == "constructor" || role == "foreign" || role == "intrinsic" ->
         (case tail-move-call live locals roots w u of
@@ -1543,28 +1571,10 @@ branches-before-use id term = case unwrap-move-term term of
   _ -> False
 
 move-result-inputs: list/List Local -> list/List Local -> Writer -> CoreTerm -> (list/List Local, list/List Local)
-move-result-inputs locals roots w body =
-  move-result-inputs-with locals roots w [] body
-
-#[diverges]
-move-result-inputs-with: list/List Local -> list/List Local -> Writer -> list/List CoreTerm -> CoreTerm -> (list/List Local, list/List Local)
-move-result-inputs-with locals roots w live body =
-  if list-null roots then (locals, roots)
-  else case unwrap-move-term body of
-    CLet _ _ _ _ sc rhs next | list-null (scheme-params sc) && row-guarded next && core-alternative-covers next && list-null live ->
-      move-case-scrut-locals locals roots w rhs next
-    CLet _ _ id _ sc rhs next
-      | list-null (scheme-params sc)
-        && list-null (scheme-requirements sc)
-        && not (row-guarded next)
-        && not (term-can-yield rhs)
-        && not (term-uses-ev rhs)
-        && not (term-uses-ev next) ->
-      let (moved1, rem1) = move-result-inputs-with locals roots w (rhs : live) next
-      in if deferred-let w id sc rhs next || may-sink-into-branch w id rhs next then (moved1, rem1)
-         else move-call-inputs moved1 rem1 w rhs (next : live)
-    CCase _ _ value alts -> move-case-scrut-locals-with locals roots w value alts live
-    unwrapped -> move-call-inputs locals roots w unwrapped live
+move-result-inputs locals roots w body = case unwrap-move-term body of
+  CLet _ _ _ _ sc rhs next | list-null (scheme-params sc) && row-guarded next && core-alternative-covers next ->
+    move-case-scrut-locals locals roots w rhs next
+  unwrapped -> move-call-inputs locals roots w unwrapped []
 
 -- The product worker builds parameter-roots for every runtime argument.
 -- Its calling convention is independent of the public worker's lent mask.
@@ -1580,7 +1590,9 @@ move-cpr-inputs-masked locals roots args alts mask =
 
 move-case-scrut-locals-with: list/List Local -> list/List Local -> Writer -> CoreTerm -> CoreTerm -> list/List CoreTerm -> (list/List Local, list/List Local)
 move-case-scrut-locals-with locals roots w scrut alts live =
-  if list-null roots || has-live-unowned-local locals roots alts || any (has-live-unowned-local locals roots) live then (locals, roots)
+  if list-null roots then (locals, roots)
+  else if any (has-live-unowned-local locals roots) (alts : live) && not (all is-array-root roots) then
+    move-array-roots roots (\arrays -> move-call-inputs locals arrays w scrut (alts : live))
   else move-call-inputs locals roots w scrut (alts : live)
 
 move-case-scrut-locals: list/List Local -> list/List Local -> Writer -> CoreTerm -> CoreTerm -> (list/List Local, list/List Local)

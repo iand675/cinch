@@ -1,0 +1,62 @@
+-- expect: run 0
+import data/array as array
+import data/nat
+
+#[noinline]
+size: Array U32 -> Nat
+size a = array/length a
+
+#[noinline]
+case-argument: Array U32 -> Nat -> Nat
+case-argument a i = size (case array/set a i 7 of
+  Some b -> b
+  None -> array/empty)
+
+#[noinline]
+let-argument: Array U32 -> Nat -> Nat
+let-argument a i = size (
+  let j = saturating-sub i 1
+  in case array/set a j 7 of
+    Some b -> b
+    None -> array/replicate j 0)
+
+-- `a` is still needed after the update, so the update must copy it.
+#[noinline]
+old-and-new: Array U32 -> Nat -> (Array U32, Array U32)
+old-and-new a i = (a, (case array/set a i 7 of
+  Some b -> b
+  None -> array/empty))
+
+-- `a` is the result if the update fails, so the update must copy it.
+#[noinline]
+set-or-keep: Array U32 -> Nat -> Array U32
+set-or-keep a i = case array/set a i 7 of
+  Some b -> b
+  None -> a
+
+#[noinline]
+count-keys: Array U32 -> List Nat -> Array U32
+count-keys counts keys = case keys of
+  [] -> counts
+  key : rest -> case array/get counts key of
+    None -> array/empty
+    Some n -> case array/set counts key (wrapping-add-u32 n 1) of
+      None -> array/empty
+      Some next -> count-keys next rest
+
+at: Array U32 -> Nat -> U32
+at a i = case array/get a i of
+  Some x -> x
+  None -> 99
+
+main: Int
+main =
+  if case-argument (array/replicate 3 1) 0 /= 3 then 1
+  else if let-argument (array/replicate 3 1) 9 /= 8 then 2
+  else if at (count-keys (array/replicate 3 0) [1, 2, 1]) 1 /= 2 then 4
+  else case old-and-new (array/replicate 3 1) 0 of
+    (old, new) ->
+      if at old 0 /= 1 then 6
+      else if at new 0 /= 7 then 7
+      else if at (set-or-keep new 5) 0 /= 7 then 8
+      else 0
