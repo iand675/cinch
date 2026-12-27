@@ -12,7 +12,8 @@ import cinch/core/syntax (
   CQualifiedUse, CRecursiveBinding, CRecursiveFunctions, CRecursiveValues, CRefine, CRefineProof,
   CTuple, CUse, CorePattern, CoreTerm, core-type, term-children
 )
-import cinch/export-type (defining-name)
+import cinch/export-type (defining-name, short-global-name)
+import cinch/instance/calls (Instances, called-definition, passed-methods)
 import cinch/nominal (
   global-algebra-arithmetic-nonzero, global-data-core-cons, interface-global, interface-identity
 )
@@ -121,7 +122,7 @@ spec-unwind-apply-mode: Bool -> CoreTerm -> list/List CoreTerm -> (CoreTerm, lis
 spec-unwind-apply-mode allow-eff term args = case term of
   CApply _ _ f x -> spec-unwind-apply-mode allow-eff f (x : args)
   CApplyEff _ _ _ f x -> if allow-eff then spec-unwind-apply-mode allow-eff f (x : args) else (term, args)
-  CErasedApply _ _ _ f _ -> spec-unwind-apply-mode allow-eff f args
+  CErasedApply _ _ _ f x -> spec-unwind-apply-mode allow-eff f (x : args)
   CPolyElim _ _ f _ -> spec-unwind-apply-mode allow-eff f args
   CQualElim _ _ f _ -> spec-unwind-apply-mode allow-eff f args
   CForget _ _ inner -> spec-unwind-apply-mode allow-eff inner args
@@ -426,13 +427,7 @@ spec-any-mentions callees terms = case terms of
 
 #[diverges]
 spec-mentions-callee: (CoreTerm -> Option (Nat, Nat)) -> CoreTerm -> Bool
-spec-mentions-callee callees term = case term of
-  CUse _ _ (GlobalSymbol symbol) _ _ -> case callees term of Some _ -> True; None -> False
-  CQualifiedUse _ _ (GlobalSymbol symbol) _ _ _ -> case callees term of Some _ -> True; None -> False
-  CLocal _ _ _ _ _ -> case callees term of
-    Some _ -> True
-    None -> spec-any-mentions callees (term-children term)
-  other -> spec-any-mentions callees (term-children other)
+spec-mentions-callee callees term = is-some (callees term) || spec-any-mentions callees (term-children term)
 
 spec-lookup-alias: Nat -> list/List (Nat, CoreTerm) -> Option CoreTerm
 spec-lookup-alias id aliases = case aliases of
@@ -698,21 +693,10 @@ spec-handle-apply allow-eff st callees self-idx src-arity locals ctors slots pos
 #[diverges]
 spec-collect-term-mode: Bool -> Store -> (CoreTerm -> Option (Nat, Nat)) -> Nat -> Nat -> list/List (Nat, list/List (Nat, Bool)) -> list/List SpecCtorOrigin -> list/List (Nat, SpecScrutSlot) -> list/List Nat -> list/List (Nat, CoreTerm) -> CoreTerm -> Option (list/List SizeGraph)
 spec-collect-term-mode allow-eff st callees self-idx src-arity locals ctors slots pos-vars aliases term = case term of
-  CLocal _ _ _ _ _ -> case callees term of
-    Some (dst-idx, dst-arity) ->
-      if dst-arity == 0 then Some [SizeGraph self-idx dst-idx src-arity 0 []] else None
-    None -> spec-collect-terms-mode allow-eff st callees self-idx src-arity locals ctors slots pos-vars aliases (term-children term)
-  CUse sp ty (GlobalSymbol symbol) role actuals -> case callees term of
-    Some (dst-idx, dst-arity) ->
-      if dst-arity == 0 then Some [SizeGraph self-idx dst-idx src-arity 0 []] else None
-    None -> Some []
-  CQualifiedUse sp ty (GlobalSymbol symbol) role actuals evidence -> case callees term of
-    Some (dst-idx, dst-arity) ->
-      if dst-arity == 0 then Some [SizeGraph self-idx dst-idx src-arity 0 []] else None
-    None -> Some []
   CApply sp ty f x -> spec-handle-apply allow-eff st callees self-idx src-arity locals ctors slots pos-vars aliases term
   CApplyEff sp ty row f x ->
     if allow-eff then spec-handle-apply allow-eff st callees self-idx src-arity locals ctors slots pos-vars aliases term else None
+  CErasedApply _ _ _ _ _ -> spec-handle-apply allow-eff st callees self-idx src-arity locals ctors slots pos-vars aliases term
   CLambda sp ty pat body ->
     spec-collect-term-mode allow-eff st callees self-idx src-arity locals ctors slots pos-vars aliases body
   CRecursiveFunctions sp ty members body ->
@@ -754,7 +738,10 @@ spec-collect-term-mode allow-eff st callees self-idx src-arity locals ctors slot
           (case spec-collect-term-mode allow-eff st callees self-idx src-arity next-locals ctors next-slots pos-vars aliases body of
             None -> None
             Some g2 -> Some (g1 <> g2))
-  other -> spec-collect-terms-mode allow-eff st callees self-idx src-arity locals ctors slots pos-vars aliases (term-children term)
+  other -> case callees term of
+    Some (dst-idx, dst-arity) ->
+      if dst-arity == 0 then Some [SizeGraph self-idx dst-idx src-arity 0 []] else None
+    None -> spec-collect-terms-mode allow-eff st callees self-idx src-arity locals ctors slots pos-vars aliases (term-children term)
 
 pure-signature: UType -> Bool
 pure-signature ty = case ty of
@@ -823,11 +810,22 @@ spec-index-runtime-defs defs idx entries arities = case defs of
       None -> None
       Some arity -> spec-index-runtime-defs rest (idx + 1) ((name, (idx, arity)) : entries) (arity : arities)
 
-check-runtime-sct-scc-reason: Store -> list/List CoreDefinition -> Option String
-check-runtime-sct-scc-reason st defs = case spec-index-runtime-defs defs 0 [] [] of
+check-runtime-sct-scc-reason: Store -> Instances -> list/List CoreDefinition -> Option String
+check-runtime-sct-scc-reason st instances defs = case spec-index-runtime-defs defs 0 [] [] of
   None -> Some ""
   Some (entries, arities) ->
-    check-runtime-group st defs arities (spec-head-callee (spec-lookup-callee entries))
+    check-runtime-group st defs arities (group-callee instances (spec-lookup-callee entries))
+
+group-callee: Instances -> (String -> Option (Nat, Nat)) -> CoreTerm -> Option (Nat, Nat)
+group-callee instances members head =
+  if any (\name -> is-some (members name)) (passed-methods instances head) then Some (0, unknown-arity)
+  else case called-definition instances head of
+    Some name -> members name
+    None -> None
+
+-- | More arguments than any call has, so that no call is proved to descend.
+unknown-arity: Nat
+unknown-arity = 1000000
 
 local-callee: Nat -> CoreTerm -> list/List Nat -> Nat -> Option (Nat, Nat)
 local-callee wanted members arities index = case members of
@@ -857,7 +855,7 @@ check-runtime-group st defs arities resolve = case spec-collect-defs-mode True s
 spec-def-names: list/List CoreDefinition -> list/List String
 spec-def-names defs = case defs of
   [] -> []
-  (CoreDefinition _ name _ _ _ _ _) : rest -> name : spec-def-names rest
+  (CoreDefinition _ name _ _ _ _ _) : rest -> short-global-name name : spec-def-names rest
 
 -- Size-change termination check for a single (possibly effectful) runtime
 -- definition, used by temporal recurrence and safety checks.
@@ -872,7 +870,7 @@ check-runtime-sct-reason st definition = case definition of
           None -> Some ""
           Some graphs -> case sct-verify-witness [arity] graphs of
             SctOk -> None
-            err -> Some (sct-describe-failure [name] err))
+            err -> Some (sct-describe-failure (spec-def-names [definition]) err))
 
 check-specification-scc-reason: Store -> list/List CoreDefinition -> Option String
 check-specification-scc-reason st defs = case spec-index-defs defs 0 [] [] of

@@ -31,7 +31,7 @@ import data/list as list
 import data/nat (checked-to-i64)
 import data/string hiding (join)
 import data/string as string
-import text/scan (string-drop, string-starts-with)
+import text/scan (string-drop, string-index-of, string-split-on, string-starts-with)
 import text/show (int-to-string, nat-to-string)
 
 export defining-identity, export-global, export-type, export-scheme, export-value-scheme,
@@ -40,7 +40,7 @@ export export-parameters, export-constructor-fields, export-constructor-display,
   export-instance-scheme
 export constructor-field-erasure
 export export-resolved-value-scheme, export-equation-display
-export diagnostic-member-name, defining-name
+export diagnostic-member-name, defining-name, short-global-name
 
 -- Check for the first export error while sizing the output. Keep the
 -- original parts for the copy pass instead of allocating a List String.
@@ -94,6 +94,20 @@ diagnostic-member-name: String -> String
 diagnostic-member-name symbol = case export-global symbol of
   Ok name -> dotted-member name
   Err message -> symbol
+
+-- | The unqualified name of a definition for a diagnostic. A method
+-- definition goes by the name of its instance.
+short-global-name: String -> String
+short-global-name raw = case string-split-on ":" raw of
+  ["#instance-method", owner, _] -> diagnostic-member-name owner
+  _ ->
+    let decoded = diagnostic-member-name raw in
+    if decoded /= raw then decoded
+    else case string-index-of "/" raw of
+      Some _ -> dotted-member raw
+      None ->
+        if string-starts-with "i." raw || string-starts-with "m." raw || string-starts-with "cinch." raw then dotted-member raw
+        else raw
 
 local: Nat -> list/List (Nat, String) -> Result String String
 local id scope = case scope of
