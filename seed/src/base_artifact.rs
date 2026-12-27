@@ -250,13 +250,13 @@ impl BaseArtifact {
     }
 }
 
-/// Verify the artifact in `dir` in full: `driver::package_object_modules`
+/// Verify the artifact in `dir` in full: `driver::verify_package_object`
 /// checks the execution metadata against the object's bytes, the runtime
 /// ABI and every packed interface, and the modules must be the loaded
 /// base's.
 pub fn verify(dir: &Path) -> Result<BaseArtifact> {
     let object = dir.join("base.o");
-    let modules = crate::driver::package_object_modules(&object)?;
+    let modules = crate::driver::verify_package_object(&object)?;
     let mut expected = base_module_names();
     expected.sort();
     let mut found = modules.clone();

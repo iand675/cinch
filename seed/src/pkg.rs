@@ -13,7 +13,7 @@
 //! installed release is placed under `vendor/`, which the source loader indexes
 //! recursively.
 
-use crate::driver::{driver_opts, package_execution_path, package_object_modules, read_package_execution, DriverOptions, Mode};
+use crate::driver::{driver_opts, package_execution_path, read_package_execution, verify_package_object, DriverOptions, Mode};
 use crate::{Error, Result};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -2712,7 +2712,7 @@ fn verify(project: &Path) -> Result<Verified> {
                 .ok_or_else(|| Error::plain(format!("{name} lock entry has no object")))?,
         );
         let abi_path = package_execution_path(&object);
-        if package_object_modules(&object)? != manifest_modules(&manifest, name)? {
+        if verify_package_object(&object)? != manifest_modules(&manifest, name)? {
             return Err(Error::plain(format!(
                 "{}: package execution modules differ from package.toml",
                 abi_path.display()
