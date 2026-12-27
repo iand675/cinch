@@ -52,7 +52,8 @@ import cinch/runtime-ir/foreign (
   drop-borrowed-params, find-param-index, flat-var-params, fold-alternatives, fold-field-locals,
   fold-field-roots, global-tail-call, load-unboxed-fields, move-call-inputs, move-case-scrut-locals,
   move-cpr-inputs, move-cpr-inputs-masked, move-result-inputs, proof-stage-name, reset-discards,
-  runtime-index-locals, source-tail-edge, splice-at-str, static-with-instance, tail-finish-ret,
+  returns-per-branch, runtime-index-locals, source-tail-edge, splice-at-str,
+  static-with-instance, tail-finish-ret,
   term-has-unboxed-self-tail, trmc-can-sink-reset-reuse, trmc-remaining-terms, trmc-step-ok,
   unboxed-loop-bindings, unboxed-self-call, worker-self-values
 )
@@ -110,6 +111,7 @@ import data/array as data-array
 import data/hash-map (HashMap)
 import data/hash-map as hash-map
 import data/list as list
+import data/option (is-none)
 import text/lex/token (Span)
 import text/show (nat-to-string)
 
@@ -126,7 +128,9 @@ worker-clauses-arena definitions prefix roots offset arena-handle clauses w =
   let eval-clause = \arm-ls w0 fail-lbl body ->
         let ret-llvm = value-llvm (w0.context) (core-type body)
             body-locals = (EvFunction ret-llvm (ev-root-pairs roots)) : arm-ls
-        in case (worker-result (expr-hooks ())) definitions body-locals roots w0 fail-lbl body of
+        in if is-none arena-handle && returns-per-branch arm-ls roots w0 body then
+          tail-result definitions arm-ls roots (LocalTail [] [] 0) w0 fail-lbl body
+        else case (worker-result (expr-hooks ())) definitions body-locals roots w0 fail-lbl body of
           (done, result) ->
             let exited = (case arena-handle of
                   Some h -> insn3 done "  call i64 @cinch_arena_exit_phase(i64 " h ")"
@@ -142,6 +146,10 @@ worker-clauses-arena-linear definitions prefix roots offset arena-handle clauses
     let (one, failed) = fresh w "nexteq" in
     case match-clause-info patterns body prefix offset failed one of
       (matched, bindings, rebuilt, irref) ->
+        if is-none arena-handle && returns-per-branch (bindings <> prefix) roots matched rebuilt then
+          let returned = line-label (tail-result definitions (bindings <> prefix) roots (LocalTail [] [] 0) matched failed rebuilt) failed in
+          if irref then line returned "  unreachable" else worker-clauses-arena-linear definitions prefix roots offset arena-handle rest returned
+        else
         let ret-llvm = value-llvm (matched.context) (core-type body)
             body-locals = (EvFunction ret-llvm (ev-root-pairs roots)) : (bindings <> prefix)
         in case (worker-result (expr-hooks ())) definitions body-locals roots matched failed rebuilt of

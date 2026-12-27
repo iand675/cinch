@@ -57,7 +57,7 @@ import cinch/runtime-ir/plan (
   named, number, pattern-type, program-has-view-proxies, program-ownership, program-word-bits,
   proof-stage-arities, raw-integer, refuse, row-can-yield, row-guarded, runtime-givens, runtime-parameters,
   scheme-supported, source-scheme-classes, strict-value-field, symbol, tail-move-call,
-  tail-move-call-args, term-can-yield, term-local-use, term-uses-ev, type-head, value-llvms,
+  tail-move-call-args, term-can-yield, term-local-use, term-uses-ev, type-head, value-llvm, value-llvms,
   wide-type, with-representations, word-class, word-type, worker-definition, worker-uses-ev, writer-program
 )
 import cinch/source-emission
@@ -73,12 +73,13 @@ import cinch/type/syntax (
 )
 import data/array as data-array
 import data/hash-map (HashMap)
-import data/list (all, any, concat-map, elem, foldl, map, partition, reverse)
+import data/list (all, any, concat-map, elem, filter, foldl, map, partition, reverse)
 import text/lex/token (Span)
 import text/scan (string-starts-with)
 import text/show (int-to-string, nat-to-string)
 
 export move-cpr-inputs, move-cpr-inputs-masked, move-call-inputs, move-result-inputs,
+  returns-per-branch,
   csr-test-first, CaseFold, CsrArm (..),
   CsrPlan (..), FoldAbsent, FoldBlocked, FoldCase, all-raw-flat, apply-values, ascii-word,
   borrow-mask-any, class-vectors, comparison, cpr-emit-extract, cpr-release-fields, csr-agg-type,
@@ -1569,6 +1570,33 @@ branches-before-use id term = case unwrap-move-term term of
   CCase _ _ scrutinee _ -> not (term-uses-id id scrutinee)
   CLet _ _ _ _ _ _ next -> branches-before-use id next
   _ -> False
+
+-- A non-recursive worker releases its roots after all branches have joined,
+-- so an `array/set` in a branch copies. If this function returns `True`, each
+-- branch releases the roots and returns itself, as in recursive workers. Such
+-- branches can't reuse the cell of a matched constructor. That loss is only
+-- worth it to avoid an array copy, hence the limit to array roots.
+-- `tail-result` only handles one-word results without evidence.
+returns-per-branch: list/List Local -> list/List Local -> Writer -> CoreTerm -> Bool
+returns-per-branch locals roots w body =
+  value-llvm (w.context) (core-type body) == "i64" && not (term-uses-ev body)
+    && (case filter is-array-root roots of
+      [] -> False
+      arrays -> has-moving-branch locals arrays w body)
+
+#[diverges]
+has-moving-branch: list/List Local -> list/List Local -> Writer -> CoreTerm -> Bool
+has-moving-branch locals roots w term =
+  let branch-moves = \body ->
+        (case move-result-inputs locals roots w body of (_, remaining) -> length-nat remaining < length-nat roots)
+          || has-moving-branch locals roots w body
+  in case unwrap-move-term term of
+    CCase _ _ _ alts -> has-moving-branch locals roots w alts
+    CLet _ _ _ _ _ _ next -> has-moving-branch locals roots w next
+    CIf _ _ _ yes no -> branch-moves yes || branch-moves no
+    CGuard _ _ _ body -> branch-moves body
+    CAlternative _ _ body rest -> branch-moves body || has-moving-branch locals roots w rest
+    _ -> False
 
 move-result-inputs: list/List Local -> list/List Local -> Writer -> CoreTerm -> (list/List Local, list/List Local)
 move-result-inputs locals roots w body = case unwrap-move-term body of

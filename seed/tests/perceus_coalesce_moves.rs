@@ -295,7 +295,10 @@ fn last_use_array_updates_do_not_copy() {
     for (function, retains) in [
         ("case$2dargument", 0),
         ("let$2dargument", 0),
+        ("set$2dbelow", 0),
+        ("read$2dthen$2dwrite", 1),
         ("count$2dkeys#", 1),
+        ("replace$2drow", 1),
     ] {
         let body = fn_block(&ir, function);
         let found = body
