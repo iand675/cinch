@@ -57,7 +57,8 @@ import cinch/parse/token (
   recover-decl, resolve-is-tilde, resolve-keyword-t
 )
 import cinch/parse/token (
-  field-attribute-tail, hotpatch-attribute, is-word-t, list-start-span, run-span, slice-src, str-nat
+  field-attribute-tail, hotpatch-attribute, is-word-t, list-start-span, module-attributes, run-span,
+  slice-src, str-nat
 )
 import cinch/parse/token (attribute-argument, is-boundary-tok, take-region, test-attribute)
 import cinch/parse/type (
@@ -75,7 +76,7 @@ import data/bytes
 import data/char hiding (eq)
 import data/list
 import data/nat hiding (add)
-import data/option (None, Option, Some)
+import data/option (None, Option, Some, is-some)
 import data/string hiding (
   compare, concat, find-byte-from, find-substring-from, from-i64, from-int, get-u8-at, length,
   load-le64-at, load-u128-at, sb-is-empty, sb-len, sb-new
@@ -124,6 +125,7 @@ decls-loop-f fuel toks src fix acc =
         if p == ";" then decls-loop-f (fuel - 1) rest src fix acc
         else if p == "}" then POk (finish-declarations fix acc) rest
         else decl-step (fuel - 1) toks src fix acc
+      TAttr _ | is-some (module-attributes toks) -> decl-step (fuel - 1) toks src fix acc
       TAttr text -> (if string-strip text == "capability" then capability-decl (fuel - 1) (sp-of t) rest src fix acc
         else case derive-attribute text of
           Some res -> derive-attr-decl (fuel - 1) (sp-of t) res [] None False rest src fix acc
@@ -790,6 +792,7 @@ parse-decl fuel toks src fix =
             POk d tail -> POk d tail
             PBad -> decl-by-word (fuel - 1) w toks src fix)
         else decl-by-word (fuel - 1) w toks src fix
+      TAttr _ -> parse-submodule (fuel - 1) toks src fix
       TVar s | s == "shape" || s == "effects" -> case rest of
         key : eq : open : more | is-punct-t (lt-token eq) "=" -> case lt-token key of
           TCon name | s == "shape" && is-punct-t (lt-token open) "{" -> case parse-field-list (open : more) src [] of
@@ -875,18 +878,15 @@ parse-decl fuel toks src fix =
 parse-submodule: Nat -> List LToken -> Bytes -> List (String, Fix) -> Ps Decl
 parse-submodule fuel toks src fix =
   if fuel == 0 then PBad
-  else case toks of
-    t : rest ->
-      if is-word-t (lt-token t) "module" then
-        case parse-path rest of
-          POk child-name rest1 ->
-            let body-toks = case expect-word-t rest1 "where" of POk _ after -> after; PBad -> rest1 in
-            case parse-block-f (fuel - 1) body-toks src fix of
-              POk members tail -> POk (DGeneratedGroup (sp-of t) submodule-marker-owner child-name (decl-spine (sp-of t) members)) tail
-              PBad -> PBad
+  else case module-attributes toks of
+    Some (attributes, t : rest) -> case parse-path rest of
+      POk child-name rest1 ->
+        let body-toks = case expect-word-t rest1 "where" of POk _ after -> after; PBad -> rest1 in
+        case parse-block-f (fuel - 1) body-toks src fix of
+          POk members tail -> POk (DGeneratedGroup (sp-of t) submodule-marker-owner child-name (decl-spine (sp-of t) (attributes <> members))) tail
           PBad -> PBad
-      else PBad
-    [] -> PBad
+      PBad -> PBad
+    _ -> PBad
 
 -- `codata` arrives with its keyword as the first token (the dispatch
 -- matched the word), so the span is the keyword's.
