@@ -1,0 +1,27 @@
+-- expect: refuse "stale evidence"
+-- The seed refuses the `let` that makes the closure instead.
+-- expect-broken: seed
+-- `==` on `Nat` runs the closure that the supplied instance holds.
+import data/core
+import relation/eq (Eq)
+
+#[capability]
+data Tool = { act: Unit -> Unit }
+
+named instance LoudEq: (t: Tool) => Eq Nat
+  (==) a b = do
+    _ <- t.act ()
+    True
+  (/=) a b = False
+
+small: (n < 5) => (n: Nat) -> Nat
+small n = n
+
+probe: forall region. Mut region Nat -> Nat
+probe m =
+  let tool = Tool { act = \u -> refSet m 9 } in
+  with (t = tool) in with (e = LoudEq) in
+    if copyOut m < 5 then (if (1: Nat) == 1 then small (copyOut m) else 0) else 0
+
+main: Int
+main = 0

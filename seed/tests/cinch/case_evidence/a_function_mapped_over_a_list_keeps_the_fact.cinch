@@ -1,0 +1,18 @@
+-- expect: run 0
+-- passes on base: a mapped function that only adds must not end the fact
+-- The function that `list/map` runs only adds, so the fact holds after it.
+import data/core
+import data/list as list
+
+small: (n < 5) => (n: Nat) -> Nat
+small n = n
+
+probe: forall region. Mut region Nat -> list/List Nat -> Nat
+probe m xs = if copyOut m < 5 then do
+    _ <- list/map (\x -> x + 1) xs
+    _ <- list/length xs
+    small (copyOut m)
+  else 0
+
+main: Int
+main = if probe (mutBorrow 3) [1, 2] == 3 then 0 else 1

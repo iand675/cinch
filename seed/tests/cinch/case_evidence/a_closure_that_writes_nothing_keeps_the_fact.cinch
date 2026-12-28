@@ -1,0 +1,20 @@
+-- expect: run 0
+-- passes on base: neither closure writes, so a fact that held before must still hold
+-- Neither closure writes, so the fact holds after both calls.
+import data/core
+
+call: (Unit -> Unit) -> Unit
+call k = k ()
+
+small: (n < 5) => (n: Nat) -> Nat
+small n = n
+
+probe: forall region. Mut region Nat -> Nat
+probe m = if copyOut m < 5 then do
+    _ <- (\u -> ()) ()
+    _ <- call (\u -> ())
+    small (copyOut m)
+  else 0
+
+main: Int
+main = if probe (mutBorrow 3) == 3 then 0 else 1

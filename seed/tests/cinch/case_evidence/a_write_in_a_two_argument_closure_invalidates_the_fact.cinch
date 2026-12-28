@@ -1,0 +1,17 @@
+-- expect: refuse "stale evidence"
+-- A lambda of two arguments gives a lambda, whose body writes `m`.
+import data/core
+import data/list as list
+
+small: (n < 5) => (n: Nat) -> Nat
+small n = n
+
+probe: forall region. Mut region Nat -> Nat
+probe m =
+  if copyOut m < 5 then do
+    _ <- list/foldl (\a x -> refSet m 9) () [()]
+    small (copyOut m)
+  else 0
+
+main: Int
+main = 0

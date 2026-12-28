@@ -22,7 +22,7 @@ import cinch/core/obligations (
 )
 import cinch/core/ops (
   CBBoolean, CBFrame, CBNumber, CBWord, CoreBytesValue, CoreClause, CoreDefinition, ProofScope,
-  TotalCoreSources, bool-type, core-definition-has-proof-todo, core-mutable-writes,
+  TotalCoreSources, bool-type, core-definition-has-proof-todo, evidence-writes,
   core-term-has-proof-todo, guard-fallthrough-writes, is-refinement, nat-type, opening-value-types,
   scheme-concludes-prop, scoped-branch-writes, structural-core-actual-pairs, with-proof-effects,
   write-branch-literal
@@ -372,10 +372,10 @@ contract-term gamma facts term = if is-refinement (core-type term) then proof-re
     contract-term gamma facts f && (case core-type f of
       UProofFun predicate effects result ->
         valid-type (core-type f) && contract-equal result ty && contract-equal effects row
-          && (let writes = core-mutable-writes f in
+          && (let writes = evidence-writes f in
               contract-erased-witness [] (proof-after-writes gamma writes) (facts-after-writes gamma facts writes) predicate witness)
       UUsageArrow UsageZero arrow ->
-        let writes = core-mutable-writes f
+        let writes = evidence-writes f
             scope = proof-after-writes gamma writes
             live = facts-after-writes gamma facts writes
         in valid-type (core-type f) && erasable-value-argument witness && contract-term scope live witness
@@ -404,7 +404,7 @@ contract-term gamma facts term = if is-refinement (core-type term) then proof-re
       Some result -> contract-expected-in [] [] scope live result body
       None -> False) else contract-term scope live body
   CLet sp ty id name sc rhs body ->
-    let writes = core-mutable-writes rhs in
+    let writes = evidence-writes rhs in
     let base = case scoped-core-let-fact gamma facts id sc rhs of Some claim -> claim : facts; None -> facts in
     let introduced = let-abort-narrowing-facts gamma base rhs in
     contract-expected-in [] [] gamma facts (scheme-body sc) rhs
@@ -419,7 +419,7 @@ contract-term gamma facts term = if is-refinement (core-type term) then proof-re
     && contract-term (proof-after-writes gamma (scoped-branch-writes condition True)) (scoped-branch-facts gamma facts condition True) yes
     && contract-term (proof-after-writes gamma (scoped-branch-writes condition False)) (scoped-branch-facts gamma facts condition False) no
   CCase sp ty value alternatives ->
-    let writes = core-mutable-writes value in
+    let writes = evidence-writes value in
     bool/not (kind-equal (type-kind (core-type value)) KProp) && contract-term gamma facts value
       && contract-case-alternatives (proof-after-writes gamma writes) (facts-after-writes gamma facts writes) value [] alternatives
   CTuple sp ty fields -> contract-term gamma facts fields

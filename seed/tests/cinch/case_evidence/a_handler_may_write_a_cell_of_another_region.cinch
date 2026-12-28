@@ -1,0 +1,33 @@
+-- expect: refuse "stale evidence"
+-- The seed refuses this program for another reason: its effect rows do not match.
+-- expect-broken: seed
+-- The effect names the region of `p`; its handler writes `m`, in another region.
+import data/core
+import data/nat (to-int)
+
+effect Ev (r: Region)
+  ping: Unit -> [Ev r] Nat
+
+ask: forall (s: Region). Mut s Nat -> [Ev s] Nat
+ask p = ping ()
+
+small: (n < 5) => (n: Nat) -> Nat
+small n = n
+
+within: forall (r: Region) (s: Region). Mut r Nat -> Mut s Nat -> [Ev s] Nat
+within m p =
+  if copyOut m < 5 then do
+      _ <- ask p
+      small (copyOut m)
+  else 77
+
+prog: forall (r: Region) (s: Region). Mut r Nat -> Mut s Nat -> Nat
+prog m p = handle (within m p)
+    with (handler Ev s
+      return x -> x
+      ping u resume k -> do
+        _ <- refSet m 9
+        k 0)
+
+main: Int
+main = to-int (prog (mutBorrow 3) (mutBorrow 4))

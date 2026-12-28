@@ -1,0 +1,24 @@
+-- expect: refuse "stale evidence"
+-- The seed refuses the `let` that makes the closure instead.
+-- expect-broken: seed
+-- The type `Box` does not show the closure in its field, which writes `m`.
+import data/core
+
+data Box = { run: Unit -> Unit }
+
+open-box: Box -> Unit
+open-box b = b.run ()
+
+small: (n < 5) => (n: Nat) -> Nat
+small n = n
+
+probe: forall region. Mut region Nat -> Nat
+probe m =
+  let x = Box { run = \u -> refSet m 9 } in
+  if copyOut m < 5 then do
+    _ <- open-box x
+    small (copyOut m)
+  else 0
+
+main: Int
+main = 0

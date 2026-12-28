@@ -101,11 +101,11 @@ import cinch/core/ops (
   CoreDefinition, CoreObservationFrame, ProofScope, TotalCoreIndex, TotalCoreSources,
   alternative-covers-using, body-call-key, body-key-binding, bool-type, byte-length-function,
   call-operand-writes, core-byte-zero-index, core-bytes-remove-local, core-bytes-shared,
-  core-definition-has-proof-todo, core-mutable-writes, core-number-literal,
+  core-definition-has-proof-todo, core-mutable-writes, evidence-writes, core-number-literal,
   core-observations-without, core-proof-acyclic, core-proof-definition-scope,
   core-proof-runtime-arity, core-type-spine-values, decision-constant, float-pred-prop,
   goals-body-facts, guard-fallthrough-writes, is-refinement, map-term-types, nat-type,
-  numeric-carrier-view, opening-value-types, pair-writes, prove-goals, recursive-value-writes,
+  numeric-carrier-view, opening-value-types, pair-evidence-writes, prove-goals, recursive-evidence-writes,
   scheme-concludes-prop, scope-bodies, scope-entry, scope-index-valid, scope-local, scope-remove,
   scope-value, scoped-branch-writes, stable-index-source, string-length-function,
   structural-core-actual-pairs, subst-arithmetic-checked, subst-proposition-checked,
@@ -796,7 +796,7 @@ case-branch-facts: ProofScope -> list/List Proposition -> CoreTerm -> CorePatter
 case-branch-facts gamma facts value pattern positive =
   case scoped-core-case-facts gamma facts value pattern positive of
     [] -> facts
-    cf -> facts-after-writes gamma cf (core-mutable-writes value) <> facts
+    cf -> facts-after-writes gamma cf (evidence-writes value) <> facts
 -- A pure guard on a pattern that always matches can fail only when the
 -- guard is false. Read it in the outer scope so no row binding escapes.
 scoped-core-case-rest-facts: ProofScope -> list/List Proposition -> CoreTerm -> CorePattern -> CoreTerm -> list/List Proposition
@@ -937,7 +937,7 @@ operation-goal gamma facts op first second =
   else None
 operation-obligation: ProofScope -> list/List Proposition -> String -> CoreTerm -> CoreTerm -> Option (Proposition, list/List Proposition)
 operation-obligation gamma facts op first second = case operation-goal gamma facts op first second of
-  Some goal -> let writes = pair-writes first second in
+  Some goal -> let writes = pair-evidence-writes first second in
     (case mutable-fact-write gamma writes goal of
       Some sp -> None
       None -> Some (goal, goal-assumptions (proof-after-writes gamma writes) (facts-after-writes gamma facts writes) [goal]))
@@ -1049,9 +1049,9 @@ proof-patterns patterns gamma = case patterns of [] -> gamma; p : rest -> proof-
 erased-application: ProofScope -> list/List Proposition -> UType -> UType -> CoreTerm -> CoreTerm -> Bool
 erased-application gamma facts ty row fun witness = proof-term gamma facts fun && (case core-type fun of
   UProofFun predicate effects result -> valid-type (core-type fun) && contract-equal result ty && contract-equal effects row
-    && (let writes = core-mutable-writes fun in
+    && (let writes = evidence-writes fun in
       scoped-erased-witness (proof-after-writes gamma writes) (facts-after-writes gamma facts writes) predicate witness)
-  UUsageArrow UsageZero arrow -> let writes = core-mutable-writes fun in
+  UUsageArrow UsageZero arrow -> let writes = evidence-writes fun in
     let scope = proof-after-writes gamma writes
         live = facts-after-writes gamma facts writes
     in valid-type (core-type fun) && erasable-value-argument witness && proof-term scope live witness
@@ -1099,7 +1099,7 @@ proof-ordinary-term gamma facts term = case term of
         live = facts-after-writes gamma facts writes
     in if contains-required ty then (case pattern-result ty pattern of Some result -> proof-expected scope live result body; None -> False)
     else proof-term scope live body
-  CLet s ty id name sc rhs body -> let writes = core-mutable-writes rhs in
+  CLet s ty id name sc rhs body -> let writes = evidence-writes rhs in
     let base = case scoped-core-let-fact gamma facts id sc rhs of Some p -> p : facts; None -> facts in
     let introduced = let-abort-narrowing-facts gamma base rhs in
     proof-term gamma facts rhs && proof-term (proof-after-writes (scope-let gamma facts id sc rhs) writes)
@@ -1112,7 +1112,7 @@ proof-ordinary-term gamma facts term = case term of
   CIf s ty condition yes no -> proof-term gamma facts condition
     && proof-term (proof-after-writes gamma (scoped-branch-writes condition True)) (scoped-branch-facts gamma facts condition True) yes
     && proof-term (proof-after-writes gamma (scoped-branch-writes condition False)) (scoped-branch-facts gamma facts condition False) no
-  CCase s ty value alts -> let writes = core-mutable-writes value in
+  CCase s ty value alts -> let writes = evidence-writes value in
     not (kind-equal (type-kind (core-type value)) KProp) && proof-term gamma facts value && proof-case-alternatives (proof-after-writes gamma writes) (facts-after-writes gamma facts writes) value alts
   CTuple s ty fields -> proof-term gamma facts fields
   CPolyIntro s ty poly-ids fields -> proof-term gamma facts fields
@@ -1126,7 +1126,7 @@ proof-ordinary-term gamma facts term = case term of
   other -> True
 recursive-value-proof-scope: ProofScope -> list/List Proposition -> CoreTerm -> (ProofScope, list/List Proposition)
 recursive-value-proof-scope gamma facts members =
-  let writes = recursive-value-writes members in
+  let writes = recursive-evidence-writes members in
   (proof-after-writes (recursive-proof-scope gamma members) writes, facts-after-writes gamma facts writes)
 recursive-proofs: ProofScope -> list/List Proposition -> CoreTerm -> Bool
 recursive-proofs gamma facts members = case members of
@@ -1146,7 +1146,7 @@ checked-proof-application gamma facts ty row f x = proof-term gamma facts f && p
 proof-application-type: ProofScope -> list/List Proposition -> UType -> UType -> CoreTerm -> CoreTerm -> Bool
 proof-application-type gamma facts ty row f x =
   if writes-move-nothing gamma facts then application-type gamma facts ty row f x
-  else let writes = pair-writes f x in
+  else let writes = pair-evidence-writes f x in
     application-type (proof-after-writes gamma writes) (facts-after-writes gamma facts writes) ty row f x
 proof-case-alternatives: ProofScope -> list/List Proposition -> CoreTerm -> CoreTerm -> Bool
 proof-case-alternatives gamma facts value alternatives =
@@ -1198,7 +1198,7 @@ scoped-refinement-proof: ProofScope -> list/List Proposition -> UType -> CoreTer
 scoped-refinement-proof gamma facts ty witness body = case refinement-view ty of
   URefine id name carrier predicate -> valid-type ty && contract-equal carrier (core-type body) && proof-term gamma facts body
     && (case actual-index gamma facts body of
-      Some value -> let writes = core-mutable-writes body in
+      Some value -> let writes = evidence-writes body in
         scoped-erased-witness (proof-after-writes gamma writes) (facts-after-writes gamma facts writes)
           (substitute-bound [(id, value)] predicate) witness
       None -> False)
@@ -1234,7 +1234,7 @@ proof-refined-term gamma facts term = if not (is-refinement (core-type term) && 
   CApply s ty f x -> checked-proof-application gamma facts ty (URow UEnd) f x
   CApplyEff s ty row f x -> checked-proof-application gamma facts ty row f x
   CDischarge s ty evidence _ body -> discharged gamma facts ty evidence body
-  CLet s ty id name sc rhs body -> let writes = core-mutable-writes rhs in
+  CLet s ty id name sc rhs body -> let writes = evidence-writes rhs in
     let more = case scoped-core-let-fact gamma facts id sc rhs of Some p -> p : facts; None -> facts in
     proof-expected gamma facts (scheme-body sc) rhs &&
       proof-expected (proof-after-writes (scope-let gamma facts id sc rhs) writes) (prepend-ref-set-post-fact gamma facts rhs (facts-after-writes gamma more writes)) ty body
@@ -1246,7 +1246,7 @@ proof-refined-term gamma facts term = if not (is-refinement (core-type term) && 
   CIf s ty condition yes no -> bool-type (core-type condition) && proof-term gamma facts condition
     && proof-expected (proof-after-writes gamma (scoped-branch-writes condition True)) (scoped-branch-facts gamma facts condition True) ty yes
     && proof-expected (proof-after-writes gamma (scoped-branch-writes condition False)) (scoped-branch-facts gamma facts condition False) ty no
-  CCase s ty value alternatives -> let writes = core-mutable-writes value in
+  CCase s ty value alternatives -> let writes = evidence-writes value in
     not (kind-equal (type-kind (core-type value)) KProp) && proof-term gamma facts value && refined-alternatives (proof-after-writes gamma writes) (facts-after-writes gamma facts writes) value ty alternatives
   CGuard s ty guard rhs -> bool-type (core-type guard) && proof-term gamma facts guard
     && proof-expected (proof-after-writes gamma (scoped-branch-writes guard True)) (scoped-branch-facts gamma facts guard True) ty rhs
@@ -1254,7 +1254,7 @@ proof-refined-term gamma facts term = if not (is-refinement (core-type term) && 
   CMemoScope s ty region body -> proof-term gamma facts body
   CSpawn s ty token body -> proof-term gamma facts token && proof-term gamma facts body
   CJoin s ty token body -> proof-term gamma facts token && proof-term gamma facts body
-  CWith s ty given value body -> let writes = core-mutable-writes value in
+  CWith s ty given value body -> let writes = evidence-writes value in
     proof-term gamma facts value && proof-expected (proof-after-writes gamma writes) (facts-after-writes gamma facts writes) ty body
   other -> False
 refined-alternatives: ProofScope -> list/List Proposition -> CoreTerm -> UType -> CoreTerm -> Bool
@@ -1270,7 +1270,7 @@ refined-alternatives-with gamma facts value ty priors alternatives = case altern
   other -> False
 
 term-writes: ProofScope -> list/List Proposition -> CoreTerm -> list/List (Span, Option UType)
-term-writes gamma facts term = if writes-move-nothing gamma facts then [] else core-mutable-writes term
+term-writes gamma facts term = if writes-move-nothing gamma facts then [] else evidence-writes term
 term-scope: ProofScope -> list/List Proposition -> CoreTerm -> (ProofScope, list/List Proposition)
 term-scope gamma facts term = let writes = term-writes gamma facts term in
   (proof-after-writes gamma writes, facts-after-writes gamma facts writes)
@@ -3751,8 +3751,8 @@ core-observations-let gamma facts id scheme rhs bound = case gamma.observations 
   CBFrame locals world pending equalities -> case (scheme-params scheme, scheme-requirements scheme) of
     ([], []) -> let assumptions = goal-assumptions gamma facts [] in
       let frame = case core-bytes-eval 1024 gamma assumptions locals rhs world of
-            Some (value, after) -> CBFrame ((id, value) : core-bytes-remove-local id locals) after (core-mutable-writes rhs) equalities
-            None -> CBFrame (core-bytes-remove-local id locals) (core-bytes-invalidate gamma assumptions world) (core-mutable-writes rhs) equalities in
+            Some (value, after) -> CBFrame ((id, value) : core-bytes-remove-local id locals) after (evidence-writes rhs) equalities
+            None -> CBFrame (core-bytes-remove-local id locals) (core-bytes-invalidate gamma assumptions world) (evidence-writes rhs) equalities in
       core-observations-set frame bound
     other -> bound
 core-observations-after-writes: ProofScope -> list/List (Span, Option UType) -> CoreObservationFrame -> CoreObservationFrame

@@ -23,7 +23,8 @@ import cinch/guarded
 import cinch/index
 import cinch/math-tactics
 import cinch/nominal (
-  global-data-core-nil, global-data-core-result, global-data-string-length,
+  global-data-core-list, global-data-core-nil, global-data-core-option,
+  global-data-core-result, global-data-string-length,
   global-data-string-string, interface-global
 )
 import cinch/nominal (GlobalSymbol)
@@ -74,9 +75,9 @@ export CBWord, CBWorld, CoreByteEquality, CoreBytesLeaf, CoreBytesValue, CoreByt
   CoreClause (..), CoreDefinition (..), index-core-defs, CoreObservationFrame, CoreTypeMapPath,
   ProofScope (..), TotalCoreIndex (..), TotalCoreSources (..), abstract-term,
   alternative-covers-using, body-call-key, body-key-binding
-export bool-type, borrowed-carrier, byte-length-function, call-operand-writes, pair-writes,
+export bool-type, borrowed-carrier, byte-length-function, call-operand-writes,
   clauses-metas, copy-out-type, core-builtin-constructor-value, core-byte-zero-index,
-  core-bytes-remove-local, core-definition-has-proof-todo, core-mutable-writes,
+  core-bytes-remove-local, core-definition-has-proof-todo, core-mutable-writes, evidence-writes,
   core-observations-without, core-proof-acyclic, core-proof-definition-scope,
   core-proof-runtime-arity, core-term-has-proof-todo, core-type-map-id
 export core-type-map-parent, core-type-map-reversed-path, core-type-map-slot,
@@ -87,7 +88,8 @@ export core-type-map-parent, core-type-map-reversed-path, core-type-map-slot,
 export label-is-multishot-effect, list-has-float-prop, map-pattern-types, map-scheme,
   map-term-types, map-term-types-with-origin, memo-demand-type, nat-type, normalize-pattern-types,
   normalize-term-types, normalized-fallthrough-writes, number-sort, numeric-carrier-view,
-  opening-value-types, ownership-type-kinds, prove-goals, recursive-value-writes,
+  opening-value-types, ownership-type-kinds, pair-evidence-writes, prove-goals,
+  recursive-evidence-writes, recursive-value-writes,
   rewrite-evidences-equal
 export rewrite-term-equal, row-has-multishot-effect, row-has-unhandled-abort-effect,
   row-has-uninhabited-effect, row-has-user-effect, scheme-concludes-prop, scheme-is-uninhabited-op,
@@ -471,17 +473,181 @@ write-branch-literal term = case term of
 core-builtin-constructor-value: String -> UType -> Option Bool
 core-builtin-constructor-value name ty =
   write-branch-literal (CUse (Span 0 0 1 1) ty (GlobalSymbol name) "constructor" [])
+-- What a fact about a cell must not outlive: the writes above, and any cell
+-- where an expression may run code that they do not show. A closure's type
+-- does not name the cells it captured, so an expression keeps facts only
+-- when this list says what it runs; any other form ends them.
+evidence-writes: CoreTerm -> list/List (Span, Option UType)
+evidence-writes term = core-mutable-writes term <> unseen-writes (Span 0 0 0 0) term
+pair-evidence-writes: CoreTerm -> CoreTerm -> list/List (Span, Option UType)
+pair-evidence-writes first second = evidence-writes first <> evidence-writes second
+recursive-evidence-writes: CoreTerm -> list/List (Span, Option UType)
+recursive-evidence-writes members = concat-map evidence-writes (recursive-functions members)
+#[diverges]
+unseen-writes: Span -> CoreTerm -> list/List (Span, Option UType)
+unseen-writes outer term = case term of
+  CLambda sp ty pattern body -> []
+  CUse sp ty name role actuals -> []
+  CQualifiedUse sp ty name role actuals evidence -> if all closed-evidence evidence then [] else [(sp, None)]
+  CMethod sp ty name owner slot actuals evidence -> if all closed-evidence evidence then [] else [(sp, None)]
+  CQualElim sp ty body evidence -> if all closed-evidence evidence then unseen-writes sp body else [(sp, None)]
+  CApply sp ty f x -> call-writes sp f x
+  CApplyEff sp ty row f x -> call-writes sp f x <> handler-writes sp row
+  CErasedApply sp ty row f witness -> unseen-writes sp f <> handler-writes sp row <> (if known-callee f then [] else [(sp, None)])
+  CPrimitive sp ty operation arguments -> unseen-writes sp arguments <> (if elem operation quiet-operations then [] else [(sp, None)])
+  CDecision sp ty proposition test -> unseen-writes sp test
+  CLet sp ty id name sc rhs body -> unseen-writes sp rhs <> unseen-writes sp body
+  CRecursiveFunctions sp ty members body -> unseen-writes sp body
+  CIf sp ty condition yes no -> unseen-writes sp condition <> (case write-branch-literal condition of
+    Some True -> unseen-writes sp yes
+    Some False -> unseen-writes sp no
+    None -> unseen-writes sp yes <> unseen-writes sp no)
+  CCase sp ty value alternatives -> unseen-writes sp value <> unseen-writes sp alternatives
+  CAlternative sp pattern body rest -> unseen-writes sp body <> unseen-writes sp rest
+  CAlternativesEnd sp -> []
+  CGuard sp ty condition body -> unseen-writes sp condition <> unseen-writes sp body
+  CTuple sp ty fields -> unseen-writes sp fields
+  CArgument sp first rest -> unseen-writes sp first <> unseen-writes sp rest
+  CArgumentsEnd sp -> []
+  CLocal sp ty id name actuals -> []
+  CInt sp ty text -> []
+  CString sp ty text -> []
+  CChar sp ty text -> []
+  CSymbol sp ty text -> []
+  CUnit sp ty -> []
+  CProofRef sp ty id name -> []
+  CProofRefl sp ty -> []
+  CProofSearch sp ty found witness -> []
+  CProofComb sp ty name witness -> []
+  CProofTodo sp ty name -> []
+  other -> case wrapped-value term of
+    Some body -> unseen-writes outer body
+    None -> [(outer, None)]
+call-writes: Span -> CoreTerm -> CoreTerm -> list/List (Span, Option UType)
+call-writes sp f x = unseen-writes sp f <> unseen-writes sp x
+  <> (if known-callee f && (constructor-head f || borrows-plain-cell x || holds-no-cell x) then [] else [(sp, None)])
+-- `Mut` names the region it writes. The handler of any other effect may
+-- write any cell it holds, whatever region the effect names.
+handler-writes: Span -> UType -> list/List (Span, Option UType)
+handler-writes sp row = case row of
+  URow labels -> handler-label-writes sp labels
+  URowJoin a b -> handler-writes sp a <> handler-writes sp b
+  other -> []
+handler-label-writes: Span -> UType -> list/List (Span, Option UType)
+handler-label-writes sp labels = case labels of
+  UArg (UApp (UCon name kind) region) rest ->
+    (if name == "Mut" then [] else [(sp, None)]) <> handler-label-writes sp rest
+  UArg first rest -> handler-label-writes sp rest
+  other -> []
+-- A top-level function captures no cell: it writes only what its row, its
+-- borrowed arguments or a function it is given let it.
+#[diverges]
+known-callee: CoreTerm -> Bool
+known-callee term = case term of
+  CUse sp ty (GlobalSymbol name) role actuals -> True
+  CQualifiedUse sp ty (GlobalSymbol name) role actuals evidence -> True
+  CMethod sp ty name owner slot actuals evidence -> True
+  CApply sp ty f x -> known-callee f
+  CApplyEff sp ty row f x -> known-callee f
+  CErasedApply sp ty row f witness -> known-callee f
+  CQualElim sp ty body evidence -> known-callee body
+  CLambda sp ty pattern body -> holds-no-cell term
+  other -> case wrapped-value term of
+    Some body -> known-callee body
+    None -> False
+#[diverges]
+constructor-head: CoreTerm -> Bool
+constructor-head term = case term of
+  CUse sp ty name role actuals -> role == "constructor"
+  CApply sp ty f x -> constructor-head f
+  other -> case wrapped-value term of
+    Some body -> constructor-head body
+    None -> False
+-- A borrowed cell of plain values, as an argument: `argument-writes` counts it.
+borrows-plain-cell: CoreTerm -> Bool
+borrows-plain-cell term = case mutable-borrow (core-type term) of
+  Some (region, carrier) -> plain-type carrier
+  None -> False
+-- A value that can lead a callee to no cell. A call built its result from
+-- arguments already asked about.
+#[diverges]
+holds-no-cell: CoreTerm -> Bool
+holds-no-cell term = case term of
+  CLambda sp ty pattern body -> (case evidence-writes body of [] -> holds-no-cell body; other -> False)
+  CUse sp ty (GlobalSymbol name) role actuals -> writes-nothing-itself sp name role
+  CQualifiedUse sp ty (GlobalSymbol name) role actuals evidence -> all closed-evidence evidence && writes-nothing-itself sp name role
+  CQualElim sp ty body evidence -> all closed-evidence evidence && holds-no-cell body
+  CApply sp ty f x -> if constructor-head f then holds-no-cell f && holds-no-cell x else True
+  other -> case wrapped-value term of
+    Some body -> holds-no-cell body
+    None -> plain-type (core-type term)
+writes-nothing-itself: Span -> String -> String -> Bool
+writes-nothing-itself sp name role = case opaque-symbol-writes sp name role of [] -> True; other -> False
+-- The wrappers that checking adds around a value.
+wrapped-value: CoreTerm -> Option CoreTerm
+wrapped-value term = case term of
+  CDischarge sp ty evidence _ body -> Some body
+  CPolyIntro sp ty ids body -> Some body
+  CPolyElim sp ty body actuals -> Some body
+  CQualIntro sp ty givens body -> Some body
+  CProved sp ty evidence body -> Some body
+  CRefine sp ty evidence body -> Some body
+  CRefineProof sp ty witness body -> Some body
+  CForget sp ty body -> Some body
+  CCast sp ty body -> Some body
+  CRequire sp ty body -> Some body
+  CMemoScope sp ty region body -> Some body
+  other -> None
+-- A given dictionary may hold a closure. Evidence still to be found is
+-- asked about again in the finished term.
+closed-evidence: CoreEvidence -> Bool
+closed-evidence evidence = case evidence of
+  CEGiven sp ty name -> False
+  CEInstance sp ty name actuals arguments -> closed-evidence arguments
+  CEArgument sp first rest -> closed-evidence first && closed-evidence rest
+  other -> True
+-- Types with neither a function nor a mutable borrow inside. The type of a
+-- record does not show its fields. A type still to be solved is asked about
+-- again in the finished term.
+plain-type: UType -> Bool
+plain-type ty = case ty of
+  UCon name kind -> elem name plain-types
+  UApp former argument -> plain-type former && plain-type argument
+  UTuple fields -> plain-type fields
+  UArg first rest -> plain-type first && plain-type rest
+  UEnd -> True
+  UMeta id kind -> True
+  UIndex carrier value -> plain-type carrier
+  UIndexForget body -> plain-type body
+  UIndexPromote body -> plain-type body
+  URequire predicates body -> plain-type body
+  URefine id name carrier predicate -> plain-type carrier
+  other -> kind-equal (type-kind ty) KRegion
+plain-types: list/List String
+plain-types = [
+  "Nat", "Int", "Bool", "Char", "Bytes", "Unit", "Usize", "Isize",
+  "U8", "U16", "U32", "U64", "U128", "I8", "I16", "I32", "I64", "I128", "F32", "F64",
+  "Ref", global-data-core-list, global-data-core-option, global-data-core-result]
+quiet-operations: list/List String
+quiet-operations = [
+  "borrow", "mut-borrow", "copy-out", "ref-set", "mut-reborrow-ref", "auto-borrow-ref", "auto-borrow-mut",
+  "auto-borrow-mut-esc", "val-place-subborrow", "val-place-load", "val-place-store",
+  "val-fixed-get", "val-fixed-mut", "val-fixed-ref", "val-fixed-set", "val-fixed-repeat", "val-local-scope", "val-stack-alloc",
+  "val-static-addr", "val-ref-as-ptr", "val-mut-as-ptr", "thunk-delay", "negate", "Unit",
+  "+", "-", "*", "/", "<", "<=", ">", ">=", "==", "/=", "decision-true", "decision-false",
+  "#kernel.length", "#kernel.ordered", "#kernel.ascii", "#kernel.not-nan", "#kernel.finite",
+  "#kernel.float-nonzero", "#kernel.float-positive", "#kernel.float-nonneg"]
 scoped-branch-writes: CoreTerm -> Bool -> list/List (Span, Option UType)
 scoped-branch-writes term positive = case term of
   CIf sp ty condition yes no -> case write-branch-literal yes of
     Some left -> case write-branch-literal no of
       Some right | left /= right -> scoped-branch-writes condition (left == positive)
       Some False | positive -> scoped-branch-writes condition True <> scoped-branch-writes yes True
-      other -> if left && bool/not positive then scoped-branch-writes condition False <> scoped-branch-writes no False else core-mutable-writes term
+      other -> if left && bool/not positive then scoped-branch-writes condition False <> scoped-branch-writes no False else evidence-writes term
     None -> case write-branch-literal no of
       Some False | positive -> scoped-branch-writes condition True <> scoped-branch-writes yes True
-      other -> core-mutable-writes term
-  other -> core-mutable-writes term
+      other -> evidence-writes term
+  other -> evidence-writes term
 guard-fallthrough-writes: CoreTerm -> list/List (Span, Option UType)
 guard-fallthrough-writes body = fallthrough-writes-using (\ty -> ty) (\term -> term) False body
 normalized-fallthrough-writes: (UType -> UType) -> CoreTerm -> list/List (Span, Option UType)
@@ -494,9 +660,9 @@ fallthrough-writes-using: (UType -> UType) -> (CoreTerm -> CoreTerm) -> Bool -> 
 fallthrough-writes-using normalize ready can-fall-through body = case body of
   CGuard sp ty condition rhs -> scoped-branch-writes (ready condition) False
   CLet sp ty id name sc rhs inner -> if bool/not can-fall-through && alternative-covers-using normalize inner then []
-    else core-mutable-writes (ready rhs) <> fallthrough-writes-using normalize ready True inner
+    else evidence-writes (ready rhs) <> fallthrough-writes-using normalize ready True inner
   CMemoScope sp ty region inner -> fallthrough-writes-using normalize ready can-fall-through inner
-  CRecursiveValues sp ty region members inner -> recursive-value-writes (ready members) <> fallthrough-writes-using normalize ready can-fall-through inner
+  CRecursiveValues sp ty region members inner -> recursive-evidence-writes (ready members) <> fallthrough-writes-using normalize ready can-fall-through inner
   CRequire sp ty inner -> fallthrough-writes-using normalize ready can-fall-through inner
   other -> []
 -- Fixed-arity operands have a known evaluation order. Walk them directly
@@ -508,9 +674,9 @@ child-writes: list/List CoreTerm -> list/List (Span, Option UType)
 child-writes children = case children of [] -> []; first : rest -> core-mutable-writes first <> child-writes rest
 call-operand-writes: CoreTerm -> list/List (Span, Option UType)
 call-operand-writes term = case term of
-  CApply sp ty f x -> pair-writes f x
-  CApplyEff sp ty row f x -> pair-writes f x
-  CErasedApply sp ty row f witness -> core-mutable-writes f
+  CApply sp ty f x -> pair-evidence-writes f x
+  CApplyEff sp ty row f x -> pair-evidence-writes f x
+  CErasedApply sp ty row f witness -> evidence-writes f
   other -> []
 argument-writes: Span -> CoreTerm -> list/List (Span, Option UType)
 argument-writes sp term = case mutable-borrow (core-type term) of

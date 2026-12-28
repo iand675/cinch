@@ -1,0 +1,26 @@
+-- expect: run 0
+-- passes on base: values that can hold no closure must not end the fact
+-- A new place read by `peek`, and a `Result` of numbers, hold no closure, so the fact holds after both.
+import data/core
+
+small: (n < 5) => (n: Nat) -> Nat
+small n = n
+
+peek: forall region. Ref region Nat -> Nat
+peek r = copyOut r
+
+first: Result Nat Nat -> Nat
+first r = case r of
+  Ok n -> n
+  Err n -> n
+
+prog: forall region. Mut region Nat -> Result Nat Nat -> Nat
+prog m r =
+  if copyOut m < 5 then do
+      _ <- peek (borrow 0)
+      _ <- first r
+      small (copyOut m)
+  else 77
+
+main: Int
+main = if prog (mutBorrow 3) (Ok 1) == 3 then 0 else 1

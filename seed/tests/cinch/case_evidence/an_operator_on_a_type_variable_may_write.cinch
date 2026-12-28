@@ -1,0 +1,26 @@
+-- expect: refuse "stale evidence"
+-- The seed accepts this program.
+-- expect-broken: seed
+-- The instance behind `+` runs a closure kept in its argument.
+import algebra/arithmetic (Add)
+import data/core
+
+data Box = { run: Unit -> Unit }
+
+instance Add_Box: Add Box
+  (+) a b = do
+    _ <- a.run ()
+    b
+
+small: (n < 5) => (n: Nat) -> Nat
+small n = n
+
+probe: forall region a. Add a => Mut region Nat -> a -> Nat
+probe m x =
+  if copyOut m < 5 then do
+    _ <- x + x
+    small (copyOut m)
+  else 0
+
+main: Int
+main = if probe (mutBorrow 3) (Box { run = \u -> () }) == 3 then 0 else 1
