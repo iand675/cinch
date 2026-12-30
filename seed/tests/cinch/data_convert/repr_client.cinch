@@ -1,0 +1,21 @@
+-- Checked against Api in repr_package.cinch.
+import Api (Tag, Public, Declared, Reading, ticket, require-repr)
+
+wrap: I64 -> Tag -> Int
+wrap x y = require-repr x y
+
+lift-public: Public Tag -> Public I64 -> Int
+lift-public x y = require-repr x y
+
+lift-declared: Declared Tag -> Declared I64 -> Int
+lift-declared x y = require-repr x y
+
+unwrap: Reading -> I64 -> Int
+unwrap x y = require-repr x y
+
+-- Neither the result type of ticket nor its constructor is in scope.
+indirect: I64 -> Int
+indirect n = require-repr (ticket n) n
+
+main: Int
+main = 0

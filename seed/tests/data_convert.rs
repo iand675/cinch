@@ -104,3 +104,24 @@ fn pillar5_directional_repr_into_roles_derive_convert_and_stage3_map_fusion() {
         );
     }
 }
+
+#[test]
+fn repr_into_respects_package_exports() {
+    let producer = source("data_convert", "repr_package");
+    let check = |case| {
+        common::source_frontend::check_package_client(producer, "Api", source("data_convert", case))
+    };
+
+    check("repr_client").expect("public conversions and declared roles remain usable");
+    for case in [
+        "repr_client_wrap",
+        "repr_client_unwrap",
+        "repr_client_lift",
+        "repr_client_record",
+    ] {
+        match check(case) {
+            Ok(_) => panic!("{case}: unexpected ReprInto evidence"),
+            Err(err) => assert!(err.contains("ReprInto"), "{case}: {err}"),
+        }
+    }
+}

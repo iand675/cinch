@@ -120,7 +120,7 @@ import cinch/infer/context (
   TypeContext, checked-class-type, context-kind, context-records, context-total-observation,
   context-type-families, env-proof-core-scope, field, root-name, runtime-constructors-complete
 )
-import cinch/infer/convert (attach-env-repr-graph, build-repr-graph)
+import cinch/infer/convert (ReprContext, attach-env-repr-graph, build-repr-graph, repr-context)
 import cinch/infer/expr (check)
 import cinch/infer/imports (
   context-add-alias, context-promoted-fns, context-with-bisim-env, context-with-effects,
@@ -157,11 +157,13 @@ export add-record-shape, attach-proof-equations, check-bodies, check-global-core
   record-definitions-present, record-shapes, source-check-declarations, source-complete-native,
   source-module-families, unwrap-corec, unwrap-corec-declarations
 
-source-check-groups: CompileTuning -> ElaborationImports -> (Option TargetProfile, Nat, Bool, String, list/List SpecDef, list/List (String, String), Bool) -> DataGraph -> ImportedClasses -> list/List (String, Kind) -> ConstructorFamilies -> list/List Decl -> HashMap String (list/List (list/List Pat, Expr)) -> SourceDeclarationPlan -> list/List (list/List String) -> SourceBodyRun -> SourceBodyRun
-source-check-groups tuning imports vcfg graph rows classes families all clauses plan groups run =
-  source-check-groups-with tuning imports vcfg graph rows classes families all (index-native-contracts all hash-map/empty) clauses plan groups run
-source-check-groups-with: CompileTuning -> ElaborationImports -> (Option TargetProfile, Nat, Bool, String, list/List SpecDef, list/List (String, String), Bool) -> DataGraph -> ImportedClasses -> list/List (String, Kind) -> ConstructorFamilies -> list/List Decl -> HashMap String (list/List Decl) -> HashMap String (list/List (list/List Pat, Expr)) -> SourceDeclarationPlan -> list/List (list/List String) -> SourceBodyRun -> SourceBodyRun
-source-check-groups-with tuning imports vcfg graph rows classes families all contract-index clauses plan groups run = case groups of
+data SourceGraphs = {
+  declarations: DataGraph,
+  conversions: ReprContext,
+}
+
+source-check-groups: CompileTuning -> ElaborationImports -> (Option TargetProfile, Nat, Bool, String, list/List SpecDef, list/List (String, String), Bool) -> SourceGraphs -> ImportedClasses -> list/List (String, Kind) -> ConstructorFamilies -> list/List Decl -> HashMap String (list/List Decl) -> HashMap String (list/List (list/List Pat, Expr)) -> SourceDeclarationPlan -> list/List (list/List String) -> SourceBodyRun -> SourceBodyRun
+source-check-groups tuning imports vcfg graph rows classes families all contract-index clauses plan groups run = case groups of
   [] -> run
   names : rest -> if store-error-count (run.run-store) /= 0 && bool/not (store-collect-goals (run.run-store)) then run else
     let prior-errors = if store-collect-goals (run.run-store) then store-errors (run.run-store) else [] in
@@ -169,7 +171,7 @@ source-check-groups-with tuning imports vcfg graph rows classes families all con
     let (headers, runtime, proofs) = source-unit-declarations plan names in
     let (kinds0, prepared) = prepare-source-header-metadata imports classes headers (run.run-kinds) group-store in
     let kinds = context-with-bisim-env (run.run-bindings) clauses kinds0 in
-    let (registered, header-store) = register-with-verify vcfg graph rows classes kinds headers (run.run-bindings) prepared in
+    let (registered, header-store) = register-with-verify vcfg (graph.declarations) rows classes kinds headers (run.run-bindings) prepared in
     let validated = source-header-contracts-indexed classes kinds registered all contract-index (headers <> runtime) header-store in
     let (new-effects, effects-store) = checked-effects kinds registered headers validated in
     let linked = context-with-bisim-env registered clauses (context-with-effects new-effects kinds) in
@@ -178,7 +180,7 @@ source-check-groups-with tuning imports vcfg graph rows classes families all con
     let (raw-bindings, body-store) = cache-body-context with-proofs proof-store in
     let (datas, data-store) = checked-data classes linked raw-bindings headers [] body-store in
     let all-data = datas <> run.run-data in
-    let bindings = attach-env-repr-graph (build-repr-graph all all-data raw-bindings) raw-bindings in
+    let bindings = attach-env-repr-graph (build-repr-graph (graph.conversions) all-data raw-bindings) raw-bindings in
     let defaults = source-default-definitions headers (linked.source-classes) in
     let work-declarations = defaults <> runtime in
     let work-clauses = case defaults of [] -> clauses; first : rest -> clause-index (defaults <> all) in
@@ -209,7 +211,7 @@ source-check-groups-with tuning imports vcfg graph rows classes families all con
             let fresh = store-clear-errors (completed.run-store) in
             source-run-store (add-diagnostics (store-errors (completed.run-store)) (add-diagnostics prior-errors fresh)) completed in
     if failed && bool/not (store-collect-goals source-store) then retained else
-      source-check-groups-with tuning imports vcfg graph rows classes families all contract-index clauses plan rest retained
+      source-check-groups tuning imports vcfg graph rows classes families all contract-index clauses plan rest retained
 simple-unit-decls: SourceDeclarationPlan -> list/List String -> Option (list/List Decl)
 simple-unit-decls plan names = case names of
   [] -> Some []
@@ -251,7 +253,7 @@ source-check-simple-run tuning classes families all contract-index clauses runti
           let fresh = store-clear-errors (completed.run-store) in
           source-run-store (add-diagnostics (store-errors (completed.run-store)) (add-diagnostics prior-errors fresh)) completed
 #[diverges]
-source-check-wave-entries: CompileTuning -> ElaborationImports -> (Option TargetProfile, Nat, Bool, String, list/List SpecDef, list/List (String, String), Bool) -> DataGraph -> ImportedClasses -> list/List (String, Kind) -> ConstructorFamilies -> list/List Decl -> HashMap String (list/List Decl) -> HashMap String (list/List (list/List Pat, Expr)) -> SourceDeclarationPlan -> list/List (list/List String) -> SourceBodyRun -> SourceBodyRun
+source-check-wave-entries: CompileTuning -> ElaborationImports -> (Option TargetProfile, Nat, Bool, String, list/List SpecDef, list/List (String, String), Bool) -> SourceGraphs -> ImportedClasses -> list/List (String, Kind) -> ConstructorFamilies -> list/List Decl -> HashMap String (list/List Decl) -> HashMap String (list/List (list/List Pat, Expr)) -> SourceDeclarationPlan -> list/List (list/List String) -> SourceBodyRun -> SourceBodyRun
 source-check-wave-entries tuning imports vcfg graph rows classes families all contract-index clauses plan groups run = case groups of
   [] -> run
   first : rest -> if store-error-count (run.run-store) /= 0 && bool/not (store-collect-goals (run.run-store)) then run else
@@ -263,9 +265,9 @@ source-check-wave-entries tuning imports vcfg graph rows classes families all co
         [] -> case remaining of
           [] -> run
           complex : more ->
-            let next-run = source-check-groups-with tuning imports vcfg graph rows classes families all contract-index clauses plan [complex] run in
+            let next-run = source-check-groups tuning imports vcfg graph rows classes families all contract-index clauses plan [complex] run in
             source-check-wave-entries tuning imports vcfg graph rows classes families all contract-index clauses plan more next-run
-source-check-waves: CompileTuning -> ElaborationImports -> (Option TargetProfile, Nat, Bool, String, list/List SpecDef, list/List (String, String), Bool) -> DataGraph -> ImportedClasses -> list/List (String, Kind) -> ConstructorFamilies -> list/List Decl -> HashMap String (list/List Decl) -> HashMap String (list/List (list/List Pat, Expr)) -> SourceDeclarationPlan -> list/List (list/List (list/List String)) -> SourceBodyRun -> SourceBodyRun
+source-check-waves: CompileTuning -> ElaborationImports -> (Option TargetProfile, Nat, Bool, String, list/List SpecDef, list/List (String, String), Bool) -> SourceGraphs -> ImportedClasses -> list/List (String, Kind) -> ConstructorFamilies -> list/List Decl -> HashMap String (list/List Decl) -> HashMap String (list/List (list/List Pat, Expr)) -> SourceDeclarationPlan -> list/List (list/List (list/List String)) -> SourceBodyRun -> SourceBodyRun
 source-check-waves tuning imports vcfg graph rows classes families all contract-index clauses plan waves run = case waves of
   [] -> run
   wave : rest -> if store-error-count (run.run-store) /= 0 && bool/not (store-collect-goals (run.run-store)) then run else
@@ -296,7 +298,7 @@ source-module-core current =
 source-check-declarations: CompileTuning -> ElaborationImports -> list/List (String, Kind) -> ConstructorFamilies -> list/List Decl -> list/List Decl -> Result String SourceDeclarationPlan -> SourceBodyRun -> SourceBodyRun
 source-check-declarations tuning imports classes families all declarations prepared-plan run =
   let transitions = context-native-transitions (run.run-kinds) in
-  let rows = case imports of ElaborationImports admitted signatures syntax ordered imported-families nominals reader seed -> signatures in
+  let (rows, nominals) = case imports of ElaborationImports _ signatures _ _ _ (index, _) _ _ -> (signatures, index) in
   let defaults = source-default-definitions declarations ((run.run-kinds).source-classes)
       generated = defaults <> conditional-declarations declarations
       body-declarations = generated <> declarations
@@ -312,7 +314,8 @@ source-check-declarations tuning imports classes families all declarations prepa
     Ok plan ->
       let base = source-plan-base plan in
       let kinds = retain-quotation-sources body-declarations (run.run-kinds) in
-      let (values, registered) = register-with-verify vcfg (data-graph all) rows classes kinds base (run.run-bindings) (run.run-store) in
+      let graph = data-graph all in
+      let (values, registered) = register-with-verify vcfg graph rows classes kinds base (run.run-bindings) (run.run-store) in
       let (ordinary, imported) = register-implicit-instances transitions classes kinds base values None registered in
       let (conditional, conditional-store) = register-conditional-instances transitions rows classes kinds base ordinary imported in
       let bv = MkBvContext (tuning.word-size) spec-defs (collect-spec-record-defs (tuning.word-size) kinds all) (tuning.proof-cache) in
@@ -323,14 +326,20 @@ source-check-declarations tuning imports classes families all declarations prepa
       let (effects, effect-store) = checked-effects kinds bindings base coherent in
       let body-clauses = clause-index body-declarations in
       let linked = context-with-bisim-env bindings body-clauses (context-with-effects effects kinds) in
-      let (datas, checked) = checked-data classes linked bindings base [] effect-store in
+      let (datas, typed) = checked-data classes linked bindings base [] effect-store in
       let all-data = datas <> run.run-data in
-      let bindings1 = attach-env-repr-graph (build-repr-graph all all-data bindings) bindings in
+      -- A signature can mention a type without importing its name. Complete
+      -- those constructor tables once, keeping them out of source scope.
+      let (carriers, checked) = case store-errors typed of
+            [] -> complete-runtime-data nominals all classes linked all-data typed
+            _ -> (all-data, typed) in
+      let conversions = repr-context all all-data carriers in
+      let bindings1 = attach-env-repr-graph (build-repr-graph conversions all-data bindings) bindings in
       let data-sources = case datas of [] -> run.run-sources; first : rest -> with-core-source-declarations all-data (run.run-sources) in
       let sources = extend-core-source-primitives (source-header-primitives base bindings1) data-sources
           prepared = SourceBodyRun linked bindings1 (run.run-outcomes) sources all-data (run.run-todos) checked (run.run-instances) (source-header-descriptions base (linked.source-classes) (run.run-descriptions)) (reverse effects <> run.run-effects) (reverse defaults <> run.run-defaults) (run.run-refinements) module-dict-table
           ready = if store-error-count checked == 0 then source-publish-group [] prepared else prepared
-      in source-check-waves tuning imports vcfg (data-graph all) rows classes families all contract-index body-clauses plan (source-plan-waves plan) ready
+      in source-check-waves tuning imports vcfg (SourceGraphs graph conversions) rows classes families all contract-index body-clauses plan (source-plan-waves plan) ready
 source-module-families: ElaborationImports -> list/List Decl -> ConstructorFamilies
 source-module-families imports declarations = case imports of
   ElaborationImports admitted rows syntax ordered external nominals reader seed ->

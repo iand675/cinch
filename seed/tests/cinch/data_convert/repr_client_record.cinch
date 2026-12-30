@@ -1,0 +1,8 @@
+-- Checked against Api in repr_package.cinch.
+import Api (Reading, require-repr)
+
+test: I64 -> Reading -> Int
+test x y = require-repr x y
+
+main: Int
+main = 0

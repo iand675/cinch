@@ -1,0 +1,46 @@
+-- expect: check
+module Api
+  export HiddenId, inspect, Tag, MkTag, Reading, raw, Ticket (..), ticket
+  export Choice, SomeChoice, Public, MkPublic, Declared, require-repr
+
+  #[repr(unboxed)]
+  data HiddenId
+    | MkHiddenId I64
+
+  inspect: HiddenId -> Bool
+  inspect _ = True
+
+  #[repr(unboxed)]
+  data Ticket
+    | MkTicket I64
+
+  ticket: I64 -> Ticket
+  ticket n = MkTicket n
+
+  #[repr(unboxed)]
+  data Tag
+    | MkTag I64
+
+  data Choice a
+    | SomeChoice: a -> Choice a
+    | NoChoice: Choice a
+
+  data Public a
+    | MkPublic: a -> Public a
+
+  #[role(representational)]
+  data Declared a
+    | MkDeclared: a -> Declared a
+
+  #[repr(unboxed)]
+  data Reading = { raw: I64 }
+
+  raw: Reading -> I64
+  raw reading = reading.raw
+
+  require-repr: forall a b. (r: ReprInto a b) => a -> b -> Int
+  require-repr _ _ = 0
+
+module main
+  main: Int
+  main = 0

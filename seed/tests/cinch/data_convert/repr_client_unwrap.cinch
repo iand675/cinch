@@ -1,0 +1,9 @@
+-- Checked against Api in repr_package.cinch.
+import Api (HiddenId, inspect, require-repr)
+
+-- A function that accepts the wrapper is not a field projection.
+test: HiddenId -> Int
+test x = require-repr x (inspect x)
+
+main: Int
+main = 0

@@ -20,16 +20,16 @@ import cinch/dictionary/repr (
   ReprEdge, ReprGraph, repr-into-holds,
   variance-contravariant, variance-covariant, variance-phantom
 )
-import cinch/document (JArr, JBool, JNull, JObj, JStr, Json)
+import cinch/document (JArr, JArrEnd, JBool, JNull, JObj, JStr, Json)
 import cinch/elaboration (
-  CheckedBinding, EnvCache, MkBodyContext, MkCheckedBinding
+  CheckedBinding, EnvCache, MkBodyContext
 )
 import cinch/export-type (defining-name)
 import cinch/infer/termination (
   def-owner-mod, has-decl-lint, has-inline-hint, has-mod-lint, has-profile-tag
 )
 import cinch/nominal (
-  GlobalSymbol, dotted-owner, interface-global
+  GlobalSymbol, dotted-owner, interface-global, source-global, valid-raw-interface-global
 )
 import cinch/type (
   Requirement, Scheme, open-qualified, scheme-body, scheme-params, scheme-requirements,
@@ -46,11 +46,12 @@ import data/hash-map (HashMap, empty)
 import data/hash-map as hash-map
 import data/list (all, any, elem, filter, foldl, foldr, length-nat, map, reverse)
 import data/list as list
+import data/option (is-some)
 import text/lex/token (Span)
 import text/scan (string-drop, string-split-on, string-starts-with, string-strip)
 import text/show (nat-to-string)
 
-export attach-env-repr-graph, build-repr-graph
+export ReprContext, repr-context, attach-env-repr-graph, build-repr-graph
 export check-convert-coherence, check-retype-cast, should-defer-convert-dom, try-upgrade-convert-arg
 
 zero-span: Span
@@ -110,13 +111,6 @@ decl-type-arity owner ds = case ds of
   DRecord _ n ps _ : rest -> if n == owner then Some (length-nat ps) else decl-type-arity owner rest
   DOpaque _ n ps _ : rest -> if n == owner then Some (length-nat ps) else decl-type-arity owner rest
   _ : rest -> decl-type-arity owner rest
-
-collect-role-hints: list/List Decl -> HashMap String (Span, String) -> HashMap String (Span, String)
-collect-role-hints ds acc = case ds of
-  [] -> acc
-  DInlineHint sp owner (Ok value) : rest | string-starts-with "role:" value ->
-    collect-role-hints rest (hash-map/insert owner (sp, string-drop 5 value) acc)
-  _ : rest -> collect-role-hints rest acc
 
 find-core-data: String -> list/List CoreData -> Option CoreData
 find-core-data owner datas = case datas of
@@ -262,62 +256,128 @@ infer-data-params-loop owner own-qs known fields priv idx qs = case qs of
 -- 2. Module export surface & `ReprGraph` construction
 -- ---------------------------------------------------------------------------
 
--- Map `symbol -> exposure` ("full" or "abstract") across all `DSource` modules,
--- plus track which modules have an explicit `DSource` export list.
-collect-source-exports: list/List Decl -> (HashMap String (), HashMap String String) -> (HashMap String (), HashMap String String)
-collect-source-exports ds (mods, syms) = case ds of
-  [] -> (mods, syms)
-  DSource _ mname metadata : rest ->
-    let mods1 = hash-map/insert mname () mods
-        syms1 = collect-export-rows (jfield "exports" metadata) syms
-    in collect-source-exports rest (mods1, syms1)
-  _ : rest -> collect-source-exports rest (mods, syms)
+-- A constructor table includes private layout information. Resolve its
+-- public surface from the defining module, independently of client imports.
+data ReprAccess
+  | PublicConstructors
+  | PublicProjection
+  | PrivateRepr
 
-collect-export-rows: Json -> HashMap String String -> HashMap String String
-collect-export-rows rows acc = case rows of
+-- Imports and annotations stay fixed as source groups add types and instances.
+data ReprContext = {
+  sources: HashMap String (HashMap String Bool),
+  projections: HashMap String String,
+  imported: HashMap String ReprAccess,
+  unboxed: HashMap String (),
+  roles: HashMap String (list/List (Nat, Nat, Option String)),
+  implicit-data: list/List CoreData,
+}
+
+repr-context: list/List Decl -> list/List CoreData -> list/List CoreData -> ReprContext
+repr-context ds declared completed =
+  let named = foldl (\acc d -> hash-map/insert (core-data-name d) () acc) empty declared
+      -- Keep the original declarations in the source checker's own scope.
+      extra = filter (\d -> bool/not (is-some (hash-map/lookup (core-data-name d) named))) completed
+      initial = ReprContext {
+        sources = empty, projections = empty, imported = empty,
+        unboxed = empty, roles = empty, implicit-data = extra
+      }
+  in foldl repr-declaration initial ds
+
+repr-declaration: ReprContext -> Decl -> ReprContext
+repr-declaration ctx decl = case decl of
+  DSource _ home metadata ->
+    let visible = source-exports (jfield "exports" metadata) empty
+    in ReprContext { ..ctx, sources = hash-map/insert home visible (ctx.sources) }
+  DRecord _ owner _ [(label, _)] ->
+    let sym = source-global (dotted-owner "" (defining-name owner)) label
+    in ReprContext { ..ctx, projections = hash-map/insert owner sym (ctx.projections) }
+  DWrapperLayout _ owner "unboxed" _ ->
+    ReprContext { ..ctx, unboxed = hash-map/insert owner () (ctx.unboxed) }
+  DInlineHint _ owner (Ok value) | string-starts-with "role:" value ->
+    declared-roles owner (string-split-on "," (string-drop 5 value)) ctx
+  DInterface _ home _ doc ->
+    let exports = jfield "exports" doc
+        types = jfield "types" exports
+        values = if has-single-field types then exported-values (jfield "values" exports) empty else empty
+        layouts = collect-iface-unboxed home (jfield "layouts" (jfield "abi" doc)) (ctx.unboxed)
+    in imported-types values types (ReprContext { ..ctx, unboxed = layouts })
+  _ -> ctx
+
+declared-roles: String -> list/List String -> ReprContext -> ReprContext
+declared-roles owner items ctx = case items of
+  [] -> ctx
+  _ -> case parse-role-items 0 items of
+    Ok parsed -> ReprContext { ..ctx, roles = hash-map/insert owner parsed (ctx.roles) }
+    Err _ -> ctx  -- check-role-attributes reports invalid annotations.
+
+source-exports: Json -> HashMap String Bool -> HashMap String Bool
+source-exports rows acc = case rows of
   JArr row rest ->
     let sym = jtext (jfield "symbol" row)
-        exp-kind = jtext (jfield "exposure" row)
-        acc1 = if sym == "" then acc else hash-map/insert sym (if exp-kind == "" then "full" else exp-kind) acc
-    in collect-export-rows rest acc1
+        full = jtext (jfield "exposure" row) == "full"
+    in source-exports rest (hash-map/insert sym full acc)
   _ -> acc
 
-is-symbol-public: (HashMap String (), HashMap String String) -> String -> Bool
-is-symbol-public (mods, syms) sym =
-  let home = dotted-owner "" (defining-name sym) in
-  case hash-map/lookup home mods of
-    None -> True
-    Some _ -> case hash-map/lookup sym syms of
-      Some _ -> True
-      None -> False
+-- Skip the value index unless a type could grant field access.
+has-single-field: Json -> Bool
+has-single-field rows = case rows of
+  JArr row rest -> case jfield "fields" row of
+    JArr (JStr _) JArrEnd -> True
+    _ -> has-single-field rest
+  _ -> False
 
-is-ctor-public: (HashMap String (), HashMap String String) -> String -> String -> Bool
-is-ctor-public (mods, syms) owner ctor-sym =
-  let home = dotted-owner "" (defining-name owner) in
-  case hash-map/lookup home mods of
-    None -> True
-    Some _ ->
-      (case hash-map/lookup owner syms of Some "full" -> True; _ -> False)
-        || (ctor-sym /= owner && (case hash-map/lookup ctor-sym syms of Some _ -> True; None -> False))
+exported-values: Json -> HashMap String () -> HashMap String ()
+exported-values rows acc = case rows of
+  JArr row rest -> exported-values rest (hash-map/insert (jtext (jfield "name" row)) () acc)
+  _ -> acc
 
-is-type-ctors-public: (HashMap String (), HashMap String String) -> String -> list/List CoreConstructor -> Bool
-is-type-ctors-public (mods, syms) owner ctors =
-  let home = dotted-owner "" (defining-name owner) in
-  case hash-map/lookup home mods of
-    None -> True
-    Some _ ->
-      (case hash-map/lookup owner syms of Some "full" -> True; _ -> False)
-        || (bool/not (list/is-empty ctors) && all (\c -> is-ctor-public (mods, syms) owner (c.constructor-name)) ctors)
+-- A bare type export can share its symbol with a private constructor.
+-- Distinct constructors can all be exported separately on an abstract type.
+all-ctors-public: String -> Bool -> Json -> Bool
+all-ctors-public identity full rows = case rows of
+  JArr row rest ->
+    let visible = case (jfield "private" row, jfield "symbol" row) of
+          (JBool True, _) -> False
+          (_, JStr sym) -> full || sym /= identity
+          _ -> False
+    in visible && (case rest of
+      JArrEnd -> True
+      _ -> all-ctors-public identity full rest)
+  _ -> False
 
-collect-unboxed-set: list/List Decl -> HashMap String () -> HashMap String ()
-collect-unboxed-set ds acc = case ds of
-  [] -> acc
-  DWrapperLayout _ owner "unboxed" _ : rest ->
-    collect-unboxed-set rest (hash-map/insert owner () acc)
-  DInterface _ home _ doc : rest ->
-    let acc1 = collect-iface-unboxed home (jfield "layouts" (jfield "abi" doc)) acc in
-    collect-unboxed-set rest acc1
-  _ : rest -> collect-unboxed-set rest acc
+imported-types: HashMap String () -> Json -> ReprContext -> ReprContext
+imported-types values rows ctx = case rows of
+  JArr row rest ->
+    let identity = jtext (jfield "identity" row)
+        owner = interface-global identity
+        full = jtext (jfield "exposure" row) == "full"
+        access = if all-ctors-public identity full (jfield "ctors" row) then PublicConstructors
+                 else case jfield "fields" row of
+                   JArr (JStr label) JArrEnd | is-some (hash-map/lookup label values) -> PublicProjection
+                   _ -> PrivateRepr
+        more = ReprContext { ..ctx, imported = hash-map/insert owner access (ctx.imported) }
+    in imported-types values rest (declared-roles owner (jstrings (jfield "roles" row)) more)
+  _ -> ctx
+
+repr-access: ReprContext -> String -> String -> list/List CoreConstructor -> ReprAccess
+repr-access ctx home owner ctors = case hash-map/lookup home (ctx.sources) of
+  Some syms ->
+    let visible = \c -> (c.constructor-name) /= owner && is-some (hash-map/lookup (c.constructor-name) syms)
+    in case hash-map/lookup owner syms of
+      Some True -> PublicConstructors
+      _ | bool/not (list/is-empty ctors) && all visible ctors -> PublicConstructors
+      _ -> case hash-map/lookup owner (ctx.projections) of
+        Some sym | is-some (hash-map/lookup sym syms) -> PublicProjection
+        _ -> PrivateRepr
+  None -> case hash-map/lookup owner (ctx.imported) of
+    Some access -> access
+    None -> if valid-raw-interface-global owner then PrivateRepr else PublicConstructors
+
+private-home: String -> ReprAccess -> Option String
+private-home home access = case access of
+  PublicConstructors -> None
+  _ -> if home == "" then None else Some home
 
 collect-iface-unboxed: String -> Json -> HashMap String () -> HashMap String ()
 collect-iface-unboxed home rows acc = case rows of
@@ -337,32 +397,6 @@ applied-owner-type: String -> list/List Quant -> UType
 applied-owner-type owner qs =
   foldl (\acc q -> UApp acc (UBound (q.id) (q.name) (q.kind))) (UCon owner (build-data-kind qs)) qs
 
--- True when `owner`'s home module exports a projection `owner qs -> inner`
--- or an implicit `From (owner qs) inner` instance.
-has-public-unwrap-export: (HashMap String (), HashMap String String) -> String -> UType -> list/List CheckedBinding -> Bool
-has-public-unwrap-export surface owner inner env =
-  let home = dotted-owner "" (defining-name owner)
-      raw-inner = strip-outer-refine inner
-  in any-binding-unwraps surface home owner raw-inner env
-
-any-binding-unwraps: (HashMap String (), HashMap String String) -> String -> String -> UType -> list/List CheckedBinding -> Bool
-any-binding-unwraps surface home owner raw-inner env = case env of
-  [] -> False
-  MkBodyContext _ _ _ cache : _ ->
-    any-candidate-unwraps home owner raw-inner (inventory-candidates (cache.instances))
-  b : rest ->
-    let hit = case b of
-          MkCheckedBinding sym sc role ->
-            if role == "constructor" then False
-            else if dotted-owner "" (defining-name sym) /= home then False
-            else if role == "implicit-instance" then
-              scheme-is-from-unwrap owner raw-inner sc
-            else if is-symbol-public surface sym then
-              scheme-is-proj-unwrap owner raw-inner sc
-            else False
-          _ -> False
-    in hit || any-binding-unwraps surface home owner raw-inner rest
-
 any-candidate-unwraps: String -> String -> UType -> list/List (String, Scheme) -> Bool
 any-candidate-unwraps home owner raw-inner cands = case cands of
   [] -> False
@@ -380,12 +414,6 @@ same-head-con a b = case (app-spine (strip-outer-refine a) [], app-spine (strip-
   ((UCon n1 _, _), (UCon n2 _, _)) -> n1 == n2 || defining-name n1 == defining-name n2
   _ -> same-shape a b
 
-scheme-is-proj-unwrap: String -> UType -> Scheme -> Bool
-scheme-is-proj-unwrap owner raw-inner sc = case scheme-body sc of
-  UFun dom cod -> head-matches-owner owner dom && same-head-con cod raw-inner
-  UPi _ _ dom _ cod -> head-matches-owner owner dom && same-head-con cod raw-inner
-  _ -> False
-
 scheme-is-from-unwrap: String -> UType -> Scheme -> Bool
 scheme-is-from-unwrap owner raw-inner sc = case app-spine (scheme-body sc) [] of
   (UCon cls _, [src, dst]) ->
@@ -394,201 +422,54 @@ scheme-is-from-unwrap owner raw-inner sc = case app-spine (scheme-body sc) [] of
       && same-head-con dst raw-inner
   _ -> False
 
-collect-iface-roles: list/List Decl -> HashMap String (list/List (Nat, Nat, Option String)) -> HashMap String (list/List (Nat, Nat, Option String))
-collect-iface-roles ds acc = case ds of
-  [] -> acc
-  DInterface _ _ _ doc : rest ->
-    let acc1 = collect-iface-type-roles (jfield "types" (jfield "exports" doc)) acc in
-    collect-iface-roles rest acc1
-  _ : rest -> collect-iface-roles rest acc
-
-collect-iface-type-roles: Json -> HashMap String (list/List (Nat, Nat, Option String)) -> HashMap String (list/List (Nat, Nat, Option String))
-collect-iface-type-roles rows acc = case rows of
-  JArr row rest ->
-    let identity = jtext (jfield "identity" row)
-        rlist = jstrings (jfield "roles" row)
-        acc1 = if identity /= "" && bool/not (list/is-empty rlist) then
-                 case parse-role-items 0 rlist of
-                   Ok parsed -> hash-map/insert (interface-global identity) parsed acc
-                   Err _ -> acc
-               else acc
-    in collect-iface-type-roles rest acc1
-  _ -> acc
-
--- Extract imported constructors grouped by owner type from `env` so imported
--- ADTs (like `List`, `Option`, `Result`) get `rg-params` & unboxed `ReprEdge`s
--- even before `complete-runtime-data` runs.
-collect-env-ctors: list/List CheckedBinding -> HashMap String (list/List Scheme) -> HashMap String (list/List Scheme)
-collect-env-ctors env acc = case env of
-  [] -> acc
-  MkCheckedBinding _ sc "constructor" : rest ->
-    let acc1 = case ctor-result-owner (scheme-body sc) of
-          Some owner ->
-            let prev = case hash-map/lookup owner acc of Some xs -> xs; None -> [] in
-            hash-map/insert owner (sc : prev) acc
-          None -> acc
-    in collect-env-ctors rest acc1
-  _ : rest -> collect-env-ctors rest acc
-
-ctor-result-owner: UType -> Option String
-ctor-result-owner ty = case ty of
-  UFun _ r -> ctor-result-owner r
-  UFunEff _ _ r -> ctor-result-owner r
-  UPi _ _ _ _ r -> ctor-result-owner r
-  UProofFun _ _ r -> ctor-result-owner r
-  URequire _ r -> ctor-result-owner r
-  _ -> case app-spine ty [] of
-    (UCon owner _, _) -> Some owner
-    _ -> None
-
-ctor-scheme-fields: UType -> list/List UType
-ctor-scheme-fields ty = case ty of
-  UFun d r -> d : ctor-scheme-fields r
-  UFunEff d _ r -> d : ctor-scheme-fields r
-  UPi _ _ d _ r -> d : ctor-scheme-fields r
-  UProofFun _ _ r -> ctor-scheme-fields r
-  URequire _ r -> ctor-scheme-fields r
-  _ -> []
-
-add-imported-iface-graph: (HashMap String (), HashMap String String) -> HashMap String () -> HashMap String (list/List Scheme) -> list/List CheckedBinding -> list/List Decl -> (list/List ReprEdge, HashMap String (list/List (Nat, Nat, Option String))) -> (list/List ReprEdge, HashMap String (list/List (Nat, Nat, Option String)))
-add-imported-iface-graph surface unboxed env-ctors env ds state = case ds of
-  [] -> state
-  DInterface _ _ _ doc : rest ->
-    let state1 = add-iface-types surface unboxed env-ctors env (jfield "types" (jfield "exports" doc)) state in
-    add-imported-iface-graph surface unboxed env-ctors env rest state1
-  _ : rest -> add-imported-iface-graph surface unboxed env-ctors env rest state
-
-has-private-json-ctor: Json -> Bool
-has-private-json-ctor rows = case rows of
-  JArr row rest ->
-    (case jfield "private" row of JBool True -> True; _ -> False) || has-private-json-ctor rest
-  _ -> False
-
-json-ctor-count: Json -> Nat
-json-ctor-count rows = case rows of
-  JArr _ rest -> 1 + json-ctor-count rest
-  _ -> 0
-
-find-imported-proj-target: String -> String -> list/List CheckedBinding -> Option (list/List Quant, UType, UType)
-find-imported-proj-target home owner env = case env of
-  [] -> None
-  MkCheckedBinding sym sc role : rest ->
-    if role /= "constructor" && dotted-owner "" (defining-name sym) == home then
-      case scheme-body sc of
-        UFun dom cod | head-matches-owner owner dom -> Some (scheme-params sc, dom, strip-outer-refine cod)
-        UPi _ _ dom _ cod | head-matches-owner owner dom -> Some (scheme-params sc, dom, strip-outer-refine cod)
-        _ -> find-imported-proj-target home owner rest
-    else find-imported-proj-target home owner rest
-  _ : rest -> find-imported-proj-target home owner rest
-
-find-imported-from-target: String -> list/List CheckedBinding -> Option (list/List Quant, UType, UType)
-find-imported-from-target owner env = case env of
-  [] -> None
-  MkCheckedBinding _ sc "implicit-instance" : rest ->
-    case app-spine (scheme-body sc) [] of
-      (UCon cls _, [src, dst]) | defining-name cls == "data/convert.From" && head-matches-owner owner src ->
-        Some (scheme-params sc, src, strip-outer-refine dst)
-      _ -> find-imported-from-target owner rest
-  _ : rest -> find-imported-from-target owner rest
-
-add-iface-types: (HashMap String (), HashMap String String) -> HashMap String () -> HashMap String (list/List Scheme) -> list/List CheckedBinding -> Json -> (list/List ReprEdge, HashMap String (list/List (Nat, Nat, Option String))) -> (list/List ReprEdge, HashMap String (list/List (Nat, Nat, Option String)))
-add-iface-types surface unboxed env-ctors env rows (edges, params) = case rows of
-  JArr row rest ->
-    let identity = jtext (jfield "identity" row)
-        owner = interface-global identity
-        home = dotted-owner "" identity
-        exposure = jtext (jfield "exposure" row)
-        ctors-json = jfield "ctors" row
-        all-public = exposure == "full" && bool/not (has-private-json-ctor ctors-json)
-        ctor-schemes = case hash-map/lookup owner env-ctors of Some cs -> cs; None -> []
-        params1 =
-          case hash-map/lookup owner params of
-            Some _ -> params
-            None ->
-              if all-public && bool/not (list/is-empty ctor-schemes) then
-                let qs = case ctor-schemes of sc0 : _ -> scheme-params sc0; [] -> []
-                    all-fields = list/concat-map (\sc -> ctor-scheme-fields (scheme-body sc)) ctor-schemes
-                    inferred = infer-data-params-loop owner qs params all-fields None 0 qs
-                in if list/is-empty inferred then params else hash-map/insert owner inferred params
-              else params
-        edges1 =
-          case hash-map/lookup owner unboxed of
-            None -> edges
-            Some _ ->
-              if all-public && json-ctor-count ctors-json == 1 then
-                case ctor-schemes of
-                  [sc] ->
-                    case ctor-scheme-fields (scheme-body sc) of
-                      [payload] ->
-                        let qs = scheme-params sc
-                            owner-ty = applied-owner-type owner qs
-                            inner = strip-outer-refine payload
-                        in ReprEdge qs owner-ty inner None : ReprEdge qs payload owner-ty None : edges
-                      _ -> edges
-                  _ -> edges
-              else if json-ctor-count ctors-json <= 1 then
-                case find-imported-proj-target home owner env of
-                  Some (qs, dom, cod) -> ReprEdge qs dom cod None : edges
-                  None -> case find-imported-from-target owner env of
-                    Some (qs, dom, cod) -> ReprEdge qs dom cod None : edges
-                    None -> edges
-              else edges
-    in add-iface-types surface unboxed env-ctors env rest (edges1, params1)
-  _ -> (edges, params)
-
-add-local-data-graph: (HashMap String (), HashMap String String) -> HashMap String (Span, String) -> HashMap String () -> list/List CheckedBinding -> list/List CoreData -> (list/List ReprEdge, HashMap String (list/List (Nat, Nat, Option String))) -> (list/List ReprEdge, HashMap String (list/List (Nat, Nat, Option String)))
-add-local-data-graph surface role-hints unboxed env datas (edges, params) = case datas of
-  [] -> (edges, params)
-  d : rest ->
+infer-roles: ReprContext -> HashMap String (list/List (Nat, Nat, Option String)) -> CoreData -> HashMap String (list/List (Nat, Nat, Option String))
+infer-roles ctx known d = case core-data-params d of
+  [] -> known
+  qs ->
     let owner = core-data-name d
-        home = dotted-owner "" (defining-name owner)
-        ctors = core-data-constructors d
-        qs = core-data-params d
-        ctors-pub = is-type-ctors-public surface owner ctors
-        priv-opt = if ctors-pub || home == "" then None else Some home
-        params1 =
-          case hash-map/lookup owner role-hints of
-            Some (_, raw) ->
-              case parse-role-items 0 (string-split-on "," raw) of
-                Ok parsed -> hash-map/insert owner parsed params
-                Err _ -> params
-            None ->
-              case hash-map/lookup owner params of
-                Some _ -> params
-                None ->
-                  let all-fields = list/concat-map core-constructor-fields ctors
-                      inferred = infer-data-params-loop owner qs params all-fields priv-opt 0 qs
-                  in if list/is-empty inferred then params else hash-map/insert owner inferred params
-        edges1 =
-          case (hash-map/lookup owner unboxed, ctors) of
-            (Some _, [ctor]) ->
-              case core-constructor-fields ctor of
-                [payload] ->
-                  let cqs = scheme-params (ctor.constructor-scheme)
-                      use-qs = if list/is-empty cqs then qs else cqs
-                      owner-ty = applied-owner-type owner use-qs
-                      inner = strip-outer-refine payload
-                      ctor-pub = is-ctor-public surface owner (ctor.constructor-name) && ctors-pub
-                      wrap-priv = if ctor-pub || home == "" then None else Some home
-                      unwrap-pub = ctor-pub || has-public-unwrap-export surface owner inner env
-                      unwrap-priv = if unwrap-pub || home == "" then None else Some home
-                  in ReprEdge use-qs owner-ty inner unwrap-priv : ReprEdge use-qs payload owner-ty wrap-priv : edges
-                _ -> edges
-            _ -> edges
-    in add-local-data-graph surface role-hints unboxed env rest (edges1, params1)
+    in case hash-map/lookup owner known of
+      Some _ -> known
+      None ->
+        let home = dotted-owner "" (defining-name owner)
+            ctors = core-data-constructors d
+            priv = private-home home (repr-access ctx home owner ctors)
+            fields = list/concat-map core-constructor-fields ctors
+            inferred = infer-data-params-loop owner qs known fields priv 0 qs
+        in if list/is-empty inferred then known else hash-map/insert owner inferred known
 
-build-repr-graph: list/List Decl -> list/List CoreData -> list/List CheckedBinding -> ReprGraph
-build-repr-graph ds datas env =
-  let surface = collect-source-exports ds (empty, empty)
-      role-hints = collect-role-hints ds empty
-      unboxed = collect-unboxed-set ds empty
-      iface-roles = collect-iface-roles ds empty
-      env-ctors = collect-env-ctors env empty
-      (edges1, params1) = add-imported-iface-graph surface unboxed env-ctors env ds ([], iface-roles)
-      -- Run two passes over `datas` so nested local container variances propagate cleanly.
-      (_, params2) = add-local-data-graph surface role-hints unboxed env datas ([], params1)
-      (edges3, params3) = add-local-data-graph surface role-hints unboxed env datas (edges1, params2)
-  in ReprGraph edges3 params3
+-- A projection or a matching From instance permits unwrapping only.
+-- Wrapping requires constructor access and retains the payload refinement.
+wrapper-edges: ReprContext -> list/List (String, Scheme) -> list/List ReprEdge -> CoreData -> list/List ReprEdge
+wrapper-edges ctx candidates edges d =
+  let owner = core-data-name d
+      ctors = core-data-constructors d
+  in case (hash-map/lookup owner (ctx.unboxed), ctors) of
+    (Some _, [ctor]) -> case core-constructor-fields ctor of
+      [payload] ->
+        let home = dotted-owner "" (defining-name owner)
+            access = repr-access ctx home owner ctors
+            qs = case scheme-params (ctor.constructor-scheme) of
+              [] -> core-data-params d
+              params -> params
+            wrapper = applied-owner-type owner qs
+            inner = strip-outer-refine payload
+            wrap = private-home home access
+            unwrap = case access of
+              PrivateRepr -> if any-candidate-unwraps home owner inner candidates then None else wrap
+              _ -> None
+        in ReprEdge qs wrapper inner unwrap : ReprEdge qs payload wrapper wrap : edges
+      _ -> edges
+    _ -> edges
+
+build-repr-graph: ReprContext -> list/List CoreData -> list/List CheckedBinding -> ReprGraph
+build-repr-graph ctx declared env =
+  let datas = ctx.implicit-data <> declared
+      -- A second pass can use roles inferred for nested containers.
+      initial = foldl (infer-roles ctx) (ctx.roles) datas
+      roles = foldl (infer-roles ctx) initial datas
+      candidates = inventory-candidates (env-inventory-from env)
+      edges = foldl (wrapper-edges ctx candidates) [] datas
+  in ReprGraph edges roles
 
 attach-env-repr-graph: ReprGraph -> list/List CheckedBinding -> list/List CheckedBinding
 attach-env-repr-graph graph env = case env of
