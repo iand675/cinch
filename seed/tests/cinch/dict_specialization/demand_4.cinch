@@ -1,0 +1,12 @@
+signature Run a
+  run-loop: a -> Nat -> Int
+
+{{methods}}
+
+#[noinline]
+forward: forall a. Run a => a -> Nat -> Int
+forward token n = run-loop token n
+
+#[noinline]
+live: Nat -> Int
+live n = forward (Tag16 1) n

@@ -1,0 +1,2 @@
+instance Run_Type{{i}}: Run Type{{i}}
+  run-loop token n = loop token n 0

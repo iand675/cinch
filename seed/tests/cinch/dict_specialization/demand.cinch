@@ -9,9 +9,7 @@ loop token n acc =
 
 {{instances}}
 {{before}}
-#[noinline]
-live: Nat -> Int
-live n = loop (Tag16 1) n 0
+{{entry}}
 
 main: Int
 main = live 42

@@ -31,12 +31,17 @@ specialization budget, even an unused private caller. Second, imported
 static calls without regions could remain behind the provider ABI.
 The follow-up changes address these as follows.
 
-* Start at process entry points and opaque roots supplied by lowering.
-  Follow residual global uses, including function values. If an edge
-  specializes, visit the new worker. If it stays generic, visit the
-  original definition. With no root information visit all definitions.
-  Preserve input order for emission. This is conservative reachability,
-  so it includes both branches of a residual conditional.
+* Start at the process entry, exports, tests and benchmarks. Follow
+  residual global uses, function values and statically selected dictionary
+  fields. On a specialized edge visit the new worker. On a generic edge
+  visit the original definition. Preserve input order for emission.
+  Both branches of a residual conditional count as reachable.
+* Lowering retains all instance methods for dynamic dispatch. Identify
+  those methods from the checked field definitions. When explicit roots
+  exist, exhaust their reachable workers in both rounds before spending
+  spare capacity on the remaining methods. This protects calls revealed
+  by online evaluation and calls inside newly created workers. With only
+  method roots, start from those. With no roots, visit every definition.
 * Share the memo and the limits of 8 workers per callee and 96 overall
   across both rounds of partial evaluation. Recompute the reachable set
   after online evaluation. With more *live* requests than the budget,
@@ -52,9 +57,11 @@ The follow-up changes address these as follows.
   carrying a fresh value. Conservatively retain ownership in that case.
 
 The regression cases in `seed/tests/dict_specialization.rs` include both
-declaration orders for 16 unused callers and a live seventeenth request,
-a separately compiled recursive provider with client-defined nested
-instances, and an ownership test that passes a fresh list through a fused
+declaration orders for unused private callers and for an instance method
+selected through a generic forwarding worker among 17 instances. A separate
+test exercises nine live keys and reuses an existing key after the budget
+fills. The suite also checks a separately compiled recursive provider with
+client-defined nested instances and a fresh list passed through a fused
 tail call. `seed/tests/atomic_lowering.rs` checks the switch destinations
 for each valid order, including all 15 CAS pairs, and the borrowed
 generic and direct loops using the standard library import.

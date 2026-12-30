@@ -11,7 +11,8 @@
 import data/list as list
 import data/hash-map as hash-map
 import cinch/nominal (GlobalSymbol, process-entry-name)
-import cinch/core/syntax (CAlternative, CApply, CApplyEff, CArgument, CCase, CCast, CDecision, CDischarge, CEArgument, CEArgumentsEnd, CEBoxed, CECopy, CEInstance, CEKernel, CENonempty, CEProperty, CEShare, CErasedApply, CForget, CGuard, CHandle, CHandler, CHandlerOperation, CIf, CJoin, CLambda, CLet, CMemoScope, CPAs, CPConstructor, CPField, CPTuple, CPVar, CPolyElim, CPolyIntro, CPrimitive, CProved, CQualElim, CQualIntro, CQualifiedUse, CRecursiveBinding, CRecursiveFunctions, CRecursiveValues, CRefine, CRefineProof, CRequire, CScope, CSpawn, CTuple, CUse, CWith, CoreEvidence, CoreGiven, CoreTerm)
+import cinch/instance (CoreDictionaryField, CoreInstance, dictionary-method-symbol)
+import cinch/core/syntax (CAlternative, CApply, CApplyEff, CArgument, CCase, CCast, CDecision, CDischarge, CEArgument, CEArgumentsEnd, CEBoxed, CECopy, CEInstance, CEKernel, CENonempty, CEProperty, CEShare, CErasedApply, CForget, CGuard, CHandle, CHandler, CHandlerOperation, CIf, CJoin, CLambda, CLet, CMemoScope, CMethod, CPAs, CPConstructor, CPField, CPTuple, CPVar, CPolyElim, CPolyIntro, CPrimitive, CProved, CQualElim, CQualIntro, CQualifiedUse, CRecursiveBinding, CRecursiveFunctions, CRecursiveValues, CRefine, CRefineProof, CRequire, CScope, CSpawn, CTuple, CUse, CWith, CoreEvidence, CoreGiven, CoreTerm)
 import cinch/core/ops (CoreClause, CoreDefinition, map-pattern-types, map-term-types, opening-value-types)
 import cinch/type/syntax (KRegion, Quant, UApp, UArg, UBound, UCon, UForall, UFun, UFunEff, UQCons, UQEnd, UQual, UQuals, URefine, URigid, URow, URowJoin, UTuple, UType, UVia, type-text)
 import cinch/type/subst (kind-equal, substitute-rigid-types)
@@ -24,7 +25,7 @@ import text/show (nat-to-string)
 import text/scan (string-split-on, string-starts-with)
 import algebra/semigroup
 
-export pe-specialize-dicts, empty-dict-state, PeDictState
+export pe-dict-roots, pe-specialize-dicts, empty-dict-state, PeDictState
 
 data PeDictState = {
   memo: HashMap String String,
@@ -281,6 +282,10 @@ demand name st = PeDictState { ..st, calls = name : (st.calls) }
 pe-dict-rw-term: HashMap String CoreDefinition -> PeDictState -> CoreTerm -> (PeDictState, CoreTerm)
 pe-dict-rw-term eligible st term = case term of
   CUse _ _ (GlobalSymbol name) _ _ -> (demand name st, term)
+  -- A statically selected field is a real edge even before online
+  -- evaluation unfolds the method. Leave the call itself unchanged.
+  CMethod _ _ _ _ slot _ (CEInstance _ _ factory _ _ : _) ->
+    (demand (dictionary-method-symbol factory slot) st, term)
   CQualifiedUse sp ty (GlobalSymbol name) "value" actuals evidence ->
     case hash-map/lookup name eligible of
       Some def | length-nat actuals == length-nat (scheme-params (def.scheme))
@@ -443,29 +448,49 @@ drain eligible index st done pending = case pending of
 -- Fresh workers are queued separately from original definitions. Each batch
 -- strictly increases made, bounded by clone-limit. The second round indexes
 -- workers from the first round like any other existing definition.
+-- Wait for the entire worker closure before draining fallback roots.
 #[diverges]
-batches: Definitions -> Definitions -> PeDictState -> Definitions -> list/List String -> (PeDictState, Definitions, list/List CoreDefinition)
-batches eligible index st done roots =
+batches: Definitions -> Definitions -> PeDictState -> Definitions -> list/List String -> list/List String -> (PeDictState, Definitions, list/List CoreDefinition)
+batches eligible index st done roots fallback =
   case drain eligible index st done roots of
     (next, visited) -> case next.clones of
-      [] -> (next, visited, [])
+      [] -> case fallback of
+        [] -> (next, visited, [])
+        _ -> batches eligible index next visited fallback []
       pending ->
         let workers = reverse pending
             extended = foldl (\acc d -> hash-map/insert ((d: CoreDefinition).name) d acc) index workers
             names = map (\d -> (d: CoreDefinition).name) workers
-        in case batches eligible extended (PeDictState { ..next, clones = [] }) visited names of
+        in case batches eligible extended (PeDictState { ..next, clones = [] }) visited names fallback of
           (final, results, more) -> (final, results, workers <> more)
 
-pe-specialize-dicts: PeDictState -> HashMap String Bool -> list/List CoreDefinition -> (PeDictState, list/List CoreDefinition)
-pe-specialize-dicts initial opaque-set defs =
+-- Opaque roots include every instance field for dynamic dispatch. Use the
+-- checked field inventory to distinguish those from exports, tests and
+-- benchmarks. Explicit uses can still reach a field in the first batch.
+index-methods: HashMap String Bool -> CoreInstance -> HashMap String Bool
+index-methods acc inst =
+  foldl (\seen field -> hash-map/insert ((field: CoreDictionaryField).field-definition.name) True seen) acc (inst.fields)
+
+pe-dict-roots: list/List CoreInstance -> HashMap String Bool -> list/List CoreDefinition -> (list/List String, list/List String)
+pe-dict-roots instances opaque-set defs =
+  let methods = foldl index-methods empty instances
+      is-root = \name -> process-entry-name name || (case hash-map/lookup name opaque-set of
+        Some _ -> True
+        None -> False)
+      is-method = \name -> case hash-map/lookup name methods of
+        Some _ -> True
+        None -> False
+      roots = filter is-root (map (\d -> (d: CoreDefinition).name) defs)
+  in case partition is-method roots of
+    (fields, []) -> (fields, [])
+    (fields, entries) -> (entries, fields)
+
+pe-specialize-dicts: PeDictState -> list/List String -> list/List String -> list/List CoreDefinition -> (PeDictState, list/List CoreDefinition)
+pe-specialize-dicts initial roots fallback defs =
   let eligible = pe-index-dict-eligible defs empty
   in if hash-map/is-empty eligible then (initial, defs) else
     let index = foldl (\acc d -> hash-map/insert ((d: CoreDefinition).name) d acc) empty defs
-        is-root = \d -> case hash-map/lookup ((d: CoreDefinition).name) opaque-set of
-          Some _ -> True
-          None -> process-entry-name (d.name)
-        roots = filter is-root defs
         -- A standalone definition list may have no entry or export metadata.
-        names = map (\d -> (d: CoreDefinition).name) (if is-empty roots then defs else roots)
-    in case batches eligible index initial empty names of
+        names = if is-empty roots then map (\d -> (d: CoreDefinition).name) defs else roots
+    in case batches eligible index initial empty names fallback of
       (final, results, workers) -> (final, map (rewritten results) (defs <> workers))

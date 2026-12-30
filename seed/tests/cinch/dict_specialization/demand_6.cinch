@@ -1,0 +1,3 @@
+#[noinline]
+live: Nat -> Int
+live n = loop (Tag16 1) n 0

@@ -1,0 +1,10 @@
+-- Nine live keys exceed the per-callee cap. The final repeated key
+-- should reuse its worker even after a new key fell back to the generic loop.
+#[noinline]
+live: Nat -> Int
+live n =
+  loop (Tag0 0) n 0 + loop (Tag1 0) n 0 +
+  loop (Tag2 0) n 0 + loop (Tag3 0) n 0 +
+  loop (Tag4 0) n 0 + loop (Tag5 0) n 0 +
+  loop (Tag6 0) n 0 + loop (Tag7 0) n 0 +
+  loop (Tag8 2) n 0 - loop (Tag0 1) n 0

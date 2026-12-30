@@ -22,7 +22,7 @@ import cinch/object (LssUnitSummary, RuntimeObject)
 import cinch/source-emission (SourceEmissionRequest, source-emission-transform)
 import cinch/partial-eval/domain (pe-method-op, pe-spine)
 import cinch/partial-eval/env (PeTables, pe-build-tables, pe-build-tables-with-hints, pe-index-ctors)
-import cinch/partial-eval/dict-spec (empty-dict-state, pe-specialize-dicts)
+import cinch/partial-eval/dict-spec (empty-dict-state, pe-dict-roots, pe-specialize-dicts)
 import cinch/partial-eval/worker-check (WorkerReplay)
 import cinch/partial-eval/spec (PeSpecState, pe-defs-max-id, pe-empty-spec-state, pe-index-non-word-datas, pe-index-string-set, pe-online-def, pe-online-defs, pe-specialize-round, pe-specialize-round-with-hints)
 import cinch/lambda-set/summary (lss-compute-export-summaries)
@@ -356,13 +356,16 @@ partial-eval-program-with-object-hints-stats-and-source spec-depths provider sou
 -- Only explicit proof requests retain Core terms across rounds.
 specialization-rounds: Option (list/List WorkerReplay) -> HashMap String String -> list/List CoreData -> list/List CoreInstance -> HashMap String Bool -> list/List CoreDefinition -> (PeSpecState, list/List CoreDefinition)
 specialization-rounds journal inline-hints datas instances opaque-set definitions =
-  let (dict-state, dict-specd) = pe-specialize-dicts empty-dict-state opaque-set definitions
+  -- Preserve budget for demands exposed by online evaluation before
+  -- spending any on methods retained solely for dynamic dispatch.
+  let (entries, fallback) = pe-dict-roots instances opaque-set definitions
+      (dict-state, dict-specd) = pe-specialize-dicts empty-dict-state entries [] definitions
       lifted = pe-lift-lambdas-program datas opaque-set dict-specd
       initial = pe-empty-spec-state (pe-defs-max-id lifted + 1)
       start = PeSpecState { ..initial, journal = journal }
   in case pe-specialize-round-with-hints inline-hints instances datas start lifted of
     (st1, after1) ->
-      let (_, after1-dict) = pe-specialize-dicts dict-state opaque-set after1 in
+      let (_, after1-dict) = pe-specialize-dicts dict-state entries fallback after1 in
       pe-specialize-round-with-hints inline-hints instances datas st1 after1-dict
 
 worker-journal: HashMap String String -> list/List CoreData -> list/List CoreInstance -> list/List String -> list/List CoreDefinition -> list/List WorkerReplay

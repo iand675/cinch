@@ -37,41 +37,118 @@ fn nested_instance_reaches_the_back_edge_of_a_long_cycle() {
     }
 }
 
+fn numbered(case: &str, indices: impl Iterator<Item = usize>) -> String {
+    let template = cinch_corpus::source("dict_specialization", case);
+    indices
+        .map(|i| cinch_corpus::fill(template, &[("i", &i.to_string())]))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn run_demand(instances: &str, before: &str, entry: &str, after: &str) -> Option<String> {
+    let source = cinch_corpus::fill(
+        cinch_corpus::source("dict_specialization", "demand"),
+        &[
+            ("instances", instances),
+            ("before", before),
+            ("entry", entry),
+            ("after", after),
+        ],
+    );
+    let (code, _, ir) = source_frontend::run_release_with_ir(&source).unwrap();
+    assert_eq!(code, 42);
+    external_frontend::configured().unwrap().map(|_| ir)
+}
+
+fn assert_specialized_loop(ir: &str) {
+    let calls: Vec<_> = ir
+        .lines()
+        .filter(|line| line.contains("call ") && line.contains(".loop"))
+        .collect();
+    assert!(!calls.is_empty(), "missing loop call");
+    assert!(
+        calls.iter().all(|line| line.contains(".loop$dict")),
+        "unspecialized loop edge in {calls:?}"
+    );
+}
+
 #[test]
 fn unused_callers_cannot_starve_a_live_dictionary_worker() {
     // More distinct keys than both old eight-worker budgets combined.
-    let template = cinch_corpus::source("dict_specialization", "demand");
-    let instance = cinch_corpus::source("dict_specialization", "demand_2");
-    let caller = cinch_corpus::source("dict_specialization", "demand_3");
-    let render = |text, i: usize| cinch_corpus::fill(text, &[("i", &i.to_string())]);
-    let instances = (0..=16)
-        .map(|i| render(instance, i))
-        .collect::<Vec<_>>()
-        .join("\n");
-    let unused = (0..16)
-        .map(|i| render(caller, i))
-        .collect::<Vec<_>>()
-        .join("\n");
+    let instances = numbered("demand_2", 0..=16);
+    let unused = numbered("demand_3", 0..16);
+    let entry = cinch_corpus::source("dict_specialization", "demand_6");
     for (before, after) in [(unused.as_str(), ""), ("", unused.as_str())] {
-        let source = cinch_corpus::fill(
-            template,
-            &[
-                ("instances", &instances),
-                ("before", before),
-                ("after", after),
-            ],
-        );
-        let (code, _, ir) = source_frontend::run_project_with_ir(&source).unwrap();
-        assert_eq!(code, 42);
-        if external_frontend::configured().unwrap().is_some() {
-            assert!(ir
-                .lines()
-                .any(|line| line.contains("call ") && line.contains(".loop$dict")));
-            assert!(!ir
-                .lines()
-                .any(|line| line.contains("call ") && line.contains(".loop.r")));
+        if let Some(ir) = run_demand(&instances, before, entry, after) {
+            assert_specialized_loop(&ir);
         }
     }
+}
+
+#[test]
+fn a_live_method_in_a_new_worker_precedes_unused_dictionary_fields() {
+    // The only path to loop is main -> live -> forward$dict -> run-loop.
+    // Merely moving main to the front of the initial queue still loses it.
+    let instances = numbered("demand_2", 0..=16);
+    let template = cinch_corpus::source("dict_specialization", "demand_4");
+    for methods in [
+        numbered("demand_5", 0..=16),
+        numbered("demand_5", (0..=16).rev()),
+    ] {
+        let entry = cinch_corpus::fill(template, &[("methods", &methods)]);
+        if let Some(ir) = run_demand(&instances, "", &entry, "") {
+            assert!(ir
+                .lines()
+                .any(|line| line.contains("call ") && line.contains(".forward$dict")));
+            assert_specialized_loop(&ir);
+        }
+    }
+}
+
+#[test]
+fn a_full_budget_still_reuses_existing_workers_and_falls_back_for_new_keys() {
+    let instances = numbered("demand_2", 0..9);
+    let entry = cinch_corpus::source("dict_specialization", "demand_7");
+    let Some(ir) = run_demand(&instances, "", entry, "") else {
+        return;
+    };
+    let live = ir
+        .split("\ndefine ")
+        .find(|f| {
+            f.lines()
+                .next()
+                .is_some_and(|line| line.contains(".live\"("))
+        })
+        .expect("noinline live caller")
+        .split("\n}")
+        .next()
+        .unwrap();
+    let calls: Vec<_> = live
+        .lines()
+        .filter(|line| line.contains("call ") && line.contains(".loop"))
+        .collect();
+    assert_eq!(calls.len(), 10, "{calls:?}");
+    // Online PE may append its own suffix. Count dictionary workers only.
+    let workers: Vec<_> = calls
+        .iter()
+        .filter_map(|line| {
+            let (_, suffix) = line.split_once(".loop$dict")?;
+            Some(suffix.split(|c: char| !c.is_ascii_digit()).next().unwrap())
+        })
+        .collect();
+    assert_eq!(workers.len(), 9, "{calls:?}");
+    assert_eq!(
+        workers
+            .iter()
+            .collect::<std::collections::HashSet<_>>()
+            .len(),
+        8
+    );
+    assert_eq!(workers.first(), workers.last());
+    assert!(
+        calls[8].contains(".loop.r"),
+        "missing generic fallback: {calls:?}"
+    );
 }
 
 #[path = "common/separate_provider.rs"]
