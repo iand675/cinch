@@ -121,7 +121,8 @@ same recursive loop. The live caller requests the seventeenth. The control
 keeps all sixteen methods and calls a handwritten loop for the live type.
 Both clients check the final 64-bit value against a Python calculation.
 Inspect the call from `live` in `bench.ll` to distinguish a dictionary worker
-from a call through the generic ABI.
+from a call through the generic ABI. See the [pressure results](pressure-results.md)
+for machine code, timings and build costs.
 
 The generic and monomorphic variants use the same recurrence or shared atomic
 increment count. The chain has ten forwarding functions, mutual recursion
