@@ -1,0 +1,5 @@
+{{callees}}
+signature Background a
+  background: a -> Int
+
+{{methods}}

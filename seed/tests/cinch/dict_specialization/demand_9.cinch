@@ -1,0 +1,5 @@
+instance Background_Type{{i}}: Background Type{{i}}
+  background token =
+    other0 token 0 + other1 token 0 + other2 token 0 + other3 token 0 +
+    other4 token 0 + other5 token 0 + other6 token 0 + other7 token 0 +
+    other8 token 0 + other9 token 0 + other10 token 0 + other11 token 0

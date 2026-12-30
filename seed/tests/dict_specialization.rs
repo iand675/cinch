@@ -106,6 +106,24 @@ fn a_live_method_in_a_new_worker_precedes_unused_dictionary_fields() {
 }
 
 #[test]
+fn unused_methods_cannot_exhaust_the_program_budget_on_unrelated_callees() {
+    // Eight keys for each of twelve other functions fill all 96 slots.
+    // None of these methods calls loop, so its per-callee budget is free.
+    let instances = numbered("demand_2", 0..=16);
+    let background = cinch_corpus::fill(
+        cinch_corpus::source("dict_specialization", "demand_10"),
+        &[
+            ("callees", &numbered("demand_8", 0..12)),
+            ("methods", &numbered("demand_9", 0..8)),
+        ],
+    );
+    let entry = cinch_corpus::source("dict_specialization", "demand_6");
+    if let Some(ir) = run_demand(&instances, &background, entry, "") {
+        assert_specialized_loop(&ir);
+    }
+}
+
+#[test]
 fn a_full_budget_still_reuses_existing_workers_and_falls_back_for_new_keys() {
     let instances = numbered("demand_2", 0..9);
     let entry = cinch_corpus::source("dict_specialization", "demand_7");

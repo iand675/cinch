@@ -1,0 +1,3 @@
+#[noinline]
+other{{i}}: forall a. Step a => a -> Int -> Int
+other{{i}} x acc = step x acc

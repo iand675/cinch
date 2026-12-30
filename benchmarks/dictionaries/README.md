@@ -58,9 +58,10 @@ The follow-up changes address these as follows.
 
 The regression cases in `seed/tests/dict_specialization.rs` include both
 declaration orders for unused private callers and for an instance method
-selected through a generic forwarding worker among 17 instances. A separate
-test exercises nine live keys and reuses an existing key after the budget
-fills. The suite also checks a separately compiled recursive provider with
+selected through a generic forwarding worker among 17 instances. Eight
+unused methods calling twelve unrelated functions exercise the program-wide
+limit. Nine live keys test fallback and reuse at the per-callee limit.
+The suite also checks a separately compiled recursive provider with
 client-defined nested instances and a fresh list passed through a fused
 tail call. `seed/tests/atomic_lowering.rs` checks the switch destinations
 for each valid order, including all 15 CAS pairs, and the borrowed
