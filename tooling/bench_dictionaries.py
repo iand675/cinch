@@ -13,7 +13,7 @@ import time
 from callback_benchmark import CLANG, ROOT, digest, run, text_bytes
 
 
-def algorithm(case, generic, n):
+def recurrence(n):
     # A non-linear recurrence keeps the monomorphic loop from collapsing to
     # a closed form. Check the full final word against an independent oracle.
     value = 0
@@ -21,6 +21,63 @@ def algorithm(case, generic, n):
         value = (value * value + 3) % (1 << 64)
     if value >= 1 << 63:
         value -= 1 << 64
+    return value
+
+
+def pressure(generic, n):
+    # Keep the same competing methods in both clients. Only the live
+    # call switches to the handwritten implementation for the control.
+    src = """import data/machine
+
+signature Step a
+  step: a -> I64 -> I64
+
+signature Background a
+  background: a -> Nat -> I64
+
+#[noinline]
+#[decreases(n)]
+loop: forall a. Step a => a -> Nat -> I64 -> I64
+loop token n x =
+  if n == 0 then x else loop token (n - 1) (step token x)
+
+"""
+    for i in range(17):
+        src += f"""data Type{i} | Tag{i} I64
+instance Step_Type{i}: Step Type{i}
+  step (Tag{i} k) x = wrapping-add-i64 (wrapping-mul-i64 x x) k
+
+"""
+    for i in range(16):
+        src += f"""instance Background_Type{i}: Background Type{i}
+  background _ n = loop (Tag{i} 3) n 0
+
+"""
+    if not generic:
+        src += """direct-step: Type16 -> I64 -> I64
+direct-step (Tag16 k) x = wrapping-add-i64 (wrapping-mul-i64 x x) k
+
+#[noinline]
+#[decreases(n)]
+direct: Type16 -> Nat -> I64 -> I64
+direct token n x =
+  if n == 0 then x else direct token (n - 1) (direct-step token x)
+
+"""
+    target = "loop" if generic else "direct"
+    return src + f"""#[noinline]
+live: Nat -> I64
+live n = {target} (Tag16 3) n 0
+
+main: Int
+main = if live {n} == ({recurrence(n)}: I64) then 0 else 1
+"""
+
+
+def algorithm(case, generic, n):
+    if case == "pressure":
+        return pressure(generic, n)
+    value = recurrence(n)
     nested = case == "nested"
     ty = "Box (Box I64)" if nested else "I64"
     token = "(Wrap (Wrap (3: I64)))" if nested else "(3: I64)"
@@ -358,7 +415,7 @@ def main():
                            help="use each compiler's own interfaces, object and runtime")
     providers.add_argument("--rebuild-atomic", action="store_true",
                            help="build a fresh atomic provider with each compiler")
-    parser.add_argument("--cases", nargs="+", choices=cases, default=cases)
+    parser.add_argument("--cases", nargs="+", choices=cases + ["pressure"], default=cases)
     parser.add_argument("baseline", type=Path, help="Stage 3 directory with provider")
     parser.add_argument("candidate", type=Path, help="Stage 3 directory")
     parser.add_argument("out", type=Path)
