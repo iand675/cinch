@@ -1,0 +1,21 @@
+-- expect: refuse "must" "structural" "decrease"
+-- `Cons w _` binds w again, to a, so `S w` is n itself.
+import data/list (List, Nil, Cons)
+
+data Count
+  | Z: Count
+  | S: Count -> Count
+
+data Pair = { a: Nat, b: Nat }
+
+proof spin: (s: Pair) -> (n: Count) -> Eq s.a s.a
+spin s n = case n of
+  Z -> refl
+  S a -> case a of
+    Z -> refl
+    S w -> case Cons a Nil of
+      Nil -> refl
+      Cons w _ -> spin s (S w)
+
+main: Int
+main = 0

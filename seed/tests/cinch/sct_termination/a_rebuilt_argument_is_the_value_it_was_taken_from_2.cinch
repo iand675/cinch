@@ -1,0 +1,15 @@
+-- expect: refuse "terminat"
+-- `S (S k)` is `n` again.
+data Count
+  | Z: Count
+  | S: Count -> Count
+
+spin: Count -> Count
+spin n = case n of
+  Z -> Z
+  S m -> case m of
+    Z -> Z
+    S k -> spin (S (S k))
+
+main: Int
+main = 0

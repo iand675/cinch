@@ -17,6 +17,7 @@ import cinch/nominal (
   global-algebra-arithmetic-nonzero, global-data-core-cons, interface-global, interface-identity
 )
 import cinch/nominal (GlobalSymbol)
+import cinch/resolve/scope (group-binding-sites, group-memo-names, group-site-name, pattern-names)
 import cinch/total (parse-decimal-value)
 import cinch/type (scheme-body)
 import cinch/type/subst (normalize)
@@ -135,10 +136,6 @@ spec-unwind-apply-mode allow-eff term args = case term of
 spec-unwind-apply: CoreTerm -> list/List CoreTerm -> (CoreTerm, list/List CoreTerm)
 spec-unwind-apply term args = spec-unwind-apply-mode False term args
 
-spec-local-matches-id: Nat -> Nat -> list/List (Nat, list/List (Nat, Bool)) -> Bool
-spec-local-matches-id arg-id fid locals =
-  arg-id == fid || (let ao = spec-lookup-origin arg-id locals in let fo = spec-lookup-origin fid locals in case (ao, fo) of ((c1, s1) : _, (c2, s2) : _) -> c1 == c2 && s1 == s2; other -> False)
-
 spec-ctor-head-symbol: CoreTerm -> Option String
 spec-ctor-head-symbol hd = case hd of
   CUse _ _ (GlobalSymbol symbol) role _ ->
@@ -152,35 +149,32 @@ spec-ctor-head-symbol hd = case hd of
   other -> None
 
 #[diverges]
-spec-term-matches-pat: CoreTerm -> CorePattern -> list/List (Nat, list/List (Nat, Bool)) -> Bool
-spec-term-matches-pat term pat locals = case pat of
-  CPVar _ _ fid _ -> (case spec-unwrap-value term of
-    CLocal _ _ arg-id _ _ -> spec-local-matches-id arg-id fid locals
-    other -> False)
-  CPAs _ _ fid _ inner ->
-    (case spec-unwrap-value term of
-      CLocal _ _ arg-id _ _ -> spec-local-matches-id arg-id fid locals
-      other -> False) || spec-term-matches-pat term inner locals
+spec-term-matches-pat: CoreTerm -> CorePattern -> Bool
+spec-term-matches-pat term pat = case pat of
+  CPVar _ _ fid _ -> spec-local-id term == Some fid
+  CPAs _ _ fid _ inner -> spec-local-id term == Some fid || spec-term-matches-pat term inner
   CPConstructor _ _ csym _ _ cfields -> (case spec-unwind-apply (spec-unwrap-value term) [] of
     (hd, cargs) -> case spec-ctor-head-symbol hd of
-      Some symbol -> symbol == csym && spec-fields-match-pat cargs cfields locals
+      Some symbol -> symbol == csym && spec-fields-match-pat cargs cfields
       None -> False)
   other -> False
 
 #[diverges]
-spec-fields-match-pat: list/List CoreTerm -> CorePattern -> list/List (Nat, list/List (Nat, Bool)) -> Bool
-spec-fields-match-pat args fields locals = case (args, fields) of
+spec-fields-match-pat: list/List CoreTerm -> CorePattern -> Bool
+spec-fields-match-pat args fields = case (args, fields) of
   ([], CPDone _) -> True
   (arg : more-args, CPField _ fpat frest) ->
-    spec-term-matches-pat arg fpat locals && spec-fields-match-pat more-args frest locals
+    spec-term-matches-pat arg fpat && spec-fields-match-pat more-args frest
   other -> False
 
-spec-ctor-match: String -> list/List CoreTerm -> list/List (Nat, list/List (Nat, Bool)) -> list/List SpecCtorOrigin -> list/List (Nat, Bool)
-spec-ctor-match symbol args locals ctors = case ctors of
+-- A term has a constructor pattern's origin only when it rebuilds the pattern field by field from the same locals.
+-- Two locals can share an origin and still hold different values.
+spec-ctor-match: String -> list/List CoreTerm -> list/List SpecCtorOrigin -> list/List (Nat, Bool)
+spec-ctor-match symbol args ctors = case ctors of
   [] -> []
   (SpecCtorOrigin cname fields cols) : rest ->
-    if cname == symbol && spec-fields-match-pat args fields locals then cols
-    else spec-ctor-match symbol args locals rest
+    if cname == symbol && spec-fields-match-pat args fields then cols
+    else spec-ctor-match symbol args rest
 
 #[diverges]
 spec-is-nat-type: Store -> UType -> Bool
@@ -387,7 +381,7 @@ spec-term-origins st locals ctors pos-vars term = case spec-nat-arith-op st term
   None -> case spec-unwrap-value term of
     CLocal sp ty id name actuals -> spec-lookup-origin id locals
     CUse _ _ (GlobalSymbol symbol) role _ ->
-      if role == "constructor" then spec-ctor-match symbol [] locals ctors else []
+      if role == "constructor" then spec-ctor-match symbol [] ctors else []
     CCase _ _ scrut (CAlternative _ pat body (CAlternativesEnd _)) ->
       let scrut-o = spec-term-origins st locals ctors pos-vars scrut in
       (case scrut-o of
@@ -402,7 +396,7 @@ spec-term-origins st locals ctors pos-vars term = case spec-nat-arith-op st term
       spec-term-origins st next-locals ctors pos-vars body
     CApply _ _ _ _ -> case spec-unwind-apply (spec-unwrap-value term) [] of
       (hd, args) -> case spec-ctor-head-symbol hd of
-        Some symbol -> spec-ctor-match symbol args locals ctors
+        Some symbol -> spec-ctor-match symbol args ctors
         None -> []
     other -> []
 
@@ -983,30 +977,28 @@ source-expr-args-list expr = case expr of
   EArg _ first rest -> first : source-expr-args-list rest
   other -> []
 
-source-args-match-names: list/List Expr -> list/List String -> list/List (String, list/List (Nat, Bool)) -> Bool
-source-args-match-names args names locals = case (args, names) of
+source-args-match-names: list/List Expr -> list/List String -> Bool
+source-args-match-names args names = case (args, names) of
   ([], []) -> True
-  (EVar _ v : more-args, n : more-names) ->
-    (v == n || (let vo = source-origin v locals in let no = source-origin n locals in case (vo, no) of ((c1, s1) : _, (c2, s2) : _) -> c1 == c2 && s1 == s2; other -> False))
-      && source-args-match-names more-args more-names locals
+  (EVar _ v : more-args, n : more-names) -> v == n && source-args-match-names more-args more-names
   other -> False
 
-source-ctor-match: String -> list/List Expr -> list/List (String, list/List (Nat, Bool)) -> list/List SourceCtorOrigin -> list/List (Nat, Bool)
-source-ctor-match name args locals ctors = case ctors of
+source-ctor-match: String -> list/List Expr -> list/List SourceCtorOrigin -> list/List (Nat, Bool)
+source-ctor-match name args ctors = case ctors of
   [] -> []
   (SourceCtorOrigin cname fnames cols) : rest ->
-    if cname == name && source-args-match-names args fnames locals then cols
-    else source-ctor-match name args locals rest
+    if cname == name && source-args-match-names args fnames then cols
+    else source-ctor-match name args rest
 
 source-argument-origin: Expr -> list/List (String, list/List (Nat, Bool)) -> list/List SourceCtorOrigin -> list/List (Nat, Bool)
 source-argument-origin argument locals ctors = case argument of
   EVar sp name -> source-origin name locals
   EAnn sp body ty -> source-argument-origin body locals ctors
   EForget sp ty body -> source-argument-origin body locals ctors
-  ECon sp name args -> source-ctor-match name (source-expr-args-list args) locals ctors
-  EBin sp op h t -> if op == ":" then source-ctor-match ":" [h, t] locals ctors else []
+  ECon sp name args -> source-ctor-match name (source-expr-args-list args) ctors
+  EBin sp op h t -> if op == ":" then source-ctor-match ":" [h, t] ctors else []
   EApp _ _ _ -> case source-unwind-app argument [] of
-    (EVar _ cname, args) -> source-ctor-match cname args locals ctors
+    (EVar _ cname, args) -> source-ctor-match cname args ctors
     other -> []
   other -> []
 
@@ -1024,8 +1016,14 @@ data SourceScrutSlot
   | SourceScrutTuple: list/List (list/List (Nat, Bool)) -> SourceScrutSlot
   | SourceScrutCtor: String -> list/List (list/List (Nat, Bool)) -> SourceScrutSlot
 
-source-without-slot: String -> list/List (String, SourceScrutSlot) -> list/List (String, SourceScrutSlot)
-source-without-slot name slots = filter (\(k, v) -> k /= name) slots
+-- Source variables are only names. A name bound again stands for another value, so nothing recorded under it holds
+-- any more: not its size, not a pattern that it is a field of, and not the tuple or constructor it was bound to.
+-- Every binding below comes through here before it records what its names stand for.
+source-forget: list/List String -> list/List (String, list/List (Nat, Bool)) -> list/List SourceCtorOrigin -> list/List (String, SourceScrutSlot) -> (list/List (String, list/List (Nat, Bool)), list/List SourceCtorOrigin, list/List (String, SourceScrutSlot))
+source-forget names locals ctors slots =
+  (filter (\(key, _) -> bool/not (elem key names)) locals,
+   filter (\(SourceCtorOrigin _ fields _) -> bool/not (any (\field -> elem field names) fields)) ctors,
+   filter (\(key, _) -> bool/not (elem key names)) slots)
 
 source-args-origins: list/List Expr -> list/List (String, list/List (Nat, Bool)) -> list/List SourceCtorOrigin -> list/List (list/List (Nat, Bool))
 source-args-origins args locals ctors = case args of
@@ -1086,11 +1084,12 @@ source-collect-alternatives: (String -> Option (Nat, Nat)) -> Nat -> Nat -> list
 source-collect-alternatives callees self-idx src-arity locals ctors slots val-origins scrut-slot alts = case alts of
   EAltsEnd sp -> Some []
   EAlt sp pattern body rest ->
-    let base-locals = source-remember pattern val-origins locals in
-    let base-ctors = source-pattern-ctors pattern val-origins ctors in
+    let (kept-locals, kept-ctors, kept-slots) = source-forget (pattern-names pattern) locals ctors slots in
+    let base-locals = source-remember pattern val-origins kept-locals in
+    let base-ctors = source-pattern-ctors pattern val-origins kept-ctors in
     let next-locals = case scrut-slot of Some sl -> source-remember-slot pattern sl base-locals; None -> base-locals in
     let next-ctors = case scrut-slot of Some sl -> source-ctors-slot pattern sl base-ctors; None -> base-ctors in
-    (case source-collect-term callees self-idx src-arity next-locals next-ctors slots body of
+    (case source-collect-term callees self-idx src-arity next-locals next-ctors kept-slots body of
       None -> None
       Some g1 -> case source-collect-alternatives callees self-idx src-arity locals ctors slots val-origins scrut-slot rest of
         None -> None
@@ -1107,10 +1106,11 @@ source-collect-let callees self-idx src-arity locals ctors slots bindings body =
       None -> None
       Some g1 ->
         let vo = source-argument-origin value locals ctors in
+        let (kept-locals, kept-ctors, kept-slots) = source-forget [key] locals ctors slots in
         let next-slots = case source-scrut-slot value locals ctors slots of
-              Some sl -> (key, sl) : slots
-              None -> source-without-slot key slots in
-        (case source-collect-let callees self-idx src-arity (source-remember (PVar sp key) vo locals) ctors next-slots rest body of
+              Some sl -> (key, sl) : kept-slots
+              None -> kept-slots in
+        (case source-collect-let callees self-idx src-arity (source-remember (PVar sp key) vo kept-locals) kept-ctors next-slots rest body of
           None -> None
           Some g2 -> Some (g1 <> g2))
   ELocalStrict sp pattern value rest ->
@@ -1119,21 +1119,23 @@ source-collect-let callees self-idx src-arity locals ctors slots bindings body =
       Some g1 ->
         let vo = source-argument-origin value locals ctors in
         let v-slot = source-scrut-slot value locals ctors slots in
-        let l0 = source-remember pattern vo locals in
-        let c0 = source-pattern-ctors pattern vo ctors in
+        let (kept-locals, kept-ctors, kept-slots) = source-forget (pattern-names pattern) locals ctors slots in
+        let l0 = source-remember pattern vo kept-locals in
+        let c0 = source-pattern-ctors pattern vo kept-ctors in
         let next-locals = case v-slot of Some sl -> source-remember-slot pattern sl l0; None -> l0 in
         let next-ctors = case v-slot of Some sl -> source-ctors-slot pattern sl c0; None -> c0 in
         let next-slots = case (pattern, v-slot) of
-              (PVar _ key, Some sl) -> (key, sl) : slots
-              (PVar _ key, None) -> source-without-slot key slots
-              _ -> slots in
+              (PVar _ key, Some sl) -> (key, sl) : kept-slots
+              _ -> kept-slots in
         (case source-collect-let callees self-idx src-arity next-locals next-ctors next-slots rest body of
           None -> None
           Some g2 -> Some (g1 <> g2))
   ELocalSignature sp key ty rest -> source-collect-let callees self-idx src-arity locals ctors slots rest body
   other ->
+    let names = list/map group-site-name (group-binding-sites bindings) in
+    let (kept-locals, kept-ctors, kept-slots) = source-forget names locals ctors slots in
     if source-mentions-any callees (expr-references bindings) then None
-    else source-collect-term callees self-idx src-arity locals ctors slots body
+    else source-collect-term callees self-idx src-arity kept-locals kept-ctors kept-slots body
 
 #[diverges]
 source-collect-term: (String -> Option (Nat, Nat)) -> Nat -> Nat -> list/List (String, list/List (Nat, Bool)) -> list/List SourceCtorOrigin -> list/List (String, SourceScrutSlot) -> Expr -> Option (list/List SizeGraph)
@@ -1170,7 +1172,10 @@ source-collect-term callees self-idx src-arity locals ctors slots term = case te
           Some g2 -> Some (g1 <> g2))
   ELet sp bindings body -> source-collect-let callees self-idx src-arity locals ctors slots bindings body
   ELetScope sp body -> source-collect-term callees self-idx src-arity locals ctors slots body
-  ELocalGroup sp bindings body -> source-collect-let callees self-idx src-arity locals ctors slots bindings body
+  ELocalGroup sp bindings body ->
+    -- A memo name is in scope in the whole group, also before its own binding.
+    let (kept-locals, kept-ctors, kept-slots) = source-forget (group-memo-names bindings) locals ctors slots in
+    source-collect-let callees self-idx src-arity kept-locals kept-ctors kept-slots bindings body
   EIf sp condition yes no -> source-collect-terms callees self-idx src-arity locals ctors slots [condition, yes, no]
   EGuarded sp condition body -> source-collect-terms callees self-idx src-arity locals ctors slots [condition, body]
   EBin sp op left right -> source-collect-terms callees self-idx src-arity locals ctors slots [left, right]

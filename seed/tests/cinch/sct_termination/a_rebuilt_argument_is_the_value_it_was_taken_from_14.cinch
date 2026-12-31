@@ -1,0 +1,21 @@
+-- expect: refuse "must" "structural" "decrease"
+-- A list pattern inside a pair binds w again, to a.
+import data/list (List, Nil, Cons)
+
+data Count
+  | Z: Count
+  | S: Count -> Count
+
+data Pair = { a: Nat, b: Nat }
+
+proof spin: (s: Pair) -> (n: Count) -> Eq s.a s.a
+spin s n = case n of
+  Z -> refl
+  S a -> case a of
+    Z -> refl
+    S w -> case (Cons a Nil, 0) of
+      (Nil, _) -> refl
+      (Cons w _, _) -> spin s (S w)
+
+main: Int
+main = 0

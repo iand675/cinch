@@ -1,0 +1,19 @@
+-- expect: refuse "must" "structural" "decrease"
+-- The as-pattern binds w again, to a, so `S w` is n itself.
+data Count
+  | Z: Count
+  | S: Count -> Count
+
+data Pair = { a: Nat, b: Nat }
+
+proof spin: (s: Pair) -> (n: Count) -> Eq s.a s.a
+spin s n = case n of
+  Z -> refl
+  S a -> case a of
+    Z -> refl
+    S w -> case a of
+      w@(S _) -> spin s (S w)
+      Z -> refl
+
+main: Int
+main = 0
