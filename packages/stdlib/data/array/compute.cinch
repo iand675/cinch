@@ -402,10 +402,11 @@ radix-compute-dests keys offsets i n out =
       in case array/get offsets bi of
         None -> out
         Some pos ->
-          let next-off = case array/set offsets bi (wrapping-add-u32 pos 1) of
-                None -> offsets
-                Some updated -> updated
-              next-out = case array/set out i pos of
-                None -> out
-                Some updated -> updated
-          in radix-compute-dests keys next-off (i + 1) n next-out
+          case array/set offsets bi (wrapping-add-u32 pos 1) of
+            None -> out
+            Some next-off -> case array/set out i pos of
+              -- Unreachable, as `i < n` and `out` has `n` elements. Returning
+              -- `out` would need a second reference to it, so that every
+              -- `array/set` would copy it.
+              None -> array/empty
+              Some next-out -> radix-compute-dests keys next-off (i + 1) n next-out

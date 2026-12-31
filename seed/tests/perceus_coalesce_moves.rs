@@ -2,7 +2,7 @@ mod common;
 
 use common::cinch_corpus;
 use common::external_frontend;
-use common::source_frontend::{emit_ir, run_source};
+use common::source_frontend::{emit_ir, run_project_source_io, run_project_with_ir, run_source};
 
 fn find_fn_block<'a>(ir: &'a str, needle: &str) -> Option<&'a str> {
     let mut offset = 0usize;
@@ -305,6 +305,48 @@ fn cfg_coalesce_and_tuple_cpr_run_and_stage3_ir() {
             && !use_triple.contains("@cinch.typed.alloc.ctor"),
         "use-triple-stats should unpack {{ i64, i64, i64 }} in registers with 0 heap allocations:\n{use_triple}"
     );
+}
+
+#[test]
+fn last_use_array_updates_do_not_copy() {
+    let src = cinch_corpus::source("perceus_coalesce_moves", "last_use_array_updates");
+    let (code, _, ir) = run_project_with_ir(src).expect("run last_use_array_updates");
+    assert_eq!(code, 0);
+
+    if external_frontend::configured()
+        .expect("external frontend check")
+        .is_none()
+    {
+        return;
+    }
+
+    // `array/get` may retain the array, but the last `array/set` must not.
+    for (function, retains) in [
+        ("case$2dargument", 0),
+        ("let$2dargument", 0),
+        ("set$2dbelow", 0),
+        ("read$2dthen$2dwrite", 1),
+        ("count$2dkeys#", 1),
+        ("replace$2drow", 1),
+    ] {
+        let body = fn_block(&ir, function);
+        let found = body
+            .lines()
+            .filter(|l| l.contains("rc.dup.obj") && l.contains("(i64 %arg0"))
+            .count();
+        assert_eq!(
+            found, retains,
+            "{function} should not retain its array for array/set:\n{body}"
+        );
+    }
+}
+
+#[test]
+fn values_captured_by_a_sunk_constructor_do_not_leak() {
+    let src = cinch_corpus::source("perceus_coalesce_moves", "sunk_constructor");
+    // Unlike `run_source`, this turns a leak into a different exit code.
+    let (code, _) = run_project_source_io(src, b"", &[]).expect("run sunk_constructor");
+    assert_eq!(code, 0);
 }
 
 #[test]
