@@ -305,6 +305,14 @@
       "symbol": "data/result.Eq_Result"
     },
     {
+      "classes": "OR",
+      "symbol": "data/result.Eq_Result"
+    },
+    {
+      "classes": "RR",
+      "symbol": "data/result.Eq_Result"
+    },
+    {
       "classes": "O",
       "symbol": "data/vector.Eq_Vector"
     },
@@ -357,6 +365,10 @@
     {
       "classes": "OTTT",
       "symbol": "category/filterable.partition-map"
+    },
+    {
+      "classes": "OT",
+      "symbol": "data/const.get"
     },
     {
       "classes": "O",
@@ -441,6 +453,10 @@
     {
       "classes": "T",
       "symbol": "data/distinct.pairwise"
+    },
+    {
+      "classes": "O",
+      "symbol": "data/identity.run"
     },
     {
       "classes": "O",
@@ -587,6 +603,22 @@
       "symbol": "data/mutable/vec.with-capacity"
     },
     {
+      "classes": "ORR",
+      "symbol": "data/result.map"
+    },
+    {
+      "classes": "ORR",
+      "symbol": "data/result.map-err"
+    },
+    {
+      "classes": "O",
+      "symbol": "data/set.to-list"
+    },
+    {
+      "classes": "R",
+      "symbol": "data/set.to-list"
+    },
+    {
       "classes": "T",
       "symbol": "data/vector.append"
     },
@@ -665,6 +697,10 @@
     {
       "classes": "T",
       "symbol": "data/vector.replicate"
+    },
+    {
+      "classes": "O",
+      "symbol": "data/vector.singleton"
     },
     {
       "classes": "O",
