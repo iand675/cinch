@@ -1,0 +1,7 @@
+getpid    previous observations n=1 median 2.21% p90 2.21% | frozen predictions n/a
+null      previous observations n=7 median 5.09% p90 13.39% | frozen predictions n=5 median 4.23% p90 13.99%
+offset    previous observations n=27 median 4.57% p90 32.28% | frozen predictions n=18 median 10.91% p90 91.77%
+pipe      previous observations n=7 median 6.36% p90 13.47% | frozen predictions n=5 median 9.06% p90 16.03%
+pipeline  previous observations n=6 median 4.56% p90 14.96% | frozen predictions n=4 median 12.45% p90 21.80%
+random    previous observations n=36 median 5.41% p90 13.51% | frozen predictions n=18 median 15.23% p90 38.11%
+stride    previous observations n=81 median 2.92% p90 19.08% | frozen predictions n=63 median 21.22% p90 42.97%

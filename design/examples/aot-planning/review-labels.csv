@@ -1,0 +1,215 @@
+ID,Structure,Original review label,Original definition
+A01,Flat array,Core,"Draft 1 candidate. Pure constructor reuse, immutable auxiliary data or the five proposed buffer operations suffice for this approach."
+A02,Flat array,Core,"Draft 1 candidate. Pure constructor reuse, immutable auxiliary data or the five proposed buffer operations suffice for this approach."
+A03,Flat array,Buffer,"The intended algorithm needs bounded indexed access, swap, move or truncation in private storage."
+A04,Checked array,Failure,An update can reject its input. State ownership on failure needs a contract.
+A05,Growable vector,Buffer,"The intended algorithm needs bounded indexed access, swap, move or truncation in private storage."
+A06,Persistent vector trie,Core,"Draft 1 candidate. Pure constructor reuse, immutable auxiliary data or the five proposed buffer operations suffice for this approach."
+A07,Relaxed radix balanced vector,Table,The intended representation needs a variable number of owned editable children with safe extraction and replacement.
+A08,Singly linked list,Core,"Draft 1 candidate. Pure constructor reuse, immutable auxiliary data or the five proposed buffer operations suffice for this approach."
+A09,Doubly linked sequence,Buffer,"The intended algorithm needs bounded indexed access, swap, move or truncation in private storage."
+A10,Banker's queue,Core,"Draft 1 candidate. Pure constructor reuse, immutable auxiliary data or the five proposed buffer operations suffice for this approach."
+A11,Ring deque,Buffer,"The intended algorithm needs bounded indexed access, swap, move or truncation in private storage."
+A12,Bounded deque,Reply,A step must return an observable answer alongside its successor.
+A13,Finger tree,Core,"Draft 1 candidate. Pure constructor reuse, immutable auxiliary data or the five proposed buffer operations suffice for this approach."
+A14,Catenable list,Core,"Draft 1 candidate. Pure constructor reuse, immutable auxiliary data or the five proposed buffer operations suffice for this approach."
+A15,Stack,Poor,An editor appears unlikely to repay the extra work. Keep as a performance control.
+A16,Chunked sequence,Reply,A step must return an observable answer alongside its successor.
+A17,Sliding window,Buffer,"The intended algorithm needs bounded indexed access, swap, move or truncation in private storage."
+A18,Run-length sequence,Core,"Draft 1 candidate. Pure constructor reuse, immutable auxiliary data or the five proposed buffer operations suffice for this approach."
+A19,Sparse vector,Core,"Draft 1 candidate. Pure constructor reuse, immutable auxiliary data or the five proposed buffer operations suffice for this approach."
+A20,Permutation vector,Buffer,"The intended algorithm needs bounded indexed access, swap, move or truncation in private storage."
+B01,AVL map,Core,"Draft 1 candidate. Pure constructor reuse, immutable auxiliary data or the five proposed buffer operations suffice for this approach."
+B02,Red-black set,Core,"Draft 1 candidate. Pure constructor reuse, immutable auxiliary data or the five proposed buffer operations suffice for this approach."
+B03,Ordered set,Core,"Draft 1 candidate. Pure constructor reuse, immutable auxiliary data or the five proposed buffer operations suffice for this approach."
+B04,Hash array mapped trie,Table,The intended representation needs a variable number of owned editable children with safe extraction and replacement.
+B05,Digest-indexed hash map,Core,"Draft 1 candidate. Pure constructor reuse, immutable auxiliary data or the five proposed buffer operations suffice for this approach."
+B06,Ordered dictionary,Buffer,"The intended algorithm needs bounded indexed access, swap, move or truncation in private storage."
+B07,Dense integer map,Buffer,"The intended algorithm needs bounded indexed access, swap, move or truncation in private storage."
+B08,Multiset,Core,"Draft 1 candidate. Pure constructor reuse, immutable auxiliary data or the five proposed buffer operations suffice for this approach."
+B09,B-tree,Table,The intended representation needs a variable number of owned editable children with safe extraction and replacement.
+B10,B+ tree,Table,The intended representation needs a variable number of owned editable children with safe extraction and replacement.
+B11,Patricia trie,Core,"Draft 1 candidate. Pure constructor reuse, immutable auxiliary data or the five proposed buffer operations suffice for this approach."
+B12,Ternary search tree,Core,"Draft 1 candidate. Pure constructor reuse, immutable auxiliary data or the five proposed buffer operations suffice for this approach."
+B13,Interval map,Core,"Draft 1 candidate. Pure constructor reuse, immutable auxiliary data or the five proposed buffer operations suffice for this approach."
+B14,Order statistic tree,Core,"Draft 1 candidate. Pure constructor reuse, immutable auxiliary data or the five proposed buffer operations suffice for this approach."
+B15,Treap,Core,"Draft 1 candidate. Pure constructor reuse, immutable auxiliary data or the five proposed buffer operations suffice for this approach."
+B16,Splay tree,Reply,A step must return an observable answer alongside its successor.
+B17,Skip list,Buffer,"The intended algorithm needs bounded indexed access, swap, move or truncation in private storage."
+B18,Bidirectional map,Core,"Draft 1 candidate. Pure constructor reuse, immutable auxiliary data or the five proposed buffer operations suffice for this approach."
+B19,Prefix routing table,Core,"Draft 1 candidate. Pure constructor reuse, immutable auxiliary data or the five proposed buffer operations suffice for this approach."
+B20,Intern table,Reply,A step must return an observable answer alongside its successor.
+B21,Sorted association list,Core,"Draft 1 candidate. Pure constructor reuse, immutable auxiliary data or the five proposed buffer operations suffice for this approach."
+B22,Move-to-front dictionary,Reply,A step must return an observable answer alongside its successor.
+C01,Binary heap,Buffer,"The intended algorithm needs bounded indexed access, swap, move or truncation in private storage."
+C02,Priority queue,Reply,A step must return an observable answer alongside its successor.
+C03,Pairing heap,Core,"Draft 1 candidate. Pure constructor reuse, immutable auxiliary data or the five proposed buffer operations suffice for this approach."
+C04,Binomial heap,Core,"Draft 1 candidate. Pure constructor reuse, immutable auxiliary data or the five proposed buffer operations suffice for this approach."
+C05,Indexed priority queue,Buffer,"The intended algorithm needs bounded indexed access, swap, move or truncation in private storage."
+C06,Double-ended priority queue,Buffer,"The intended algorithm needs bounded indexed access, swap, move or truncation in private storage."
+C07,Leftist heap,Two,The proposed optimization would consume two inputs independently.
+C08,Top-k summary,Core,"Draft 1 candidate. Pure constructor reuse, immutable auxiliary data or the five proposed buffer operations suffice for this approach."
+C09,LRU cache,Buffer,"The intended algorithm needs bounded indexed access, swap, move or truncation in private storage."
+C10,LFU cache,Core,"Draft 1 candidate. Pure constructor reuse, immutable auxiliary data or the five proposed buffer operations suffice for this approach."
+C11,Timing wheel,Table,The intended representation needs a variable number of owned editable children with safe extraction and replacement.
+C12,Event calendar,Reply,A step must return an observable answer alongside its successor.
+C13,Weighted round-robin scheduler,Reply,A step must return an observable answer alongside its successor.
+C14,Work-stealing deque,Boundary,"Effects, aliasing views, demand or external ownership require a separate abstraction or safety proof."
+D01,Dense bit set,Buffer,"The intended algorithm needs bounded indexed access, swap, move or truncation in private storage."
+D02,Bit set pair,Buffer,"The intended algorithm needs bounded indexed access, swap, move or truncation in private storage."
+D03,Roaring bitmap,Table,The intended representation needs a variable number of owned editable children with safe extraction and replacement.
+D04,Sparse bitmap,Core,"Draft 1 candidate. Pure constructor reuse, immutable auxiliary data or the five proposed buffer operations suffice for this approach."
+D05,Rank-select dictionary,Core,"Draft 1 candidate. Pure constructor reuse, immutable auxiliary data or the five proposed buffer operations suffice for this approach."
+D06,Packed integer column,Core,"Draft 1 candidate. Pure constructor reuse, immutable auxiliary data or the five proposed buffer operations suffice for this approach."
+D07,Variable-length integer stream,Core,"Draft 1 candidate. Pure constructor reuse, immutable auxiliary data or the five proposed buffer operations suffice for this approach."
+D08,Bloom filter,Buffer,"The intended algorithm needs bounded indexed access, swap, move or truncation in private storage."
+D09,Counting Bloom filter,Buffer,"The intended algorithm needs bounded indexed access, swap, move or truncation in private storage."
+D10,Count-min sketch,Buffer,"The intended algorithm needs bounded indexed access, swap, move or truncation in private storage."
+D11,HyperLogLog summary,Buffer,"The intended algorithm needs bounded indexed access, swap, move or truncation in private storage."
+D12,Reservoir sample,Buffer,"The intended algorithm needs bounded indexed access, swap, move or truncation in private storage."
+D13,Quantile summary,Law,The candidate equivalence is doubtful. Resolve the specific observable distinction first.
+D14,Histogram,Buffer,"The intended algorithm needs bounded indexed access, swap, move or truncation in private storage."
+D15,Streaming moments,Law,The candidate equivalence is doubtful. Resolve the specific observable distinction first.
+E01,UTF-8 string,Core,"Draft 1 candidate. Pure constructor reuse, immutable auxiliary data or the five proposed buffer operations suffice for this approach."
+E02,Gap buffer,Buffer,"The intended algorithm needs bounded indexed access, swap, move or truncation in private storage."
+E03,Piece table,Core,"Draft 1 candidate. Pure constructor reuse, immutable auxiliary data or the five proposed buffer operations suffice for this approach."
+E04,Rope,Core,"Draft 1 candidate. Pure constructor reuse, immutable auxiliary data or the five proposed buffer operations suffice for this approach."
+E05,Line index,Core,"Draft 1 candidate. Pure constructor reuse, immutable auxiliary data or the five proposed buffer operations suffice for this approach."
+E06,Unicode normalization stream,Core,"Draft 1 candidate. Pure constructor reuse, immutable auxiliary data or the five proposed buffer operations suffice for this approach."
+E07,Grapheme segmenter,Reply,A step must return an observable answer alongside its successor.
+E08,Rich text spans,Core,"Draft 1 candidate. Pure constructor reuse, immutable auxiliary data or the five proposed buffer operations suffice for this approach."
+E09,JSON array,Core,"Draft 1 candidate. Pure constructor reuse, immutable auxiliary data or the five proposed buffer operations suffice for this approach."
+E10,JSON object,Law,The candidate equivalence is doubtful. Resolve the specific observable distinction first.
+E11,XML tree,Core,"Draft 1 candidate. Pure constructor reuse, immutable auxiliary data or the five proposed buffer operations suffice for this approach."
+E12,DOM with live parent references,Boundary,"Effects, aliasing views, demand or external ownership require a separate abstraction or safety proof."
+E13,Token stream,Core,"Draft 1 candidate. Pure constructor reuse, immutable auxiliary data or the five proposed buffer operations suffice for this approach."
+E14,Incremental lexer,Reply,A step must return an observable answer alongside its successor.
+E15,Parser stack,Core,"Draft 1 candidate. Pure constructor reuse, immutable auxiliary data or the five proposed buffer operations suffice for this approach."
+E16,Parser with recovery,Failure,An update can reject its input. State ownership on failure needs a contract.
+E17,Pretty-print document,Core,"Draft 1 candidate. Pure constructor reuse, immutable auxiliary data or the five proposed buffer operations suffice for this approach."
+E18,Suffix automaton,Buffer,"The intended algorithm needs bounded indexed access, swap, move or truncation in private storage."
+E19,Pattern matcher,Reply,A step must return an observable answer alongside its successor.
+E20,Keyword automaton,Core,"Draft 1 candidate. Pure constructor reuse, immutable auxiliary data or the five proposed buffer operations suffice for this approach."
+F01,Dense matrix,Buffer,"The intended algorithm needs bounded indexed access, swap, move or truncation in private storage."
+F02,Square matrix,Buffer,"The intended algorithm needs bounded indexed access, swap, move or truncation in private storage."
+F03,Rectangular indexed matrix,Index,A step changes type indices or needs proof transport.
+F04,Dynamic matrix,Failure,An update can reject its input. State ownership on failure needs a contract.
+F05,Dense linear system,Reply,A step must return an observable answer alongside its successor.
+F06,Symmetric matrix,Buffer,"The intended algorithm needs bounded indexed access, swap, move or truncation in private storage."
+F07,Banded matrix,Buffer,"The intended algorithm needs bounded indexed access, swap, move or truncation in private storage."
+F08,Sparse CSR matrix,Core,"Draft 1 candidate. Pure constructor reuse, immutable auxiliary data or the five proposed buffer operations suffice for this approach."
+F09,Coordinate matrix,Core,"Draft 1 candidate. Pure constructor reuse, immutable auxiliary data or the five proposed buffer operations suffice for this approach."
+F10,Block sparse matrix,Table,The intended representation needs a variable number of owned editable children with safe extraction and replacement.
+F11,Tensor view,Boundary,"Effects, aliasing views, demand or external ownership require a separate abstraction or safety proof."
+F12,Polynomial,Core,"Draft 1 candidate. Pure constructor reuse, immutable auxiliary data or the five proposed buffer operations suffice for this approach."
+F13,Dense polynomial,Buffer,"The intended algorithm needs bounded indexed access, swap, move or truncation in private storage."
+F14,Complex sample block,Buffer,"The intended algorithm needs bounded indexed access, swap, move or truncation in private storage."
+F15,Floating-point reduction,Law,The candidate equivalence is doubtful. Resolve the specific observable distinction first.
+F16,Difference array,Buffer,"The intended algorithm needs bounded indexed access, swap, move or truncation in private storage."
+F17,Fenwick tree,Buffer,"The intended algorithm needs bounded indexed access, swap, move or truncation in private storage."
+F18,Segment tree,Core,"Draft 1 candidate. Pure constructor reuse, immutable auxiliary data or the five proposed buffer operations suffice for this approach."
+F19,Prefix products,Core,"Draft 1 candidate. Pure constructor reuse, immutable auxiliary data or the five proposed buffer operations suffice for this approach."
+F20,Arbitrary precision decimal,Law,The candidate equivalence is doubtful. Resolve the specific observable distinction first.
+G01,Adjacency list graph,Core,"Draft 1 candidate. Pure constructor reuse, immutable auxiliary data or the five proposed buffer operations suffice for this approach."
+G02,Compressed adjacency graph,Core,"Draft 1 candidate. Pure constructor reuse, immutable auxiliary data or the five proposed buffer operations suffice for this approach."
+G03,Undirected graph,Core,"Draft 1 candidate. Pure constructor reuse, immutable auxiliary data or the five proposed buffer operations suffice for this approach."
+G04,Weighted multigraph,Core,"Draft 1 candidate. Pure constructor reuse, immutable auxiliary data or the five proposed buffer operations suffice for this approach."
+G05,Disjoint sets,Buffer,"The intended algorithm needs bounded indexed access, swap, move or truncation in private storage."
+G06,Disjoint sets with queries,Reply,A step must return an observable answer alongside its successor.
+G07,Breadth-first frontier,Core,"Draft 1 candidate. Pure constructor reuse, immutable auxiliary data or the five proposed buffer operations suffice for this approach."
+G08,Dijkstra frontier,Core,"Draft 1 candidate. Pure constructor reuse, immutable auxiliary data or the five proposed buffer operations suffice for this approach."
+G09,Topological order,Failure,An update can reject its input. State ownership on failure needs a contract.
+G10,Residual flow network,Buffer,"The intended algorithm needs bounded indexed access, swap, move or truncation in private storage."
+G11,Dynamic connectivity history,Poor,An editor appears unlikely to repay the extra work. Keep as a performance control.
+G12,Spatial quadtree,Core,"Draft 1 candidate. Pure constructor reuse, immutable auxiliary data or the five proposed buffer operations suffice for this approach."
+G13,R-tree,Table,The intended representation needs a variable number of owned editable children with safe extraction and replacement.
+G14,k-d tree,Core,"Draft 1 candidate. Pure constructor reuse, immutable auxiliary data or the five proposed buffer operations suffice for this approach."
+G15,Voxel octree,Core,"Draft 1 candidate. Pure constructor reuse, immutable auxiliary data or the five proposed buffer operations suffice for this approach."
+G16,Triangle mesh,Buffer,"The intended algorithm needs bounded indexed access, swap, move or truncation in private storage."
+G17,Scene hierarchy,Core,"Draft 1 candidate. Pure constructor reuse, immutable auxiliary data or the five proposed buffer operations suffice for this approach."
+G18,Geospatial track,Core,"Draft 1 candidate. Pure constructor reuse, immutable auxiliary data or the five proposed buffer operations suffice for this approach."
+H01,Stable record array,Buffer,"The intended algorithm needs bounded indexed access, swap, move or truncation in private storage."
+H02,Integer key array,Buffer,"The intended algorithm needs bounded indexed access, swap, move or truncation in private storage."
+H03,Boolean array,Buffer,"The intended algorithm needs bounded indexed access, swap, move or truncation in private storage."
+H04,Strict array,Buffer,"The intended algorithm needs bounded indexed access, swap, move or truncation in private storage."
+H05,List of tagged records,Law,The candidate equivalence is doubtful. Resolve the specific observable distinction first.
+H06,Selection array,Reply,A step must return an observable answer alongside its successor.
+H07,Integer stream,Buffer,"The intended algorithm needs bounded indexed access, swap, move or truncation in private storage."
+H08,Sorted runs,Two,The proposed optimization would consume two inputs independently.
+H09,List partition,Build,The output differs from the accumulator or there are multiple products. Use a separate builder.
+H10,Generic collection,Build,The output differs from the accumulator or there are multiple products. Use a separate builder.
+H11,Finite sequence,Core,"Draft 1 candidate. Pure constructor reuse, immutable auxiliary data or the five proposed buffer operations suffice for this approach."
+H12,Lazy sequence,Boundary,"Effects, aliasing views, demand or external ownership require a separate abstraction or safety proof."
+H13,Sorted set of runs,Boundary,"Effects, aliasing views, demand or external ownership require a separate abstraction or safety proof."
+H14,Strict finite list,Core,"Draft 1 candidate. Pure constructor reuse, immutable auxiliary data or the five proposed buffer operations suffice for this approach."
+H15,Streaming tokenizer,Reply,A step must return an observable answer alongside its successor.
+J01,Symbol scope,Core,"Draft 1 candidate. Pure constructor reuse, immutable auxiliary data or the five proposed buffer operations suffice for this approach."
+J02,String pool,Core,"Draft 1 candidate. Pure constructor reuse, immutable auxiliary data or the five proposed buffer operations suffice for this approach."
+J03,Unification substitution,Failure,An update can reject its input. State ownership on failure needs a contract.
+J04,Type constraint worklist,Core,"Draft 1 candidate. Pure constructor reuse, immutable auxiliary data or the five proposed buffer operations suffice for this approach."
+J05,Abstract syntax tree,Core,"Draft 1 candidate. Pure constructor reuse, immutable auxiliary data or the five proposed buffer operations suffice for this approach."
+J06,Control-flow graph,Core,"Draft 1 candidate. Pure constructor reuse, immutable auxiliary data or the five proposed buffer operations suffice for this approach."
+J07,SSA value numbering,Reply,A step must return an observable answer alongside its successor.
+J08,Liveness analysis,Buffer,"The intended algorithm needs bounded indexed access, swap, move or truncation in private storage."
+J09,Register allocator,Core,"Draft 1 candidate. Pure constructor reuse, immutable auxiliary data or the five proposed buffer operations suffice for this approach."
+J10,Machine code buffer,Core,"Draft 1 candidate. Pure constructor reuse, immutable auxiliary data or the five proposed buffer operations suffice for this approach."
+J11,Relocation table,Buffer,"The intended algorithm needs bounded indexed access, swap, move or truncation in private storage."
+J12,Source map,Core,"Draft 1 candidate. Pure constructor reuse, immutable auxiliary data or the five proposed buffer operations suffice for this approach."
+J13,Diagnostic collection,Core,"Draft 1 candidate. Pure constructor reuse, immutable auxiliary data or the five proposed buffer operations suffice for this approach."
+J14,Memo table,Reply,A step must return an observable answer alongside its successor.
+J15,Incremental dependency graph,Core,"Draft 1 candidate. Pure constructor reuse, immutable auxiliary data or the five proposed buffer operations suffice for this approach."
+J16,Parser combinator state,Poor,An editor appears unlikely to repay the extra work. Keep as a performance control.
+J17,Proof context,Index,A step changes type indices or needs proof transport.
+J18,Object file string table,Reply,A step must return an observable answer alongside its successor.
+K01,Columnar record batch,Core,"Draft 1 candidate. Pure constructor reuse, immutable auxiliary data or the five proposed buffer operations suffice for this approach."
+K02,Dictionary-encoded column,Core,"Draft 1 candidate. Pure constructor reuse, immutable auxiliary data or the five proposed buffer operations suffice for this approach."
+K03,Selection vector,Buffer,"The intended algorithm needs bounded indexed access, swap, move or truncation in private storage."
+K04,Grouped aggregation,Core,"Draft 1 candidate. Pure constructor reuse, immutable auxiliary data or the five proposed buffer operations suffice for this approach."
+K05,Join index,Core,"Draft 1 candidate. Pure constructor reuse, immutable auxiliary data or the five proposed buffer operations suffice for this approach."
+K06,Join result,Build,The output differs from the accumulator or there are multiple products. Use a separate builder.
+K07,Log-structured sorted table,Core,"Draft 1 candidate. Pure constructor reuse, immutable auxiliary data or the five proposed buffer operations suffice for this approach."
+K08,MVCC version chain,Boundary,"Effects, aliasing views, demand or external ownership require a separate abstraction or safety proof."
+K09,Write-ahead log,Boundary,"Effects, aliasing views, demand or external ownership require a separate abstraction or safety proof."
+K10,Slotted page,Buffer,"The intended algorithm needs bounded indexed access, swap, move or truncation in private storage."
+K11,Inverted index,Core,"Draft 1 candidate. Pure constructor reuse, immutable auxiliary data or the five proposed buffer operations suffice for this approach."
+K12,Delta snapshot,Core,"Draft 1 candidate. Pure constructor reuse, immutable auxiliary data or the five proposed buffer operations suffice for this approach."
+K13,Time series block,Core,"Draft 1 candidate. Pure constructor reuse, immutable auxiliary data or the five proposed buffer operations suffice for this approach."
+K14,Streaming window aggregate,Reply,A step must return an observable answer alongside its successor.
+K15,Relational schema,Index,A step changes type indices or needs proof transport.
+K16,Dataframe permutation,Buffer,"The intended algorithm needs bounded indexed access, swap, move or truncation in private storage."
+L01,RGBA raster,Buffer,"The intended algorithm needs bounded indexed access, swap, move or truncation in private storage."
+L02,Tiled canvas,Table,The intended representation needs a variable number of owned editable children with safe extraction and replacement.
+L03,Binary image,Buffer,"The intended algorithm needs bounded indexed access, swap, move or truncation in private storage."
+L04,Convolution image,Buffer,"The intended algorithm needs bounded indexed access, swap, move or truncation in private storage."
+L05,Palette image,Buffer,"The intended algorithm needs bounded indexed access, swap, move or truncation in private storage."
+L06,Dynamic raster format,Core,"Draft 1 candidate. Pure constructor reuse, immutable auxiliary data or the five proposed buffer operations suffice for this approach."
+L07,Flood-fill canvas,Buffer,"The intended algorithm needs bounded indexed access, swap, move or truncation in private storage."
+L08,Audio block,Buffer,"The intended algorithm needs bounded indexed access, swap, move or truncation in private storage."
+L09,Delay line,Reply,A step must return an observable answer alongside its successor.
+L10,Finite impulse response filter,Reply,A step must return an observable answer alongside its successor.
+L11,Audio resampler,Reply,A step must return an observable answer alongside its successor.
+L12,Point cloud,Buffer,"The intended algorithm needs bounded indexed access, swap, move or truncation in private storage."
+L13,Polyline,Core,"Draft 1 candidate. Pure constructor reuse, immutable auxiliary data or the five proposed buffer operations suffice for this approach."
+L14,Polygon clipping,Core,"Draft 1 candidate. Pure constructor reuse, immutable auxiliary data or the five proposed buffer operations suffice for this approach."
+L15,Sprite atlas,Reply,A step must return an observable answer alongside its successor.
+L16,GPU texture,Boundary,"Effects, aliasing views, demand or external ownership require a separate abstraction or safety proof."
+M01,CSV writer,Core,"Draft 1 candidate. Pure constructor reuse, immutable auxiliary data or the five proposed buffer operations suffice for this approach."
+M02,Binary message,Core,"Draft 1 candidate. Pure constructor reuse, immutable auxiliary data or the five proposed buffer operations suffice for this approach."
+M03,Bit writer,Core,"Draft 1 candidate. Pure constructor reuse, immutable auxiliary data or the five proposed buffer operations suffice for this approach."
+M04,Streaming decoder,Failure,An update can reject its input. State ownership on failure needs a contract.
+M05,Chunked compressor,Law,The candidate equivalence is doubtful. Resolve the specific observable distinction first.
+M06,HTTP header list,Core,"Draft 1 candidate. Pure constructor reuse, immutable auxiliary data or the five proposed buffer operations suffice for this approach."
+M07,Filesystem path,Core,"Draft 1 candidate. Pure constructor reuse, immutable auxiliary data or the five proposed buffer operations suffice for this approach."
+M08,Directory tree,Core,"Draft 1 candidate. Pure constructor reuse, immutable auxiliary data or the five proposed buffer operations suffice for this approach."
+M09,Game board,Core,"Draft 1 candidate. Pure constructor reuse, immutable auxiliary data or the five proposed buffer operations suffice for this approach."
+M10,Search position,Poor,An editor appears unlikely to repay the extra work. Keep as a performance control.
+M11,Entity component world,Table,The intended representation needs a variable number of owned editable children with safe extraction and replacement.
+M12,Turn log,Core,"Draft 1 candidate. Pure constructor reuse, immutable auxiliary data or the five proposed buffer operations suffice for this approach."
+M13,CRDT grow-only set,Core,"Draft 1 candidate. Pure constructor reuse, immutable auxiliary data or the five proposed buffer operations suffice for this approach."
+M14,Observed-remove set,Core,"Draft 1 candidate. Pure constructor reuse, immutable auxiliary data or the five proposed buffer operations suffice for this approach."
+M15,Collaborative sequence,Core,"Draft 1 candidate. Pure constructor reuse, immutable auxiliary data or the five proposed buffer operations suffice for this approach."
+M16,Undo history,Poor,An editor appears unlikely to repay the extra work. Keep as a performance control.
+M17,Concurrent mailbox,Boundary,"Effects, aliasing views, demand or external ownership require a separate abstraction or safety proof."
+M18,Network packet stream,Boundary,"Effects, aliasing views, demand or external ownership require a separate abstraction or safety proof."
+M19,Reactive signal,Boundary,"Effects, aliasing views, demand or external ownership require a separate abstraction or safety proof."
+M20,Fixed-size record,Poor,An editor appears unlikely to repay the extra work. Keep as a performance control.

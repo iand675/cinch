@@ -1,0 +1,44 @@
+-- Three interchangeable ways of writing n identical bytes. The two
+-- packet runs use the same code as calibration but have a header and footer.
+import data/bytes as bytes
+import data/bytes-builder as bb
+import data/bytes-builder (BytesBuilder)
+import prim/machine (u8-to-i64, le-i64, lt-i64, eq-i64, wrapping-sub-i64, wrapping-mul-u64, u8-to-u64, wrapping-i64-to-u8)
+
+scalar: BytesBuilder %1 -> U8 -> I64 -> BytesBuilder
+scalar buf v n =
+  if le-i64 n 0 then buf
+  else scalar (bb/push-u8 buf v) v (wrapping-sub-i64 n 1)
+
+wide: BytesBuilder %1 -> U8 -> U64 -> I64 -> BytesBuilder
+wide buf v word n =
+  if lt-i64 n 8 then scalar buf v n
+  else wide (bb/push-u64-le buf word) v word (wrapping-sub-i64 n 8)
+
+put: BytesBuilder %1 -> I64 -> U8 -> I64 -> BytesBuilder
+put buf alg v n =
+  if eq-i64 alg 0 then scalar buf v n
+  else if eq-i64 alg 1 then wide buf v (wrapping-mul-u64 (u8-to-u64 v) 72340172838076673) n
+  else bb/push-repeat buf v n
+
+encode: I64 -> I64 -> I64 -> I64 -> I64 -> Bytes
+encode alg capacity value n m =
+  let v = wrapping-i64-to-u8 value
+      buf = bb/with-capacity capacity
+  in if lt-i64 m 0 then bb/finish (put buf alg v n)
+     else
+       let header = bb/push-u32-le buf 305419896
+           body = put header alg v n
+           sep = bb/push-u8 body 46
+           rest = put sep alg 32 m
+       in bb/finish (bb/push-u16-le rest 2573)
+
+sample: I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> I64
+sample alg capacity value n m i =
+  let out = encode alg capacity value n m
+      len = bytes/len-i64 out
+  in if le-i64 0 i then
+       (if lt-i64 i len then u8-to-i64 (bytes/get-u8-at out i) else 256)
+     else len
+
+foreign export ccall "cost_sample" sample: I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> I64

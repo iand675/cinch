@@ -1,0 +1,53 @@
+dense_append=1
+ALR regions=1092 potential_wins=1009 oracle_savings=13670
+uniform missed=0 suboptimal=0 lost_units=0 max_gap=0 witness=
+mean missed=0 suboptimal=0 lost_units=0 max_gap=0 witness=
+uniform_plus_mean missed=0 suboptimal=0 lost_units=0 max_gap=0 witness=
+two_scores missed=0 suboptimal=0 lost_units=0 max_gap=0 witness=
+uniform_plus_two missed=0 suboptimal=0 lost_units=0 max_gap=0 witness=
+ALRX regions=5460 potential_wins=5377 oracle_savings=99874
+uniform missed=0 suboptimal=0 lost_units=0 max_gap=0 witness=
+mean missed=21 suboptimal=966 lost_units=3916 max_gap=8 witness=XXXXXX
+uniform_plus_mean missed=0 suboptimal=0 lost_units=0 max_gap=0 witness=
+two_scores missed=0 suboptimal=0 lost_units=0 max_gap=0 witness=
+uniform_plus_two missed=0 suboptimal=0 lost_units=0 max_gap=0 witness=
+with_snapshot=14069 two_score_joined_suboptimal=440 uniform_split_suboptimal_fragments=0
+dense_append=2
+ALR regions=1092 potential_wins=1009 oracle_savings=11986
+uniform missed=0 suboptimal=0 lost_units=0 max_gap=0 witness=
+mean missed=0 suboptimal=16 lost_units=30 max_gap=2 witness=RAAAA
+uniform_plus_mean missed=0 suboptimal=0 lost_units=0 max_gap=0 witness=
+two_scores missed=0 suboptimal=16 lost_units=30 max_gap=2 witness=RAAAA
+uniform_plus_two missed=0 suboptimal=0 lost_units=0 max_gap=0 witness=
+ALRX regions=5460 potential_wins=5377 oracle_savings=94142
+uniform missed=0 suboptimal=0 lost_units=0 max_gap=0 witness=
+mean missed=21 suboptimal=752 lost_units=4308 max_gap=8 witness=XXAAAA
+uniform_plus_mean missed=0 suboptimal=0 lost_units=0 max_gap=0 witness=
+two_scores missed=0 suboptimal=16 lost_units=30 max_gap=2 witness=RAAAA
+uniform_plus_two missed=0 suboptimal=0 lost_units=0 max_gap=0 witness=
+dense_append=4
+ALR regions=1092 potential_wins=785 oracle_savings=8978
+uniform missed=76 suboptimal=98 lost_units=360 max_gap=9 witness=RAAAAA
+mean missed=0 suboptimal=0 lost_units=0 max_gap=0 witness=
+uniform_plus_mean missed=0 suboptimal=0 lost_units=0 max_gap=0 witness=
+two_scores missed=0 suboptimal=0 lost_units=0 max_gap=0 witness=
+uniform_plus_two missed=0 suboptimal=0 lost_units=0 max_gap=0 witness=
+ALRX regions=5460 potential_wins=5153 oracle_savings=84228
+uniform missed=76 suboptimal=690 lost_units=1550 max_gap=9 witness=RAAAAA
+mean missed=21 suboptimal=1217 lost_units=6726 max_gap=14 witness=XXAXAA
+uniform_plus_mean missed=0 suboptimal=560 lost_units=980 max_gap=5 witness=RXAXAA
+two_scores missed=0 suboptimal=80 lost_units=86 max_gap=2 witness=XXAARR
+uniform_plus_two missed=0 suboptimal=80 lost_units=86 max_gap=2 witness=XXAARR
+dense_append=8
+ALR regions=1092 potential_wins=747 oracle_savings=7493
+uniform missed=249 suboptimal=453 lost_units=2403 max_gap=15 witness=RRRAAA
+mean missed=0 suboptimal=0 lost_units=0 max_gap=0 witness=
+uniform_plus_mean missed=0 suboptimal=0 lost_units=0 max_gap=0 witness=
+two_scores missed=0 suboptimal=0 lost_units=0 max_gap=0 witness=
+uniform_plus_two missed=0 suboptimal=0 lost_units=0 max_gap=0 witness=
+ALRX regions=5460 potential_wins=5115 oracle_savings=79436
+uniform missed=671 suboptimal=2688 lost_units=15256 max_gap=17 witness=RXXAAA
+mean missed=21 suboptimal=1568 lost_units=8090 max_gap=20 witness=XXAXAX
+uniform_plus_mean missed=0 suboptimal=1040 lost_units=3214 max_gap=13 witness=RAXAXA
+two_scores missed=0 suboptimal=204 lost_units=378 max_gap=4 witness=RARAXA
+uniform_plus_two missed=0 suboptimal=204 lost_units=378 max_gap=4 witness=RARAXA
