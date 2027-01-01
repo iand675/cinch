@@ -6,9 +6,9 @@
     view xs = case bit-list-uncons xs of
       StepEmpty -> Nil
       StepCons b bs -> Cons b bs
-    justify Nil = BitListLaws.empty-uncons
-    justify Cons b bs = BitListLaws.cons-uncons b bs
-    justify view xs = BitListLaws.uncons-reconstruct xs
+    justify Nil = BitListLaws/empty-uncons
+    justify Cons b bs = BitListLaws/cons-uncons b bs
+    justify view xs = BitListLaws/uncons-reconstruct xs
 
   instance BitsB: Represent (list/List Bool) BitList
     Nil = bit-list-empty
@@ -16,9 +16,9 @@
     view xs = case bit-list-uncons xs of
       StepEmpty -> Nil
       StepCons b bs -> Cons b bs
-    justify Nil = BitListLaws.empty-uncons
-    justify Cons b bs = BitListLaws.cons-uncons b bs
-    justify view xs = BitListLaws.uncons-reconstruct xs
+    justify Nil = BitListLaws/empty-uncons
+    justify Cons b bs = BitListLaws/cons-uncons b bs
+    justify view xs = BitListLaws/uncons-reconstruct xs
 
   main: Int
   main = 0

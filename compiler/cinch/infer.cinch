@@ -29,9 +29,11 @@ import cinch/elaboration (MkBodyBinding, MkForeignBinding, MkIntrinsicBinding)
 import cinch/elaboration (MkLocalBinding)
 import cinch/elaboration (MutationState)
 import cinch/elaboration (TemporalRow)
+import cinch/elaboration (checked-scheme)
 import cinch/elaboration (contexts)
 import cinch/elaboration (env-body-context)
 import cinch/elaboration (env-guarded-bindings)
+import cinch/elaboration (lookup-binding)
 import cinch/elaboration (mutation-global-bindings, native-primitive-definitions)
 import cinch/elaboration (primitive-type)
 import cinch/elaboration (source-primitive-bindings)
@@ -657,6 +659,17 @@ div-set-pred names =
   let idx = foldl (\m n -> hash-map/insert-str n () m) hash-map/empty names
   in \n -> case hash-map/lookup-str n idx of Some _ -> True; None -> False
 
+declared-scheme: list/List CheckedBinding -> String -> Option Scheme
+declared-scheme env name = case lookup-binding name env of
+  Some binding -> Some (checked-scheme binding)
+  None -> None
+
+declared-method: list/List CoreClass -> UType -> Nat -> Option Scheme
+declared-method classes evidence slot = do
+  description <-? find (\one -> class-target one evidence) classes
+  member <-? find (\one -> class-method-slot one == slot) (description.methods)
+  Some (class-method-scheme member)
+
 finish-module-stage2: PendingModuleElaboration -> (Elaboration, list/List McMachineReport, Option (Nat, String))
 finish-module-stage2 (PendingModuleElaboration inspect-models tuning termination-docs retain home unkinded repr-specs ds specs classes families kinds env descriptions instances effects word-bits rw-cfg rows ordered-classes core datas usage raw-layout-store) =
   let linked-kinds = kinds in
@@ -715,8 +728,8 @@ finish-module-stage2 (PendingModuleElaboration inspect-models tuning termination
                       else []
                     upg-errs = store-errors (check-upgrade-declarations linked-kinds env ds empty-st)
                     repr-low = (case (retain, repr-specs) of
-                      (True, _ : _) -> lower-represent-program repr-specs core
-                      other -> (core, []))
+                      (True, _ : _) -> lower-represent-program (declared-scheme env) (declared-method ret-classes) repr-specs core
+                      other -> (core, [], []))
                     fin-env = if retain then finish-bindings empty-st env else []
                 in ((pt, store-errors st-t, rp, store-errors st-p),
                     (cv-rows, store-errors st-cv, ret-classes, upg-errs),
@@ -761,18 +774,19 @@ finish-module-stage2 (PendingModuleElaboration inspect-models tuning termination
           if store-error-count upgrade-store == 0 then
             checked-export-declarations word-bits datas ds ds classes linked-kinds core upgrade-store
           else ([], upgrade-store) in
-    let (final-core, repr-sites) =
+    let (final-core, repr-sites, repr-refusals) =
           if retain && store-error-count export-store == 0 then repr-lowered
-          else (core, []) in
+          else (core, [], []) in
+    let repr-store = add-diagnostics repr-refusals export-store in
     let encoded-repr-sites = list/map (\pair -> case pair of (u, k) -> ("#repr-site:" <> u, k)) repr-sites in
     let encoded-repr-assumps = list/map (\pair -> case pair of (m, e) -> ("#repr-assump:" <> m, e)) repr-assumps in
     let encoded-redundant-pats = list/map (\pair -> case pair of (m, msg) -> ("#redundant-pattern:" <> m, msg)) (redundant-pat-rows <> convert-warn-rows <> heap-warn-rows) in
     let encoded-divergence = list/map (\(name, stated) -> ("#may-diverge:" <> name, stated)) divergence-rows in
     let all-proof-rows = proof-todo-rows <> encoded-repr-assumps <> encoded-repr-sites <> encoded-redundant-pats <> encoded-divergence in
     let (mutation-laws, mutation-store) =
-          if retain && store-error-count export-store == 0 && bool/not (list/is-empty instances) then
-            retain-mutation-laws classes linked-kinds families env rows ds retained-classes instances export-store
-          else ([], export-store) in
+          if retain && store-error-count repr-store == 0 && bool/not (list/is-empty instances) then
+            retain-mutation-laws classes linked-kinds families env rows ds retained-classes instances repr-store
+          else ([], repr-store) in
     let (closed-quotes, quote-store) =
           if retain && store-error-count mutation-store == 0 then
             retain-closed-quotations classes linked-kinds families env (store-intrinsic-origins mutation-store) [] mutation-store
@@ -784,7 +798,7 @@ finish-module-stage2 (PendingModuleElaboration inspect-models tuning termination
     let elab = (if retain then
           Elaboration (store-errors quote-store) final-bindings (contexts ds) final-core datas effects
             (CoreClassContext classes retained-classes) instances unkinded law-observations rewrites temporal-rows (linked-kinds.family-context) all-proof-rows (store-proof-goals quote-store) (MutationState mutation-laws (normalized-intrinsic-origins quote-store) closed-quotes (case retained-copy-context of Some context -> [(list/map (\definition -> (definition: CoreDefinition).name) final-core, mutation-copy-context context)]; None -> [])) (tuning.target-profile)
-          else Elaboration (store-errors export-store) final-bindings [] core datas []
+          else Elaboration (store-errors repr-store) final-bindings [] core datas []
             (CoreClassContext [] []) [] [] [] [] [] empty-family-context [] [] (MutationState [] [] [] []) (tuning.target-profile)) in
     (elab, [], None)
   else
@@ -856,24 +870,25 @@ finish-module-stage2 (PendingModuleElaboration inspect-models tuning termination
     let (exports, export-store) = case store-errors upgrade-store of
           [] -> checked-export-declarations word-bits datas ds ds classes linked-kinds core upgrade-store
           other -> ([], upgrade-store) in
-    let (final-core, repr-sites) = (case (retain, store-errors export-store, repr-specs) of
-      (True, [], _ : _) -> lower-represent-program repr-specs core
-      other -> (core, [])) in
+    let (final-core, repr-sites, repr-refusals) = (case (retain, store-errors export-store, repr-specs) of
+      (True, [], _ : _) -> lower-represent-program (declared-scheme env) (declared-method retained-classes) repr-specs core
+      other -> (core, [], [])) in
+    let repr-store = add-diagnostics repr-refusals export-store in
     let encoded-repr-sites = list/map (\pair -> case pair of (u, k) -> ("#repr-site:" <> u, k)) repr-sites in
     let encoded-repr-assumps = list/map (\pair -> case pair of (m, e) -> ("#repr-assump:" <> m, e)) repr-assumps in
     let encoded-redundant-pats = list/map (\pair -> case pair of (m, msg) -> ("#redundant-pattern:" <> m, msg)) (redundant-pat-rows <> convert-warn-rows <> heap-warn-rows) in
     let encoded-divergence = list/map (\(name, stated) -> ("#may-diverge:" <> name, stated)) divergence-rows in
     let all-proof-rows = proof-todo-rows <> encoded-repr-assumps <> encoded-repr-sites <> encoded-redundant-pats <> encoded-divergence in
-    let (mutation-laws, mutation-store) = if retain && store-error-count export-store == 0 then
-          retain-mutation-laws classes linked-kinds families env rows ds retained-classes instances export-store
-          else ([], export-store) in
+    let (mutation-laws, mutation-store) = if retain && store-error-count repr-store == 0 then
+          retain-mutation-laws classes linked-kinds families env rows ds retained-classes instances repr-store
+          else ([], repr-store) in
     let (closed-quotes, quote-store) = if retain && store-error-count mutation-store == 0 then
           retain-closed-quotations classes linked-kinds families env (store-intrinsic-origins mutation-store) [] mutation-store
           else ([], mutation-store) in
     let elab = (if retain then
           Elaboration (store-errors quote-store) (exports <> finish-bindings quote-store env) (contexts ds) final-core datas effects
             (CoreClassContext classes retained-classes) instances unkinded law-observations rewrites temporal-rows (linked-kinds.family-context) all-proof-rows (store-proof-goals quote-store) (MutationState mutation-laws (normalized-intrinsic-origins quote-store) closed-quotes (case retained-copy-context of Some context -> [(list/map (\definition -> (definition: CoreDefinition).name) final-core, mutation-copy-context context)]; None -> [])) (tuning.target-profile)
-          else Elaboration (store-errors export-store) (total-pass-bindings env) [] core datas []
+          else Elaboration (store-errors repr-store) (total-pass-bindings env) [] core datas []
             (CoreClassContext [] []) [] [] [] [] [] empty-family-context [] [] (MutationState [] [] [] []) (tuning.target-profile)) in
     (elab, machine-reports, trace-result)
 

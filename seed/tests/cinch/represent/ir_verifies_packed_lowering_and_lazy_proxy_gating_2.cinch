@@ -6,10 +6,10 @@
     view xs = case bit-list-uncons xs of
       StepEmpty -> Nil
       StepCons b bs -> Cons b bs
-    justify Nil = BitListLaws.empty-uncons
-    justify Cons b bs = BitListLaws.cons-uncons b bs
-    justify view xs = BitListLaws.uncons-reconstruct xs
-    specialize length = bit-list-length justify BitListLaws.length-hom
+    justify Nil = BitListLaws/empty-uncons
+    justify Cons b bs = BitListLaws/cons-uncons b bs
+    justify view xs = BitListLaws/uncons-reconstruct xs
+    specialize length = bit-list-length justify BitListLaws/length-hom
 
   apply-poly-head: (forall a. list/List a -> Option a) -> list/List Bool -> Int
   apply-poly-head f xs = case f xs of

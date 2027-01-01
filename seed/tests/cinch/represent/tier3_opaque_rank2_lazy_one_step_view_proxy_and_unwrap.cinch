@@ -6,10 +6,10 @@
     view xs = case bit-list-uncons xs of
       StepEmpty -> Nil
       StepCons b bs -> Cons b bs
-    justify Nil = BitListLaws.empty-uncons
-    justify Cons b bs = BitListLaws.cons-uncons b bs
-    justify view xs = BitListLaws.uncons-reconstruct xs
-    specialize length = bit-list-length justify BitListLaws.length-hom
+    justify Nil = BitListLaws/empty-uncons
+    justify Cons b bs = BitListLaws/cons-uncons b bs
+    justify view xs = BitListLaws/uncons-reconstruct xs
+    specialize length = bit-list-length justify BitListLaws/length-hom
 
   -- Opaque Rank-2 function: cannot be monomorphized at call site, so the
   -- compiler crosses the boundary with an O(1) lazy 1-step view proxy!

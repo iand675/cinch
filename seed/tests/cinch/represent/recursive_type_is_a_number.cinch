@@ -1,0 +1,42 @@
+-- expect: run 3
+data Count
+  | Zero: Count
+  | Next: Count -> Count
+
+data Step
+  | Done: Step
+  | More: Nat -> Step
+
+step: Nat -> Step
+step n = if n == 0 then Done else More (n - 1)
+
+next: Nat -> Nat
+next n = n + 1
+
+rebuild: Nat -> Nat
+rebuild n = case step n of
+  Done -> 0
+  More m -> next m
+
+signature Laws p
+  law zero: Eq (step 0) Done
+  law one-more: (n: Nat) -> Eq (step (next n)) (More n)
+  law rebuilt: (n: Nat) -> Eq (rebuild n) n
+
+instance Number: Represent Count Nat
+  Zero = 0
+  Next n = next n
+  view n = case step n of
+    Done -> Zero
+    More m -> Next m
+  justify Zero = Laws/zero
+  justify Next n = Laws/one-more n
+  justify view n = Laws/rebuilt n
+
+size: Count -> Int
+size c = case c of
+  Zero -> 0
+  Next rest -> 1 + size rest
+
+main: Int
+main = size (Next (Next (Next Zero)))

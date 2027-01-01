@@ -1,0 +1,41 @@
+-- expect: run 7
+import data/list as list
+
+data Step
+  | Done: Step
+  | Got: Bool -> Nat -> Step
+
+step: Nat -> Step
+step n = if n == 0 then Done else Got (n % 2 == 0) ((n - 1) / 2)
+
+push: Bool -> Nat -> Nat
+push b n = 2 * n + (if b then 2 else 1)
+
+rebuild: Nat -> Nat
+rebuild n = case step n of
+  Done -> 0
+  Got b rest -> push b rest
+
+is-zero: Nat -> Bool
+is-zero n = n == 0
+
+signature Laws p
+  law empty: Eq (step 0) Done
+  law pushed: (b: Bool) -> (n: Nat) -> Eq (step (push b n)) (Got b n)
+  law rebuilt: (n: Nat) -> Eq (rebuild n) n
+  law empty-is-zero: (r: Represent (List Bool) Nat) => (n: Nat) -> Eq (list/is-empty (represent-from n)) (is-zero n)
+
+-- Bijective base 2: each list of booleans is one number.
+instance Number: Represent (List Bool) Nat
+  Nil = 0
+  Cons b n = push b n
+  view n = case step n of
+    Done -> Nil
+    Got b rest -> Cons b rest
+  justify Nil = Laws/empty
+  justify Cons b n = Laws/pushed b n
+  justify view n = Laws/rebuilt n
+  specialize list/is-empty = is-zero justify Laws/empty-is-zero
+
+main: Int
+main = if list/is-empty [] && not (list/is-empty [True]) then 7 else 1

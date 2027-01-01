@@ -178,23 +178,29 @@ impl Checker {
             if !info.target.args.iter().any(|t| self.reaches_family_fields(t, &mut seen)) {
                 continue;
             }
-            let Some(decl) = self.instance_defs_pending.get(&module)
-                .and_then(|pending| pending.iter().find(|i| inst_decl_name(i) == name))
-                .cloned()
-            else {
-                continue;
-            };
-            self.discard_pending_instance(&module, &name);
-            let saved_self = self.self_instance.take();
-            let saved_method_tparams = self.method_tparams.take();
-            let saved_tparams = self.cur_tparams.clone();
-            let result = self.check_instance(&module, &decl);
-            self.self_instance = saved_self;
-            self.method_tparams = saved_method_tparams;
-            self.cur_tparams = saved_tparams;
-            result?;
+            self.check_pending_instance(&module, &name)?;
         }
         Ok(())
+    }
+
+    /// Check an instance of the module being checked now, if it is still
+    /// pending, for a definition that needs its methods.
+    fn check_pending_instance(&mut self, module: &str, name: &str) -> Result<()> {
+        let Some(decl) = self.instance_defs_pending.get(module)
+            .and_then(|pending| pending.iter().find(|i| inst_decl_name(i) == name))
+            .cloned()
+        else {
+            return Ok(());
+        };
+        self.discard_pending_instance(module, name);
+        let saved_self = self.self_instance.take();
+        let saved_method_tparams = self.method_tparams.take();
+        let saved_tparams = self.cur_tparams.clone();
+        let result = self.check_instance(module, &decl);
+        self.self_instance = saved_self;
+        self.method_tparams = saved_method_tparams;
+        self.cur_tparams = saved_tparams;
+        result
     }
 
     /// Whether `t` mentions a type family application, or a data type
