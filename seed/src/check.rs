@@ -29182,9 +29182,8 @@ impl Checker {
                             let non_erased: Vec<_> =
                                 parts.fields.iter().filter(|(_, _, er)| !*er).collect();
                             if let [(_, inner_ty, _)] = non_erased.as_slice() {
-                                let authorized = self.is_ctor_public_for_repr(&info, cname)
-                                    || self.home_has_from_instance(&info.module, &fz, &tz, uni);
-                                if authorized
+                                // `retype` skips any conversion performed by `From`.
+                                if self.is_ctor_public_for_repr(&info, cname)
                                     && self.repr_into_holds(&fz, inner_ty, scope, uni, fuel - 1)
                                 {
                                     return true;

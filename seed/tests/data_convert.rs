@@ -73,6 +73,7 @@ fn pillar4_thin_category_cycles_and_diamonds() {
 fn pillar5_directional_repr_into_roles_derive_convert_and_stage3_map_fusion() {
     assert_runs_zero("pillar5_repr_visibility_roles_and_fusion");
     assert_refused_with("pillar5_private_ctor_reverse_retype_refused", "ReprInto");
+    assert_refused_with("pillar5_private_ctor_with_from_refused", "ReprInto");
     assert_refused_with("pillar5_private_ctor_array_reverse_refused", "ReprInto");
     assert_refused_with("pillar5_unrefined_to_refined_retype_refused", "ReprInto");
     assert_refused_with("pillar5_opaque_type_retype_refused", "ReprInto");

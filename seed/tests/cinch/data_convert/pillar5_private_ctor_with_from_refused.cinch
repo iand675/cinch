@@ -1,0 +1,21 @@
+-- expect: refuse "ReprInto"
+module Helper
+  import data/convert (From)
+  export Wrap, From_W
+
+  #[repr(unboxed)]
+  data Wrap
+    | MkWrap I64
+
+  instance From_W: From I64 Wrap
+    from _ = MkWrap 0
+
+module main
+  import Helper (Wrap, From_W)
+  import data/convert (retype)
+
+  wrap: I64 -> Wrap
+  wrap x = retype x
+
+  main: Int
+  main = 0
