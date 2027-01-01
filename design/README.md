@@ -25,6 +25,7 @@ Architecture and design documents for the Cinch language, compilers (`seed/` and
 - [**Surface syntax & attributes**](surface-and-attributes.md) — AST attribute annotations (`#[...]`) and surface ergonomics (`letrec`, tail calls, identifiers).
 
 ### Compiler, IR & code generation
+- [**Cinch implementation planning**](aot-planning.md) — Integrated proposal for edit fusion, partial uniqueness, private representations, bounded AOT selection and function or branch pins. The [critical review](planning-review.md) tests simpler alternatives. Supporting chapters cover [application feedback](profile-guided-planning.md), [cost calibration](cost-model.md) and [platform models](platform-costs.md).
 - [**A typed relational IR for Cinch**](typed-relational-ir.md) — Compilation stages, identity rules, physical planning and migration tests for Datalog.
 - [**Loop specialization**](loop-specialization.md) — Recursive entry invariants, effect order and a proposal for checking generated workers.
 - [**Layouts, optimization & code generation**](layouts-and-codegen.md) — Representation classes (`Raw`, `Obj`, `TObj`, `Wide`), narrow boundary crossings, unboxed `I128`/`U128`, CPS-to-direct compilation (`tailcc`, contification, call-pattern specialization, constructed product results), inlining, inline target IR (`prim`), LLVM contract attributes, debug/unwind info, and JIT/supercompilation.
