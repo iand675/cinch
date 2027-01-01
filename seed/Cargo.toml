@@ -41,3 +41,7 @@ libc = "0.2"
 name = "life-compiler"
 path = "examples/life-compiler.rs"
 crate-type = ["cdylib"]
+
+# Checks with the dev build of `cinch` allocate a lot.
+[profile.dev.package.libmimalloc-sys]
+opt-level = 3

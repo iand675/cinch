@@ -2377,7 +2377,7 @@ fn import_package_interfaces(objects: &[PathBuf], profile: &crate::core::TargetP
         let cpk = package_execution_path(object);
         let provided: HashSet<String> = package_object_modules(object)?.into_iter().collect();
         let refuse = |message: String| Error::plain(format!("{}: cannot check against this package: {message}", cpk.display()));
-        let execution = read_package_execution(object)?;
+        let execution = read_package_execution_shared(object)?;
         if execution.get("checking_profile").and_then(serde_json::Value::as_str) != Some(expected_profile.as_str()) {
             return Err(refuse(format!(
                 "it was built for another target profile than this build's {} ({}); rebuild it for this target",
@@ -8275,28 +8275,45 @@ pub(crate) fn read_package_execution(path: &Path) -> Result<serde_json::Value> {
     read_package_execution_shared(path).map(|abi| (*abi).clone())
 }
 
-/// [`read_package_execution`], read once per process: one build consults a
-/// package object's execution interface several times (unit ABI, lent
-/// modes, escape summaries, lent imports), and the base artifact's is large.
-/// An entry is reused while the interface file keeps its length and
-/// modification time.
-fn read_package_execution_shared(path: &Path) -> Result<std::sync::Arc<serde_json::Value>> {
-    type Memo = HashMap<PathBuf, (u64, Option<std::time::SystemTime>, std::sync::Arc<serde_json::Value>)>;
-    static MEMO: std::sync::LazyLock<std::sync::Mutex<Memo>> = std::sync::LazyLock::new(Default::default);
-    let abi_path = package_execution_path(path);
-    let stamp = std::fs::metadata(&abi_path).ok().map(|meta| (meta.len(), meta.modified().ok()));
-    if let Some((len, modified)) = stamp {
-        if let Some((l, m, abi)) = MEMO.lock().unwrap_or_else(|e| e.into_inner()).get(path) {
-            if *l == len && *m == modified {
-                return Ok(abi.clone());
-            }
-        }
+/// What was read from each package object in this process. A build asks for
+/// it many times, and the base library's package is large. An entry is
+/// reused while both files keep their length and modification time.
+struct PackageMemo<T>(std::sync::Mutex<BTreeMap<PathBuf, (PackageStamp, T)>>);
+
+type PackageStamp = [Option<(u64, Option<std::time::SystemTime>)>; 2];
+
+fn package_stamp(object: &Path) -> PackageStamp {
+    [&package_execution_path(object), object]
+        .map(|file| std::fs::metadata(file).ok().map(|meta| (meta.len(), meta.modified().ok())))
+}
+
+impl<T: Clone> PackageMemo<T> {
+    const fn new() -> Self {
+        PackageMemo(std::sync::Mutex::new(BTreeMap::new()))
     }
+
+    fn get(&self, object: &Path, stamp: &PackageStamp) -> Option<T> {
+        let entries = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        entries.get(object).filter(|(read, _)| read == stamp).map(|(_, value)| value.clone())
+    }
+
+    fn insert(&self, object: &Path, stamp: PackageStamp, value: T) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).insert(object.to_path_buf(), (stamp, value));
+    }
+}
+
+static PACKAGE_EXECUTIONS: PackageMemo<std::sync::Arc<serde_json::Value>> = PackageMemo::new();
+
+/// [`read_package_execution`] without the copy.
+fn read_package_execution_shared(path: &Path) -> Result<std::sync::Arc<serde_json::Value>> {
+    let stamp = package_stamp(path);
+    if let Some(abi) = PACKAGE_EXECUTIONS.get(path, &stamp) {
+        return Ok(abi);
+    }
+    let abi_path = package_execution_path(path);
     let document = crate::package_interfaces::read_abi(&abi_path)?;
     let abi = std::sync::Arc::new(checked_package_execution(path, &abi_path, document)?);
-    if let Some((len, modified)) = stamp {
-        MEMO.lock().unwrap_or_else(|e| e.into_inner()).insert(path.to_path_buf(), (len, modified, abi.clone()));
-    }
+    PACKAGE_EXECUTIONS.insert(path, stamp, abi.clone());
     Ok(abi)
 }
 
@@ -8357,10 +8374,24 @@ fn checked_package_execution(
     Ok(abi)
 }
 
-pub(crate) fn package_object_modules(path: &Path) -> Result<Vec<String>> {
+static PACKAGE_MODULES: PackageMemo<Vec<String>> = PackageMemo::new();
+
+/// The modules a package object defines, verified once per process.
+fn package_object_modules(path: &Path) -> Result<Vec<String>> {
+    match PACKAGE_MODULES.get(path, &package_stamp(path)) {
+        Some(modules) => Ok(modules),
+        None => verify_package_object(path),
+    }
+}
+
+/// The modules a package object defines, after checking that the object and
+/// every interface are the ones the package was built with. This always reads
+/// the files.
+pub(crate) fn verify_package_object(path: &Path) -> Result<Vec<String>> {
+    let stamp = package_stamp(path);
     let abi_path = package_execution_path(path);
     let (document, mut packed) = crate::package_interfaces::read_abi_and_identities(&abi_path)?;
-    let abi = checked_package_execution(path, &abi_path, document)?;
+    let abi = std::sync::Arc::new(checked_package_execution(path, &abi_path, document)?);
     let expected_runtime_abi = crate::interface::RUNTIME_ABI_VERSION;
     let object_bytes =
         std::fs::read(path).map_err(|e| Error::plain(format!("{}: {e}", path.display())))?;
@@ -8415,6 +8446,8 @@ pub(crate) fn package_object_modules(path: &Path) -> Result<Vec<String>> {
     if !packed.is_empty() {
         return Err(Error::plain(format!("{}: object does not declare every packed interface", abi_path.display())));
     }
+    PACKAGE_EXECUTIONS.insert(path, stamp, abi);
+    PACKAGE_MODULES.insert(path, stamp, modules.clone());
     Ok(modules)
 }
 
