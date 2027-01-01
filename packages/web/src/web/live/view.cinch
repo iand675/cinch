@@ -15,7 +15,7 @@ import data/string as w-string
 export LiveEvent (..)
 export LiveViewSpec (..)
 export LiveSession (..)
-export live-mount-http, live-join-frame, live-handle-frame, live-session-state, live-session-step-event
+export live-mount-http, live-join-frame, live-handle-frame, live-handle-info, live-session-state, live-session-step-event
 
 -- ---------------------------------------------------------------------------
 -- LiveView types & record accessors
@@ -121,7 +121,7 @@ verify-join-session secret sess payload =
           None -> json-obj-get "token" payload
       ) in
   case tok-opt of
-    None -> True
+    None -> False
     Some (JStr raw) -> (
       case verify-token secret (MkSignedToken raw) of
         None -> False
@@ -281,15 +281,17 @@ live-handle-frame lv-spec sess pf =
           case live-session-step-event lv-spec sess ev of
             (sess2, _mask, diff-json) ->
               (sess2, [phoenix-reply-ok pf.pf-join-ref pf.pf-ref pf.pf-topic (JObj "diff" diff-json JObjEnd)])
-  else if pf.pf-event == "info" then
-    if not sess.lvs-joined then
-      (sess, [phoenix-reply-error pf.pf-join-ref pf.pf-ref pf.pf-topic (JObj "reason" (JStr "not_joined") JObjEnd)])
-    else
-      let next-state = lv-spec.lv-handle-info pf.pf-payload sess.lvs-state in
-      let next-tree = render-live-initial-tree (lv-spec.lv-render next-state) in
-      let diff = compute-live-diff sess.lvs-tree next-tree in
-      let diff-json = live-diff-to-json diff in
-      let sess2 = session-with-render sess next-state next-tree in
-      (sess2, [phoenix-push-frame None sess.lvs-topic "diff" diff-json])
   else
     (sess, [phoenix-reply-error pf.pf-join-ref pf.pf-ref pf.pf-topic (JObj "reason" (JStr "unknown_event") JObjEnd)])
+
+-- | Pass the view a message from the server, such as one from PubSub. A browser
+-- can't send one: `live-handle-frame` answers `info` with `unknown_event`.
+live-handle-info: forall s. LiveViewSpec s -> LiveSession s -> Json -> (LiveSession s, List PhoenixFrame)
+live-handle-info lv-spec sess message =
+  if not sess.lvs-joined then (sess, [])
+  else
+    let
+      next-state = lv-spec.lv-handle-info message sess.lvs-state
+      next-tree = render-live-initial-tree (lv-spec.lv-render next-state)
+      diff-json = live-diff-to-json (compute-live-diff sess.lvs-tree next-tree)
+    in (session-with-render sess next-state next-tree, [phoenix-push-frame None sess.lvs-topic "diff" diff-json])

@@ -617,6 +617,45 @@ test-web-live-server-scale-sim _ =
                           )
                       mount-ok && forged-rejected && sim-req-ok && step-ok && sim-ev-ok && ws-ok && h1-ok && scale-ok && burst-ok
 
+-- ---------------------------------------------------------------------------
+-- 11. Web.Live.View: what a browser can and can't send
+-- ---------------------------------------------------------------------------
+
+browser-frame: String -> Json -> PhoenixFrame
+browser-frame event payload = PhoenixFrame
+  { pf-join-ref = Some "1"
+  , pf-ref = Some "1"
+  , pf-topic = "lv:cnt"
+  , pf-event = event
+  , pf-payload = payload
+  }
+
+test-web-live-browser-frames: Unit -> Bool
+test-web-live-browser-frames _ =
+  let
+    secret = w-string/to-bytes "live-view-test-secret"
+    (page, _) = live-mount-http secret "cnt" mini-live-spec (mk-request-ctx Http/Get "/counter" "" Nil (w-bytes/new 0))
+    session-token = JStr (signed-token-raw page.lvs-token)
+    csrf-token = JStr (csrf-token-raw page.lvs-csrf)
+    join-with = \payload -> case live-join-frame secret page (browser-frame "phx_join" payload) of
+      (sess, _) -> sess
+    no-token = join-with JObjEnd
+    csrf-only = join-with (JObj "_csrf_token" csrf-token JObjEnd)
+    forged-csrf = join-with (JObj "session" session-token (JObj "_csrf_token" (JStr "forged") JObjEnd))
+    joined = join-with (JObj "session" session-token JObjEnd)
+    (from-browser, _) = live-handle-frame mini-live-spec joined (browser-frame "info" JObjEnd)
+    (from-server, pushed) = live-handle-info mini-live-spec joined JObjEnd
+    (before-join, unsent) = live-handle-info mini-live-spec page JObjEnd
+  in not no-token.lvs-joined
+    && not csrf-only.lvs-joined
+    && not forged-csrf.lvs-joined
+    && joined.lvs-joined
+    && live-session-state from-browser == 0
+    && live-session-state from-server == 10
+    && w-list/length-nat pushed == 1
+    && live-session-state before-join == 0
+    && w-list/length-nat unsent == 0
+
 main: [IO, MVar] Int
 main =
   if not (test-web-types ()) then 1
@@ -629,4 +668,5 @@ main =
   else if not (test-web-channel-kernel-and-presence ()) then 8
   else if not (test-web-channel-runtime ()) then 9
   else if not (test-web-live-server-scale-sim ()) then 10
+  else if not (test-web-live-browser-frames ()) then 11
   else 0
