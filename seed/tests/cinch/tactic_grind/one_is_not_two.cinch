@@ -1,0 +1,10 @@
+-- expect: refuse "grind"
+data Count
+  | Z: Count
+  | S: Count -> Count
+
+proof same: Eq (S Z) (S (S Z))
+same = by grind
+
+main: Int
+main = 0

@@ -1,0 +1,20 @@
+-- expect: check
+-- passes on base: true laws that must stay provable
+data Count
+  | Z: Count
+  | S: Count -> Count
+
+data Three
+  | Three: Count -> Count -> Count -> Three
+
+proof one-field: (a: Count) -> Eq (S a) (S a)
+one-field a = by simp
+
+proof last-field: (a: Count) -> (b: Count) -> (h: Eq a b) -> Eq (S a) (S b)
+last-field a b h = by simp
+
+proof three-fields: (a: Count) -> (b: Count) -> (h: Eq a b) -> Eq (Three a Z a) (Three b Z b)
+three-fields a b h = by simp
+
+main: Int
+main = 0

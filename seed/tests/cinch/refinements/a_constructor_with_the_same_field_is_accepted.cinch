@@ -1,0 +1,13 @@
+-- expect: check
+-- passes on base: a true refinement that must stay provable
+-- The seed takes only numbers in a refinement's comparison.
+-- expect-broken: seed
+data Count
+  | Z: Count
+  | S: Count -> Count
+
+claim: Count -> { x: Count | Eq (S x) (S x) }
+claim n = n
+
+main: Int
+main = 0

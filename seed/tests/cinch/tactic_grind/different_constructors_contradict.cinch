@@ -1,0 +1,11 @@
+-- expect: check
+-- passes on base: a true law that must stay provable
+data Count
+  | Z: Count
+  | S: Count -> Count
+
+proof apart: (h: Eq (S Z) (S (S Z))) -> Eq True False
+apart h = by grind
+
+main: Int
+main = 0
