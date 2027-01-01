@@ -1,0 +1,14 @@
+-- expect: refuse "effect rows do not match" "Audit"
+
+effect Audit
+  note: Unit -> [Audit] Bool
+
+effect Ask
+  ask: Bool -> [Audit, Ask] Bool
+
+main: Int
+main =
+  let h = handler Ask
+        return b -> if b then 42 else 0
+        ask b resume k -> k b
+  in handle (ask True) with h

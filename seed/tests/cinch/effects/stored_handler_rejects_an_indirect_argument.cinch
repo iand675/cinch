@@ -1,0 +1,14 @@
+-- expect: refuse "is performed through a called computation"
+
+effect Ask
+  ask: Bool -> [Ask] Bool
+
+helper: [Ask] Bool
+helper = ask True
+
+main: Int
+main =
+  let h = handler Ask
+        return b -> if b then 42 else 0
+        ask b resume k -> k b
+  in handle (ask helper) with h

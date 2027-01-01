@@ -71,7 +71,7 @@ export fold-explicit-terms, any-term-child, any-runtime-child, CAlternative, CAl
   recursive-captures, recursive-function-ids, recursive-functions, recursive-member-use,
   requirements-closed, runtime-term-children, scheme-closed, scheme-index-scope,
   scheme-index-scope-with, scope-callback-parts, scope-kind, scope-parameters, slot-types,
-  state-label, state-residual, task-body-parts, term-children, type-index-scope, with-data-layout
+  state-label, state-residual, task-body-parts, term-children, thunk-row-of, type-index-scope, with-data-layout
 
 data CoreOperation = {
   s: Span,
@@ -714,6 +714,10 @@ handler-body-direct label names term = case term of
   CPolyElim sp ty fields poly-args -> handler-body-direct label names fields
   CQualIntro sp ty givens body -> True
   CQualElim sp ty value evidence -> handler-body-direct label names value
+  -- Forcing a thunk performs its latent effects, just as applying a function does.
+  CPrimitive _ _ "thunk-force" (CArgument _ thunk (CArgumentsEnd _)) ->
+    (handler-row-absent label (thunk-row-of thunk) || handler-direct-operation names thunk)
+    && handler-body-direct label names thunk
   CPrimitive sp ty name args -> handler-body-direct label names args
   CDecision sp ty predicate body -> handler-body-direct label names body
   CProved sp ty evidence body -> handler-body-direct label names body

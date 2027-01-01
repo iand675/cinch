@@ -15,7 +15,7 @@ import cinch/core/syntax (
   CRecursiveFunctions, CRefine, CRefineProof, CRequire, CTuple, CUnit, CUse, CWith, CoreEffect,
   CoreEvidence, CoreGiven, CoreOperation, CorePattern, CoreTerm, PolyNicheData, UniformData,
   ValueField, core-constructor-fields, core-data-constructors, core-data-layout, core-data-params,
-  core-effects, core-type, handler-clause-type, handler-parts, handler-performs
+  core-effects, core-type, handler-clause-type, handler-parts, handler-performs, thunk-row-of
 )
 import cinch/document
 import cinch/elaboration (checked-conditional-target, checked-scheme)
@@ -330,10 +330,10 @@ handler-cps context at term next cursor = case context of
       CPolyElim sp ty value args -> Err "a polymorphic value inside a handled computation is not supported yet"
       CQualIntro sp ty givens body -> handler-bind sp term next cursor
       CQualElim sp ty value evs -> handler-cps context sp value (\word fresh -> handler-bind sp (CQualElim sp ty word evs) next fresh) cursor
-      CPrimitive sp ty operation fields -> if operation == "thunk-force" && (case fields of
-        CArgument at thunk (CArgumentsEnd end) -> (case deferral-parts (core-type thunk) of Some (latent, result) -> handler-performs label latent; None -> True)
-        other -> True) then Err "handled effect needs a direct checked operation call"
-        else handler-cps-fields context sp fields (\values fresh -> handler-bind sp (CPrimitive sp ty operation values) next fresh) cursor
+      CPrimitive sp ty "thunk-force" (CArgument _ thunk (CArgumentsEnd _))
+        | handler-performs label (thunk-row-of thunk) -> handler-dispatch context sp ty thunk next cursor
+      CPrimitive sp ty operation fields ->
+        handler-cps-fields context sp fields (\values fresh -> handler-bind sp (CPrimitive sp ty operation values) next fresh) cursor
       CDecision sp ty predicate test -> handler-cps context sp test (\value fresh -> handler-bind sp (CDecision sp ty predicate value) next fresh) cursor
       CProved sp ty evidence body -> handler-cps context sp body (\value fresh -> next (CProved sp ty evidence value) fresh) cursor
       CRefine sp ty evidence body -> handler-cps context sp body (\value fresh -> next (CRefine sp ty evidence value) fresh) cursor

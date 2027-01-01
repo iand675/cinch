@@ -24977,25 +24977,10 @@ impl Checker {
         // the arguments' domains, the result type, and the performed label.
         let mut ty = op_ty;
         let n = done.len();
-        let op_is_multishot = match &v.kind {
-            ValueKind::EffectOp { multishot, .. } => *multishot,
-            _ => unreachable!("cps_op_dispatch is called for effect operations"),
-        };
         if n == 0 {
             let ty_z = self.uni.zonk(&ty);
             if let Ty::Thunk { eff, inner } = ty_z {
-                let resolved = self.uni.resolve_row(&eff);
-                let (label, _residual) = self.operation_row_parts(v, &resolved, span)?;
-                let full = EffRow { labels: resolved.labels, tail: RowTail::Closed };
-                if op_is_multishot {
-                    self.check_multishot_safety(env, span)?;
-                } else if Self::is_uninhabited_op_scheme(&v.scheme)
-                    || full.labels.iter().any(|l| self.label_may_abort(l))
-                {
-                    self.check_no_live_linear_across_abort(env, span)?;
-                }
-                self.perform(&full)?;
-                return self.dispatch_op(env, v, label, &done, *inner, kv, span);
+                return self.dispatch_op(env, v, &eff, &done, *inner, kv, span);
             }
         }
         for (i, (_, aty)) in done.iter().enumerate() {
@@ -25033,21 +25018,7 @@ impl Checker {
                         format!("effect operation {} is applied to too many arguments", v.name),
                     ));
                 }
-                let resolved = self.uni.resolve_row(&eff);
-                let (label, _residual) = self.operation_row_parts(v, &resolved, span)?;
-                for (_, aty) in &done {
-                    self.check_throw_argument_value(v, aty, span)?;
-                }
-                let full = EffRow { labels: resolved.labels, tail: RowTail::Closed };
-                if op_is_multishot {
-                    self.check_multishot_safety(env, span)?;
-                } else if Self::is_uninhabited_op_scheme(&v.scheme)
-                    || full.labels.iter().any(|l| self.label_may_abort(l))
-                {
-                    self.check_no_live_linear_across_abort(env, span)?;
-                }
-                self.perform(&full)?;
-                return self.dispatch_op(env, v, label, &done, ty, kv, span);
+                return self.dispatch_op(env, v, &eff, &done, ty, kv, span);
             }
         }
         Err(Error::at(
@@ -25223,7 +25194,7 @@ impl Checker {
         &mut self,
         env: &mut Env,
         v: &ValueInfo,
-        label: EffLabel,
+        effects: &EffRow,
         done: &[(LocalId, Ty)],
         result: Ty,
         kv: &Cont,
@@ -25233,6 +25204,11 @@ impl Checker {
             ValueKind::EffectOp { slot, multishot, .. } => (*slot, *multishot),
             _ => unreachable!("dispatch_op is called for effect operations"),
         };
+        let performed = self.uni.resolve_row(effects);
+        let (label, residual) = self.operation_row_parts(v, &performed, span)?;
+        for (_, ty) in done {
+            self.check_throw_argument_value(v, ty, span)?;
+        }
         self.flow_cont_exact(kv, &result, span)?;
         // The innermost handler extent for this label, at this lexical
         // level (lambda and memo bodies do not dispatch).
@@ -25276,14 +25252,17 @@ impl Checker {
                 break;
             }
         }
+        // The operation can still capture or abort even when dispatched locally.
+        if op_is_multishot {
+            self.check_multishot_safety(env, span)?;
+        } else if Self::is_uninhabited_op_scheme(&v.scheme)
+            || performed.labels.iter().any(|l| self.label_may_abort(l))
+        {
+            self.check_no_live_linear_across_abort(env, span)?;
+        }
         let Some(idx) = found else {
-            // No local CPS handler for this label: emit cross-call evidence
-            // lookup / cooperative bubbling so outer evidence handlers catch it.
-            if op_is_multishot {
-                self.check_multishot_safety(env, span)?;
-            } else if Self::is_uninhabited_op_scheme(&v.scheme) || self.label_may_abort(&label) {
-                self.check_no_live_linear_across_abort(env, span)?;
-            }
+            // The operation bubbles to an outer evidence handler.
+            self.perform(&performed)?;
             let tuple_ctor = if done.len() > 1 {
                 Some(self.tuple_ctor(done.len(), span)?)
             } else {
@@ -25307,6 +25286,11 @@ impl Checker {
                 Box::new(app_spine(ECore::Var(kv.kv), vec![ECore::Var(rv)])),
             ));
         };
+        // This clause discharges only the operation's own label. A call
+        // through a helper still contributes its full row to the handler.
+        if !residual.is_pure() {
+            self.perform(&residual)?;
+        }
         // The resumption: the continuation of this call, one-shot.
         if self.conts[kv.frame].consumes_linear {
             self.promote_resumptions(span)?;

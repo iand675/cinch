@@ -1,0 +1,13 @@
+-- expect: run 42
+
+effect Query
+  flag: [Query] Bool
+  invert: Bool -> [Query] Bool
+
+main: Int
+main =
+  let h = handler Query
+        return b -> if b then 42 else 0
+        flag resume k -> k False
+        invert b resume k -> k (if b then False else True)
+  in handle (invert flag) with h
