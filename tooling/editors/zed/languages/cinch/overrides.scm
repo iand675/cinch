@@ -1,6 +1,6 @@
-; Syntax scopes for editor settings that differ inside literals.
-; Cinch comments are trivia in the scanner, so they are not named nodes and
-; cannot be given a scope.
+; Syntax scopes for editor settings that differ inside comments and literals.
+
+(comment) @comment
 
 [
   (string_literal)

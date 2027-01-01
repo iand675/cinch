@@ -35,8 +35,8 @@ def parse(grammar: Path, path: Path) -> str:
 
 
 def check(grammar: Path, path: Path) -> list[str]:
-    text = path.read_text()
-    lines = text.split("\n")
+    # tree-sitter counts columns in bytes.
+    lines = path.read_bytes().split(b"\n")
     problems: list[str] = []
     for m in NODE.finditer(parse(grammar, path)):
         kind = m.group(1)
@@ -45,8 +45,8 @@ def check(grammar: Path, path: Path) -> list[str]:
             # A multi-line node is a subtree, not a leaf: its extent is the
             # union of its children and is checked through them.
             continue
-        span = lines[r1][c1:c2] if r1 < len(lines) else ""
-        if span == "" and kind not in ZERO_WIDTH_OK:
+        span = lines[r1][c1:c2] if r1 < len(lines) else b""
+        if span == b"" and kind not in ZERO_WIDTH_OK:
             problems.append(f"{path.name}: {kind} at [{r1},{c1}]-[{r2},{c2}] is empty")
     return problems
 

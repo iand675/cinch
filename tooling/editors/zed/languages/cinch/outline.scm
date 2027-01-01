@@ -2,9 +2,6 @@
 ; Top-level declarations are wrapped in `declaration` nodes; the name token
 ; differs per form, so each rule anchors on the keyword that introduces it.
 
-(module_declaration
-  (module_path) @name) @item
-
 (nested_module
   (module_path) @name) @item
 

@@ -1,0 +1,2 @@
+bullet = "• item" -- → ends here
+x: ∀ a. a → a

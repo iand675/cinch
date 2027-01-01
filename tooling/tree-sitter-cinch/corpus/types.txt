@@ -389,3 +389,78 @@ k = run-with @{ r = my-reg, a = Int } x
             (rbrace))
           (variable
             (identifier)))))))
+
+===============================
+closure types and several row tails
+===============================
+prepare: Ticket %1 -> %1 (Int -> Int)
+run-once: %aff (Int -> Int) %aff -> Int
+bracket: a -> [IO, ..e, ..clean] b
+
+---
+
+(source_file
+  (declaration_block
+    (declaration
+      (value_signature
+        (identifier)
+        (colon)
+        (constructor_path
+          (constructor))
+        (mult_one)
+        (arrow_head
+          (arrow))
+        (closure_type
+          (mult_one)
+          (parenthesized_type
+            (lparen)
+            (constructor_path
+              (constructor))
+            (arrow_head
+              (arrow))
+            (constructor_path
+              (constructor))
+            (rparen)))))
+    (declaration
+      (value_signature
+        (identifier)
+        (colon)
+        (closure_type
+          (mult_aff)
+          (parenthesized_type
+            (lparen)
+            (constructor_path
+              (constructor))
+            (arrow_head
+              (arrow))
+            (constructor_path
+              (constructor))
+            (rparen)))
+        (mult_aff)
+        (arrow_head
+          (arrow))
+        (constructor_path
+          (constructor))))
+    (declaration
+      (value_signature
+        (identifier)
+        (colon)
+        (type_variable
+          (identifier))
+        (arrow_head
+          (arrow))
+        (effect_row
+          (lbracket)
+          (constructor_path
+            (constructor))
+          (comma)
+          (effect_row_tail
+            (dotdot)
+            (identifier))
+          (comma)
+          (effect_row_tail
+            (dotdot)
+            (identifier))
+          (rbracket))
+        (type_variable
+          (identifier))))))
