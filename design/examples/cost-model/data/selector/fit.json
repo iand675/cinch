@@ -1,0 +1,33 @@
+{
+  "terms_ns": {
+    "call": 41.186124566447106,
+    "trim": 19.005891265666374,
+    "bytes": 0.03494178187135128,
+    "scalar_u8": 2.5286398190066945,
+    "word_u64": 3.0099508035041027,
+    "wide_setup": 1.556357695870005,
+    "repeat_setup": 2.4741289147228844,
+    "fill_u8": 0.9458435726742901,
+    "double_copy": 8.021553509659181
+  },
+  "margin_log": 0.04879016416943204,
+  "min_ratio": 1.05,
+  "prices_ps": {
+    "call": 41186,
+    "trim": 19006,
+    "bytes": 35,
+    "scalar_u8": 2529,
+    "word_u64": 3010,
+    "wide_setup": 1556,
+    "repeat_setup": 2474,
+    "fill_u8": 946,
+    "double_copy": 8022
+  },
+  "files": {
+    "run-1.csv": "1b7f0af8b28336807048ae459944d29faae0289c5eb9e7bfd606f78822a2392a",
+    "run-2.csv": "9b11b9298e30b9ca27b3cf6dcbbba5d8bc1d5ada94724f93b349196559ba5e12",
+    "run-3.csv": "f0c086ad07b17a3cbd3195a9770d637399123a5f7fd83ac8426fb4e379925fc4",
+    "run-4.csv": "c2140ff115ff393d8457fcc50f19447b343fd530820af48250a50aa5cb47a50d",
+    "run-5.csv": "e7fa9f24ff202a13085bf1b572e332c5aa71580d4883a691c63f53b7e8c6e3a5"
+  }
+}

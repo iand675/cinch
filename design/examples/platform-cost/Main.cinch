@@ -1,0 +1,68 @@
+-- Synthetic pipeline probes. Arithmetic wraps modulo 2^64.
+import prim/machine (le-i64, wrapping-sub-i64, wrapping-add-u64, wrapping-mul-u64, wrapping-i64-to-u64, wrapping-u64-to-i64)
+
+loop1: I64 -> U64 -> U64
+loop1 n x0 =
+  if le-i64 n 0 then x0
+  else loop1 (wrapping-sub-i64 n 1) (wrapping-add-u64 (wrapping-mul-u64 x0 x0) 1)
+
+bench1: I64 -> I64 -> I64
+bench1 n start =
+  let seed = wrapping-i64-to-u64 start in
+  wrapping-u64-to-i64 (loop1 n (wrapping-add-u64 seed 0))
+foreign export ccall "pipeline_1" bench1: I64 -> I64 -> I64
+
+loop2: I64 -> U64 -> U64 -> U64
+loop2 n x0 x1 =
+  if le-i64 n 0 then (wrapping-add-u64 x0 x1)
+  else loop2 (wrapping-sub-i64 n 1) (wrapping-add-u64 (wrapping-mul-u64 x0 x0) 1) (wrapping-add-u64 (wrapping-mul-u64 x1 x1) 2)
+
+bench2: I64 -> I64 -> I64
+bench2 n start =
+  let seed = wrapping-i64-to-u64 start in
+  wrapping-u64-to-i64 (loop2 n (wrapping-add-u64 seed 0) (wrapping-add-u64 seed 1))
+foreign export ccall "pipeline_2" bench2: I64 -> I64 -> I64
+
+loop3: I64 -> U64 -> U64 -> U64 -> U64
+loop3 n x0 x1 x2 =
+  if le-i64 n 0 then (wrapping-add-u64 (wrapping-add-u64 x0 x1) x2)
+  else loop3 (wrapping-sub-i64 n 1) (wrapping-add-u64 (wrapping-mul-u64 x0 x0) 1) (wrapping-add-u64 (wrapping-mul-u64 x1 x1) 2) (wrapping-add-u64 (wrapping-mul-u64 x2 x2) 3)
+
+bench3: I64 -> I64 -> I64
+bench3 n start =
+  let seed = wrapping-i64-to-u64 start in
+  wrapping-u64-to-i64 (loop3 n (wrapping-add-u64 seed 0) (wrapping-add-u64 seed 1) (wrapping-add-u64 seed 2))
+foreign export ccall "pipeline_3" bench3: I64 -> I64 -> I64
+
+loop4: I64 -> U64 -> U64 -> U64 -> U64 -> U64
+loop4 n x0 x1 x2 x3 =
+  if le-i64 n 0 then (wrapping-add-u64 (wrapping-add-u64 (wrapping-add-u64 x0 x1) x2) x3)
+  else loop4 (wrapping-sub-i64 n 1) (wrapping-add-u64 (wrapping-mul-u64 x0 x0) 1) (wrapping-add-u64 (wrapping-mul-u64 x1 x1) 2) (wrapping-add-u64 (wrapping-mul-u64 x2 x2) 3) (wrapping-add-u64 (wrapping-mul-u64 x3 x3) 4)
+
+bench4: I64 -> I64 -> I64
+bench4 n start =
+  let seed = wrapping-i64-to-u64 start in
+  wrapping-u64-to-i64 (loop4 n (wrapping-add-u64 seed 0) (wrapping-add-u64 seed 1) (wrapping-add-u64 seed 2) (wrapping-add-u64 seed 3))
+foreign export ccall "pipeline_4" bench4: I64 -> I64 -> I64
+
+loop6: I64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64
+loop6 n x0 x1 x2 x3 x4 x5 =
+  if le-i64 n 0 then (wrapping-add-u64 (wrapping-add-u64 (wrapping-add-u64 (wrapping-add-u64 (wrapping-add-u64 x0 x1) x2) x3) x4) x5)
+  else loop6 (wrapping-sub-i64 n 1) (wrapping-add-u64 (wrapping-mul-u64 x0 x0) 1) (wrapping-add-u64 (wrapping-mul-u64 x1 x1) 2) (wrapping-add-u64 (wrapping-mul-u64 x2 x2) 3) (wrapping-add-u64 (wrapping-mul-u64 x3 x3) 4) (wrapping-add-u64 (wrapping-mul-u64 x4 x4) 5) (wrapping-add-u64 (wrapping-mul-u64 x5 x5) 6)
+
+bench6: I64 -> I64 -> I64
+bench6 n start =
+  let seed = wrapping-i64-to-u64 start in
+  wrapping-u64-to-i64 (loop6 n (wrapping-add-u64 seed 0) (wrapping-add-u64 seed 1) (wrapping-add-u64 seed 2) (wrapping-add-u64 seed 3) (wrapping-add-u64 seed 4) (wrapping-add-u64 seed 5))
+foreign export ccall "pipeline_6" bench6: I64 -> I64 -> I64
+
+loop8: I64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64
+loop8 n x0 x1 x2 x3 x4 x5 x6 x7 =
+  if le-i64 n 0 then (wrapping-add-u64 (wrapping-add-u64 (wrapping-add-u64 (wrapping-add-u64 (wrapping-add-u64 (wrapping-add-u64 (wrapping-add-u64 x0 x1) x2) x3) x4) x5) x6) x7)
+  else loop8 (wrapping-sub-i64 n 1) (wrapping-add-u64 (wrapping-mul-u64 x0 x0) 1) (wrapping-add-u64 (wrapping-mul-u64 x1 x1) 2) (wrapping-add-u64 (wrapping-mul-u64 x2 x2) 3) (wrapping-add-u64 (wrapping-mul-u64 x3 x3) 4) (wrapping-add-u64 (wrapping-mul-u64 x4 x4) 5) (wrapping-add-u64 (wrapping-mul-u64 x5 x5) 6) (wrapping-add-u64 (wrapping-mul-u64 x6 x6) 7) (wrapping-add-u64 (wrapping-mul-u64 x7 x7) 8)
+
+bench8: I64 -> I64 -> I64
+bench8 n start =
+  let seed = wrapping-i64-to-u64 start in
+  wrapping-u64-to-i64 (loop8 n (wrapping-add-u64 seed 0) (wrapping-add-u64 seed 1) (wrapping-add-u64 seed 2) (wrapping-add-u64 seed 3) (wrapping-add-u64 seed 4) (wrapping-add-u64 seed 5) (wrapping-add-u64 seed 6) (wrapping-add-u64 seed 7))
+foreign export ccall "pipeline_8" bench8: I64 -> I64 -> I64

@@ -1,0 +1,21 @@
+Cinch seed and runtime source d548c660242e2a81795b11788405c56d9da04403
+Linux 6.18.64 x86_64
+Vendor ID:                               AuthenticAMD
+Model name:                              AMD EPYC 9V74 80-Core Processor
+Hypervisor vendor:                       KVM
+pinned logical CPU 2
+bytes per base page 4096
+1 Data 32K 8 64 2-3
+1 Instruction 32K 8 64 2-3
+2 Unified 1024K 8 64 2-3
+3 Unified 32768K 16 64 0-4
+Debian clang version 20.1.8 (++20250809043815+87f0227cb601-1~exp1~20250809163919.3)
+Target: x86_64-pc-linux-gnu
+Debian LLVM version 20.1.8
+ldd (Debian GLIBC 2.41-12+deb13u4) 2.41
+0782d85ed849123ddbf375c0384a14500aca1e16f1e6eece80d372fe77364393  Main.cinch
+1fa6590d490a19c7ed107a94fe3b473ef111958173ba50eb06a39ff8188c30a8  main.ll
+718414558248d3d3f6af0f3cc1ce2132cdab1ea6fbfe40483211ba754be45497  main.o
+5fcbc6509bc4e9a9734e1e68fc2c61111f6a014740e62d919a05b0012ed71018  measure
+26bc9df5701a397b9eccf765f0b4b79c462c73ccc733e07c76c58ad10d70f9fe  cinch
+3db4a245a969a381e8b972b739f7362b37600b799772f8ab915e6e8ad809b79f  libcinchruntime.a

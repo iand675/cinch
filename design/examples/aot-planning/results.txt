@@ -1,0 +1,48 @@
+alphabet=ALRK
+regions=5461 exact_matches=5461 wins=2699 missed_wins=890 suboptimal=962 max_gap=6 witness=RAKRA
+projections=[0] wins=2699 missed_wins=890 suboptimal=962 max_gap=6 witness=RAKRA
+projections=[1] wins=3589 missed_wins=0 suboptimal=0 max_gap=0 witness=
+projections=[1, 0] wins=3589 missed_wins=0 suboptimal=0 max_gap=0 witness=
+projections=[1, 0, 2, 3] wins=3589 missed_wins=0 suboptimal=0 max_gap=0 witness=
+alphabet=ALRKX
+regions=19531 exact_matches=19531 wins=16769 missed_wins=890 suboptimal=2582 max_gap=7 witness=RXXKRA
+projections=[0] wins=16769 missed_wins=890 suboptimal=2582 max_gap=7 witness=RXXKRA
+projections=[1] wins=16262 missed_wins=1397 suboptimal=6858 max_gap=10 witness=XXKXKX
+projections=[1, 0] wins=17659 missed_wins=0 suboptimal=440 max_gap=4 witness=XXKRXX
+projections=[1, 0, 2, 3] wins=17659 missed_wins=0 suboptimal=0 max_gap=0 witness=
+A        route=P        delta=  0 correlated_opt=  0 checks=9
+ALA      route=PPP      delta=  0 correlated_opt=  0 checks=27
+ALAA     route=SSSS     delta= -3 correlated_opt= -3 checks=36
+AKAA     route=PPPP     delta=  0 correlated_opt=  0 checks=36
+AR       route=DD       delta= -3 correlated_opt= -3 checks=18
+RA       route=DD       delta= -3 correlated_opt= -3 checks=18
+AAR      route=DDD      delta= -6 correlated_opt= -6 checks=27
+RRA      route=DDD      delta=-11 correlated_opt=-11 checks=27
+AAAAA    route=SSSSS    delta= -9 correlated_opt= -9 checks=45
+AAKAAA   route=SSPSSS   delta= -3 correlated_opt= -3 checks=54
+X        route=P        delta=  0 correlated_opt= -2 checks=9
+n= 2 edge   median= 119 ns/region min=75 max=166
+n= 2 mid    median=  81 ns/region min=72 max=171
+n= 2 pair   median= 178 ns/region min=141 max=249
+n= 2 four   median= 359 ns/region min=299 max=446
+n= 2 replay median=  14 ns/region min=14 max=76
+n= 4 edge   median= 241 ns/region min=178 max=334
+n= 4 mid    median= 249 ns/region min=203 max=316
+n= 4 pair   median= 494 ns/region min=433 max=652
+n= 4 four   median=1606 ns/region min=1053 max=2480
+n= 4 replay median=  10 ns/region min=9 max=70
+n= 8 edge   median= 637 ns/region min=518 max=2269
+n= 8 mid    median= 563 ns/region min=389 max=921
+n= 8 pair   median=1354 ns/region min=1040 max=2065
+n= 8 four   median=3263 ns/region min=2647 max=4840
+n= 8 replay median=  36 ns/region min=21 max=75
+n=16 edge   median=1372 ns/region min=1264 max=1988
+n=16 mid    median=1547 ns/region min=1067 max=2026
+n=16 pair   median=2861 ns/region min=2228 max=4681
+n=16 four   median=8274 ns/region min=6358 max=13462
+n=16 replay median= 117 ns/region min=56 max=210
+n=32 edge   median=2530 ns/region min=2129 max=3496
+n=32 mid    median=2681 ns/region min=2168 max=3191
+n=32 pair   median=5786 ns/region min=4661 max=8282
+n=32 four   median=15791 ns/region min=11632 max=20776
+n=32 replay median= 231 ns/region min=175 max=275
