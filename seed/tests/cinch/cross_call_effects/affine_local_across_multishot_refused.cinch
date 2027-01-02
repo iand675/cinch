@@ -1,0 +1,21 @@
+-- expect: refuse "%aff" "cannot stay live across a #[multishot] effect"
+effect Ask
+  #[multishot]
+  ask: [Ask] Int
+
+data %aff Ticket
+  | Ticket Int
+
+redeem: Ticket %aff -> Int
+redeem (Ticket n) = n
+
+late: Int -> [Ask] Int
+late n = do
+  let ticket = Ticket n
+  a <- ask
+  a + redeem ticket
+
+main: Int
+main = handle late 21 with Ask
+  return x -> x
+  ask resume k -> k 0 + k 0
