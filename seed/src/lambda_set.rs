@@ -9281,7 +9281,7 @@ fn specialize_webs(program: &mut Program, next_local: &mut usize, stats: &mut Ls
     let mut webs: Vec<WebLowering> = Vec::new();
     let mut key_to_web: HashMap<TargetKey, usize> = HashMap::new();
     let mut new_ctor_fns: Vec<FnDef> = Vec::new();
-    let mut new_flat_fns: Vec<FnDef> = Vec::new();
+    let mut flat_copies: Vec<(String, String, Vec<SlotRepl>)> = Vec::new();
     let mut next_web_idx = 0usize;
     let mut flat_idx = 0usize;
 
@@ -9531,7 +9531,7 @@ fn specialize_webs(program: &mut Program, next_local: &mut usize, stats: &mut Ls
                             break cand;
                         }
                     };
-                    new_flat_fns.push(build_flattened_worker_fn(orig, fname.clone(), &slot_replacements));
+                    flat_copies.push((k.0.clone(), fname.clone(), slot_replacements.clone()));
                     fname
                 })
             } else {
@@ -9645,6 +9645,15 @@ fn specialize_webs(program: &mut Program, next_local: &mut usize, stats: &mut Ls
                 apply_mono_unbox_to_expr(&mut f.body, lets, joins, pat_vars);
             }
         }
+        // A copy uses closures of other webs too, so it has to start from the
+        // body that the loops above moved to the new layouts.
+        let new_flat_fns: Vec<FnDef> = flat_copies
+            .into_iter()
+            .filter_map(|(id, name, slots)| {
+                let orig = program.fns.iter().find(|f| f.id.symbol() == id)?;
+                Some(build_flattened_worker_fn(orig, name, &slots))
+            })
+            .collect();
         let cloned_ctors = std::mem::take(&mut mono_carriers.cloned_ctor_fns);
         program.fns.extend(cloned_ctors);
         program.fns.extend(new_ctor_fns);

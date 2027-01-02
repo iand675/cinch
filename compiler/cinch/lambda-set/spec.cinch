@@ -39,14 +39,16 @@ import cinch/lambda-set/web (
   LssSpFlat, LssSpKeep, LssUnboxMaps, LssWebCtor, LssWebGraph
 )
 import cinch/lambda-set/web (
-  LssWebObj, LssWebTargetPlan, lss-all-comps, lss-all-empty-fields, lss-build-ctor-site-rewrite,
-  lss-build-mono-clones, lss-clone-mono-fields, lss-close-container-loop,
-  lss-collect-all-state-vals, lss-collect-closure-target-set, lss-collect-comp-map, lss-comp-lams
+  LssFlatWorker, LssWebObj, LssWebTargetPlan, lss-all-comps, lss-all-empty-fields,
+  lss-build-ctor-site-rewrite, lss-build-mono-clones, lss-clone-mono-fields,
+  lss-close-container-loop, lss-collect-all-state-vals, lss-collect-closure-target-set,
+  lss-collect-comp-map, lss-comp-lams
 )
 import cinch/lambda-set/web (
   lss-comp-stats, lss-defs-have-closure-work, lss-empty-unbox-maps, lss-eval-ro-at,
-  lss-find-quant-idx, lss-has-flat-plan, lss-has-nat-utype, lss-index-ctor-owners, lss-index-datas,
-  lss-init-sid-dnames, lss-insert-nat-set, lss-insert-web-variants
+  lss-find-quant-idx, lss-flat-worker-defs, lss-has-flat-plan, lss-has-nat-utype,
+  lss-index-ctor-owners, lss-index-datas, lss-init-sid-dnames, lss-insert-nat-set,
+  lss-insert-web-variants
 )
 import cinch/lambda-set/web (
   lss-is-obj-capture-type, lss-is-raw-word-type, lss-make-adt-ctors, lss-make-raw-niche-ctors,
@@ -530,7 +532,7 @@ lss-insert-datas-map ds dmap = case ds of
   [] -> dmap
   d : rest -> lss-insert-datas-map rest (hash-map/insert (core-data-name d) d dmap)
 
-lss-build-web-plans: LssCtx -> LssState -> Nat -> list/List CoreData -> HashMap String LssCtorOwner -> HashMap String Bool -> HashMap String Bool -> HashMap String Bool -> HashMap String Bool -> list/List CoreDefinition -> HashMap String CoreDefinition -> LssWebGraph -> HashMap String CoreData -> list/List (list/List String) -> Nat -> Nat -> Nat -> HashMap String LssWebTargetPlan -> LssUnboxMaps -> list/List CoreData -> list/List CoreDefinition -> LssStats -> (HashMap String LssWebTargetPlan, LssUnboxMaps, list/List CoreData, list/List CoreDefinition, Nat, LssStats)
+lss-build-web-plans: LssCtx -> LssState -> Nat -> list/List CoreData -> HashMap String LssCtorOwner -> HashMap String Bool -> HashMap String Bool -> HashMap String Bool -> HashMap String Bool -> list/List CoreDefinition -> HashMap String CoreDefinition -> LssWebGraph -> HashMap String CoreData -> list/List (list/List String) -> Nat -> Nat -> Nat -> HashMap String LssWebTargetPlan -> LssUnboxMaps -> list/List CoreData -> list/List LssFlatWorker -> LssStats -> (HashMap String LssWebTargetPlan, LssUnboxMaps, list/List CoreData, list/List LssFlatWorker, Nat, LssStats)
 lss-build-web-plans ctx st sid-limit datas ctor-owners flattened-ctors opaque-set inst-method-set closure-target-set defs def-map wg data-map comps next-idx next-uid nid plans umaps extra-datas extra-workers stats-acc = case comps of
   [] -> (plans, umaps, extra-datas, extra-workers, nid, stats-acc)
   comp : rest ->
@@ -1313,13 +1315,13 @@ lss-run-webs datas opaque-set inst-method-set ctors non-words inst-methods nulla
               -- Still could have Tier 2 ObjPassthrough plans!
               (case lss-rw-web-defs ctx settled ctor-owners plans umaps nid-after 0 defs of
                 (defs4, did-web) ->
-                  let final-defs = if did-web && not (list/is-empty extra-workers) then defs4 <> extra-workers else defs4 in
+                  let final-defs = if did-web then defs4 <> lss-flat-worker-defs (lss-index-defs defs4 empty) extra-workers else defs4 in
                   ([], final-defs, did-prev || did-web, if did-web then web-stats else lss-empty-stats))
             other ->
               (case lss-rw-web-defs ctx settled ctor-owners plans umaps nid-after 0 defs of
                 (defs4, did-web) ->
                   if did-web then
-                    let final-defs = if list/is-empty extra-workers then defs4 else defs4 <> extra-workers in
+                    let final-defs = defs4 <> lss-flat-worker-defs (lss-index-defs defs4 empty) extra-workers in
                     (extra-datas, final-defs, True, web-stats)
                   else ([], defs, did-prev, lss-empty-stats)))
 
