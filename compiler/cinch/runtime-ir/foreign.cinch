@@ -9,9 +9,9 @@ import cinch/core/grind/simplex (core-alternative-covers, erased-pattern)
 import cinch/core/ops (CoreClause, CoreDefinition)
 import cinch/core/syntax (
   CAlternative, CAlternativesEnd, CApply, CApplyEff, CArgument, CArgumentsEnd, CCase, CCast,
-  CDecision, CDischarge, CEArgument, CEArgumentsEnd, CEGiven, CEInstance, CForget, CGuard, CIf,
-  CInt, CLambda, CLet, CLocal, CPAs, CPConstructor, CPDone, CPField, CPProof, CPTuple, CPVar,
-  CPWild, CPolyElim, CPolyIntro, CPrimitive, CProved, CQualElim, CQualIntro, CQualifiedUse,
+  CDecision, CDischarge, CEArgument, CEArgumentsEnd, CEGiven, CEInstance, CErasedApply, CForget,
+  CGuard, CIf, CInt, CLambda, CLet, CLocal, CPAs, CPConstructor, CPDone, CPField, CPProof, CPTuple,
+  CPVar, CPWild, CPolyElim, CPolyIntro, CPrimitive, CProved, CQualElim, CQualIntro, CQualifiedUse,
   CRecursiveFunctions, CRefine, CRefineProof, CRequire, CTuple, CUnit, CUse, CWith, CoreEffect,
   CoreEvidence, CoreGiven, CoreOperation, CorePattern, CoreTerm, PolyNicheData, UniformData,
   ValueField, core-constructor-fields, core-data-constructors, core-data-layout, core-data-params,
@@ -44,7 +44,8 @@ import cinch/runtime-ir/llvm (
 )
 import cinch/runtime-ir/ownership (
   call-spine, count-line, deferred-let, erased-constructor-call, field-words,
-  inline-body-shape, request-layout, runtime-builtin-call-mask, term-fields, term-types, wide-refusal
+  inline-body-shape, request-layout, runtime-builtin-call-mask, term-fields, term-types,
+  trivial-term, wide-refusal
 )
 import cinch/runtime-ir/plan (
   CallableBindings, ProgramInfo, RuntimeContext, Writer, arguments, arity, base, call, cat,
@@ -470,18 +471,35 @@ ev-lookup-op-slot name effects = case effects of
 ev-fresh-id: list/List Local -> CoreTerm -> Nat
 ev-fresh-id locals term = 1 + handler-largest (handler-local-id locals) (handler-term-id term)
 
-ev-lift-app-sub: Nat -> CoreTerm -> Option (CoreTerm, CoreTerm)
-ev-lift-app-sub fresh-id term = case term of
+-- Operands run from left to right. A later one that yields moves out of the
+-- term, so an earlier one has to move out first, unless it is already a value.
+ev-operand-moves: Bool -> CoreTerm -> Bool
+ev-operand-moves later-yields term = term-can-yield term || (later-yields && (case term of
+  CLambda _ _ _ _ -> False
+  CUse _ _ _ _ _ -> False
+  other -> not (trivial-term term)))
+-- The same for a call that returns the function for the next operand.
+ev-call-moves: Bool -> UType -> Bool
+ev-call-moves later-yields row = row-can-yield row || (later-yields && (case row of
+  URow UEnd -> False
+  other -> True))
+
+ev-lift-app-sub: Nat -> Bool -> CoreTerm -> Option (CoreTerm, CoreTerm)
+ev-lift-app-sub fresh-id later-yields term = case term of
   CApply sp ty f x ->
-    (case ev-lift-app-sub fresh-id f of
+    (case ev-lift-app-sub fresh-id (later-yields || term-can-yield x) f of
       Some (lifted, f2) -> Some (lifted, CApply sp ty f2 x)
-      None -> (if term-can-yield x then Some (x, CApply sp ty f (CLocal sp (core-type x) fresh-id "#eva" [])) else None))
+      None -> (if ev-operand-moves later-yields x then Some (x, CApply sp ty f (CLocal sp (core-type x) fresh-id "#eva" [])) else None))
   CApplyEff sp ty row f x ->
-    (case ev-lift-app-sub fresh-id f of
+    (case ev-lift-app-sub fresh-id (later-yields || term-can-yield x) f of
       Some (lifted, f2) -> Some (lifted, CApplyEff sp ty row f2 x)
-      None -> (if term-can-yield x then Some (x, CApplyEff sp ty row f (CLocal sp (core-type x) fresh-id "#eva" []))
-        else if row-can-yield row && not (is-operation-head term) then Some (term, CLocal sp ty fresh-id "#evf" [])
+      None -> (if ev-operand-moves later-yields x then Some (x, CApplyEff sp ty row f (CLocal sp (core-type x) fresh-id "#eva" []))
+        else if ev-call-moves later-yields row && not (is-operation-head term) then Some (term, CLocal sp ty fresh-id "#evf" [])
         else None))
+  CErasedApply sp ty row f witness ->
+    (case ev-lift-app-sub fresh-id later-yields f of
+      Some (lifted, f2) -> Some (lifted, CErasedApply sp ty row f2 witness)
+      None -> (if ev-call-moves later-yields row then Some (term, CLocal sp ty fresh-id "#evf" []) else None))
   other -> if term-can-yield term then Some (term, CLocal (Span 0 0 1 1) (core-type term) fresh-id "#evf" []) else None
 
 ev-lift-app: list/List Local -> Span -> CoreTerm -> Option CoreTerm
@@ -489,11 +507,11 @@ ev-lift-app locals sp term =
   let fid = ev-fresh-id locals term in
   case term of
     CApply _ ty f x ->
-      (case ev-lift-app-sub fid f of
+      (case ev-lift-app-sub fid (term-can-yield x) f of
         Some (lifted, f2) -> Some (CLet sp ty fid "#eva" (mono (core-type lifted)) lifted (CApply sp ty f2 x))
         None -> (if term-can-yield x then Some (CLet sp ty fid "#eva" (mono (core-type x)) x (CApply sp ty f (CLocal sp (core-type x) fid "#eva" []))) else None))
     CApplyEff _ ty row f x ->
-      (case ev-lift-app-sub fid f of
+      (case ev-lift-app-sub fid (term-can-yield x) f of
         Some (lifted, f2) -> Some (CLet sp ty fid "#eva" (mono (core-type lifted)) lifted (CApplyEff sp ty row f2 x))
         None -> (if term-can-yield x then Some (CLet sp ty fid "#eva" (mono (core-type x)) x (CApplyEff sp ty row f (CLocal sp (core-type x) fid "#eva" []))) else None))
     other -> None
@@ -501,7 +519,7 @@ ev-lift-app locals sp term =
 ev-lift-arg-spine: Nat -> CoreTerm -> Option (CoreTerm, CoreTerm)
 ev-lift-arg-spine fid args = case args of
   CArgument sp first rest ->
-    if term-can-yield first then
+    if ev-operand-moves (term-can-yield rest) first then
       Some (first, CArgument sp (CLocal sp (core-type first) fid "#eva" []) rest)
     else case ev-lift-arg-spine fid rest of
       Some (lifted, rest2) -> Some (lifted, CArgument sp first rest2)

@@ -1,0 +1,42 @@
+-- expect: run 0
+import data/bytes as bytes
+import mem/heap (Handle, place)
+import mem/heap as heap
+
+effect Ask
+  ask: [Ask] Int
+
+data Both
+  | Both Int Int
+
+-- The log holds the last step that ran.
+mark: Bytes -> U8 -> Int
+mark log step = if 0 < bytes/len log then (let _ = bytes/set-u8 log 0 step in 0) else 0
+
+last: Bytes -> U8
+last log = if 0 < bytes/len log then bytes/get-u8 log 0 else 0
+
+pair: forall (r: Region). Handle r -> Bytes -> [Ask] In r (Int, Int)
+pair h log = place h (mark log 1, ask)
+
+elements: forall (r: Region). Handle r -> Bytes -> [Ask] In r (List Int)
+elements h log = place h [mark log 1, ask]
+
+arguments: forall (r: Region). Handle r -> Bytes -> [Ask] In r Both
+arguments h log = place h (Both (mark log 1) ask)
+
+-- The handler runs step 2, which has to come after the first operand.
+in-order: forall a. (Bytes -> [Ask] a) -> Bool
+in-order body =
+  let log = bytes/new 1
+      _ = handle body log with Ask
+            return x -> ()
+            ask resume k -> k (mark log 2)
+  in last log == 2
+
+main: Int
+main =
+  if not (heap/open heap/bump (\h -> in-order (pair h))) then 1
+  else if not (heap/open heap/bump (\h -> in-order (elements h))) then 2
+  else if not (heap/open heap/bump (\h -> in-order (arguments h))) then 3
+  else 0

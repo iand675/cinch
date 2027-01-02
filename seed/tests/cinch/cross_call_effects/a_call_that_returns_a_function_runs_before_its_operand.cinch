@@ -1,0 +1,49 @@
+-- expect: run 0
+import data/bytes as bytes
+
+effect Ask
+  ask: [Ask] Int
+
+-- The log holds the last step that ran.
+mark: Bytes -> U8 -> [IO] Unit
+mark log step = do
+  ioWrite (bytes/new 0)
+  if 0 < bytes/len log then bytes/set-u8 log 0 step else ()
+
+-- These run step 1 before they return a function.
+adder: Bytes -> [IO] (Int -> Int)
+adder log = do
+  mark log 1
+  \n -> n
+
+adder-erased: Bytes -> Unit %0 -> [IO] (Int -> Int)
+adder-erased log _ = do
+  mark log 1
+  \n -> n
+
+call: Bytes -> [Ask, IO] Int
+call log = adder log ask
+
+in-brackets: Bytes -> [Ask, IO] Int
+in-brackets log = (adder log) ask
+
+past-erased: Bytes -> [Ask, IO] Int
+past-erased log = adder-erased log () ask
+
+-- The handler runs step 2, which has to come after step 1.
+in-order: (Bytes -> [Ask, IO] Int) -> [IO] Bool
+in-order body = do
+  let log = bytes/new 1
+  n <- handle body log with Ask
+    return x -> x
+    ask resume k -> do
+      mark log 2
+      k 0
+  if 0 < bytes/len log then bytes/get-u8 log 0 == 2 else False
+
+main: [IO] Int
+main = do
+  first <- in-order call
+  second <- in-order in-brackets
+  third <- in-order past-erased
+  if not first then 1 else if not second then 2 else if not third then 3 else 0
